@@ -284,6 +284,25 @@ def test_live_envelope_forwards_drillthrough_token():
     assert_envelope_valid(env)
 
 
+def test_c7_plausibility_abstain_stays_abstain_on_customer_envelope():
+    """C7-03: engine _abs after L2 execute must not map to L2_VALIDATED."""
+    resp = AskResponse.model_validate(
+        {
+            "answer": "I can't answer that from the DMS semantic layer with confidence (empty success).",
+            "audit_id": "aud_c703",
+            "route": "needs_clarification",
+            "provenance": {"badge": "abstain", "layer": "abstain"},
+            "rows": [],
+            "sql_used": None,
+        }
+    )
+    env = map_ask_response_to_envelope(resp, space_id="sp_x", session_id="ses_c703")
+    assert env["badge"] == "ABSTAIN"
+    assert env["abstained"] is True
+    assert env["values"] == []
+    assert_envelope_valid(env)
+
+
 def test_unknown_engine_badge_abstains_instead_of_certifying():
     """An engine badge this build does not know must never arrive as confidence.
 
