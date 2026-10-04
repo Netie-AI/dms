@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-10-05 - dms#257 HELDOUT-PACK-D: a hook for a frozen blind pack
+
+- **Contract.** `scripts/score_heldout.py` scores a pack that lives outside this repo through `POST /v1/chat/ask` with the existing row judge, imported not copied. Preflight is fail-closed before any network call: manifest sha256 and pinned root, scan PASS, every gold SQL reproduces its frozen rows, every database table matches the frozen fingerprint. Each served envelope goes through `assert_envelope_valid`; a violation turns any non-WRONG verdict into INVALID.
+- **Gate.** `tests/test_score_heldout.py` 19 passed on a synthetic pack. Each gate fails when removed. No scored round was run, so there is no WRONG count and no baseline. Not COMPLETE.
+
 ## 2026-10-01 - dms#317 Part A: nvidia pin is refused at setup
 
 - **Contract.** Allowed models stay the catalog strings. OpenRouter `google/gemma-4-31b-it:free` (providers.py 150 and 156). Google `gemini-3.5-flash` (205, 212, 220). Groq `openai/gpt-oss-120b` (176 and 182).
