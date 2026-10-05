@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-10-05 - dms#257 HELDOUT-PACK-D: scale guard and an instrument self-test
+
+- **Contract.** `score_heldout.py` re-compares answers at the gold's parsed `ROUND` scale after the imported judge rules, because `numeric_scale_from_sql` reads `ROUND(AVG(COALESCE(x, 0)), 2)` as scale 0. Tighten-only: an OK that differs becomes WRONG; a WRONG that exists only because of exact comparison becomes INVALID `scale_mismatch`. The scorer file is unchanged. New `--synthetic` mode replays the pack's own gold as a perfect answerer and as damaged ones; it asks no DMS and exits non-zero if the instrument cannot tell them apart.
+- **Gate.** `tests/test_score_heldout.py` 27 passed. On the real pack the off-by-one-unit responder was judged OK on 8 answers before the guard and 0 after; each guard branch fails when removed. No scored round was run. Not COMPLETE.
+
 ## 2026-10-05 - dms#257 HELDOUT-PACK-D: a hook for a frozen blind pack
 
 - **Contract.** `scripts/score_heldout.py` scores a pack that lives outside this repo through `POST /v1/chat/ask` with the existing row judge, imported not copied. Preflight is fail-closed before any network call: manifest sha256 and pinned root, scan PASS, every gold SQL reproduces its frozen rows, every database table matches the frozen fingerprint. Each served envelope goes through `assert_envelope_valid`; a violation turns any non-WRONG verdict into INVALID.
