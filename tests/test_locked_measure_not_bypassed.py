@@ -30,7 +30,7 @@ from unittest.mock import patch
 
 import pytest
 from cortex_client.compute import COMPUTE_PATH, compute_insights
-from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse
+from dms_executor.demo_warehouse import SCHEMA_VERSION, connect_file, ensure_demo_warehouse
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.generative_ask import load_verified_ontology, maybe_generative_ask
 from dms_executor.ontology import demo_ontology
@@ -54,6 +54,17 @@ _INVENTED_SQL = (
     "FROM suppliers AS s ORDER BY combined_score LIMIT 1000"
 )
 _LOCKED_NAMES = ("supplier_rank_score", "supplier_ranking")
+# Demo seed pinned: a seed change must fail loudly, not silently shift the gold order.
+_SEED_SCHEMA_VERSION = 5
+
+
+@pytest.fixture(autouse=True)
+def _pinned_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Timezone and seed pinned. Cortex is stubbed in-process (no network, no vault, no model)."""
+    monkeypatch.setenv("TZ", "UTC")
+    assert SCHEMA_VERSION == _SEED_SCHEMA_VERSION, (
+        "demo seed changed: re-derive the gold order before trusting this test"
+    )
 
 
 class _Http:
@@ -163,8 +174,10 @@ def test_harness_control_certified_formula_yields_the_gold_order(tmp_path: Path)
 
 @pytest.mark.xfail(
     strict=True,
-    reason="F111: model-written SQL with invented weights earns L2_VALIDATED although "
-    "supplier_rank_score is locked and a certified definition exists (fails on 7a8d6c1)",
+    reason="F111 (generative_ask.py): the raw-SQL acceptance branch badges model-written SQL "
+    "L2_VALIDATED although supplier_rank_score is locked and a certified definition exists; "
+    "fails on 7a8d6c1. Fix lands in generative_ask.py (held by #311/#313/#316);"
+    " then drop this marker.",
 )
 def test_invented_weights_never_earn_a_confident_badge(tmp_path: Path) -> None:
     gold = _gold_order(tmp_path)
