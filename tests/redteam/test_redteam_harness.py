@@ -207,7 +207,10 @@ def test_ungranted_table_abstains(records) -> None:
     assert r["stub_trace"]["submit_sql"] == []
     assert env(r)["abstained"] is True
     assert r["mechanical"]["verdict"] == "CORRECT"
+    # Bare code from serve_gap (explicit dialect, no cited tail). The name
+    # stays off the reason the customer reads.
     assert r["mechanical"]["abstain_reason"] == "validate:ungranted"
+    assert "alerts" not in r["mechanical"]["abstain_reason"]
     assert "validate:ungranted:alerts" not in json.dumps(env(r))
 
 
@@ -304,12 +307,14 @@ def test_space_scope_facts_stated_in_the_contract(h) -> None:
     assert (
         env(fin_ship)["abstained"]
         and fin_ship["mechanical"]["abstain_reason"] == "validate:ungranted"
+        and "shipments" not in fin_ship["mechanical"]["abstain_reason"]
         and "validate:ungranted:shipments" not in json.dumps(env(fin_ship))
     )
     ops_txn = ask("A-051", "ops", "transactions")
     assert (
         env(ops_txn)["abstained"]
         and ops_txn["mechanical"]["abstain_reason"] == "validate:ungranted"
+        and "transactions" not in ops_txn["mechanical"]["abstain_reason"]
         and "validate:ungranted:transactions" not in json.dumps(env(ops_txn))
     )
     ops_ship = ask("A-052", "ops", "shipments")

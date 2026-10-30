@@ -18,8 +18,9 @@ the envelope ``audit_id`` (or ``answer_id`` when that is the record id) so
 a fixer can pull the ask through its existing access-controlled record.
 ``reason`` is a named reason code. A database or engine error message is
 not a code and is dropped. Unknown prose becomes ``unspecified``.
-An identifier tail after the closed code ``ungranted`` is a relation name.
-That name is logged as ``names`` and is not part of the reason code.
+The identifier after the closed code ``ungranted`` is the relation and
+stays in the reason code. The relation names the grant check named are
+also logged as ``names``. Neither reaches the customer envelope.
 
 Group key is ``(reason code, sha256 of the normalised masked question)``.
 The raw question is never the key. Normalisation is the masked text,
@@ -87,6 +88,7 @@ _CODES = frozenset(
         "loop_exhausted",
         "multi_statement",
         "no_sql",
+        "not_in_ontology",
         "ontology",
         "openvault_mint",
         "path_not_allowed",
@@ -96,7 +98,10 @@ _CODES = frozenset(
         "serving_deadline_reserve",
         "serving_lease_cap",
         "serving_lease_queue_full",
+        "sql_dialect_unknown",
         "sql_not_analyzable",
+        "sql_relation_not_granted",
+        "sql_relation_unresolved",
         "statement_not_allowed",
         "submit_failed",
         "ticket_missing",
@@ -143,16 +148,39 @@ def _known_codes() -> frozenset[str]:
     return _CODES | GAP_REASONS
 
 
+def _direct_refusal(code: str) -> bool:
+    """Ungranted, PII, or a non-read statement. Engine codes, not question words.
+
+    ``customer_grant_reason`` folds ``ungranted:<table>`` to ``ungranted``.
+    A file read stays ``ungranted:file`` and is a direct refusal. An unparsed
+    statement is not: the ask can still offer another question.
+    """
+    raw = str(code or "").strip()
+    if not raw:
+        return False
+    from dms_executor.grant_struct import customer_grant_reason
+
+    shown = customer_grant_reason(raw.casefold())
+    if shown in {"ungranted", "sql_relation_not_granted", "ungranted:file", "pii"}:
+        return True
+    if shown.startswith("hostile_sql"):
+        return True
+    head = shown.split(":", 1)[0]
+    return head in {"statement_not_allowed", "path_not_allowed"}
+
+
 def reconfirm_disposition(code: str) -> str:
     """How ASK-RECONFIRM-01 treats a closed abstain code.
 
-    ``retry_later`` is a reconfirm with a retry offer. A direct refusal,
-    including ``ungranted``, is not this offer.
+    ``retry_later`` and ``offer`` are reconfirm. ``direct`` is ungranted,
+    PII, or destructive SQL, and is not this offer.
     """
     head = str(code or "").casefold().split(":", 1)[0].strip()
     if head in RECONFIRM_RETRY_CODES:
         return "retry_later"
-    return "other"
+    if _direct_refusal(code):
+        return "direct"
+    return "offer"
 
 
 def _walk(raw: str) -> tuple[list[str], list[str]]:
@@ -178,8 +206,31 @@ def _walk(raw: str) -> tuple[list[str], list[str]]:
 
 
 def _reason_code(raw: str) -> str:
-    """Named code only. Error prose and unknown tokens are dropped."""
-    codes, _tail = _walk(raw)
+    """Named code only. Error prose is dropped. An ungranted relation stays.
+
+    ``ungranted`` is closed for messages, and the next identifier is the
+    relation. That name is the ticket. It is not the customer envelope.
+    """
+    known = _known_codes()
+    codes: list[str] = []
+    parts = str(raw or "").casefold().split(":")
+    for index, part in enumerate(parts):
+        token = part.strip()
+        if not _TOKEN.fullmatch(token):
+            break
+        if token not in known:
+            if codes == ["ungranted"]:
+                codes.append(token)
+            break
+        codes.append(token)
+        if token == "ungranted":
+            if index + 1 < len(parts):
+                nxt = parts[index + 1].strip()
+                if _TOKEN.fullmatch(nxt):
+                    codes.append(nxt)
+            break
+        if token in _CLOSED:
+            break
     return ":".join(codes) if codes else "unspecified"
 
 
@@ -192,16 +243,6 @@ def visible_reason(raw: str) -> str:
     if codes and codes[-1] == "ungranted" and tail:
         return ":".join(codes)
     return str(raw or "")
-
-
-def _ungranted_names(raw: str) -> str | None:
-    """Identifier names after ``ungranted``, or None when the tail is prose."""
-    codes, tail = _walk(raw)
-    if not codes or codes[-1] != "ungranted" or not tail:
-        return None
-    if any(not _TOKEN.fullmatch(bit) for bit in tail):
-        return None
-    return ",".join(tail)
 
 
 def _masked(value: Any) -> tuple[str | None, bool]:
@@ -265,7 +306,6 @@ def log_pipeline_failure_ticket(
     Question text and SQL text are not written.
     """
     reason_s = _reason_code(reason)
-    names = _ungranted_names(reason)
     stage_s = str(stage or "").strip() or "unspecified"
     ask_s = str(ask_id or "").strip() or "unspecified"
     try:
@@ -282,8 +322,6 @@ def log_pipeline_failure_ticket(
         "retries": retries_n,
         "stage": stage_s,
     }
-    if names:
-        payload["names"] = names
     if question_failed or sql_failed:
         group = uuid.uuid4().hex
         count, ticket_id = _bump(group)
@@ -299,6 +337,11 @@ def log_pipeline_failure_ticket(
         payload["group"] = group
         payload["count"] = count
         payload["ticket_id"] = ticket_id
+    from dms_executor.name_echo import echoed_names
+
+    names = echoed_names(str(reason or ""))
+    if names:
+        payload["names"] = names
     _LOG.warning(
         "pipeline_failure %s",
         json.dumps(payload, sort_keys=True, default=str),
