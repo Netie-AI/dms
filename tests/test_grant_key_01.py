@@ -38,6 +38,7 @@ SRC_UUID = uuid.uuid5(uuid.NAMESPACE_URL, "grant-key-src-uuid")
 UUID_SOURCE = "550e8400-e29b-41d4-a716-446655440000"
 QUESTION = "orders region marker"
 _AS_OF = "<as_of>"
+_RECONFIRM_TOKEN = "<reconfirm_token>"
 _CAPTURE_DAY = (2026, 10, 8)
 GOLDEN = HERE / "flag_off_grant_key_execute.json"
 
@@ -676,6 +677,12 @@ def _stable(env: dict[str, Any]) -> dict[str, Any]:
     out = dict(env)
     if "as_of" in out:
         out["as_of"] = _AS_OF
+    # A reconfirm offer carries a fresh mint_id("rcf") per ask (RECONFIRM-YES-01,
+    # #477). Like as_of it is per-run, not envelope content; the rest of the
+    # block is compared.
+    reconfirm = out.get("reconfirm")
+    if isinstance(reconfirm, dict) and "token" in reconfirm:
+        out["reconfirm"] = {**reconfirm, "token": _RECONFIRM_TOKEN}
     return out
 
 

@@ -755,7 +755,7 @@ def _prepare_grant_sql(
     *,
     grantable: set[str],
     warehouse: Path | None,
-    dialect: str,
+    dialect: str | None,
 ) -> tuple[str, str | None]:
     """SQL ``serve_gap`` accepted, and a refusal.
 

@@ -798,7 +798,12 @@ def _allow(
         if len(names) == 1 and default:
             names = [default, names[0]]
         key = _relation_key(names)
-        if keyed is not None:
+        # One quoted identifier that contains '.' (``"usd.book"``) is a stored
+        # name, never a (source, table) pair. Its exact grant key serves on
+        # every call site (relation_gap, schema_context, demo_pack), so the
+        # keyed branch does not re-read it as a source.
+        stored_dotted = len(nodes) == 1 and "." in names[-1] and key in keys
+        if keyed is not None and not stored_dotted:
             reason = keyed_gap(
                 key,
                 bare_table=None if had_qualifier else names[-1],
