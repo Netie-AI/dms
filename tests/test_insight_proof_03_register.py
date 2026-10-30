@@ -34,6 +34,7 @@ from dms_core.control_plane.ask_audit import InMemoryAskAuditStore
 from dms_executor import Executor
 from dms_executor import bronze as bronze_mod
 from dms_executor import demo_warehouse as dw
+from dms_executor import insight_proof as ip
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.manifest import SessionAcl
 from fastapi.testclient import TestClient
@@ -996,7 +997,9 @@ _OPAQUE_HEADLINE = "2 of 4 Territory.zone values (NORTH, SOUTH) carry 86.4 pct o
 _OPAQUE_LABELS = ("NORTH", "SOUTH", "86.4")
 
 
-@pytest.mark.parametrize("kind", sorted(_OPAQUE_VIEWS))
+# The "macro" view cannot be pinned at all since verify round 10 (any user macro
+# refuses the run); its lifecycle is test_a_builtin_shadowing_macro_... below.
+@pytest.mark.parametrize("kind", sorted(set(_OPAQUE_VIEWS) - {"macro"}))
 def test_a_view_over_a_table_function_never_shows_marked_values_in_the_pin_lifecycle(
     flag_on: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
@@ -1689,3 +1692,141 @@ def test_replay_and_revoke_need_a_configured_uuid_steward(
     assert pins[0]["approved_by"] == _ACTOR
     assert world.cortex.events("insight.pin_revoked") == []
     assert world.cortex.events("insight.replayed") == []
+
+
+# --------------------------------------------------------------------------
+# INS-PROOF-01 verify round 10 (MEDIUM): a persisted macro that shadows a builtin
+# --------------------------------------------------------------------------
+# A scalar macro named like a builtin the PII walker allowlists read the marked
+# Sales.Territory.name from inside a view the walker read as a plain call, so
+# the marked values went through the whole pin lifecycle. Now any non-internal
+# function or macro on the serving connection refuses /run, preview, confirm and
+# replay before a submit, and withholds every listed headline.
+def _shadow(fn: str) -> str:
+    return (f"CREATE MACRO {fn}(x) AS (SELECT name FROM Sales.Territory t "
+            "WHERE CAST(t.territory_id AS VARCHAR) = CAST(x AS VARCHAR))")
+
+
+_SHADOW_VIEWS = {
+    "lower": "SELECT territory_id, lower(CAST(territory_id AS VARCHAR)) AS zone "
+             "FROM Sales.Territory",
+    "trim": "SELECT territory_id, trim(CAST(territory_id AS VARCHAR)) AS zone "
+            "FROM Sales.Territory",
+}
+_SHADOW_CLEAN = "2 of 4 Territory.zone values (1, 2) carry 86.4 pct of order_amount"
+_SHADOW_LEAKS = ("North", "South", "East", "West", "86.4")
+_MACRO_TEXT = ip.REFUSALS["user_macro_present"]
+
+
+def _macro_refused_envelope(env: dict[str, Any]) -> None:
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN"
+    assert env["text"] == _MACRO_TEXT
+    assert env["values"] == [] and env["rows"] == [] and env["sql_used"] is None
+    assert_envelope_valid(env)
+
+
+@pytest.mark.parametrize("fn", sorted(_SHADOW_VIEWS))
+def test_a_builtin_shadowing_macro_never_shows_marked_values_in_the_pin_lifecycle(
+    flag_on: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fn: str
+) -> None:
+    wh = _seed_sales(tmp_path / "lake_shadow.duckdb")
+    _update(wh, f"CREATE VIEW Sales.TV AS {_SHADOW_VIEWS[fn]}")
+    w = _build(monkeypatch, wh, approved_store=True,
+               grants={**_B_GRANTS, "Sales.TV": "TRUE"})
+    for it in w.onto.approved:
+        if it["id"] == "item_obj_territory":
+            it["payload"]["relation"] = "Sales.TV"
+            it["payload"]["attributes"] = ["territory_id", "zone"]
+    w.onto.approved.append(_pii_item())  # Sales.Territory.name, which the macro reads
+
+    # Clean: the real builtin proves digits; the pin is made before any macro.
+    iid = _insight_id(w, _SHADOW_CLEAN)
+    pre = w.preview(iid)
+    assert pre.status_code == 200, pre.text
+    assert pre.json()["envelope"]["text"] == _SHADOW_CLEAN
+    got = w.confirm(pre.json()["token"])
+    assert got.status_code == 200, got.text
+    asset_id = str(got.json()["asset_id"])
+    late = w.preview(iid)  # a second token, previewed clean, confirmed after the macro
+    assert late.status_code == 200, late.text
+
+    _update(wh, _shadow(fn))  # the view now resolves zone to the marked names
+    before = len(w.cortex.submits)
+    pinned = len(w.cortex.events("insight.pinned"))
+    proven = len(w.cortex.events("insight.proven"))
+
+    # /run: no headline, one named refusal, no submit, no insight.proven append.
+    ran = w.run()
+    assert ran.status_code == 200, ran.text
+    assert [i["envelope"]["text"] for i in ran.json()["insights"]] == []
+    assert ran.json()["refused"] == [{"candidate": "warehouse", "code": "user_macro_present",
+                                      "text": _MACRO_TEXT}]
+    assert len(w.cortex.events("insight.proven")) == proven
+
+    # Preview: refused by name, no envelope, no token.
+    again = w.preview(iid)
+    assert again.status_code == 409, again.text
+    assert again.json()["code"] == "user_macro_present"
+    assert "token" not in again.json() and "envelope" not in again.json()
+
+    # Confirm with the token minted before the macro: refused, nothing pinned.
+    late_confirm = w.confirm(late.json()["token"])
+    assert late_confirm.status_code == 409, late_confirm.text
+    assert late_confirm.json()["code"] == "user_macro_present"
+    assert len(w.cortex.events("insight.pinned")) == pinned
+
+    # GET /pins: listed, headline withheld (its stored text is no longer trusted).
+    listed = w.pins()
+    pins = listed.json()["pins"]
+    assert len(pins) == 1 and pins[0]["asset_id"] == asset_id
+    assert pins[0]["headline"] is None and pins[0]["headline_withheld"] == "user_macro_present"
+
+    # Replay: ABSTAIN by name, zero submits, never an "Unchanged" or changed headline.
+    res = w.replay(asset_id)
+    assert res.status_code == 200, res.text
+    _macro_refused_envelope(res.json()["envelope"])
+    assert res.json()["verdict"] == "refused"
+    assert res.json()["proof"]["code"] == "user_macro_present"
+    assert res.json()["proof"]["result_hash"] is None
+    assert w.cortex.events("insight.replayed")[-1].payload["verdict"] == "refused"
+
+    assert len(w.cortex.submits) == before  # nothing submitted after the macro
+    for body in (ran.text, again.text, late_confirm.text, listed.text, res.text):
+        for label in _SHADOW_LEAKS:
+            assert label not in body
+
+    # Control: the macro dropped, the same pin replays certified on the digits.
+    _update(wh, f'DROP MACRO "{fn}"')
+    ok = w.replay(asset_id)
+    assert ok.status_code == 200, ok.text
+    env = ok.json()["envelope"]
+    assert env["badge"] == "L0_CERTIFIED"
+    assert env["text"].startswith("Unchanged since steward approval on ")
+    assert env["text"].endswith(": " + _SHADOW_CLEAN)
+    assert_envelope_valid(env)
+    assert w.pins().json()["pins"][0]["headline"] == _SHADOW_CLEAN
+
+
+def test_a_macro_that_appears_mid_replay_is_refused(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check is read again after the replay's submits: no verdict is served."""
+    asset_id, _pre, _ = _pin(world)
+    real = ip.user_function_refusal
+    seen: list[str | None] = []
+
+    def flips(warehouse: Path) -> str | None:
+        got = real(warehouse) if not seen else "user_macro_present"
+        seen.append(got)
+        return got
+
+    monkeypatch.setattr(ip, "user_function_refusal", flips)
+    before = len(world.cortex.submits)
+    res = world.replay(asset_id)
+    assert seen == [None, "user_macro_present"]
+    assert len(world.cortex.submits) > before  # the replay ran ...
+    assert res.status_code == 200, res.text
+    _macro_refused_envelope(res.json()["envelope"])  # ... and served nothing
+    assert res.json()["verdict"] == "refused"
+    for label in ("North", "South", "86.4"):
+        assert label not in res.text

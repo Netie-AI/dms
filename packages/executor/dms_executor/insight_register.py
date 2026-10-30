@@ -547,7 +547,15 @@ def _pii_hit(loaded: Any, obj: str, attr: str, wh: Path) -> bool:
 
 
 def _headline_withheld(loaded: Any, pin: Mapping[str, Any], wh: Path) -> str | None:
-    """Why a stored headline (it names labels) may not be listed now, or None."""
+    """Why a stored headline (it names labels) may not be listed now, or None.
+
+    A warehouse with any user function or macro withholds every headline: the
+    PII walker below cannot see through a macro that shadows a builtin
+    (INS-PROOF-01 verify round 10), so it cannot clear a label.
+    """
+    macro = ip.user_function_refusal(wh)
+    if macro is not None:
+        return macro
     if loaded is None:
         return "ontology_unverified"
     dim = _dimension_of(pin)
@@ -650,6 +658,19 @@ def _infra_code(run: ip.InsightRun) -> str | None:
     return None
 
 
+#: Whole-run refusals of the warehouse itself (INS-PROOF-01 verify round 10).
+WAREHOUSE_CODES = ("user_macro_present", "function_catalog_unreadable")
+
+
+def _warehouse_code(run: ip.InsightRun) -> str | None:
+    """The run-level refusal behind an empty re-prove: a user macro on the warehouse."""
+    for entry in run.refused:
+        code = str(entry.get("code") or "")
+        if entry.get("candidate") == "warehouse" and code in WAREHOUSE_CODES:
+            return code
+    return None
+
+
 # --------------------------------------------------------------------------
 # preview and confirm
 # --------------------------------------------------------------------------
@@ -668,7 +689,7 @@ def preview_pin(executor: Any, *, space_id: str | None, insight_id: str) -> dict
         return _fail("insight_not_found")
     run = _reprove(executor, space_id, insight_id)
     if not run.proven:
-        return _fail(_infra_code(run) or "insight_not_found")
+        return _fail(_infra_code(run) or _warehouse_code(run) or "insight_not_found")
     p = run.proven[0]
     expires = _clock() + timedelta(seconds=TOKEN_TTL_S)
     token = _mint(_Token(
@@ -704,6 +725,10 @@ def confirm_pin(
             # Cortex, not the data: say so, and let the steward retry this token.
             _give_back(raw_token, tok)
             return _fail(infra)
+        macro = _warehouse_code(run)
+        if macro is not None:
+            # The warehouse, not the preview: nothing is pinned, the token is spent.
+            return _fail(macro)
         return _fail("stale_preview", shown_result_hash=tok.result_hash,
                      current_result_hash=None)
     p = run.proven[0]
@@ -961,6 +986,11 @@ def _execute(executor: Any, pin: Mapping[str, Any]) -> _Replayed:
     definition = json.loads(pin["definition_json"])
     measure = str(pin["measure"])
 
+    # INS-PROOF-01 verify round 10: a user macro can shadow a builtin the pinned
+    # SQL or a view under it calls. Before verify and before any submit.
+    macro = ip.user_function_refusal(wh)
+    if macro is not None:
+        return _refused(pin, macro)
     loaded = load_verified_ontology(wh)
     if loaded is None or cached_verify_violations(loaded) != []:
         return _refused(pin, "ontology_unverified")
@@ -1045,6 +1075,11 @@ def _execute(executor: Any, pin: Mapping[str, Any]) -> _Replayed:
         after = ip._read_marks(_marks, wh, tables)
     finally:
         trace = executed_trace.take()
+    # Read again after the submits: a macro that appeared mid-replay may have
+    # resolved the rows just returned, so no verdict is served from them.
+    macro = ip.user_function_refusal(wh)
+    if macro is not None:
+        return _refused(pin, macro, trace=trace)
 
     values = [r["value"] for r in run1]
     if not values or any(not ip._finite(v) for v in values):
