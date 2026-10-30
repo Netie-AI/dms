@@ -46,9 +46,12 @@ from dms_executor.manifest import ManifestMinter, SessionAcl
 _FIXTURE = Path(__file__).resolve().parents[0] / "fixtures" / "c_loop_b" / "flag_off_main.json"
 _BASELINE = "ce08153c7f74418db33a38c0372d675e567d7040"
 # Main 57d85c52 fixture. Swapping the live checker hash back to this value
-# reproduces that file byte for byte. The grant check does not own the stamp.
+# reproduces that file byte for byte, except the rows of a top-level ORDER BY,
+# which GOLD-LEAK-01 (66b26c2) put in engine order. Before that reorder the
+# swapped file hashed to b3c261a76b63726f4e3f57eb18595fb863cdda58c94e065c9343edc93e247975.
+# The grant check does not own the stamp.
 _MAIN_CHECKER = "5d5a8179d2938cfe57d30ebda7004e400ea86653aeba391244c252d7f1281d61"
-_MAIN_FIXTURE_SHA = "b3c261a76b63726f4e3f57eb18595fb863cdda58c94e065c9343edc93e247975"
+_MAIN_FIXTURE_SHA = "3aac12460b497d22b9d988d91841871e871f5cd51c9d1a8181ae12827650d5bd"
 _CHECKER_FIELD = "served_check_shadow.checker_version"
 _SQL = "SELECT location_code FROM locations WHERE is_cold_storage = TRUE"
 _CLOCK = {

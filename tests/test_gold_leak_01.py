@@ -107,10 +107,18 @@ def _serve(
             body = res.json()
             assert isinstance(body, dict)
             assert_envelope_valid(body)
-            out[row["id"]] = _mask(body)
+            out[row["id"]] = _mask_offer_token(_mask(body))
     finally:
         exe.close()
     return out
+
+
+def _mask_offer_token(env: dict[str, Any]) -> dict[str, Any]:
+    """A reconfirm offer token is minted per ask. Every other offer field stays compared."""
+    offer = env.get("reconfirm")
+    if isinstance(offer, dict) and "token" in offer:
+        return {**env, "reconfirm": {**offer, "token": "<token>"}}
+    return env
 
 
 def _plant(text: str) -> str:
