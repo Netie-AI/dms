@@ -19,6 +19,7 @@ from cortex_client.models import AskRequest, AskResponse, LedgerAppendRequest, L
 from cortex_contract.execution import Manifest, QueryResult
 from dms_executor import Executor
 from dms_executor.ai_first import NO_MODEL_SQL, ai_first_enabled
+from dms_executor.demo_pack import SPEND_BY_COUNTRY_Q
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.generative_ask import _submit_validated
 from dms_executor.manifest import ManifestMinter, SessionAcl
@@ -27,6 +28,9 @@ from dms_executor.route_stamp import ROUTE_COMPILE
 
 FINANCE = "cccccccc-cccc-cccc-cccc-cccccccccccc"
 SKU_Q = "How many SKUs do we have in inventory?"
+# A product pack phrase (in-module PACK_METRICS). GOLD-LEAK-01 removed the
+# scoring-fixture phrases such as SKU_Q from the pack.
+PACK_Q = SPEND_BY_COUNTRY_Q
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -116,7 +120,7 @@ def test_pack_phrase_still_serves_l1_when_off(
 ) -> None:
     monkeypatch.delenv("DMS_AI_FIRST", raising=False)
     cortex = _Spoof()
-    env = _ask(tmp_path, cortex)
+    env = _ask(tmp_path, cortex, PACK_Q)
     assert_envelope_valid(env)
     assert env["badge"] == "L1_GOVERNED_METRIC"
     assert env["abstained"] is False
@@ -129,7 +133,7 @@ def test_pack_sql_is_an_example_and_not_the_answer(
 ) -> None:
     monkeypatch.setenv("DMS_AI_FIRST", "1")
     cortex = _Spoof()
-    env = _ask(tmp_path, cortex)
+    env = _ask(tmp_path, cortex, PACK_Q)
     assert_envelope_valid(env)
     assert env["abstained"] is True
     assert env["badge"] == "ABSTAIN"
