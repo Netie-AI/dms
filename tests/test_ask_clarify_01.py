@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -64,6 +65,13 @@ def _minter() -> ManifestMinter:
     return minter
 
 
+def _served_sql(question: str) -> str:
+    """SQL the stub Cortex says it ran. It reads the qx table the question names,
+    since an answer whose SQL reads no granted relation abstains (GRANT-STRUCT-01)."""
+    found = re.search(r"qx([a-z]+)771", question)
+    return f"SELECT 4 AS n FROM qx{found.group(1) if found else 'alpha'}_fact"
+
+
 @dataclass
 class _Cortex:
     computes: list[str] = field(default_factory=list)
@@ -86,7 +94,7 @@ class _Cortex:
         return AskResponse(
             answer="qx synthetic total is 4.",
             badge="certified",
-            sql_used="SELECT 4",
+            sql_used=_served_sql(req.question),
             rows=[{"n": 4}],
             assumptions="fixture",
             audit_id="aud_clarify",
@@ -654,9 +662,9 @@ def test_free_text_outside_options_abstains(wh: Path) -> None:
         exe.close()
 
 
-_MAIN_SHA = "57d85c529aa363825aaa566f12b8822fd76a4215"
+_MAIN_SHA = "1411323300cbec93d549b6bd991c70cfef9af3bc"
 _REPO = Path(__file__).resolve().parents[1]
-_MAIN_TREE = Path("/tmp/dms-57d85c52")
+_MAIN_TREE = Path("/tmp/dms-14113233")
 
 
 def _letter_name() -> str:
@@ -801,6 +809,7 @@ for rel in (
     "packages/cortex_client",
     "packages/executor",
     "packages/ledger",
+    "packages/ao_vendor",
 ):
     sys.path.insert(0, str(root / rel))
 os.environ.pop("DMS_ASK_CLARIFY", None)
@@ -831,10 +840,12 @@ class _Cortex:
     def ledger_append(self, req):
         return LedgerAppendResponse(entry_id="led_clarify", hash="hash_clarify")
     def ask(self, req):
+        import re
+        found = re.search(r"qx([a-z]+)771", req.question)
         return AskResponse(
             answer="qx synthetic total is 4.",
             badge="certified",
-            sql_used="SELECT 4",
+            sql_used="SELECT 4 AS n FROM qx" + (found.group(1) if found else "alpha") + "_fact",
             rows=[{"n": 4}],
             assumptions="fixture",
             audit_id="aud_clarify",
@@ -934,7 +945,7 @@ def test_ungranted_name_absent_from_ask_http(
     """Re-ask of a random ungranted table. The name is not in the HTTP body.
 
     Flag on: it may show up only on the WARNING pipeline_failure line.
-    Flag off: the ask body matches main 57d85c52 once as_of is masked.
+    Flag off: the ask body matches main 14113233 once as_of is masked.
     """
     name = _letter_name()
     _hide_table(wh, name)
