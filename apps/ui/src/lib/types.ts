@@ -98,6 +98,17 @@ export type AnswerEnvelope = {
   options?: { id: string; label: string; binding?: Record<string, unknown> }[];
   clarify_prompt_tokens?: number;
   clarify_completion_tokens?: number;
+  /** Lane that served this answer. "document" is a Cortex answer cited from
+   *  the Space's documents: no SQL ran. */
+  route?: string | null;
+  /** Set when the ladder ended without a checked answer and the user can confirm. */
+  reconfirm?: {
+    reason_code: string;
+    reason_text: string;
+    suggested_question: string;
+    token: string;
+    definition?: string;
+  } | null;
 };
 
 export type SpaceSummary = {
