@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
-import { ResultView, type StudioAskEnvelope } from "@/components/studio/ResultView";
 import { SqlSourcePanel } from "@/components/SqlSourcePanel";
+import { ResultView, type StudioAskEnvelope } from "@/components/studio/ResultView";
 import { DataSelector } from "@/components/studio/DataSelector";
 import { useApp } from "@/context/AppContext";
 import {
@@ -579,7 +579,6 @@ export function StudioPage() {
         }
       />
       <ResultView envelope={studioEnvelope} />
-
 
       <div className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4">
         <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
