@@ -135,6 +135,23 @@ export type AnswerEnvelope = {
   sell_checks?: string[];
   sell_row_cap?: number;
   chart_spec?: unknown;
+  /** UX-GRANT-DATA-01. Absent when DMS_GRANT_ASKBACK is off. */
+  grant_askback?: GrantAskback | null;
+};
+
+export type GrantAskback = {
+  kind?: string;
+  text: string;
+  formula?: string;
+  sql_preview?: string;
+  actions: { id: string; label: string }[];
+  picks?: { name: string }[];
+  token?: string;
+  table?: string;
+  column?: string;
+  source?: string;
+  can_grant?: boolean;
+  served?: boolean;
 };
 
 export type SpaceSummary = {
