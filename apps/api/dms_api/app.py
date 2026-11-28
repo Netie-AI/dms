@@ -14,6 +14,7 @@ from dms_core.control_plane.ask_audit import (
     PostgresAskAuditStore,
 )
 from dms_core.governance import enabled as gov_enabled
+from dms_core.scim import enabled as scim_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from dms_core.skills.flag import enabled as skills_enabled
 from dms_core.skills.web_insight import enabled as web_insight_enabled
@@ -313,6 +314,14 @@ def create_app() -> FastAPI:
         app.include_router(gov.router)
     if webhooks.enabled():
         app.include_router(webhooks.router)
+    if scim_enabled():
+        from dms_core.scim.store import get_store
+
+        from dms_api.routes import scim
+
+        get_store().bind(settings.database_url, settings.dms_tenant_id)
+        app.include_router(scim.router)
+        app.include_router(scim.admin)
     return app
 
 
