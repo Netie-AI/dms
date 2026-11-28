@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useApp } from "@/context/AppContext";
+import { FeedbackReviewList } from "@/components/FeedbackLoop";
 import {
   describeApiError,
   fetchAmendProposals,
@@ -121,6 +122,7 @@ export function AmendPage() {
           </li>
         ))}
       </ul>
+      <FeedbackReviewList />
     </div>
   );
 }
