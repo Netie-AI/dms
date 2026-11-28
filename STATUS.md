@@ -22,6 +22,7 @@ STUB at `da8b2d9` and `139b010`, `grade52 --main`, base `a7c0ce4f`. In-process r
 | DMS_SCALE_MISS=1 | correct=43 wrong=0 reconfirm=5 | ai=0 rule=43 L1=23 compile=20 | ai_share=0/43 wrong=0 |
 | DMS_ASKBACK_SPECIFIC=1 | correct=43 wrong=0 reconfirm=5 | ai=0 rule=43 L1=23 compile=20 | ai_share=0/43 wrong=0 |
 | DMS_MEASURE_FROM_SCHEMA=1 | correct=43 wrong=0 reconfirm=5 | ai=0 rule=43 L1=23 compile=20 | ai_share=0/43 wrong=0 |
+| DMS_GRANT_ASKBACK=1 (#606, base 77fcad3) | correct=43 wrong=0 reconfirm=5 abstain=0 | ai=0 rule=43 | ai_share=0/43 wrong=0; scope-miss card has no rows, grant needs a steward allow |
 | DMS_AI_FIRST=1 | correct=0 wrong=0 reconfirm=48 | ai=0 rule=0 | ai_share=0/0 wrong=0 |
 | DMS_AI_FLOOR=1 or DMS_SELL_PROFILE=1 | correct=0 wrong=0 reconfirm=52 | ai=0 rule=0 | ai_share=0/0 wrong=0 stub median_ms=62 |
 Flag off and on: refusal_ok=4, refusal_wrong=0, abstain=0, wrong_ub95=6.7%, coverage 43/43. Flag on moves the five empty cards to clarify=5. Pack H and armed grade52 not measured. Not PASS.
