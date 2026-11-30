@@ -71,7 +71,7 @@ All engines land in DuckDB bronze and every answer runs there (extract-only, DR-
 
 1. **Create the tenant Space** only after the tenant row from section 0 exists. `POST /v1/spaces` with the company name. A missing tenant is HTTP 409 `tenant_not_provisioned`, not a 500, and nothing is written. Record the `space_id` in the tenant sheet.
 2. **Credential custody**:
-   - Preferred: the customer's DBA puts the read-only password into the tenant's OpenVault. DMS receives an OpenVault credential reference through `POST /v1/connect/sources` (flag `DMS_CONNECT_API`; the connect book is process memory today, so re-connect after a restart). A raw secret in that body is rejected.
+   - Preferred: the customer's DBA puts the read-only password into the tenant's OpenVault. DMS receives an OpenVault credential reference through `POST /v1/connect/sources` (flag `DMS_CONNECT_API`; with `DMS_CONNECT_V2` on, the connection and its grants persist in Postgres; without it they are process memory and you re-connect after a restart). A raw secret in that body is rejected.
    - Fallback: `POST /v1/studio/sources/sql` with `{kind, host, port, database, user, password, tables?, max_rows?, space_id}`. The password is used once and is not stored. Type it through a secure prompt or `FDE_SOURCE_PASSWORD`, never in chat, a ticket or a shell history.
 3. **Pull**: name the tables the steward wants (`tables`). Leave `max_rows` at the default (500k) unless you have sized it. Read the receipt:
    - `truncated: true`: the lake is not the source. Raise `max_rows` for that table, or agree a filtered extract, before any accuracy claim.

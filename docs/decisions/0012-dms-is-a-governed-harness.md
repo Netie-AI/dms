@@ -70,6 +70,7 @@ From a read-only audit of the ask and Create paths. Line numbers are at `d7fcee1
 | AI floor, schema, examples, definitions | `ai_floor.py`, `ai_floor_direct.py`, `schema_context.py`, `ground_defs.py`, `space_knowledge.py` | off | N | default on with the flip |
 | AI floor tool call in prompt text (checked) | `ai_floor.py:56-74, 388-395` | off | degraded N | provider-native tool use through OpenVault (cross-repo) |
 | Create plain path drops `create_prompts/v1.json` and tools | `create_generator.py:298-339` | `DMS_CREATE_OV_TOOLS` off | degraded N | tools and provider Skills on |
+| DMS reads provider keys (checked) | `create_generator.py:800-806` `_cursor_key` (`CURSOR_API_KEY`, env then secrets port, `cursor_api` generator), `cca/proposer.py:281` (`ANTHROPIC_API_KEY`) | on when those paths run | breaks rule 14 | route both through OpenVault by role (cross-repo) |
 | Create page-count regex and DMS renderer | `create_files.py:27-29, 82-187` | on (Create off) | H, minor | the model and the provider file Skills decide |
 | Grants, read-only, EXPLAIN, untyped numeric, join verify, PII and ungranted scrubs, compliance gate | `generative_ask.py:804-912`, `__init__.py:1156-1201, 1319-1364`, `routes/chat.py:343-401` | on | S | keep |
 
