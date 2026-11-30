@@ -2,6 +2,8 @@
 
 Audience: the Netie forward-deployed team. Goal: take a company from "here is our database" to measured, governed answers, and hand over a monitored tenant. Every step names the route or script it uses on main and what "done" means. Where main has no route yet, this page says so instead of inventing one.
 
+Start with [README.md](README.md): what the engagement builds, the agent you open (Claude Code with `/fde-deploy` and `/fde-ontologise`), and who may do what. This page is the step reference those skills follow.
+
 Companion pieces:
 - `scripts/verify/fde_scenarios.py` and `tests/fde_scenarios/` (FDE-SCENARIOS-01): five practice companies on four engines. Rehearse here before touching a customer.
 - `scripts/verify/fde_land.py` (FDE-LAND-01, #506): walks connect, ontology and ask with receipts against one warehouse.
@@ -9,7 +11,8 @@ Companion pieces:
 
 House rules that apply on every engagement:
 - **WRONG = 0.** A confident wrong number is the only unrecoverable failure. Abstain, or reconfirm-by-Yes, is fine.
-- **No hand-written word or phrase rules** to make a question pass. Tune with data: verified examples, ontology, and the model choice in OpenVault.
+- **Build context, never answers** (DR-0012). No hand-written word or phrase rules, SQL templates or special cases to make a question pass. Tune with data: verified examples, ontology descriptions, steward definitions, and the model choice in OpenVault.
+- **What the customer gets today.** Main still serves from rule lanes by default (`DMS_RULES_LEGACY` on, AI floor off; DR-0012). Measure the tenant pack on the flag set you actually ship, and record it.
 - **Never claim a PASS you did not measure.** Every number in a handover comes from a run artifact.
 - **Flags default off.** Turn on per tenant and write down which flags you turned on.
 - **Model routing lives only in OpenVault.**

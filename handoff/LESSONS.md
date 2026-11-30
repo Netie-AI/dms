@@ -73,3 +73,18 @@ a test, a CI gate, or a RULES line).
 - Fix folded in: RULES.md (verify live) and this lesson: before reporting a service as
   deployed, read the live process SHA, a health endpoint, and one test call. A merge
   commit is not a deploy.
+
+## 2026-11-30 - Months of tickets built the answer instead of the harness
+
+- What went wrong: The default ask path answers from rule lanes (L1 phrase pack, compile
+  lanes, question-word gates, a templated answer text). On the stub 52 every served answer
+  was rule-made (ai=0 rule=43), while the AI floor stayed off. The founder called it wrong
+  everywhere.
+- Root cause: Tickets were judged by whether a question passed on the 52, so a rule that
+  made one question pass looked like progress. The law said "no word rules" but not "no
+  hand-built answers", so compile lanes, ladders and gates kept landing.
+- Fix folded in: DR-0012 and CLAUDE.md "Product frame": DMS builds context, prompts,
+  tools, limits, the judge and surfaces only. docs/PROMPT_GUIDE.md section 1 and section 9
+  give every writer and reviewer one question: is this context, a tool, a limit or a
+  check, or does it write the answer? The same line is in RULES.md, .cursorrules and
+  .cursor/agents/. Retirements are measured one flag per PR (DR-0012 decision 4).

@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - DR-0012: DMS is a governed harness; prompt guide; FDE agent kit
+
+- **Frame.** Founder direction recorded in `docs/decisions/0012-dms-is-a-governed-harness.md`: the model reasons and writes the SQL and the answer; DMS builds context, prompts, tools, limits, the judge and the surfaces. CLAUDE.md gains a "Product frame" section and rule 15 is reworded to match. `handoff/RULES.md`, `.cursorrules` and `.cursor/agents/` carry the same frame. Appendix A inventories the hand-built mechanisms still on by default at `d7fcee1`. Q1 to Q4 are open for the founder. PRD ledger row F-TBD-19 is proposed.
+- **Prompt guide.** `docs/PROMPT_GUIDE.md`: the shape, wording, request settings, tools, judge, skills and measurement for every DMS prompt, with a review checklist, sourced from Anthropic's official docs.
+- **FDE.** `docs/fde/README.md` and the Claude Code project skills `.claude/skills/fde-deploy` and `.claude/skills/fde-ontologise`. They drive the existing kit and routes and stop at every human gate.
+- **Code.** None. No flag, no default, no route changed. Stub 52 not run (docs only). Not PASS.
+
 ## 2026-11-28 - DMS-GOV-01: manager governance console behind DMS_GOV_CONSOLE
 
 - **Flag.** `DMS_GOV_CONSOLE` defaults off. Only the exact digit 1 turns it on. `true`, `yes`, `on`, and a padded ` 1 ` stay off. Off, `/v1/gov` is not mounted and the ask, ingest, and connect handlers return the same result they returned before.
