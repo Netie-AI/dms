@@ -170,9 +170,7 @@ def test_300_tables_retrieve_the_three_and_stay_under_budget(
     assert "TOKENS join before=" in captured.out
 
 
-HARBOR_CATALOG = (
-    Path(__file__).resolve().parents[1] / "docs" / "demo" / "harborline_catalog.json"
-)
+HARBOR_CATALOG = Path(__file__).resolve().parents[1] / "docs" / "demo" / "harborline_catalog.json"
 # Ranker at 480 before this packer. Measured on the Harborline catalog and the
 # 300-table catalog: the prompt was a header-only SCHEMA (schema_context.py
 # replaced the fitted text once table descriptions overflowed).
@@ -317,9 +315,7 @@ def _seed(path: Path) -> None:
             "FOREIGN KEY (left_key) REFERENCES fact_revenue(rev_id), "
             "FOREIGN KEY (right_key) REFERENCES dim_account(acct_id))"
         )
-        con.execute(
-            "INSERT INTO dim_account VALUES (1, 'north', 'acme'), (2, 'south', 'beta')"
-        )
+        con.execute("INSERT INTO dim_account VALUES (1, 'north', 'acme'), (2, 'south', 'beta')")
         con.execute(
             "INSERT INTO fact_revenue VALUES "
             "(1, DATE '2024-01-01', 10), (2, DATE '2024-02-01', 20), "
@@ -391,9 +387,7 @@ def _totals(rows: list[dict[str, Any]]) -> dict[str, int]:
     return found
 
 
-def test_aggregate_runs_in_the_database(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_aggregate_runs_in_the_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DMS_AI_FLOOR", "1")
     monkeypatch.setenv("DMS_BIG_SCHEMA", "1")
     db = tmp_path / "big.duckdb"
@@ -430,7 +424,7 @@ def test_retry_on_a_bad_column_sends_the_error_and_schema_only(
     assert len(prompts) == 2
     assert "explain:" in prompts[1]
     assert "fact_revenue" in prompts[1]
-    assert "repair_schema:" in prompts[1]
+    assert "<repair_schema>" in prompts[1]
     assert SENTINEL not in prompts[0]
     assert SENTINEL not in prompts[1]
     assert "route_hint" not in prompts[1]
@@ -479,9 +473,7 @@ def test_row_cap_limits_what_the_ui_receives(
     assert SENTINEL not in prompts[0]
 
 
-def test_flag_off_does_not_cap_or_instruct(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_flag_off_does_not_cap_or_instruct(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DMS_AI_FLOOR", "1")
     monkeypatch.delenv("DMS_BIG_SCHEMA", raising=False)
     db = tmp_path / "off.duckdb"
@@ -518,9 +510,7 @@ def test_flag_off_does_not_cap_or_instruct(
     assert "Push filters, joins, and aggregates" not in prompts[0]
 
 
-def test_steps_stream_the_picked_tables(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_steps_stream_the_picked_tables(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from dms_core.ask_stream import bind_ask, clear_asks, finish_ask, public_event, wait_events
 
     monkeypatch.setenv("DMS_AI_FLOOR", "1")
@@ -552,3 +542,215 @@ def test_steps_stream_the_picked_tables(
         {"stage": "run", "t_ms": 1, "status": "started", "detail": "running on database"}
     )
     assert kept["detail"] == "running on database"
+
+
+# --- Wide schema on a real database: the Harborline company, 50 tables ---
+
+_ROOT = Path(__file__).resolve().parents[1]
+_SEED = _ROOT / "scripts" / "demo" / "seed_company.py"
+_GOLD = _ROOT / "tests" / "demo" / "gold.json"
+_HARBOR_SPACE = "harborline-wide-space"
+
+
+def _harbor_catalog() -> dict[str, Any]:
+    loaded = json.loads(HARBOR_CATALOG.read_text(encoding="utf-8"))
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _harbor_grants() -> set[str]:
+    names = [str(item["name"]) for item in _harbor_catalog()["datasets"]]
+    assert len(names) == 50
+    return {f"harborline.{name}" for name in names}
+
+
+def _with_descriptions(plain: dict[str, Any]) -> dict[str, Any]:
+    """The database catalog plus the connector descriptions and joins.
+
+    ``read_catalog`` reads names, types, and keys. A connector or a stored
+    index adds descriptions. Those are what pushed a 480 render over its cap.
+    """
+    catalog = _harbor_catalog()
+    by_name = {str(item["name"]): item for item in catalog["datasets"]}
+    datasets: list[dict[str, Any]] = []
+    for item in plain["datasets"]:
+        bare = str(item["name"]).rsplit(".", 1)[-1]
+        source = by_name.get(bare, {})
+        notes = {str(col["name"]): col for col in source.get("columns") or []}
+        columns = []
+        for col in item.get("columns") or []:
+            extra = notes.get(str(col.get("name")), {})
+            columns.append({**col, "description": str(extra.get("description") or "")})
+        datasets.append(
+            {**item, "description": str(source.get("description") or ""), "columns": columns}
+        )
+    relationships = [
+        {
+            **rel,
+            "from": f"harborline.{rel['from']}",
+            "to": f"harborline.{rel['to']}",
+        }
+        for rel in catalog.get("relationships") or []
+    ]
+    return {**plain, "datasets": datasets, "relationships": relationships}
+
+
+def _schema_block(prompt: str) -> str:
+    head, tail = "<schema>", "</schema>"
+    assert head in prompt and tail in prompt
+    return prompt.split(head, 1)[1].split(tail, 1)[0].strip()
+
+
+@pytest.fixture(scope="module")
+def harborline_db(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """``seed_company.py --scale small`` into a temp DuckDB. Built once."""
+    import subprocess
+    import sys
+
+    db = tmp_path_factory.mktemp("harborline") / "harborline-small.duckdb"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(_SEED),
+            "--scale",
+            "small",
+            "--seed",
+            "20261128",
+            "--duckdb",
+            str(db),
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr[-4000:] + proc.stdout[-2000:]
+    assert "tables=50" in proc.stdout
+    return db
+
+
+def test_wide_duckdb_schema_is_never_empty(harborline_db: Path) -> None:
+    """Every budget, with and without descriptions, names tables. Never a bare SCHEMA."""
+    from dms_executor.schema_context import read_catalog
+
+    reset_openvault_context()
+    grants = _harbor_grants()
+    _fingerprint, plain = read_catalog(harborline_db, grants, "duckdb")
+    assert len(plain["datasets"]) == 50
+    described = _with_descriptions(plain)
+    for _label, question, needed in _HARBOR_Q:
+        for schema in (plain, described):
+            for budget in (None, 480, 40):
+                if budget is None:
+                    got = build_schema_context(question, schema, grantable=grants)
+                else:
+                    got = build_schema_context(
+                        question, schema, grantable=grants, max_tokens=budget
+                    )
+                assert not schema_context_is_empty(got.prompt), (question, budget)
+                assert "harborline." in got.prompt
+        wide = build_schema_context(question, described, grantable=grants)
+        assert _hits(wide.prompt, needed) == len(needed), question
+        assert "description=" in wide.prompt
+    reset_openvault_context()
+
+
+def test_wide_duckdb_generate_context_carries_a_schema(
+    harborline_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Insights catalog gets a schema on the 50-table lake, not none."""
+    from cortex_client.insights import SCHEMA_CONTEXT_FIELD
+    from dms_executor.schema_context import prepare_generate_context
+
+    monkeypatch.setenv("DMS_SCHEMA_CONTEXT", "1")
+    reset_openvault_context()
+    ctx = prepare_generate_context(
+        {},
+        question="which supplier has a late delivery problem",
+        serving=harborline_db,
+        grantable=_harbor_grants(),
+        dialect="duckdb",
+        space_id=_HARBOR_SPACE,
+    )
+    prompt = ctx.get(SCHEMA_CONTEXT_FIELD)
+    assert isinstance(prompt, str)
+    assert not schema_context_is_empty(prompt)
+    assert "harborline." in prompt
+
+
+def test_wide_duckdb_direct_floor_schema_is_never_empty(harborline_db: Path) -> None:
+    """The direct floor describe: a table wider than the budget still goes."""
+    from dms_executor.ai_floor_direct import DEFAULT_SCHEMA_CHARS, Db, describe
+
+    grant = {item.lower() for item in _harbor_grants()}
+    question = "Which eight suppliers had the highest late-delivery rate in 2025?"
+    db = Db(harborline_db)
+    try:
+        schema, chosen, total = describe(db, question, grant, DEFAULT_SCHEMA_CHARS)
+        assert total == 50
+        assert chosen and schema.strip()
+        assert "inbound_receipts" in schema
+        tight, picked, _total = describe(db, question, grant, 1)
+    finally:
+        db.close()
+    assert len(picked) == 1
+    assert tight.strip()
+    assert picked[0] in tight
+
+
+@pytest.mark.parametrize("big", ["", "1"])
+def test_wide_duckdb_floor_sends_a_schema_and_serves_the_rows(
+    harborline_db: Path, monkeypatch: pytest.MonkeyPatch, big: str
+) -> None:
+    """Flag off and on: the model sees tables, and the answer is the database rows."""
+    from dms_executor.sql_loop import run_readonly
+
+    monkeypatch.setenv("DMS_AI_FLOOR", "1")
+    if big:
+        monkeypatch.setenv("DMS_BIG_SCHEMA", big)
+    else:
+        monkeypatch.delenv("DMS_BIG_SCHEMA", raising=False)
+    reset_openvault_context()
+    gold = json.loads(_GOLD.read_text(encoding="utf-8"))
+    item = next(row for row in gold["questions"] if row["id"] == "q04")
+    question, gold_sql = str(item["buyer"]), str(item["sql"])
+    expected, err = run_readonly(gold_sql, harborline_db)
+    assert err is None and expected
+    prompts: list[str] = []
+
+    def compute(catalog: dict[str, Any]) -> dict[str, Any]:
+        prompts.append(str(catalog.get("sql_vote_prompt") or ""))
+        return {
+            "query_sql": gold_sql,
+            "served_model": "ov-routed",
+            "served_provider": "openvault",
+        }
+
+    def submit(sql: str) -> QueryResult:
+        rows, failed = run_readonly(sql, harborline_db)
+        if failed:
+            return QueryResult(ok=False, status="error", run_id="run_wide", error=failed)
+        return QueryResult(ok=True, status="ok", run_id="run_wide", output={"rows": rows or []})
+
+    env = run_floor(
+        question,
+        compute=compute,
+        submit=submit,
+        ledger_append=lambda _payload: _Led(),
+        warehouse=harborline_db,
+        grantable=_harbor_grants(),
+        dialect="duckdb",
+        space_id=_HARBOR_SPACE,
+        session_id="ses_wide",
+    )
+    assert prompts
+    schema = _schema_block(prompts[0])
+    assert schema
+    assert not schema_context_is_empty(schema)
+    assert "inbound_receipts" in schema
+    assert "suppliers" in schema
+    assert_envelope_valid(env)
+    assert env["abstained"] is False
+    codes = [str(row["supplier_code"]) for row in env["rows"]]
+    assert codes == [str(row["supplier_code"]) for row in expected]
+    assert codes[0] == "SUP-KELSO"
+    assert "SUP-KELSO" in str(env.get("text") or "")
+    assert ("big_schema" in env) is bool(big)

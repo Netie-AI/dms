@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -12,19 +13,24 @@ from dms_core.control_plane.ask_audit import (
     InMemoryAskAuditStore,
     PostgresAskAuditStore,
 )
+from dms_core.signing.flag import enabled as sign_enabled
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from dms_api.auth_sso import AuthRequiredMiddleware, load_bootstrap, set_secret_loader
+from dms_api.auth_sso import enabled as sso_enabled
 from dms_api.middleware_actor import RejectIdentityHeadersMiddleware
 from dms_api.migrate import run_migrations
 from dms_api.routes import (
     admin,
     amend,
     audit,
+    auth_sso,
     chat,
     connect,
+    features,
     freeroute,
     health,
     insight_proof,
@@ -34,6 +40,7 @@ from dms_api.routes import (
     ontology,
     ping,
     pipelines,
+    ready,
     runs,
     semantic_import,
     space_bench,
@@ -41,6 +48,7 @@ from dms_api.routes import (
     studio,
     studio_adjust,
     studio_chat,
+    studio_create,
     studio_knowledge,
     studio_sql_bind,
     trust,
@@ -142,6 +150,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         bind_ontology_store(settings.database_url, str(settings.dms_tenant_id))
     app.state.ask_audit_store = _build_ask_audit_store(settings, binding)
+    if sso_enabled():
+        from dms_api.tenant_scope import scope_stores
+
+        scope_stores(app, settings.dms_tenant_id)
     cortex = CortexClient(
         settings.cortex_url,
         timeout=settings.cortex_timeout_seconds,
@@ -174,6 +186,16 @@ def create_app() -> FastAPI:
     app.state.ask_audit_store = InMemoryAskAuditStore()
     app.state.cortex = None
     app.state.ask_service = build_ask_service(None)
+    if sso_enabled():
+        from dms_api.tenant_scope import scope_stores
+        from dms_api.wiring import load_vault_secret
+
+        scope_stores(app, settings.dms_tenant_id)
+        set_secret_loader(load_vault_secret)
+        load_bootstrap()
+        # Added before the identity-header middleware so that middleware stays
+        # outermost: a client header is still a 400, not a 401.
+        app.add_middleware(AuthRequiredMiddleware)
     origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
@@ -197,6 +219,9 @@ def create_app() -> FastAPI:
     install_tenant_errors(app)
 
     app.include_router(health.router, tags=["health"])
+    app.include_router(features.router)
+    if sso_enabled():
+        app.include_router(auth_sso.router)
     app.include_router(ping.router, tags=["skeleton"])
     app.include_router(spaces.router)
     app.include_router(chat.router)
@@ -226,15 +251,40 @@ def create_app() -> FastAPI:
     app.include_router(studio_adjust.status_router)
     if studio_adjust.enabled():
         app.include_router(studio_adjust.router)
+    app.include_router(studio_create.status_router)
+    if studio_create.enabled():
+        app.include_router(studio_create.router)
     if studio_sql_bind.enabled():
         app.include_router(studio_sql_bind.router)
+    if ready.mount_enabled():
+        app.include_router(ready.router)
     if semantic_import.enabled():
         app.include_router(semantic_import.router)
     if studio_knowledge.enabled():
         app.include_router(studio_knowledge.router)
     if space_bench.enabled():
         app.include_router(space_bench.router)
+    if sign_enabled():
+        from dms_api.routes import sign as sign_routes
+
+        app.include_router(sign_routes.router)
+    # Doc and slides stay unmounted until the digit 1. Status is mounted when
+    # the package imports, so the UI can see enabled:false without Cortex.
+    _mount_create_docs(app)
     return app
+
+
+def _mount_create_docs(app: FastAPI) -> None:
+    on = os.environ.get("DMS_CREATE_DOCS", "0").strip() == "1"
+    try:
+        from dms_api.routes import create_docs as create_docs_routes
+    except ImportError:
+        if on:
+            raise
+        return
+    app.include_router(create_docs_routes.status_router)
+    if on:
+        app.include_router(create_docs_routes.router)
 
 
 app = create_app()

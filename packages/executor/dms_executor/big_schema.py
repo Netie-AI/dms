@@ -73,6 +73,12 @@ def estimate_tokens(text: str) -> int:
     return (len(text) + _CHARS_PER_TOKEN - 1) // _CHARS_PER_TOKEN
 
 
+def reset() -> None:
+    """Drop the last ask's repair block and meta. Called before each slice."""
+    _repair.set("")
+    _meta.set(None)
+
+
 def repair_schema() -> str:
     """Next schema block for one repair. Empty when there is nothing further."""
     return _repair.get()
@@ -252,9 +258,7 @@ def _measures(catalog: Mapping[str, Any], ontology: Any, picked: set[str]) -> li
         blob = f"{item['grain']} {item['expression']}".casefold()
         idents = {tok.casefold() for tok in re.findall(r"[A-Za-z_][A-Za-z0-9_]*", blob)}
         if item["name"] and (item["grain"].casefold() in names or names & idents):
-            lines.append(
-                f"measure {item['name']} grain={item['grain']} expr={item['expression']}"
-            )
+            lines.append(f"measure {item['name']} grain={item['grain']} expr={item['expression']}")
         if len(lines) >= 8:
             break
     return lines
@@ -327,9 +331,7 @@ def _keep_columns(
     return _Table(table.name, table.description, tuple(kept))
 
 
-def _fill_samples(
-    table: _Table, sample_fn: Callable[[str, str], list[str]] | None
-) -> _Table:
+def _fill_samples(table: _Table, sample_fn: Callable[[str, str], list[str]] | None) -> _Table:
     if sample_fn is None:
         return table
     columns: list[_Col] = []
@@ -361,9 +363,7 @@ def _join_lines(names: set[str], rels: list[_Rel], also: set[str] | None = None)
         right_in = rel.right in names or rel.right in other
         if also is None:
             if rel.left in names and rel.right in names:
-                lines.append(
-                    f"join {rel.left}.{rel.left_col} = {rel.right}.{rel.right_col}"
-                )
+                lines.append(f"join {rel.left}.{rel.left_col} = {rel.right}.{rel.right_col}")
         elif left_in and right_in and (rel.left in names or rel.right in names):
             lines.append(f"join {rel.left}.{rel.left_col} = {rel.right}.{rel.right_col}")
     return lines
@@ -456,9 +456,7 @@ def _fit_schema(
         return ""
     text = ""
     for mode in ("full", "names", "keys"):
-        text = _render_mode(
-            tables, rels, measures, mode=mode, standing=standing, also=also
-        )
+        text = _render_mode(tables, rels, measures, mode=mode, standing=standing, also=also)
         if estimate_tokens(text) <= budget:
             return text
     return text
@@ -499,9 +497,7 @@ def retrieve(
             tables.append(table)
     by_name = {table.name: table for table in tables}
     docs = [_doc(table) for table in tables]
-    ranked = rank_texts(
-        _loose(question or ""), docs, embedder, limit=max(len(docs), 1), floor=0.0
-    )
+    ranked = rank_texts(_loose(question or ""), docs, embedder, limit=max(len(docs), 1), floor=0.0)
     lexical = [tables[index].name for _score, index in ranked][:PRIMARY_K]
     edges = _edges(rels)
     full = _render(tables, _join_lines(set(by_name), rels), [], standing=False)

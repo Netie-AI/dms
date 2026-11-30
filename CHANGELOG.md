@@ -7,12 +7,207 @@ Append-only. Never edited, only added to. Newest first.
 - **Flag.** `DMS_BIG_SCHEMA` is off unless the value is the digit 1. Off, the rule lane is unchanged. On, the model gets a retrieved schema slice, SQL runs in the database, and at most 200 rows come back.
 - **Empty schema.** The ranker's 480-token cap turned a fitted Harborline prompt into a header-only SCHEMA once table descriptions were appended (`schema_context.py` pack). The default ask now reruns at one eighth of the OpenVault context window, or 4000 when OpenVault has not named one, capped at 8000. Names, then key columns, are kept before a prompt can go to zero tables.
 - **Measured.** Harborline late/stock/region before: 6 tokens, recall 0. After: 1934/2230/2037 tokens, recall 1/1, 1/1, 2/2. 300-table ranker before: 2 tokens, recall 0/3. After: 1259 tokens, recall 3/3. Slice vs full catalog: 277 vs 15611. Stub 52 `--main` at `9ca11fe`, flag off and on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. Not PASS.
+- **Not behind the flag.** The no-empty pack runs with `DMS_BIG_SCHEMA` off. It changes only a prompt that used to be a header-only SCHEMA. On the 50-table Harborline lake (`seed_company.py --scale small`, connector descriptions added) main sent 6 tokens; the merge names tables at the default, 480, and 40 tokens. The AI floor keeps its 4000 budget. The direct floor sends its top table when one table is wider than the budget.
+
+## 2026-11-28 - DMS-CREATE-CONTEXT-01: chats, a questionnaire, or a project
+
+- **Flag.** `DMS_CREATE_CONTEXT` defaults off. Only the digit 1 turns it on. Off, Create status stays `{"enabled": true}` when Create itself is on, and `/v1/studio/create/context` is not found.
+- **Context.** The caller picks their own chats, a questionnaire (audience, goal, tone, length, data to include), or a saved project. A share lets another actor read that one item. The provider receives summaries, a schema and ontology map, and at most 8 result rows. An ungranted table is left out. `layout_blocks` stays empty until DMS-STYLE-V2-01 fills it.
+- **Store.** Files under the existing Create store. No migration.
+
+## 2026-11-28 - DMS-CREATE-01: Cursor v1, live cost
+
+- **Cursor.** `POST /v1/agents` launches. `GET /v1/agents/{id}/runs/{runId}` polls until the run finishes. A repair is `POST /v1/agents/{id}/runs` on that agent. JSON artifacts download from the presigned URL with no API key. Each call waits 240 seconds and retries. No clock stops a run.
+- **Cost.** No per-run token, step, or USD stop. The draft shows live cost. OpenVault 402 is the spend stop. Routing and the daily cap stay in OpenVault.
+- **Slides.** A named slide range keeps the deck inside it. A chart group is not split onto slides that share a title. A narrative that describes a different layout is dropped. The cover rule sits under the measured title. A matplotlib legend sits outside the axis title, at 9pt.
+
+## 2026-11-28 - DMS-CREATE-01: pages share one plan
+
+- **Doc.** A heading starts below the previous block. A table header stays with its next row, above the footer.
+- **Budget.** A named page count tells the model the section, chart, and table caps. One repair asks it to compact. The layout does not delete sections.
+- **Slides.** pdf, html, and pptx use one page plan. Two charts share a page. A text-only first page is a cover. A text-only last page is a close. A half-width legend sits to the right of the axis title.
+
+## 2026-11-28 - DMS-CREATE-01: charts sit under the heading
+
+- **Doc.** Each chart is drawn under its own heading, at the bitmap's aspect. Rows are a table with a header. Headings are larger and bold. A section that does not fit is kept. After one condense, a doc that still overflows is not shown.
+- **Slides.** Tick labels are 10pt. Data labels are at least 9pt. A slide holds two charts. The legend sits at the bottom.
+- **Numbers.** The prompt and the rendered app write figures with thousands separators and no trailing `.0`.
+- **Colour.** A generated palette colour is not both a near hue and a near RGB of one already chosen.
+
+## 2026-11-28 - DMS-CREATE-01: slides stay on the page, type stays readable
+
+- **Geometry.** Every text box is the slide width minus the margins. A long title grows (at most two lines) and the body starts below it.
+- **Colour.** Pie wedges and extra series cycle a palette grown from the brand. Bar and column axes start at zero.
+- **Type.** Body text does not go below 9pt. A one-page doc that still will not fit is trimmed, and the model is asked once to shorten it.
+- **Doc.** A chart sits with its section. The table is the top rows, not every source row. Two tables with the same numbers collapse to one.
+- **Deck.** An unreadable long deck is an outline, then groups of four slides. The prompt says every cited figure is copied from a result row.
+
+## 2026-11-28 - DMS-CREATE-01: one page stays one page
+
+- **Length.** A doc that asks for one page is one page, with charts scaled onto it. A named page count is that many pages. A deck is one page per slide.
+- **Charts.** The model sets type, x, series, and labels. The file follows that spec. A long quarter-by-region table is drawn as one series per category. Axis numbers stay plain (`1,000,000`, not `1e6`).
+- **Brand.** The logo and the title colour are drawn. PDF embeds the brand font (Calibri when that is the request). Slides have a footer, a slide number, data labels, and a fade.
+
+## 2026-11-28 - DMS-CREATE-01: Cursor finishes once, derived numbers are computed
+
+- **Cursor.** `POST /v0/agents` uses the 240 second timeout, then `GET /v0/agents/{id}` until FINISHED. The branch, the PR, and the artifact are what get judged. A miss does not launch a second agent.
+- **Parse.** A wrapper whose `artifact`, `result`, `output`, or `summary` is the artifact is unwrapped. `{status:needs_review}` and `{tool:run_sql}` stay a shape miss.
+- **Judge.** A difference of two result numbers traces, including a rounded one. A share is still checked only on the table the sentence names. A line-leading `2.` or `2)` is a list marker, not a figure. `$9.9M` and `5K` still have to match.
+
+## 2026-11-28 - DMS-CREATE-01: schema in the prompt, files that keep the content
+
+- **Prompt.** The plain system message states the JSON schema (kind, title, parts) and a short example. It does not say to call a tool. A parse or shape miss is one repair that sends the schema error back.
+- **Files.** Pdf wraps and paginates, and chart images are matplotlib PNGs. Html is styled and formats numbers. Pptx draws every numeric series in the brand colours, with axis titles, five charts per slide and the rest on the next slide. Nothing is dropped in silence.
+- **Judge.** A percent within one point of a multi-row ratio traces. K/M/B suffixes trace with rounding tolerance. A share claim is checked against the chart or SQL that sentence refers to. A one-row result is skipped. Chart rows are not cut at 40. A sliced part table says how many rows were shown.
+- **Log.** `served_model` is kept. A served model from another family warns. `log.seconds` is the job, not the age of the session.
+
+## 2026-11-28 - DMS-CREATE-01: plain OpenVault contract and real files
+
+- **Contract.** OpenVault rejects `tools` and ignores a top-level `system`. The default body is a system message, a user message, and `max_tokens` (default 8000). `DMS_CREATE_OV_TOOLS` is the digit 1 only, and it is off. The timeout is 240 seconds. Spend reads top-level `est_cost_usd`.
+- **Judge.** Thousands separators, currency, and percents trace as one number. A read-only multi-statement is repaired. A write still abstains. Each chart SQL is read-only, and a chart number must be in that chart's rows. A share claim has to match the computed shares.
+- **Files.** Confirm writes pptx, pdf, and html. A doc whose request says one page is one page.
+
+## 2026-11-28 - DMS-CREATE-01: OpenVault role is reason, slides skill is a deck
+
+- **Role.** Prove-box OpenVault allows `sql`, `tool`, `reason`, `summarize`, `grain`, and `ontology`. Create sends `DMS_CREATE_OV_ROLE` (default `reason`). It does not send `create_generate`, `create_improve`, or `create_cursor_key`.
+- **Cursor key.** `CURSOR_API_KEY`, or the DMS secret store when that env is unset. The key is not an OpenVault role and is not logged. Model routing stays in OpenVault.
+- **Slides.** `create_skills/slides/SKILL.md` tells the provider pptx Skill to build the file: up to 5 labelled comparison charts on a slide, a human-language narrative, and numbers that trace to SQL.
+
+## 2026-11-28 - DMS-CREATE-01: CI replays a recorded provider app
+
+- **Fixture.** `tests/fixtures/create/provider_app.json` is the provider response CI replays through `generate`. Title Orders, cost 0.02. Not a live bill.
+- **Budget.** The OpenVault daily cap is the budget. A 402 stops the run. `DMS_CREATE_MAX_TOKENS` and a tenant `max_steps` of 1 do not.
+
+## 2026-11-28 - DMS-CREATE-01: a shown app scores at least the direct ask
+
+- **Bar.** The Claude body is the direct ask (system prompt plus the same XML) plus tools and skills. A shown app is scored from `create_score.json` against those same words with the SQL and the citations removed. It is shown only when its points are at least that direct reading. A body that cites 18 from a granted row scores above a direct answer that cites 99999.
+- **Studio.** The super guide is a field. A typed guide is saved on the tenant before the session opens.
+
+## 2026-11-28 - DMS-CREATE-01: the provider generates, DMS governs
+
+- **Harness.** `DMS_CREATE` stays off unless it is the digit 1. DMS does not build components. `dms_core.create_generator` is the shared adapter for this harness and the doc/slides writer. `claude_api` goes through OpenVault with a role, a system prompt, XML context, tool schemas, and adaptive thinking. `cursor_api` is `POST /v0/agents` with no model field. The Cursor key comes from OpenVault and is not stored.
+- **Governance.** Tools (`run_sql`, `fetch_ontology`, `chart`, `render_doc`, `sign_request`, `save_artifact`) are JSON schemas with a per-tenant allowlist. Every call is validated, budgeted, and audited. Provider skills are `pptx`, `docx`, `xlsx`, and `pdf`, plus local `SKILL.md` folders picked by format. Prompts are versioned. Brand kit, templates, examples, and tool toggles are stored per tenant.
+- **Edit.** A user picks a section and an instruction. The provider returns the change. Other sections stay. Every version is kept and can be restored. The judge checks the schema, the brand fields, numbers against SQL results, and secrets or PII, then asks the provider to repair once.
+- **Measured.** Stub adapter: app title Orders, cost 0.02. Deck title Orders deck, cost 0.04. No live OpenVault key. Not a live bill. Not PASS.
+
+## 2026-11-28 - DMS-CREATE-01: finish the app after one confirm
+
+- **Build.** One cheap plan shows the estimate. The user confirms once. Every component is then built. A failed component is still retried once.
+- **Stop.** The 8-step, 8000-token, and $1 caps are gone. OpenVault 402 stops the run. A runaway guard stops at 60 steps or `DMS_CREATE_MAX_USD` (default 10) and says so. Twice the estimate warns and the build continues. The outline is not shortened in silence.
+- **Context.** The model gets the schema, SQL aggregates, and a sample of at most 20 rows. It does not get the raw table.
+- **Measured.** Stub orders lake, no usage in the response: seconds=0.353159, tokens=null, cost=null. No live OpenVault key. Not a live bill. Not PASS.
+
+## 2026-11-28 - DMS-CREATE-01: Create app behind a default-off flag
+
+- **Flag.** `DMS_CREATE` defaults off. Only the digit 1 turns it on. Off, the status body is `{"enabled": false}` and the action routes are not mounted.
+- **App only.** Studio shows Create app. Doc and slides are refused (`kind_required`). They belong to DMS-CREATE-02 in `packages/create_docs`.
+- **Cost.** One `create_plan` call returns intent, an outline, and an estimate. The user confirms before any component is built. Each component is generated, checked, and kept. A failed component is retried once. The run stops on max steps (default 8), max tokens (default 8000), max USD (default 1.0), or OpenVault HTTP 402 `budget_exceeded`, and returns the pieces already checked. Tenant overrides live in `DMS_CREATE_BUDGETS`.
+- **Meter.** Each streamed step carries tokens, USD, and steps. A missing count stays null. The log stores model, tokens, and cost only when the response included them.
+- **Measured.** Stub orders lake, no usage in the response: seconds=0.299799, tokens=null, cost=null. Not a live OpenVault bill. grade52 was not re-run. Not PASS.
+- **Base.** Rebased onto `fa0eeef` (#655). The READY-04 row below stays.
+## 2026-11-28 - DMS-SIGN: load the signing key through the executor package
+
+- **Import.** `load_sign_pems` used `dms_executor.manifest` directly. Import-linter only allows `dms_api.wiring` to import the `dms_executor` package. It now uses `dms_executor.ManifestMinter`, the same path as `load_vault_secret`.
+
+## 2026-11-28 - DMS-SIGN: the single Alembic head is 0012_sign
+
+- **CI.** `test_single_alembic_head` and the action-writeback demo expected `0011_space_bench`. The sign migration is the one head now. The single-head check stays.
+
+## 2026-11-28 - DMS-SIGN: documents can be signed, disclosed, and stored
+
+- **Flag.** `DMS_SIGN` is off unless the value is the digit 1. Off, `/v1/sign` is not mounted and the audit page renders no sign panel. On, typed, drawn, and uploaded signatures become a pyHanko PAdES. The tenant key comes from OpenVault (`signkey/{tenant}`, `signcert/{tenant}`). Tests use a self-signed cert that is not a production trust anchor.
+- **Record.** Tables `sign_documents`, `sign_versions`, `sign_envelopes`, `sign_signers`, `sign_signatures`, `sign_audit_events`, `sign_disclosures`, `sign_access_log` (migration `0012_sign`). The hash chain is on `sign_audit_events` only. `ledger_ref` stays a pointer. `DMS_SIGN_LEDGER=1` writes a Cortex ledger pointer and does not copy the key.
+- **Space.** `dms_core.signing.sdk.SigningClient` exposes `create_envelope`, `add_signer`, `sign`, `verify`, and `disclose`. Drafting never signs. A model actor is refused. This repo does not change Space.
+- **Tests.** `tests/test_sign_01.py` signs a sample PDF and verifies intact, valid, trusted, and hash match. UI vitest covers the flag-off empty panel and the consent sentence.
+## 2026-11-28 - FDE-KIT-01: launcher, engagement folder, report schema
+
+- **Flag.** `DMS_FDE_KIT` defaults off. Only the digit `1` turns it on. Unset, `true`, `01`, and ` 1 ` exit 2 with `fde_kit_disabled` and write nothing. `list` works with the flag off.
+- **Report.** `scripts/fde/report.py` is `netie.fde.report/1`. Markdown is rendered from the JSON. An empty check list is SKIPPED. A kit that raises is a FAIL check with the exception class.
+- **Kits.** `run --stage all` calls `fde_pipeline` extract, profile, ontology, and pack. It does not copy those stages. Not PASS.
+## 2026-11-28 - AI-FLOOR-01: direct floor record is not an envelope
+
+- **Record.** `run_direct` returns `stopped`, not a served abstain dict. The dialect string is `SERVING_DIALECT`.
+
+## 2026-11-28 - AI-FLOOR-01: seed a missing warehouse again
+
+- **Seed.** `ensure_demo_warehouse` is the shared path again. A missing caller path, including a missing `DMS_WAREHOUSE_DB`, is seeded. The first call in a process still thin-reseeds. Library can open that file read-only.
+- **Floor.** The ask uses `ask_lake`. An existing executing file is not reseeded. A missing custom path is not created by the floor.
+
+## 2026-11-28 - AI-FLOOR-01: one run_sql call on the executing lake
+
+- **Lake.** Schema and EXPLAIN use the file the query runs on. `ensure_demo_warehouse` creates a missing demo fixture and does not reseed an existing lake.
+- **Loop.** `dms_executor.ai_floor.run_floor` is the provider tool loop. Tool name `run_sql` (`execute_sql` is the same call). A hit is one model call. A miss puts the failed SQL and the database error in the question, then `route_hint` escalate. The first failure is the abstain reason. The static schema prefix is the cache block and is not a POST field. Generate is capped at 8s, inside the ask deadline.
+- **Live 7.** Not remeasured. The 3 binder abstains were EXPLAIN on the reseeded demo. The repair 422 was `sql_feedback` on the Insights body. The reported reason was the last `no_sql`. One generate used the 60s ceiling against a 33s deadline.
+
+## 2026-11-28 - AI-FLOOR-01: seed the warehouse and keep the join columns
+
+- **Warehouse.** Default live wiring leaves `Executor._warehouse` None. The floor now calls `ensure_demo_warehouse` before generate, same as the other lanes. Without that, every ask abstained `warehouse_missing`.
+- **Schema.** The 480-token pack reserved measures and dropped the join columns, so ranking, freight, and monthly questions came back `no_sql`. The floor asks for a 4000-token schema that keeps those columns and the physical joins.
+- **Stub 52.** `grade52 --main` at `2def3f4`. Off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. On: correct=0 wrong=0 reconfirm=52 ai=0 rule=0. Same split as `ce1cabd`. The stub still has no `query_sql`. median_ms=62. Not PASS.
 
 ## 2026-11-28 - AI-FLOOR-01: checked model SQL and live ask steps
 
 - **Flag.** `DMS_AI_FLOOR` is off unless the value is the digit 1. Off, the ask is unchanged. On, fixed lanes are skipped. The model SQL is served only after grant, one read-only SELECT, EXPLAIN, and a column shape. One error is fed back, then `route_hint` escalate. No model id.
 - **Stub 52.** `grade52 --main` at `ce1cabd`. Off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. On: correct=0 wrong=0 reconfirm=52 ai=0 rule=0. `ai_floor` n=52 median_ms=61 max_ms=66 calls_max=3. The stub insights have no `query_sql`, so nothing is served. The median is that stub, not the live 15-18s. Not PASS.
 - **Studio.** The existing ask SSE emits understand, find, fetch of a granted table, write, run, check, and escalate when that rung runs. The open step breathes. No timer advances a step.
+
+## 2026-11-28 - Slim: suite on the rebase
+
+- **Suite.** On the rebase onto `5b8da59`, `DMS_SKIP_CONTROL_PLANE_TESTS=1` and `DMS_DEMO_FALLBACK=0`: 5119 passed, 138 skipped, 34 xfailed. Control-plane tests skipped. Postgres was not started.
+
+## 2026-11-28 - Slim: rebase onto 5b8da59
+
+- **Base.** Rebased onto `5b8da59` (#656). READY-02 rows stay. That merge did not switch the ask path.
+- **Stub.** Re-measured after the rebase, same line as `f40db70`: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. `DMS_RULES_LEGACY=0`: correct=0 wrong=0 reconfirm=34 abstain=10 refusal_ok=8 ai=0 rule=0.
+- **Lines.** Versus `5b8da59`: product py 312/136885 to 309/136098. Text 1026/307206 to 905/303631. Cold start before 0.8219, 0.7586, 0.7671; after 0.7479, 0.7585, 0.7399. See `SLIM_INVENTORY.md`.
+
+## 2026-11-28 - Slim: clean-tree stamp
+
+- **Suite.** On `1203707`, the grade52 stamp tests that refused the dirty tree, plus `tests/test_rules_legacy_01.py`: 49 passed.
+- **Stub.** `grade52 --main` at `1203707`: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. `DMS_RULES_LEGACY=0`: correct=0 wrong=0 reconfirm=34 abstain=10 refusal_ok=8 ai=0 rule=0.
+
+## 2026-11-28 - Slim: DMS_RULES_LEGACY, attic for stale scripts and old findings
+
+- **Switch.** `DMS_RULES_LEGACY` defaults on. Unset, or any token other than the digit `0`, keeps today's rule serves. Digit `0` holds the L1 phrase pack, ontology compile, and the question-word lanes. Grants, abstain, ontology, and a model SQL leg stay. `DMS_AI_FIRST` is not redefined.
+- **52.** On origin/main `fa0eeef` and on this tree with the switch unset: `grade52 --main` correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. With `DMS_RULES_LEGACY=0`: correct=0 wrong=0 reconfirm=34 abstain=10 refusal_ok=8 ai=0 rule=0. Rule paths serve 43 of 52 today and 0 of 52 when the switch is off. Not PASS. Armed grade52 was not run.
+- **Attic.** `git mv` of four stale scripts and 121 pre-November findings. Source SHA `fa0eeef7026e5c09c2ebffd7b573087bb41fc700`. See `attic/README.md` and `SLIM_INVENTORY.md`. Connectors, grants, governance, proof, ontology, Studio, auth, `SERVING_DIALECT`, `build_abstain`, import contracts, and the OpenVault client stayed.
+- **Not moved.** READY-01 (AI-first SQL), READY-04 (onboarding), READY-02 (auth), and create app/doc/slides. This branch touches `generative_ask.py` and `__init__.py` only at the serve predicate. Rebased onto `5b8da59` (#656). The READY-02 rows stay.
+- **Suite.** `DMS_SKIP_CONTROL_PLANE_TESTS=1` and `DMS_DEMO_FALLBACK=0`, tree still dirty: 5094 passed, 138 skipped, 34 xfailed, 8 failed, 4 errors. Every failure is `grade52` refusing uncommitted `apps/` or `packages/`. Control-plane tests were skipped. Postgres was not started.
+
+## 2026-11-28 - READY-02: rebase onto fa0eeef
+
+- **Base.** Rebased onto `fa0eeef` (#655). READY-04 flags stay default off. `DMS_SSO` stays default off. `POST /v1/auth/login` still calls `compliance_gate` before a session is minted.
+- **Stub 52.** `grade52 --main` at `2982960`. correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. mode=stub-exec. stamp_contradiction=0. Unchanged. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-28 - READY-02: login calls the compliance gate
+
+- **Gate.** `POST /v1/auth/login` calls `compliance_gate` before a session is minted. No Cortex is 403 `gate_unavailable`. The password is not sent to the gate and not copied into the refusal.
+- **Ask path.** Unchanged. Stub 52 stays the `24f7abb` split: correct=43 wrong=0 reconfirm=5 ai=0 rule=43.
+
+## 2026-11-28 - READY-02: rebase onto b1af74c
+
+- **Base.** Rebased onto `b1af74c` (#622, #627, #600, #623). `STATUS.md` and the findings index keep those rows.
+- **Flag.** `DMS_SSO` is exactly `1`. A padded ` 1 ` stays off.
+- **Stub 52.** `grade52 --main` at `24f7abb`. correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. mode=stub-exec. stamp_contradiction=0. Unchanged. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-28 - READY-02: login, OIDC, and company scope behind DMS_SSO
+
+- **Flag.** `DMS_SSO` defaults off. Only the exact digit 1 turns it on. A padded value such as ` 1 ` stays off. Off, auth routes are not mounted and the auth middleware is not added. Spaces, OpenAPI, and the audit export actor basis stay as they were.
+- **Auth.** On, every GET except `/health` and the OIDC start and callback paths is 401. Roles are admin, steward, analyst, and viewer. Analyst may POST `/v1/chat`. Viewer is read-only. Identity headers stay a 400 (DR-0004). `POST /v1/auth/login` calls `compliance_gate` before a session is minted.
+- **OIDC.** Google, Microsoft Entra, and a generic Okta issuer. The client secret is an OpenVault `cred_ref`. No secret is in the source or in the authorize URL.
+- **Companies.** One install can hold more than one company. A user sees that company's spaces, library files, and ask-audit rows. The OpenVault service bearer still uses the deployment tenant.
+- **Stub 52.** Re-measure on this rebase onto `fa0eeef`. The ask path was not switched. Armed grade52 and pack H were not run. Not PASS.
+- **Not in this change.** SAML 2.0 and SCIM (#634) stay parked.
+
+## 2026-11-28 - READY-04: a new company can connect, confirm, and count
+
+- **Flags.** `DMS_READY_HEALTH`, `DMS_READY_TENANT`, `DMS_READY_GRANT`, `DMS_READY_JOINS`, `DMS_READY_GUIDE`, and `DMS_READY_DEMO` default off. Only the digit 1 turns each one on.
+- **Off.** Health status stays `ok`. The data map has no `join_candidates` key. `/v1/ready` is not mounted. A missing user foreign key stays HTTP 500.
+- **On.** Health is `degraded` when the store is not persistent. Creating the configured tenant inserts the steward user before the Space, so that foreign key is not a 500. Connect lists readable tables and grants only the read-only subset an admin confirms. Joins are inferred from a shared column name or from value inclusion, never from a word list, and a steward confirms them. Both-primary pairs are not candidates. Five questions come from OpenVault role `questions` (no model id, no cell values). One granted table returns its row count.
+- **Demo.** `DMS_READY_DEMO` builds a synthetic sqlite database with no declared foreign key and walks the same confirm steps.
+- **Studio.** The guide renders only after `GET /v1/ready/guide` answers. Flag off, the page is unchanged.
+- **Stub 52.** `grade52 --main` at `ae429f2`, rebased onto `b1af74c`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. mode=stub-exec. Armed grade52 and pack H were not run. Not PASS.
+- **Base.** Rebased onto `b1af74c`. `STATUS.md` and `docs/subagents_findings/INDEX.md` keep the main rows, including the tie-projection row, the deadline row, and the schema-gap row.
 
 ## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto a7c0ce4f
 
