@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useFeature } from "@/lib/features";
 
 type Row = {
   ask_id: string;
@@ -19,8 +20,11 @@ export function GovAudit() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [redact, setRedact] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
+  // Flag off the gov routes are not mounted. GET /v1/features is the only read.
+  const govOn = useFeature("gov_console");
 
   useEffect(() => {
+    if (!govOn) return;
     let cancelled = false;
     void (async () => {
       const sessionRes = await fetch("/api/v1/gov/session");
@@ -47,9 +51,9 @@ export function GovAudit() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [govOn]);
 
-  if (!role) return null;
+  if (!govOn || !role) return null;
 
   return (
     <section data-testid="gov-audit" className="mt-8">

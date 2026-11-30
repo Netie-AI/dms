@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useFeature } from "@/lib/features";
 
 type Session = {
   enabled: boolean;
@@ -70,8 +71,11 @@ export function GovConsole() {
   const [paste, setPaste] = useState("");
   const [note, setNote] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  // Flag off the gov routes are not mounted. GET /v1/features is the only read.
+  const govOn = useFeature("gov_console");
 
   useEffect(() => {
+    if (!govOn) return;
     let cancelled = false;
     void fetch("/api/v1/gov/session")
       .then(async (res) => (res.ok ? ((await res.json()) as Session) : null))
@@ -82,7 +86,7 @@ export function GovConsole() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [govOn]);
 
   useEffect(() => {
     if (!session || session.role !== "manager") return;
@@ -98,7 +102,7 @@ export function GovConsole() {
     };
   }, [session]);
 
-  if (!session || session.role !== "manager" || !dash) return null;
+  if (!govOn || !session || session.role !== "manager" || !dash) return null;
 
   const blocked = dash.blocked.length;
   const pii = dash.pii_hits.length;
