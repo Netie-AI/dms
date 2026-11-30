@@ -12,6 +12,7 @@ import json
 import os
 import secrets
 import shutil
+import socket
 import subprocess
 import tarfile
 import threading
@@ -270,6 +271,27 @@ def _run(
     )
 
 
+def bind_host(gateway: str | None) -> str:
+    """Address the data server can listen on.
+
+    The bridge gateway is a host address on Linux. On Docker Desktop it is
+    inside the VM, so binding it raises and the judge fails closed. 0.0.0.0
+    is a host address. The sidecar dials host.docker.internal.
+    ponytail: that listen is every host interface for one judge. Upgrade path
+    is the address on the docker route only.
+    """
+    if gateway:
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind((gateway, 0))
+        except OSError:
+            return "0.0.0.0"
+        finally:
+            probe.close()
+        return gateway
+    return "0.0.0.0"
+
+
 def _gateway(runtime: str) -> str | None:
     for name in ("bridge", "podman"):
         try:
@@ -348,7 +370,7 @@ def _boot_container(
     if not gateway:
         return 127, "", "runtime_missing"
     handler = _handler(token, query_fn, actions, grants, audit, calls)
-    server = ThreadingHTTPServer((gateway, 0), handler)
+    server = ThreadingHTTPServer((bind_host(gateway), 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     port = int(server.server_address[1])

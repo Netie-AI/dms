@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - DMS-CREATE-APP-01: data server binds a host address
+
+- **Listen.** The judge data server binds the bridge gateway only when that address is local. On Docker Desktop the gateway is inside the VM, so the listen falls back to `0.0.0.0`. The sidecar still dials `host.docker.internal`. `DMS_CREATE_APP` stays off. Not PASS.
+
 ## 2026-11-30 - DMS-CREATE-APP-01: review fix round (Claude)
 
 - **Timeout.** The app container is named, and the judge removes it before the sidecar and the network. Killing the `docker run` client on a timeout had left a model-written loop running, and the network could not be removed.

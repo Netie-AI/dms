@@ -19,7 +19,7 @@ from dms_core.create_app.chain import plan_handoff, research_prompt
 from dms_core.create_app.connectors import confirm_action, dry_run_action, salesforce_apply
 from dms_core.create_app.contract import compact_map, validate_bundle
 from dms_core.create_app.flags import enabled, salesforce_enabled
-from dms_core.create_app.sandbox import child_env, container_run_args, judge_backend
+from dms_core.create_app.sandbox import bind_host, child_env, container_run_args, judge_backend
 from dms_executor.create_app_run import bind_salesforce, bind_writeback, governed_query
 from fastapi.testclient import TestClient
 
@@ -399,6 +399,12 @@ def test_missing_runtime_does_not_execute_on_the_host(
     assert result["ok"] is False
     assert result["errors"] == ["runtime_missing"]
     assert not marker.exists()
+
+
+def test_bind_host_uses_the_gateway_only_when_it_is_local() -> None:
+    assert bind_host("127.0.0.1") == "127.0.0.1"
+    assert bind_host("192.0.2.1") == "0.0.0.0"
+    assert bind_host(None) == "0.0.0.0"
 
 
 def test_timed_out_app_container_is_removed(
