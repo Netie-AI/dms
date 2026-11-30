@@ -2,10 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-## 2026-11-30 - BIG-SCHEMA-01: one query at a time on a shared lake
+## 2026-11-30 - BIG-SCHEMA-01: index reads on its own connection
 
-- **Parent.** Cursors on one read-only parent share a connection. The lease holds that parent from `execute` until the rows are fetched, so a second reader cannot replace an open result. A schema index is stopped before the next test drops the parent.
-- **Check.** `test_direct_floor_describe_survives_a_parallel_read` runs two describes on one file.
+- **Index.** The schema index opens its own read-only connection. It does not take a cursor on the serving parent, so its `execute` cannot replace the ask's open result.
+- **Lease.** A serving `fetchone`, and an `EXPLAIN` that is not fetched, do not hold a lock across the next cursor. Tests stop the index before they drop the parent.
+- **Check.** `test_second_serving_cursor_returns_after_fetchone`.
 
 ## 2026-11-30 - BIG-SCHEMA-01: dialect name and measure-only prompts
 

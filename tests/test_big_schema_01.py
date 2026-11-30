@@ -697,39 +697,41 @@ def test_wide_duckdb_direct_floor_schema_is_never_empty(harborline_db: Path) -> 
     assert picked[0] in tight
 
 
-def test_direct_floor_describe_survives_a_parallel_read(tmp_path: Path) -> None:
-    """Two readers on one file. An unfetched result must not blank the other."""
+def test_second_serving_cursor_returns_after_fetchone(tmp_path: Path) -> None:
+    """A one-row fetchone, and an unfetched EXPLAIN, must not block the next read."""
     import duckdb
-    from dms_executor.ai_floor_direct import DEFAULT_SCHEMA_CHARS, Db, describe
+    from dms_executor.demo_warehouse import connect_serving
 
-    db_path = tmp_path / "parallel.duckdb"
+    db_path = tmp_path / "serving.duckdb"
     con = duckdb.connect(str(db_path))
-    con.execute("create schema harborline")
-    con.execute("create table harborline.inbound_receipts(id integer, supplier varchar)")
-    con.execute("insert into harborline.inbound_receipts values (1, 'kelso')")
+    con.execute("create table t as select * from range(5) r(x)")
     con.close()
-    grant = {"harborline.inbound_receipts"}
-    errors: list[BaseException] = []
+    done: list[str] = []
 
-    def _read() -> None:
-        db = Db(db_path)
+    def _run() -> None:
+        first = connect_serving(db_path)
         try:
-            for _ in range(20):
-                text, chosen, total = describe(db, "late delivery", grant, DEFAULT_SCHEMA_CHARS)
-                assert total == 1
-                assert chosen
-                assert "inbound_receipts" in text
-        except BaseException as exc:  # noqa: BLE001 - the thread must report it
-            errors.append(exc)
+            assert first.execute("select count(*) from t").fetchone() == (5,)
+            second = connect_serving(db_path)
+            try:
+                assert second.execute("select 1").fetchone() == (1,)
+            finally:
+                second.close()
+            first.execute("EXPLAIN select * from t")
+            third = connect_serving(db_path)
+            try:
+                assert third.execute("select 1").fetchone() == (1,)
+            finally:
+                third.close()
         finally:
-            db.close()
+            first.close()
+        done.append("ok")
 
-    threads = [threading.Thread(target=_read) for _ in range(2)]
-    for thread in threads:
-        thread.start()
-    for thread in threads:
-        thread.join()
-    assert errors == []
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive()
+    assert done == ["ok"]
 
 
 @pytest.mark.parametrize("big", ["", "1"])

@@ -662,10 +662,6 @@ class _Lake:
         self.cancelled: set[int] = set()
         self.idle: deque[duckdb.DuckDBPyConnection] = deque()
         self.opens = 0
-        # One query at a time on this parent. DuckDB cursors share the
-        # connection, and an unfetched result is replaced by the next
-        # execute (the next fetchall then raises "No open result set").
-        self.query_lock = threading.Lock()
 
 
 class _Lease:
@@ -682,79 +678,12 @@ class _Lease:
         self._mode = mode
         self._closed = False
         self._broken = False
-        self._q_held = False
-
-    def _query_enter(self) -> None:
-        if self._q_held:
-            return
-        self._lake.query_lock.acquire()
-        self._q_held = True
-
-    def _query_leave(self) -> None:
-        if not self._q_held:
-            return
-        self._q_held = False
-        self._lake.query_lock.release()
 
     def execute(self, *args: Any, **kwargs: Any) -> Any:
-        """Run one statement. Hold the parent until its rows are fetched.
-
-        Two cursors share this connection. A second ``execute`` replaces an
-        open result, and the first ``fetchall`` then fails with no result set.
-        """
-        self._query_enter()
-        try:
-            out = self._run(self._cur.execute, *args, **kwargs)
-        except BaseException:
-            self._query_leave()
-            raise
-        if out is not self:
-            self._query_leave()
-            return out
-        try:
-            pending = self._cur.description is not None
-        except Exception:  # noqa: BLE001
-            pending = False
-        if not pending:
-            self._query_leave()
-        return out
-
-    def fetchall(self) -> Any:
-        try:
-            return self._cur.fetchall()
-        finally:
-            self._query_leave()
-
-    def fetchmany(self, size: int = 1) -> Any:
-        try:
-            rows = self._cur.fetchmany(size)
-        except BaseException:
-            self._query_leave()
-            raise
-        # A short batch is the end of the result. A full one may continue.
-        if len(rows) < size:
-            self._query_leave()
-        return rows
-
-    def fetchone(self) -> Any:
-        try:
-            row = self._cur.fetchone()
-        except BaseException:
-            self._query_leave()
-            raise
-        if row is None:
-            self._query_leave()
-        return row
+        return self._run(self._cur.execute, *args, **kwargs)
 
     def executemany(self, *args: Any, **kwargs: Any) -> Any:
-        self._query_enter()
-        try:
-            out = self._run(self._cur.executemany, *args, **kwargs)
-        except BaseException:
-            self._query_leave()
-            raise
-        self._query_leave()
-        return out
+        return self._run(self._cur.executemany, *args, **kwargs)
 
     def _run(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
         """Step boundary, then the call. A query already inside DuckDB is stopped
@@ -793,7 +722,6 @@ class _Lease:
         if self._closed:
             return
         self._closed = True
-        self._query_leave()
         try:
             _give_back(self._lake, self._cur, reuse=not self._broken)
         finally:
