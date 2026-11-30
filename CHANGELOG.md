@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - PII-DECIMAL-01: a decimal figure in the answer is never masked as an account
+
+- **Bug.** Live on the laptop stack, "What share of all transactions were outbound?" was served as `outbound_share_pct=40.DMSMASK_account_01`. The free-text digit-run rule (`_DIGIT_RUN`, 10 to 16 digits, Luhn) read the 13 digits after the decimal point of `40.1119776044791` as a card number. About one long decimal in ten passes Luhn, so served figures were corrupted at random.
+- **Fix.** `_DIGIT_RUN` skips digits that sit on either side of a decimal point (`(?<!\d\.)`, `(?!\.\d)`). A card number in prose, including one that ends a sentence, is still masked.
+- **Tests.** `tests/test_pii_decimal_01.py` on the served envelope (`build_answer_envelope`): the live figure and a Luhn-valid 10-digit integer part stay visible (both fail on the old pattern); card numbers in prose stay masked. The five existing PII suites pass (80).
+
 ## 2026-11-30 - ASK-ENGINE-LAKE-01: check model SQL on the lake Cortex runs it on
 
 - **Bug.** With no lake passed in (the live app), the generative ask ran EXPLAIN, the grant columns and the ontology load on `DMS_WAREHOUSE_DB`, the DMS fixture that `ensure_demo_warehouse` reseeds on every start. Cortex runs the SQL on `CORTEX_WAREHOUSE_DB`. When the two files differ (live laptop: Cortex `packs/dms` lake has `transactions.timestamp` and `locations.location_name`, the fixture has `ts` and `name`), correct Claude SQL was refused as `validate:explain:BinderException` and the customer saw the generic "cannot certify" sentence.
