@@ -8,11 +8,16 @@ refused. CI replays a fixture. No overview, no endpoint, or a failed
 fetch is an honest empty citation, marked untrusted. The provider infers
 afterwards. This module does not send rows, SQL, or schema, and it does
 not add a Gemini key.
+
+Off by default. DMS ships no Google scraper. Google has no public AI
+Overview API, so which licensed source OpenVault fronts is a founder
+decision. Until then a live call is an honest empty citation.
 """
 
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -225,8 +230,15 @@ def default_transport(query: str) -> dict[str, Any]:
     return {"overview": overview if isinstance(overview, str) else ""}
 
 
+_OPEN = "UNTRUSTED SOURCE"
+_CLOSE = "END UNTRUSTED SOURCE"
+_WRAPPER = re.compile(r"untrusted\s+source", re.IGNORECASE)
+
+
 def _untrusted(text: str) -> str:
-    return "UNTRUSTED SOURCE\n" + text + "\nEND UNTRUSTED SOURCE"
+    """Wrap the overview. Text that spells the wrapper cannot close it early."""
+    inner = _WRAPPER.sub("[wrapper text removed]", text)
+    return f"{_OPEN}\n{inner}\n{_CLOSE}"
 
 
 def _citation(

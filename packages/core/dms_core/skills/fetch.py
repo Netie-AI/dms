@@ -17,6 +17,7 @@ import shutil
 import socket
 import subprocess
 import tempfile
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -109,10 +110,19 @@ _GIT_CONFIG = (
     "protocol.https.allow=always",
 )
 _GIT_STDOUT_CAP = 65536
+# A skill is at most 256 KiB of text (``_read_tree``). The checkout, pack and
+# all, may not grow past this. Swap: a server-side filter once every host
+# honours one.
+_GIT_TREE_CAP = 16 * 1024 * 1024
+_GIT_TIMEOUT_S = 20.0
 
 
 def git_command(argv: Sequence[str]) -> tuple[list[str], dict[str, str]]:
-    """Git with no host config, no credentials, and no redirect."""
+    """Git with no host config, no credentials, and no redirect.
+
+    ``SYSTEMROOT`` is kept when the host has it: without it Windows cannot
+    start the resolver thread and every fetch fails. It holds no credential.
+    """
     if not argv or argv[0] != "git":
         raise SkillError("git_failed")
     command = ["git"]
@@ -125,27 +135,57 @@ def git_command(argv: Sequence[str]) -> tuple[list[str], dict[str, str]]:
         "GIT_CONFIG_NOSYSTEM": "1",
         "GIT_CONFIG_GLOBAL": os.devnull,
     }
+    root = os.environ.get("SYSTEMROOT", "")
+    if root:
+        env["SYSTEMROOT"] = root
     return command, env
 
 
 def git_runner(argv: Sequence[str], cwd: str | None) -> str:
-    """Run git. The error is ``git_failed``. stderr is dropped."""
+    """Run git. The error is ``git_failed``. stderr is dropped.
+
+    In a work folder the run stops once that folder passes ``_GIT_TREE_CAP``.
+    """
     command, env = git_command(argv)
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             command,
             cwd=cwd,
             env=env,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
-            timeout=20,
-            check=False,
         )
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except OSError as exc:
         raise SkillError("git_failed") from exc
-    if proc.returncode != 0 or len(proc.stdout) > _GIT_STDOUT_CAP:
+    deadline = time.monotonic() + _GIT_TIMEOUT_S
+    while True:
+        try:
+            out, _err = proc.communicate(timeout=0.25)
+            break
+        except subprocess.TimeoutExpired:
+            if time.monotonic() > deadline or _over_cap(cwd):
+                proc.kill()
+                proc.communicate()
+                raise SkillError("git_failed") from None
+    if proc.returncode != 0 or len(out) > _GIT_STDOUT_CAP or _over_cap(cwd):
         raise SkillError("git_failed")
-    return proc.stdout
+    return out
+
+
+def _over_cap(cwd: str | None) -> bool:
+    if not cwd:
+        return False
+    total = 0
+    for folder, _dirs, names in os.walk(cwd):
+        for name in names:
+            try:
+                total += os.path.getsize(os.path.join(folder, name))
+            except OSError:
+                continue
+            if total > _GIT_TREE_CAP:
+                return True
+    return False
 
 
 def read_skill_dir(root: Path, subpath: str | None) -> tuple[dict[str, str], str | None]:

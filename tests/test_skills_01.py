@@ -81,7 +81,7 @@ def test_frontmatter_and_secret_scan_do_not_echo_the_secret() -> None:
     assert missing.value.code == "frontmatter_missing"
 
     secret_file = _skill(
-        "---\nname: lead-time\ndescription: A note.\n---\nkey = \"" + SECRET + "\"\n"
+        '---\nname: lead-time\ndescription: A note.\n---\nkey = "' + SECRET + '"\n'
     )
     with pytest.raises(SkillError) as leaked:
         scan_files(secret_file)
@@ -145,9 +145,7 @@ def test_private_host_and_userinfo_are_rejected() -> None:
     assert local.value.code == "git_host_rejected"
 
 
-def test_versions_grants_tenants_and_audit(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_versions_grants_tenants_and_audit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("DMS_SKILLS", "1")
     from dms_core.skills.context import provider_context
     from dms_core.skills.store import SkillLibrary
@@ -297,3 +295,53 @@ def _docx(text: str) -> bytes:
     with zipfile.ZipFile(buffer, "w") as archive:
         archive.writestr("word/document.xml", xml)
     return buffer.getvalue()
+
+
+def test_ask_block_ranks_citations_with_the_embedder(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ask passes the OpenVault embedder, so the cited chunks are the cosine best."""
+    from dms_core.skills.context import attach_skill_context
+    from dms_core.skills.store import SkillLibrary
+
+    monkeypatch.setenv("DMS_SKILLS", "1")
+    question = "zzzz"
+    chunk_vectors = [[0.1, 0.0], [0.0, 1.0], [0.0, 1.0], [0.3, 0.3]]
+
+    def embedder(texts: list[str]) -> list[list[float]]:
+        if texts == [question]:
+            return [[1.0, 0.0]]
+        return chunk_vectors[: len(texts)]
+
+    library = SkillLibrary.open("tenant-ask", tmp_path)
+    saved = library.add_document(
+        filename="policy.md",
+        data=("word " * 500).encode("utf-8"),
+        space_id="space-1",
+        actor="steward",
+        embedder=embedder,
+    )
+    assert saved["chunks"] == 4
+    assert saved["embed"] == "openvault"
+    library.grant_document(saved["id"], ["ask"], actor="steward")
+
+    def cited(block: str) -> list[str]:
+        return [
+            line.split(" chunk ")[1].split(":")[0]
+            for line in block.splitlines()
+            if line.startswith("citation:")
+        ]
+
+    plain = attach_skill_context(
+        {}, question, space_id="space-1", tenant_id="tenant-ask", root=tmp_path
+    )
+    ranked = attach_skill_context(
+        {},
+        question,
+        space_id="space-1",
+        tenant_id="tenant-ask",
+        root=tmp_path,
+        embedder=embedder,
+    )
+    assert cited(plain["skill_context"]) == ["0", "1", "2"]
+    assert cited(ranked["skill_context"]) == ["0", "3"]
