@@ -1217,7 +1217,12 @@ def validated_sql_reason(
         )
     if gap:
         return gap
-    ccy_why = currency_mismatch_reason(question, sql, warehouse=warehouse)
+    from dms_executor.sql_parse import one_statement
+
+    root = one_statement(sql, dialect or SERVING_DIALECT)
+    ccy_why = currency_mismatch_reason(
+        question, sql, warehouse=warehouse, tree=root
+    )
     if ccy_why:
         return ccy_why
     if sql_has_reserved_as_of(sql):
@@ -1228,7 +1233,11 @@ def validated_sql_reason(
     if space_onto is None or columns_of is None:
         return None
     join_why = unverified_join_reason(
-        sql, space_onto, list(declared_violations or ()), columns_of=columns_of
+        sql,
+        space_onto,
+        list(declared_violations or ()),
+        columns_of=columns_of,
+        root=root,
     )
     if join_why:
         return join_why
@@ -2516,6 +2525,15 @@ def ai_lane_sql_check(
     return None
 
 
+def _harness_grants(grantable: set[str]) -> set[str] | None:
+    """Table grants for the SQL tool. None while the harness flag is off."""
+    from dms_core.harness_sec import enabled as harness_enabled
+
+    if not harness_enabled():
+        return None
+    return set(grantable)
+
+
 def _run_extract_loop(
     *,
     question: str,
@@ -2743,6 +2761,7 @@ def _run_extract_loop(
         ),
         budget=budget,
         schema_ladder=schema_ladder,
+        grants=_harness_grants(grantable),
     )
     if first.get("abstained") or not first.get("rows"):
         return first
@@ -2910,6 +2929,7 @@ def _second_reading(
         recover_failures=True,
         budget=budget,
         schema_ladder=schema_ladder,
+        grants=_harness_grants(grantable),
     )
     note_rungs(second_attempts)
     second_sql = str(second.get("sql_used") or "")
@@ -3480,6 +3500,16 @@ def _maybe_generative_ask_impl(
         if block:
             insights_ctx = dict(insights_ctx)
             insights_ctx["space_knowledge"] = block
+    from dms_core.skills.context import attach_skill_context
+
+    # Flag off: the same object. On, granted skill text and short citations.
+    insights_ctx = attach_skill_context(
+        insights_ctx,
+        q,
+        space_id=space_id,
+        tenant_id=os.environ.get("DMS_TENANT_ID", ""),
+        embedder=embedder,
+    )
     from dms_executor.ai_first import ai_first_enabled, with_examples
 
     held_preview: dict[str, Any] | None = None
