@@ -124,13 +124,13 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-11-30 16:04 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-11-30 16:58 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `863d89fe` SCALE-01: one ask budget, one parse, bounded lake scans (#689)
+main: `2d2dc1aa` DMS-CREATE-APP-01: runnable data apps with actions and chained Create (#684)
 
-open PRs: 53 (cap 60)
+open PRs: 50 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
@@ -138,17 +138,14 @@ open PRs: 53 (cap 60)
 | #691 | y | `68194f8e` | tier:full | 12 ok | DMS-CREATE-01: the draft judge traces figures in Chinese text |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #688 | y | `7396a43e` | - | 12 ok | DMS-ML-01: flag-gated modelling studio |
-| #687 | y | `e7ca33a5` | - | 12 ok | DMS-SKILLS-01: skills library and Google AI Overview |
 | #686 | y | `1226369e` | - | 13 ok | DMS-CONNECT-03: Oracle, S3, Azure, and Salesforce connectors |
 | #685 | y | `fd12ab1c` | - | no checks | DMS-ACC-HELDOUT-01: held-out tally, memory context, 500-call compare |
-| #684 | y | `d405a18a` | - | 12 ok | DMS-CREATE-APP-01: runnable data apps with actions and chained Create |
 | #683 | y | `8106c8b2` | - | 12 ok | docs: DEPLOYMENT.md and HANDOFF.md (deploy guide, Claude handoff) |
-| #682 | y | `402cccda` | - | 12 ok | CREATE-STYLE-V2: theme, font stacks, and an open chart registry |
 | #672 | y | `0c177d5b` | - | 12 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #668 | y | `568d0ee9` | - | 12 ok | Generality harness: one scoreboard, recorded slice in CI |
-| #665 | y | `6e87464b` | - | no checks | Accuracy levers on the AI floor, flags off |
-| #662 | y | `f1c127a0` | - | 12 ok | BIG-SCHEMA-01: never send an empty schema |
-| #660 | y | `a8da7069` | - | no checks | READY-07: AI sell profile for Studio ask |
+| #665 | y | `58e9fcfc` | - | no checks | Accuracy levers on the AI floor, flags off |
+| #662 | y | `b57f2873` | - | no checks | BIG-SCHEMA-01: never send an empty schema |
+| #660 | y | `8c83b404` | - | 12 ok | READY-07: AI sell profile for Studio ask |
 | #628 | y | `1c1de82c` | - | no checks | NL19-NO-SQL-GENERATE: retry one empty generate, then ask back |
 | #621 | y | `fec45062` | - | no checks | NL19-EXPLAIN-REPAIR: trace binder failures and repair within the call budget |
 | #616 | y | `d85a4171` | - | no checks | UX-CLARIFY-CARD-01: early clarify card before the SQL loop |
@@ -161,7 +158,7 @@ open PRs: 53 (cap 60)
 | #603 | y | `a4c02ce9` | - | 11 ok | FEAT-PIPELINE-STEP-01: Python SDK, CLI, Airflow operators, dbt recipe, signed we |
 | #601 | y | `f737c265` | - | no checks | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
 | #596 | y | `8e548ab6` | - | 11 ok | FEAT-VALUE-MATCH-01: entity and value matching for misspelled filter values |
-| #581 | n | `0f00fb01` | tier:fast | 12 ok | handoff: state refresh |
+| #581 | n | `062190aa` | tier:fast | 12 ok | handoff: state refresh |
 | #563 | y | `05539dbc` | - | no checks | WORD-RULES-OUT-01: rank ontology measures when DMS_NO_WORD_RULES is on |
 | #543 | y | `b7059751` | - | 5 ok, 2 FAIL | FDE-ONBOARD-01: one command onboards a customer's files into a Space and drafts  |
 | #542 | y | `6195feb3` | - | 11 ok | T5 install hardening: #388 env sentinel, #387 IPv4 + numeric-host guard, #377 at |
@@ -210,10 +207,11 @@ open PRs: 9 (cap 60)
 
 main: `ceab7c77` fix(freeroute): fail closed on uncapped paid hops and stamp downgrades (#198)
 
-open PRs: 9 (cap 60)
+open PRs: 10 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
+| #203 | y | `a53c4d4a` | tier:full | 11 ok, 1 running | OV: plain-language console, every page checked against a live test stack (Refs # |
 | #202 | n | `04f4a956` | tier:fast | 12 ok | OV: redesign the Free keys tab around status and two steps (Refs #60) |
 | #200 | y | `f61158d0` | tier:full | 12 ok | OV: localhost console saves keys and issues the Cortex key without pasting the a |
 | #199 | y | `e85cd980` | - | no checks | feat(vault): tenant seats behind OV_SEAT_PLANE |
