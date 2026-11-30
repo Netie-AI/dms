@@ -3160,6 +3160,30 @@ def _hand_compile_to_ai(
     )
 
 
+#: ASK-ENGINE-LAKE-01. Default off; only the exact digit ``1`` turns it on.
+ASK_ENGINE_LAKE_ENV = "DMS_ASK_ENGINE_LAKE"
+
+
+def ask_lake_default() -> Path:
+    """File the generative ask checks model SQL on when the caller passed none.
+
+    Off: ``DMS_WAREHOUSE_DB`` (the DMS fixture), as before. On, and only when
+    the operator set ``CORTEX_WAREHOUSE_DB`` to a file that exists: that file.
+    Cortex runs the SQL there, so EXPLAIN, the grant columns and the ontology
+    load read the tables the answer comes from. Without it, a model that
+    writes SQL for the engine's tables (``transactions.timestamp``) is refused
+    by a check against the fixture (``transactions.ts``) it never runs on.
+    Every read stays on the read-only serving cursor.
+    """
+    if os.environ.get(ASK_ENGINE_LAKE_ENV, "").strip() == "1":
+        from dms_executor.warehouse_identity import explicit_engine_warehouse
+
+        engine = explicit_engine_warehouse()
+        if engine is not None and engine.is_file():
+            return engine
+    return warehouse_path()
+
+
 def _maybe_generative_ask_impl(
     question: str,
     *,
@@ -3270,7 +3294,7 @@ def _maybe_generative_ask_impl(
     if warehouse is not None:
         lake = Path(warehouse)
     else:
-        candidate = warehouse_path()
+        candidate = ask_lake_default()
         lake = candidate if candidate.is_file() else None
     if lake is not None and not lake.is_file():
         lake = None
