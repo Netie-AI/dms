@@ -216,6 +216,15 @@ def test_documents_chunk_cite_and_do_not_invent_vectors(tmp_path: Path) -> None:
         lambda _texts: [[1.0, 0.0]],
     )
     assert ranked == [0]
+    direction = rank_chunks(
+        "zzzz",
+        [
+            {"text": "small", "vector": [0.1, 0.0]},
+            {"text": "longer", "vector": [0.2, 0.2]},
+        ],
+        lambda _texts: [[1.0, 0.0]],
+    )
+    assert direction[0] == 0
 
 
 def test_seam_lifts_skill_context_off_the_ontology() -> None:

@@ -11,6 +11,7 @@ can still move. Upgrade: fetch through a proxy that pins the resolved address.
 from __future__ import annotations
 
 import ipaddress
+import os
 import re
 import shutil
 import socket
@@ -101,14 +102,40 @@ def parse_ls_remote(text: str) -> str:
     raise SkillError("pin_missing")
 
 
-def git_runner(argv: Sequence[str], cwd: str | None) -> str:
-    """Run git. The error is ``git_failed``. stderr is dropped."""
+_GIT_CONFIG = (
+    "credential.helper=",
+    "http.followRedirects=false",
+    "protocol.allow=never",
+    "protocol.https.allow=always",
+)
+_GIT_STDOUT_CAP = 65536
+
+
+def git_command(argv: Sequence[str]) -> tuple[list[str], dict[str, str]]:
+    """Git with no host config, no credentials, and no redirect."""
     if not argv or argv[0] != "git":
         raise SkillError("git_failed")
+    command = ["git"]
+    for item in _GIT_CONFIG:
+        command.extend(("-c", item))
+    command.extend(argv[1:])
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    return command, env
+
+
+def git_runner(argv: Sequence[str], cwd: str | None) -> str:
+    """Run git. The error is ``git_failed``. stderr is dropped."""
+    command, env = git_command(argv)
     try:
         proc = subprocess.run(
-            list(argv),
+            command,
             cwd=cwd,
+            env=env,
             capture_output=True,
             text=True,
             timeout=20,
@@ -116,7 +143,7 @@ def git_runner(argv: Sequence[str], cwd: str | None) -> str:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise SkillError("git_failed") from exc
-    if proc.returncode != 0:
+    if proc.returncode != 0 or len(proc.stdout) > _GIT_STDOUT_CAP:
         raise SkillError("git_failed")
     return proc.stdout
 

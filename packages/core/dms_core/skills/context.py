@@ -104,11 +104,18 @@ def attach_skill_context(
     space_id: str | None = None,
     tenant_id: str = "",
     root: Path | None = None,
+    embedder: Any = None,
 ) -> dict[str, Any]:
     """Same object when the flag is off or nothing is granted."""
     if not enabled():
         return ctx
-    block = skill_prompt(question, space_id=space_id, tenant_id=tenant_id, root=root)
+    block = skill_prompt(
+        question,
+        space_id=space_id,
+        tenant_id=tenant_id,
+        root=root,
+        embedder=embedder,
+    )
     if not block:
         return ctx
     out = dict(ctx)

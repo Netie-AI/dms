@@ -328,6 +328,8 @@ def apply_tool(session: dict[str, Any], name: str, arguments: Mapping[str, Any])
     enabled = session.get("tools") or {}
     if name in _TOOLS and enabled.get(name, True) is False:
         issues = ["tool_disabled", *issues]
+    if name == "google_ai_overview" and enabled.get(name, True) is False:
+        issues = ["tool_disabled", *issues]
     if issues:
         _audit(session, name, False, issues)
         _count_step(session)
@@ -357,7 +359,7 @@ def apply_tool(session: dict[str, Any], name: str, arguments: Mapping[str, Any])
 
         try:
             result = web_insight_run(
-                str(arguments.get("question") or ""),
+                str(session.get("goal") or ""),
                 tenant=str(session.get("tenant_id") or "local"),
             )
         except SkillError as exc:

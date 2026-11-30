@@ -3488,6 +3488,7 @@ def _maybe_generative_ask_impl(
         q,
         space_id=space_id,
         tenant_id=os.environ.get("DMS_TENANT_ID", ""),
+        embedder=embedder,
     )
     from dms_executor.ai_first import ai_first_enabled, with_examples
 
