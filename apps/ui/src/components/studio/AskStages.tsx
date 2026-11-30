@@ -5,6 +5,7 @@ export type AskStageEvent = {
   stage: string;
   t_ms: number;
   status: string;
+  table?: string;
 };
 
 const LABELS: Record<string, string> = {
@@ -15,14 +16,21 @@ const LABELS: Record<string, string> = {
   retry: "Retry",
   vote: "Vote",
   reconfirm: "Reconfirm",
-  understand: "Understanding question",
+  understand: "Understanding your question",
   find: "Finding tables",
+  fetch: "Fetching",
   write: "Writing SQL",
-  run: "Running on database",
-  check: "Checking",
+  run: "Running",
+  check: "Checking result",
   answer: "Answer",
-  escalate: "Retrying with a stronger model",
+  escalate: "Retrying with stronger model",
 };
+
+function tableName(value: string | undefined): string | null {
+  if (!value || value.length > 64) return null;
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(value)) return null;
+  return value;
+}
 
 function rungNumber(status: string): string | null {
   if (status.length !== 5 || !status.startsWith("rung")) return null;
@@ -34,6 +42,10 @@ function rungNumber(status: string): string | null {
 export function stageLabel(event: AskStageEvent): string {
   const rung = event.stage === "retry" ? rungNumber(event.status) : null;
   if (rung) return `Retry rung ${rung}`;
+  if (event.stage === "fetch") {
+    const table = tableName(event.table);
+    return table ? `Fetching ${table}` : "Fetching";
+  }
   return LABELS[event.stage] ?? event.stage;
 }
 
@@ -49,8 +61,8 @@ type Props = {
  */
 export function AskStages({ stages, onCancel }: Props) {
   const [tick, setTick] = useState(0);
-  const tail = stages.length > 0 ? stages[stages.length - 1] : null;
-  const open = tail != null && tail.status === "started";
+  const last = stages.length > 0 ? stages[stages.length - 1] : null;
+  const open = last != null && last.status === "started";
   useEffect(() => {
     if (!open) return;
     setTick(0);
@@ -59,9 +71,10 @@ export function AskStages({ stages, onCancel }: Props) {
   }, [open, stages]);
   if (stages.length === 0) return null;
   // One row per step. Started then done is the same step, not two lines.
+  // A fetch keeps one row per table.
   const rows: AskStageEvent[] = [];
   for (const event of stages) {
-    const at = rows.findIndex((row) => row.stage === event.stage);
+    const at = rows.findIndex((row) => row.stage === event.stage && row.table === event.table);
     if (at >= 0) rows[at] = event;
     else rows.push(event);
   }
@@ -86,17 +99,18 @@ export function AskStages({ stages, onCancel }: Props) {
       <ol className="mt-2 grid gap-1">
         {rows.map((event, index) => {
           const base = Math.max(0, Math.floor(event.t_ms / 1000));
-          const seconds = index === rows.length - 1 && event.status === "started" ? base + tick : base;
+          const live = index === rows.length - 1 && event.status === "started";
+          const seconds = live ? base + tick : base;
           return (
             <li
-              key={event.stage}
+              key={`${event.stage}-${event.table ?? ""}`}
               data-testid="ask-stage"
               data-stage={event.stage}
               data-status={event.status}
               className="flex items-baseline justify-between gap-3 text-sm text-[var(--color-ink)] transition-opacity duration-300 motion-reduce:transition-none"
             >
               <span className="flex items-center gap-2">
-                {index === rows.length - 1 && event.status === "started" ? (
+                {live ? (
                   <span
                     data-testid="ask-breath"
                     className="ask-breath inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-accent)]"
@@ -147,7 +161,8 @@ export function useAskStages(askId: string | null): AskStageEvent[] {
         return;
       }
       if (typeof body.stage !== "string" || typeof body.t_ms !== "number") return;
-      const event = { stage: body.stage, t_ms: body.t_ms, status: String(body.status ?? "") };
+      const table = typeof body.table === "string" ? body.table : undefined;
+      const event = { stage: body.stage, t_ms: body.t_ms, status: String(body.status ?? ""), table };
       setStages((prev) => [...prev, event]);
     };
     source.onerror = () => {

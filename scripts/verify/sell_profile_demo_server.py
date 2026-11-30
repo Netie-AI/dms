@@ -30,6 +30,7 @@ os.environ["DMS_SELL_PROVIDER_FIXTURE"] = str(
     ROOT / "tests" / "fixtures" / "sell_profile" / "provider_demo.json"
 )
 
+
 def main() -> None:
     import uvicorn
     from cortex_client.models import (

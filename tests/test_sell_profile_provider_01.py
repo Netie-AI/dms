@@ -7,6 +7,7 @@ the warehouse rows.
 
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 from typing import Any
@@ -117,6 +118,10 @@ def _executed(db: Path, sql: str) -> list[dict[str, Any]]:
         con.close()
 
 
+def _bag(rows: list[dict[str, Any]]) -> list[str]:
+    return sorted(json.dumps(row, sort_keys=True, default=str) for row in rows)
+
+
 def test_flag_on_answers_three_demo_questions_from_executed_sql(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -138,7 +143,8 @@ def test_flag_on_answers_three_demo_questions_from_executed_sql(
             assert sql != POISON
             assert "999" not in sql
             rows = _executed(db, sql)
-            assert env["rows"] == rows
+            # GROUP BY with no ORDER BY has no row order. Same rows, any order.
+            assert _bag(env["rows"]) == _bag(rows)
             assert rows
             assert grade52.serve_path(env, sql) == "ai"
             assert "999999" not in str(env.get("text") or "")

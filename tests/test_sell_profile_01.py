@@ -162,9 +162,7 @@ def test_flag_off_matches_unset_bytes(tmp_path: Path, monkeypatch: pytest.Monkey
         assert _stable(env) == _stable(unset)
 
 
-def test_profile_serves_checked_model_sql(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_profile_serves_checked_model_sql(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DMS_SELL_PROFILE", "1")
     _use_fixture(
         tmp_path,
@@ -188,7 +186,11 @@ def test_profile_serves_checked_model_sql(
     assert env["sql_used"] == GOOD_SQL
     assert env["rows"]
     assert env["sell_checks"] == ["grant", "read_only", "explain", "shape"]
-    assert env["text"].startswith("Here is what the warehouse returned.")
+    # The answer text is the executed result. Prose the model wrote before the
+    # SQL ran is not put in front of it.
+    assert "n=4" in env["text"]
+    assert "Here is what the warehouse returned." not in env["text"]
+    assert env["rows"] == [{"n": 4}]
     assert cortex.asks == []
     assert cortex.insights == []
     assert env["sql_used"] != "SELECT 999 AS n FROM inventory"
@@ -269,3 +271,80 @@ def test_insights_query_sql_is_not_a_source() -> None:
     from dms_executor.sell_profile import _from_provider
 
     assert _from_provider({"query_sql": "SELECT 999 AS n FROM inventory"}) is None
+
+
+def test_clarify_that_states_an_unbacked_figure_is_not_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """E9 on the ask-back: no executed query, so a model figure is not shown."""
+    monkeypatch.setenv("DMS_SELL_PROFILE", "1")
+    figure = "Revenue was 1,234,567.89 last month. Which warehouse should I use?"
+    _use_fixture(
+        tmp_path,
+        monkeypatch,
+        [_completion(clarify={"question": figure, "options": ["Warehouse A", "Warehouse B"]})],
+    )
+    env = _ask(tmp_path, _Spoof())
+    assert_envelope_valid(env)
+    assert env["abstained"] is True
+    assert "clarify" not in env
+    assert "1,234,567.89" not in str(env.get("text") or "")
+    assert env["rows"] == []
+
+
+def test_openvault_call_declares_the_tool_and_keeps_the_floor_slice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A live model can only call execute_sql if the body declares it."""
+    import httpx
+    from dms_executor import sell_profile
+
+    sent: list[dict[str, Any]] = []
+
+    class _Reply:
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict[str, Any]:
+            return _completion(GOOD_SQL)
+
+    def _post(url: str, **kwargs: Any) -> _Reply:
+        sent.append({"url": url, **kwargs})
+        return _Reply()
+
+    monkeypatch.delenv("DMS_SELL_PROVIDER_FIXTURE", raising=False)
+    monkeypatch.setenv("OPENVAULT_URL", "http://openvault.test")
+    monkeypatch.setenv("OPENVAULT_API_KEY", "ov_test_not_a_key")
+    monkeypatch.setattr(httpx, "post", _post)
+    reset_provider_fixture()
+    got = sell_profile.provider_turn(
+        {"sql_vote_prompt": "<question>How many SKUs?</question>", "floor_timeout_s": 4.5}
+    )
+    assert got is not None and got["query_sql"] == GOOD_SQL
+    assert len(sent) == 1
+    body = sent[0]["json"]
+    assert sent[0]["url"] == "http://openvault.test/v1/chat/completions"
+    assert body["role"] == "sql"
+    assert "model" not in body
+    assert [tool["function"]["name"] for tool in body["tools"]] == ["execute_sql"]
+    assert body["tool_choice"] == "auto"
+    assert sent[0]["timeout"] == 4.5
+
+
+def test_sql_written_as_text_reaches_the_floor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No tool call, a bare SELECT in the content: the floor still runs it."""
+    monkeypatch.setenv("DMS_SELL_PROFILE", "1")
+    reply = {
+        "served_model": "ov-routed",
+        "served_provider": "openvault",
+        "choices": [{"message": {"role": "assistant", "content": GOOD_SQL}}],
+    }
+    _use_fixture(tmp_path, monkeypatch, [reply])
+    env = _ask(tmp_path, _Spoof())
+    assert_envelope_valid(env)
+    assert env["abstained"] is False
+    assert env["sql_used"] == GOOD_SQL
+    assert env["rows"] == [{"n": 4}]
+    assert "n=4" in env["text"]

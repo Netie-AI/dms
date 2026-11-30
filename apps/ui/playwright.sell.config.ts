@@ -1,38 +1,32 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
 
-const port = process.env.DMS_SELL_DEMO_PORT ?? "8091";
+const ui = path.dirname(fileURLToPath(import.meta.url));
+const ci = !!process.env.CI;
 
+/** Sell walk lives under tests/e2e so CI runs the same click-through on every PR. */
 export default defineConfig({
-  testDir: "./e2e",
-  testMatch: "sell-profile.spec.ts",
+  testDir: path.resolve(ui, "../../tests/e2e"),
+  testMatch: "studio_sell_walk.spec.ts",
   fullyParallel: false,
+  forbidOnly: ci,
   retries: 0,
   workers: 1,
   reporter: [["list"]],
   use: {
-    baseURL: "http://127.0.0.1:3011",
+    baseURL: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3000",
     trace: "retain-on-failure",
+    screenshot: "only-on-failure",
   },
-  webServer: [
-    {
-      command: `${process.env.SELL_PYTHON || "python"} ../../scripts/verify/sell_profile_demo_server.py`,
-      url: `http://127.0.0.1:${port}/health`,
-      reuseExistingServer: false,
-      timeout: 120_000,
-      env: { ...process.env, DMS_SELL_PROFILE: "1", DMS_SELL_DEMO_PORT: port },
-    },
-    {
-      command: "npm run dev -- --host 127.0.0.1 --port 3011 --strictPort",
-      url: "http://127.0.0.1:3011",
-      reuseExistingServer: false,
-      timeout: 120_000,
-      env: {
-        ...process.env,
-        VITE_API_TARGET: `http://127.0.0.1:${port}`,
-      },
-    },
-  ],
+  webServer: {
+    command: "npm run dev -- --host 127.0.0.1 --port 3000 --strictPort",
+    cwd: ui,
+    url: "http://127.0.0.1:3000",
+    reuseExistingServer: !ci,
+    timeout: 120_000,
+  },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
   timeout: 60_000,
-  expect: { timeout: 20_000 },
+  expect: { timeout: 10_000 },
 });
