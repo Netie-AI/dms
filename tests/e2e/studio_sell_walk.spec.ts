@@ -68,14 +68,15 @@ async function install(page: Page, health: Record<string, unknown>) {
     }
     if (url.includes("/v1/features")) {
       await route.fulfill({
-        json: { ready_guide: false, sign: false, insight_proof: false },
+        json: { ready_guide: false, sign: false, insight_proof: false, gov_console: false },
       });
       return;
     }
     if (
       url.includes("/v1/ready/guide") ||
       url.includes("/v1/sign/status") ||
-      url.includes("/v1/insight-proof/")
+      url.includes("/v1/insight-proof/") ||
+      url.includes("/v1/gov/")
     ) {
       await route.fulfill({ status: 404, json: { detail: "Not Found" } });
       return;
