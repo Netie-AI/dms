@@ -13,6 +13,7 @@ from dms_core.control_plane.ask_audit import (
     InMemoryAskAuditStore,
     PostgresAskAuditStore,
 )
+from dms_core.governance import enabled as gov_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -30,6 +31,7 @@ from dms_api.routes import (
     auth_sso,
     chat,
     connect,
+    features,
     freeroute,
     health,
     insight_proof,
@@ -219,6 +221,7 @@ def create_app() -> FastAPI:
     install_tenant_errors(app)
 
     app.include_router(health.router, tags=["health"])
+    app.include_router(features.router)
     if sso_enabled():
         app.include_router(auth_sso.router)
     app.include_router(ping.router, tags=["skeleton"])
@@ -273,6 +276,14 @@ def create_app() -> FastAPI:
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
     # the package imports, so the UI can see enabled:false without Cortex.
     _mount_create_docs(app)
+    # Off, this import and the routes stay out of the app. A mounted no-op
+    # would still be a new URL.
+    if gov_enabled():
+        from dms_api.gov_guard import bind_store
+        from dms_api.routes import gov
+
+        bind_store(settings)
+        app.include_router(gov.router)
     return app
 
 
