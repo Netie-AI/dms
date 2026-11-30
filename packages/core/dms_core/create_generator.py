@@ -166,9 +166,21 @@ def transport_timeout() -> float:
 
 
 def selected_provider() -> str:
+    """``claude_api`` unless ``DMS_CREATE_GENERATOR`` is exactly ``cursor_api``.
+
+    ``cursor_api`` reads ``CURSOR_API_KEY`` and calls Cursor from DMS, which
+    is model routing outside OpenVault. It stays an explicit opt-in, and
+    ``DMS_HARNESS_SEC=1`` refuses it before the key is read. The real fix is
+    an OpenVault route for Cursor agents.
+    """
     raw = os.environ.get("DMS_CREATE_GENERATOR", "claude_api").strip()
     if raw not in {"claude_api", "cursor_api"}:
         raise GeneratorError("generator_unknown")
+    if raw == "cursor_api":
+        from dms_core.harness_sec import enabled as harness_enabled
+
+        if harness_enabled():
+            raise GeneratorError("cursor_direct_refused")
     return raw
 
 

@@ -593,6 +593,8 @@ class Executor:
     ) -> list[dict[str, Any]]:
         if sql_has_reserved_as_of(sql):
             raise ReservedParamError(RESERVED_PARAM_AS_OF)
+        # HARNESS-SEC-01 does not replace this gate. serve_gap is the rule 16
+        # allow-list, and it refuses table functions guard_sql cannot name.
         gap = serve_gap(
             sql,
             grantable=set(grantable or ()),
@@ -2252,7 +2254,14 @@ class Executor:
             return abstain(gate or compiled or "reading_rejected")
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")
-        rows, err = run_readonly(sql, Path(warehouse))
+        from dms_core.harness_sec import enabled as harness_enabled
+
+        if harness_enabled():
+            rows, err = run_readonly(
+                sql, Path(warehouse), grants=grantable, prompt=question
+            )
+        else:
+            rows, err = run_readonly(sql, Path(warehouse))
         if err or rows is None:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
@@ -2493,7 +2502,14 @@ class Executor:
         warehouse = self._warehouse
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")
-        rows, err = run_readonly(sql, Path(warehouse))
+        from dms_core.harness_sec import enabled as harness_enabled
+
+        if harness_enabled():
+            rows, err = run_readonly(
+                sql, Path(warehouse), grants=grantable, prompt=question
+            )
+        else:
+            rows, err = run_readonly(sql, Path(warehouse))
         if err or rows is None:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
