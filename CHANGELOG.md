@@ -28,6 +28,65 @@ Append-only. Never edited, only added to. Newest first.
 - **Measured.** Harborline late/stock/region before: 6 tokens, recall 0. After: 1934/2230/2037 tokens, recall 1/1, 1/1, 2/2. 300-table ranker before: 2 tokens, recall 0/3. After: 1259 tokens, recall 3/3. Slice vs full catalog: 277 vs 15611. Stub 52 `--main` at `9ca11fe`, flag off and on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. Not PASS.
 - **Not behind the flag.** The no-empty pack runs with `DMS_BIG_SCHEMA` off. It changes only a prompt that used to be a header-only SCHEMA. On the 50-table Harborline lake (`seed_company.py --scale small`, connector descriptions added) main sent 6 tokens; the merge names tables at the default, 480, and 40 tokens. The AI floor keeps its 4000 budget. The direct floor sends its top table when one table is wider than the budget.
 
+## 2026-11-30 - DMS-SKILLS-01: review fix round (Claude)
+
+- **Git.** `SYSTEMROOT` is kept, so a public fetch works on Windows. A private repo still fails: no host credential reaches git. A work folder past 16 MiB stops the fetch.
+- **Overview.** Text that spells `UNTRUSTED SOURCE` cannot close the wrapper early.
+- **Google AI Overview.** Off by default. DMS ships no Google scraper. Which licensed source OpenVault fronts is a founder decision. Not PASS.
+
+## 2026-11-28 - DMS-SKILLS-01 review: overview egress, git, MCP, cosine
+
+- **Overview.** Create sends the session goal, not the model argument. A session toggle off does not fetch. The live POST stays on the OpenVault host. The text comes back as untrusted data.
+- **Git.** Skill fetch sets an empty credential helper, refuses redirects, and ignores host git config.
+- **MCP.** `google_ai_overview` is not an MCP tool. The steward route remains.
+- **Ask.** Citations use the OpenVault embedder already on the ask path. Cosine is normalised.
+
+## 2026-11-28 - DMS-SKILLS-01: skills library and Google AI Overview
+
+- **Flag.** `DMS_SKILLS` defaults off. Only the digit 1 turns it on. Off, `/v1/studio/skills` is not mounted, Ask and Create keep the same bytes, and the store is not opened.
+- **Library.** A public https skill is checked out at a commit SHA, scanned for secrets and dangerous scripts, and stored with its licence. Install does not grant. Ask, Create, and agents see a skill only after a steward grant. The provider runs it. DMS records the audit and does not echo a secret.
+- **Documents.** PDF, DOCX, and Markdown are chunked. Embeddings come from OpenVault or stay unavailable. Citations are short excerpts.
+- **Overview.** `DMS_WEB_INSIGHT` defaults off, digit 1 only. The tool `google_ai_overview` posts the question to a configured headless-browser endpoint. CI replays a fixture. No overview, no endpoint, or a rate limit is an honest empty citation. The query is the question only. The citation is not a measured figure.
+- **Store.** JSON under `DMS_SKILLS_DIR`. No Alembic migration.
+
+## 2026-11-30 - CREATE-STYLE-V2: review fix round (Claude)
+
+- **Judge.** Flag on, the judge reads the document the style renderer builds, so a typed part (two_column, quote, any block type) is judged too. Rows on a part or chart with SQL stay the traced result. Flag off, the judge is main's: title, body, chart label.
+- **Cells.** A DATE, BOOLEAN, DECIMAL or NaN from SQL renders as text instead of `bad_cell`.
+- **Fit.** With no theme face file (CI, the appliance), a character is the larger of its DejaVu Sans Bold advance and 0.6em, plus 5%. With no face file at all it is 1.05em. The 0.62em guess is gone.
+- **UI.** The Inter font, index.css stack and LeftNav mark are out of this PR: they shipped with the flag off. Not PASS.
+
+## 2026-11-30 - CREATE-STYLE-V2: golden uses the no-font advance
+
+- The snapshot is locked to the advance used when no face file is installed (0.62em, 0.72em bold, 1em for a non-ASCII glyph). A laptop with Inter no longer disagrees with CI. Not PASS.
+
+## 2026-11-30 - CREATE-STYLE-V2: judged fields, measured fit, no style 500
+
+- **Judge.** A figure in a top-level block, a part item, a caption, a label, or a chart series faces the same number check as body text. SQL rows stay the traced result.
+- **Fit.** Line width is measured from the theme font file. A CJK glyph counts as one em. A line that is taller or wider than its box is `layout_overflow`. A two-line chart title sits above the plot.
+- **Inputs.** Every block writes to the workbook. SQL NULL is an empty cell. A CSS font stack keeps the first real face, otherwise the theme face. `CreateError` is HTTP 400. Off, Create files stay as they are. Not PASS.
+
+## 2026-11-29 - CREATE-STYLE-V2: reference slide grammars
+
+- **Canvas.** Style-on slides are 1920x1080, margin 80, on the 8px grid. Docs are 800x1120. The default paper is white. Off, Create files stay as they are.
+- **Themes.** `fluent-light`, `huawei-red` (red frame and I-bar), `cn-corporate` (blue I-bar), `research-note` (top band, serif), `minimal-art` (no cards, large figures), `frosted-glass`, `official-doc`. A brand `theme` name loads that file.
+- **Blocks.** Cover, section, quote, agenda, timeline, process, SWOT, and a dashboard join the seven blocks. The model fills the slots. Short captions hug the line. A numeric table cell draws a bar from zero.
+- **Not in this pass.** Native PowerPoint charts. The five unpublished palettes (morandi-gold, official-white, cinematic-blue, dark-graph, academic) have no source file here. Not PASS.
+
+## 2026-11-28 - CREATE-STYLE-V2: professional faces and an open chart registry
+
+- **Fonts.** Slides and the UI use Inter, then Helvetica Neue, then Arial. `research-note` uses Times New Roman, then Liberation Serif, then Tinos. `cn-corporate` uses Noto Sans CJK SC, then Source Han Sans SC, then Microsoft YaHei. Captions may be italic. The nav keeps a mark and sets the word in the sans stack. Preview uses the installed file, otherwise the next face in the stack.
+- **Charts.** The model names a kind from the registry. `register()` adds a kind with no cap. The HTML file has one button per kind. A click redraws that chart from the same numbers. Off, Create files stay as they are.
+- **Renders.** `DMS_STYLE_RENDERS` receives one PNG per layout page. CI uploads that folder. Not PASS.
+
+## 2026-11-28 - CREATE-STYLE-V2: theme file inside Create
+
+- **Flag.** `DMS_CREATE_STYLE` is off unless the value is the digit 1. Off, `render_artifact` is unchanged. There is no second `/v1/create` route.
+- **On.** Create's `render_artifact` writes docx, pptx, xlsx, and HTML from `themes/pitch.json` and the layout blocks. A brand colour overrides the accent. The model's parts are copied. Sentences stay with the existing OpenVault Create call.
+- **Hook.** `layout_blocks(kind)` is the list `create_context.layout_blocks` should return once DMS-CREATE-CONTEXT-01 lands. Off, that list is empty.
+- **Blocks.** image beside a caption, image above a caption, two columns, a KPI strip, chart plus commentary, a full-width table, and a four-chart page. Excel keeps every row on Data and a formatted Summary sheet.
+- **Tests.** `tests/test_create_style_v2.py` plus `tests/fixtures/create_style/golden.json`. Not PASS.
+
 ## 2026-11-28 - SCALE-01: one ask budget, one parse, bounded scans
 
 - **Budget.** `DMS_SCALE_BUDGET` defaults off. Only the digit 1 turns it on. On, a model leg uses the time left on the ask deadline and is cancelled at that deadline. A suggestion call does not start once the budget is spent. Off, the leg timeout and the suggestion call stay as they were.
