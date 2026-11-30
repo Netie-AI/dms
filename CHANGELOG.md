@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - CREATE-STYLE-V2: golden uses the no-font advance
+
+- The snapshot is locked to the advance used when no face file is installed (0.62em, 0.72em bold, 1em for a non-ASCII glyph). A laptop with Inter no longer disagrees with CI. Not PASS.
+
 ## 2026-11-30 - CREATE-STYLE-V2: judged fields, measured fit, no style 500
 
 - **Judge.** A figure in a top-level block, a part item, a caption, a label, or a chart series faces the same number check as body text. SQL rows stay the traced result.

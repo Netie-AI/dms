@@ -75,7 +75,7 @@
           "x": 624,
           "y": 560,
           "w": 672,
-          "h": 80,
+          "h": 104,
           "text": ""
         },
         {
@@ -83,13 +83,13 @@
           "x": 648,
           "y": 584,
           "w": 624,
-          "h": 32,
+          "h": 56,
           "text": "The same aisle, with the full caption under the picture."
         },
         {
           "name": "card",
           "x": 80,
-          "y": 672,
+          "y": 696,
           "w": 864,
           "h": 104,
           "text": ""
@@ -97,7 +97,7 @@
         {
           "name": "left",
           "x": 104,
-          "y": 696,
+          "y": 720,
           "w": 816,
           "h": 56,
           "text": "Collections landed in full. No word in this column is cut short."
@@ -105,7 +105,7 @@
         {
           "name": "card",
           "x": 976,
-          "y": 672,
+          "y": 696,
           "w": 864,
           "h": 104,
           "text": ""
@@ -113,74 +113,10 @@
         {
           "name": "right",
           "x": 1000,
-          "y": 696,
+          "y": 720,
           "w": 816,
           "h": 56,
           "text": "The source is the shipments ledger for the same week."
-        },
-        {
-          "name": "card",
-          "x": 80,
-          "y": 808,
-          "w": 864,
-          "h": 176,
-          "text": ""
-        },
-        {
-          "name": "headline",
-          "x": 104,
-          "y": 832,
-          "w": 816,
-          "h": 32,
-          "text": "On-time deliveries rose."
-        },
-        {
-          "name": "value",
-          "x": 104,
-          "y": 872,
-          "w": 816,
-          "h": 48,
-          "text": "96.2%"
-        },
-        {
-          "name": "source",
-          "x": 104,
-          "y": 928,
-          "w": 816,
-          "h": 24,
-          "text": "shipments.ontime"
-        },
-        {
-          "name": "card",
-          "x": 976,
-          "y": 808,
-          "w": 864,
-          "h": 176,
-          "text": ""
-        },
-        {
-          "name": "headline",
-          "x": 1000,
-          "y": 832,
-          "w": 816,
-          "h": 32,
-          "text": "Open orders fell."
-        },
-        {
-          "name": "value",
-          "x": 1000,
-          "y": 872,
-          "w": 816,
-          "h": 48,
-          "text": "14"
-        },
-        {
-          "name": "source",
-          "x": 1000,
-          "y": 928,
-          "w": 816,
-          "h": 24,
-          "text": "orders.open"
         }
       ]
     },
@@ -197,9 +133,73 @@
           "text": ""
         },
         {
-          "name": "chart",
+          "name": "card",
           "x": 80,
           "y": 80,
+          "w": 864,
+          "h": 176,
+          "text": ""
+        },
+        {
+          "name": "headline",
+          "x": 104,
+          "y": 104,
+          "w": 816,
+          "h": 32,
+          "text": "On-time deliveries rose."
+        },
+        {
+          "name": "value",
+          "x": 104,
+          "y": 144,
+          "w": 816,
+          "h": 48,
+          "text": "96.2%"
+        },
+        {
+          "name": "source",
+          "x": 104,
+          "y": 200,
+          "w": 816,
+          "h": 24,
+          "text": "shipments.ontime"
+        },
+        {
+          "name": "card",
+          "x": 976,
+          "y": 80,
+          "w": 864,
+          "h": 176,
+          "text": ""
+        },
+        {
+          "name": "headline",
+          "x": 1000,
+          "y": 104,
+          "w": 816,
+          "h": 32,
+          "text": "Open orders fell."
+        },
+        {
+          "name": "value",
+          "x": 1000,
+          "y": 144,
+          "w": 816,
+          "h": 48,
+          "text": "14"
+        },
+        {
+          "name": "source",
+          "x": 1000,
+          "y": 200,
+          "w": 816,
+          "h": 24,
+          "text": "orders.open"
+        },
+        {
+          "name": "chart",
+          "x": 80,
+          "y": 288,
           "w": 1088,
           "h": 400,
           "text": "",
@@ -209,23 +209,23 @@
         {
           "name": "card",
           "x": 1200,
-          "y": 224,
+          "y": 416,
           "w": 640,
-          "h": 104,
+          "h": 136,
           "text": ""
         },
         {
           "name": "commentary",
           "x": 1224,
-          "y": 248,
+          "y": 440,
           "w": 592,
-          "h": 56,
+          "h": 88,
           "text": "The bars are the weekly totals the model was given, and this sentence stays whole through the last word untruncated."
         },
         {
           "name": "header_bar",
           "x": 80,
-          "y": 512,
+          "y": 720,
           "w": 880,
           "h": 48,
           "text": ""
@@ -233,7 +233,7 @@
         {
           "name": "header",
           "x": 88,
-          "y": 520,
+          "y": 728,
           "w": 864,
           "h": 32,
           "text": "Region"
@@ -241,7 +241,7 @@
         {
           "name": "header_bar",
           "x": 960,
-          "y": 512,
+          "y": 720,
           "w": 880,
           "h": 48,
           "text": ""
@@ -249,7 +249,7 @@
         {
           "name": "header",
           "x": 968,
-          "y": 520,
+          "y": 728,
           "w": 864,
           "h": 32,
           "text": "Orders"
@@ -257,7 +257,7 @@
         {
           "name": "card",
           "x": 80,
-          "y": 560,
+          "y": 768,
           "w": 880,
           "h": 56,
           "text": ""
@@ -265,7 +265,7 @@
         {
           "name": "cell",
           "x": 88,
-          "y": 568,
+          "y": 776,
           "w": 864,
           "h": 24,
           "text": "North"
@@ -273,7 +273,7 @@
         {
           "name": "card",
           "x": 960,
-          "y": 560,
+          "y": 768,
           "w": 880,
           "h": 56,
           "text": ""
@@ -281,7 +281,7 @@
         {
           "name": "bar",
           "x": 968,
-          "y": 600,
+          "y": 808,
           "w": 864,
           "h": 8,
           "text": ""
@@ -289,7 +289,7 @@
         {
           "name": "cell",
           "x": 968,
-          "y": 568,
+          "y": 776,
           "w": 864,
           "h": 24,
           "text": "12"
@@ -297,7 +297,7 @@
         {
           "name": "card",
           "x": 80,
-          "y": 616,
+          "y": 824,
           "w": 880,
           "h": 56,
           "text": ""
@@ -305,7 +305,7 @@
         {
           "name": "cell",
           "x": 88,
-          "y": 624,
+          "y": 832,
           "w": 864,
           "h": 24,
           "text": "South"
@@ -313,7 +313,7 @@
         {
           "name": "card",
           "x": 960,
-          "y": 616,
+          "y": 824,
           "w": 880,
           "h": 56,
           "text": ""
@@ -321,7 +321,7 @@
         {
           "name": "bar",
           "x": 968,
-          "y": 656,
+          "y": 864,
           "w": 648,
           "h": 8,
           "text": ""
@@ -329,7 +329,7 @@
         {
           "name": "cell",
           "x": 968,
-          "y": 624,
+          "y": 832,
           "w": 864,
           "h": 24,
           "text": "9"
@@ -337,7 +337,7 @@
         {
           "name": "card",
           "x": 80,
-          "y": 672,
+          "y": 880,
           "w": 880,
           "h": 56,
           "text": ""
@@ -345,7 +345,7 @@
         {
           "name": "cell",
           "x": 88,
-          "y": 680,
+          "y": 888,
           "w": 864,
           "h": 24,
           "text": "East"
@@ -353,7 +353,7 @@
         {
           "name": "card",
           "x": 960,
-          "y": 672,
+          "y": 880,
           "w": 880,
           "h": 56,
           "text": ""
@@ -361,7 +361,7 @@
         {
           "name": "cell",
           "x": 968,
-          "y": 680,
+          "y": 888,
           "w": 864,
           "h": 24,
           "text": "full-row-value-not-cut"
@@ -369,7 +369,7 @@
         {
           "name": "card",
           "x": 80,
-          "y": 728,
+          "y": 936,
           "w": 880,
           "h": 56,
           "text": ""
@@ -377,7 +377,7 @@
         {
           "name": "cell",
           "x": 88,
-          "y": 736,
+          "y": 944,
           "w": 864,
           "h": 24,
           "text": "West"
@@ -385,7 +385,7 @@
         {
           "name": "card",
           "x": 960,
-          "y": 728,
+          "y": 936,
           "w": 880,
           "h": 56,
           "text": ""
@@ -393,7 +393,7 @@
         {
           "name": "bar",
           "x": 968,
-          "y": 768,
+          "y": 976,
           "w": 504,
           "h": 8,
           "text": ""
@@ -401,7 +401,7 @@
         {
           "name": "cell",
           "x": 968,
-          "y": 736,
+          "y": 944,
           "w": 864,
           "h": 24,
           "text": "7"
@@ -605,7 +605,7 @@
           "x": 80,
           "y": 920,
           "w": 304,
-          "h": 96,
+          "h": 120,
           "text": ""
         },
         {
@@ -613,7 +613,7 @@
           "x": 104,
           "y": 944,
           "w": 256,
-          "h": 48,
+          "h": 72,
           "text": "Collections landed in full. No word in this column is cut short."
         },
         {
@@ -621,7 +621,7 @@
           "x": 416,
           "y": 920,
           "w": 304,
-          "h": 96,
+          "h": 120,
           "text": ""
         },
         {
@@ -629,7 +629,7 @@
           "x": 440,
           "y": 944,
           "w": 256,
-          "h": 48,
+          "h": 72,
           "text": "The source is the shipments ledger for the same week."
         }
       ]
@@ -743,17 +743,17 @@
         {
           "name": "card",
           "x": 480,
-          "y": 336,
+          "y": 312,
           "w": 240,
-          "h": 200,
+          "h": 248,
           "text": ""
         },
         {
           "name": "commentary",
           "x": 504,
-          "y": 360,
+          "y": 336,
           "w": 192,
-          "h": 152,
+          "h": 200,
           "text": "The bars are the weekly totals the model was given, and this sentence stays whole through the last word untruncated."
         },
         {

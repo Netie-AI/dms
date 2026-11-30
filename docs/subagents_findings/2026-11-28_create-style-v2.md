@@ -16,6 +16,8 @@ Charts: `chart_registry.register` adds a kind. The model fills `kind`. The HTML 
 
 Slide grammar, when the flag is on: 1920x1080, margin 80. `wide.py` places the blocks. Themes with their own colours: huawei-red (frame and I-bar), cn-corporate (I-bar), research-note (8px top band, serif), minimal-art (no cards), frosted-glass (dark paper), fluent-light, official-doc (serif, margin 96, doc canvas). Cover is a full-bleed photo plus a scrim. Also section, quote, agenda, timeline, process, swot, dashboard. Short captions hug the line. Numeric table cells get a bar. Docs stay on the stacked flow at 800x1120.
 
+The golden geometry is the no-font advance, so a machine with Inter and CI (no Inter file) compare the same boxes. A present face can only make a line wider.
+
 Review fix: the judge reads every string the style renderer shows except SQL rows. Workbook writes every block. NULL is blank. A CSS font stack falls back to the theme face. CreateError is HTTP 400. Width comes from the font file. A CJK glyph is one em. A two-line chart title stays above the plot. Not PASS.
 
 Not shipped: native editable pptx charts. morandi-gold, official-white, cinematic-blue, dark-graph, and academic still have no colour source in this workspace. Do not copy a Huawei or JPMorgan wordmark. Not PASS.

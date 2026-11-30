@@ -240,7 +240,27 @@ def test_layout_stays_on_the_grid_and_bytes_are_stable() -> None:
     assert first == second
 
 
-def test_golden_snapshot() -> None:
+def _advance(
+    text: str,
+    size: int,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+    names: tuple[str, ...] = (),
+) -> float:
+    """The width used when no face file is installed. Golden locks this."""
+    del italic, names
+    width = 0.0
+    for char in text:
+        if ord(char) > 127:
+            width += size
+        else:
+            width += size * (0.72 if bold else 0.62)
+    return width
+
+
+def test_golden_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("dms_core.create_style.layout.text_width", _advance)
     got = snapshot(pitch_document(), load_theme())
     expected = json.loads(GOLDEN.read_text(encoding="utf-8"))
     assert got == expected
@@ -616,9 +636,13 @@ def test_measured_wrap_keeps_cjk_bold_and_chart_titles_inside() -> None:
     assert len(lines) >= 2
     for line in lines:
         assert text_width(line, size) <= 600
-    caps = "M" * 28
-    assert text_width(caps, 28, bold=True) > 700
-    shrunk, size = wrap_text(caps, 700, 28, bold=True)
+    # The old 0.62em guess still calls this one line. Bold is wider, so it must shrink.
+    short = "M"
+    while (len(short) + 1) * 28 * 0.62 <= 700:
+        short += "M"
+    assert len(short) * 28 * 0.62 <= 700
+    assert text_width(short, 28, bold=True) > 700
+    shrunk, size = wrap_text(short, 700, 28, bold=True)
     assert text_width(shrunk[0], size, bold=True) <= 700
     assert size < 28
     spaced = " ".join(["MM"] * 20)
