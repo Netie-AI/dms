@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - CREATE-STYLE-V2: review fix round (Claude)
+
+- **Judge.** Flag on, the judge reads the document the style renderer builds, so a typed part (two_column, quote, any block type) is judged too. Rows on a part or chart with SQL stay the traced result. Flag off, the judge is main's: title, body, chart label.
+- **Cells.** A DATE, BOOLEAN, DECIMAL or NaN from SQL renders as text instead of `bad_cell`.
+- **Fit.** With no theme face file (CI, the appliance), a character is the larger of its DejaVu Sans Bold advance and 0.6em, plus 5%. With no face file at all it is 1.05em. The 0.62em guess is gone.
+- **UI.** The Inter font, index.css stack and LeftNav mark are out of this PR: they shipped with the flag off. Not PASS.
+
 ## 2026-11-30 - CREATE-STYLE-V2: golden uses the no-font advance
 
 - The snapshot is locked to the advance used when no face file is installed (0.62em, 0.72em bold, 1em for a non-ASCII glyph). A laptop with Inter no longer disagrees with CI. Not PASS.

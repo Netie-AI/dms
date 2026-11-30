@@ -16,6 +16,7 @@ Docs followed:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -1085,40 +1086,74 @@ def _tag(name: str, value: Any) -> str:
 
 
 def _prose(artifact: Mapping[str, Any]) -> str:
-    """Every string the style renderer can show, except SQL rows.
+    """Every string the renderer can show, except rows DMS filled from SQL.
 
-    Rows are the traced result. A figure in a block, a caption, a KPI, or a
-    chart series is a claim and has to face the same number check as body text.
+    Flag off, that is the title, each part's title and body, and each chart
+    label: what the legacy files print. ``DMS_CREATE_STYLE`` on also places
+    blocks, KPIs, captions, typed parts and chart series, so the judge reads
+    the document the style renderer builds. A figure there is a claim.
     """
-    chunks: list[str] = []
-    _claim(artifact.get("title"), chunks)
+    chunks = [str(artifact.get("title") or "")]
     for part in artifact.get("parts") or []:
         if isinstance(part, dict):
-            _claim_part(part, chunks)
-    for block in artifact.get("blocks") or []:
-        if isinstance(block, dict):
-            _claim_block(block, chunks)
+            chunks.append(str(part.get("title") or ""))
+            chunks.append(str(part.get("body") or ""))
+            for chart in part.get("charts") or []:
+                if isinstance(chart, dict):
+                    chunks.append(str(chart.get("label") or ""))
+    from dms_core.create_style.flag import enabled as style_enabled
+
+    if style_enabled():
+        _styled_claims(artifact, chunks)
     return "\n".join(chunks)
 
 
-def _claim_part(part: Mapping[str, Any], chunks: list[str]) -> None:
-    for key in ("title", "body", "caption", "label"):
-        _claim(part.get(key), chunks)
-    _claim(part.get("items"), chunks)
-    for chart in part.get("charts") or []:
-        if not isinstance(chart, dict):
+def _styled_claims(artifact: Mapping[str, Any], chunks: list[str]) -> None:
+    """The strings and numbers ``document_from_artifact`` places on the page.
+
+    Rows on a part or chart that carries SQL are the traced result, so they
+    are left out. Rows the model wrote itself are a claim like any other.
+    """
+    from dms_core.create_style.adopt import document_from_artifact
+    from dms_core.create_style.errors import CreateError
+
+    model_only = copy.deepcopy(dict(artifact))
+    for part in model_only.get("parts") or []:
+        if not isinstance(part, dict):
             continue
-        for key in ("label", "title"):
-            _claim(chart.get(key), chunks)
-        _claim(chart.get("categories"), chunks)
-        _claim(chart.get("series"), chunks)
+        _drop_traced_rows(part)
+        for chart in part.get("charts") or []:
+            if isinstance(chart, dict):
+                _drop_traced_rows(chart)
+    try:
+        document = document_from_artifact(model_only)
+    except CreateError:
+        # Only traced rows would be placed. The titles are already above.
+        return
+    _claim(document.get("blocks"), chunks)
 
 
-def _claim_block(block: Mapping[str, Any], chunks: list[str]) -> None:
-    for key, value in block.items():
-        if key in ("type", "image_b64", "image", "kind"):
-            continue
-        _claim(value, chunks)
+def _drop_traced_rows(item: dict[str, Any]) -> None:
+    sql = item.get("sql")
+    if isinstance(sql, str) and sql.strip():
+        item.pop("rows", None)
+
+
+# Keys the style renderer does not print: picture bytes, machine ids, SQL text.
+_UNSHOWN = frozenset(
+    {
+        "type",
+        "kind",
+        "image",
+        "image_b64",
+        "logo_b64",
+        "image_place",
+        "id",
+        "sql",
+        "citations",
+        "truncated",
+    }
+)
 
 
 def _claim(value: Any, chunks: list[str]) -> None:
@@ -1137,9 +1172,11 @@ def _claim(value: Any, chunks: list[str]) -> None:
         return
     if isinstance(value, dict):
         for key, item in value.items():
-            if key in ("type", "kind", "image_b64", "image", "rows", "sql", "citations"):
+            if key in _UNSHOWN:
                 continue
             _claim(item, chunks)
+        return
+    chunks.append(str(value))
 
 
 def _unsupported(

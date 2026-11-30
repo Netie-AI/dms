@@ -6,6 +6,7 @@ This module checks shape. It does not write headlines, captions, or commentary.
 from __future__ import annotations
 
 import base64
+from decimal import Decimal
 from typing import Any
 
 from dms_core.create_style.errors import CreateError
@@ -286,19 +287,34 @@ def _rows(value: object, columns: object) -> list[list[object]]:
 
 
 def _cell(value: object) -> object:
+    """A SQL value as the table shows it. NULL is blank. Nothing is refused.
+
+    Rows come from DuckDB as Python values: a DATE, a BOOLEAN, a DECIMAL or a
+    NaN is an ordinary cell, not a malformed document.
+    """
     if value is None:
         return ""
     if isinstance(value, bool):
-        raise CreateError("bad_cell")
+        return "true" if value else "false"
     if isinstance(value, int):
         return value
+    if isinstance(value, Decimal):
+        value = float(value)
     if isinstance(value, float):
         if value != value or value in (float("inf"), float("-inf")):
-            raise CreateError("bad_cell")
+            return str(value)
         return value
     if isinstance(value, str):
         return _text(value, "bad_cell", allow_empty=True)
-    raise CreateError("bad_cell")
+    return _text(_scalar_text(value), "bad_cell", allow_empty=True)
+
+
+def _scalar_text(value: object) -> str:
+    """Dates and times in ISO form. Any other scalar as Python prints it."""
+    iso = getattr(value, "isoformat", None)
+    if callable(iso):
+        return str(iso())
+    return str(value)
 
 
 def _chart(value: object) -> dict[str, Any]:
@@ -347,12 +363,16 @@ def cell_text(value: object) -> str:
     if value is None:
         return ""
     if isinstance(value, bool):
-        raise CreateError("bad_cell")
+        return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
+    if isinstance(value, Decimal):
+        value = float(value)
     if isinstance(value, float):
+        if value != value or value in (float("inf"), float("-inf")):
+            return str(value)
         text = format(value, "f").rstrip("0").rstrip(".")
         return text or "0"
     if isinstance(value, str):
         return value
-    raise CreateError("bad_cell")
+    return _scalar_text(value)

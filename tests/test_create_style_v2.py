@@ -534,7 +534,7 @@ def test_chart_kind_comes_from_the_model_and_one_click_switches() -> None:
     assert "waterfall" in chart["chart_kinds"]
     assert "custom_mark" in chart["chart_kinds"]
     html = _render("html").decode("utf-8")
-    assert 'data-chart-switch' in html
+    assert "data-chart-switch" in html
     assert ">waterfall<" in html
     assert ">pie<" in html
     kept = normalize(
@@ -552,9 +552,10 @@ def test_chart_kind_comes_from_the_model_and_one_click_switches() -> None:
     assert kept["blocks"][0]["chart"]["kind"] == "waterfall"
 
 
-def test_style_fields_face_the_number_judge() -> None:
+def test_style_fields_face_the_number_judge(monkeypatch: pytest.MonkeyPatch) -> None:
     from dms_core.create_generator import judge_artifact
 
+    monkeypatch.setenv("DMS_CREATE_STYLE", "1")
     blocked = judge_artifact(
         {
             "kind": "slides",
@@ -603,6 +604,146 @@ def test_style_fields_face_the_number_judge() -> None:
         allowed_numbers=set(),
     )
     assert "unsupported_claim" in control
+
+
+def _judge(artifact: dict[str, object], allowed: set[str] | None = None) -> list[str]:
+    from dms_core.create_generator import judge_artifact
+
+    return judge_artifact(artifact, kind="slides", brand={}, allowed_numbers=allowed or set())
+
+
+def test_typed_parts_face_the_judge_and_flag_off_is_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A typed part is placed whole, so its words are judged. Off, nothing changes."""
+    two_column = {
+        "kind": "slides",
+        "title": "Week",
+        "parts": [
+            {
+                "id": "a",
+                "title": "Week",
+                "type": "two_column",
+                "left": "Revenue was RM 77,777,777.",
+                "right": "Costs fell.",
+            }
+        ],
+    }
+    quote = {
+        "kind": "slides",
+        "title": "Week",
+        "parts": [{"id": "a", "title": "Week", "type": "quote", "text": "We sold 4,444,444."}],
+    }
+    blocks = {
+        "kind": "slides",
+        "title": "Week",
+        "parts": [{"id": "a", "title": "Week", "body": "Revenue grew."}],
+        "blocks": [{"type": "quote", "text": "Margin was 31,313."}],
+    }
+    monkeypatch.delenv("DMS_CREATE_STYLE", raising=False)
+    # Flag off the legacy files print only title, body and chart label: main's judge.
+    assert _judge(two_column) == []
+    assert _judge(quote) == []
+    assert _judge(blocks) == []
+    monkeypatch.setenv("DMS_CREATE_STYLE", "1")
+    assert "unsupported_claim" in _judge(two_column)
+    assert "unsupported_claim" in _judge(quote)
+    assert "unsupported_claim" in _judge(blocks)
+    # Rows DMS filled from SQL are the traced result. A year as a column name
+    # and the SQL text are not claims.
+    traced = {
+        "kind": "slides",
+        "title": "Week",
+        "parts": [
+            {
+                "id": "a",
+                "title": "Week",
+                "body": "North led.",
+                "sql": 'SELECT region, revenue AS "2024" FROM t LIMIT 10',
+                "rows": [{"region": "North", "2024": 812}],
+            }
+        ],
+    }
+    assert _judge(traced, {"812"}) == []
+    # The same rows written by the model, with no SQL, are a claim.
+    untraced = json.loads(json.dumps(traced))
+    del untraced["parts"][0]["sql"]
+    untraced["parts"][0]["rows"] = [{"region": "North", "revenue": 999_111}]
+    assert "unsupported_claim" in _judge(untraced, {"812"})
+
+
+def test_sql_dates_booleans_and_decimals_reach_every_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ordinary DuckDB values in traced rows render. They are not a bad document."""
+    import datetime
+    from decimal import Decimal
+
+    from dms_core.create_style.adopt import styled_names
+
+    monkeypatch.setenv("DMS_CREATE_STYLE", "1")
+    artifact = {
+        "kind": "doc",
+        "title": "Orders",
+        "parts": [
+            {
+                "id": "a",
+                "title": "Orders",
+                "body": "Orders by day.",
+                "sql": "SELECT 1",
+                "rows": [
+                    {
+                        "day": datetime.date(2026, 1, 5),
+                        "active": True,
+                        "amount": Decimal("12.50"),
+                        "ratio": float("nan"),
+                        "note": None,
+                    }
+                ],
+            }
+        ],
+    }
+    names = styled_names(tmp_path, artifact, kind="doc", brand={})
+    assert sorted(names) == ["doc.docx", "doc.html", "doc.pptx", "doc.xlsx"]
+    html = (tmp_path / "doc.html").read_text(encoding="utf-8")
+    assert "2026-01-05" in html
+    assert "true" in html
+    assert "12.5" in html
+    summary = [
+        cell for row in plain_rows((tmp_path / "doc.xlsx").read_bytes(), "Summary") for cell in row
+    ]
+    data = []
+    with zipfile.ZipFile(io.BytesIO((tmp_path / "doc.xlsx").read_bytes())) as book:
+        for name in book.namelist():
+            if name.startswith("xl/worksheets/") or name == "xl/sharedStrings.xml":
+                data.append(book.read(name).decode("utf-8"))
+    assert summary
+    assert any("2026-01-05" in text for text in data)
+
+
+def test_no_face_file_still_bounds_a_real_bold_face(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CI and the appliance have no theme face. A line that fits must fit in a real one."""
+    import importlib.util
+
+    from dms_core.create_style import faces, paint
+    from dms_core.create_style.layout import wrap_text
+    from PIL import ImageFont
+
+    monkeypatch.setattr(faces, "face_file", lambda names, *, bold, italic: "")
+    monkeypatch.setattr(paint, "_MEASURED", {})
+    spec = importlib.util.find_spec("matplotlib")
+    assert spec is not None and spec.submodule_search_locations
+    root = Path(list(spec.submodule_search_locations)[0]) / "mpl-data" / "fonts" / "ttf"
+    real = ImageFont.truetype(str(root / "DejaVuSans-Bold.ttf"), size=28)
+    for text in ("W" * 60, "MMMM WWWW " * 8, "Revenue grew in every region this quarter"):
+        lines, size = wrap_text(text, 700, 28, bold=True)
+        face = real if size == 28 else ImageFont.truetype(str(root / "DejaVuSans-Bold.ttf"), size)
+        for line in lines:
+            assert face.getlength(line) <= 700, (text, line)
+    # Without even matplotlib, every character is 1.05em.
+    monkeypatch.setattr(paint, "_bounding_face", lambda: "")
+    monkeypatch.setattr(paint, "_MEASURED", {})
+    assert paint.text_width("Wi", 20, bold=True) == pytest.approx(42.0)
 
 
 def test_ordinary_style_inputs_stay_on_the_page() -> None:

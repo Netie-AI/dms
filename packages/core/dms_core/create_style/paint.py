@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw
@@ -135,24 +136,46 @@ def text_width(
     italic: bool = False,
     names: tuple[str, ...] = (),
 ) -> float:
-    """Width in px. A missing CJK glyph counts as one em. ASCII uses the file."""
-    font = _measure_font(names, size, bold, italic)
+    """Width in px. Never less than the face the reader's Office will use.
+
+    Non-ASCII counts as one em. ASCII is measured with the theme face file
+    when this machine has it. When it does not (CI, the appliance image),
+    each character is the larger of its DejaVu Sans Bold advance and 0.6em,
+    plus 5%. That bound was checked against Arial, Times New Roman, Segoe UI
+    and Calibri in every weight: no printable ASCII glyph is wider. With no
+    face file at all, each character is 1.05em.
+    """
+    font, bound = _measure_font(names, size, bold, italic)
     width = 0.0
     for char in text:
-        if ord(char) > 127 or font is None:
-            width += size if ord(char) > 127 else size * (0.72 if bold else 0.62)
-            continue
-        width += float(font.getlength(char))
+        if ord(char) > 127:
+            width += size
+        elif font is None:
+            width += size * _NO_FACE_EM
+        elif bound:
+            width += _BOUND_PAD * max(float(font.getlength(char)), size * _BOUND_FLOOR_EM)
+        else:
+            width += float(font.getlength(char))
     return width
 
 
-def _measure_font(names: tuple[str, ...], size: int, bold: bool, italic: bool) -> Any:
+_NO_FACE_EM = 1.05
+_BOUND_FLOOR_EM = 0.6
+_BOUND_PAD = 1.05
+
+
+def _measure_font(names: tuple[str, ...], size: int, bold: bool, italic: bool) -> tuple[Any, bool]:
+    """The theme face, else the bounding face. True when it is the bound."""
     key = (names, size, bold, italic)
     if key in _MEASURED:
         return _MEASURED[key]
     from dms_core.create_style.faces import face_file
 
     path = face_file(names or ("Inter", "Arial"), bold=bold, italic=italic)
+    bound = False
+    if not path:
+        path = _bounding_face()
+        bound = bool(path)
     face: Any = None
     if path:
         try:
@@ -161,11 +184,29 @@ def _measure_font(names: tuple[str, ...], size: int, bold: bool, italic: bool) -
             face = ImageFont.truetype(path, size=size)
         except OSError:
             face = None
-    _MEASURED[key] = face
-    return face
+    _MEASURED[key] = (face, bound and face is not None)
+    return _MEASURED[key]
 
 
-_MEASURED: dict[tuple[Any, ...], Any] = {}
+def _bounding_face() -> str:
+    """DejaVu Sans Bold from the matplotlib install Create already charts with.
+
+    matplotlib is not imported, only located. Swap: any wide bold face file
+    with the same bound check. Empty when matplotlib is not installed.
+    """
+    import importlib.util
+
+    spec = importlib.util.find_spec("matplotlib")
+    if spec is None or not spec.submodule_search_locations:
+        return ""
+    for root in spec.submodule_search_locations:
+        path = Path(root) / "mpl-data" / "fonts" / "ttf" / "DejaVuSans-Bold.ttf"
+        if path.is_file():
+            return str(path)
+    return ""
+
+
+_MEASURED: dict[tuple[Any, ...], tuple[Any, bool]] = {}
 
 
 def _font(
