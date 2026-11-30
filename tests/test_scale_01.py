@@ -5,6 +5,8 @@ Schemas and questions here are synthetic. No held-out pack.
 
 from __future__ import annotations
 
+import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -15,6 +17,7 @@ import duckdb
 import pytest
 from cortex_client.ask_clock import (
     ensure_clock,
+    model_leg_budget_s,
     note_deadline,
     release_clock,
     scale_budget_enabled,
@@ -110,6 +113,15 @@ def test_only_the_digit_1_enables_the_budget(monkeypatch: pytest.MonkeyPatch) ->
         note_deadline(time.monotonic() + 5)
         left = scale_budget_left_s()
         assert left is not None and 4.0 < left <= 5.0
+        # The leg keeps 2s for the ask-back and 0.55s for the serving lease.
+        leg = model_leg_budget_s()
+        assert leg is not None and 2.2 < leg < 2.6
+        note_deadline(time.monotonic() + 0.30)
+        assert model_leg_budget_s() == 0.0
+        note_deadline(time.monotonic() + 0.50)
+        assert model_leg_budget_s() == 0.0
+        note_deadline(time.monotonic() + 1.5)
+        assert model_leg_budget_s() == 0.0
     finally:
         release_clock(token)
 
@@ -117,7 +129,7 @@ def test_only_the_digit_1_enables_the_budget(monkeypatch: pytest.MonkeyPatch) ->
 def test_leg_stops_at_the_budget_and_the_suggestion_does_not_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A 30s leg is cut at the ask deadline. The 2s suggestion does not run."""
+    """A 30s leg is cut before the reserves. Inside that tail it does not start."""
     server, thread = _serve(hold=True)
     host, port = server.server_address
     monkeypatch.setenv("DMS_SCALE_BUDGET", "1")
@@ -136,8 +148,23 @@ def test_leg_stops_at_the_budget_and_the_suggestion_does_not_start(
             session_id="s",
             space_id="sp",
         )
+        early = time.perf_counter() - started
+        assert early < 0.5
+        assert isinstance(payload, dict)
+        assert str(payload.get("insights_fail") or "").startswith("insights_timeout")
+        assert server.generates == 0
+        # 4s left. The leg may use 4 - 2 - 0.55, not the whole 4s or the 30s pin.
+        note_deadline(time.monotonic() + 4.0)
+        started = time.perf_counter()
+        payload = compute_insights(
+            f"http://{host}:{port}",
+            question="how many regions",
+            api_key="scale-probe-key",
+            session_id="s",
+            space_id="sp",
+        )
         elapsed = time.perf_counter() - started
-        assert elapsed < 2.5
+        assert 0.8 < elapsed < 2.2
         assert isinstance(payload, dict)
         assert str(payload.get("insights_fail") or "").startswith("insights_timeout")
         assert server.cancels >= 1
@@ -249,10 +276,13 @@ def _facts(path: Path, rows: int = 4) -> None:
         con.close()
 
 
-def test_serving_cursors_share_one_parent(tmp_path: Path) -> None:
+def test_serving_cursors_share_one_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from dms_executor.demo_warehouse import connect_serving
     from dms_executor.lake_registry import close_lakes, parent_open_count
 
+    monkeypatch.setenv("DMS_SCALE_LAKE", "1")
     path = tmp_path / "pool.duckdb"
     _facts(path)
     errors: list[BaseException] = []
@@ -292,8 +322,20 @@ def test_serving_cursor_sets_memory_and_threads(
     assert lake_threads() == 4
     monkeypatch.setenv("DMS_LAKE_MEMORY_LIMIT", "256MiB")
     monkeypatch.setenv("DMS_LAKE_THREADS", "2")
+    monkeypatch.delenv("DMS_SCALE_LAKE", raising=False)
     path = tmp_path / "limits.duckdb"
     _facts(path)
+    plain = connect_serving(path)
+    try:
+        plain_row = plain.execute("SELECT current_setting('memory_limit')").fetchone()
+    finally:
+        plain.close()
+    assert plain_row is not None
+    plain_limit = str(plain_row[0])
+    from dms_executor.lake_registry import close_lakes
+
+    close_lakes()
+    monkeypatch.setenv("DMS_SCALE_LAKE", "1")
     cur = connect_serving(path)
     try:
         row = cur.execute(
@@ -305,9 +347,83 @@ def test_serving_cursor_sets_memory_and_threads(
         cur.close()
     assert row is not None
     assert "256" in str(row[0]).upper()
+    assert str(row[0]) != plain_limit
     assert int(float(row[1])) == 2
     assert row[2] is False
     assert row[3] is True
+
+
+def test_flag_off_reopens_and_a_second_process_can_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Off, the file is not held after the lease. A second process can write it."""
+    from dms_executor.demo_warehouse import connect_serving
+    from dms_executor.lake_registry import parent_open_count
+
+    monkeypatch.delenv("DMS_SCALE_LAKE", raising=False)
+    path = tmp_path / "released.duckdb"
+    _facts(path)
+    for _ in range(2):
+        cur = connect_serving(path)
+        cur.close()
+    assert parent_open_count(path) == 2
+    script = (
+        "import duckdb,sys; "
+        "duckdb.connect(sys.argv[1]).execute('CREATE TABLE extra (n INTEGER)')"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_flag_on_holds_the_file_until_close(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On, an idle parent blocks another process until close_lakes."""
+    from dms_executor.demo_warehouse import connect_serving
+    from dms_executor.lake_registry import close_lakes
+
+    monkeypatch.setenv("DMS_SCALE_LAKE", "1")
+    path = tmp_path / "held.duckdb"
+    _facts(path)
+    cur = connect_serving(path)
+    cur.close()
+    script = (
+        "import duckdb,sys; "
+        "duckdb.connect(sys.argv[1]).execute('CREATE TABLE extra (n INTEGER)')"
+    )
+    held = subprocess.run(
+        [sys.executable, "-c", script, str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert held.returncode != 0
+    close_lakes()
+    freed = subprocess.run(
+        [sys.executable, "-c", script, str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert freed.returncode == 0, freed.stderr
+
+
+def test_adaptive_does_not_cut_the_scale_leg(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DMS_SCALE_BUDGET", "1")
+    monkeypatch.setenv("DMS_DEADLINE_ADAPTIVE", "1")
+    token = ensure_clock()
+    try:
+        note_deadline(time.monotonic() + 5)
+        assert scale_budget_left_s() is None
+        assert model_leg_budget_s() is None
+    finally:
+        release_clock(token)
+        monkeypatch.delenv("DMS_DEADLINE_ADAPTIVE", raising=False)
 
 
 def _index(con: duckdb.DuckDBPyConnection, n: int) -> tuple[dict[str, Any], list[str]]:

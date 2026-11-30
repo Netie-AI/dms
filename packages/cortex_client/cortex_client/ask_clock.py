@@ -271,8 +271,9 @@ def generate_budget_left_s() -> float | None:
     return max(0.0, clock.deadline - time.monotonic() - ASKBACK_RESERVE_S)
 
 
-# SCALE-01. Off unless the digit 1. On, a model leg uses the time left on the
-# ask deadline, and a suggestion call does not start once that time is gone.
+# SCALE-01. Off unless the digit 1. On, a model leg stops 2s plus the lease
+# reserve before the deadline. A suggestion call does not start once the
+# deadline itself is gone, so the ask-back can still use that tail.
 SCALE_BUDGET_ENV = "DMS_SCALE_BUDGET"
 
 
@@ -284,11 +285,14 @@ def scale_budget_enabled() -> bool:
 def scale_budget_left_s() -> float | None:
     """Seconds left on the ask deadline, or None when the flag is off.
 
-    Zero means the budget is spent. No clock, or a clock with no deadline,
-    is None: the caller keeps its own timeout. This does not subtract the
-    ask-back reserve.
+    Zero means the deadline itself is spent. No clock, or a clock with no
+    deadline, is None. ``DMS_DEADLINE_ADAPTIVE`` also returns None: that
+    flag does not cut a leg on a fixed reserve. This raw remainder is what
+    a suggestion call may still use. The model leg uses
+    ``model_leg_budget_s``, which keeps the ask-back reserve and the
+    serving-lease reserve.
     """
-    if not scale_budget_enabled():
+    if deadline_adaptive_enabled() or not scale_budget_enabled():
         return None
     clock = _clock.get()
     if clock is None or clock.deadline is None:
@@ -296,17 +300,37 @@ def scale_budget_left_s() -> float | None:
     return max(0.0, clock.deadline - time.monotonic())
 
 
+def _lease_reserve_s() -> float:
+    """Seconds the serving lease keeps after a slot is granted. Default 0.55.
+
+    Same env as ``lake_registry.serving_lease_reserve_s``. This package
+    does not import the executor.
+    """
+    raw = os.environ.get("DMS_LAKE_SERVING_LEASE_RESERVE_S", "").strip()
+    if not raw:
+        return 0.55
+    try:
+        value = float(raw)
+    except ValueError:
+        return 0.55
+    if value != value or value < 0:  # NaN, or a negative reserve
+        return 0.55
+    return value
+
+
 def model_leg_budget_s() -> float | None:
     """Seconds a model leg may still run. None keeps the caller timeout.
 
-    ``DMS_SCALE_BUDGET`` contributes the time left on the ask deadline.
-    ``DMS_DEADLINE_ASKBACK`` contributes that time minus its reserve.
-    Both on: the leg gets the smaller one. Neither on: None.
+    ``DMS_SCALE_BUDGET`` contributes the time left minus the ask-back
+    reserve (2s) and the serving-lease reserve (0.55s). A leg that started
+    inside that tail would return ``serving_deadline_reserve`` or eat the
+    ask-back. ``DMS_DEADLINE_ASKBACK`` contributes that time minus its own
+    2s reserve. Both on: the leg gets the smaller one. Neither on: None.
     """
     parts: list[float] = []
     scale = scale_budget_left_s()
     if scale is not None:
-        parts.append(scale)
+        parts.append(max(0.0, scale - ASKBACK_RESERVE_S - _lease_reserve_s()))
     askback = generate_budget_left_s()
     if askback is not None:
         parts.append(askback)

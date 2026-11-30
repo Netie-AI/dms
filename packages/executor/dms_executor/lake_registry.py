@@ -8,13 +8,15 @@ only after every read cursor has been returned and the read-only parent has
 been closed. DuckDB refuses a read-only connect beside an open read-write
 one (and the reverse), which is the HTTP 503 this registry exists to stop.
 
-Callers get a cursor (``conn.cursor()``). Cursors from the read-only parent
-run concurrently. That parent stays open after the last serving cursor
-returns, and idle cursors go back to a bounded pool, so the next ask does
-not open the file again. A writer closes the idle read parent before it
-opens the file read-write. An external ``duckdb.connect`` on the same file
-does that too, when no serving cursor is out: DuckDB will not open the
-file read-write beside this parent. ``close_lakes`` drops both.
+Callers get a cursor (``conn.cursor()``). Cursors from one parent run
+concurrently while their leases overlap, then the parent closes, which is
+what lets another process open the file. ``DMS_SCALE_LAKE`` (digit 1 only)
+keeps that read parent up, pools idle cursors, and sets ``memory_limit``
+and ``threads``. Off, those three stay as they were: no memory cap, no
+thread cap, and the file is not held after the last lease. A writer still
+closes an idle read parent before it opens the file read-write. An
+external ``duckdb.connect`` in this process does that too, and only when
+the flag is on. ``close_lakes`` drops both.
 
 ponytail: readers share one read-only parent. Once a writer is waiting, new
 reads wait behind it and in-flight reads finish, then that writer holds one
@@ -237,6 +239,19 @@ def serving_deadline_s() -> float:
     if value > SERVING_DEADLINE_CEILING_S:
         return SERVING_DEADLINE_CEILING_S
     return value
+
+
+SCALE_LAKE_ENV = "DMS_SCALE_LAKE"
+
+
+def scale_lake_enabled() -> bool:
+    """True only when ``DMS_SCALE_LAKE`` is the digit 1. Unset is off.
+
+    Off, a serving parent closes with its last cursor, and it does not set
+    ``memory_limit`` or ``threads``. On, the parent stays open for the next
+    ask, idle cursors are pooled, and those two settings apply.
+    """
+    return os.environ.get(SCALE_LAKE_ENV, "0").strip() == "1"
 
 
 def lake_memory_limit() -> str:
@@ -773,8 +788,11 @@ def _open_parent_raw(key: str, *, write: bool) -> duckdb.DuckDBPyConnection:
     # after it closes, ingest may open the file read-write and read a CSV.
     # The two opens are never at the same time.
     con = duckdb.connect(key, read_only=True)
-    con.execute(f"SET memory_limit='{lake_memory_limit()}'")
-    con.execute(f"SET threads={lake_threads()}")
+    # Off: no memory or thread cap, same as the connection main opens.
+    # On, both are set before the config lock so a later SET cannot raise them.
+    if scale_lake_enabled():
+        con.execute(f"SET memory_limit='{lake_memory_limit()}'")
+        con.execute(f"SET threads={lake_threads()}")
     con.execute("SET enable_external_access=false")
     con.execute("SET lock_configuration=true")
     return con
@@ -910,7 +928,8 @@ def _give_back(
 ) -> None:
     with lake.mu:
         keep = (
-            reuse
+            scale_lake_enabled()
+            and reuse
             and lake.conn is not None
             and lake.mode == "read"
             and len(lake.idle) < _IDLE_CURSORS
@@ -927,10 +946,11 @@ def _give_back(
             return
         if lake.refs > 0:
             lake.refs -= 1
-        # The read parent stays open so the next ask reuses it. A write
-        # parent closes when its last cursor returns, which is what lets
-        # the following read open.
-        if lake.refs == 0 and lake.mode == "write":
+        # A write parent always closes with its last cursor. A read parent
+        # closes too, unless DMS_SCALE_LAKE is on: then it stays up so the
+        # next ask does not open the file again. That hold blocks another
+        # process from opening the file read-write until close_lakes.
+        if lake.refs == 0 and (lake.mode == "write" or not scale_lake_enabled()):
             _shutdown_locked(lake)
         lake.mu.notify_all()
 
@@ -1077,7 +1097,7 @@ _REAL_CONNECT = duckdb.connect
 
 def _connect_releasing_idle_parent(*args: Any, **kwargs: Any) -> Any:
     """``duckdb.connect`` that drops an idle read parent on the same file first."""
-    if not getattr(_OPENING, "on", False):
+    if scale_lake_enabled() and not getattr(_OPENING, "on", False):
         database = args[0] if args else kwargs.get("database", ":memory:")
         if isinstance(database, (str, Path)) and str(database) not in {":memory:", ""}:
             try:

@@ -140,6 +140,9 @@ def run(n: int, *, samples: int = SAMPLES) -> int:
     demo = demo_fixture_path()
     demo_before = parent_open_count(demo)
     previous = os.environ.get("DMS_WAREHOUSE_DB")
+    previous_lake = os.environ.get("DMS_SCALE_LAKE")
+    # The kept parent is off unless this digit is 1. The smoke measures that path.
+    os.environ["DMS_SCALE_LAKE"] = "1"
     with tempfile.TemporaryDirectory(prefix="dms-scale-") as folder:
         path = Path(folder) / "scale_scratch.duckdb"
         gold = build_scratch(path, n)
@@ -165,6 +168,10 @@ def run(n: int, *, samples: int = SAMPLES) -> int:
                 os.environ.pop("DMS_WAREHOUSE_DB", None)
             else:
                 os.environ["DMS_WAREHOUSE_DB"] = previous
+            if previous_lake is None:
+                os.environ.pop("DMS_SCALE_LAKE", None)
+            else:
+                os.environ["DMS_SCALE_LAKE"] = previous_lake
         if opens != 1:
             raise RuntimeError(f"serving parent opened {opens} times, want 1")
         if demo_opens != 0:
