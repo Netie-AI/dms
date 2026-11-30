@@ -16,6 +16,7 @@ Docs followed:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -166,9 +167,21 @@ def transport_timeout() -> float:
 
 
 def selected_provider() -> str:
+    """``claude_api`` unless ``DMS_CREATE_GENERATOR`` is exactly ``cursor_api``.
+
+    ``cursor_api`` reads ``CURSOR_API_KEY`` and calls Cursor from DMS, which
+    is model routing outside OpenVault. It stays an explicit opt-in, and
+    ``DMS_HARNESS_SEC=1`` refuses it before the key is read. The real fix is
+    an OpenVault route for Cursor agents.
+    """
     raw = os.environ.get("DMS_CREATE_GENERATOR", "claude_api").strip()
     if raw not in {"claude_api", "cursor_api"}:
         raise GeneratorError("generator_unknown")
+    if raw == "cursor_api":
+        from dms_core.harness_sec import enabled as harness_enabled
+
+        if harness_enabled():
+            raise GeneratorError("cursor_direct_refused")
     return raw
 
 
@@ -1109,6 +1122,13 @@ def _tag(name: str, value: Any) -> str:
 
 
 def _prose(artifact: Mapping[str, Any]) -> str:
+    """Every string the renderer can show, except rows DMS filled from SQL.
+
+    Flag off, that is the title, each part's title and body, and each chart
+    label: what the legacy files print. ``DMS_CREATE_STYLE`` on also places
+    blocks, KPIs, captions, typed parts and chart series, so the judge reads
+    the document the style renderer builds. A figure there is a claim.
+    """
     chunks = [str(artifact.get("title") or "")]
     for part in artifact.get("parts") or []:
         if isinstance(part, dict):
@@ -1117,7 +1137,82 @@ def _prose(artifact: Mapping[str, Any]) -> str:
             for chart in part.get("charts") or []:
                 if isinstance(chart, dict):
                     chunks.append(str(chart.get("label") or ""))
+    from dms_core.create_style.flag import enabled as style_enabled
+
+    if style_enabled():
+        _styled_claims(artifact, chunks)
     return "\n".join(chunks)
+
+
+def _styled_claims(artifact: Mapping[str, Any], chunks: list[str]) -> None:
+    """The strings and numbers ``document_from_artifact`` places on the page.
+
+    Rows on a part or chart that carries SQL are the traced result, so they
+    are left out. Rows the model wrote itself are a claim like any other.
+    """
+    from dms_core.create_style.adopt import document_from_artifact
+    from dms_core.create_style.errors import CreateError
+
+    model_only = copy.deepcopy(dict(artifact))
+    for part in model_only.get("parts") or []:
+        if not isinstance(part, dict):
+            continue
+        _drop_traced_rows(part)
+        for chart in part.get("charts") or []:
+            if isinstance(chart, dict):
+                _drop_traced_rows(chart)
+    try:
+        document = document_from_artifact(model_only)
+    except CreateError:
+        # Only traced rows would be placed. The titles are already above.
+        return
+    _claim(document.get("blocks"), chunks)
+
+
+def _drop_traced_rows(item: dict[str, Any]) -> None:
+    sql = item.get("sql")
+    if isinstance(sql, str) and sql.strip():
+        item.pop("rows", None)
+
+
+# Keys the style renderer does not print: picture bytes, machine ids, SQL text.
+_UNSHOWN = frozenset(
+    {
+        "type",
+        "kind",
+        "image",
+        "image_b64",
+        "logo_b64",
+        "image_place",
+        "id",
+        "sql",
+        "citations",
+        "truncated",
+    }
+)
+
+
+def _claim(value: Any, chunks: list[str]) -> None:
+    if isinstance(value, str):
+        if value:
+            chunks.append(value)
+        return
+    if isinstance(value, bool) or value is None:
+        return
+    if isinstance(value, (int, float)):
+        chunks.append(str(value))
+        return
+    if isinstance(value, list):
+        for item in value:
+            _claim(item, chunks)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in _UNSHOWN:
+                continue
+            _claim(item, chunks)
+        return
+    chunks.append(str(value))
 
 
 def _unsupported(
