@@ -401,6 +401,55 @@ def test_missing_runtime_does_not_execute_on_the_host(
     assert not marker.exists()
 
 
+def test_timed_out_app_container_is_removed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Killing the docker client on a timeout leaves the container up. Remove it."""
+    import subprocess
+
+    from dms_core.create_app import sandbox
+
+    ran: list[list[str]] = []
+    app_args: list[list[str]] = []
+
+    def fake_run(args: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        ran.append(list(args))
+        return subprocess.CompletedProcess(args, 0, "DMS_DATA_READY", "")
+
+    def fake_app(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
+        app_args.append(list(args))
+        raise subprocess.TimeoutExpired(args, kwargs.get("timeout") or 1)
+
+    monkeypatch.setattr(sandbox, "runtime_bin", lambda: "docker")
+    monkeypatch.setattr(sandbox, "_image_ready", lambda runtime, image: True)
+    monkeypatch.setattr(sandbox, "_gateway", lambda runtime: "127.0.0.1")
+    monkeypatch.setattr(sandbox, "_run", fake_run)
+    monkeypatch.setattr(sandbox.subprocess, "run", fake_app)
+    dest = tmp_path / "bundle"
+    dest.mkdir()
+    (dest / "server.py").write_text("while True:\n    pass\n", encoding="utf-8")
+    result = judge_backend(
+        dest,
+        token="sandbox-token",
+        grants={"inventory"},
+        actions=[],
+        queries=[],
+        query_fn=lambda sql: {"ok": True, "rows": []},
+        audit=[],
+    )
+    assert result["ok"] is False
+    assert result["exit"] == 124
+    assert len(app_args) == 1
+    args = app_args[0]
+    assert "--name" in args
+    name = args[args.index("--name") + 1]
+    removed = [cmd for cmd in ran if cmd[:3] == ["docker", "rm", "-f"]]
+    assert ["docker", "rm", "-f", name] in removed
+    net_rm = [i for i, cmd in enumerate(ran) if cmd[1:3] == ["network", "rm"]]
+    assert net_rm, "the network is removed"
+    assert ran.index(["docker", "rm", "-f", name]) < net_rm[0], "the app goes first"
+
+
 def test_container_args_have_no_host_mount_and_are_not_root() -> None:
     args = container_run_args(
         "docker",

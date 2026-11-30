@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - DMS-CREATE-APP-01: review fix round (Claude)
+
+- **Timeout.** The app container is named, and the judge removes it before the sidecar and the network. Killing the `docker run` client on a timeout had left a model-written loop running, and the network could not be removed.
+- **Not verified live.** No container runtime ran on the review laptop. On Docker Desktop (Windows, macOS) the bridge gateway is not a host address, so the judge fails closed with `runtime_missing`. `DMS_CREATE_APP` stays off. Not PASS.
+
 ## 2026-11-28 - DMS-CREATE-APP-01: runnable data apps
 
 - **Flag.** `DMS_CREATE_APP` defaults off. Only the digit 1 turns the app routes on. `DMS_CREATE_APP_SALESFORCE` is a separate digit-1 flag.

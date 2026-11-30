@@ -116,8 +116,13 @@ def container_run_args(
     network: str,
     env: dict[str, str],
     entry: str,
+    name: str = "",
 ) -> list[str]:
-    """App container argv. No host mounts. Not the host or bridge network."""
+    """App container argv. No host mounts. Not the host or bridge network.
+
+    ``name`` lets the judge remove the container by name. Killing the
+    ``docker run`` client on a timeout does not stop the container itself.
+    """
     if network in {"", "host", "bridge", "none"}:
         raise ValueError("app_network")
     args = [
@@ -125,6 +130,10 @@ def container_run_args(
         "run",
         "--rm",
         "-i",
+    ]
+    if name:
+        args.extend(["--name", name])
+    args += [
         "--network",
         network,
         "--user",
@@ -346,6 +355,7 @@ def _boot_container(
     stamp = secrets.token_hex(4)
     network = "dmsapp" + stamp
     side = "dmsdata" + stamp
+    app = "dmsrun" + stamp
     try:
         made = _run([runtime, "network", "create", "--internal", network], timeout=20)
         if made.returncode != 0:
@@ -399,7 +409,9 @@ def _boot_container(
             ov_url=ov_url,
             pythonpath="/tmp/app",
         )
-        args = container_run_args(runtime, image=image, network=network, env=env, entry=_APP_BOOT)
+        args = container_run_args(
+            runtime, image=image, network=network, env=env, entry=_APP_BOOT, name=app
+        )
         try:
             proc = subprocess.run(
                 args,
@@ -416,8 +428,17 @@ def _boot_container(
     except (OSError, subprocess.TimeoutExpired):
         return 127, "", "runtime_missing"
     finally:
-        _run([runtime, "rm", "-f", side], timeout=15)
-        _run([runtime, "network", "rm", network], timeout=15)
+        # The app first: a timed-out app is still running and still holds the
+        # network, so the network could not be removed while it is up.
+        for cleanup in (
+            [runtime, "rm", "-f", app],
+            [runtime, "rm", "-f", side],
+            [runtime, "network", "rm", network],
+        ):
+            try:
+                _run(cleanup, timeout=15)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
         server.shutdown()
         server.server_close()
 
