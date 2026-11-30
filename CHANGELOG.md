@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it
+
+- **Flag.** `DMS_CREATE_DECK_ENGINE` defaults off. Only the digit 1 turns it on, and only with `DECK_ENGINE_URL`. Off, no engine call, the session, view and files are what they were.
+- **Design.** After a shown slides or doc draft, the draft becomes engine evidence. The engine returns its skill pack and a no-model layout. One OpenVault call with the Create role and the customer key writes an engine spec. The model copy of the evidence has PII cells masked.
+- **Guard.** Every figure the spec shows (text, KPIs, chart values, scatter points, table cells) traces to the evidence with the Create judge's helpers. Figures glued to Chinese text are split out and checked. No secret, no PII, no image `src`. The engine checker must report 0 fails. One repair. Otherwise the engine layout of the same evidence ships, and the view says why.
+- **Files.** Confirm renders the engine zip with `strict`: pptx or docx, pdf, html, page PNGs, contact sheet, `deck-spec.json`, report. An engine refusal or a newer draft version falls back to `render_artifact`.
+- **Tests.** `tests/test_create_deck_engine_01.py` (18). Offline harness `scripts/create_deck_engine_e2e.py`: real Create code against a real engine, fictional data.
+
 ## 2026-11-28 - DMS-CREATE-CONTEXT-01: chats, a questionnaire, or a project
 
 - **Flag.** `DMS_CREATE_CONTEXT` defaults off. Only the digit 1 turns it on. Off, Create status stays `{"enabled": true}` when Create itself is on, and `/v1/studio/create/context` is not found.

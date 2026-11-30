@@ -229,15 +229,19 @@ def confirm_final(*, session_id: str, actor: str) -> dict[str, Any]:
     asked = " ".join([str(session.get("goal") or ""), str(session.get("style_prompt") or "")])
     kind = str(session.get("kind") or "")
     budget = page_budget(asked) if kind == "doc" else None
-    session["files"] = render_artifact(
-        folder,
-        artifact,
-        kind=kind,
-        one_page=budget == 1,
-        page_budget=budget,
-        brand=session.get("brand") or {},
-        ask=asked,
-    )
+    designed = _deck_files(session, folder, artifact)
+    if designed is not None:
+        session["files"] = designed
+    else:
+        session["files"] = render_artifact(
+            folder,
+            artifact,
+            kind=kind,
+            one_page=budget == 1,
+            page_budget=budget,
+            brand=session.get("brand") or {},
+            ask=asked,
+        )
     session["final"] = True
     session["step"] = "ready"
     _save(session)
@@ -449,6 +453,7 @@ def _governed(
         session["shown"] = True
         session["issues"] = []
         session["step"] = "draft"
+        _design_deck(session, api_key)
     _warn(session)
     _write_log(session)
     _save(session)
@@ -1324,6 +1329,7 @@ def _view(session: dict[str, Any]) -> dict[str, Any]:
         "cursor": session.get("cursor"),
         "score": session.get("score"),
         "log": _log(session),
+        **_deck_view(session),
     }
 
 
@@ -1381,6 +1387,196 @@ def _write_log(session: dict[str, Any]) -> None:
     with _LOCK:
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(row, default=str) + "\n")
+
+
+# CREATE-DECK-ENGINE-01. ``DMS_CREATE_DECK_ENGINE`` default off (digit 1 and DECK_ENGINE_URL).
+# Off, none of this runs: the session, the view and the files are what they were.
+_DECK_TRIES = 2
+_DECK_FILES = {
+    "deck": {
+        "deck.pptx": "slides.pptx",
+        "deck.pdf": "slides.pdf",
+        "deck.html": "slides.html",
+        "contact.png": "slides-contact.png",
+        "report.json": "deck-report.json",
+    },
+    "doc": {
+        "doc.docx": "doc.docx",
+        "doc.pdf": "doc.pdf",
+        "doc.html": "doc.html",
+        "contact.png": "doc-contact.png",
+        "report.json": "doc-report.json",
+    },
+}
+_DECK_PAGE = re.compile(r"^(?:slides|pages)/(\d{2,3})\.png$")
+
+
+def _design_deck(session: dict[str, Any], api_key: str) -> None:
+    """Lay out the governed draft with the deck engine. The model designs, the checks govern.
+
+    One model turn through OpenVault writes a deck-engine spec from the draft's evidence and the
+    engine's skill pack. The spec ships only if every figure traces to the evidence, the text is
+    clean, and the engine's checker finds no failure. One repair turn gets the reasons. Otherwise
+    the engine's own composition of the same evidence ships: it copies numbers and invents nothing.
+    """
+    from dms_core import deck_engine
+
+    if not deck_engine.deck_engine_enabled() or _cursor_run():
+        return
+    from dms_core import create_generator, deck_design
+
+    kind = deck_design.kind_for(str(session.get("kind") or ""))
+    artifact = session.get("artifact")
+    if not kind or not isinstance(artifact, dict):
+        return
+    goal = str(session.get("goal") or "")
+    audience = str(session.get("audience") or "")
+    brand = session.get("brand") or {}
+    evidence = deck_design.evidence_from(
+        artifact, kind=kind, goal=goal, audience=audience, brand=brand
+    )
+    shared = deck_design.evidence_from(
+        artifact, kind=kind, goal=goal, audience=audience, brand=brand, mask=True
+    )
+    version = session.get("current_version")
+    try:
+        skills = deck_engine.fetch_skills(kind)
+        composed = deck_engine.compose(evidence)
+    except deck_engine.DeckEngineError as exc:
+        session["deck"] = {"status": "unavailable", "code": exc.code, "version": version}
+        return
+    baseline = composed["spec"]
+    issues: list[str] = []
+    chosen: dict[str, Any] | None = None
+    report: dict[str, Any] | None = None
+    for _attempt in range(_DECK_TRIES):
+        body = deck_design.design_body(skills, shared, baseline, issues)
+        started = time.perf_counter()
+        try:
+            raw = create_generator.default_transport(body, api_key)
+        except GeneratorError as exc:
+            issues = [exc.code]
+            break
+        _count_step(session)
+        _remember_design(session, raw, body, time.perf_counter() - started)
+        spec = deck_design.parse_spec(raw)
+        if spec is None:
+            issues = ["deck:unreadable"]
+            continue
+        spec = deck_design.tidy(spec, baseline, skills)
+        issues = deck_design.spec_issues(spec, evidence)
+        if issues:
+            continue
+        try:
+            checked = deck_engine.check(spec)
+        except deck_engine.DeckEngineError as exc:
+            issues = [f"deck:{exc.code}", *exc.errors[:8]]
+            continue
+        if int(checked.get("fails") or 0) > 0:
+            issues = [str(line) for line in checked.get("repair") or []][:12] or ["deck:fails"]
+            continue
+        chosen, report = spec, checked
+        break
+    source = "model"
+    if chosen is None or report is None:
+        source = "engine"
+        chosen = baseline
+        try:
+            report = deck_engine.check(baseline)
+        except deck_engine.DeckEngineError as exc:
+            session["deck"] = {"status": "unavailable", "code": exc.code, "version": version}
+            return
+    session["deck"] = {
+        "status": "ready" if int(report.get("fails") or 0) == 0 else "refused",
+        "source": source,
+        "kind": kind,
+        "version": version,
+        "spec": chosen,
+        "skill_version": str(skills.get("version") or ""),
+        "score": report.get("score"),
+        "fails": report.get("fails"),
+        "warns": report.get("warns"),
+        "repair": [str(line) for line in report.get("repair") or []][:8],
+        "ghost": [str(line) for line in report.get("ghost_deck") or []][:40],
+        "replaced_because": issues if source == "engine" else [],
+        "notes": [str(line) for line in composed.get("notes") or []][:8],
+    }
+
+
+def _remember_design(
+    session: dict[str, Any], raw: Any, body: Mapping[str, Any], seconds: float
+) -> None:
+    from dms_core.deck_design import usage_of
+
+    used = usage_of(raw)
+    provider = selected_provider()
+    session.setdefault("usage_calls", []).append({**used, "provider": provider, "seconds": seconds})
+    session.setdefault("attempts", []).append(
+        {
+            "prompt": json.dumps(body.get("messages"), ensure_ascii=False, default=str),
+            "cost": used["cost"],
+            "tokens": used["tokens"],
+            "provider": provider,
+        }
+    )
+
+
+def _deck_files(
+    session: dict[str, Any], folder: Path, artifact: Mapping[str, Any]
+) -> list[str] | None:
+    """Engine files for a ready design of the current version. None: the built-in renderer."""
+    deck = session.get("deck")
+    if not isinstance(deck, dict) or deck.get("status") != "ready":
+        return None
+    if deck.get("version") != session.get("current_version"):
+        return None
+    from dms_core import deck_engine
+
+    if not deck_engine.deck_engine_enabled():
+        return None
+    import io
+    import zipfile
+
+    try:
+        data, headers = deck_engine.render(deck["spec"], "zip")
+        bundle = zipfile.ZipFile(io.BytesIO(data))
+    except (deck_engine.DeckEngineError, zipfile.BadZipFile) as exc:
+        deck["status"] = "render_failed"
+        deck["code"] = getattr(exc, "code", "engine_zip_unreadable")
+        return None
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "artifact.json").write_text(
+        json.dumps(artifact, indent=2, default=str), encoding="utf-8"
+    )
+    (folder / "deck-spec.json").write_text(
+        json.dumps(deck["spec"], ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    names = ["artifact.json", "deck-spec.json"]
+    mapping = _DECK_FILES[str(deck.get("kind") or "deck")]
+    stem = "slide" if deck.get("kind") == "deck" else "page"
+    for entry in bundle.namelist():
+        target = mapping.get(entry)
+        page = _DECK_PAGE.match(entry)
+        if target is None and page is not None:
+            target = f"{stem}-{page.group(1)}.png"
+        if target is None:
+            continue
+        (folder / target).write_bytes(bundle.read(entry))
+        names.append(target)
+    deck["rendered"] = {name: headers[name] for name in sorted(headers)}
+    return names
+
+
+def _deck_view(session: Mapping[str, Any]) -> dict[str, Any]:
+    """Nothing when the flag never ran, so the flag-off view is byte-identical."""
+    deck = session.get("deck")
+    if not isinstance(deck, dict):
+        return {}
+    shown = {key: value for key, value in deck.items() if key != "spec"}
+    spec = deck.get("spec")
+    if isinstance(spec, dict):
+        shown["pages"] = len(spec.get("slides") or spec.get("body") or [])
+    return {"deck": shown}
 
 
 def _part_sql(artifact: Mapping[str, Any]) -> list[tuple[str, str]]:
