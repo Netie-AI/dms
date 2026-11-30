@@ -1,114 +1,152 @@
-"""Run a generated backend with a stripped environment and a host allowlist.
+"""Run a generated backend in a container, or refuse.
 
-The child sees the data-client URL, its token, and optionally the OpenVault
-URL. Database URLs, provider keys, and the parent environment are not copied.
-Sockets to any other host fail closed before a connection is opened.
+Generated code never runs as a host process. The container has no host mounts,
+runs as a non-root user, and sits on an internal network whose only peer is a
+DMS proxy to the data URL. No runtime means the judge fails closed.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import secrets
+import shutil
 import subprocess
-import sys
+import tarfile
 import threading
+import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from dms_core.create_app.connectors import dry_run_action
 
-_KEEP_ENV = ("PATH", "LANG", "LC_ALL", "TZ")
+# Swap: the sandbox base image, when the container runtime's Python image changes.
+IMAGE_ENV = "DMS_CREATE_APP_IMAGE"
+_IMAGE = "python:3.12-slim"
 QueryFn = Callable[[str], dict[str, Any]]
-
-
-def host_of(url: str) -> str | None:
-    parsed = urlparse(url)
-    host = parsed.hostname
-    return host if isinstance(host, str) and host else None
+# ponytail: one container per judge, no warm pool. Upgrade path is a paused pool.
+_APP_BOOT = (
+    "import io, os, runpy, sys, tarfile\n"
+    "raw = sys.stdin.buffer.read()\n"
+    "tarfile.open(fileobj=io.BytesIO(raw)).extractall('/tmp/app')\n"
+    "os.chdir('/tmp/app')\n"
+    "runpy.run_path('server.py', run_name='__main__')\n"
+)
+_PROXY = (
+    "import os, socket, threading\n"
+    "host, port = os.environ['DMS_UPSTREAM'].rsplit(':', 1)\n"
+    "def splice(a, b):\n"
+    "    try:\n"
+    "        while True:\n"
+    "            data = a.recv(65536)\n"
+    "            if not data:\n"
+    "                break\n"
+    "            b.sendall(data)\n"
+    "    except OSError:\n"
+    "        pass\n"
+    "    finally:\n"
+    "        a.close()\n"
+    "        b.close()\n"
+    "srv = socket.socket()\n"
+    "srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n"
+    "srv.bind(('0.0.0.0', 8080))\n"
+    "srv.listen(8)\n"
+    "print('DMS_DATA_READY', flush=True)\n"
+    "while True:\n"
+    "    client, _addr = srv.accept()\n"
+    "    remote = socket.create_connection((host, int(port)), timeout=5)\n"
+    "    threading.Thread(target=splice, args=(client, remote), daemon=True).start()\n"
+    "    threading.Thread(target=splice, args=(remote, client), daemon=True).start()\n"
+)
 
 
 def child_env(*, data_url: str, token: str, ov_url: str | None, pythonpath: str) -> dict[str, str]:
-    """The only environment the sandbox process receives."""
-    env: dict[str, str] = {}
-    for key in _KEEP_ENV:
-        value = os.environ.get(key)
-        if isinstance(value, str) and value:
-            env[key] = value
-    env["PYTHONPATH"] = pythonpath
-    env["PYTHONUNBUFFERED"] = "1"
-    env["DMS_APP_DATA_URL"] = data_url
-    env["DMS_APP_TOKEN"] = token
+    """Env passed into the container. Host secrets and PATH are not copied.
+
+    ``SYSTEMROOT`` stays when the host set it. Windows sockets fail closed
+    without it (WinError 10106).
+    """
+    env = {
+        "PYTHONPATH": pythonpath,
+        "PYTHONUNBUFFERED": "1",
+        "DMS_APP_DATA_URL": data_url,
+        "DMS_APP_TOKEN": token,
+    }
+    root = os.environ.get("SYSTEMROOT", "").strip()
+    if root:
+        env["SYSTEMROOT"] = root
     if ov_url:
         env["OPENVAULT_URL"] = ov_url
     return env
 
 
-def write_guard(dest: Path, allow_hosts: set[str]) -> None:
-    hosts = ", ".join(repr(host) for host in sorted(allow_hosts))
-    text = (
-        '"""Block sockets that are not the DMS data client or OpenVault."""\n'
-        "import socket\n"
-        f"_ALLOW = frozenset({{{hosts}}})\n"
-        "_create = socket.create_connection\n"
-        "_connect = socket.socket.connect\n"
-        "\n"
-        "def _host(address):\n"
-        "    if isinstance(address, tuple) and address:\n"
-        "        return str(address[0])\n"
-        "    return str(address)\n"
-        "\n"
-        "def _guarded_create(address, *args, **kwargs):\n"
-        "    if _host(address) not in _ALLOW:\n"
-        "        raise OSError('sandbox_network_denied')\n"
-        "    return _create(address, *args, **kwargs)\n"
-        "\n"
-        "def _guarded_connect(self, address):\n"
-        "    if _host(address) not in _ALLOW:\n"
-        "        raise OSError('sandbox_network_denied')\n"
-        "    return _connect(self, address)\n"
-        "\n"
-        "socket.create_connection = _guarded_create\n"
-        "socket.socket.connect = _guarded_connect\n"
-    )
-    (dest / "dms_app_guard.py").write_text(text, encoding="utf-8")
+def runtime_bin() -> str | None:
+    """Docker or Podman, and only when the daemon answers. Otherwise none."""
+    for name in ("docker", "podman"):
+        path = shutil.which(name)
+        if not path:
+            continue
+        try:
+            proc = subprocess.run(
+                [path, "info"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode == 0:
+            return path
+    return None
 
 
-def run_isolated(
-    script: str,
+def image_name() -> str:
+    raw = os.environ.get(IMAGE_ENV, "").strip()
+    return raw or _IMAGE
+
+
+def container_run_args(
+    runtime: str,
     *,
-    allow_hosts: set[str],
-    data_url: str = "http://127.0.0.1:9",
-    token: str = "sandbox-token",
-    ov_url: str | None = None,
-    timeout: float = 8,
-) -> subprocess.CompletedProcess[str]:
-    """Run ``script`` as ``main.py`` inside a fresh directory."""
-    import tempfile
-
-    dest = Path(tempfile.mkdtemp(prefix="dms-app-"))
-    write_guard(dest, allow_hosts)
-    (dest / "main.py").write_text(script, encoding="utf-8")
-    env = child_env(data_url=data_url, token=token, ov_url=ov_url, pythonpath=str(dest))
-    code = "import dms_app_guard; import runpy; runpy.run_path('main.py', run_name='__main__')"
-    try:
-        return subprocess.run(
-            [sys.executable, "-c", code],
-            cwd=dest,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as exc:
-        stdout = exc.stdout if isinstance(exc.stdout, str) else ""
-        stderr = exc.stderr if isinstance(exc.stderr, str) else ""
-        return subprocess.CompletedProcess(
-            args=[sys.executable], returncode=124, stdout=stdout, stderr=stderr or "boot_timeout"
-        )
+    image: str,
+    network: str,
+    env: dict[str, str],
+    entry: str,
+) -> list[str]:
+    """App container argv. No host mounts. Not the host or bridge network."""
+    if network in {"", "host", "bridge", "none"}:
+        raise ValueError("app_network")
+    args = [
+        runtime,
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        network,
+        "--user",
+        "65534:65534",
+        "--read-only",
+        "--cap-drop",
+        "ALL",
+        "--security-opt",
+        "no-new-privileges",
+        "--pids-limit",
+        "32",
+        "--memory",
+        "256m",
+        "--tmpfs",
+        "/tmp:rw,noexec,nosuid,size=32m",
+        "--workdir",
+        "/tmp/app",
+    ]
+    for key in sorted(env):
+        args.extend(["-e", key + "=" + env[key]])
+    args.extend([image, "python", "-c", entry])
+    return args
 
 
 class _DataHandler(BaseHTTPRequestHandler):
@@ -206,6 +244,184 @@ def _handler(
     return Bound
 
 
+def _miss(stderr: str = "") -> dict[str, Any]:
+    return {"ok": False, "errors": ["runtime_missing"], "exit": 127, "calls": [], "stderr": stderr}
+
+
+def _run(
+    args: list[str], *, timeout: float, stdin: bytes | None = None
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        args,
+        input=stdin,
+        capture_output=True,
+        text=stdin is None,
+        timeout=timeout,
+        check=False,
+    )
+
+
+def _gateway(runtime: str) -> str | None:
+    for name in ("bridge", "podman"):
+        try:
+            proc = subprocess.run(
+                [runtime, "network", "inspect", name],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if proc.returncode != 0:
+            continue
+        try:
+            body = json.loads(proc.stdout or "[]")
+            host = str(body[0]["IPAM"]["Config"][0]["Gateway"])
+        except (IndexError, KeyError, TypeError, json.JSONDecodeError):
+            continue
+        if host and host != "<no value>":
+            return host
+    return None
+
+
+def _image_ready(runtime: str, image: str) -> bool:
+    try:
+        seen = subprocess.run(
+            [runtime, "image", "inspect", image],
+            capture_output=True,
+            timeout=15,
+            check=False,
+        )
+        if seen.returncode == 0:
+            return True
+        pulled = subprocess.run(
+            [runtime, "pull", image],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return pulled.returncode == 0
+
+
+def _tar_bytes(dest: Path) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as tar:
+        for path in sorted(dest.rglob("*")):
+            if not path.is_file():
+                continue
+            rel = path.relative_to(dest).as_posix()
+            if not rel or rel.startswith("/") or ".." in rel.split("/"):
+                continue
+            tar.add(path, arcname=rel)
+    return buf.getvalue()
+
+
+def _boot_container(
+    runtime: str,
+    dest: Path,
+    *,
+    token: str,
+    ov_url: str | None,
+    timeout: float,
+    calls: list[str],
+    query_fn: QueryFn,
+    actions: list[dict[str, Any]],
+    grants: set[str],
+    audit: list[dict[str, Any]],
+) -> tuple[int, str, str]:
+    image = image_name()
+    if not _image_ready(runtime, image):
+        return 127, "", "runtime_missing"
+    gateway = _gateway(runtime)
+    if not gateway:
+        return 127, "", "runtime_missing"
+    handler = _handler(token, query_fn, actions, grants, audit, calls)
+    server = ThreadingHTTPServer((gateway, 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = int(server.server_address[1])
+    stamp = secrets.token_hex(4)
+    network = "dmsapp" + stamp
+    side = "dmsdata" + stamp
+    try:
+        made = _run([runtime, "network", "create", "--internal", network], timeout=20)
+        if made.returncode != 0:
+            return 127, "", "runtime_missing"
+        side_args = [
+            runtime,
+            "run",
+            "-d",
+            "--name",
+            side,
+            "--network",
+            network,
+            "--add-host",
+            "host.docker.internal:host-gateway",
+            "--user",
+            "65534:65534",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "-e",
+            "DMS_UPSTREAM=host.docker.internal:" + str(port),
+            image,
+            "python",
+            "-c",
+            _PROXY,
+        ]
+        started = _run(side_args, timeout=30)
+        if started.returncode != 0:
+            return 127, "", "runtime_missing"
+        ready = False
+        for _ in range(25):
+            logs = _run([runtime, "logs", side], timeout=10)
+            if "DMS_DATA_READY" in (logs.stdout or "") + (logs.stderr or ""):
+                ready = True
+                break
+            time.sleep(0.2)
+        if not ready:
+            return 127, "", "runtime_missing"
+        # The sidecar joined the internal network above. Give it the bridge
+        # as well so it, and only it, can reach the host data port.
+        linked = _run([runtime, "network", "connect", "bridge", side], timeout=15)
+        if linked.returncode != 0:
+            linked = _run([runtime, "network", "connect", "podman", side], timeout=15)
+        if linked.returncode != 0:
+            return 127, "", "runtime_missing"
+        env = child_env(
+            data_url="http://" + side + ":8080",
+            token=token,
+            ov_url=ov_url,
+            pythonpath="/tmp/app",
+        )
+        args = container_run_args(runtime, image=image, network=network, env=env, entry=_APP_BOOT)
+        try:
+            proc = subprocess.run(
+                args,
+                input=_tar_bytes(dest),
+                capture_output=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired:
+            return 124, "", "boot_timeout"
+        out = proc.stdout.decode("utf-8", "replace") if isinstance(proc.stdout, bytes) else ""
+        err = proc.stderr.decode("utf-8", "replace") if isinstance(proc.stderr, bytes) else ""
+        return proc.returncode, out, err
+    except (OSError, subprocess.TimeoutExpired):
+        return 127, "", "runtime_missing"
+    finally:
+        _run([runtime, "rm", "-f", side], timeout=15)
+        _run([runtime, "network", "rm", network], timeout=15)
+        server.shutdown()
+        server.server_close()
+
+
 def judge_backend(
     dest: Path,
     *,
@@ -218,46 +434,32 @@ def judge_backend(
     ov_url: str | None = None,
     timeout: float = 8,
 ) -> dict[str, Any]:
-    """Boot the backend, run declared queries, and dry-run actions.
+    """Boot the backend in a container. Never as a host process.
 
     A confirm call from the child is a failure. Apply stays on the user route.
     """
     errors: list[str] = []
     calls: list[str] = []
-    allow = {"127.0.0.1"}
-    ov_host = host_of(ov_url) if ov_url else None
-    if ov_host:
-        allow.add(ov_host)
-    write_guard(dest, allow)
-    handler = _handler(token, query_fn, actions, grants, audit, calls)
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    bound_host, port = server.server_address[:2]
-    host = bound_host.decode() if isinstance(bound_host, bytes) else str(bound_host)
-    data_url = "http://" + host + ":" + str(port)
-    env = child_env(data_url=data_url, token=token, ov_url=ov_url, pythonpath=str(dest))
-    code = "import dms_app_guard; import runpy; runpy.run_path('server.py', run_name='__main__')"
+    runtime = runtime_bin()
+    if not runtime:
+        return _miss()
     try:
-        proc = subprocess.run(
-            [sys.executable, "-c", code],
-            cwd=dest,
-            env=env,
-            capture_output=True,
-            text=True,
+        code_exit, stdout, stderr = _boot_container(
+            runtime,
+            dest,
+            token=token,
+            ov_url=ov_url,
             timeout=timeout,
-            check=False,
+            calls=calls,
+            query_fn=query_fn,
+            actions=actions,
+            grants=grants,
+            audit=audit,
         )
-        stdout = proc.stdout or ""
-        stderr = proc.stderr or ""
-        code_exit = proc.returncode
-    except subprocess.TimeoutExpired:
-        stdout = ""
-        stderr = "boot_timeout"
-        code_exit = 124
-    finally:
-        server.shutdown()
-        server.server_close()
+    except (OSError, subprocess.TimeoutExpired):
+        return _miss()
+    if stderr == "runtime_missing":
+        return _miss()
     if code_exit != 0 or "DMS_APP_READY" not in stdout:
         errors.append("boot_failed")
     if "query" not in calls:

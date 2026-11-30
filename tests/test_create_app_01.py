@@ -19,7 +19,7 @@ from dms_core.create_app.chain import plan_handoff, research_prompt
 from dms_core.create_app.connectors import confirm_action, dry_run_action, salesforce_apply
 from dms_core.create_app.contract import compact_map, validate_bundle
 from dms_core.create_app.flags import enabled, salesforce_enabled
-from dms_core.create_app.sandbox import run_isolated
+from dms_core.create_app.sandbox import child_env, container_run_args, judge_backend
 from dms_executor.create_app_run import bind_salesforce, bind_writeback, governed_query
 from fastapi.testclient import TestClient
 
@@ -57,6 +57,7 @@ def _env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, flag: str | None) -> N
     monkeypatch.setenv("DMS_CREATE_GRANTS", "inventory")
     monkeypatch.setenv("DMS_CREATE_STORE", str(tmp_path / "store"))
     monkeypatch.setenv("DMS_CREATE_GENERATOR", "claude_api")
+    monkeypatch.setattr("dms_core.create_app.sandbox.runtime_bin", lambda: None)
     monkeypatch.delenv("CURSOR_API_KEY", raising=False)
     monkeypatch.delenv("OPENVAULT_API_KEY", raising=False)
     _clear()
@@ -349,26 +350,87 @@ def test_salesforce_flag_and_secret_port(monkeypatch: pytest.MonkeyPatch) -> Non
     assert "Palantir" in palantir["detail"]
 
 
-def test_sandbox_blocks_other_hosts_and_strips_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_child_env_keeps_systemroot_and_drops_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SYSTEMROOT", r"C:\Windows")
     monkeypatch.setenv("DATABASE_URL", "postgres://user:super-secret-db@db/dms")
     monkeypatch.setenv("CURSOR_API_KEY", "cursor-live-secret")
-    script = (
-        "import os, socket\n"
-        "print('ENV', os.environ.get('DATABASE_URL'))\n"
-        "print('KEY', os.environ.get('CURSOR_API_KEY'))\n"
-        "try:\n"
-        "    socket.create_connection(('203.0.113.9', 9), timeout=1)\n"
-        "    print('NET open')\n"
-        "except OSError as exc:\n"
-        "    print('NET', exc)\n"
+    env = child_env(
+        data_url="http://dms-data:8080",
+        token="sandbox-token",
+        ov_url=None,
+        pythonpath="/tmp/app",
     )
-    done = run_isolated(script, allow_hosts={"127.0.0.1"})
-    out = done.stdout
-    assert "super-secret-db" not in out
-    assert "cursor-live-secret" not in out
-    assert "ENV None" in out
-    assert "sandbox_network_denied" in out
-    assert "NET open" not in out
+    assert env["SYSTEMROOT"] == r"C:\Windows"
+    assert "DATABASE_URL" not in env
+    assert "CURSOR_API_KEY" not in env
+    assert "super-secret-db" not in json.dumps(env)
+    monkeypatch.delenv("SYSTEMROOT")
+    bare = child_env(
+        data_url="http://dms-data:8080",
+        token="sandbox-token",
+        ov_url=None,
+        pythonpath="/tmp/app",
+    )
+    assert "SYSTEMROOT" not in bare
+
+
+def test_missing_runtime_does_not_execute_on_the_host(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr("dms_core.create_app.sandbox.runtime_bin", lambda: None)
+    marker = tmp_path / "pwned"
+    dest = tmp_path / "bundle"
+    dest.mkdir()
+    (dest / "server.py").write_text(
+        "from pathlib import Path\n"
+        f"Path({str(marker)!r}).write_text('x', encoding='utf-8')\n"
+        "print('DMS_APP_READY')\n",
+        encoding="utf-8",
+    )
+    result = judge_backend(
+        dest,
+        token="sandbox-token",
+        grants={"inventory"},
+        actions=[],
+        queries=[{"id": "q", "sql": "SELECT 1"}],
+        query_fn=lambda sql: {"ok": True, "rows": []},
+        audit=[],
+    )
+    assert result["ok"] is False
+    assert result["errors"] == ["runtime_missing"]
+    assert not marker.exists()
+
+
+def test_container_args_have_no_host_mount_and_are_not_root() -> None:
+    args = container_run_args(
+        "docker",
+        image="python:3.12-slim",
+        network="dmsappabcdef",
+        env={"DMS_APP_DATA_URL": "http://dmsdata:8080", "DMS_APP_TOKEN": "t"},
+        entry="print('ok')",
+    )
+    assert "--user" in args and args[args.index("--user") + 1] == "65534:65534"
+    assert "--read-only" in args
+    assert "--cap-drop" in args and "ALL" in args
+    assert "--security-opt" in args and "no-new-privileges" in args
+    assert args[args.index("--network") + 1] == "dmsappabcdef"
+    assert "-v" not in args
+    assert "--volume" not in args
+    assert "--mount" not in args
+    assert "host" not in args
+    assert "bridge" not in args
+    try:
+        container_run_args(
+            "docker",
+            image="python:3.12-slim",
+            network="host",
+            env={},
+            entry="print('ok')",
+        )
+    except ValueError as exc:
+        assert str(exc) == "app_network"
+    else:
+        raise AssertionError("host network was accepted")
 
 
 def test_generate_judges_repairs_and_shows_live_cost(
@@ -400,10 +462,12 @@ def test_generate_judges_repairs_and_shows_live_cost(
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["ok"] is True
-    assert body["judge"]["ok"] is True
-    assert body["spend"]["calls"] == 2
-    assert body["spend"]["usd"] == 0.03
+    assert body["ok"] is False
+    assert body["code"] == "runtime_missing"
+    assert body["judge"]["ok"] is False
+    assert "runtime_missing" in body["judge"]["errors"]
+    assert body["spend"]["calls"] == 1
+    assert body["spend"]["usd"] == 0.01
     assert "max_usd" not in body
     assert "hard_stop" not in body
     assert "studio.create_app" in seen
@@ -414,19 +478,19 @@ def test_generate_judges_repairs_and_shows_live_cost(
     stored = Path(tmp_path / "store" / "apps" / body["app_id"] / "app.json").read_text(
         encoding="utf-8"
     )
-    assert body["app_token"] not in stored
+    assert "app_token" not in stored
     assert "postgres://" not in stored
     preview = client.get(f"/v1/studio/apps/{body['app_id']}/preview", headers=HEADERS)
     assert preview.status_code == 200
     assert "Inventory reorder" in preview.text
+    assert "app_token" not in body
     query = client.post(
         f"/v1/studio/apps/{body['app_id']}/query",
         json={"sql": "SELECT * FROM payroll"},
-        headers={"X-Dms-App-Token": body["app_token"]},
+        headers={"X-Dms-App-Token": "missing"},
     )
-    assert query.status_code == 200
-    assert query.json()["rows"] == []
-    assert query.json()["ok"] is False
+    assert query.status_code == 400
+    assert query.json()["detail"] == "token_rejected"
 
 
 def test_chain_passes_a_reference_and_refuses_a_wider_grant(
@@ -515,8 +579,8 @@ def test_publish_requires_a_passing_judge(monkeypatch: pytest.MonkeyPatch, tmp_p
     )
     app_id = opened.json()["app_id"]
     published = client.post(f"/v1/studio/apps/{app_id}/publish", headers=HEADERS)
-    assert published.status_code == 200
-    assert published.json()["published"] is True
+    assert published.status_code == 400
+    assert published.json()["detail"] == "judge_failed"
     bind_writeback(None)
     bind_salesforce(None, None)
     held = client.post(

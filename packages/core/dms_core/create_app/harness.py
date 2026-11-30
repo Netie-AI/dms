@@ -309,6 +309,9 @@ def run_app(
             if judge["ok"]:
                 last_code = "ok"
                 break
+            if "runtime_missing" in (judge.get("errors") or []):
+                last_code = "runtime_missing"
+                break
             repair = {"judge": judge.get("errors") or ["judge_failed"]}
             last_code = str((judge.get("errors") or ["judge_failed"])[0])
     except CreateAppProblem as exc:
