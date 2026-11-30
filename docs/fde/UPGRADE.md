@@ -58,9 +58,9 @@ DMS_FDE_KIT=1 python scripts/fde/kits/upgrade.py \
   --engagement acme/ --phase verify --target <sha>
 ```
 
-Re-runs inspect (T5, `scripts/fde/kits/inspect.py`) and held-out accuracy
-(T4, `scripts/fde/kits/accuracy.py`) when those modules are in the tree. A
-missing module is SKIPPED. Held-out WRONG above the last accepted report is
+Re-runs inspect (K8, `scripts/fde/kits/inspection.py`) and held-out accuracy
+(K5, `scripts/fde/kits/accuracy.py`). With no DMS URL or no held-out pack they
+are SKIPPED, and a skipped re-run falls back to `upgrade.heldout_report`. Held-out WRONG above the last accepted report is
 FAIL. Point `upgrade.accepted_report` and `upgrade.heldout_report` at the
 report JSON files. Do not cut over while verify is FAIL, BLOCKED, or SKIPPED.
 

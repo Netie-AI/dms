@@ -1636,7 +1636,7 @@ def verify(ctx: KitContext, loaded: Loaded) -> tuple[list[dict[str, Any]], dict[
     inspect_error = ""
     accuracy_error = ""
     try:
-        inspect_mod = _load_sibling("inspect")
+        inspect_mod = _load_sibling("inspection")
     except Exception as exc:
         inspect_error = type(exc).__name__
     try:
@@ -1653,7 +1653,7 @@ def verify(ctx: KitContext, loaded: Loaded) -> tuple[list[dict[str, Any]], dict[
                 "high",
                 "FAIL",
                 {"error": inspect_error},
-                "scripts/fde/kits/inspect.py raised while loading.",
+                "scripts/fde/kits/inspection.py raised while loading.",
             )
         )
     elif inspect_mod is None or not hasattr(inspect_mod, "run"):
@@ -1663,7 +1663,7 @@ def verify(ctx: KitContext, loaded: Loaded) -> tuple[list[dict[str, Any]], dict[
                 "Inspect re-run",
                 "high",
                 "SKIPPED",
-                {"reason": "scripts/fde/kits/inspect.py is not in this tree"},
+                {"reason": "scripts/fde/kits/inspection.py is not in this tree"},
                 "Land T5 or pass a completed inspect report after that kit exists. "
                 "A missing inspect is not PASS.",
             )
@@ -1760,7 +1760,9 @@ def verify(ctx: KitContext, loaded: Loaded) -> tuple[list[dict[str, Any]], dict[
     elif accuracy_result is not None and hasattr(accuracy_result, "to_dict"):
         data = accuracy_result.to_dict()
         new_doc = data if isinstance(data, dict) else None
-    if new_doc is None:
+    if heldout_file is not None and (new_doc is None or wrong_of(new_doc) is None):
+        # A re-run that produced no count (SKIPPED: no pack, no DMS) is not a
+        # measurement. Compare the supplied held-out report instead.
         new_doc = heldout_file
     new_wrong = wrong_of(new_doc)
     if new_doc is not None and new_wrong is None:

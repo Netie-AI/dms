@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - FDE-KIT-FIX-01: inspect and accuracy kits, kit.py runs the engagement kits
+
+- **Bug.** `kit.py survey|connect|scan|budget|upgrade` wrote "not registered" SKIPPED reports although each module was in the tree, and `kit.py list` said the same. `upgrade --phase verify` could never PASS because K9.10 (inspect) and K9.11 (held-out re-run) had no module to call.
+- **Fix.** `kit.py` hands each engagement verb to that module's own `main`. `list` prints their checks. `scripts/fde/kits/inspection.py` (verb `inspect`, K8) reads one DMS `/health` and checks a persistent Postgres control plane, Cortex contract routes and JWKS, the contract pin, OpenVault signing keys, and demo fallback off. `scripts/fde/kits/accuracy.py` (K5) asks the held-out pack on `POST /v1/chat/ask` and grades with `judge_live` from `scripts/verify/fde_scenarios.py`. The report keeps question ids and verdicts only.
+- **Also.** In verify, a re-run with no WRONG count falls back to `upgrade.heldout_report`. Budget K7.04 skips an accuracy report whose cost is `unmeasured`, so a 0.0 placeholder is not read as a cost. The file is `inspection.py` because `inspect.py` replaced the standard library for every kit run as a script, which broke the scan kit. A test now refuses a kit module named like a stdlib module.
+- **Live.** `kit.py inspect` against the laptop DMS (:8090): five PASS, K8.02 FAIL (in-memory Spaces, no `DATABASE_URL`). That is the expected verdict for that stack. Accuracy was not run live.
+- **Flags.** `DMS_FDE_KIT` only. No product flag, ask-path or model change.
+
 ## 2026-11-30 - ASK-ENGINE-LAKE-01: check model SQL on the lake Cortex runs it on
 
 - **Bug.** With no lake passed in (the live app), the generative ask ran EXPLAIN, the grant columns and the ontology load on `DMS_WAREHOUSE_DB`, the DMS fixture that `ensure_demo_warehouse` reseeds on every start. Cortex runs the SQL on `CORTEX_WAREHOUSE_DB`. When the two files differ (live laptop: Cortex `packs/dms` lake has `transactions.timestamp` and `locations.location_name`, the fixture has `ts` and `name`), correct Claude SQL was refused as `validate:explain:BinderException` and the customer saw the generic "cannot certify" sentence.

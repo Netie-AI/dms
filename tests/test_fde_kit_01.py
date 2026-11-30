@@ -273,10 +273,10 @@ def test_unregistered_verb_is_skipped(
     monkeypatch.setenv("DMS_FDE_KIT", "1")
     eng = tmp_path / "acme"
     assert kit.main(["init", "--engagement", str(eng)]) == 0
-    assert kit.main(["survey", "--engagement", str(eng)]) == 1
+    assert kit.main(["pitch", "--engagement", str(eng)]) == 1
     payload = json.loads(next((eng / "runs").glob("*/report.json")).read_text(encoding="utf-8"))
     assert payload["status"] == "SKIPPED"
-    assert payload["kit"] == "survey"
+    assert payload["kit"] == "pitch"
 
 
 def test_apply_without_approval_ref_is_blocked(
