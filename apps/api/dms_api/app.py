@@ -13,6 +13,7 @@ from dms_core.control_plane.ask_audit import (
     InMemoryAskAuditStore,
     PostgresAskAuditStore,
 )
+from dms_core.governance import enabled as gov_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -109,6 +110,9 @@ def _build_ask_audit_store(settings, binding: StoreBinding) -> AskAuditStorePort
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    from cortex_client.harness_budget import install_ov_budget
+
+    install_ov_budget()
     settings = get_settings()
     # R1-RUNTIME-01. Always log the effective insights timeout. The self-check
     # warning runs only when DMS_RUNTIME_SELFCHECK is on. Neither prints a key.
@@ -175,6 +179,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app() -> FastAPI:
+    from dms_core.harness_sec import install_redaction
+
+    install_redaction()
     settings = get_settings()
     app = FastAPI(
         title="DMS API",
@@ -271,6 +278,14 @@ def create_app() -> FastAPI:
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
     # the package imports, so the UI can see enabled:false without Cortex.
     _mount_create_docs(app)
+    # Off, this import and the routes stay out of the app. A mounted no-op
+    # would still be a new URL.
+    if gov_enabled():
+        from dms_api.gov_guard import bind_store
+        from dms_api.routes import gov
+
+        bind_store(settings)
+        app.include_router(gov.router)
     return app
 
 

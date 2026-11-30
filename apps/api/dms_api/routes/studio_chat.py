@@ -40,13 +40,19 @@ class ConfirmBody(BaseModel):
     preview: dict[str, Any]
 
 
+def _public_error(message: str) -> str:
+    from dms_core.harness_sec import public_text
+
+    return public_text(redact_secrets(message))[:400]
+
+
 def _closed(message: str, *, status_code: int = 503) -> JSONResponse:
     return JSONResponse(
         {
             "ok": False,
             "sql_ran": False,
             "code": "cortex_unavailable",
-            "message": redact_secrets(message)[:400],
+            "message": _public_error(message),
         },
         status_code=status_code,
     )
@@ -69,6 +75,12 @@ def studio_chat_plan(body: PlanBody, cortex: CortexDep) -> Any:
         client=cortex,
     )
     enforce(decision, mutation=False)
+    from dms_api.gov_guard import guard_feature, guard_text
+    from dms_api.settings import get_settings
+
+    plan_settings = get_settings()
+    guard_feature(plan_settings, "ask")
+    question = guard_text(plan_settings, question, source="ask")
     try:
         raw = cortex.insights_ontology(question)
     except InsightsError as exc:
@@ -95,15 +107,16 @@ def studio_chat_confirm(body: ConfirmBody, cortex: CortexDep) -> dict[str, Any]:
     return {
         "execute": True,
         "sql_ran": False,
-        "question": question_to_execute(
-            body.question, body.clarify_reply, blocks=blocks
-        ),
+        "question": question_to_execute(body.question, body.clarify_reply, blocks=blocks),
     }
 
 
 def _frame(event: dict[str, Any]) -> bytes:
     """One SSE data line. Stage, time, status, and a catalog table when one was read."""
     body = json.dumps(public_event(event), separators=(",", ":"), sort_keys=True)
+    from dms_core.harness_sec import redact_sse
+
+    body = redact_sse(body)
     return f"data: {body}\n\n".encode()
 
 
