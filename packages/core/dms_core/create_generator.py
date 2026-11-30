@@ -16,6 +16,7 @@ Docs followed:
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -206,15 +207,34 @@ def skills_for(kind: str, *, workbook: bool = False) -> dict[str, Any]:
     if workbook and "xlsx" not in anthropic:
         anthropic.append("xlsx")
     local = [{"name": item, "text": local_skill(item)} for item in picked["local"]]
-    return {"anthropic": anthropic, "local": local}
+    result = {"anthropic": anthropic, "local": local}
+    # DMS_SKILLS off: the dict above is what Create already sent.
+    from dms_core.skills.flag import enabled as skills_enabled
+
+    if not skills_enabled():
+        return result
+    from dms_core.skills.context import with_granted_library
+
+    return with_granted_library(result, surface="create")
 
 
 def validate_call(name: str, arguments: Mapping[str, Any]) -> list[str]:
+    from dms_core.skills.web_insight import TOOL_NAME, tool_spec
+    from dms_core.skills.web_insight import enabled as web_insight_on
+
+    if name == TOOL_NAME:
+        if not web_insight_on():
+            return ["tool_unknown"]
+        spec = tool_spec()
+        schema = spec.get("input_schema")
+        if not isinstance(schema, dict):
+            return ["tool_unknown"]
+        return _check(schema, arguments, name)
     registry = tool_registry()
-    spec = registry.get(name)
-    if not isinstance(spec, dict):
+    found = registry.get(name)
+    if not isinstance(found, dict):
         return ["tool_unknown"]
-    schema = spec.get("input_schema")
+    schema = found.get("input_schema")
     if not isinstance(schema, dict):
         return ["tool_unknown"]
     return _check(schema, arguments, name)
@@ -234,6 +254,11 @@ def client_tools(enabled: Mapping[str, bool] | None) -> list[dict[str, Any]]:
         if allowed.get(name, True) is False:
             continue
         out.append(spec)
+    from dms_core.skills.web_insight import enabled as web_insight_on
+    from dms_core.skills.web_insight import tool_spec
+
+    if web_insight_on():
+        out.append(tool_spec())
     return out
 
 
@@ -1097,6 +1122,13 @@ def _tag(name: str, value: Any) -> str:
 
 
 def _prose(artifact: Mapping[str, Any]) -> str:
+    """Every string the renderer can show, except rows DMS filled from SQL.
+
+    Flag off, that is the title, each part's title and body, and each chart
+    label: what the legacy files print. ``DMS_CREATE_STYLE`` on also places
+    blocks, KPIs, captions, typed parts and chart series, so the judge reads
+    the document the style renderer builds. A figure there is a claim.
+    """
     chunks = [str(artifact.get("title") or "")]
     for part in artifact.get("parts") or []:
         if isinstance(part, dict):
@@ -1105,7 +1137,82 @@ def _prose(artifact: Mapping[str, Any]) -> str:
             for chart in part.get("charts") or []:
                 if isinstance(chart, dict):
                     chunks.append(str(chart.get("label") or ""))
+    from dms_core.create_style.flag import enabled as style_enabled
+
+    if style_enabled():
+        _styled_claims(artifact, chunks)
     return "\n".join(chunks)
+
+
+def _styled_claims(artifact: Mapping[str, Any], chunks: list[str]) -> None:
+    """The strings and numbers ``document_from_artifact`` places on the page.
+
+    Rows on a part or chart that carries SQL are the traced result, so they
+    are left out. Rows the model wrote itself are a claim like any other.
+    """
+    from dms_core.create_style.adopt import document_from_artifact
+    from dms_core.create_style.errors import CreateError
+
+    model_only = copy.deepcopy(dict(artifact))
+    for part in model_only.get("parts") or []:
+        if not isinstance(part, dict):
+            continue
+        _drop_traced_rows(part)
+        for chart in part.get("charts") or []:
+            if isinstance(chart, dict):
+                _drop_traced_rows(chart)
+    try:
+        document = document_from_artifact(model_only)
+    except CreateError:
+        # Only traced rows would be placed. The titles are already above.
+        return
+    _claim(document.get("blocks"), chunks)
+
+
+def _drop_traced_rows(item: dict[str, Any]) -> None:
+    sql = item.get("sql")
+    if isinstance(sql, str) and sql.strip():
+        item.pop("rows", None)
+
+
+# Keys the style renderer does not print: picture bytes, machine ids, SQL text.
+_UNSHOWN = frozenset(
+    {
+        "type",
+        "kind",
+        "image",
+        "image_b64",
+        "logo_b64",
+        "image_place",
+        "id",
+        "sql",
+        "citations",
+        "truncated",
+    }
+)
+
+
+def _claim(value: Any, chunks: list[str]) -> None:
+    if isinstance(value, str):
+        if value:
+            chunks.append(value)
+        return
+    if isinstance(value, bool) or value is None:
+        return
+    if isinstance(value, (int, float)):
+        chunks.append(str(value))
+        return
+    if isinstance(value, list):
+        for item in value:
+            _claim(item, chunks)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in _UNSHOWN:
+                continue
+            _claim(item, chunks)
+        return
+    chunks.append(str(value))
 
 
 def _unsupported(
