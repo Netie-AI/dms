@@ -16,12 +16,26 @@ Append-only. Never edited, only added to. Newest first.
 - **Stub 52.** `grade52 --main` at `0294d87`. Off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. On: correct=0 wrong=0 reconfirm=52 ai=0 rule=0. The stub insights have no `query_sql`, so nothing is served. WRONG stays 0. Not PASS.
 - **Rebase.** Calls `run_floor` when that module is present, and `big_schema.schema_for_ask` when that module is present. Neither file is edited here.
 
+## 2026-11-30 - BIG-SCHEMA-01: dialect name and measure-only prompts
+
+- **Dialect.** `prepare_sql` and `pushes_aggregation` default to `SERVING_DIALECT`. The package no longer carries a second `"duckdb"` literal.
+- **Measures.** A catalog with no column still sends its measures when they fit. The header-only SCHEMA is only when nothing is left to send. Space-scope asks keep `alpha_margin` and `beta_margin`.
+
 ## 2026-11-28 - BIG-SCHEMA-01: schema budget follows the model window
 
 - **Flag.** `DMS_BIG_SCHEMA` is off unless the value is the digit 1. Off, the rule lane is unchanged. On, the model gets a retrieved schema slice, SQL runs in the database, and at most 200 rows come back.
 - **Empty schema.** The ranker's 480-token cap turned a fitted Harborline prompt into a header-only SCHEMA once table descriptions were appended (`schema_context.py` pack). The default ask now reruns at one eighth of the OpenVault context window, or 4000 when OpenVault has not named one, capped at 8000. Names, then key columns, are kept before a prompt can go to zero tables.
 - **Measured.** Harborline late/stock/region before: 6 tokens, recall 0. After: 1934/2230/2037 tokens, recall 1/1, 1/1, 2/2. 300-table ranker before: 2 tokens, recall 0/3. After: 1259 tokens, recall 3/3. Slice vs full catalog: 277 vs 15611. Stub 52 `--main` at `9ca11fe`, flag off and on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. Not PASS.
 - **Not behind the flag.** The no-empty pack runs with `DMS_BIG_SCHEMA` off. It changes only a prompt that used to be a header-only SCHEMA. On the 50-table Harborline lake (`seed_company.py --scale small`, connector descriptions added) main sent 6 tokens; the merge names tables at the default, 480, and 40 tokens. The AI floor keeps its 4000 budget. The direct floor sends its top table when one table is wider than the budget.
+
+## 2026-11-28 - DMS-GOV-01: manager governance console behind DMS_GOV_CONSOLE
+
+- **Flag.** `DMS_GOV_CONSOLE` defaults off. Only the exact digit 1 turns it on. `true`, `yes`, `on`, and a padded ` 1 ` stay off. Off, `/v1/gov` is not mounted and the ask, ingest, and connect handlers return the same result they returned before.
+- **Budgets.** A manager assigns each person a daily and monthly token or USD cap and ask, create, and connectors. The check runs before the model call. OpenVault has no per-user cap write (`GET /api/usage`, `GET /api/keys/quota`). DMS pre-checks and reads usage back. Routing stays in OpenVault. A USD-only cap stops the request when the events are unpriced. Token caps use `total_tokens`.
+- **Spend and audit.** Per-user spend (tokens, cost, model) exports as CSV. Managers see who asked what, when, the SQL, the row count, the cost, and PII flags. Members get a refusal, not a blanked question. Display redaction is configurable.
+- **Uploads.** Files and pasted text are scanned with vendored gitleaks rules (commit `5f6ec56`) and `dms_core.pii`. Policy is block, redact, or warn. The record is the uploader, the file hash, and the finding type. The secret value is not stored. Managers are alerted.
+- **Studio.** The console renders only after `GET /v1/gov/session` answers and the actor is a manager.
+- **Stub 52.** Not remeasured. The flag-off ask guard is a no-op. Armed grade52 and pack H were not run. Not PASS.
 
 ## 2026-11-28 - DMS-CREATE-CONTEXT-01: chats, a questionnaire, or a project
 
@@ -138,6 +152,7 @@ Append-only. Never edited, only added to. Newest first.
 - **Flag.** `DMS_FDE_KIT` defaults off. Only the digit `1` turns it on. Unset, `true`, `01`, and ` 1 ` exit 2 with `fde_kit_disabled` and write nothing. `list` works with the flag off.
 - **Report.** `scripts/fde/report.py` is `netie.fde.report/1`. Markdown is rendered from the JSON. An empty check list is SKIPPED. A kit that raises is a FAIL check with the exception class.
 - **Kits.** `run --stage all` calls `fde_pipeline` extract, profile, ontology, and pack. It does not copy those stages. Not PASS.
+
 ## 2026-11-28 - AI-FLOOR-01: direct floor record is not an envelope
 
 - **Record.** `run_direct` returns `stopped`, not a served abstain dict. The dialect string is `SERVING_DIALECT`.
