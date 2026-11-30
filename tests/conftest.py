@@ -26,6 +26,7 @@ the ``real_openvault`` fixture.
 from __future__ import annotations
 
 import functools
+import sys
 from collections.abc import Iterator
 from urllib.parse import urlsplit
 
@@ -118,16 +119,32 @@ def _fresh_answer_model_calls() -> None:
     begin_answer_model_calls()
 
 
+def _stop_schema_indexes() -> None:
+    """Join a background catalog index if this process started one.
+
+    The index reads on the same read-only parent as the next test. Leaving
+    it running, then closing that parent, makes the next ``fetchall`` raise
+    ``No open result set``.
+    """
+    mod = sys.modules.get("dms_executor.schema_context")
+    if mod is not None:
+        mod.stop_index_builds()
+
+
 @pytest.fixture(autouse=True)
 def _release_lake_and_parse() -> Iterator[None]:
     """The read parent stays open between asks. Drop it after each test.
 
     A later test that opens the same file itself, or the temp directory
-    cleanup, must not find the process still holding the file.
+    cleanup, must not find the process still holding the file. The schema
+    index thread is stopped first, then again after the parent closes, so
+    it cannot reopen the file under the next test.
     """
     yield
     from dms_executor.lake_registry import close_lakes
     from dms_executor.sql_parse import release_ask_parse
 
     release_ask_parse()
+    _stop_schema_indexes()
     close_lakes()
+    _stop_schema_indexes()

@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - BIG-SCHEMA-01: one query at a time on a shared lake
+
+- **Parent.** Cursors on one read-only parent share a connection. The lease holds that parent from `execute` until the rows are fetched, so a second reader cannot replace an open result. A schema index is stopped before the next test drops the parent.
+- **Check.** `test_direct_floor_describe_survives_a_parallel_read` runs two describes on one file.
+
 ## 2026-11-30 - BIG-SCHEMA-01: dialect name and measure-only prompts
 
 - **Dialect.** `prepare_sql` and `pushes_aggregation` default to `SERVING_DIALECT`. The package no longer carries a second `"duckdb"` literal.
