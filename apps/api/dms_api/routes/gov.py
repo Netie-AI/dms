@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dms_api.deps import AskAuditDep, CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
-from dms_api.gov_guard import current_subject, is_manager, refresh_usage
+from dms_api.gov_guard import current_subject, is_manager, refresh_usage, tenant_of
 from dms_api.settings import Settings
 
 router = APIRouter(prefix="/v1/gov", tags=["governance"])
@@ -126,7 +126,7 @@ def gov_assignments(settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
     subject = _manager(settings)
     from dms_core.governance.store import get_store
 
-    rows = get_store().assignments(settings.dms_tenant_id)
+    rows = get_store().assignments(tenant_of(settings))
     return {"actor": subject.user_id, "assignments": [_assignment_out(row) for row in rows]}
 
 
@@ -148,7 +148,7 @@ def gov_assign(body: AssignmentIn, settings: SettingsDep, cortex: CortexDep) -> 
     from dms_core.governance.store import Assignment, get_store
 
     row = Assignment(
-        tenant_id=settings.dms_tenant_id,
+        tenant_id=tenant_of(settings),
         user_id=_clean_id(body.subject_id),
         email=body.email.strip(),
         role=body.assignment,
@@ -184,7 +184,7 @@ def gov_upload_rule(body: PolicyIn, settings: SettingsDep, cortex: CortexDep) ->
     from dms_core.governance.store import Policy, get_store
 
     policy = Policy(body.upload, body.redact_sensitive)
-    get_store().set_upload_rule(settings.dms_tenant_id, policy)
+    get_store().set_upload_rule(tenant_of(settings), policy)
     return {"upload": policy.upload, "redact_sensitive": policy.redact_sensitive}
 
 
@@ -268,7 +268,7 @@ def gov_dashboard(settings: SettingsDep, cortex: CortexDep, audit: AskAuditDep) 
     from dms_core.governance.store import get_store
 
     store = get_store()
-    tenant = settings.dms_tenant_id
+    tenant = tenant_of(settings)
     ids = [row.user_id for row in store.assignments(tenant)]
     ids.append(subject.user_id)
     ov = refresh_usage(settings, ids)
@@ -375,11 +375,11 @@ def gov_spend_csv(settings: SettingsDep, cortex: CortexDep) -> Response:
     from dms_core.governance.store import get_store
 
     store = get_store()
-    ids = [row.user_id for row in store.assignments(settings.dms_tenant_id)]
+    ids = [row.user_id for row in store.assignments(tenant_of(settings))]
     ids.append(subject.user_id)
     refresh_usage(settings, ids)
     lines = ["user_id,day,tokens,cost_usd,model,source"]
-    for row in store.spend_for(settings.dms_tenant_id):
+    for row in store.spend_for(tenant_of(settings)):
         lines.append(
             ",".join(
                 _csv_cell(part)

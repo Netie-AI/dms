@@ -32,7 +32,10 @@ def scan_text(text: str) -> tuple[tuple[str, ...], str]:
     not send either the original or this copy to a model.
     """
     hits = secret_hits(text or "")
-    secret_types = tuple(f"secret:{hit.rule_id}" for hit in hits if hit.rule_id != "unscanned_tail")
+    # One type per rule, in first-seen order. The spans stay one per match.
+    secret_types = tuple(
+        dict.fromkeys(f"secret:{hit.rule_id}" for hit in hits if hit.rule_id != "unscanned_tail")
+    )
     if any(hit.rule_id == "unscanned_tail" for hit in hits):
         secret_types = (*secret_types, "secret:unscanned_tail")
     redacted = redact_spans(text or "", hits)

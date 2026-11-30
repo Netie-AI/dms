@@ -18,7 +18,6 @@ from functools import lru_cache
 from pathlib import Path
 
 _RULES_PATH = Path(__file__).with_name("gitleaks_rules.json")
-_HIT_CAP = 40
 
 
 @dataclass(frozen=True)
@@ -75,21 +74,16 @@ def secret_hits(text: str) -> tuple[SecretHit, ...]:
     window = text[:1_000_000]
     lowered = window.lower()
     found: list[SecretHit] = []
-    seen: set[str] = set()
     for rule in _rules():
         if rule.keywords and not any(word in lowered for word in rule.keywords):
             continue
+        # Every span, not the first per rule: redact replaces only the spans
+        # recorded here, so a second token of the same shape would survive.
         for match in rule.regex.finditer(window):
             secret = match.group(1) if match.lastindex else match.group(0)
             if rule.entropy is not None and _shannon(secret) < rule.entropy:
                 continue
-            if rule.rule_id in seen:
-                break
-            seen.add(rule.rule_id)
             found.append(SecretHit(rule.rule_id, match.start(), match.end()))
-            break
-        if len(found) >= _HIT_CAP:
-            break
     if len(text) > len(window):
         found.append(SecretHit("unscanned_tail", len(window), len(window)))
     return tuple(found)

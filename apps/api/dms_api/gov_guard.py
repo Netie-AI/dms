@@ -30,6 +30,115 @@ _TEXT_SUFFIXES = (
     ".env",
 )
 
+#: A file whose text the scanner could not read. The upload rule applies to it
+#: as to a found secret, so block refuses it and warn records it.
+_UNREADABLE = "secret:unscanned_format"
+_TAIL = "secret:unscanned_tail"
+#: Decompressed bytes read from one zip-based file (xlsx, docx, pptx).
+_ZIP_BUDGET = 64 * 1024 * 1024
+#: Elements that end a paragraph, a shared string, a cell, or a row in OOXML and
+#: ODF. Runs inside one of them are joined with no gap, so a split token stays whole.
+_XML_BREAKS = frozenset({"p", "si", "c", "row", "tc", "tr", "br", "cr", "tab", "is"})
+
+
+def _local(tag: object) -> str:
+    return str(tag).rsplit("}", 1)[-1]
+
+
+def _xml_text(raw: bytes) -> str:
+    import xml.etree.ElementTree as ET  # noqa: N817 - stdlib alias
+
+    root = ET.fromstring(raw)  # noqa: S314 - expat refuses entity expansion bombs
+    out: list[str] = []
+    stack: list[tuple[Any, bool]] = [(root, False)]
+    while stack:
+        elem, closing = stack.pop()
+        if closing:
+            if _local(elem.tag) in _XML_BREAKS:
+                out.append("\n")
+            if elem.tail:
+                out.append(elem.tail)
+            continue
+        if elem.text:
+            out.append(elem.text)
+        stack.append((elem, True))
+        stack.extend((child, False) for child in reversed(list(elem)))
+    return "".join(out)
+
+
+def _zip_text(data: bytes) -> str | None:
+    """Text of every XML or text part of an xlsx, docx, pptx, or other zip."""
+    import io
+    import zipfile
+
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except (zipfile.BadZipFile, ValueError):
+        return None
+    budget = _ZIP_BUDGET
+    parts: list[str] = []
+    try:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            if info.file_size > budget:
+                return None
+            with archive.open(info) as handle:
+                raw = handle.read(budget + 1)
+            if len(raw) > budget:
+                return None
+            budget -= len(raw)
+            name = info.filename.lower()
+            if name.endswith((".xml", ".rels", ".vml")):
+                try:
+                    parts.append(_xml_text(raw))
+                    continue
+                except Exception:  # noqa: BLE001 - a broken part is read as text below
+                    pass
+            try:
+                parts.append(raw.decode("utf-8"))
+            except UnicodeDecodeError:
+                # ponytail: an embedded image or OLE object is not read.
+                continue
+    except Exception:  # noqa: BLE001 - encrypted, truncated, or a bad member
+        return None
+    return "\n".join(parts)
+
+
+def _pdf_text(data: bytes) -> str | None:
+    import io
+
+    try:
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(data))
+        if reader.is_encrypted and not reader.decrypt(""):
+            return None
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+    except Exception:  # noqa: BLE001 - unreadable is reported, not raised
+        return None
+
+
+def _scannable_text(filename: str, data: bytes) -> tuple[str | None, bool]:
+    """The text the scanner reads and whether the bytes are binary.
+
+    Raw bytes of a compressed file never match a secret shape, so xlsx, docx,
+    and pptx are read part by part and a pdf page by page. ``None`` means the
+    scanner could not read the file. Binary means redact cannot rewrite it.
+    """
+    lower = filename.lower()
+    if data[:4] == b"PK\x03\x04":
+        return _zip_text(data), True
+    if data[:5] == b"%PDF-" or lower.endswith(".pdf"):
+        return _pdf_text(data), True
+    try:
+        return data.decode("utf-8"), not lower.endswith(_TEXT_SUFFIXES)
+    except UnicodeDecodeError:
+        if lower.endswith(_TEXT_SUFFIXES):
+            # A cp1252 csv: every secret shape is ASCII and survives the decode.
+            return data.decode("utf-8", errors="replace"), True
+        return None, True
+
 
 def _enabled() -> bool:
     from dms_core.governance import enabled
@@ -45,22 +154,38 @@ def bind_store(settings: Settings) -> None:
     get_store().bind(settings.database_url, settings.dms_tenant_id)
 
 
+def tenant_of(settings: Settings) -> str:
+    """The company every gov read and write is keyed on.
+
+    With ``DMS_SSO`` on and a principal bound, that is the principal's tenant.
+    Flag off, or no principal, it is the deployment tenant, as before.
+    """
+    from dms_api.auth_sso import bound_tenant_id
+
+    return bound_tenant_id(settings.dms_tenant_id)
+
+
 def current_subject(settings: Settings) -> Any:
     from dms_api.auth_sso import current_principal
     from dms_api.auth_sso import enabled as sso_on
 
+    tenant = tenant_of(settings)
     if sso_on():
         principal = current_principal()
         if principal is not None and principal.kind == "user":
-            return _subject(principal.user_id, principal.email, principal.role, "user")
+            return _subject(
+                principal.user_id, principal.email, principal.role, "user", principal.tenant_id
+            )
     role = (settings.dms_actor_role or "steward").strip().lower()
-    return _subject(settings.dms_actor_user_id, "", role, "deployment")
+    return _subject(settings.dms_actor_user_id, "", role, "deployment", tenant)
 
 
-def _subject(user_id: str, email: str, role: str, kind: str) -> Any:
+def _subject(user_id: str, email: str, role: str, kind: str, tenant_id: str) -> Any:
     from types import SimpleNamespace
 
-    return SimpleNamespace(user_id=user_id, email=email, sso_role=role, kind=kind)
+    return SimpleNamespace(
+        user_id=user_id, email=email, sso_role=role, kind=kind, tenant_id=tenant_id
+    )
 
 
 def _raise(decision: Any) -> None:
@@ -80,7 +205,7 @@ def guard_feature(settings: Settings, feature: str) -> None:
     from dms_core.governance.store import get_store
 
     subject = current_subject(settings)
-    row = get_store().assignment(settings.dms_tenant_id, subject.user_id)
+    row = get_store().assignment(tenant_of(settings), subject.user_id)
     _raise(feature_decision(row, feature))
     _raise(
         _budget(settings, subject.user_id, row),
@@ -95,7 +220,7 @@ def _budget(settings: Settings, user_id: str, row: Any) -> Any:
 
     return budget_decision(
         get_store(),
-        tenant_id=settings.dms_tenant_id,
+        tenant_id=tenant_of(settings),
         user_id=user_id,
         assignment=row,
         reader=get_reader(settings.openvault_url),
@@ -127,15 +252,14 @@ def guard_bytes(settings: Settings, *, filename: str, data: bytes) -> bytes:
         return data
     from dms_core.governance.scan import scan_text
 
-    try:
-        text = data.decode("utf-8")
-        binary = False
-    except UnicodeDecodeError:
-        text = data.decode("utf-8", errors="replace")
-        binary = True
-    if not filename.lower().endswith(_TEXT_SUFFIXES) and not binary:
-        binary = True
-    findings, redacted = scan_text(text)
+    text, binary = _scannable_text(filename, data)
+    if text is None:
+        # The scanner cannot read this format. That is a finding, not a pass.
+        findings: tuple[str, ...] = (_UNREADABLE,)
+        text = ""
+        redacted = ""
+    else:
+        findings, redacted = scan_text(text)
     if not findings:
         return data
     kept = _apply_upload_rule(
@@ -156,7 +280,7 @@ def guard_bytes(settings: Settings, *, filename: str, data: bytes) -> bytes:
 def _upload_rule(settings: Settings) -> Any:
     from dms_core.governance.store import Policy, get_store
 
-    saved = get_store().upload_rule(settings.dms_tenant_id)
+    saved = get_store().upload_rule(tenant_of(settings))
     if saved is not None:
         return saved
     raw = os.environ.get("DMS_GOV_UPLOAD_POLICY", "block")
@@ -180,9 +304,12 @@ def _apply_upload_rule(
 
     policy = _upload_rule(settings)
     action = policy.upload
-    if binary and action == "redact":
+    if action == "redact" and (binary or _TAIL in findings):
+        # Redact rewrites only text it read. A binary file, or a text past the
+        # scan window, cannot be rewritten whole, so it is refused instead.
         action = "block"
     subject = current_subject(settings)
+    tenant = tenant_of(settings)
     digest = file_sha or hashlib.sha256(original.encode("utf-8", errors="replace")).hexdigest()
     store = get_store()
     now = datetime.now(UTC)
@@ -190,7 +317,7 @@ def _apply_upload_rule(
         store.add_finding(
             Finding(
                 finding_id=str(uuid4()),
-                tenant_id=settings.dms_tenant_id,
+                tenant_id=tenant,
                 user_id=subject.user_id,
                 file_sha256=digest,
                 filename=(filename or source)[:200],
@@ -203,7 +330,7 @@ def _apply_upload_rule(
     store.add_alert(
         Alert(
             alert_id=str(uuid4()),
-            tenant_id=settings.dms_tenant_id,
+            tenant_id=tenant,
             user_id=subject.user_id,
             kind="upload" if action == "block" else "upload_notice",
             summary=(f"{action}: {shown}. sha256 {digest[:16]}. The value was not stored."),
@@ -261,6 +388,7 @@ def refresh_usage(settings: Settings, user_ids: list[str]) -> dict[str, bool]:
     from dms_api.gov_ov import get_reader
 
     store = get_store()
+    tenant = tenant_of(settings)
     reader = get_reader(settings.openvault_url)
     month = datetime.now(UTC).replace(day=1, hour=0, minute=0, second=0, microsecond=0)
     priced = True
@@ -284,7 +412,7 @@ def refresh_usage(settings: Settings, user_ids: list[str]) -> dict[str, bool]:
             store.add_spend(
                 Spend(
                     event_id=event.event_id,
-                    tenant_id=settings.dms_tenant_id,
+                    tenant_id=tenant,
                     user_id=user_id,
                     at=event.at,
                     tokens=event.tokens,
@@ -293,17 +421,21 @@ def refresh_usage(settings: Settings, user_ids: list[str]) -> dict[str, bool]:
                     source="ov",
                 )
             )
-        store.mark_readback(settings.dms_tenant_id, user_id, True)
+        store.mark_readback(tenant, user_id, True)
     if not seen:
         priced = False
     return {"ok": ok, "priced": priced}
 
 
 def is_manager(settings: Settings) -> bool:
+    """Manager of the bound company only. Another company's role does not count."""
     from dms_core.governance.store import get_store
 
     subject = current_subject(settings)
-    row = get_store().assignment(settings.dms_tenant_id, subject.user_id)
+    tenant = tenant_of(settings)
+    if subject.tenant_id != tenant:
+        return False
+    row = get_store().assignment(tenant, subject.user_id)
     if row is not None:
         return row.role == "manager"
     return subject.sso_role in {"admin", "steward", "manager"}

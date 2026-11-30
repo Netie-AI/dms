@@ -93,13 +93,22 @@ class GovStore:
     _alerts: list[Alert] = field(default_factory=list)
     _costs: dict[str, AskCost] = field(default_factory=dict)
     _readback_ok: set[tuple[str, str]] = field(default_factory=set)
+    _loaded: set[str] = field(default_factory=set)
 
     def bind(self, database_url: str | None, tenant_id: str) -> None:
         """Load rows when Postgres is configured. A failure stays on memory."""
         url = (database_url or "").strip()
         self.database_url = url or None
+        self._loaded.clear()
         if not url:
             return
+        self._ensure(tenant_id)
+
+    def _ensure(self, tenant_id: str) -> None:
+        """Load one company's rows the first time it is read. Each tenant once."""
+        if not self.database_url or tenant_id in self._loaded:
+            return
+        self._loaded.add(tenant_id)
         try:
             UUID(tenant_id)
         except (TypeError, ValueError):
@@ -113,11 +122,13 @@ class GovStore:
             logger.warning("gov store load failed (%s)", type(exc).__name__)
 
     def assignment(self, tenant_id: str, user_id: str) -> Assignment | None:
+        self._ensure(tenant_id)
         with self._lock:
             row = self._assignments.get((tenant_id, user_id))
             return None if row is None else Assignment(**row.__dict__)
 
     def assignments(self, tenant_id: str) -> list[Assignment]:
+        self._ensure(tenant_id)
         with self._lock:
             rows = [row for (tenant, _), row in self._assignments.items() if tenant == tenant_id]
         rows.sort(key=lambda row: row.user_id)
@@ -129,6 +140,7 @@ class GovStore:
         self._write_assignment(row)
 
     def upload_rule(self, tenant_id: str) -> Policy | None:
+        self._ensure(tenant_id)
         with self._lock:
             return self._policies.get(tenant_id)
 
