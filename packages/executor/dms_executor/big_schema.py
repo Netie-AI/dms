@@ -32,6 +32,7 @@ from typing import Any
 import sqlglot
 from sqlglot import exp
 
+from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.verified_queries import rank_texts
 
 ENV = "DMS_BIG_SCHEMA"
@@ -687,7 +688,7 @@ def _limit_of(tree: exp.Expression) -> int | None:
 
 
 def prepare_sql(
-    sql: str, *, cap: int = ROW_CAP, dialect: str = "duckdb"
+    sql: str, *, cap: int = ROW_CAP, dialect: str = SERVING_DIALECT
 ) -> tuple[str | None, str | None]:
     """``(sql, None)`` when it is one read-only query capped at ``cap``.
 
@@ -709,7 +710,7 @@ def prepare_sql(
     return f"SELECT * FROM ({text}) AS _dms_bounded LIMIT {int(cap)}", None
 
 
-def pushes_aggregation(sql: str, dialect: str = "duckdb") -> bool:
+def pushes_aggregation(sql: str, dialect: str = SERVING_DIALECT) -> bool:
     """True when the statement has an aggregate or GROUP BY. From the SQL tree."""
     try:
         trees = [node for node in sqlglot.parse(sql, read=dialect) if node is not None]

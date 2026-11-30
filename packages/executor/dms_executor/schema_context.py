@@ -1874,7 +1874,8 @@ def _pack_prompt(
     """Full schema, then names only, then key columns.
 
     A budget smaller than the key-column floor still sends those columns.
-    The header-only SCHEMA is only for a catalog that named no column.
+    A catalog with no column still sends its measures when they fit.
+    The header-only SCHEMA is only when there is nothing left to send.
     """
     columns = list(chosen) if chosen else _key_columns(facts)
 
@@ -1903,6 +1904,10 @@ def _pack_prompt(
         if keys:
             prompt, kept_joins = _emit(keys, {}, [], [])
             return prompt, keys, kept_joins, [], [], {}
+    if measures or hints:
+        prompt, kept_joins = _emit([], {}, hints, measures)
+        if estimate_tokens(prompt) <= max_tokens:
+            return prompt, [], kept_joins, list(hints), list(measures), {}
     return _fallback_prompt(dialect), [], [], [], [], {}
 
 

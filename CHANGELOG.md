@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - BIG-SCHEMA-01: dialect name and measure-only prompts
+
+- **Dialect.** `prepare_sql` and `pushes_aggregation` default to `SERVING_DIALECT`. The package no longer carries a second `"duckdb"` literal.
+- **Measures.** A catalog with no column still sends its measures when they fit. The header-only SCHEMA is only when nothing is left to send. Space-scope asks keep `alpha_margin` and `beta_margin`.
+
 ## 2026-11-28 - BIG-SCHEMA-01: schema budget follows the model window
 
 - **Flag.** `DMS_BIG_SCHEMA` is off unless the value is the digit 1. Off, the rule lane is unchanged. On, the model gets a retrieved schema slice, SQL runs in the database, and at most 200 rows come back.
