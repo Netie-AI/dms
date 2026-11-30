@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
+from dms_api.gov_guard import guard_feature
 from dms_api.mcp_server.auth import bearer_from_headers, lookup_bearer
 from dms_api.wiring import (
     create_caller_key,
@@ -177,6 +178,8 @@ def _http(exc: BaseException) -> HTTPException:
         if code == "context_forbidden":
             return HTTPException(status_code=403, detail=code)
         return HTTPException(status_code=400, detail=code)
+    if name == "CreateError" and exc.args and isinstance(exc.args[0], str):
+        return HTTPException(status_code=400, detail=exc.args[0])
     raise exc
 
 
@@ -234,6 +237,7 @@ def put_guide(
         ),
         mutation=False,
     )
+    guard_feature(settings, "create")
     try:
         return create_guide_save(tenant_id=str(settings.dms_tenant_id), guide=body.model_dump())
     except Exception as exc:  # noqa: BLE001
@@ -299,6 +303,7 @@ def save_chat(
         ),
         mutation=True,
     )
+    guard_feature(settings, "create")
     try:
         return create_context_save_chat(actor=actor, chat=_saved_body(body))
     except Exception as exc:  # noqa: BLE001
@@ -321,6 +326,7 @@ def save_project(
         ),
         mutation=True,
     )
+    guard_feature(settings, "create")
     try:
         return create_context_save_project(actor=actor, project=_saved_body(body))
     except Exception as exc:  # noqa: BLE001
@@ -348,6 +354,7 @@ def share_context(
         ),
         mutation=True,
     )
+    guard_feature(settings, "create")
     try:
         return create_context_share(
             actor=actor, kind=kind, item_id=item_id, with_actor=body.share_with
@@ -370,6 +377,7 @@ def open_session(
         ),
         mutation=False,
     )
+    guard_feature(settings, "create")
     try:
         return create_start(
             space_id=body.space_id,
@@ -414,6 +422,7 @@ def generate_session(
         ),
         mutation=False,
     )
+    guard_feature(settings, "create")
     try:
         return create_generate(
             session_id=session_id,
@@ -439,6 +448,7 @@ def run_session(
         ),
         mutation=False,
     )
+    guard_feature(settings, "create")
 
     def frames():
         try:
@@ -470,6 +480,7 @@ def edit_session(
         ),
         mutation=False,
     )
+    guard_feature(settings, "create")
     try:
         return create_improve(
             session_id=session_id,
@@ -500,6 +511,7 @@ def restore_session(
         ),
         mutation=False,
     )
+    guard_feature(settings, "create")
     try:
         return create_restore(session_id=session_id, version_id=body.version_id, actor=actor)
     except Exception as exc:  # noqa: BLE001
@@ -521,6 +533,7 @@ def confirm_file(
         ),
         mutation=False,
     )
+    guard_feature(settings, "create")
     try:
         return create_confirm_final(session_id=session_id, actor=actor or "api_viewer")
     except Exception as exc:  # noqa: BLE001
