@@ -42,6 +42,20 @@ Founder t1846u (2026-11-27): when Netie Lead is down or out of quota, Claude Cod
 | Close or delete a branch or PR | no, founder only |
 | Move a prove pin, redeploy a prove host, change a key or limit | no, founder only |
 
+Also founder only: a Postgres password rotation, outreach, a landing-page deploy, and any change to a remote VM or tunnel.
+
+## Launching a Cursor cloud writer (v1 API)
+
+Base `https://api.cursor.com`, HTTP Basic with the key as the user and an empty password. The key is the environment variable `CURSOR_API_KEY` on the machine that launches; never print it or put it in a prompt. The writer model and its params are in RULES.md item 9; `GET /v1/models` lists the ids.
+
+- Launch: `POST /v1/agents` with `{"prompt":{"text":...},"model":{"id":...,"params":[{"id":...,"value":...}]},"repos":[{"url":...,"startingRef":"main"}],"autoCreatePR":false}`.
+- Steer an existing agent: `POST /v1/agents/{id}/runs`. Poll `GET /v1/agents/{id}/runs/{runId}`. Artifacts: `GET /v1/agents/{id}/artifacts`.
+- These are the calls the Create generator's `cursor_api` path makes (`packages/core/dms_core/create_generator.py`).
+
+## Netie's own stack
+
+One Linux host runs Postgres, OpenVault, Cortex and DMS on loopback, with nginx and basic auth in front. Its shape is `docs/DEPLOY.md`, "Host install". Backups are an age-encrypted daily bundle of Postgres and the OpenVault home, kept on a second server, with a restore check against a scratch database. Host names, the front door and the operator documents (the host README, `RESTORE.md`) stay off the repo. The founder decides any cutover.
+
 ## Hand back to Netie Lead
 
 When Lead returns it runs `python scripts/handoff/update_state.py --log-since lead`, reads every claude entry, reads the PRs they name, and
