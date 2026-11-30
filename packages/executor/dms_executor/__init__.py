@@ -593,23 +593,8 @@ class Executor:
     ) -> list[dict[str, Any]]:
         if sql_has_reserved_as_of(sql):
             raise ReservedParamError(RESERVED_PARAM_AS_OF)
-        from dms_core.harness_sec import enabled as harness_enabled
-
-        if harness_enabled():
-            from dms_executor.harness_sql import guard_sql
-            from dms_executor.sql_loop import run_readonly
-
-            granted = set(grantable or ())
-            code = guard_sql(sql, tables=granted, dialect=self.dialect)
-            if code:
-                raise SecurityEvent(code, code)
-            wh = self._warehouse
-            if wh is None:
-                raise SecurityEvent("warehouse_missing", "warehouse_missing")
-            rows, err = run_readonly(sql, Path(wh), grants=granted, prompt=sql)
-            if err or rows is None:
-                raise SecurityEvent(err or "execute_failed", err or "execute_failed")
-            return rows
+        # HARNESS-SEC-01 does not replace this gate. serve_gap is the rule 16
+        # allow-list, and it refuses table functions guard_sql cannot name.
         gap = serve_gap(
             sql,
             grantable=set(grantable or ()),

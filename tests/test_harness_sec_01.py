@@ -366,10 +366,119 @@ def test_demo_keys_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     assert caller is None
     assert reason == "demo_key_denied"
 
+    # Flag on, nothing reopens a demo bearer. The old DMS_DEMO_KEYS=1 did.
     monkeypatch.setenv("DMS_DEMO_KEYS", "1")
+    caller, reason = lookup_bearer(_DEMO)
+    assert caller is None
+    assert reason == "demo_key_denied"
+    assert match_service_bearer(_DEMO) is None
+    assert resolve_bearer(headers) is None
+    assert demo_key_denied(_DEMO) is True
+
+    # Founder call: flag off keeps demo bearers for local dev, DMS_DEMO_KEYS or not.
+    monkeypatch.delenv("DMS_HARNESS_SEC")
     caller, reason = lookup_bearer(_DEMO)
     assert caller is not None and caller.role == "viewer"
     assert match_service_bearer(_DEMO) is not None
+
+
+def _two_tables(tmp_path: Path) -> Path:
+    import duckdb
+
+    path = tmp_path / "two.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE TABLE orders (id INTEGER)")
+    con.execute("INSERT INTO orders VALUES (1), (2)")
+    con.execute("CREATE TABLE secret_t (v VARCHAR)")
+    con.execute("INSERT INTO secret_t VALUES ('hidden-row-31')")
+    con.close()
+    return path
+
+
+_TABLE_FUNCTIONS = (
+    "SELECT * FROM query_table('secret_t')",
+    "SELECT * FROM query('SELECT * FROM secret_t')",
+    "SELECT * FROM duckdb_tables()",
+    "SELECT * FROM pragma_table_info('secret_t')",
+)
+
+
+def test_table_functions_need_a_grant_flag_on_and_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Flag on must not widen the rule 16 allow-list. serve_gap still decides."""
+    from dms_executor import Executor
+    from dms_executor.harness_sql import guard_sql
+    from dms_executor.manifest import SecurityEvent
+    from dms_executor.sql_loop import run_readonly
+
+    path = _two_tables(tmp_path)
+    executor = Executor(warehouse_path=path)
+    for flag in ("0", "1"):
+        monkeypatch.setenv("DMS_HARNESS_SEC", flag)
+        for sql in _TABLE_FUNCTIONS:
+            with pytest.raises(SecurityEvent):
+                executor.execute(sql, grantable={"orders"})
+        rows = executor.execute("SELECT id FROM orders ORDER BY id", grantable={"orders"})
+        assert [row["id"] for row in rows] == [1, 2]
+    for sql in _TABLE_FUNCTIONS:
+        assert guard_sql(sql, tables={"orders"}, dialect="duckdb") is not None, sql
+        rows, err = run_readonly(sql, path, grants={"orders"})
+        assert rows is None, sql
+        assert err, sql
+
+
+def test_no_grant_set_keeps_the_old_path(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Create's catalog, verified queries, and bench pass no grants. Flag on keeps them."""
+    from dms_executor.harness_sql import bind_scope, reset_scope
+    from dms_executor.sql_loop import run_readonly
+
+    path = _two_tables(tmp_path)
+    sql = "SELECT count(*) AS n FROM orders"
+    monkeypatch.delenv("DMS_HARNESS_SEC", raising=False)
+    assert run_readonly(sql, path) == ([{"n": 2}], None)
+    monkeypatch.setenv("DMS_HARNESS_SEC", "1")
+    assert run_readonly(sql, path) == ([{"n": 2}], None)
+    # A bound set, even an empty one, is enforced.
+    assert run_readonly(sql, path, grants=set()) == (None, "ungranted")
+    assert run_readonly(sql, path, grants={"orders"}) == ([{"n": 2}], None)
+    token = bind_scope({"secret_t"})
+    try:
+        rows, err = run_readonly(sql, path)
+    finally:
+        reset_scope(token)
+    assert rows is None
+    assert err == "ungranted"
+
+
+def test_harness_refuses_the_direct_cursor_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Flag on, Create does not read CURSOR_API_KEY or dial Cursor from DMS."""
+    from dms_core import create_generator as gen
+
+    dialed: list[str] = []
+
+    def cursor(_body: dict[str, Any], key: str) -> Any:
+        dialed.append(key)
+        return {}
+
+    def no_key() -> str:
+        raise AssertionError("CURSOR_API_KEY was read")
+
+    monkeypatch.delenv("DMS_CREATE_GENERATOR", raising=False)
+    assert gen.selected_provider() == "claude_api"
+    monkeypatch.setenv("DMS_CREATE_GENERATOR", "cursor_api")
+    monkeypatch.setenv("CURSOR_API_KEY", "crsr_planted_key_00001")
+    assert gen.selected_provider() == "cursor_api"
+
+    monkeypatch.setenv("DMS_HARNESS_SEC", "1")
+    monkeypatch.setattr(gen, "_cursor_key", no_key)
+    with pytest.raises(gen.GeneratorError) as refused:
+        gen.selected_provider()
+    assert refused.value.code == "cursor_direct_refused"
+    with pytest.raises(gen.GeneratorError) as again:
+        gen.complete({}, {}, {}, api_key="ov_test", cursor_transport=cursor)
+    assert again.value.code == "cursor_direct_refused"
+    assert dialed == []
 
 
 def test_feedback_prompt_is_unchanged_when_the_flag_is_off() -> None:

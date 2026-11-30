@@ -333,16 +333,23 @@ def run_readonly(
     ``typed_db_error``, never the database message.
 
     ``DMS_HARNESS_SEC=1`` parses first and refuses ungranted relations,
-    ungranted columns, and a non-query before the cursor opens. The extra
-    arguments are ignored while that flag is off.
+    ungranted columns, and a non-query before the cursor opens. That runs
+    only when the caller passes ``grants`` or a scope is bound: a caller with
+    no grant set (Create's catalog, verified queries, bench) keeps the old
+    path, flag on or off. An empty ``grants`` set is bound and refuses all.
+    The extra arguments are ignored while that flag is off.
     """
     from dms_core.harness_sec import enabled as harness_enabled
 
+    scope = None
+    guarded = False
     if harness_enabled():
         from dms_executor.harness_sql import current_scope, guard_sql
 
         scope = current_scope()
-        tables = set(grants) if grants is not None else (set(scope.tables) if scope else set())
+        guarded = grants is not None or scope is not None
+    if guarded:
+        tables = set(grants) if grants is not None else set(scope.tables if scope else ())
         cols = columns if columns is not None else (scope.columns if scope else None)
         code = guard_sql(sql, tables=tables, columns=cols, dialect=EXTRACT_DIALECT)
         if code:
@@ -356,7 +363,7 @@ def run_readonly(
     except Exception as exc:  # noqa: BLE001
         return None, typed_db_error(exc)
     try:
-        if harness_enabled():
+        if guarded:
             from dms_executor.harness_sql import audit_run, cited_tables, fetch_capped
 
             try:

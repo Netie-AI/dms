@@ -19,7 +19,6 @@ from html.parser import HTMLParser
 from typing import Any
 
 FLAG = "DMS_HARNESS_SEC"
-DEMO_FLAG = "DMS_DEMO_KEYS"
 PII_FLAG = "DMS_HARNESS_PII"
 DEMO_PREFIX = "dms-demo-"
 
@@ -63,11 +62,6 @@ def enabled() -> bool:
     return os.environ.get(FLAG, "") == "1"
 
 
-def demo_keys_enabled() -> bool:
-    """True only when demo keys are reopened with exactly the digit 1."""
-    return os.environ.get(DEMO_FLAG, "") == "1"
-
-
 def pii_mask_enabled() -> bool:
     """Sample-row masking. Requires the harness flag and exactly the digit 1."""
     return enabled() and os.environ.get(PII_FLAG, "") == "1"
@@ -82,12 +76,12 @@ def is_demo_key(token: str | None) -> bool:
 def demo_key_denied(token: str | None) -> bool:
     """True when a ``dms-demo-`` token must not authenticate or be forwarded.
 
-    Flag off: never, so today's routes stay as they are. Flag on: denied
-    unless ``DMS_DEMO_KEYS`` is the digit 1.
+    Flag off: never. Founder decision 2026-11-30: local dev keeps demo
+    bearers with no friction until a customer deploy. Flag on: always
+    denied. No second variable reopens them, so a customer deploy sets
+    ``DMS_HARNESS_SEC=1`` and demo bearers stop there.
     """
-    if not enabled() or not is_demo_key(token):
-        return False
-    return not demo_keys_enabled()
+    return enabled() and is_demo_key(token)
 
 
 def note_secret(value: str | None) -> None:

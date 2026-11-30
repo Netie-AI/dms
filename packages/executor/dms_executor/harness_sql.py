@@ -166,13 +166,13 @@ def guard_sql(
         colmap = None
     else:
         colmap = {str(key): frozenset(val) for key, val in columns.items()}
+    # serve_gap's verdict stands. A tree with no table name is not a pass:
+    # query_table('x'), query('...'), duckdb_tables() and pragma_table_info
+    # read relations sqlglot does not name, and serve_gap refuses them.
     gap = serve_gap(sql, grantable=set(tables), dialect=read)
-    bases = base_tables(tree)
-    if gap == "ungranted" and not bases:
-        gap = None
     if gap:
         return gap
-    return _column_gap(tree, colmap, bases)
+    return _column_gap(tree, colmap, base_tables(tree))
 
 
 def cited_tables(sql: str, dialect: str | None = None) -> list[str]:
