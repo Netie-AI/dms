@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 
 from dms_core.control_plane.ready_flow import guide_enabled
+from dms_core.governance import enabled as gov_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from fastapi import APIRouter
 
@@ -30,4 +31,5 @@ def read_features() -> dict[str, bool]:
         "ready_guide": guide_enabled(),
         "sign": sign_enabled(),
         "insight_proof": _digit(_INSIGHT_PROOF),
+        "gov_console": gov_enabled(),
     }
