@@ -4,7 +4,7 @@ from dms_api.app import create_app
 from dms_api.settings import get_settings
 from fastapi.testclient import TestClient
 
-_FLAGS = ("DMS_READY_GUIDE", "DMS_SIGN", "DMS_INSIGHT_PROOF")
+_FLAGS = ("DMS_READY_GUIDE", "DMS_SIGN", "DMS_INSIGHT_PROOF", "DMS_GOV_CONSOLE")
 
 
 def _body(monkeypatch, **env: str) -> dict[str, bool]:
@@ -28,6 +28,7 @@ def test_features_default_off(monkeypatch) -> None:
         "ready_guide": False,
         "sign": False,
         "insight_proof": False,
+        "gov_console": False,
     }
 
 
@@ -37,10 +38,12 @@ def test_features_reject_words(monkeypatch) -> None:
         DMS_READY_GUIDE="true",
         DMS_SIGN="yes",
         DMS_INSIGHT_PROOF="on",
+        DMS_GOV_CONSOLE="true",
     ) == {
         "ready_guide": False,
         "sign": False,
         "insight_proof": False,
+        "gov_console": False,
     }
 
 
@@ -50,8 +53,10 @@ def test_features_digit_one(monkeypatch) -> None:
         DMS_READY_GUIDE="1",
         DMS_SIGN="1",
         DMS_INSIGHT_PROOF="1",
+        DMS_GOV_CONSOLE="1",
     ) == {
         "ready_guide": True,
         "sign": True,
         "insight_proof": True,
+        "gov_console": True,
     }
