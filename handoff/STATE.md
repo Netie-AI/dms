@@ -124,18 +124,21 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-11-30 17:58 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-11-30 19:03 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `2d2dc1aa` DMS-CREATE-APP-01: runnable data apps with actions and chained Create (#684)
+main: `4b91fc43` fix(ask): check model SQL on the lake Cortex runs it on (ASK-ENGINE-LAKE-01) (#694)
 
-open PRs: 51 (cap 60)
+open PRs: 54 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #694 | n | `2d2bab7c` | - | 12 ok | ASK-ENGINE-LAKE-01: check model SQL on the lake Cortex runs it on |
-| #693 | y | `448e9b14` | tier:full | 12 ok | DR-0012: DMS is a governed harness; prompt guide; FDE agent kit (docs only) |
+| #698 | n | `7ea9216f` | - | 12 ok | PII-DECIMAL-01: never mask a decimal figure as an account number |
+| #697 | n | `02862760` | - | 12 ok | QUALIFIER-AI-RANGE-01: look up the SQL's equality values, not ranges |
+| #696 | y | `0575f7eb` | tier:full | 16 ok | FDE-KIT-FIX-01: inspect and accuracy kits; kit.py runs the engagement kits |
+| #695 | n | `9f60dda2` | - | 12 ok | OV-ROLES-01: send only roles OpenVault routes |
+| #693 | y | `6bb4e10d` | tier:full | 12 ok | DR-0012: DMS is a governed harness; prompt guide; FDE agent kit (docs only) |
 | #691 | y | `68194f8e` | tier:full | 12 ok | DMS-CREATE-01: the draft judge traces figures in Chinese text |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #688 | y | `7396a43e` | - | 12 ok | DMS-ML-01: flag-gated modelling studio |
@@ -159,7 +162,7 @@ open PRs: 51 (cap 60)
 | #603 | y | `a4c02ce9` | - | 11 ok | FEAT-PIPELINE-STEP-01: Python SDK, CLI, Airflow operators, dbt recipe, signed we |
 | #601 | y | `f737c265` | - | no checks | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
 | #596 | y | `8e548ab6` | - | 11 ok | FEAT-VALUE-MATCH-01: entity and value matching for misspelled filter values |
-| #581 | n | `8edb5bd4` | tier:fast | 12 ok | handoff: state refresh |
+| #581 | n | `d50e4db4` | tier:fast | 12 ok | handoff: state refresh |
 | #563 | y | `05539dbc` | - | no checks | WORD-RULES-OUT-01: rank ontology measures when DMS_NO_WORD_RULES is on |
 | #543 | y | `b7059751` | - | 5 ok, 2 FAIL | FDE-ONBOARD-01: one command onboards a customer's files into a Space and drafts  |
 | #542 | y | `6195feb3` | - | 11 ok | T5 install hardening: #388 env sentinel, #387 IPv4 + numeric-host guard, #377 at |
