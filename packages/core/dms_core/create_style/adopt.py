@@ -16,7 +16,7 @@ from dms_core.create_style.chart_registry import known
 from dms_core.create_style.errors import CreateError
 from dms_core.create_style.render import render_document
 from dms_core.create_style.spec import BLOCK_TYPES
-from dms_core.create_style.theme import Theme, load_theme
+from dms_core.create_style.theme import Theme, font_family, load_theme
 
 _HEX = re.compile(r"#[0-9A-Fa-f]{6}")
 
@@ -36,8 +36,9 @@ def theme_for_brand(brand: Mapping[str, Any] | None) -> Theme:
         override["colours"] = colours
     fonts = brand.get("fonts")
     if isinstance(fonts, str) and fonts.strip():
-        name = fonts.split(",")[0].strip()
-        override["fonts"] = {"display": name, "body": name}
+        name = font_family(fonts)
+        if name:
+            override["fonts"] = {"display": name, "body": name}
     logo = brand.get("logo_b64")
     if isinstance(logo, str) and logo.strip():
         override["logo_b64"] = logo.strip()

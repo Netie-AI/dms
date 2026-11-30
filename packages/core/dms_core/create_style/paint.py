@@ -127,6 +127,47 @@ def _rgba(colour: str, alpha: float) -> tuple[int, int, int, int]:
     return red, green, blue, max(0, min(255, int(round(alpha * 255))))
 
 
+def text_width(
+    text: str,
+    size: int,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+    names: tuple[str, ...] = (),
+) -> float:
+    """Width in px. A missing CJK glyph counts as one em. ASCII uses the file."""
+    font = _measure_font(names, size, bold, italic)
+    width = 0.0
+    for char in text:
+        if ord(char) > 127 or font is None:
+            width += size if ord(char) > 127 else size * (0.72 if bold else 0.62)
+            continue
+        width += float(font.getlength(char))
+    return width
+
+
+def _measure_font(names: tuple[str, ...], size: int, bold: bool, italic: bool) -> Any:
+    key = (names, size, bold, italic)
+    if key in _MEASURED:
+        return _MEASURED[key]
+    from dms_core.create_style.faces import face_file
+
+    path = face_file(names or ("Inter", "Arial"), bold=bold, italic=italic)
+    face: Any = None
+    if path:
+        try:
+            from PIL import ImageFont
+
+            face = ImageFont.truetype(path, size=size)
+        except OSError:
+            face = None
+    _MEASURED[key] = face
+    return face
+
+
+_MEASURED: dict[tuple[Any, ...], Any] = {}
+
+
 def _font(
     cache: dict[tuple[str, int, bool, bool], Any],
     name: str,

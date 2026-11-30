@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-11-30 - CREATE-STYLE-V2: judged fields, measured fit, no style 500
+
+- **Judge.** A figure in a top-level block, a part item, a caption, a label, or a chart series faces the same number check as body text. SQL rows stay the traced result.
+- **Fit.** Line width is measured from the theme font file. A CJK glyph counts as one em. A line that is taller or wider than its box is `layout_overflow`. A two-line chart title sits above the plot.
+- **Inputs.** Every block writes to the workbook. SQL NULL is an empty cell. A CSS font stack keeps the first real face, otherwise the theme face. `CreateError` is HTTP 400. Off, Create files stay as they are. Not PASS.
+
 ## 2026-11-29 - CREATE-STYLE-V2: reference slide grammars
 
 - **Canvas.** Style-on slides are 1920x1080, margin 80, on the 8px grid. Docs are 800x1120. The default paper is white. Off, Create files stay as they are.

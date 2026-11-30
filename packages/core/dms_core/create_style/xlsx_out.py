@@ -59,7 +59,7 @@ def workbook_sheets(
                 summary.append([(_value(cell), 3) for cell in row])
             data_sheets.append((sheet_name, _expand(grid)))
         else:
-            raise CreateError("bad_block")
+            _dump(summary, block)
     sheets: list[tuple[str, list[list[tuple[object, int]]]]] = [("Summary", _expand(summary))]
     sheets.extend(data_sheets)
     if not data_sheets:
@@ -77,6 +77,28 @@ def sheet_grid(document: dict[str, Any], theme: Theme) -> dict[str, list[list[ob
 
 def _label(kind: str) -> str:
     return str(kind)
+
+
+def _dump(summary: list[list[tuple[object, int]]], value: object, label: str = "text") -> None:
+    """Write the words of a block the summary sheet did not already name."""
+    if isinstance(value, str):
+        if value:
+            summary.append([(label, 2), (value, 3)])
+        return
+    if isinstance(value, bool) or value is None:
+        return
+    if isinstance(value, (int, float)):
+        summary.append([(label, 2), (value, 4)])
+        return
+    if isinstance(value, list):
+        for item in value:
+            _dump(summary, item, label)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in ("type", "image", "image_b64", "kind"):
+                continue
+            _dump(summary, item, str(key))
 
 
 def _chart_rows(summary: list[list[tuple[object, int]]], chart: dict[str, Any]) -> None:

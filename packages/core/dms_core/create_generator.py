@@ -1085,15 +1085,61 @@ def _tag(name: str, value: Any) -> str:
 
 
 def _prose(artifact: Mapping[str, Any]) -> str:
-    chunks = [str(artifact.get("title") or "")]
+    """Every string the style renderer can show, except SQL rows.
+
+    Rows are the traced result. A figure in a block, a caption, a KPI, or a
+    chart series is a claim and has to face the same number check as body text.
+    """
+    chunks: list[str] = []
+    _claim(artifact.get("title"), chunks)
     for part in artifact.get("parts") or []:
         if isinstance(part, dict):
-            chunks.append(str(part.get("title") or ""))
-            chunks.append(str(part.get("body") or ""))
-            for chart in part.get("charts") or []:
-                if isinstance(chart, dict):
-                    chunks.append(str(chart.get("label") or ""))
+            _claim_part(part, chunks)
+    for block in artifact.get("blocks") or []:
+        if isinstance(block, dict):
+            _claim_block(block, chunks)
     return "\n".join(chunks)
+
+
+def _claim_part(part: Mapping[str, Any], chunks: list[str]) -> None:
+    for key in ("title", "body", "caption", "label"):
+        _claim(part.get(key), chunks)
+    _claim(part.get("items"), chunks)
+    for chart in part.get("charts") or []:
+        if not isinstance(chart, dict):
+            continue
+        for key in ("label", "title"):
+            _claim(chart.get(key), chunks)
+        _claim(chart.get("categories"), chunks)
+        _claim(chart.get("series"), chunks)
+
+
+def _claim_block(block: Mapping[str, Any], chunks: list[str]) -> None:
+    for key, value in block.items():
+        if key in ("type", "image_b64", "image", "kind"):
+            continue
+        _claim(value, chunks)
+
+
+def _claim(value: Any, chunks: list[str]) -> None:
+    if isinstance(value, str):
+        if value:
+            chunks.append(value)
+        return
+    if isinstance(value, bool) or value is None:
+        return
+    if isinstance(value, (int, float)):
+        chunks.append(str(value))
+        return
+    if isinstance(value, list):
+        for item in value:
+            _claim(item, chunks)
+        return
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key in ("type", "kind", "image_b64", "image", "rows", "sql", "citations"):
+                continue
+            _claim(item, chunks)
 
 
 def _unsupported(

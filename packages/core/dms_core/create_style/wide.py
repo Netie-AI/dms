@@ -223,7 +223,7 @@ class _Deck:
             )
             x += 24
         width = self.w - self.margin - x
-        lines, size = wrap_text(title, width, 36)
+        lines, size = wrap_text(title, width, 36, bold=True)
         self._text("title", x, self.y, width, 64, title, lines, size, 40, True)
         self.y += 88
 
@@ -305,10 +305,12 @@ class _Deck:
         if side < 96:
             raise CreateError("layout_overflow")
         cap_w = self.content_w() - side - self.gap
-        lines, size = wrap_text(block["caption"], max(cap_w - 2 * self.pad, self.unit), 18)
+        lines, size = wrap_text(
+            block["caption"], max(cap_w - 2 * self.pad, self.unit), 18, italic=True
+        )
         card_w = cap_w if len(lines) > 1 else self._hug(lines, size, cap_w)
         inner = card_w - 2 * self.pad
-        lines, size = wrap_text(block["caption"], inner, 18)
+        lines, size = wrap_text(block["caption"], inner, 18, italic=True)
         text_h = _snap(len(lines) * 28 + 2 * self.pad, self.unit)
         row = max(side, text_h)
         self.room(row)
@@ -342,10 +344,10 @@ class _Deck:
     def image_below(self, block: dict[str, Any]) -> None:
         side = self._side()
         wrap_at = max(self.content_w() - 2 * self.pad, self.unit)
-        lines, size = wrap_text(block["caption"], wrap_at, 18)
+        lines, size = wrap_text(block["caption"], wrap_at, 18, italic=True)
         card_w = self.content_w() if len(lines) > 1 else self._hug(lines, size, self.content_w())
         inner = card_w - 2 * self.pad
-        lines, size = wrap_text(block["caption"], inner, 18)
+        lines, size = wrap_text(block["caption"], inner, 18, italic=True)
         text_h = _snap(len(lines) * 28 + 2 * self.pad, self.unit)
         row = side + self.gap + text_h
         self.room(row)
@@ -590,7 +592,7 @@ class _Deck:
                                     alpha=0.35,
                                 )
                             )
-            lines, size = wrap_text(text, max(width - 16, self.unit), 14)
+            lines, size = wrap_text(text, max(width - 16, self.unit), 14, bold=header)
             text_h = height - 16 if header else 24
             self._text(
                 "header" if header else "cell",
@@ -622,15 +624,17 @@ class _Deck:
         self._card(x, y, w, h)
         title = chart["title"] or chart["series"][0]["name"]
         inner = w - 2 * self.pad
-        lines, size = wrap_text(title, inner, 16)
-        self._text("chart_title", x + self.pad, y + 16, inner, 32, title, lines, size, 24, True)
+        lines, size = wrap_text(title, inner, 16, bold=True)
+        title_h = _snap(max(len(lines), 1) * 24, self.unit)
+        self._text(
+            "chart_title", x + self.pad, y + 16, inner, title_h, title, lines, size, 24, True
+        )
+        plot_y = y + 16 + title_h + 8
         plot_w = _snap_down(w - 2 * self.pad, self.unit)
-        plot_h = _snap_down(h - 80, self.unit)
+        plot_h = _snap_down(y + h - plot_y - self.pad, self.unit)
         if plot_w < 64 or plot_h < 64:
             raise CreateError("layout_overflow")
-        self.boxes.append(
-            _chart_box(chart, x + self.pad, y + 56, plot_w, plot_h, self.theme)
-        )
+        self.boxes.append(_chart_box(chart, x + self.pad, plot_y, plot_w, plot_h, self.theme))
 
     def cover(self, block: dict[str, Any], title: str) -> None:
         self.boxes.append(
@@ -680,7 +684,7 @@ class _Deck:
             )
             y += 40
         if title:
-            lines, size = wrap_text(title, width, 48)
+            lines, size = wrap_text(title, width, 48, bold=True)
             text_h = _snap(len(lines) * 56, self.unit)
             self._text("title", x, y, width, text_h, title, lines, size, 56, True)
             y += text_h + 16
@@ -721,14 +725,14 @@ class _Deck:
             )
             y += 48
         title = block["title"]
-        lines, size = wrap_text(title, self.content_w(), 64)
+        lines, size = wrap_text(title, self.content_w(), 64, bold=True)
         text_h = _snap(max(len(lines), 1) * 72, self.unit)
         self._text("title", self.margin, y, self.content_w(), text_h, title, lines, size, 72, True)
 
     def quote(self, block: dict[str, Any]) -> None:
         width = _snap_down(int(self.content_w() * 0.72), self.unit)
         x = self.margin + _snap_down((self.content_w() - width) // 2, self.unit)
-        lines, size = wrap_text(block["text"], width, 36)
+        lines, size = wrap_text(block["text"], width, 36, italic=True)
         text_h = _snap(len(lines) * 48, self.unit)
         y = self.margin + _snap_down((self.h - 2 * self.margin - text_h) // 3, self.unit)
         self._text(

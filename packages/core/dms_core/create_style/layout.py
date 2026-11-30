@@ -12,13 +12,9 @@ from typing import Any
 
 from dms_core.create_style.chart_registry import known
 from dms_core.create_style.errors import CreateError
-from dms_core.create_style.paint import chart_png, icon_png, square_png
+from dms_core.create_style.paint import chart_png, icon_png, square_png, text_width
 from dms_core.create_style.spec import cell_text
 from dms_core.create_style.theme import Theme
-
-# ponytail: 0.62em is a wide grotesque guess so the box is taller than the glyphs.
-# Ceiling: a much wider face can still clip. Upgrade: measure with the font file.
-_CHAR = 0.62
 
 
 @dataclass
@@ -53,33 +49,60 @@ class Page:
     boxes: list[Box]
 
 
-def wrap_text(text: str, width_px: int, font_px: int) -> tuple[list[str], int]:
-    """Wrap on spaces and newlines. The font shrinks before a word is split."""
+def wrap_text(
+    text: str,
+    width_px: int,
+    font_px: int,
+    *,
+    bold: bool = False,
+    italic: bool = False,
+    names: tuple[str, ...] = (),
+) -> tuple[list[str], int]:
+    """Wrap on spaces and newlines. Width is measured. A word is never cut."""
     if width_px <= 0:
         raise CreateError("layout_overflow")
     parts = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     size = font_px
     while size >= 8:
-        max_chars = max(1, int(width_px / max(size * _CHAR, 1)))
         lines: list[str] = []
         fits = True
         for part in parts:
-            words = _tokens(part, max_chars)
-            if words is None:
-                fits = False
-                break
+            words = [word for word in part.split(" ") if word]
             if not words:
                 lines.append("")
                 continue
             cur = ""
             for word in words:
-                if not cur:
-                    cur = word
-                elif len(cur) + 1 + len(word) <= max_chars:
-                    cur = cur + " " + word
-                else:
+                if _too_wide(word, width_px, size, bold=bold, italic=italic, names=names):
+                    if any(("A" <= char <= "Z") or ("a" <= char <= "z") for char in word):
+                        fits = False
+                        break
+                    if cur:
+                        lines.append(cur)
+                        cur = ""
+                    chunk = ""
+                    for char in word:
+                        trial = chunk + char
+                        if _too_wide(trial, width_px, size, bold=bold, italic=italic, names=names):
+                            if not chunk:
+                                fits = False
+                                break
+                            lines.append(chunk)
+                            chunk = char
+                        else:
+                            chunk = trial
+                    if not fits:
+                        break
+                    cur = chunk
+                    continue
+                trial = word if not cur else cur + " " + word
+                if _too_wide(trial, width_px, size, bold=bold, italic=italic, names=names):
                     lines.append(cur)
                     cur = word
+                else:
+                    cur = trial
+            if not fits:
+                break
             if cur:
                 lines.append(cur)
         if fits:
@@ -88,19 +111,16 @@ def wrap_text(text: str, width_px: int, font_px: int) -> tuple[list[str], int]:
     raise CreateError("word_does_not_fit")
 
 
-def _tokens(part: str, max_chars: int) -> list[str] | None:
-    """English words stay whole. A space-free run (CJK) breaks on characters."""
-    words: list[str] = []
-    for word in part.split(" "):
-        if not word:
-            continue
-        if len(word) <= max_chars:
-            words.append(word)
-            continue
-        if any(("A" <= char <= "Z") or ("a" <= char <= "z") for char in word):
-            return None
-        words.extend(word[index : index + max_chars] for index in range(0, len(word), max_chars))
-    return words
+def _too_wide(
+    text: str,
+    width_px: int,
+    size: int,
+    *,
+    bold: bool,
+    italic: bool,
+    names: tuple[str, ...],
+) -> bool:
+    return text_width(text, size, bold=bold, italic=italic, names=names) > width_px
 
 
 def layout_pages(document: dict[str, Any], theme: Theme, canvas: str) -> list[Page]:
@@ -169,6 +189,16 @@ def _inside(pages: list[Page], theme: Theme) -> None:
                 raise CreateError("layout_overflow")
             if box.x + box.w > page.w - margin or box.y + box.h > page.h - margin:
                 raise CreateError("layout_overflow")
+            if box.kind == "text" and box.lines:
+                if len(box.lines) * box.line > box.h:
+                    raise CreateError("layout_overflow")
+                faces = (box.font, box.ea) if box.ea else (box.font,)
+                for line in box.lines:
+                    wide = text_width(
+                        line, box.size, bold=box.bold, italic=box.italic, names=faces
+                    )
+                    if wide > box.w:
+                        raise CreateError("layout_overflow")
 
 
 class _Flow:
@@ -250,7 +280,7 @@ class _Flow:
             title_x = self.margin + logo_w + self.gap
             title_w = self.content_w - logo_w - self.gap
         if title and title_w > self.pad:
-            lines, size = wrap_text(title, title_w, 28)
+            lines, size = wrap_text(title, title_w, 28, bold=True)
             text_h = _snap(max(len(lines), 1) * 40, self.unit)
         row_h = max(logo_h, text_h)
         if row_h == 0:
@@ -382,7 +412,7 @@ class _Flow:
         if side < 96:
             raise CreateError("layout_overflow")
         cap_w = self.content_w - side - self.gap
-        lines, size = wrap_text(block["caption"], cap_w - 2 * self.pad, 16)
+        lines, size = wrap_text(block["caption"], cap_w - 2 * self.pad, 16, italic=True)
         text_h = _snap(len(lines) * 24 + 2 * self.pad, self.unit)
         block_h = max(side, text_h)
         self.ensure(block_h)
@@ -411,7 +441,9 @@ class _Flow:
         side = _snap_down(min(320, self.content_w), self.unit)
         if side < 96:
             raise CreateError("layout_overflow")
-        lines, size = wrap_text(block["caption"], self.content_w - 2 * self.pad, 16)
+        lines, size = wrap_text(
+            block["caption"], self.content_w - 2 * self.pad, 16, italic=True
+        )
         cap_h = _snap(len(lines) * 24 + 2 * self.pad, self.unit)
         block_h = side + self.gap + cap_h
         self.ensure(block_h)
@@ -484,7 +516,7 @@ class _Flow:
         for item, width in zip(items, widths, strict=True):
             inner = width - 2 * self.pad
             headlines, h_size = wrap_text(item["headline"], inner, 16)
-            values, v_size = wrap_text(item["value"], inner, 28)
+            values, v_size = wrap_text(item["value"], inner, 28, bold=True)
             sources, s_size = wrap_text(item["source"], inner, 12)
             head_h = len(headlines) * 24
             value_h = len(values) * 32
@@ -659,7 +691,7 @@ class _Flow:
         )
         title = chart["title"] or chart["series"][0]["name"]
         title_w = w - 2 * self.pad - 32
-        lines, size = wrap_text(title, title_w, 16)
+        lines, size = wrap_text(title, title_w, 16, bold=True)
         title_h = len(lines) * 24
         self._text(
             "chart_title",
@@ -683,10 +715,9 @@ class _Flow:
         self.boxes.append(self._chart_image(chart, x + self.pad, plot_y, plot_w, plot_h))
 
     def _row_height(self, cells: list[str], widths: list[int], font: int, *, bold: bool) -> int:
-        del bold
         height = 32
         for text, width in zip(cells, widths, strict=True):
-            lines, _size = wrap_text(text, max(width - 16, self.unit), font)
+            lines, _size = wrap_text(text, max(width - 16, self.unit), font, bold=bold)
             height = max(height, _snap(len(lines) * 16 + 16, self.unit))
         if height > self.content_h:
             raise CreateError("layout_overflow")
@@ -722,7 +753,7 @@ class _Flow:
                 self._card(x, y, width, height)
                 colour = self.theme.colours.ink
                 role = "cell"
-            lines, size = wrap_text(text, max(width - 16, self.unit), 14)
+            lines, size = wrap_text(text, max(width - 16, self.unit), 14, bold=header)
             self._text(
                 role,
                 x + 8,

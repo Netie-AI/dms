@@ -143,10 +143,27 @@ def _colour(value: object, name: str) -> str:
     return value.upper()
 
 
+def font_family(value: str) -> str:
+    """First real face in a CSS stack. Empty when the stack has none."""
+    generic = {"sans-serif", "serif", "monospace", "cursive", "fantasy", "system-ui"}
+    for piece in value.split(","):
+        name = piece.strip().strip("\"'").strip()
+        if not name or name.casefold() in generic:
+            continue
+        if _FONT.match(name):
+            return name
+    return ""
+
+
 def _font(value: object) -> str:
-    if not isinstance(value, str) or _FONT.match(value) is None:
+    if not isinstance(value, str):
         raise CreateError("theme_font")
-    return value
+    if _FONT.match(value):
+        return value
+    chosen = font_family(value)
+    if chosen:
+        return chosen
+    raise CreateError("theme_font")
 
 
 def _font_or_blank(value: object) -> str:

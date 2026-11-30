@@ -532,6 +532,124 @@ def test_chart_kind_comes_from_the_model_and_one_click_switches() -> None:
     assert kept["blocks"][0]["chart"]["kind"] == "waterfall"
 
 
+def test_style_fields_face_the_number_judge() -> None:
+    from dms_core.create_generator import judge_artifact
+
+    blocked = judge_artifact(
+        {
+            "kind": "slides",
+            "title": "Week",
+            "parts": [{"id": "a", "title": "Week", "body": "Revenue grew."}],
+            "blocks": [
+                {
+                    "type": "kpi_strip",
+                    "items": [
+                        {"headline": "Revenue", "value": "RM 987,654,321", "source": "ledger"}
+                    ],
+                }
+            ],
+        },
+        kind="slides",
+        brand={},
+        allowed_numbers=set(),
+    )
+    assert "unsupported_claim" in blocked
+    items = judge_artifact(
+        {
+            "kind": "slides",
+            "title": "Week",
+            "parts": [
+                {
+                    "id": "a",
+                    "title": "Week",
+                    "body": "Revenue grew.",
+                    "items": [{"headline": "Revenue", "value": "RM 55,555", "source": "ledger"}],
+                }
+            ],
+        },
+        kind="slides",
+        brand={},
+        allowed_numbers=set(),
+    )
+    assert "unsupported_claim" in items
+    control = judge_artifact(
+        {
+            "kind": "slides",
+            "title": "Week",
+            "parts": [{"id": "a", "title": "Week", "body": "Revenue is RM 987,654,321."}],
+        },
+        kind="slides",
+        brand={},
+        allowed_numbers=set(),
+    )
+    assert "unsupported_claim" in control
+
+
+def test_ordinary_style_inputs_stay_on_the_page() -> None:
+    from dms_api.routes.studio_create import _http
+    from dms_core.create_style.adopt import theme_for_brand
+
+    table = normalize(
+        {"title": "T", "blocks": [{"type": "table", "columns": ["A"], "rows": [[None]]}]}
+    )
+    assert table["blocks"][0]["rows"] == [[""]]
+    cover = {
+        "title": "Cover",
+        "blocks": [{"type": "cover", "image_b64": _wide_png(), "kicker": "01"}],
+    }
+    rows = plain_rows(_render("xlsx", cover), "Summary")
+    assert any("01" in cell for row in rows for cell in row)
+    quoted = theme_for_brand({"fonts": '"Open Sans", sans-serif'})
+    assert quoted.fonts.display == "Open Sans"
+    fallback = theme_for_brand({"fonts": "!!!"})
+    assert fallback.fonts.display == "Inter"
+    http = _http(CreateError("bad_cell"))
+    assert http.status_code == 400
+    assert http.detail == "bad_cell"
+
+
+def test_measured_wrap_keeps_cjk_bold_and_chart_titles_inside() -> None:
+    from dms_core.create_style.layout import wrap_text
+    from dms_core.create_style.paint import text_width
+
+    lines, size = wrap_text("测" * 50, 600, 18)
+    assert len(lines) >= 2
+    for line in lines:
+        assert text_width(line, size) <= 600
+    caps = "M" * 28
+    assert text_width(caps, 28, bold=True) > 700
+    shrunk, size = wrap_text(caps, 700, 28, bold=True)
+    assert text_width(shrunk[0], size, bold=True) <= 700
+    assert size < 28
+    spaced = " ".join(["MM"] * 20)
+    assert len(wrap_text(spaced, 700, 28, bold=True)[0]) >= 2
+    long = "Monday orders and the second line of this chart title keeps going"
+    pages = layout_pages(
+        normalize(
+            {
+                "title": "",
+                "blocks": [
+                    {
+                        "type": "chart_page",
+                        "charts": [
+                            _chart(long, [1, 2, 3]),
+                            _chart("Tuesday orders", [3, 8, 2]),
+                            _chart("Wednesday orders", [7, 1, 4]),
+                            _chart("Thursday orders", [2, 6, 5]),
+                        ],
+                    }
+                ],
+            }
+        ),
+        load_theme(),
+        "slide",
+    )
+    titles = [box for page in pages for box in page.boxes if box.name == "chart_title"]
+    assert titles
+    for box in titles:
+        assert len(box.lines) * box.line <= box.h
+
+
 def test_layout_pngs() -> None:
     import os
 

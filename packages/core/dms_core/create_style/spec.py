@@ -286,7 +286,9 @@ def _rows(value: object, columns: object) -> list[list[object]]:
 
 
 def _cell(value: object) -> object:
-    if isinstance(value, bool) or value is None:
+    if value is None:
+        return ""
+    if isinstance(value, bool):
         raise CreateError("bad_cell")
     if isinstance(value, int):
         return value
@@ -342,6 +344,8 @@ def _number(value: object) -> float:
 
 def cell_text(value: object) -> str:
     """The characters to store. A float keeps its own digits. Nothing is cut."""
+    if value is None:
+        return ""
     if isinstance(value, bool):
         raise CreateError("bad_cell")
     if isinstance(value, int):
