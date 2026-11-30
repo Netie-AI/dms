@@ -28,6 +28,20 @@ The keyword branches live in `keyword_routes.py`. `DMS_NO_WORD_RULES` defaults t
 
 **Unlock to delete those lanes:** two clean armed A/B runs, `DMS_RULES_OFF` on vs off, same SHA, the 52 and pack H, with `DMS_AI_ARBITER`, `DMS_SHAPE_CHECK`, and `DMS_AI_CLARIFY` on. WRONG stays 0 and correct does not drop by more than 1. Then archive the lanes. Do not add a phrase list in their place.
 
+## HARNESS-SEC-01 leftovers (#663)
+
+Demo bearers: with `DMS_HARNESS_SEC` off, `dms-demo-` bearers still authenticate. Founder decision 2026-11-30: no friction for local dev until a customer deploy. With the flag on they always fail closed, and no second variable reopens them.
+
+**Unlock:** the first customer deploy. That deploy sets `DMS_HARNESS_SEC=1`. Then decide whether demo refusal becomes the flag-off default.
+
+Direct Cursor: `DMS_CREATE_GENERATOR=cursor_api` reads `CURSOR_API_KEY` and calls Cursor from DMS. That is model routing outside OpenVault. It stays an explicit opt-in, and `DMS_HARNESS_SEC=1` refuses it with `cursor_direct_refused` before the key is read.
+
+**Unlock:** OpenVault serves a Cursor agents route. Then Create calls that route and the direct path and its key are deleted.
+
+Artifact helpers: `seal_artifact`, `artifact_headers`, `wrap_data`, `accept_tool`, and `note_secret` in `dms_core/harness_sec.py` are not called by Create. Generated apps are not sealed by them yet.
+
+**Unlock:** Create's served app HTML goes through `seal_artifact` with `artifact_headers`, and a test asserts on the served bytes.
+
 ---
 
 ## Done this pass (not parked)

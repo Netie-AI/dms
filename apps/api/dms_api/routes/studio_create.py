@@ -178,6 +178,8 @@ def _http(exc: BaseException) -> HTTPException:
         if code == "context_forbidden":
             return HTTPException(status_code=403, detail=code)
         return HTTPException(status_code=400, detail=code)
+    if name == "CreateError" and exc.args and isinstance(exc.args[0], str):
+        return HTTPException(status_code=400, detail=exc.args[0])
     raise exc
 
 

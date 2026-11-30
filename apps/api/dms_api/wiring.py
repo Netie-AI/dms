@@ -2319,3 +2319,13 @@ def create_app_chain_answer(**kwargs: Any) -> dict[str, Any]:
     import dms_executor
 
     return dms_executor.create_app_chain_answer_run(**kwargs)
+
+
+def skills_embedder(client: Any) -> Any:
+    """OpenVault embed callable, or None. No model name and no provider key.
+
+    Swap: another embedder with the same ``list[str] -> vectors`` shape.
+    """
+    import dms_executor
+
+    return dms_executor.openvault_embedder(client)
