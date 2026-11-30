@@ -2525,6 +2525,15 @@ def ai_lane_sql_check(
     return None
 
 
+def _harness_grants(grantable: set[str]) -> set[str] | None:
+    """Table grants for the SQL tool. None while the harness flag is off."""
+    from dms_core.harness_sec import enabled as harness_enabled
+
+    if not harness_enabled():
+        return None
+    return set(grantable)
+
+
 def _run_extract_loop(
     *,
     question: str,
@@ -2752,6 +2761,7 @@ def _run_extract_loop(
         ),
         budget=budget,
         schema_ladder=schema_ladder,
+        grants=_harness_grants(grantable),
     )
     if first.get("abstained") or not first.get("rows"):
         return first
@@ -2919,6 +2929,7 @@ def _second_reading(
         recover_failures=True,
         budget=budget,
         schema_ladder=schema_ladder,
+        grants=_harness_grants(grantable),
     )
     note_rungs(second_attempts)
     second_sql = str(second.get("sql_used") or "")
