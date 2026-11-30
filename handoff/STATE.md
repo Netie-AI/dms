@@ -124,33 +124,31 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-11-30 15:02 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-11-30 16:04 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `12dcd1e2` fix(studio): clickable demo walk for Ask, exports, and settings (#680)
+main: `863d89fe` SCALE-01: one ask budget, one parse, bounded lake scans (#689)
 
-open PRs: 55 (cap 60)
+open PRs: 53 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
+| #693 | y | `1c9fd98e` | tier:full | 12 ok | DR-0012: DMS is a governed harness; prompt guide; FDE agent kit (docs only) |
 | #691 | y | `68194f8e` | tier:full | 12 ok | DMS-CREATE-01: the draft judge traces figures in Chinese text |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
-| #689 | y | `2be52c86` | - | 12 ok | SCALE-01: one ask budget, one parse, bounded lake scans |
 | #688 | y | `7396a43e` | - | 12 ok | DMS-ML-01: flag-gated modelling studio |
-| #687 | y | `8f4c79d6` | - | 5 ok, 6 running | DMS-SKILLS-01: skills library and Google AI Overview |
+| #687 | y | `e7ca33a5` | - | 12 ok | DMS-SKILLS-01: skills library and Google AI Overview |
 | #686 | y | `1226369e` | - | 13 ok | DMS-CONNECT-03: Oracle, S3, Azure, and Salesforce connectors |
 | #685 | y | `fd12ab1c` | - | no checks | DMS-ACC-HELDOUT-01: held-out tally, memory context, 500-call compare |
-| #684 | y | `663f25f6` | - | 12 ok | DMS-CREATE-APP-01: runnable data apps with actions and chained Create |
+| #684 | y | `d405a18a` | - | 12 ok | DMS-CREATE-APP-01: runnable data apps with actions and chained Create |
 | #683 | y | `8106c8b2` | - | 12 ok | docs: DEPLOYMENT.md and HANDOFF.md (deploy guide, Claude handoff) |
-| #682 | y | `0e2827e7` | - | 12 ok | CREATE-STYLE-V2: theme, font stacks, and an open chart registry |
+| #682 | y | `402cccda` | - | 12 ok | CREATE-STYLE-V2: theme, font stacks, and an open chart registry |
 | #672 | y | `0c177d5b` | - | 12 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
-| #671 | y | `b57e6e33` | - | 12 ok | DMS-GOV-01: manager governance console behind DMS_GOV_CONSOLE |
 | #668 | y | `568d0ee9` | - | 12 ok | Generality harness: one scoreboard, recorded slice in CI |
 | #665 | y | `6e87464b` | - | no checks | Accuracy levers on the AI floor, flags off |
-| #663 | y | `b535d448` | - | 12 ok, 3 running | HARNESS-SEC-01: gate provider keys, SQL, and demo bearers |
-| #662 | y | `300c60c4` | - | 8 ok, 1 FAIL, 2 running | BIG-SCHEMA-01: never send an empty schema |
-| #660 | y | `70173c66` | - | no checks | READY-07: AI sell profile for Studio ask |
+| #662 | y | `f1c127a0` | - | 12 ok | BIG-SCHEMA-01: never send an empty schema |
+| #660 | y | `a8da7069` | - | no checks | READY-07: AI sell profile for Studio ask |
 | #628 | y | `1c1de82c` | - | no checks | NL19-NO-SQL-GENERATE: retry one empty generate, then ask back |
 | #621 | y | `fec45062` | - | no checks | NL19-EXPLAIN-REPAIR: trace binder failures and repair within the call budget |
 | #616 | y | `d85a4171` | - | no checks | UX-CLARIFY-CARD-01: early clarify card before the SQL loop |
@@ -163,7 +161,7 @@ open PRs: 55 (cap 60)
 | #603 | y | `a4c02ce9` | - | 11 ok | FEAT-PIPELINE-STEP-01: Python SDK, CLI, Airflow operators, dbt recipe, signed we |
 | #601 | y | `f737c265` | - | no checks | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
 | #596 | y | `8e548ab6` | - | 11 ok | FEAT-VALUE-MATCH-01: entity and value matching for misspelled filter values |
-| #581 | n | `d873e9db` | tier:fast | 12 ok | handoff: state refresh |
+| #581 | n | `0f00fb01` | tier:fast | 12 ok | handoff: state refresh |
 | #563 | y | `05539dbc` | - | no checks | WORD-RULES-OUT-01: rank ontology measures when DMS_NO_WORD_RULES is on |
 | #543 | y | `b7059751` | - | 5 ok, 2 FAIL | FDE-ONBOARD-01: one command onboards a customer's files into a Space and drafts  |
 | #542 | y | `6195feb3` | - | 11 ok | T5 install hardening: #388 env sentinel, #387 IPv4 + numeric-host guard, #377 at |
@@ -219,11 +217,11 @@ open PRs: 9 (cap 60)
 | #202 | n | `04f4a956` | tier:fast | 12 ok | OV: redesign the Free keys tab around status and two steps (Refs #60) |
 | #200 | y | `f61158d0` | tier:full | 12 ok | OV: localhost console saves keys and issues the Cortex key without pasting the a |
 | #199 | y | `e85cd980` | - | no checks | feat(vault): tenant seats behind OV_SEAT_PLANE |
-| #196 | y | `3f333218` | tier:full | 11 ok | feat(guard): require credential on every GET outside an allowlist (READY-02) |
-| #174 | y | `b2159830` | tier:full | 9 ok | fix(vault): refuse an app grant whose label cannot be issued |
-| #173 | y | `24f495a5` | - | 9 ok | feat(freeroute): wire the Anthropic adapter as an opt-in tier (F110) |
+| #196 | y | `952ecc3d` | tier:full | 12 ok | feat(guard): require credential on every GET outside an allowlist (READY-02) |
+| #174 | y | `fce3260f` | tier:full | 12 ok | fix(vault): refuse an app grant whose label cannot be issued |
+| #173 | y | `69511480` | - | 12 ok | feat(freeroute): wire the Anthropic adapter as an opt-in tier (F110) |
 | #171 | y | `c5619981` | - | 3 ok, 1 FAIL | DRAFT (founder decision): superapp planner |
-| #170 | y | `371c4311` | tier:full | 9 ok | OV: site passwords and TOTP seeds are secrets, not LLM hops (F38, F39) |
-| #99 | y | `0bc13acb` | tier:full | 9 ok | Fork OmniRoute and Openship into OpenVault as FreeRoute and FreeBuild (DR-0018) |
+| #170 | y | `b61ba726` | tier:full | 12 ok | OV: site passwords and TOTP seeds are secrets, not LLM hops (F38, F39) |
+| #99 | y | `20edcf1d` | tier:full | 12 ok | Fork OmniRoute and Openship into OpenVault as FreeRoute and FreeBuild (DR-0018) |
 
 <!-- MACHINE:END -->
