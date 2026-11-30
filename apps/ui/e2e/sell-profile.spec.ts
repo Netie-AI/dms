@@ -18,12 +18,13 @@ test.describe("sell profile demo warehouse", () => {
     for (let i = 0; i < QUESTIONS.length; i += 1) {
       await box.fill(QUESTIONS[i]);
       await ask.click();
-      await expect(page.getByText("Understanding question")).toBeVisible();
-      await expect(page.getByText("Finding tables")).toBeVisible();
-      await expect(page.getByText("Writing SQL")).toBeVisible();
-      await expect(page.getByText("Running on database")).toBeVisible();
-      await expect(page.getByText("Checking")).toBeVisible();
-      await expect(page.getByText("Answer", { exact: true })).toBeVisible();
+      const steps = page.getByTestId("ask-stages");
+      await expect(steps.getByText("Understanding your question")).toBeVisible();
+      await expect(steps.getByText("Finding tables")).toBeVisible();
+      await expect(steps.getByText("Writing SQL")).toBeVisible();
+      await expect(steps.getByText("Running", { exact: true })).toBeVisible();
+      await expect(steps.getByText("Checking result")).toBeVisible();
+      await expect(steps.getByText("Answer", { exact: true })).toBeVisible();
       const card = page.getByTestId("sell-answer").last();
       await expect(card).toBeVisible();
       await card.getByTestId("sell-see-sql").click();
