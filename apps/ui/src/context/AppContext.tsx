@@ -8,7 +8,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { fetchHealth, fetchLibrarySources, fetchSpaces, postAsk } from "@/lib/api";
+import { fetchFeatures, fetchHealth, fetchLibrarySources, fetchSpaces, postAsk } from "@/lib/api";
+import { publishFeatures } from "@/lib/features";
 import { useAskStages, type AskStageEvent } from "@/components/studio/AskStages";
 import { sourcesForPanel } from "@/lib/sourcePanel";
 import { FIXTURE_SPACES, SUGGESTED_QUESTIONS } from "@/lib/fixtures";
@@ -42,6 +43,7 @@ export type ActivityState = {
 type AppState = {
   apiOnline: boolean | null;
   askMode: "demo" | "live" | null;
+  sellProfile: boolean;
   demoFallbackEnabled: boolean | null;
   databaseConfigured: boolean | null;
   spacesPersisted: boolean | null;
@@ -98,13 +100,13 @@ const AppContext = createContext<AppState | null>(null);
 function classifyPause(message: string): string | null {
   const m = message.toLowerCase();
   if (m.includes("429") || m.includes("pool_saturated") || m.includes("rate")) {
-    return "Paused — pool busy or rate-limited. Retry shortly.";
+    return "Paused - pool busy or rate-limited. Retry shortly.";
   }
   if (m.includes("manifest_unknown_issuer") || m.includes("unknown_issuer")) {
-    return "Paused — OpenVault JWKS trust. Restart OV with pinned OPENVAULT_HOME, then Cortex JWKS refresh.";
+    return "Paused - sign-in trust is not ready.";
   }
   if (m.includes("submit") && m.includes("404")) {
-    return "Paused — Cortex contract routes missing. Restart Cortex on :8010.";
+    return "Paused - the analysis service is missing its contract routes.";
   }
   return null;
 }
@@ -112,6 +114,7 @@ function classifyPause(message: string): string | null {
 export function AppProvider({ children }: { children: ReactNode }) {
   const [apiOnline, setApiOnline] = useState<boolean | null>(null);
   const [askMode, setAskMode] = useState<"demo" | "live" | null>(null);
+  const [sellProfile, setSellProfile] = useState(false);
   const [demoFallbackEnabled, setDemoFallbackEnabled] = useState<boolean | null>(null);
   const [databaseConfigured, setDatabaseConfigured] = useState<boolean | null>(null);
   const [spacesPersisted, setSpacesPersisted] = useState<boolean | null>(null);
@@ -217,6 +220,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (typeof body?.demo_fallback === "boolean") {
             setDemoFallbackEnabled(body.demo_fallback);
           }
+          setSellProfile(body?.sell_profile === true);
           if (typeof body?.database_configured === "boolean") {
             setDatabaseConfigured(body.database_configured);
           }
@@ -247,6 +251,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
           if (err instanceof DOMException && err.name === "AbortError") return;
           setApiOnline(false);
         });
+      void fetchFeatures(ctrl.signal)
+        .then((body) => {
+          if (!ctrl.signal.aborted) publishFeatures(body);
+        })
+        .catch(() => undefined);
     };
     tick();
     const id = window.setInterval(tick, 8000);
@@ -438,6 +447,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const value: AppState = {
     apiOnline,
     askMode,
+    sellProfile,
     demoFallbackEnabled,
     databaseConfigured,
     spacesPersisted,

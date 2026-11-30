@@ -301,6 +301,18 @@ def sql_source_describe(
     return cfg.describe()
 
 
+def load_vault_secret(cred_ref: str) -> str:
+    """Reveal one OpenVault secret by reference. The value is not logged."""
+    from dms_api.settings import get_settings
+
+    settings = get_settings()
+    minter = dms_executor.ManifestMinter(openvault_url=settings.openvault_url)
+    try:
+        return minter.resolve_credential(cred_ref)
+    finally:
+        minter.close()
+
+
 def service_bearer_id(authorization: str | None) -> str | None:
     """Id of the configured OpenVault service bearer, or None.
 
@@ -689,9 +701,7 @@ def _persist_sql_data_source(
         UUID(tenant)
     except ValueError:
         return
-    meta = json.dumps(
-        {"connector_id": ref, "exposed_tables": exposed, "granted": False}
-    )
+    meta = json.dumps({"connector_id": ref, "exposed_tables": exposed, "granted": False})
     try:
         import psycopg
         from dms_core.control_plane.session import set_tenant_context
@@ -2119,6 +2129,139 @@ def run_benchmark_job(store: Any, run_id: str, items: list[dict[str, Any]], ask_
         store.finish_run(run_id, status="failed", tally={})
 
 
+def load_sign_pems(tenant_id: str) -> tuple[str, str]:
+    """OpenVault PEM for one tenant. The error code never includes the secret.
+
+    Refs are ``signkey/{tenant}`` and ``signcert/{tenant}`` on the existing
+    ``GET /api/keys/{id}/secret`` path. Swap: another secrets port with the
+    same two refs.
+    """
+    from dms_core.control_plane.connect_secrets import ConnectCredentialError
+    from dms_core.signing.errors import SignError
+
+    from dms_api.settings import get_settings
+
+    settings = get_settings()
+    mint = dms_executor.ManifestMinter(openvault_url=settings.openvault_url)
+    try:
+        try:
+            key = mint.resolve_credential(f"signkey/{tenant_id}")
+            cert = mint.resolve_credential(f"signcert/{tenant_id}")
+        except ConnectCredentialError:
+            raise SignError("signing_key_unavailable", 503) from None
+    finally:
+        mint.close()
+    if not isinstance(key, str) or not isinstance(cert, str):
+        raise SignError("signing_key_rejected", 503)
+    return key, cert
+
+
+def sign_ledger_callback(client: Any) -> Any:
+    """Pointer into the Cortex ledger. Off unless DMS_SIGN_LEDGER is the digit 1.
+
+    The payload is the audit hashes and the signer identity. It never carries
+    a key, a one-time token, or a signature image.
+    """
+    if os.environ.get("DMS_SIGN_LEDGER", "").strip() != "1" or client is None:
+        return None
+
+    def record(event_type: str, payload: dict[str, Any], actor: str) -> str:
+        response = append_event(
+            client, event_type=event_type, payload=payload, actor=actor
+        )
+        return response.entry_id
+
+    return record
+
+def create_caller_key(header: str | None) -> str:
+    """The customer OpenVault key from the request. No install-key fallback."""
+    return (header or "").strip()
+
+
+def create_start(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_start_session(**kwargs)
+
+
+def create_generate(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_generate_artifact(**kwargs)
+
+
+def create_improve(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_improve_artifact(**kwargs)
+
+
+def create_read(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_read_artifact(**kwargs)
+
+
+def create_restore(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_restore_version(**kwargs)
+
+
+def create_guide_read(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_read_guide(**kwargs)
+
+
+def create_guide_save(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_save_guide(**kwargs)
+
+
+def create_events(**kwargs: Any) -> Any:
+    import dms_executor
+
+    return dms_executor.create_draft_events(**kwargs)
+
+
+def create_confirm_final(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_confirm_final(**kwargs)
+
+
+def create_context_enabled() -> bool:
+    import dms_executor
+
+    return bool(dms_executor.create_context_enabled())
+
+
+def create_context_list(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_context_list(**kwargs)
+
+
+def create_context_save_chat(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_context_save_chat(**kwargs)
+
+
+def create_context_save_project(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_context_save_project(**kwargs)
+
+
+def create_context_share(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_context_share(**kwargs)
+
+
 def confirm_learned(
     *,
     answer_id: str,
@@ -2127,18 +2270,16 @@ def confirm_learned(
     confirmer: str,
 ) -> dict[str, Any]:
     """Yes. The library refuses a generic reading and a foreign asker."""
-    from dms_executor.learned_memory import MemoryDisabled, MemoryRefused, confirm
-
     try:
-        return confirm(
+        return dms_executor.learned_confirm(
             answer_id=answer_id,
             question=question,
             intent=intent,
             confirmer=confirmer,
         )
-    except MemoryDisabled:
+    except dms_executor.LearnedMemoryDisabled:
         raise HTTPException(status_code=404, detail="learned_memory_off") from None
-    except MemoryRefused as exc:
+    except dms_executor.LearnedMemoryRefused as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
@@ -2152,29 +2293,18 @@ def fix_learned(
     space_id: str | None,
     interpretation: str = "",
 ) -> dict[str, Any]:
-    """Fix. Re-gates the edited SQL and returns the live rows."""
-    from dms_executor.demo_warehouse import SERVING_DIALECT, warehouse_path
-    from dms_executor.learned_memory import MemoryDisabled, MemoryRefused, apply_fix
-
-    path = warehouse_path()
-    exe = dms_executor.Executor(cortex=None, warehouse_path=path)
+    """Fix. Re-gates the edited SQL in the answer's Space and returns masked rows."""
     try:
-        allowed = set(exe.grantable_tables(space_id=space_id))
-    finally:
-        exe.close()
-    try:
-        return apply_fix(
+        return dms_executor.learned_fix(
             answer_id=answer_id,
             question=question,
             intent=intent,
             confirmer=confirmer,
             sql=sql,
-            warehouse=path,
-            grantable=allowed,
-            dialect=SERVING_DIALECT,
+            space_id=space_id,
             interpretation=interpretation,
         )
-    except MemoryDisabled:
+    except dms_executor.LearnedMemoryDisabled:
         raise HTTPException(status_code=404, detail="learned_memory_off") from None
-    except MemoryRefused as exc:
+    except dms_executor.LearnedMemoryRefused as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None

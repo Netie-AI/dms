@@ -5,9 +5,12 @@ the confirmer is the asker, and the question and intent match that answer.
 A Yes on a generic reading has a different question or no governed intent,
 so it stores nothing.
 
-Retrieved rows are few-shot ``<examples>``. An exact question with one
-intent is re-executed live. Stored rows are not kept and are not served.
-Two intents for one question clarify. Another asker's SQL is not retrieved.
+Retrieved rows are few-shot ``<examples>``, the asker's exact question
+first. An exact question with one intent is re-executed live. Stored rows
+are not kept and are not served. Two intents for one question pick no SQL:
+both reach the model as examples and the floor writes and checks a fresh
+one. Another asker's SQL is not retrieved. A Fix runs in the Space the
+answer came from, and its rows go through the fail-closed mask.
 """
 
 from __future__ import annotations
@@ -174,13 +177,19 @@ def apply_fix(
     grantable: set[str],
     dialect: str,
     interpretation: str = "",
+    space_id: str | None = None,
 ) -> dict[str, Any]:
     """Fix. Re-gates the edited SQL and runs it. The interpretation is ignored.
 
-    The returned rows are the live run. Nothing stored is returned.
+    The returned rows are the live run, masked. Nothing stored is returned.
+    ``space_id`` is the Space the grants came from. It must be the answer's.
     """
     _ = interpretation
     rec = _bound(answer_id, question, intent, confirmer)
+    if (space_id or "").strip() != rec.space_id:
+        raise MemoryRefused("space_mismatch")
+    from dms_core.pii import fail_closed_mask_payload
+
     from dms_executor.generative_ask import validate_compiled_sql
     from dms_executor.sql_loop import run_readonly
 
@@ -196,8 +205,10 @@ def apply_fix(
     rows, err = run_readonly(statement, Path(warehouse))
     if err or rows is None:
         raise MemoryRefused(err or "submit_failed")
+    masked = fail_closed_mask_payload(text="", rows=rows, values=[], sources=[])
+    shown = masked.get("rows") if isinstance(masked, dict) else None
     _put(rec, statement)
-    return {"saved": True, "sql": statement, "rows": rows}
+    return {"saved": True, "sql": statement, "rows": list(shown or [])}
 
 
 def examples_context(
@@ -206,8 +217,7 @@ def examples_context(
     space_id: str | None,
     asker: str | None,
 ) -> str:
-    """Few-shot block for this asker. Empty when the flag is off."""
-    _ = question
+    """Few-shot block for this asker, exact question first. Empty when off."""
     if not enabled():
         return ""
     who = (asker or "").strip()
@@ -215,13 +225,11 @@ def examples_context(
     if not who:
         return ""
     with _LOCK:
-        rows = [
-            row
-            for row in _SAVED.values()
-            if row.asker == who and row.space_id == sid
-        ]
+        rows = [row for row in _SAVED.values() if row.asker == who and row.space_id == sid]
     if not rows:
         return ""
+    asked = question or ""
+    rows.sort(key=lambda row: row.question != asked)
     parts: list[str] = []
     for row in rows[:_EXAMPLE_CAP]:
         parts.append(f"Question: {row.question}\nSQL: {row.sql}")
@@ -234,9 +242,10 @@ def exact_action(
     space_id: str | None,
     asker: str | None,
 ) -> tuple[str, str]:
-    """``('run', sql)``, ``('clarify', '')``, or ``('miss', '')``.
+    """``('run', sql)`` or ``('miss', '')``.
 
-    Flag off is a miss. Two intents do not pick a SQL.
+    Flag off is a miss. Two intents do not pick a SQL: that is a miss too,
+    and both stored SQLs reach the model through :func:`examples_context`.
     """
     if not enabled():
         return ("miss", "")
@@ -255,7 +264,7 @@ def exact_action(
         return ("miss", "")
     intents = {row.intent for row in hits}
     if len(intents) != 1:
-        return ("clarify", "")
+        return ("miss", "")
     return ("run", hits[0].sql)
 
 

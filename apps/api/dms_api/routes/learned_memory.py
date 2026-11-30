@@ -48,16 +48,6 @@ def _actor(settings: Any) -> str:
     return actor
 
 
-def _gate(cortex: Any, actor: str, action: str) -> None:
-    decision = compliance_gate(
-        action=action,
-        actor=actor,
-        metadata={"task_id": action},
-        client=cortex,
-    )
-    enforce(decision)
-
-
 @router.post("/confirm")
 def confirm_answer(
     body: ConfirmIn,
@@ -66,7 +56,14 @@ def confirm_answer(
 ) -> dict[str, Any]:
     """Yes. Binds to the exact question, the intent, and this actor."""
     actor = _actor(settings)
-    _gate(cortex, actor, "chat.learned_confirm")
+    # The gate is called in the route body: the boundary invariant reads it here.
+    decision = compliance_gate(
+        action="chat.learned_confirm",
+        actor=actor,
+        metadata={"task_id": "chat.learned_confirm"},
+        client=cortex,
+    )
+    enforce(decision)
     return confirm_learned(
         answer_id=body.answer_id,
         question=body.question,
@@ -83,7 +80,13 @@ def fix_answer(
 ) -> dict[str, Any]:
     """Fix. The interpretation text is not parsed into SQL."""
     actor = _actor(settings)
-    _gate(cortex, actor, "chat.learned_fix")
+    decision = compliance_gate(
+        action="chat.learned_fix",
+        actor=actor,
+        metadata={"task_id": "chat.learned_fix"},
+        client=cortex,
+    )
+    enforce(decision)
     return fix_learned(
         answer_id=body.answer_id,
         question=body.question,

@@ -33,6 +33,8 @@ from dms_executor.learned_memory import (
     reset as reset_memory,
 )
 from dms_executor.self_consistency import (
+    _HEADS,
+    candidate_catalog,
     candidate_prompt,
 )
 from dms_executor.self_consistency import (
@@ -70,6 +72,15 @@ class _Rows:
 class _Ledger:
     entry_id = "led_lever"
     hash = "hash_lever_not_the_entry"
+
+
+def _vote_index(catalog: dict[str, Any]) -> int | None:
+    """Which self-consistency prompt this is. None is the floor's own call."""
+    prompt = str(catalog.get("sql_vote_prompt") or "")
+    for index, head in enumerate(_HEADS):
+        if prompt.startswith(head):
+            return index
+    return None
 
 
 def _body(sql: str, *, ambiguous: bool = False) -> dict[str, Any]:
@@ -135,9 +146,7 @@ def test_prompts_differ_and_share_the_question() -> None:
         assert prompts_differ_in_substance(prompts[left], prompts[right])
 
 
-def test_sane_answer_stays_one_call(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_sane_answer_stays_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DMS_AI_FLOOR", "1")
     monkeypatch.setenv("DMS_SELF_CONSISTENCY", "1")
     seen: list[dict[str, Any]] = []
@@ -151,22 +160,20 @@ def test_sane_answer_stays_one_call(
     assert env["abstained"] is False
     assert env["sql_used"] == GOOD
     assert len(seen) == 1
-    assert "sample_temperature" not in seen[0]
+    assert _vote_index(seen[0]) is None
     assert "self_consistency" not in env
 
 
-def test_sanity_miss_keeps_the_majority(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_sanity_miss_keeps_the_majority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DMS_SELF_CONSISTENCY", "1")
-    seen: list[float | None] = []
+    seen: list[int | None] = []
 
     def compute(catalog: dict[str, Any]) -> dict[str, Any]:
-        temp = catalog.get("sample_temperature")
-        seen.append(temp if isinstance(temp, float) else None)
-        if temp is None:
+        index = _vote_index(catalog)
+        seen.append(index)
+        if index is None:
             return _body(BAD)
-        if temp == 0.8:
+        if index == 2:
             return _body(OTHER)
         return _body(GOOD)
 
@@ -178,20 +185,23 @@ def test_sanity_miss_keeps_the_majority(
     assert env["abstained"] is False
     assert env["sql_used"] == GOOD
     assert env["rows"] == [{"n": 4}]
-    assert env["self_consistency"]["agreed"] is True
-    assert seen[0] is None
-    assert seen[1:] == [0.0, 0.4, 0.8]
+    assert "4" in env["text"]
+    assert env["self_consistency"] == {"n": 3, "ran": 3, "agreed": True}
+    assert "temperatures" not in env["self_consistency"]
+    assert seen == [None, 0, 1, 2]
 
 
-def test_disagreement_asks_instead_of_serving(
+def test_disagreement_abstains_instead_of_serving(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Three results that ran and disagree state no figure. No dead clarify card."""
     monkeypatch.setenv("DMS_SELF_CONSISTENCY", "1")
+
     def compute(catalog: dict[str, Any]) -> dict[str, Any]:
-        temp = catalog.get("sample_temperature")
-        if not isinstance(temp, float):
+        index = _vote_index(catalog)
+        if index is None:
             return _body(BAD)
-        return _body({0.0: GOOD, 0.4: OTHER, 0.8: THIRD}[temp])
+        return _body((GOOD, OTHER, THIRD)[index])
 
     def submit(sql: str) -> _Rows:
         if "inventory" in sql:
@@ -206,8 +216,32 @@ def test_disagreement_asks_instead_of_serving(
     assert env["rows"] == []
     assert env["sql_used"] is None
     assert env["values"] == []
-    assert env["route"] == "needs_clarification"
-    assert len(env["clarify"]["readings"]) >= 2
+    assert "clarify" not in env
+    assert "reading 1" not in env["text"]
+    assert env["self_consistency"] == {"n": 3, "ran": 3, "agreed": False}
+
+
+def test_vote_that_ran_nothing_keeps_the_floor_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No candidate executed: the floor's own repair step still runs."""
+    monkeypatch.setenv("DMS_SELF_CONSISTENCY", "1")
+    seen: list[int | None] = []
+
+    def compute(catalog: dict[str, Any]) -> dict[str, Any]:
+        index = _vote_index(catalog)
+        seen.append(index)
+        if index is not None or len(seen) == 1:
+            return _body(BAD)
+        return _body(GOOD)
+
+    env = _floor(tmp_path, compute)
+    assert_envelope_valid(env)
+    assert env["abstained"] is False
+    assert env["sql_used"] == GOOD
+    assert env["rows"] == [{"n": 4}]
+    assert env["ai_floor"]["stage"] == "repair"
+    assert seen == [None, 0, 1, 2, None]
 
 
 def test_ambiguous_flag_votes_even_when_the_first_sql_runs(
@@ -216,10 +250,10 @@ def test_ambiguous_flag_votes_even_when_the_first_sql_runs(
     monkeypatch.setenv("DMS_SELF_CONSISTENCY", "1")
 
     def compute(catalog: dict[str, Any]) -> dict[str, Any]:
-        temp = catalog.get("sample_temperature")
-        if not isinstance(temp, float):
+        index = _vote_index(catalog)
+        if index is None:
             return _body(OTHER, ambiguous=True)
-        if temp == 0.8:
+        if index == 2:
             return _body(OTHER)
         return _body(GOOD)
 
@@ -238,7 +272,7 @@ def test_literal_majority_does_not_serve_a_figure(
     monkeypatch.setenv("DMS_SELF_CONSISTENCY", "1")
 
     def compute(catalog: dict[str, Any]) -> dict[str, Any]:
-        if catalog.get("sample_temperature") is None:
+        if _vote_index(catalog) is None:
             return _body(BAD)
         return _body(LITERAL)
 
@@ -249,14 +283,17 @@ def test_literal_majority_does_not_serve_a_figure(
     assert env["sql_used"] is None
 
 
-def test_flag_off_still_repairs_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_flag_off_still_repairs_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DMS_SELF_CONSISTENCY", raising=False)
     seen: list[str] = []
 
+    monkeypatch.delenv("DMS_VALUE_LINK", raising=False)
+    monkeypatch.delenv("DMS_LEARNED_MEMORY", raising=False)
+    prompts: list[str] = []
+
     def compute(catalog: dict[str, Any]) -> dict[str, Any]:
         seen.append(str(catalog.get("sql_vote_kind")))
+        prompts.append(str(catalog.get("sql_vote_prompt")))
         if len(seen) == 1:
             return _body(BAD)
         return _body(GOOD)
@@ -264,9 +301,13 @@ def test_flag_off_still_repairs_once(
     env = _floor(tmp_path, compute)
     assert_envelope_valid(env)
     assert env["sql_used"] == GOOD
+    assert env["rows"] == [{"n": 4}]
     assert env["ai_floor"]["stage"] == "repair"
     assert len(seen) == 2
     assert "self_consistency" not in env
+    assert "learned_memory" not in env
+    assert all("<values>" not in prompt for prompt in prompts)
+    assert all(_vote_index({"sql_vote_prompt": prompt}) is None for prompt in prompts)
 
 
 def test_value_link_injects_real_values_and_caches(
@@ -308,6 +349,38 @@ def test_value_link_injects_real_values_and_caches(
     )
     assert again == block
     assert cache_misses() == 1
+    narrow = values_context(
+        "Flordia amount",
+        warehouse=db,
+        grantable={"amounts"},
+        dialect="duckdb",
+    )
+    assert "Florida" not in narrow
+    assert cache_misses() == 2
+
+
+def test_value_link_reads_no_personal_range(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A birth-date or salary range is personal. Only a cleared column is profiled.
+
+    The PR's first draft sent ``staff.dob=1980-01-02..1999-03-04`` and
+    ``staff.salary=5100..9900`` to the model.
+    """
+    reset_link()
+    db = tmp_path / "people.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("CREATE TABLE staff (dob DATE, salary INTEGER, amount INTEGER)")
+    con.execute("INSERT INTO staff VALUES ('1980-01-02', 5100, 3), ('1999-03-04', 9900, 9)")
+    con.close()
+    monkeypatch.setenv("DMS_VALUE_LINK", "1")
+    for asked in ("what is the dob range", "what is the salary range"):
+        block = values_context(asked, warehouse=db, grantable={"staff"}, dialect="duckdb")
+        assert block == ""
+    kept = values_context(
+        "what is the amount range", warehouse=db, grantable={"staff"}, dialect="duckdb"
+    )
+    assert "staff.amount=3..9" in kept
 
 
 def test_memory_binds_to_the_asker_question_and_intent(
@@ -407,12 +480,15 @@ def test_two_intents_clarify_and_fix_reruns(
         confirmer=ASKER,
     )
 
-    def boom(_catalog: dict[str, Any]) -> dict[str, Any]:
-        raise AssertionError("two intents must not generate")
+    prompts: list[str] = []
+
+    def compute(catalog: dict[str, Any]) -> dict[str, Any]:
+        prompts.append(str(catalog.get("sql_vote_prompt")))
+        return _body(GOOD)
 
     env = run_floor(
         QUESTION,
-        compute=boom,
+        compute=compute,
         submit=lambda _sql: _Rows([{"n": 1}]),
         ledger_append=lambda _payload: _Ledger(),
         warehouse=ensure_demo_warehouse(tmp_path / "floor.duckdb"),
@@ -422,10 +498,16 @@ def test_two_intents_clarify_and_fix_reruns(
         session_id="ses_lever",
         asker=ASKER,
     )
+    # Two intents pick no stored SQL. Both reach the model as examples, and
+    # the served answer is the one the floor wrote and checked now.
     assert_envelope_valid(env)
-    assert env["abstained"] is True
-    assert env["rows"] == []
-    assert env["sql_used"] is None
+    assert len(prompts) == 1
+    assert GOOD in prompts[0] and OTHER in prompts[0]
+    assert "reading 1" not in prompts[0]
+    assert env["abstained"] is False
+    assert env["sql_used"] == GOOD
+    assert env["rows"] == [{"n": 1}]
+    assert "learned_memory_rerun" not in env
 
     fixed = "SELECT COUNT(*) AS n FROM inventory"
     out = apply_fix(
@@ -438,9 +520,22 @@ def test_two_intents_clarify_and_fix_reruns(
         grantable={"inventory"},
         dialect="duckdb",
         interpretation="drop the table",
+        space_id=SPACE,
     )
     assert out["rows"] == [{"n": 2}]
     assert out["sql"] == fixed
+    with pytest.raises(MemoryRefused, match="space_mismatch"):
+        apply_fix(
+            answer_id="ans_a",
+            question=QUESTION,
+            intent=intent_for(GOOD, "duckdb"),
+            confirmer=ASKER,
+            sql=fixed,
+            warehouse=warehouse,
+            grantable={"inventory"},
+            dialect="duckdb",
+            space_id="spc_other",
+        )
     with pytest.raises(MemoryRefused):
         apply_fix(
             answer_id="ans_a",
@@ -451,6 +546,7 @@ def test_two_intents_clarify_and_fix_reruns(
             warehouse=warehouse,
             grantable={"inventory"},
             dialect="duckdb",
+            space_id=SPACE,
         )
 
 
@@ -492,9 +588,14 @@ def test_router_is_absent_until_the_digit_1(monkeypatch: pytest.MonkeyPatch) -> 
     assert "/v1/chat/learned/fix" in paths_on
 
 
-def test_seam_strips_sample_temperature() -> None:
+def test_vote_catalog_carries_no_temperature_or_model() -> None:
+    """The vote sends a prompt only. No temperature is claimed or posted."""
     from dms_executor import _insights_compute_seam
 
+    assert set(candidate_catalog("How many", "schema", 1)) == {
+        "sql_vote_prompt",
+        "sql_vote_kind",
+    }
     seen: list[dict[str, Any]] = []
 
     class _Cortex:
@@ -502,11 +603,7 @@ def test_seam_strips_sample_temperature() -> None:
             seen.append({"question": question, **kwargs})
             return {"query_sql": GOOD}
 
-    catalog = {
-        "sql_vote_prompt": "Write one SELECT.\nQuestion:\nHow many",
-        "sql_vote_kind": "direct",
-        "sample_temperature": 0.4,
-    }
+    catalog = candidate_catalog("How many", "schema", 1)
     out = _insights_compute_seam(
         _Cortex(),
         "How many",
@@ -515,8 +612,30 @@ def test_seam_strips_sample_temperature() -> None:
         ontology=catalog,
     )
     assert out is not None
-    assert seen[0]["question"].startswith("Write one SELECT")
-    assert "sample_temperature" not in seen[0]
+    assert seen[0]["question"].startswith(_HEADS[1])
     onto = seen[0].get("ontology") or {}
-    assert "sample_temperature" not in onto
+    assert not [key for key in [*seen[0], *onto] if "temperature" in str(key)]
     assert "model" not in seen[0]
+
+
+def test_wiring_reaches_memory_through_the_executor_package(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``dms_api.wiring`` may import only ``dms_executor`` (the import contract)."""
+    from dms_api import wiring
+    from fastapi import HTTPException
+
+    reset_memory()
+    monkeypatch.delenv("DMS_LEARNED_MEMORY", raising=False)
+    with pytest.raises(HTTPException) as off:
+        wiring.confirm_learned(
+            answer_id="ans_x", question=QUESTION, intent="answer:x", confirmer=ASKER
+        )
+    assert off.value.status_code == 404
+    monkeypatch.setenv("DMS_LEARNED_MEMORY", "1")
+    with pytest.raises(HTTPException) as refused:
+        wiring.confirm_learned(
+            answer_id="ans_x", question=QUESTION, intent="answer:x", confirmer=ASKER
+        )
+    assert refused.value.status_code == 400
+    assert refused.value.detail == "not_governed"

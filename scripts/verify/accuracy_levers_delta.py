@@ -105,10 +105,13 @@ def _control(catalog: dict[str, Any]) -> dict[str, Any]:
 
 
 def _vote(catalog: dict[str, Any]) -> dict[str, Any]:
-    temp = catalog.get("sample_temperature")
-    if not isinstance(temp, float):
+    from dms_executor.self_consistency import _HEADS
+
+    prompt = str(catalog.get("sql_vote_prompt") or "")
+    index = next((i for i, head in enumerate(_HEADS) if prompt.startswith(head)), None)
+    if index is None:
         return {"query_sql": "SELECT nope FROM inventory", "served_model": "ov-routed"}
-    sql = WRONG_SQL if temp == 0.8 else GOLD_SQL
+    sql = WRONG_SQL if index == 2 else GOLD_SQL
     return {"query_sql": sql, "served_model": "ov-routed", "served_provider": "openvault"}
 
 

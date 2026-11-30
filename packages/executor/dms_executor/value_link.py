@@ -5,9 +5,14 @@ values, and min/max for numeric and date columns. The profile is cached on
 the file's mtime. Literals are matched with the value-match n-gram index
 (PR #596). Hits and the named ranges are injected as a ``<values>`` block.
 
-Person-classified columns are not profiled. A mask or classifier error
-sends no block and the ask continues. A tie across columns flags the ask
+Only a positively cleared column is profiled, text or numeric. A
+person-classified column is not read. A mask or classifier error sends no
+block and the ask continues. A tie across columns flags this ask (a
+ContextVar, so a concurrent ask on another thread does not see it)
 ambiguous for the self-consistency lever.
+
+The cache key is the file, its grants, and the dialect. A Space with fewer
+grants never reads another Space's profile.
 
 Off, nothing is read and the block is empty.
 """
@@ -17,6 +22,7 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -27,9 +33,9 @@ _DISTINCT_CAP = 40
 _VALUE_CHARS = 80
 
 _LOCK = threading.Lock()
-_CACHE: dict[str, tuple[int, Profile]] = {}
+_CACHE: dict[tuple[str, frozenset[str], str], tuple[int, Profile]] = {}
 _MISSES = 0
-_TIE = False
+_TIE: ContextVar[bool] = ContextVar("dms_value_link_tie", default=False)
 
 
 def enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -40,11 +46,11 @@ def enabled(env: Mapping[str, str] | None = None) -> bool:
 
 def reset() -> None:
     """Test hook. Drops the profile cache and the tie flag."""
-    global _MISSES, _TIE
+    global _MISSES
     with _LOCK:
         _CACHE.clear()
         _MISSES = 0
-        _TIE = False
+    _TIE.set(False)
 
 
 def cache_misses() -> int:
@@ -53,12 +59,10 @@ def cache_misses() -> int:
 
 
 def take_tie() -> bool:
-    """True once after a cross-column tie. The flag then clears."""
-    global _TIE
-    with _LOCK:
-        flag = _TIE
-        _TIE = False
-        return flag
+    """True once after a cross-column tie in this ask. The flag then clears."""
+    flag = _TIE.get()
+    _TIE.set(False)
+    return flag
 
 
 @dataclass
@@ -68,9 +72,7 @@ class Profile:
 
 
 def _mark_tie(flag: bool) -> None:
-    global _TIE
-    with _LOCK:
-        _TIE = flag
+    _TIE.set(flag)
 
 
 def _profile(warehouse: Path, grantable: set[str], dialect: str) -> Profile:
@@ -80,7 +82,7 @@ def _profile(warehouse: Path, grantable: set[str], dialect: str) -> Profile:
         stamp = path.stat().st_mtime_ns
     except OSError:
         return Profile({}, {})
-    key = str(path.resolve())
+    key = (str(path.resolve()), frozenset(item.lower() for item in grantable), dialect)
     with _LOCK:
         held = _CACHE.get(key)
         if held is not None and held[0] == stamp:
@@ -129,6 +131,10 @@ def _read_profile(path: Path, grantable: set[str], dialect: str) -> Profile:
                 continue
             family = _type_family(str(column.get("type") or ""))
             key = f"{table}.{name}"
+            # One gate for every family: a salary or birth date range is
+            # as personal as a name list.
+            if not _column_positively_cleared(table, name, tagged=False):
+                continue
             quoted_table = _quote(table)
             quoted_name = _quote(name)
             try:
@@ -147,8 +153,6 @@ def _read_profile(path: Path, grantable: set[str], dialect: str) -> Profile:
                     ranges[key] = (str(lo), str(hi))
                     continue
                 if family != "text":
-                    continue
-                if not _column_positively_cleared(table, name, tagged=False):
                     continue
                 sql = (
                     f"SELECT DISTINCT {quoted_name} AS v FROM {quoted_table} "
@@ -201,9 +205,7 @@ def _render(question: str, profile: Profile) -> str:
     columns = []
     for key, vals in profile.values.items():
         table, column = key.split(".", 1)
-        columns.append(
-            ColumnInput(table=table, column=column, values=tuple(vals), tagged=False)
-        )
+        columns.append(ColumnInput(table=table, column=column, values=tuple(vals), tagged=False))
     try:
         matched = match_prompt(columns, question or "", active=True)
     except Exception:

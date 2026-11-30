@@ -1,14 +1,15 @@
 """DMS_SELF_CONSISTENCY. Default off. The digit 1 only.
 
-On, and only after the first checked answer fails or the ask is flagged
-ambiguous, three SQL candidates are generated. The prompts differ. Each
-catalog carries a sample temperature. Insights rejects unknown body fields,
-so the temperature is stripped before the POST and the prompt is the
-diversity the model sees.
+On, and only after the first checked answer fails or the model flags the
+ask ambiguous, three SQL candidates are generated. The prompts differ. No
+compute applies a sampling temperature (Insights rejects the field and the
+direct floor pins 0), so the prompt is the only diversity and the envelope
+does not claim a temperature.
 
 All three are executed. The result a majority agrees on is kept. Agreement
 is the SQL-vote bar: independent prompts, a granted table, equal rows.
-Otherwise the ask clarifies and states no figure.
+Results that ran and disagree abstain and state no figure. When nothing
+ran, the floor keeps its own repair and escalate steps.
 
 Off, callers do not enter.
 """
@@ -22,7 +23,6 @@ from typing import Any
 
 FLAG = "DMS_SELF_CONSISTENCY"
 N = 3
-TEMPERATURES = (0.0, 0.4, 0.8)
 _QUESTION = "\nQuestion:\n"
 # Three instructions. None of them inspects the question text.
 _HEADS = (
@@ -67,11 +67,10 @@ def candidate_prompt(question: str, context: str, index: int) -> str:
 
 
 def candidate_catalog(question: str, context: str, index: int) -> dict[str, Any]:
-    """Prompt plus a temperature the Insights POST must not carry."""
+    """The prompt and the floor's direct kind. No field Insights would reject."""
     return {
         "sql_vote_prompt": candidate_prompt(question, context, index),
         "sql_vote_kind": "direct",
-        "sample_temperature": TEMPERATURES[index % len(TEMPERATURES)],
     }
 
 
@@ -84,46 +83,7 @@ class VoteOutcome:
     reason: str
     calls: int
     executes: int
-    temperatures: tuple[float, ...]
-    samples: tuple[tuple[str, str], ...]
-
-
-def _tables_text(sql: str, dialect: str) -> str:
-    import sqlglot
-
-    try:
-        tree = sqlglot.parse_one(sql or "", read=dialect or None)
-    except Exception:
-        return ""
-    names = sorted({table.name for table in tree.find_all(sqlglot.exp.Table) if table.name})
-    return ", ".join(names)
-
-
-def clarify_readings(
-    candidates: list[tuple[str, str]],
-    dialect: str,
-) -> list[dict[str, str]]:
-    """Two structural readings. The question text is not classified."""
-    shown: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for index, (sql, _prompt) in enumerate(candidates, start=1):
-        tables = _tables_text(sql, dialect)
-        text = f"tables: {tables}" if tables else f"reading {index}"
-        if text in seen:
-            continue
-        seen.add(text)
-        shown.append({"id": f"r{len(shown) + 1}", "text": text, "sql_preview": ""})
-        if len(shown) == 2:
-            break
-    while len(shown) < 2:
-        shown.append(
-            {
-                "id": f"r{len(shown) + 1}",
-                "text": f"reading {len(shown) + 1}",
-                "sql_preview": "",
-            }
-        )
-    return shown
+    ran: int
 
 
 def run_vote(
@@ -137,29 +97,43 @@ def run_vote(
     dialect: str,
     grantable: set[str],
     direct: Callable[[str], bool],
+    sql_of: Callable[[dict[str, Any] | None], str | None] | None = None,
+    timeout_for: Callable[[int], float | None] | None = None,
+    fatal: tuple[type[BaseException], ...] = (),
 ) -> VoteOutcome:
-    """Execute N candidates. Majority, a direct abstain, or clarify."""
+    """Execute N candidates. ``serve`` a majority, ``abstain``, or ``none`` ran.
+
+    ``sql_of`` lifts the SQL the way the floor does. ``timeout_for`` is the
+    floor's deadline slice; 0 stops sampling. ``fatal`` errors propagate
+    (a revoked token or a serving deadline is not a miss).
+    """
+    from dms_executor.generative_ask import query_sql_from_payload
     from dms_executor.sql_vote import readings_agree, result_key
 
+    lift = sql_of or query_sql_from_payload
     calls = 0
     executes = 0
     ran: list[dict[str, Any]] = []
-    samples: list[tuple[str, str]] = []
     direct_reason = ""
     for index in range(N):
         catalog = candidate_catalog(question, context, index)
+        if timeout_for is not None:
+            slice_s = timeout_for(index)
+            if slice_s == 0.0:
+                break
+            if slice_s is not None:
+                catalog["floor_timeout_s"] = slice_s
         calls += 1
         try:
             payload = compute(catalog)
+        except fatal:
+            raise
         except Exception:
             payload = None
         body = payload if isinstance(payload, dict) else None
-        from dms_executor.generative_ask import query_sql_from_payload
-
-        sql = query_sql_from_payload(body)
+        sql = lift(body)
         if not sql:
             continue
-        samples.append((sql, str(catalog["sql_vote_prompt"])))
         why = validate(sql)
         if why:
             if direct(why) and not direct_reason:
@@ -167,6 +141,8 @@ def run_vote(
             continue
         try:
             result = submit(sql)
+        except fatal:
+            raise
         except Exception:
             continue
         executes += 1
@@ -205,7 +181,6 @@ def run_vote(
             continue
         if best is None or len(group) > len(best):
             best = group
-    temps = TEMPERATURES[:N]
     if best:
         pick = best[0]
         return VoteOutcome(
@@ -216,8 +191,7 @@ def run_vote(
             reason="",
             calls=calls,
             executes=executes,
-            temperatures=temps,
-            samples=tuple(samples),
+            ran=len(ran),
         )
     if direct_reason and not ran:
         return VoteOutcome(
@@ -228,17 +202,26 @@ def run_vote(
             reason=direct_reason,
             calls=calls,
             executes=executes,
-            temperatures=temps,
-            samples=tuple(samples),
+            ran=0,
+        )
+    if ran:
+        return VoteOutcome(
+            status="abstain",
+            sql="",
+            result=None,
+            payload=None,
+            reason="self_consistency_disagreed",
+            calls=calls,
+            executes=executes,
+            ran=len(ran),
         )
     return VoteOutcome(
-        status="clarify",
+        status="none",
         sql="",
         result=None,
         payload=None,
-        reason="clarify_ambiguous",
+        reason="",
         calls=calls,
         executes=executes,
-        temperatures=temps,
-        samples=tuple(samples),
+        ran=0,
     )

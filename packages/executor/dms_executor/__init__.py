@@ -50,6 +50,48 @@ from dms_executor.bronze_sheet_ask import (
 )
 from dms_executor.connectors import connector_tables
 from dms_executor.contract_infer import infer_contract
+from dms_executor.create_context import (
+    context_enabled as create_context_enabled,
+)
+from dms_executor.create_context import (
+    list_visible as create_context_list,
+)
+from dms_executor.create_context import (
+    save_chat as create_context_save_chat,
+)
+from dms_executor.create_context import (
+    save_project as create_context_save_project,
+)
+from dms_executor.create_context import (
+    share as create_context_share,
+)
+from dms_executor.create_surface import (
+    confirm_final as create_confirm_final,
+)
+from dms_executor.create_surface import (
+    draft_events as create_draft_events,
+)
+from dms_executor.create_surface import (
+    generate_artifact as create_generate_artifact,
+)
+from dms_executor.create_surface import (
+    improve_artifact as create_improve_artifact,
+)
+from dms_executor.create_surface import (
+    read_artifact as create_read_artifact,
+)
+from dms_executor.create_surface import (
+    read_guide as create_read_guide,
+)
+from dms_executor.create_surface import (
+    restore_version as create_restore_version,
+)
+from dms_executor.create_surface import (
+    save_guide as create_save_guide,
+)
+from dms_executor.create_surface import (
+    start_session as create_start_session,
+)
 from dms_executor.db_connector import (
     DEFAULT_MAX_ROWS,
     SourceConfig,
@@ -147,6 +189,9 @@ from dms_executor.lake_registry import (
     serving_deadline_missed,
     serving_deadline_s,
 )
+from dms_executor.learned_memory import MemoryDisabled as LearnedMemoryDisabled
+from dms_executor.learned_memory import MemoryRefused as LearnedMemoryRefused
+from dms_executor.learned_memory import confirm as learned_confirm
 from dms_executor.library_tree import build_library_tree
 from dms_executor.manifest import (
     ManifestMinter,
@@ -238,6 +283,7 @@ from dms_executor.warehouse_browse import (
     preview_warehouse_table,
 )
 from dms_executor.warehouse_identity import (
+    ask_lake,
     bronze_missing_from_serving,
     identity_check,
     ingest_warehouse_path,
@@ -308,6 +354,7 @@ def _insights_compute_seam(
     onto: dict[str, Any] | None = ontology
     feedback = None
     route_hint = None
+    floor_timeout: float | None = None
     asked = question
     examples = ""
     defs = ""
@@ -326,10 +373,8 @@ def _insights_compute_seam(
         "governed_definitions",
         "space_knowledge",
         "route_hint",
-        # Sample temperature is a catalog hint. Insights 422s an unknown
-        # body field, so it never rides on the POST. The prompt is the
-        # diversity the model sees.
-        "sample_temperature",
+        "floor_timeout_s",
+        "floor_cache",
     }
     if isinstance(ontology, dict) and (
         _hidden.intersection(ontology) or VERIFIED_EXAMPLES_FIELD in ontology
@@ -343,6 +388,12 @@ def _insights_compute_seam(
             hint = lifted.get("route_hint")
             if hint in {"escalate", "reason"}:
                 route_hint = hint
+            raw_timeout = lifted.get("floor_timeout_s")
+            floor_timeout = (
+                float(raw_timeout)
+                if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool)
+                else None
+            )
             vote_prompt = lifted.get("sql_vote_prompt")
             if isinstance(vote_prompt, str) and vote_prompt.strip():
                 asked = vote_prompt
@@ -386,15 +437,22 @@ def _insights_compute_seam(
             kwargs["sql_feedback"] = feedback
         if route_hint in {"escalate", "reason"}:
             kwargs["route_hint"] = route_hint
-        from cortex_client.ask_clock import generate_budget_left_s
+        if floor_timeout is not None:
+            # The floor sized this call to the time still inside the ask
+            # deadline. A non-positive slice does not start a 60s generate.
+            if floor_timeout <= 0:
+                return {"insights_fail": "serving_deadline_reserve"}
+            kwargs["timeout"] = floor_timeout
+        else:
+            from cortex_client.ask_clock import generate_budget_left_s
 
-        left = generate_budget_left_s()
-        if left is not None and left <= 0:
-            # Do not spend the ask-back reserve on another generate. The
-            # existing unsure abstain is what offer_reconfirm turns into a card.
-            return {"unsure": True}
-        if left is not None:
-            kwargs["timeout"] = left
+            left = generate_budget_left_s()
+            if left is not None and left <= 0:
+                # Do not spend the ask-back reserve on another generate. The
+                # existing unsure abstain is what offer_reconfirm turns into a card.
+                return {"unsure": True}
+            if left is not None:
+                kwargs["timeout"] = left
         try:
             return fn(asked, **kwargs)
         except TypeError:
@@ -1313,21 +1371,51 @@ class Executor:
         if allow_gen and granted:
             from dms_executor.ai_floor import enabled as floor_enabled
             from dms_executor.ai_floor import run_floor
+            from dms_executor.sell_profile import enabled as sell_enabled
+            from dms_executor.sell_profile import run_sell
 
-            if floor_enabled():
+            sell = sell_enabled()
+            if floor_enabled() or sell:
+                from dms_executor import ai_floor_direct
+
+                floor_lake = ask_lake(self._warehouse)
+                if not sell and ai_floor_direct.enabled() and floor_lake is not None:
+                    # DMS_AI_FLOOR_DIRECT=1: one OV role=sql call per attempt,
+                    # no Cortex think step (10-20 s of Opus per ask), and every
+                    # failed attempt's SQL and exact DB error fed forward.
+                    floor_compute = ai_floor_direct.floor_compute(
+                        question,
+                        db_path=floor_lake,
+                        grantable=set(granted),
+                        dialect=self.dialect or SERVING_DIALECT,
+                    )
+                elif sell:
+                    # DMS_SELL_PROFILE=1: the SQL is the OpenVault execute_sql
+                    # tool call. A stub insights query_sql is not a source.
+                    from dms_executor.sell_profile import provider_turn
+
+                    def floor_compute(catalog: Any) -> Any:
+                        return _seen(seen, provider_turn(catalog))
+
+                else:
+
+                    def floor_compute(catalog: Any) -> Any:
+                        return _seen(
+                            seen,
+                            _insights_compute_seam(
+                                self._cortex,
+                                question,
+                                session_id=session_id,
+                                space_id=space_id,
+                                ontology=catalog,
+                            ),
+                        )
+
                 # Fixed lanes stay off this path. The harness is the ask.
-                env = run_floor(
+                runner = run_sell if sell else run_floor
+                env = runner(
                     question,
-                    compute=lambda catalog: _seen(
-                        seen,
-                        _insights_compute_seam(
-                            self._cortex,
-                            question,
-                            session_id=session_id,
-                            space_id=space_id,
-                            ontology=catalog,
-                        ),
-                    ),
+                    compute=floor_compute,
                     submit=lambda sql: self._submit_verified_sql(
                         sql,
                         space_id=space_id,
@@ -1341,7 +1429,7 @@ class Executor:
                         session_id=session_id,
                         event_type="ask.generated_ontology",
                     ),
-                    warehouse=ensure_demo_warehouse(self._warehouse),
+                    warehouse=floor_lake,
                     grantable=set(granted),
                     dialect=self.dialect or SERVING_DIALECT,
                     space_id=space_id,
@@ -1399,19 +1487,17 @@ class Executor:
 
             # Phrase match + a failed later step is a named refusal (not None).
             # None means the phrase missed, so generative / contract ask may run.
-            # DMS_AI_FIRST: a granted phrase is an example, not a submit.
-            # A grant miss or a hostile phrase still goes through maybe_pack_ask.
+            # DMS_AI_FIRST or DMS_RULES_LEGACY=0: a granted phrase is an example,
+            # not a submit. A grant miss or a hostile phrase still goes through
+            # maybe_pack_ask.
             raise_if_ask_stopped()
-            from dms_executor.ai_first import (
-                ai_first_enabled,
-                note_example,
-                pack_example,
-            )
+            from dms_executor.ai_first import note_example, pack_example
             from dms_executor.demo_pack import lookup_pack_metric, match_pack_phrase
             from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
+            from dms_executor.rules_legacy import hold_rule_serve
 
             held_pack = False
-            if ai_first_enabled() and is_demo_space(space_id):
+            if hold_rule_serve() and is_demo_space(space_id):
                 phrase = match_pack_phrase(question, tables=tables)
                 if phrase is not None:
                     hit = lookup_pack_metric(
@@ -2600,7 +2686,7 @@ def map_ask_response_to_envelope(
     # checking the envelope against itself can catch it. The signal lives in the
     # route, and the route has to outrank the badge.
     #
-    # Reproduced end to end by scripts/repro_refused_badge.py (F40 / Cortex#11).
+    # Reproduced end to end by attic/scripts/repro_refused_badge.py (F40 / Cortex#11).
     # The engine-side fix - teaching _is_abstain_signal about "refused" - is
     # still needed and is not what this is. This is the half DMS owns: whatever
     # the engine sends, DMS does not put a confident badge on a refusal.
@@ -2778,6 +2864,40 @@ def get_serving_engine() -> ServingEnginePort:
     return Executor()
 
 
+def learned_fix(
+    *,
+    answer_id: str,
+    question: str,
+    intent: str,
+    confirmer: str,
+    sql: str,
+    space_id: str | None,
+    interpretation: str = "",
+) -> dict[str, Any]:
+    """Learned-memory Fix on the serving warehouse, gated by that Space's grants."""
+    from dms_executor.demo_warehouse import SERVING_DIALECT, warehouse_path
+    from dms_executor.learned_memory import apply_fix
+
+    path = warehouse_path()
+    exe = Executor(cortex=None, warehouse_path=path)
+    try:
+        allowed = set(exe.grantable_tables(space_id=space_id))
+    finally:
+        exe.close()
+    return apply_fix(
+        answer_id=answer_id,
+        question=question,
+        intent=intent,
+        confirmer=confirmer,
+        sql=sql,
+        warehouse=path,
+        grantable=allowed,
+        dialect=SERVING_DIALECT,
+        interpretation=interpretation,
+        space_id=space_id,
+    )
+
+
 __all__ = [
     "run_crosscheck",
     "run_extract",
@@ -2834,6 +2954,24 @@ __all__ = [
     "list_warehouse_tables",
     "list_verified_queries",
     "ask_failed_envelope",
+    "create_confirm_final",
+    "create_draft_events",
+    "create_generate_artifact",
+    "create_improve_artifact",
+    "create_read_artifact",
+    "create_read_guide",
+    "create_restore_version",
+    "create_save_guide",
+    "create_start_session",
+    "LearnedMemoryDisabled",
+    "LearnedMemoryRefused",
+    "learned_confirm",
+    "learned_fix",
+    "create_context_enabled",
+    "create_context_list",
+    "create_context_save_chat",
+    "create_context_save_project",
+    "create_context_share",
     "check_gold_sql",
     "execute_gold",
     "guard_benchmark_write",
