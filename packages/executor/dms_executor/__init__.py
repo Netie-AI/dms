@@ -172,6 +172,8 @@ from dms_executor.envelope import (
     normalize_contributing_sources,
     reserved_as_of_abstain,
 )
+from dms_executor.fde_advisor import advise as fde_advise
+from dms_executor.fde_advisor import measure_facts as fde_measure_facts
 from dms_executor.gen_path_refuse import GRANT_UNREADABLE
 from dms_executor.generative_ask import (
     maybe_generative_ask,
@@ -237,6 +239,7 @@ from dms_executor.name_echo import (
     note_turn_grants,
     turn_grants,
 )
+from dms_executor.onto_propose import propose_space_ontology
 from dms_executor.openvault_discovery import local_start_command, probe_openvault
 from dms_executor.pipeline_loader import (
     load_pipeline_by_name,
@@ -2965,6 +2968,9 @@ __all__ = [
     "default_readable_tables",
     "ao_compile_resilient",
     "compile_source",
+    "fde_advise",
+    "fde_measure_facts",
+    "propose_space_ontology",
     "space_compile_tables",
     "connect_serving",
     "warehouse_path",
