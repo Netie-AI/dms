@@ -15,6 +15,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=full
+# Write to /etc/netie only for the OpenVault service bearer DMS mints (DMS_OV_SERVICE_TOKEN_FILE).
 ReadWritePaths=/etc/netie /var/lib/netie /var/log/netie
 
 [Install]

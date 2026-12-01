@@ -14,7 +14,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectHome=true
 ProtectSystem=full
-ReadWritePaths=/etc/netie /var/lib/netie /var/log/netie
+ReadWritePaths=/var/lib/netie /var/log/netie
 
 [Install]
 WantedBy=multi-user.target
