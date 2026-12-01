@@ -39,6 +39,7 @@ export const REASON_COPY: Record<string, string> = {
   envelope_demoted: "The result could not be certified, so no figure was given.",
   execute_failed: "That reading could not be run, so no figure was given.",
   explain: "The database could not describe how this query would run, so no figure was given.",
+  explain_repair: "The fixed query still did not fit the data, so no figure was given until you choose.",
   fanout_grain:
     "This breakdown would split a per-record figure across its detail rows, so no figure was given until you confirm.",
   fanout_refused: "That join would count the same row more than once, so no figure was given.",
