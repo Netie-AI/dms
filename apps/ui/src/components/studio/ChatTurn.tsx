@@ -455,6 +455,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
               busy={busy}
               serverSpaceIds={memberIds}
               onSwitch={switchSpace}
+              onFollow={setResult}
             />
           ) : null}
           <div className="mt-2" data-testid="studio-chat-suggestions">
