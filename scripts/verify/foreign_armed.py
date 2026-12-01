@@ -30,9 +30,9 @@ import json
 import sys
 import tempfile
 import time
-from contextlib import nullcontext as _nullcontext
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext as _nullcontext
 from pathlib import Path
 from typing import Any
 
