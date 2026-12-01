@@ -3478,8 +3478,6 @@ def run_ab_curated(
 
     from dms_executor import Executor
     from dms_executor.demo_pack import (
-        curated_pack_metric_miss,
-        match_pack_phrase,
         maybe_pack_ask,
         maybe_uncertified_refuse_ask,
     )
@@ -3534,15 +3532,8 @@ def run_ab_curated(
                 dialect=exe.dialect,
             )
             if exact_env is None:
-                # Step 1: curated l0 phrase is not in PACK_METRICS (cq_sku_count).
-                # Do not record a generic path-miss abstain for that.
-                if (
-                    str(case.get("expect") or "").lower() == "l0"
-                    and match_pack_phrase(q) is None
-                ):
-                    exact_env = curated_pack_metric_miss(q, space_id=space)
-                else:
-                    exact_env = _ab_miss()
+                # GOLD-LEAK-01: the runtime has no fixture-keyed named miss.
+                exact_env = _ab_miss()
             gen_env = maybe_generative_ask(
                 q,
                 space_id=space,

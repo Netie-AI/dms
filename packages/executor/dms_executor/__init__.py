@@ -14,7 +14,6 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from cortex_client import CortexClient
-from cortex_client.compute import insights_budget_stop
 from cortex_client.models import AskRequest, AskResponse, LedgerAppendRequest
 from cortex_contract.execution import PoolSpec, SubmitRequest
 from dms_core.ask import AskServiceError, ExecutedTrace, GroundingRefused
@@ -146,10 +145,8 @@ from dms_executor.demo_grants import (
     is_demo_space,
 )
 from dms_executor.demo_pack import (
-    curated_pack_metric_miss,
     curated_pack_present,  # noqa: F401 - re-exported; files-on-disk check
     curated_pack_status,  # noqa: F401 - re-exported; wiring health reads it
-    is_curated_l0_without_pack_metric,
     is_uncertified_paraphrase,
     maybe_pack_ask,
     maybe_uncertified_refuse_ask,
@@ -1636,19 +1633,13 @@ class Executor:
                 return refuse_env
 
         if ladder == "exact":
-            # Curated l0 phrase missing from PACK_METRICS is step 1, not a
-            # later-lane abstain. Other exact misses stay a plain path miss.
-            if is_demo_space(space_id) and is_curated_l0_without_pack_metric(question):
-                env = curated_pack_metric_miss(
-                    question, space_id=space_id, session_id=session_id
-                )
-            else:
-                env = path_miss_envelope(
-                    question,
-                    "exact-match miss: not a certified VQ/pack hit",
-                    space_id=space_id,
-                    session_id=session_id,
-                )
+            # GOLD-LEAK-01: no branch keyed on the scoring fixture's questions.
+            env = path_miss_envelope(
+                question,
+                "exact-match miss: not a certified VQ/pack hit",
+                space_id=space_id,
+                session_id=session_id,
+            )
             self._store_turn(session_id, space_id, env)
             return env
 
@@ -1685,7 +1676,6 @@ class Executor:
                 grounded_tables=requested,
             )
 
-        asked = question
         question = with_grounded_scope(question, tables)
         # dms#284: an ungranted sheet refuses before any model call. The
         # phrase lane only names the sheet server's table. The grant is
@@ -1837,22 +1827,8 @@ class Executor:
                 ),
             )
             if gen_env is not None:
-                # cq_sku_count is not in PACK_METRICS. A generic GEN-01 abstain
-                # hides that exact-match / pack-metric miss. A confident
-                # generative answer is left as-is. None still reaches Cortex ask.
-                # A budget stop keeps its named reason (insights_timeout:<leg>).
-                if (
-                    gen_env.get("abstained")
-                    and not insights_budget_stop(gen_env)
-                    and is_demo_space(space_id)
-                    and is_curated_l0_without_pack_metric(asked)
-                ):
-                    kept_loop = gen_env.get("loop")
-                    gen_env = curated_pack_metric_miss(
-                        asked, space_id=space_id, session_id=session_id
-                    )
-                    if kept_loop:
-                        gen_env["loop"] = kept_loop
+                # GOLD-LEAK-01: the generative envelope stands as returned. No
+                # rewrite keyed on the scoring fixture's questions.
                 env = attach_cascade(gen_env, cascade)
                 self._store_turn(session_id, space_id, env)
                 return env

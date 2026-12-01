@@ -514,8 +514,9 @@ def test_flag_off_fixture_envelopes_match_f9ffc3e1(
     for qid in ids:
         live = _drop(got["cases"][qid])
         if qid in keyed:
+            # flag_off_envelopes already ran assert_envelope_valid on the live
+            # 200 body; this one has as_of masked.
             assert live["status"] == 200, qid
-            assert_envelope_valid(live["body"])
             _assert_not_fixture_served(qid, live["body"])
             continue
         if isinstance(live.get("body"), dict):
