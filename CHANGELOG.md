@@ -2,6 +2,15 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - DMS-OV-WAIT-01: one OpenVault client with deadlines, Retry-After and bounded threads
+
+- **Why.** OpenVault will queue requests when the shared provider accounts are busy (Netie-AI/OpenVault#201). Before this, two DMS model calls had no timeout at all, the AI floor retried a 429 four times with no wait, a busy OpenVault was reported as unreachable (Ready) or as HTTP 400 (Studio Create), and every refused ask started a new gap-drain thread.
+- **One helper.** `dms_core/ov_chat.py` `post_chat` is the `ao_vendor` resilient transport moved down to `dms_core`, not a third client. It sends `X-OpenVault-Max-Wait-S` (whole seconds left on the ask deadline, else 120), uses a timeout of that wait plus the call site's upstream budget with a 5 s connect, reads `error.type`, `limited_by` and `Retry-After`, retries a 429 or parked 503 only when `Retry-After` plus 0-20% jitter fits the time left (at most 2 retries), and never retries 400, 401, 402, 403 or 422. A 402 `openvault_ask_budget_exceeded` is a typed budget stop. `X-OV-Ask-Id`, `X-OV-Ask-Budget-Usd` and `X-OV-Escalate` go out only when a caller passes them.
+- **Call sites.** grain_ai, qualifier_ai, shape_check, chart_spec, join_repair, ai_floor_direct, create_generator, ready_flow and `ao_vendor` ov_client all send through it, each with its own `role` unchanged. The ask binds its deadline for every call. Busy is `ov_busy` with retry seconds: the AI floor and grain abstain and the qualifier reconfirms with "The AI service is busy, retry in N s.", Ready answers 503 `ov_busy` with `Retry-After`, Studio Create answers 503 `ov_busy` with `Retry-After`. The AI floor stops on busy instead of spending its next attempt.
+- **Threads.** onto_gap drains on two fixed daemon threads with a 64-entry queue. `ao_vendor` description workers keep the bound client and deadline. The AO compile route always has a total deadline (300 s default) and never sleeps past it.
+- **Cortex leg.** The Insights generate post carries `X-Deadline-Ms` with the ask's remaining time. Forwarding it to OpenVault is Netie-AI/Cortex#496.
+- **Tests.** `tests/test_ov_wait_01.py`. No flag. Stub 52 not run. Not PASS.
+
 ## 2026-12-01 - FDE-KIT-FIX-01: inspect and accuracy kits, kit.py runs the engagement kits
 
 - **Bug.** `kit.py survey|connect|scan|budget|upgrade` wrote "not registered" SKIPPED reports although each module was in the tree, and `kit.py list` said the same. `upgrade --phase verify` could never PASS because K9.10 (inspect) and K9.11 (held-out re-run) had no module to call.

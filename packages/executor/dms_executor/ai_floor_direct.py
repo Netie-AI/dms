@@ -18,16 +18,27 @@ failure reason. No provider and no model id are named here.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import sqlite3
 import time
 import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+from dms_core.ov_chat import (
+    CODE_BUDGET,
+    CODE_DEADLINE,
+    CODE_KEY_MISSING,
+    CODE_UNAUTHORIZED,
+    CODE_URL_MISSING,
+    OvBusy,
+    OvCallError,
+    busy_reason,
+    is_busy_reason,
+    retry_after_seconds,
+)
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
 
@@ -38,8 +49,13 @@ SCHEMA_CHARS_ENV = "DMS_AI_FLOOR_SCHEMA_CHARS"
 ROW_CAP = 200
 DEFAULT_ATTEMPTS = 4
 DEFAULT_TIMEOUT_S = 120.0
+DEFAULT_OV_URL = "http://127.0.0.1:5000"
 DEFAULT_SCHEMA_CHARS = 40000  # about 10k tokens; a small schema goes in whole
 ESCALATE_FROM = 3
+#: OpenVault answers that no further attempt in this ask can cure.
+_OV_STOP = frozenset(
+    {CODE_BUDGET, CODE_DEADLINE, CODE_KEY_MISSING, CODE_UNAUTHORIZED, CODE_URL_MISSING}
+)
 SAMPLE_VALUES = 3
 MAX_OUT_TOKENS = 1500
 
@@ -308,22 +324,19 @@ def _extract_sql(text: str) -> str:
 
 # ---------------------------------------------------------------- model call
 def ov_chat(role: str, messages: list[dict[str, str]], *, timeout: float) -> dict[str, Any]:
-    """OpenVault chat. Routing stays in OpenVault: only the role is sent."""
-    key = ""
-    for name in ("OPENVAULT_API_KEY", "CORTEX_API_KEY"):
-        raw = (os.environ.get(name) or "").strip()
-        if raw:
-            key = raw
-            break
-    base = (os.environ.get("OPENVAULT_URL") or "http://127.0.0.1:5000").rstrip("/")
+    """OpenVault chat through ``dms_core.ov_chat``. Routing stays in OpenVault.
+
+    Only the role is sent. ``timeout`` is the model time once OpenVault has a
+    slot; the queue wait is what is left of the ask deadline. A busy
+    OpenVault raises ``OvBusy`` and is not retried here (DMS-OV-WAIT-01).
+    """
+    from dms_core.ov_chat import post_chat
+
     body = {"role": role, "messages": messages, "max_tokens": MAX_OUT_TOKENS, "temperature": 0}
-    req = urllib.request.Request(
-        base + "/v1/chat/completions",
-        data=json.dumps(body).encode(),
-        headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as f:
-        return json.loads(f.read())
+    reply = post_chat(body, upstream_s=timeout, default_base=DEFAULT_OV_URL)
+    if not isinstance(reply, dict):
+        raise ValueError("model_reply_not_an_object")
+    return reply
 
 
 # ---------------------------------------------------------------- harness
@@ -453,8 +466,28 @@ def run_direct(
         t = time.perf_counter()
         try:
             reply = chat(role, messages, timeout=timeout)
+        except OvBusy as exc:
+            # Busy is not a model miss. Another attempt now only adds load.
+            rec["call_ms"] = round((time.perf_counter() - t) * 1000, 1)
+            rec["error"] = busy_reason(exc.retry_after_s)
+            rec["retry_after_s"] = exc.retry_after_s
+            rec["stop"] = True
+            break
+        except OvCallError as exc:
+            rec["call_ms"] = round((time.perf_counter() - t) * 1000, 1)
+            rec["error"] = f"model_http_{exc.status}" if exc.status else exc.code
+            if exc.status in (400, 401, 402, 403, 422) or exc.code in _OV_STOP:
+                rec["stop"] = True
+                break
+            continue
         except urllib.error.HTTPError as exc:
             rec["call_ms"] = round((time.perf_counter() - t) * 1000, 1)
+            if exc.code in (429, 503):
+                retry = retry_after_seconds(exc)
+                rec["error"] = busy_reason(retry)
+                rec["retry_after_s"] = retry
+                rec["stop"] = True
+                break
             rec["error"] = f"model_http_{exc.code}"
             if exc.code in (401, 402, 403):
                 rec["stop"] = True
@@ -501,6 +534,10 @@ def run_direct(
         if any(str(rec.get("error", "")).startswith(s) for s in _DIRECT_STOP):
             break
     first = next((a["error"] for a in attempts if a.get("error")), "no_attempt")
+    last = attempts[-1] if attempts else {}
+    if is_busy_reason(str(last.get("error") or "")):
+        # Busy names the stop: the earlier reason did not end this ask.
+        first = str(last["error"])
     return _trace(
         stopped=True,
         reason=first,
@@ -592,8 +629,15 @@ def floor_compute(
         fresh = [a for a in out["attempts"] if a.get("source") == "model"]
         kept.extend(fresh)
         model = next((a.get("model") for a in reversed(fresh) if a.get("model")), None)
+        reason = str(out.get("reason") or "")
+        if is_busy_reason(reason):
+            # run_floor stops on this. A busy OpenVault gets no second attempt.
+            busy: dict[str, Any] = next(
+                (a for a in reversed(fresh) if is_busy_reason(str(a.get("error")))), {}
+            )
+            raise OvBusy(retry_after_s=busy.get("retry_after_s"))
         if out.get("stopped") or not out.get("sql"):
-            return {"error": str(out.get("reason") or "no accepted SQL"), "served_model": model}
+            return {"error": reason or "no accepted SQL", "served_model": model}
         return {"query_sql": out["sql"], "served_model": model, "ai_floor_direct": True}
 
     compute.kept = kept  # type: ignore[attr-defined]

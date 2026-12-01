@@ -155,9 +155,12 @@ def health_status(persistent: bool) -> str:
 class ReadyError(Exception):
     """A typed refusal. ``code`` is the only text a response may carry."""
 
-    def __init__(self, code: str, status: int = 400) -> None:
+    def __init__(
+        self, code: str, status: int = 400, *, retry_after_s: float | None = None
+    ) -> None:
         self.code = code
         self.status = status
+        self.retry_after_s = retry_after_s
         super().__init__(code)
 
 
@@ -814,6 +817,11 @@ def provision_postgres(conninfo: str, tenant_id: str, name: str) -> dict[str, An
 
 Transport = Callable[[dict[str, Any]], Any]
 _TRANSPORT: ContextVar[Transport | None] = ContextVar("dms_ready_questions", default=None)
+#: Model seconds once OpenVault has a slot (the old fixed 8 s cap).
+_QUESTIONS_UPSTREAM_S = 8.0
+#: Seconds the onboarding screen lets OpenVault queue this call. A longer
+#: Retry-After is a typed busy answer at once, not a hidden wait.
+_QUESTIONS_WAIT_S = 8.0
 
 
 def bind_questions_transport(transport: Transport) -> Token[Transport | None]:
@@ -833,8 +841,20 @@ def call_questions(body: dict[str, Any]) -> Any:
 
 
 def default_questions_transport(body: dict[str, Any]) -> Any:
-    """POST role ``questions``. The code never carries the key or the reply."""
-    import httpx
+    """POST role ``questions`` through ``dms_core.ov_chat``. No key or reply in the code.
+
+    A busy OpenVault is 503 ``ov_busy`` with its retry seconds, never
+    ``ov_unreachable`` (DMS-OV-WAIT-01).
+    """
+    from dms_core.ov_chat import (
+        CODE_BUSY,
+        CODE_UNAUTHORIZED,
+        CODE_UNREADABLE,
+        OvCallError,
+        load_api_key,
+        post_chat,
+        reply_content,
+    )
 
     overlap = _MODEL_KEYS.intersection(body)
     if overlap:
@@ -842,41 +862,26 @@ def default_questions_transport(body: dict[str, Any]) -> Any:
     base = os.environ.get("OPENVAULT_URL", "").strip().rstrip("/")
     if not base:
         raise ReadyError("openvault_url_missing", 503)
-    key = ""
-    for name in ("OPENVAULT_API_KEY", "CORTEX_API_KEY"):
-        raw = os.environ.get(name, "").strip()
-        if raw.startswith("ov_"):
-            key = raw
-            break
+    key = load_api_key()
     if not key:
         raise ReadyError("ov_api_key_missing", 503)
     try:
-        response = httpx.post(
-            base + "/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-            json=body,
-            timeout=8.0,
+        data = post_chat(
+            body,
+            upstream_s=_QUESTIONS_UPSTREAM_S,
+            default_wait_s=_QUESTIONS_WAIT_S,
+            api_key=key,
+            url=base + "/v1/chat/completions",
         )
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status in (401, 403):
+    except OvCallError as exc:
+        if exc.code == CODE_UNAUTHORIZED:
             raise ReadyError("ov_unauthorized", 503) from None
+        if exc.code == CODE_BUSY:
+            raise ReadyError("ov_busy", 503, retry_after_s=exc.retry_after_s) from None
+        if exc.code == CODE_UNREADABLE:
+            raise ReadyError("model_output_invalid") from None
         raise ReadyError("ov_unreachable", 503) from None
-    except httpx.HTTPError:
-        raise ReadyError("ov_unreachable", 503) from None
-    try:
-        data = response.json()
-    except ValueError:
-        raise ReadyError("model_output_invalid") from None
-    if isinstance(data, dict) and isinstance(data.get("choices"), list) and data["choices"]:
-        message = data["choices"][0].get("message") or {}
-        content = message.get("content")
-        if isinstance(content, str):
-            return content
-        if isinstance(content, dict):
-            return content
-    return data
+    return reply_content(data)
 
 
 def schema_for_questions() -> list[dict[str, Any]]:

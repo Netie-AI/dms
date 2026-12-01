@@ -1028,6 +1028,11 @@ class Executor:
         deadline = time.monotonic() + ask_budget_s
         note_deadline(deadline)
         deadline_tokens = bind_ask_deadline(deadline)
+        # DMS-OV-WAIT-01: every OpenVault call in this ask waits inside it.
+        from dms_core.ov_chat import bind_deadline as bind_ov_deadline
+        from dms_core.ov_chat import reset_deadline as reset_ov_deadline
+
+        ov_deadline_token = bind_ov_deadline(deadline)
         own_control = current_ask_control() is None
         control_token: Any = None
         ctrl = current_ask_control()
@@ -1258,6 +1263,7 @@ class Executor:
                 reset_ask_control(control_token)
             reset_ask_parse(parse_token)
             reset_ask_deadline(deadline_tokens)
+            reset_ov_deadline(ov_deadline_token)
             release_clock(clock_token)
 
     def _live_ask(

@@ -1,0 +1,438 @@
+"""DMS-OV-WAIT-01: the one OpenVault chat call every DMS model call site uses.
+
+This is the ``ao_vendor`` resilient transport (``ao_vendor.llm.ov_client``)
+moved down to ``dms_core`` so that ``dms_core``, ``dms_executor`` and
+``ao_vendor`` all send through the same code. It is not a second client:
+``ao_vendor``'s ``default_transport`` now calls :func:`post_chat`.
+
+What it does on every call:
+
+- sends ``X-OpenVault-Max-Wait-S``: the whole seconds left on the caller's
+  deadline (the ask deadline bound with :func:`bind_deadline`, else an
+  explicit ``deadline``, else ``default_wait_s``);
+- uses an HTTP timeout of that wait plus the caller's upstream budget, with a
+  5 s connect timeout. No call is sent without a timeout;
+- reads ``error.type``, ``error.limited_by`` and ``Retry-After`` on a refusal;
+- a 429, or a 503 that names a wait, is :class:`OvBusy` (code ``ov_busy``)
+  with its retry seconds. It is never ``ov_unreachable``;
+- retries a busy answer only when ``Retry-After`` plus 0-20% jitter fits in
+  the time left, and at most :data:`MAX_RETRIES` times. Nothing else is
+  retried: 400, 401, 402, 403 and 422 go straight back to the caller;
+- a 402 with ``error.type`` ``openvault_ask_budget_exceeded`` is
+  :class:`OvBudgetStop`, a typed budget stop, not busy.
+
+Optional per-ask headers (OpenVault COST-ROUTER-01, behind its
+``OV_ASK_BUDGET`` flag) are sent only when the caller passes them:
+``X-OV-Ask-Id``, ``X-OV-Ask-Budget-Usd`` and ``X-OV-Escalate``.
+
+Credential: the ``ov_`` key from ``OPENVAULT_API_KEY``, else
+``CORTEX_API_KEY``, unless the caller passes its own. The error code never
+carries the key, the body or the reply. Nothing is read at import time.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import random
+import re
+import time
+from collections.abc import Callable, Mapping
+from contextvars import ContextVar, Token
+from email.utils import parsedate_to_datetime
+from typing import Any
+
+CHAT_PATH = "/v1/chat/completions"
+API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
+API_KEY_PREFIX = "ov_"
+URL_ENV = "OPENVAULT_URL"
+
+MAX_WAIT_HEADER = "X-OpenVault-Max-Wait-S"
+ASK_ID_HEADER = "X-OV-Ask-Id"
+ASK_BUDGET_HEADER = "X-OV-Ask-Budget-Usd"
+ESCALATE_HEADER = "X-OV-Escalate"
+ESCALATE_VALUES = frozenset({"retry_heavier"})
+ASK_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+
+#: Busy answers retried after their Retry-After, at most this many times.
+MAX_RETRIES = 2
+#: Jitter added to a Retry-After wait, as a fraction of it (0 to 20%).
+JITTER_MAX = 0.20
+#: Connect timeout, from the OpenVault client contract (Netie-AI/OpenVault#201).
+CONNECT_TIMEOUT_S = 5.0
+#: OpenVault's own queue cap when no header is sent. A caller with no ask
+#: deadline sends this, so its wait is still bounded and stated.
+DEFAULT_MAX_WAIT_S = 120.0
+#: Upstream budget when a caller names none: the model time after the queue.
+DEFAULT_UPSTREAM_S = 60.0
+
+CODE_BUSY = "ov_busy"
+CODE_BUDGET = "ov_ask_budget_exceeded"
+CODE_UNAUTHORIZED = "ov_unauthorized"
+CODE_UNREACHABLE = "ov_unreachable"
+CODE_KEY_MISSING = "ov_api_key_missing"
+CODE_URL_MISSING = "openvault_url_missing"
+CODE_DEADLINE = "ov_deadline_spent"
+CODE_UNREADABLE = "ov_reply_unreadable"
+BUDGET_ERROR_TYPE = "openvault_ask_budget_exceeded"
+
+_DEADLINE: ContextVar[float | None] = ContextVar("dms_ov_chat_deadline", default=None)
+#: The wait between busy retries. A module name so a test can record it
+#: without patching ``time.sleep`` for the whole process.
+_sleep = time.sleep
+
+Sleep = Callable[[float], None]
+Post = Callable[..., Any]
+
+
+class OvCallError(RuntimeError):
+    """An OpenVault chat call that did not return a reply.
+
+    ``code`` is stable and never carries a key, a body or a cell value.
+    """
+
+    def __init__(
+        self,
+        code: str,
+        *,
+        status: int | None = None,
+        error_type: str = "",
+        limited_by: str = "",
+        retry_after_s: float | None = None,
+        timed_out: bool = False,
+        attempts: int = 1,
+    ) -> None:
+        self.code = code
+        self.status = status
+        self.error_type = error_type
+        self.limited_by = limited_by
+        self.retry_after_s = retry_after_s
+        self.timed_out = timed_out
+        self.attempts = attempts
+        super().__init__(code)
+
+
+class OvBusy(OvCallError):
+    """OpenVault is busy (429, or a parked 503). Distinct from unreachable."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(CODE_BUSY, **kwargs)
+
+    @property
+    def retry_s(self) -> int | None:
+        """Whole seconds to wait, rounded up. None when OpenVault named none."""
+        if self.retry_after_s is None:
+            return None
+        return max(1, math.ceil(self.retry_after_s))
+
+    def text(self) -> str:
+        return busy_text(self.retry_after_s)
+
+
+class OvBudgetStop(OvCallError):
+    """402 ``openvault_ask_budget_exceeded``: this ask spent its budget. Not busy."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(CODE_BUDGET, **kwargs)
+
+
+def busy_text(retry_after_s: float | None) -> str:
+    """The sentence a user sees on a busy abstain or reconfirm."""
+    if retry_after_s is None:
+        return "The AI service is busy, retry in a few seconds. No figure was returned."
+    seconds = max(1, math.ceil(retry_after_s))
+    return f"The AI service is busy, retry in {seconds} s. No figure was returned."
+
+
+def busy_reason(retry_after_s: float | None) -> str:
+    """Stable reason code: ``ov_busy`` or ``ov_busy:<seconds>``."""
+    if retry_after_s is None:
+        return CODE_BUSY
+    return f"{CODE_BUSY}:{max(1, math.ceil(retry_after_s))}"
+
+
+def retry_from_reason(reason: str) -> float | None:
+    """Seconds from a ``ov_busy:<n>`` reason. None when absent."""
+    head, _, tail = str(reason or "").partition(":")
+    if head.strip() != CODE_BUSY:
+        return None
+    try:
+        return float(tail.strip())
+    except ValueError:
+        return None
+
+
+def is_busy_reason(reason: str) -> bool:
+    return str(reason or "").split(":", 1)[0].strip() == CODE_BUSY
+
+
+# ------------------------------------------------------------------ deadline
+def bind_deadline(deadline: float | None) -> Token[float | None]:
+    """This ask must finish by ``deadline`` (``time.monotonic`` seconds)."""
+    return _DEADLINE.set(deadline)
+
+
+def reset_deadline(token: Token[float | None]) -> None:
+    _DEADLINE.reset(token)
+
+
+def current_deadline() -> float | None:
+    return _DEADLINE.get()
+
+
+def time_left_s(deadline: float | None = None) -> float | None:
+    """Seconds left on ``deadline``, else on the bound ask deadline. None if neither."""
+    chosen = deadline if deadline is not None else _DEADLINE.get()
+    if chosen is None:
+        return None
+    return chosen - time.monotonic()
+
+
+# ------------------------------------------------------------------ config
+def load_api_key() -> str:
+    """The ``ov_`` key OpenVault accepts for chat. Empty when none is set."""
+    for name in API_KEY_ENVS:
+        raw = os.environ.get(name, "").strip()
+        if raw.startswith(API_KEY_PREFIX):
+            return raw
+    return ""
+
+
+def base_url(default: str = "") -> str:
+    return (os.environ.get(URL_ENV, "").strip() or default).rstrip("/")
+
+
+def ask_headers(
+    *,
+    ask_id: str | None = None,
+    ask_budget_usd: float | None = None,
+    escalate: str | None = None,
+) -> dict[str, str]:
+    """The optional COST-ROUTER-01 headers. Empty when the caller passes none."""
+    out: dict[str, str] = {}
+    if ask_id is not None:
+        if not ASK_ID_RE.fullmatch(ask_id):
+            raise ValueError("ov_ask_id_invalid")
+        out[ASK_ID_HEADER] = ask_id
+    if ask_budget_usd is not None:
+        value = float(ask_budget_usd)
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError("ov_ask_budget_invalid")
+        out[ASK_BUDGET_HEADER] = f"{value:.6f}".rstrip("0").rstrip(".")
+    if escalate is not None:
+        if escalate not in ESCALATE_VALUES:
+            raise ValueError("ov_escalate_invalid")
+        out[ESCALATE_HEADER] = escalate
+    return out
+
+
+# ------------------------------------------------------------------ the call
+def post_chat(
+    body: Mapping[str, Any],
+    *,
+    upstream_s: float = DEFAULT_UPSTREAM_S,
+    deadline: float | None = None,
+    default_wait_s: float = DEFAULT_MAX_WAIT_S,
+    api_key: str | None = None,
+    url: str | None = None,
+    default_base: str = "",
+    ask_id: str | None = None,
+    ask_budget_usd: float | None = None,
+    escalate: str | None = None,
+    extra_headers: Mapping[str, str] | None = None,
+    auth: bool = True,
+    post: Post | None = None,
+    sleep: Sleep | None = None,
+) -> Any:
+    """POST one chat body to OpenVault and return the decoded JSON reply.
+
+    ``upstream_s`` is the model time the caller allows once OpenVault has
+    a slot. ``deadline`` (monotonic) overrides the bound ask deadline. With
+    neither, OpenVault may queue for ``default_wait_s``. ``post`` and
+    ``sleep`` are test seams; the default is ``httpx.post`` and
+    ``time.sleep``. ``auth=False`` sends the caller's ``extra_headers`` as
+    the whole credential (``ao_vendor`` builds its own bearer).
+    """
+    fixed: dict[str, str] = {"Content-Type": "application/json"}
+    if auth:
+        key = api_key if api_key is not None else load_api_key()
+        if not key:
+            raise OvCallError(CODE_KEY_MISSING)
+        fixed["Authorization"] = f"Bearer {key}"
+    target = url or ""
+    if not target:
+        base = base_url(default_base)
+        if not base:
+            raise OvCallError(CODE_URL_MISSING)
+        target = base + CHAT_PATH
+    if extra_headers:
+        fixed.update(extra_headers)
+    fixed.update(ask_headers(ask_id=ask_id, ask_budget_usd=ask_budget_usd, escalate=escalate))
+    end = deadline if deadline is not None else _DEADLINE.get()
+    if end is None:
+        end = time.monotonic() + max(0.0, float(default_wait_s))
+    upstream = max(1.0, float(upstream_s))
+    nap = sleep or _sleep
+    attempt = 0
+    while True:
+        attempt += 1
+        left = end - time.monotonic()
+        if left <= 0:
+            raise OvCallError(CODE_DEADLINE, attempts=attempt - 1)
+        wait_s = max(0, int(left))
+        headers = dict(fixed)
+        headers[MAX_WAIT_HEADER] = str(wait_s)
+        try:
+            return _send(target, headers, dict(body), wait_s + upstream, post)
+        except OvBusy as busy:
+            busy.attempts = attempt
+            pause = _retry_pause(busy.retry_after_s, end, attempt)
+            if pause is None:
+                raise
+            nap(pause)
+
+
+def _retry_pause(retry_after_s: float | None, end: float, attempt: int) -> float | None:
+    """Seconds to wait before another send, or None when it must not retry."""
+    if retry_after_s is None or attempt > MAX_RETRIES:
+        return None
+    pause = max(0.0, retry_after_s) * (1.0 + random.uniform(0.0, JITTER_MAX))
+    if pause >= end - time.monotonic():
+        return None
+    return pause
+
+
+def _send(
+    url: str,
+    headers: dict[str, str],
+    body: dict[str, Any],
+    timeout_s: float,
+    post: Post | None,
+) -> Any:
+    import httpx
+
+    sender = post or httpx.post
+    timeout = httpx.Timeout(timeout_s, connect=min(CONNECT_TIMEOUT_S, timeout_s))
+    try:
+        response = sender(url, headers=headers, json=body, timeout=timeout)
+    except httpx.TimeoutException:
+        raise OvCallError(CODE_UNREACHABLE, timed_out=True) from None
+    except httpx.HTTPError:
+        raise OvCallError(CODE_UNREACHABLE) from None
+    status = int(getattr(response, "status_code", 0) or 0)
+    if status >= 400:
+        raise refusal(status, response)
+    if not status:
+        # A stand-in response with no status code still says no this way.
+        check = getattr(response, "raise_for_status", None)
+        if callable(check):
+            try:
+                check()
+            except httpx.HTTPStatusError as exc:
+                raise refusal(exc.response.status_code, exc.response) from None
+    try:
+        return response.json()
+    except ValueError:
+        raise OvCallError(CODE_UNREADABLE, status=status) from None
+
+
+def refusal(status: int, response: Any) -> OvCallError:
+    """Type one non-2xx OpenVault answer. Reads only ``error`` fields and headers."""
+    error_type, limited_by = _error_fields(response)
+    retry = retry_after_seconds(response)
+    common: dict[str, Any] = {
+        "status": status,
+        "error_type": error_type,
+        "limited_by": limited_by,
+        "retry_after_s": retry,
+    }
+    if status in (401, 403):
+        return OvCallError(CODE_UNAUTHORIZED, **common)
+    if status == 402 and error_type == BUDGET_ERROR_TYPE:
+        return OvBudgetStop(**common)
+    if status == 429:
+        return OvBusy(**common)
+    if status == 503 and (retry is not None or "busy" in error_type or "queue" in error_type):
+        return OvBusy(**common)
+    return OvCallError(f"ov_http_{status}", **common)
+
+
+def _error_fields(response: Any) -> tuple[str, str]:
+    try:
+        data = response.json()
+    except Exception:  # noqa: BLE001 - a refusal body may be anything
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    err = data.get("error")
+    if not isinstance(err, dict):
+        err = data.get("detail")
+    if not isinstance(err, dict):
+        return "", ""
+    error_type = err.get("type") or err.get("code") or ""
+    limited_by = err.get("limited_by") or ""
+    return str(error_type)[:64], str(limited_by)[:32]
+
+
+def retry_after_seconds(response: Any) -> float | None:
+    """Seconds from a Retry-After header: a delay or an HTTP date. None if absent."""
+    headers = getattr(response, "headers", None)
+    raw = ""
+    if headers is not None:
+        raw = str(headers.get("Retry-After") or "").strip()
+    if not raw:
+        return None
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if math.isfinite(value):
+        return max(0.0, value)
+    try:
+        when = parsedate_to_datetime(raw)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        return None
+    if when.tzinfo is None:
+        return None
+    return max(0.0, when.timestamp() - time.time())
+
+
+def reply_content(data: Any) -> Any:
+    """``choices[0].message.content`` when the reply is a chat envelope, else ``data``."""
+    if isinstance(data, dict) and isinstance(data.get("choices"), list) and data["choices"]:
+        first = data["choices"][0]
+        message = first.get("message") if isinstance(first, dict) else None
+        if isinstance(message, dict):
+            content = message.get("content")
+            if isinstance(content, (str, dict)):
+                return content
+    return data
+
+
+__all__ = [
+    "ASK_BUDGET_HEADER",
+    "ASK_ID_HEADER",
+    "CHAT_PATH",
+    "CODE_BUDGET",
+    "CODE_BUSY",
+    "ESCALATE_HEADER",
+    "MAX_RETRIES",
+    "MAX_WAIT_HEADER",
+    "OvBudgetStop",
+    "OvBusy",
+    "OvCallError",
+    "ask_headers",
+    "bind_deadline",
+    "busy_reason",
+    "busy_text",
+    "current_deadline",
+    "is_busy_reason",
+    "load_api_key",
+    "post_chat",
+    "refusal",
+    "reply_content",
+    "reset_deadline",
+    "retry_after_seconds",
+    "retry_from_reason",
+    "time_left_s",
+]
