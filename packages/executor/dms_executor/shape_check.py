@@ -67,6 +67,8 @@ API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
 API_KEY_PREFIX = "ov_"
 URL_ENV = "OPENVAULT_URL"
 CHAT_PATH = "/v1/chat/completions"
+#: Model seconds once OpenVault has a slot. The queue wait is the ask deadline.
+UPSTREAM_S = 60.0
 
 Transport = Callable[[dict[str, Any]], Any]
 _TRANSPORT: ContextVar[Transport | None] = ContextVar("dms_shape_check_transport", default=None)
@@ -75,8 +77,9 @@ _TRANSPORT: ContextVar[Transport | None] = ContextVar("dms_shape_check_transport
 class ShapeCallError(RuntimeError):
     """The shape call could not be sent. The message is a code, never a cell."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, retry_after_s: float | None = None) -> None:
         self.code = code
+        self.retry_after_s = retry_after_s
         super().__init__(code)
 
 
@@ -254,7 +257,11 @@ def check_answer_shape(
     fn = transport if transport is not None else (_TRANSPORT.get() or default_transport)
     try:
         payload = fn(body)
-    except ShapeCallError:
+    except ShapeCallError as exc:
+        if exc.code == "ov_busy":
+            from dms_core.ov_chat import busy_reason
+
+            return _unknown(busy_reason(exc.retry_after_s))
         return _unknown("shape_call_failed")
     except Exception:
         return _unknown("shape_call_failed")
@@ -314,35 +321,22 @@ def endpoint_url() -> str:
 
 
 def default_transport(body: dict[str, Any]) -> Any:
-    """POST the body. No ``ov_`` key raises before anything is sent.
+    """POST the body through ``dms_core.ov_chat``. No ``ov_`` key raises first.
 
-    The code never carries the key or a cell value.
+    The code never carries the key or a cell value. A busy OpenVault is
+    ``ov_busy`` with its retry seconds.
     """
-    import httpx
+    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, post_chat
 
     key = load_api_key()
     if not key:
         raise ShapeCallError("ov_api_key_missing")
+    url = endpoint_url()
     try:
-        url = endpoint_url()
-    except ShapeCallError:
-        raise
-    headers = {"Authorization": f"Bearer {key}"}
-    try:
-        response = httpx.post(url, headers=headers, json=body, timeout=60.0)
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status in (401, 403):
-            raise ShapeCallError("ov_unauthorized") from None
-        raise ShapeCallError(f"ov_http_{status}") from None
-    except httpx.HTTPError:
-        raise ShapeCallError("ov_unreachable") from None
-    try:
-        data = response.json()
-    except ValueError:
-        raise ShapeCallError("shape_unreadable") from None
-    return data
+        return post_chat(body, upstream_s=UPSTREAM_S, api_key=key, url=url)
+    except OvCallError as exc:
+        code = "shape_unreadable" if exc.code == CODE_UNREADABLE else exc.code
+        raise ShapeCallError(code, retry_after_s=exc.retry_after_s) from None
 
 
 def _whole(value: Any, default: int) -> int:

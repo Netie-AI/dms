@@ -176,7 +176,9 @@ def export_space(
                 description = text(payload.get("model_description"))
             for item in payload.get("filters") or []:
                 if isinstance(item, dict):
-                    filters.append({**item, "table": text(payload.get("name"))})
+                    filters.append(
+                        {**item, "table": text(payload.get("label")) or text(payload.get("name"))}
+                    )
         elif kind == "link":
             links.append(payload)
         elif kind == "measure":
@@ -328,7 +330,7 @@ def _entity_from_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
             }
         )
     return {
-        "name": text(payload.get("name")),
+        "name": text(payload.get("label")) or text(payload.get("name")),
         "table": text(payload.get("relation")),
         "description": text(payload.get("description")),
         "primary_key": list(payload.get("key") or []),

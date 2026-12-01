@@ -103,8 +103,9 @@ Transport = Callable[[dict[str, Any], str], Any]
 class GeneratorError(RuntimeError):
     """A provider call failed. ``code`` never contains a key."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, retry_after_s: float | None = None) -> None:
         self.code = code
+        self.retry_after_s = retry_after_s
         super().__init__(code)
 
 
@@ -589,34 +590,29 @@ def prompt_digest(prompt: str) -> str:
 
 
 def default_transport(body: dict[str, Any], api_key: str) -> Any:
-    """POST to OpenVault. The error code never carries the key or the body."""
-    import httpx
+    """POST to OpenVault through ``dms_core.ov_chat``. The code never carries the key.
+
+    A busy OpenVault (429, or a parked 503) is ``ov_busy`` with its retry
+    seconds, never HTTP 400 (DMS-OV-WAIT-01). A 402 stays ``budget_exceeded``.
+    """
+    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, post_chat
 
     base = os.environ.get("OPENVAULT_URL", "").strip().rstrip("/")
     if not base:
         raise GeneratorError("openvault_url_missing")
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     try:
-        response = httpx.post(
-            base + "/v1/chat/completions",
-            headers=headers,
-            json=body,
-            timeout=transport_timeout(),
+        return post_chat(
+            body,
+            upstream_s=transport_timeout(),
+            api_key=api_key,
+            url=base + "/v1/chat/completions",
         )
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status in (401, 403):
-            raise GeneratorError("ov_unauthorized") from None
-        if status == 402:
+    except OvCallError as exc:
+        if exc.status == 402:
             raise GeneratorError("budget_exceeded") from None
-        raise GeneratorError(f"ov_http_{status}") from None
-    except httpx.HTTPError:
-        raise GeneratorError("ov_unreachable") from None
-    try:
-        return response.json()
-    except ValueError:
-        raise GeneratorError("model_unreadable") from None
+        if exc.code == CODE_UNREADABLE:
+            raise GeneratorError("model_unreadable") from None
+        raise GeneratorError(exc.code, retry_after_s=exc.retry_after_s) from None
 
 
 _AGENT_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")

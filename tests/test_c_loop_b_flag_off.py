@@ -37,6 +37,7 @@ from cortex_contract.execution import Manifest, QueryResult
 from dms_executor import Executor, sql_grounds
 from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse
 from dms_executor.manifest import ManifestMinter, SessionAcl
+from gold_leak_keyed import assert_not_fixture_served, fixture_keyed
 
 _FIXTURE = Path(__file__).resolve().parents[0] / "fixtures" / "c_loop_b" / "flag_off_main.json"
 _BASELINE = "ce08153c7f74418db33a38c0372d675e567d7040"
@@ -283,10 +284,20 @@ def test_flag_off_envelopes_match_main(tmp_path: Path, monkeypatch: pytest.Monke
     canned = 0
     version_diffs = 0
     extras_all: list[tuple[str, list[str]]] = []
+    keyed = {
+        i
+        for i, row in enumerate(expected)
+        if fixture_keyed(row["envelope"], row["question"])
+    }
+    # 22 of the 73 captures read the scoring fixture (GOLD-LEAK-01).
+    assert len(keyed) == 22, sorted(keyed)
     for index, question in enumerate(_questions()):
         env = _drop_new_route_keys(got[index]["envelope"])
         main = expected[index]["envelope"]
         assert expected[index]["question"] == question
+        if index in keyed:
+            assert_not_fixture_served(question, env, main)
+            continue
         extras = _extra_keys(main, env)
         if extras:
             extras_all.append((question, extras))
@@ -294,6 +305,8 @@ def test_flag_off_envelopes_match_main(tmp_path: Path, monkeypatch: pytest.Monke
     for index, question in enumerate(_questions()):
         env = _drop_new_route_keys(got[index]["envelope"])
         main = expected[index]["envelope"]
+        if index in keyed:
+            continue
         assert env == main, question
         shadow = env.get("served_check_shadow")
         if isinstance(shadow, dict) and "checker_version" in shadow:

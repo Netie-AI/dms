@@ -15,6 +15,7 @@ name that is not a result column is dropped. Not a port of another repo.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
@@ -59,10 +60,14 @@ API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
 API_KEY_PREFIX = "ov_"
 URL_ENV = "OPENVAULT_URL"
 CHAT_PATH = "/v1/chat/completions"
+#: Model seconds once OpenVault has a slot (the old fixed 8 s cap).
+UPSTREAM_S = 8.0
 REFUSE_KEY_MISSING = "ov_api_key_missing"
 REFUSE_UNAUTHORIZED = "ov_unauthorized"
 REFUSE_UNREACHABLE = "ov_unreachable"
 _FENCE = "```"
+
+logger = logging.getLogger(__name__)
 
 Transport = Callable[[dict[str, Any]], Any]
 _TRANSPORT: ContextVar[Transport | None] = ContextVar("dms_chart_spec_transport", default=None)
@@ -71,8 +76,9 @@ _TRANSPORT: ContextVar[Transport | None] = ContextVar("dms_chart_spec_transport"
 class ChartSpecError(RuntimeError):
     """The chart call could not be sent. The message is a code, never a cell."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, retry_after_s: float | None = None) -> None:
         self.code = code
+        self.retry_after_s = retry_after_s
         super().__init__(code)
 
 
@@ -201,9 +207,12 @@ def propose(
     fn = transport if transport is not None else (_TRANSPORT.get() or default_transport)
     try:
         payload = fn(body)
-    except ChartSpecError:
+    except ChartSpecError as exc:
+        # The chart is optional. It is dropped, but the reason is not silent.
+        logger.warning("chart_spec dropped: %s", exc.code)
         return None
-    except Exception:
+    except Exception as exc:
+        logger.warning("chart_spec dropped: %s", type(exc).__name__)
         return None
     return validate_spec(payload, profile)
 
@@ -250,42 +259,29 @@ def endpoint_url() -> str:
 
 
 def default_transport(body: dict[str, Any]) -> Any:
-    """POST the body. The code never carries the key or the reply text."""
-    import httpx
+    """POST the body through ``dms_core.ov_chat``. The code never carries the key.
+
+    A busy OpenVault is ``ov_busy`` with its retry seconds: the chart is
+    dropped and the reason is logged, not swallowed.
+    """
+    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, post_chat, reply_content
 
     url = endpoint_url()
     key = load_api_key()
     if not key:
         raise ChartSpecError(REFUSE_KEY_MISSING)
-    headers = {
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-    }
     try:
-        response = httpx.post(url, headers=headers, json=body, timeout=8.0)
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status in (401, 403):
-            raise ChartSpecError(REFUSE_UNAUTHORIZED) from None
-        raise ChartSpecError(f"ov_http_{status}") from None
-    except httpx.HTTPError:
-        raise ChartSpecError(REFUSE_UNREACHABLE) from None
-    try:
-        data = response.json()
-    except ValueError:
-        raise ChartSpecError("chart_spec_unreadable") from None
-    if isinstance(data, dict) and isinstance(data.get("choices"), list) and data["choices"]:
-        message = data["choices"][0].get("message") or {}
-        content = message.get("content")
-        if isinstance(content, str):
-            try:
-                return json.loads(_strip_fence(content))
-            except json.JSONDecodeError:
-                raise ChartSpecError("chart_spec_unreadable") from None
-        if isinstance(content, dict):
-            return content
-    return data
+        data = post_chat(body, upstream_s=UPSTREAM_S, api_key=key, url=url)
+    except OvCallError as exc:
+        code = "chart_spec_unreadable" if exc.code == CODE_UNREADABLE else exc.code
+        raise ChartSpecError(code, retry_after_s=exc.retry_after_s) from None
+    content = reply_content(data)
+    if isinstance(content, str):
+        try:
+            return json.loads(_strip_fence(content))
+        except json.JSONDecodeError:
+            raise ChartSpecError("chart_spec_unreadable") from None
+    return content
 
 
 def _column_type(rows: Sequence[Mapping[str, Any]], name: str) -> str:

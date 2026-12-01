@@ -32,6 +32,7 @@ import httpx
 from dms_core.pii import NAME_MASK_KEY, fail_closed_mask_payload
 
 from cortex_client.ask_clock import (
+    current_clock,
     deadline_adaptive_enabled,
     deadline_already_passed,
     give_up,
@@ -960,6 +961,24 @@ def _stamp_rate_limits(
     return payload
 
 
+#: DMS-OV-WAIT-01 item 7. Cortex reads the caller's remaining time from this
+#: header (``CortexOS/integrations/call_deadline.py``, used when
+#: ``CORTEX_CALL_DEADLINE=1``). Forwarding it to OpenVault is Cortex's job.
+DEADLINE_HEADER = "X-Deadline-Ms"
+
+
+def stamp_deadline_header(headers: dict[str, str] | None) -> dict[str, str] | None:
+    """Add ``X-Deadline-Ms``: whole ms left on this ask. No ask deadline, no header."""
+    clock = current_clock()
+    deadline = getattr(clock, "deadline", None) if clock is not None else None
+    if deadline is None:
+        return headers
+    left_ms = max(0, int((float(deadline) - time.monotonic()) * 1000))
+    merged = dict(headers or {})
+    merged[DEADLINE_HEADER] = str(left_ms)
+    return merged
+
+
 def _insights_generate_post(
     http: httpx.Client,
     root: str,
@@ -986,7 +1005,7 @@ def _insights_generate_post(
     refusal = pin_config().refusal
     if refusal:
         return refusal_payload(refusal)
-    hdr = stamp_generate_headers(headers)
+    hdr = stamp_deadline_header(stamp_generate_headers(headers))
     note_model_call()
     note_prompt_body("insights_generate", body)
     started = time.perf_counter()

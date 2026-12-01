@@ -55,6 +55,11 @@ REFUSE_UNREACHABLE = "ao_ov_unreachable"
 REFUSE_TIMEOUT = "ao_ov_timeout"
 REFUSE_OUTPUT_INVALID = "ao_model_output_invalid"
 REFUSE_NO_CALLS = "ao_no_model_calls"
+#: OpenVault was busy and its Retry-After did not fit the deadline (DMS-OV-WAIT-01).
+#: Not retryable here: ``dms_core.ov_chat`` is the one retry layer.
+REFUSE_BUSY = "ao_ov_busy"
+#: Model seconds once OpenVault has a slot (the old fixed 60 s cap).
+UPSTREAM_S = 60.0
 #: ``1`` adds ``response_format`` and one fenced-JSON retry. Anything else is off.
 RESPONSE_FORMAT_FLAG = "DMS_AO_RESPONSE_FORMAT"
 #: ``1`` retries transient calls, repairs one validation miss, and uses the
@@ -245,6 +250,9 @@ class OpenVaultOntologyClient:
                 retry = exc.code in _RETRYABLE and attempt + 1 < _TRANSPORT_TRIES
                 if retry and exc.code == REFUSE_TIMEOUT and not _deadline_open():
                     retry = False
+                if retry and not _retry_fits(exc.retry_after):
+                    # DMS-OV-WAIT-01: never sleep past the caller deadline.
+                    retry = False
                 if not retry:
                     self._record(exc.code, step=step)
                     raise
@@ -396,45 +404,60 @@ def _reject_model_keys(value: Any) -> None:
 
 
 def default_transport(url: str, headers: dict[str, str], body: dict[str, Any]) -> Any:
-    """POST the body. Chat-completion envelopes are unwrapped to the JSON object.
+    """POST the body through ``dms_core.ov_chat``. Envelopes unwrap to the JSON object.
 
-    Flag off keeps the fixed 60 second cap, and a timeout stays
-    ``ao_ov_unreachable``. Flag on uses the deadline the caller passed
-    (no fixed cap) and a timeout is ``ao_ov_timeout``.
+    DMS-OV-WAIT-01: the one DMS OpenVault helper sends it, with
+    ``X-OpenVault-Max-Wait-S`` and a timeout of that wait plus
+    ``UPSTREAM_S``. It never sends without a timeout. A busy OpenVault is
+    retried there only when ``Retry-After`` fits the deadline, then it is
+    ``ao_ov_busy`` here and this client does not retry it a second time.
+
+    Flag off, a timeout stays ``ao_ov_unreachable`` and OpenVault may queue
+    for its default wait. Flag on, the queue wait is the caller deadline and
+    a timeout is ``ao_ov_timeout``.
     """
-    import httpx
+    from dms_core.ov_chat import (
+        CODE_DEADLINE,
+        CODE_UNREADABLE,
+        OvBusy,
+        OvCallError,
+        post_chat,
+        reply_content,
+    )
 
-    timeout: float | None = 60.0
-    if resilient_enabled():
-        timeout = _httpx_timeout()
+    resilient = resilient_enabled()
+    deadline = _DEADLINE.get() if resilient else None
+    if deadline is not None and deadline - time.monotonic() <= 0:
+        raise AoLlmError(REFUSE_TIMEOUT)
     try:
-        response = httpx.post(url, headers=headers, json=body, timeout=timeout)
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status in (401, 403):
+        data = post_chat(
+            body,
+            upstream_s=UPSTREAM_S,
+            deadline=deadline,
+            url=url,
+            extra_headers=headers,
+            auth=False,
+        )
+    except OvBusy as exc:
+        raise AoLlmError(REFUSE_BUSY, retry_after=exc.retry_after_s) from None
+    except OvCallError as exc:
+        if exc.status in (401, 403):
             raise AoLlmError(REFUSE_UNAUTHORIZED) from None
-        if resilient_enabled():
-            raise AoLlmError(
-                f"ao_ov_http_{status}",
-                retry_after=_retry_after_seconds(exc.response),
-            ) from None
-        raise AoLlmError(f"ao_ov_http_{status}") from None
-    except httpx.TimeoutException:
-        if resilient_enabled():
+        if exc.code == CODE_DEADLINE:
             raise AoLlmError(REFUSE_TIMEOUT) from None
-        raise AoLlmError(REFUSE_UNREACHABLE) from None
-    except httpx.HTTPError:
-        raise AoLlmError(REFUSE_UNREACHABLE) from None
-    data = response.json()
-    if isinstance(data, dict) and isinstance(data.get("choices"), list) and data["choices"]:
-        message = data["choices"][0].get("message") or {}
-        content = message.get("content")
-        if isinstance(content, str):
-            return _loads_model_json(content)
-        if isinstance(content, dict):
-            return content
-    return data
+        if exc.code == CODE_UNREADABLE:
+            raise ValueError("ao_reply_unreadable") from None
+        if exc.status is None:
+            if exc.timed_out and resilient:
+                raise AoLlmError(REFUSE_TIMEOUT) from None
+            raise AoLlmError(REFUSE_UNREACHABLE) from None
+        if resilient:
+            raise AoLlmError(f"ao_ov_http_{exc.status}", retry_after=exc.retry_after_s) from None
+        raise AoLlmError(f"ao_ov_http_{exc.status}") from None
+    content = reply_content(data)
+    if isinstance(content, str):
+        return _loads_model_json(content)
+    return content
 
 
 def _loads_model_json(content: str) -> Any:
@@ -452,17 +475,6 @@ def _loads_model_json(content: str) -> Any:
         if stripped == content:
             raise
         return json.loads(stripped)
-
-
-def _httpx_timeout() -> float | None:
-    """Seconds left on the caller deadline. None when the caller set no cap."""
-    deadline = _DEADLINE.get()
-    if deadline is None:
-        return None
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise AoLlmError(REFUSE_TIMEOUT)
-    return remaining
 
 
 def _deadline_open() -> bool:
@@ -490,6 +502,16 @@ def _wait_seconds(attempt: int, retry_after: float | None) -> float:
     if remaining <= 0:
         return 0.0
     return min(wait, remaining)
+
+
+def _retry_fits(retry_after: float | None) -> bool:
+    """False when a named Retry-After would end past the caller deadline."""
+    if retry_after is None:
+        return True
+    deadline = _DEADLINE.get()
+    if deadline is None:
+        return True
+    return max(0.0, float(retry_after)) < deadline - time.monotonic()
 
 
 def _pause(seconds: float) -> None:

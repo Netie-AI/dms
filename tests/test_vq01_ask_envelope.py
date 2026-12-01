@@ -266,9 +266,11 @@ def test_chat_ask_post_categoty_certified_oracle_ranks(
 def test_exact_categoty_pack_miss_does_not_fall_through_to_query_skill(
     minter: ManifestMinter, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Allowlisted exact phrase plus a dead submit is a named pack refusal.
+    """An exact pack phrase plus a dead submit is a named pack refusal.
 
-    query_skill must not run and must not be upgraded to L0/L1.
+    query_skill must not run and must not be upgraded to L0/L1. GOLD-LEAK-01:
+    the phrase was the graded "show top 3 categoty sales", a pack phrase only
+    because the ask path read the scoring fixture; now an in-code base metric.
     """
     cortex = _StubCortex(
         _certified_response(
@@ -282,7 +284,7 @@ def test_exact_categoty_pack_miss_does_not_fall_through_to_query_skill(
     client = _live_client(minter, monkeypatch, cortex)
     body = client.post(
         "/v1/chat/ask",
-        json={"question": "show top 3 categoty sales", "session_id": "ses_vq01_l2"},
+        json={"question": "What is total stock value by category?", "session_id": "ses_vq01_l2"},
     ).json()
 
     assert_envelope_valid(body)

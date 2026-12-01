@@ -65,10 +65,15 @@ class CreateDisabled(RuntimeError):
 
 
 class CreateProblem(ValueError):
-    """A caller or provider failure. ``code`` is the HTTP detail."""
+    """A caller or provider failure. ``code`` is the HTTP detail.
 
-    def __init__(self, code: str) -> None:
+    ``retry_after_s`` is set on ``ov_busy`` (DMS-OV-WAIT-01) so the route can
+    answer 503 with ``Retry-After`` instead of a 400.
+    """
+
+    def __init__(self, code: str, *, retry_after_s: float | None = None) -> None:
         self.code = code
+        self.retry_after_s = retry_after_s
         super().__init__(code)
 
 
@@ -497,7 +502,7 @@ def _turn(
         if exc.code == "budget_exceeded":
             _stop(session, "budget_exceeded")
             return None
-        raise CreateProblem(exc.code) from None
+        raise CreateProblem(exc.code, retry_after_s=getattr(exc, "retry_after_s", None)) from None
     _count_step(session)
     _remember(session, turn)
     if turn.tool_calls and turn.artifact is None:
@@ -557,7 +562,7 @@ def _run_tools(
         if exc.code == "budget_exceeded":
             _stop(session, "budget_exceeded")
             return None
-        raise CreateProblem(exc.code) from None
+        raise CreateProblem(exc.code, retry_after_s=getattr(exc, "retry_after_s", None)) from None
     _count_step(session)
     _remember(session, follow)
     return follow

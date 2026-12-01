@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { GovernedActions } from "@/components/GovernedActions";
 import { useApp } from "@/context/AppContext";
+import { FeedbackReviewList } from "@/components/FeedbackLoop";
 import { probeActions, type ActionProposal, type ActionsAvailability } from "@/lib/actions";
 import {
   describeApiError,
@@ -170,6 +171,7 @@ export function AmendPage({
           onChanged={reload}
         />
       )}
+      <FeedbackReviewList />
     </div>
   );
 }
