@@ -58,9 +58,9 @@ DMS_FDE_KIT=1 python scripts/fde/kits/upgrade.py \
   --engagement acme/ --phase verify --target <sha>
 ```
 
-Re-runs inspect (T5, `scripts/fde/kits/inspect.py`) and held-out accuracy
-(T4, `scripts/fde/kits/accuracy.py`) when those modules are in the tree. A
-missing module is SKIPPED. Held-out WRONG above the last accepted report is
+Re-runs inspect (K8, `scripts/fde/kits/inspection.py`) and held-out accuracy
+(K5, `scripts/fde/kits/accuracy.py`). With no DMS URL or no held-out pack they
+are SKIPPED, and a skipped re-run falls back to `upgrade.heldout_report`. Held-out WRONG above the last accepted report is
 FAIL. Point `upgrade.accepted_report` and `upgrade.heldout_report` at the
 report JSON files. Do not cut over while verify is FAIL, BLOCKED, or SKIPPED.
 
@@ -101,15 +101,20 @@ values removed.
 The operator does these steps. The kit does not run them. Prove-host
 redeploy needs a founder GO.
 
-1. Image pin. Compose builds the API from `apps/api/Dockerfile` in the
-   checkout. Check out the previous sha and recreate the api container from
-   that checkout. `deploy/helm` and `deploy/presets` are not in this
+Order matters. The previous sha does not contain the newer migration files,
+so Alembic run from that checkout cannot find the current revision and will
+not downgrade. Downgrade first, then move the code back.
+
+1. Alembic downgrade, from the current (upgraded) checkout. On the customer
+   database, during the founder window, run
+   `alembic downgrade <previous_revision>` before you check anything else
+   out. The precheck scratch round-trip is the evidence that this downgrade
+   returns to the previous revision. Take a fresh `pg_dump` first when the
+   backup named in the engagement is older than N hours.
+2. Image pin. Compose builds the API from `apps/api/Dockerfile` in the
+   checkout. Now check out the previous sha and recreate the api container
+   from that checkout. `deploy/helm` and `deploy/presets` are not in this
    repository. Do not point a rollback at those paths. See `docs/DEPLOY.md`.
-2. Alembic downgrade. On the customer database, during the founder window,
-   run `alembic downgrade <previous_revision>` from that previous sha. The
-   precheck scratch round-trip is the evidence that this downgrade returns
-   to the previous revision. Take a fresh `pg_dump` first when the backup
-   named in the engagement is older than N hours.
 3. Warehouse restore. Stop writers. Replace the DuckDB warehouse file with
    the copy named by `upgrade.warehouse_copy`. Use the copy the precheck
    marked PASS.

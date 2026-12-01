@@ -23,6 +23,11 @@ Append-only. Never edited, only added to. Newest first.
 - **UI.** The card leads with the answer, then a chart from the result shape, with See SQL, See rows, and How I checked. Steps stream on the ask SSE with a breathing dot, elapsed time, and a short land animation. `prefers-reduced-motion` turns the motion off.
 - **Stub 52.** `grade52 --main` at `0294d87`. Off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. On: correct=0 wrong=0 reconfirm=52 ai=0 rule=0. The stub insights have no `query_sql`, so nothing is served. WRONG stays 0. Not PASS.
 - **Rebase.** Calls `run_floor` when that module is present, and `big_schema.schema_for_ask` when that module is present. Neither file is edited here.
+## 2026-11-30 - BIG-SCHEMA-01: index reads on its own connection
+
+- **Index.** The schema index reads on a serving lease from the lake registry, as before. A raw read-only connection beside the lake made DuckDB refuse an ingest's read-write open (`different configuration`) instead of letting it wait. The CI `No open result set` came from test teardown: `close_lakes` zeroed the lease count while an index thread from the last test still held a lease, so the parent closed under the next test's cursor. The fixture now stops index builds around `close_lakes`.
+- **Lease.** A serving `fetchone`, and an `EXPLAIN` that is not fetched, do not hold a lock across the next cursor. Tests stop the index before they drop the parent.
+- **Check.** `test_second_serving_cursor_returns_after_fetchone`, `test_index_read_lets_a_waiting_ingest_through`.
 
 ## 2026-11-30 - BIG-SCHEMA-01: dialect name and measure-only prompts
 
@@ -35,6 +40,72 @@ Append-only. Never edited, only added to. Newest first.
 - **Empty schema.** The ranker's 480-token cap turned a fitted Harborline prompt into a header-only SCHEMA once table descriptions were appended (`schema_context.py` pack). The default ask now reruns at one eighth of the OpenVault context window, or 4000 when OpenVault has not named one, capped at 8000. Names, then key columns, are kept before a prompt can go to zero tables.
 - **Measured.** Harborline late/stock/region before: 6 tokens, recall 0. After: 1934/2230/2037 tokens, recall 1/1, 1/1, 2/2. 300-table ranker before: 2 tokens, recall 0/3. After: 1259 tokens, recall 3/3. Slice vs full catalog: 277 vs 15611. Stub 52 `--main` at `9ca11fe`, flag off and on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. Not PASS.
 - **Not behind the flag.** The no-empty pack runs with `DMS_BIG_SCHEMA` off. It changes only a prompt that used to be a header-only SCHEMA. On the 50-table Harborline lake (`seed_company.py --scale small`, connector descriptions added) main sent 6 tokens; the merge names tables at the default, 480, and 40 tokens. The AI floor keeps its 4000 budget. The direct floor sends its top table when one table is wider than the budget.
+## 2026-12-01 - FDE-KIT-FIX-01: inspect and accuracy kits, kit.py runs the engagement kits
+
+- **Bug.** `kit.py survey|connect|scan|budget|upgrade` wrote "not registered" SKIPPED reports although each module was in the tree, and `kit.py list` said the same. `upgrade --phase verify` could never PASS because K9.10 (inspect) and K9.11 (held-out re-run) had no module to call.
+- **Fix.** `kit.py` hands each engagement verb to that module's own `main`. `list` prints their checks. `scripts/fde/kits/inspection.py` (verb `inspect`, K8) reads one DMS `/health` and checks a persistent Postgres control plane, Cortex contract routes and JWKS, the contract pin, OpenVault signing keys, and demo fallback off. `scripts/fde/kits/accuracy.py` (K5) asks the held-out pack on `POST /v1/chat/ask` and grades with `judge_live` from `scripts/verify/fde_scenarios.py`. The report keeps question ids and verdicts only.
+- **Also.** In verify, a re-run with no WRONG count falls back to `upgrade.heldout_report`. Budget K7.04 skips an accuracy report whose cost is `unmeasured`, so a 0.0 placeholder is not read as a cost. The file is `inspection.py` because `inspect.py` replaced the standard library for every kit run as a script, which broke the scan kit. A test now refuses a kit module named like a stdlib module.
+- **Live.** `kit.py inspect` against the laptop DMS (:8090): five PASS, K8.02 FAIL (in-memory Spaces, no `DATABASE_URL`). That is the expected verdict for that stack. Accuracy was not run live.
+- **Flags.** `DMS_FDE_KIT` only. No product flag, ask-path or model change.
+
+## 2026-12-01 - DR-0012: DMS is a governed harness; prompt guide; FDE agent kit
+
+- **Frame.** Founder direction recorded in `docs/decisions/0012-dms-is-a-governed-harness.md`: the model reasons and writes the SQL and the answer; DMS builds context, prompts, tools, limits, the judge and the surfaces. CLAUDE.md gains a "Product frame" section and rule 15 is reworded to match. `handoff/RULES.md`, `.cursorrules` and `.cursor/agents/` carry the same frame. Appendix A inventories the hand-built mechanisms still on by default at `d7fcee1`. Q1 to Q4 are open for the founder. PRD ledger row F-TBD-19 is proposed.
+- **Prompt guide.** `docs/PROMPT_GUIDE.md`: the shape, wording, request settings, tools, judge, skills and measurement for every DMS prompt, with a review checklist, sourced from Anthropic's official docs.
+- **FDE.** `docs/fde/README.md` and the Claude Code project skills `.claude/skills/fde-deploy` and `.claude/skills/fde-ontologise`. They drive the existing kit and routes and stop at every human gate.
+- **Code.** None. No flag, no default, no route changed. Stub 52 not run (docs only). Not PASS.
+
+## 2026-12-01 - JUDGE-ASK-01: the judge fixes what it can and asks only about meaning
+
+- **Seen live** (laptop, main 960ee67a, `DMS_QUALIFIER_AI=1`): for "Which location has the fewest transactions?" the verifier asked the user how ties should be handled, a fix DMS can make itself. A filter value that matched nothing told the user "a cited filter value is not in the granted column".
+- **Prompt.** If the SQL can be fixed without the user (ties, sort order, NULLs, duplicates, units, a wrong column or join), the verdict is `not_honored` with the fix in `sql_fragment`, so the one repair runs. When rows tie, the fix returns every tied row. `unsure`, which asks the user, is only for unclear business meaning. Live: the tie requirement came back `not_honored` with a fix.
+- **Reason text.** A filter value that is not stored names the column ("a filter value is not stored in shipments.site"). The value itself is still not echoed (`test_hallucinated_literal_is_not_served`).
+- **Tests.** `test_qualifier_ai_literals_01` asserts the column-named reason on the envelope. The prompt has no unit test; the live trace is the evidence.
+
+## 2026-11-30 - PII-DECIMAL-01: a decimal figure in the answer is never masked as an account
+
+- **Bug.** Live on the laptop stack, "What share of all transactions were outbound?" was served as `outbound_share_pct=40.DMSMASK_account_01`. The free-text digit-run rule (`_DIGIT_RUN`, 10 to 16 digits, Luhn) read the 13 digits after the decimal point of `40.1119776044791` as a card number. About one long decimal in ten passes Luhn, so served figures were corrupted at random.
+- **Fix.** `_DIGIT_RUN` skips digits that sit on either side of a decimal point (`(?<!\d\.)`, `(?!\.\d)`). A card number in prose, including one that ends a sentence, is still masked.
+- **Tests.** `tests/test_pii_decimal_01.py` on the served envelope (`build_answer_envelope`): the live figure and a Luhn-valid 10-digit integer part stay visible (both fail on the old pattern); card numbers in prose stay masked. The five existing PII suites pass (80).
+
+## 2026-11-30 - QUALIFIER-AI-RANGE-01: the stored-value check reads equality filters from the SQL
+
+- **Bug 1.** With `DMS_QUALIFIER_AI=1`, every filter value the verifier cited had to be a stored value of its column. A date range has none, so correct "June 2026" SQL (`timestamp >= '2026-06-01' AND timestamp < '2026-07-01'`, or `EXTRACT(MONTH FROM timestamp) = 6`) was refused as "a cited filter value is not in the granted column", after Claude had judged it honored. Seen live on the laptop stack.
+- **Bug 2 (rule 12).** The check looked up the value the verifier cited, not the value in the SQL. A verifier that cited `KL` let `site = 'Kuala Lumpur'`, which matches nothing, be served with a green badge.
+- **Fix.** The values looked up are the ones the SQL compares the cited column to with `=` or `IN` (sqlglot). A range, LIKE, or function filter is not looked up. If the SQL does not parse, the cited value is looked up as before. The verifier prompt now asks the user only about business meaning, never how values are stored.
+- **Tests.** `tests/test_qualifier_ai_literals_01.py` through `_submit_validated`, asserted on the envelope (badge, rows, text): a range and an EXTRACT filter serve; a stored equality value serves; an unstored `=` or `IN` value is not served even when the verifier cites a stored one. On the old code 4 of 5 fail. `test_qualifier_ai_01` still passes.
+- **Live (laptop, Claude Opus as verifier, in-process on this branch plus OV-ROLES-01):** "total outbound quantity in June 2026" now serves; "SKUs moved through WH-A" no longer serves 0 (the SQL filtered `location_id = 'WH-A'`; the check sent it back, the repair joined `locations.location_code`, then the verifier asked one business question).
+
+## 2026-11-30 - OV-ROLES-01: every role DMS sends is one OpenVault routes
+
+- **Bug.** OpenVault answers 422 `openvault_unknown_role` for any role outside `sql`, `tool`, `reason`, `summarize`, `grain`, `ontology`, before a model runs. Three DMS callers sent roles it never had. `qualifier_ai` (BIRD-QUALIFIER-AI-01, `DMS_QUALIFIER_AI=1`) sent `sql_verify`, so the verifier never reached a model and every candidate became a reconfirm. `space_knowledge` sent `rank`, so model ranking never ran. The Create app harness defaulted to `create`. Probed on the laptop OpenVault: `sql_verify` 422, `reason` 200 served by Claude.
+- **Fix.** `qualifier_ai` and the Create app harness default use `reason`, the role the other judges (`compile_honour`, `shape_check`) and `create_generator` use. `space_knowledge` uses `summarize`. No flag default changes.
+- **Tests.** `tests/test_ov_roles_01.py` scans `packages/` for role constants and `*_OV_ROLE` env defaults and checks each against `_OV_ROLES` in `dms_core.create_generator` (fails on the old names: 4 failed). `test_qualifier_ai_01` and `test_create_app_01` now pin `reason`.
+- **Not in this change.** Whether `DMS_QUALIFIER_AI` should default on is a measurement and founder question (AMEND-F-TBD-19), not this fix.
+
+## 2026-11-30 - ASK-ENGINE-LAKE-01: check model SQL on the lake Cortex runs it on
+
+- **Bug.** With no lake passed in (the live app), the generative ask ran EXPLAIN, the grant columns and the ontology load on `DMS_WAREHOUSE_DB`, the DMS fixture that `ensure_demo_warehouse` reseeds on every start. Cortex runs the SQL on `CORTEX_WAREHOUSE_DB`. When the two files differ (live laptop: Cortex `packs/dms` lake has `transactions.timestamp` and `locations.location_name`, the fixture has `ts` and `name`), correct Claude SQL was refused as `validate:explain:BinderException` and the customer saw the generic "cannot certify" sentence.
+- **Fix.** `DMS_ASK_ENGINE_LAKE` default off, digit 1 only. On, an operator-set `CORTEX_WAREHOUSE_DB` that exists is the lake the generative ask checks. Off, or with no engine file, it is the fixture as before. Reads stay on the read-only serving cursor.
+- **Tests.** `tests/test_ask_engine_lake_01.py`: flag off refuses engine SQL and submits nothing; flag on serves the engine rows with the figure in the text (fails with the old call site); only `1` turns it on; a missing engine file keeps the fixture.
+- **Not in this change.** The time-qualifier honour check still refuses `timestamp >= '2026-06-01' AND timestamp < '2026-07-01'` for "June 2026" (`unhonored_qualifier:time_filter=month=june`). Cortex's `packs/dms` ontology and DMS's `ensure_demo_warehouse` still describe different columns.
+
+## 2026-11-30 - DMS-CREATE-APP-01: data server binds a host address
+
+- **Listen.** The judge data server binds the bridge gateway only when that address is local. On Docker Desktop the gateway is inside the VM, so the listen falls back to `0.0.0.0`. The sidecar still dials `host.docker.internal`. `DMS_CREATE_APP` stays off. Not PASS.
+
+## 2026-11-30 - DMS-CREATE-APP-01: review fix round (Claude)
+
+- **Timeout.** The app container is named, and the judge removes it before the sidecar and the network. Killing the `docker run` client on a timeout had left a model-written loop running, and the network could not be removed.
+- **Not verified live.** No container runtime ran on the review laptop. On Docker Desktop (Windows, macOS) the bridge gateway is not a host address, so the judge fails closed with `runtime_missing`. `DMS_CREATE_APP` stays off. Not PASS.
+
+## 2026-11-28 - DMS-CREATE-APP-01: runnable data apps
+
+- **Flag.** `DMS_CREATE_APP` defaults off. Only the digit 1 turns the app routes on. `DMS_CREATE_APP_SALESFORCE` is a separate digit-1 flag.
+- **Contract.** The provider returns a `dms.app/1` bundle. The backend reads through a generated DMS data client. Grants, schema names, and column types go to the model. Cell values and raw credentials do not.
+- **Actions.** Confirm is a user route. Dry-run does not apply. Writeback uses the existing action framework when `DMS_ACTIONS=1`. Salesforce credentials come from the secrets port. The ontology connector is an unwired slot.
+- **Chain.** A next step starts a doc, slides, or a Cursor research prompt. Context is a reference. A wider grant is refused. When `DMS_CREATE_CONTEXT` is on, the app uses `pack_sources` and `layout_blocks` from that hook.
+- **Run.** The backend runs in a container with no host mounts, as a non-root user, on an internal network whose only peer is the DMS data proxy. No container runtime fails closed. The judge does not run generated code on the host. `SYSTEMROOT` is kept when the host set it. Live cost is summed. There is no per-run USD stop.
 
 ## 2026-11-30 - DMS-SKILLS-01: review fix round (Claude)
 

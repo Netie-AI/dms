@@ -2,7 +2,7 @@
 
 On, named_filter, time_filter, time_grain, ungrounded_qualifier, and
 rank_window checks only produce notes. Every candidate is sent to OpenVault
-role ``sql_verify``, notes or not. The call judges the SQL against the
+role ``reason``, notes or not. The call judges the SQL against the
 question, the steward hint, the schema, EXPLAIN, and a LIMITed probe.
 Not honored repairs once. Unsure reconfirms. No key, an error, an empty
 reply, or 402/429 after OpenVault's own ladder is unsure, then a typed
@@ -27,7 +27,8 @@ from sqlglot import exp, parse_one
 from dms_executor.demo_warehouse import SERVING_DIALECT
 
 QUALIFIER_AI_ENV = "DMS_QUALIFIER_AI"
-ROLE_ALIAS = "sql_verify"
+#: OV-ROLES-01: one of OpenVault's ROUTE_ROLES. ``sql_verify`` was refused with 422.
+ROLE_ALIAS = "reason"
 SCHEMA_NAME = "QualifierVerifyReply"
 NOTE_KINDS = frozenset({"named_filter", "time_filter", "time_grain", "rank_window"})
 _PROBE_LIMIT = 5
@@ -54,8 +55,15 @@ _SYSTEM = (
     "and sql_fragment to the SQL that honors it, or null. "
     "When a requirement is a filter value, set column to table.column "
     "and literal to the value the SQL filters on. "
-    "If you are not sure, verdict is unsure and suggested_question is "
-    "a concrete question the user can confirm. "
+    "If the SQL can be fixed without asking the user, verdict is not_honored "
+    "and sql_fragment is the fix. That covers ties, sort order, NULLs, "
+    "duplicates, units, and a wrong column or join. When rows tie, the fix "
+    "returns every tied row. "
+    "Use unsure only when the business meaning of the question is unclear. "
+    "Then suggested_question is one short question the user can confirm. "
+    "Ask the user only what the question means for the business. "
+    "Never ask how values are stored: the schema and the sample show that, "
+    "and every cited value is checked against its column. "
     "Reply with one JSON object and nothing else. "
     "Keys are requirements and suggested_question. "
     "Do not name a model or a provider."
@@ -208,7 +216,7 @@ def request_body(
     sample_rows: Sequence[Mapping[str, Any]],
     notes: Sequence[str],
 ) -> dict[str, Any]:
-    """OpenVault body. Role ``sql_verify``. No model id and no ``strict``."""
+    """OpenVault body. Role ``reason``. No model id and no ``strict``."""
     user = {
         "question": asked if isinstance(asked, str) else "",
         "hint": hint if isinstance(hint, str) else "",
@@ -265,7 +273,7 @@ def review_candidate(
             notes.append(note)
     fn = transport if transport is not None else _TRANSPORT.get()
     fixer = repair if repair is not None else _REPAIR.get()
-    # Flag on: sql_verify runs on every candidate. Missing key, transport
+    # Flag on: the verifier runs on every candidate. Missing key, transport
     # error, empty reply, and 402/429 are unsure. They do not serve.
     try:
         probed = _probe(sql, warehouse)
@@ -287,6 +295,7 @@ def review_candidate(
         parsed = _unsure("verifier_unavailable")
     parsed["requirements"] = _probe_literals(
         list(parsed.get("requirements") or []),
+        sql=sql,
         schema=_schema(sql, warehouse, grantable),
         warehouse=warehouse,
         grantable=grantable,
@@ -683,11 +692,21 @@ def _probe_literals(
     schema: Sequence[Mapping[str, Any]],
     warehouse: Path | None,
     grantable: set[str] | None,
+    sql: str | None = None,
 ) -> list[dict[str, Any]]:
+    """Each honored filter value the SQL tests with ``=`` or ``IN`` must be stored.
+
+    The values come from the SQL itself, so a range, LIKE, or function filter
+    (``timestamp >= '2026-06-01'``, ``EXTRACT(MONTH FROM ts) = 6``) has no
+    single stored value and is not looked up. When the SQL does not parse,
+    the value the verifier cited is looked up, as before.
+    """
     if warehouse is None or not Path(warehouse).is_file():
         out: list[dict[str, Any]] = []
         for item in requirements:
-            if item.get("literal") is not None and item.get("verdict") == "honored":
+            literal = item.get("literal")
+            stored = _equality_literals(sql, str(item.get("column") or ""))
+            if literal is not None and item.get("verdict") == "honored" and stored != []:
                 out.append(_missing_literal(item))
             else:
                 out.append(item)
@@ -702,7 +721,13 @@ def _probe_literals(
             if item.get("verdict") != "honored" or not isinstance(literal, str):
                 checked.append(item)
                 continue
-            if _literal_in_column(con, schema, str(item.get("column") or ""), literal, grantable):
+            column = str(item.get("column") or "")
+            stored = _equality_literals(sql, column)
+            if stored == []:
+                checked.append(item)
+                continue
+            wanted = [literal] if stored is None else stored
+            if all(_literal_in_column(con, schema, column, value, grantable) for value in wanted):
                 checked.append(item)
             else:
                 checked.append(_missing_literal(item))
@@ -711,10 +736,49 @@ def _probe_literals(
         con.close()
 
 
+def _equality_literals(sql: str | None, column: str) -> list[str] | None:
+    """Values the SQL compares ``column`` to with ``=`` or ``IN``.
+
+    None when there is no SQL or it does not parse. An empty list means the
+    SQL filters that column some other way, or not at all.
+    """
+    name = column.strip().rsplit(".", 1)[-1].strip('"').lower()
+    if not isinstance(sql, str) or not sql.strip() or not name:
+        return None
+    try:
+        tree = parse_one(sql, read=SERVING_DIALECT)
+    except Exception:
+        return None
+
+    def _is_column(node: Any) -> bool:
+        return isinstance(node, exp.Column) and node.name.lower() == name
+
+    found: list[str] = []
+    for node in tree.find_all(exp.EQ):
+        left, right = node.this, node.expression
+        if _is_column(left) and isinstance(right, exp.Literal):
+            found.append(str(right.this))
+        elif _is_column(right) and isinstance(left, exp.Literal):
+            found.append(str(left.this))
+    for member in tree.find_all(exp.In):
+        if _is_column(member.this):
+            found.extend(str(v.this) for v in member.expressions if isinstance(v, exp.Literal))
+    return found
+
+
 def _missing_literal(item: Mapping[str, Any]) -> dict[str, Any]:
-    """A cited value that is not in the granted column cannot pass."""
+    """A filter value that is not stored in its granted column cannot pass.
+
+    The requirement names the column, so the repair knows where to look and
+    the user reads why no figure was given. The value itself is not echoed.
+    """
+    column = str(item.get("column") or "").strip()
+    if column:
+        text = f"a filter value is not stored in {column}"
+    else:
+        text = "a filter value is not stored in its column"
     return {
-        "requirement": "a cited filter value is not in the granted column",
+        "requirement": text,
         "verdict": "not_honored",
         "sql_fragment": item.get("sql_fragment"),
         "column": item.get("column"),

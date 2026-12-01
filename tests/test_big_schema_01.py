@@ -9,6 +9,7 @@ database. WRONG stays 0 because this flag does not serve a rule lane.
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -694,6 +695,85 @@ def test_wide_duckdb_direct_floor_schema_is_never_empty(harborline_db: Path) -> 
     assert len(picked) == 1
     assert tight.strip()
     assert picked[0] in tight
+
+
+def test_second_serving_cursor_returns_after_fetchone(tmp_path: Path) -> None:
+    """A one-row fetchone, and an unfetched EXPLAIN, must not block the next read."""
+    import duckdb
+    from dms_executor.demo_warehouse import connect_serving
+
+    db_path = tmp_path / "serving.duckdb"
+    con = duckdb.connect(str(db_path))
+    con.execute("create table t as select * from range(5) r(x)")
+    con.close()
+    done: list[str] = []
+
+    def _run() -> None:
+        first = connect_serving(db_path)
+        try:
+            assert first.execute("select count(*) from t").fetchone() == (5,)
+            second = connect_serving(db_path)
+            try:
+                assert second.execute("select 1").fetchone() == (1,)
+            finally:
+                second.close()
+            first.execute("EXPLAIN select * from t")
+            third = connect_serving(db_path)
+            try:
+                assert third.execute("select 1").fetchone() == (1,)
+            finally:
+                third.close()
+        finally:
+            first.close()
+        done.append("ok")
+
+    worker = threading.Thread(target=_run, daemon=True)
+    worker.start()
+    worker.join(10)
+    assert not worker.is_alive()
+    assert done == ["ok"]
+
+
+def test_index_read_lets_a_waiting_ingest_through(tmp_path: Path) -> None:
+    """The index reads on a registry lease, so an ingest waits for it, then writes.
+
+    A raw ``duckdb.connect`` beside the lake would make DuckDB refuse the
+    ingest's read-write open instead of letting it wait.
+    """
+    import duckdb
+    from dms_executor.demo_warehouse import connect_file
+    from dms_executor.schema_context import _open_index_read
+
+    db_path = tmp_path / "ingest.duckdb"
+    con = duckdb.connect(str(db_path))
+    con.execute("create table t as select * from range(3) r(x)")
+    con.close()
+    errors: list[BaseException] = []
+
+    def _ingest() -> None:
+        try:
+            with connect_file(db_path) as w:
+                w.execute("insert into t values (99)")
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    idx = _open_index_read(db_path)
+    try:
+        assert idx.execute("select count(*) from t").fetchone() == (3,)
+        writer = threading.Thread(target=_ingest, daemon=True)
+        writer.start()
+        writer.join(0.3)
+        assert writer.is_alive(), errors
+    finally:
+        idx.close()
+    writer.join(10)
+    assert not writer.is_alive()
+    assert errors == []
+    check = duckdb.connect(str(db_path), read_only=True)
+    try:
+        assert check.execute("select count(*) from t").fetchone() == (4,)
+    finally:
+        check.close()
 
 
 @pytest.mark.parametrize("big", ["", "1"])
