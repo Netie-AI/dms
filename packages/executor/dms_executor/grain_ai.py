@@ -79,6 +79,8 @@ API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
 API_KEY_PREFIX = "ov_"
 URL_ENV = "OPENVAULT_URL"
 CHAT_PATH = "/v1/chat/completions"
+#: Model seconds once OpenVault has a slot. The queue wait is the ask deadline.
+UPSTREAM_S = 60.0
 
 REFUSE_KEY_MISSING = "ov_api_key_missing"
 REFUSE_UNAUTHORIZED = "ov_unauthorized"
@@ -104,8 +106,9 @@ _TRANSPORT: ContextVar[Transport | None] = ContextVar("dms_grain_ai_transport", 
 class GrainCallError(RuntimeError):
     """The reading could not be sent. The message is a code, never a token."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, retry_after_s: float | None = None) -> None:
         self.code = code
+        self.retry_after_s = retry_after_s
         super().__init__(code)
 
 
@@ -223,7 +226,13 @@ def map_question_to_grains(
         )
     except GrainCallError as exc:
         # A refused or failed call stops the readings. It is not model doubt.
-        return _refused(question, exc.code, space_id=space_id, session_id=session_id)
+        return _refused(
+            question,
+            exc.code,
+            space_id=space_id,
+            session_id=session_id,
+            retry_after_s=exc.retry_after_s,
+        )
     if first is None or second is None:
         return _reconfirm(question, WHY_LOW, space_id=space_id, session_id=session_id)
     if set(first["grains"]) != set(second["grains"]):
@@ -265,6 +274,7 @@ def _refused(
     *,
     space_id: str | None,
     session_id: str | None,
+    retry_after_s: float | None = None,
 ) -> dict[str, Any]:
     """Named ABSTAIN for a call that was not made or was refused. No rows.
 
@@ -272,12 +282,17 @@ def _refused(
     mapped dict as the envelope only when it carries that key; any other dict
     is read as grains. The key holds no offer: this is not a reconfirm.
     """
+    from dms_core.ov_chat import CODE_BUSY, busy_reason, busy_text
+
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import assert_envelope_valid
 
     text = _REFUSAL_TEXT.get(code) or (
         f"I could not read this question's grains: the model call failed ({code}). Nothing was run."
     )
+    if code == CODE_BUSY:
+        text = busy_text(retry_after_s)
+        code = busy_reason(retry_after_s)
     env = build_abstain(
         reason=code,
         question=question,
@@ -442,38 +457,24 @@ def endpoint_url() -> str:
 
 
 def default_transport(body: dict[str, Any]) -> Any:
-    """POST the body. Chat-completion envelopes unwrap to the JSON object.
+    """POST the body through ``dms_core.ov_chat``. Envelopes unwrap to the JSON object.
 
     No ``ov_`` key raises before anything is sent. 401/403 is
-    ``ov_unauthorized``; a host that cannot be reached is ``ov_unreachable``.
+    ``ov_unauthorized``; a host that cannot be reached is ``ov_unreachable``;
+    a busy OpenVault is ``ov_busy`` with its retry seconds (DMS-OV-WAIT-01).
     The code never carries the key.
     """
-    import httpx
+    from dms_core.ov_chat import OvCallError, post_chat, reply_content
 
     url = endpoint_url()
     key = load_api_key()
     if not key:
         raise GrainCallError(REFUSE_KEY_MISSING)
-    headers = {
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-    }
     try:
-        response = httpx.post(url, headers=headers, json=body, timeout=60.0)
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status in (401, 403):
-            raise GrainCallError(REFUSE_UNAUTHORIZED) from None
-        raise GrainCallError(f"ov_http_{status}") from None
-    except httpx.HTTPError:
-        raise GrainCallError(REFUSE_UNREACHABLE) from None
-    data = response.json()
-    if isinstance(data, dict) and isinstance(data.get("choices"), list) and data["choices"]:
-        message = data["choices"][0].get("message") or {}
-        content = message.get("content")
-        if isinstance(content, str):
-            return json.loads(content)
-        if isinstance(content, dict):
-            return content
-    return data
+        data = post_chat(body, upstream_s=UPSTREAM_S, api_key=key, url=url)
+    except OvCallError as exc:
+        raise GrainCallError(exc.code, retry_after_s=exc.retry_after_s) from None
+    content = reply_content(data)
+    if isinstance(content, str):
+        return json.loads(content)
+    return content

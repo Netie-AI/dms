@@ -10,6 +10,7 @@ the caller key and a role string. DMS does not name a model.
 from __future__ import annotations
 
 import json
+import math
 import os
 from typing import Any
 
@@ -169,6 +170,17 @@ def _frame(event: dict[str, Any]) -> bytes:
     return ("data: " + json.dumps(event, default=str) + "\n\n").encode()
 
 
+def _busy(retry_after_s: float | None) -> HTTPException:
+    """503 ``ov_busy`` with ``Retry-After`` when OpenVault named a wait.
+
+    The detail stays a code string like every other Create refusal.
+    """
+    headers: dict[str, str] | None = None
+    if retry_after_s is not None:
+        headers = {"Retry-After": str(max(1, math.ceil(retry_after_s)))}
+    return HTTPException(status_code=503, detail="ov_busy", headers=headers)
+
+
 def _http(exc: BaseException) -> HTTPException:
     name = type(exc).__name__
     if name == "CreateDisabled":
@@ -177,6 +189,9 @@ def _http(exc: BaseException) -> HTTPException:
         code = exc.args[0]
         if code == "context_forbidden":
             return HTTPException(status_code=403, detail=code)
+        if code == "ov_busy":
+            # DMS-OV-WAIT-01: busy is not a caller error and not unreachable.
+            return _busy(getattr(exc, "retry_after_s", None))
         return HTTPException(status_code=400, detail=code)
     if name == "CreateError" and exc.args and isinstance(exc.args[0], str):
         return HTTPException(status_code=400, detail=exc.args[0])

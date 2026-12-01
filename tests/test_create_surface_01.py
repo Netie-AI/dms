@@ -1115,13 +1115,18 @@ def test_ov_timeout_is_240(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def post(*_args: Any, **kwargs: Any) -> Any:
         seen["timeout"] = kwargs.get("timeout")
+        seen["wait"] = kwargs["headers"]["X-OpenVault-Max-Wait-S"]
         raise httpx.ConnectError("down")
 
     monkeypatch.setattr(httpx, "post", post)
     with pytest.raises(GeneratorError) as exc:
         default_transport({"role": "reason", "messages": []}, "ov_test_key_xx")
     assert exc.value.code == "ov_unreachable"
-    assert seen["timeout"] == 240.0
+    # DMS-OV-WAIT-01: 240 s is the model budget once OpenVault has a slot.
+    # The timeout adds the queue wait OpenVault was told it may use.
+    timeout = seen["timeout"]
+    assert isinstance(timeout, httpx.Timeout)
+    assert timeout.read == float(seen["wait"]) + 240.0
     assert transport_timeout() == 240.0
 
 

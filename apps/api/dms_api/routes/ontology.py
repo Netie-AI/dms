@@ -190,6 +190,42 @@ def ontology_advice(
     return fde_advice(space_id=space, audit_store=audit)
 
 
+@router.get("/data/jobs")
+def ontology_draft_job(
+    settings: SettingsDep,
+    cortex: CortexDep,
+    space_id: str | None = None,
+    job_id: str | None = None,
+) -> dict[str, Any]:
+    """ONTO-AUTODRAFT-01: the draft job a landing queued, by Space or by id.
+
+    ``DMS_AUTO_ONTO`` off is 404. Steward only. Read-only. ``status`` is
+    ``queued``, ``running``, ``proposed``, ``refused`` or ``failed`` (with a
+    named ``reason``); ``served`` is always false. The drafted items are read
+    with ``/data/diff``.
+    """
+    if os.environ.get("DMS_AUTO_ONTO", "").strip() != "1":
+        raise HTTPException(status_code=404, detail="auto_onto_off")
+    space = (space_id or "").strip()
+    jid = (job_id or "").strip()
+    if not space and not jid:
+        raise HTTPException(status_code=400, detail="space_id_or_job_id_required")
+    _require_steward(settings)
+    decision = compliance_gate(
+        action="ontology.draft_job",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.draft_job", "space_id": space},
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
+    from dms_api.wiring import auto_onto_status
+
+    found = auto_onto_status(space_id=space or None, job_id=jid or None)
+    if found is None:
+        raise HTTPException(status_code=404, detail="no_draft_job")
+    return found
+
+
 @router.get("/data/diff")
 def diff_ontology_data(
     settings: SettingsDep,

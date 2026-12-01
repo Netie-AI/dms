@@ -2,12 +2,29 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - DMS-OV-WAIT-01: one OpenVault client with deadlines, Retry-After and bounded threads
+
+- **Why.** OpenVault will queue requests when the shared provider accounts are busy (Netie-AI/OpenVault#201). Before this, two DMS model calls had no timeout at all, the AI floor retried a 429 four times with no wait, a busy OpenVault was reported as unreachable (Ready) or as HTTP 400 (Studio Create), and every refused ask started a new gap-drain thread.
+- **One helper.** `dms_core/ov_chat.py` `post_chat` is the `ao_vendor` resilient transport moved down to `dms_core`, not a third client. It sends `X-OpenVault-Max-Wait-S` (whole seconds left on the ask deadline, else 120), uses a timeout of that wait plus the call site's upstream budget with a 5 s connect, reads `error.type`, `limited_by` and `Retry-After`, retries a 429 or parked 503 only when `Retry-After` plus 0-20% jitter fits the time left (at most 2 retries), and never retries 400, 401, 402, 403 or 422. A 402 `openvault_ask_budget_exceeded` is a typed budget stop. `X-OV-Ask-Id`, `X-OV-Ask-Budget-Usd` and `X-OV-Escalate` go out only when a caller passes them.
+- **Call sites.** grain_ai, qualifier_ai, shape_check, chart_spec, join_repair, ai_floor_direct, create_generator, ready_flow and `ao_vendor` ov_client all send through it, each with its own `role` unchanged. The ask binds its deadline for every call. Busy is `ov_busy` with retry seconds: the AI floor and grain abstain and the qualifier reconfirms with "The AI service is busy, retry in N s.", Ready answers 503 `ov_busy` with `Retry-After`, Studio Create answers 503 `ov_busy` with `Retry-After`. The AI floor stops on busy instead of spending its next attempt.
+- **Threads.** onto_gap drains on two fixed daemon threads with a 64-entry queue. `ao_vendor` description workers keep the bound client and deadline. The AO compile route always has a total deadline (300 s default) and never sleeps past it.
+- **Cortex leg.** The Insights generate post carries `X-Deadline-Ms` with the ask's remaining time. Forwarding it to OpenVault is Netie-AI/Cortex#496.
+- **Wait cap.** The `X-OpenVault-Max-Wait-S` header never exceeds 120 s (OpenVault's own clamp), and one send never runs past the caller's deadline plus the upstream budget. `ai_floor_direct` now needs an `ov_` key, as every other call site does.
+- **Tests.** `tests/test_ov_wait_01.py`. No flag. Stub 52 not run. Not PASS.
+
 ## 2026-12-01 - FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules (dms#639)
 
 - **Bug.** `_PREDICTIVE` (demo_ask) and `_FORECAST_ASK` (envelope) are word rules. "Shipments per expected arrival month" read as a forecast because of "expected", so sp087, sp089 and sp090 abstained (172 pack at 77fcad37).
 - **Change.** `DMS_AI_INTENT=1` (digit 1 only, default off): one OpenVault call, role `reason`, reads the question with the granted tables' column names (no cells) and returns a typed verdict `{kind: history|forecast|what_if|diagnose|vague, measure, grain, horizon, tables, history_question}`. Only forecast and what_if are forward. A forward verdict gets an honest reply that names the closest history question as a reconfirm, and no figure, until the forecast tool lands. A verdict naming an ungranted table refuses. A missing or invalid verdict falls through to the word rules unchanged. The verdict is cached for the turn, so the envelope's history-pad check reads it without a second call.
 - **Hook.** New modules `loop_call.py` (one typed OpenVault call, shared by the loop steps), `ask_intent.py`, `ask_loop.py` (`loop_turn`, the single call site in `Executor.live_ask`, wraps the live ask). `_is_predictive` and `_forecast_history_pad` consult the verdict first; no new word-rule site.
 - **Tests.** `tests/test_forecast_intent_01.py` with a fake OpenVault: the regexes are replaced by raising stubs and never run when a verdict exists; the forecast reply, the ungranted refusal and the history path (rows served from AI SQL) are asserted on the envelope text and rows, including through `POST /v1/chat/ask`. Flag off sends nothing.
+
+## 2026-12-01 - JUDGE-FIXED-SQL-01: the verifier's corrected SQL runs without a second generate call
+
+- **Bug.** Live on the laptop stack, "Which SKU had the highest outbound cost?" took 90 s and was not served. Claude, as verifier, found the SQL dropped tied SKUs and wrote the fix, but DMS ignored it and asked the generator for new SQL: a second 30 to 60 s call that ran past the deadline. The buyer got their own question back as the "closest answerable question".
+- **Fix.** The verifier returns `fixed_sql`, the complete corrected SELECT. DMS tries it first. It passes the same structural and grant checks as any candidate, then a second verdict, before it runs. The generator repair runs only when the verifier gave no fix, or when its fix fails those checks.
+- **Tests.** `tests/test_judge_fixed_sql_01.py` through `_submit_validated`, asserted on the envelope: the fix is served with every tied row and no generate call; a fix that reads an ungranted table never runs; a fix the second verdict rejects is not served; no fix falls back to the generator. The first fails on the old code. The 33 existing qualifier tests pass.
+- **Live (laptop, Claude Opus via OpenVault role `reason`).** On the tie-dropping SQL the verifier wrote the fix in 9.5 s and approved it in 6.1 s; the served SQL returns every tied SKU and excludes empty SKUs.
 
 ## 2026-12-01 - ACT-03: governed actions on AmendPage, rebuilt on main 22066571 (#489)
 
@@ -24,6 +41,24 @@ Append-only. Never edited, only added to. Newest first.
 - **Value link.** Distinct values and ranges come only from positively cleared columns; a dob or salary range is not read. The profile cache is keyed by file, grants, and dialect, so a narrower Space never sees another Space's values. The tie flag is per ask.
 - **Learned memory.** A Yes binds the exact question, the intent, and the asker. One intent re-runs live. Two intents pick no SQL: both reach the model as examples. A Fix must come from the answer's Space and its rows go through the fail-closed mask. The Yes and Fix routes call `compliance_gate` in the route body; the helper failed the boundary invariant. In-process store only.
 - **Measured.** Scripted delta only (`scripts/verify/accuracy_levers_delta.py`), not a live model. Stub 52 not remeasured on the merge. Not PASS.
+
+
+## 2026-12-01 - DMS-ML-01: review fix round (Claude)
+
+- **Grants.** A run takes `space_id`. Granted tables come from `Executor.grantable_tables`, the ask path's resolver. The planner sees only those tables, without PII columns. `check_sql` gets only those tables. A column the PII classifier (`dms_core.pii.column_is_pii`) names is refused in the SQL and in the result. An unknown Space grants nothing.
+- **Grain.** "Aggregated" meant any aggregate anywhere: a GROUP BY over employee, email, salary and tenure returned 200 rows. Now the outermost SELECT runs with `COUNT(*)` added, and every result row must cover at least 5 source rows (`row_level_grain`). A top-level UNION or a bare `*` is refused. Cards keep error counts and quantiles, not per-row residuals or class labels.
+- **Runs.** A run is read back only by the actor and Space that started it. At most two run at once (a third POST is 429). A run past 120s reads as failed `time_budget` and its late result is dropped. The thread is not killed.
+- **Wiring.** `dms_executor` exports the run functions, so import-linter sees the edge. `numpy` is declared on the executor.
+- **Not in this round.** No Studio UI. The run reads `DMS_WAREHOUSE_DB`, not a Space's lake or SQL source. Planner and insights were not run against OpenVault. The Harborline proof was not rerun: its three per-order jobs group by `order_id`, which the grain rule would now refuse. Not PASS.
+
+## 2026-11-28 - DMS-ML-01: modelling studio
+
+- **Flag.** `DMS_ML_STUDIO` defaults off. Only the digit 1 turns it on. Off, `/v1/studio/ml` is not mounted and the ask path is unchanged.
+- **Runs.** `POST /v1/studio/ml/runs` queues a job. `GET` reads it later. SQL must be one aggregated read. The provider sees a schema map, then metric JSON. Rows stay in the warehouse. A result is proven only when the selected model beats its baseline on held-out data. Training scores are not reported.
+- **Scope.** Forecast, classification, regression, clustering. Reinforcement learning is a stored note, not a runner.
+- **Deps.** `scikit-learn` and `pillow` on the executor. ETS is numpy. No statsmodels. No migration.
+- **Proof.** Harborline small, four fits finished. Planner and insights were not run. Not PASS.
+
 ## 2026-11-28 - GENERALITY-HARNESS-01: one scoreboard, recorded slice in CI
 
 - **Harness.** `scripts/verify/generality.py` grades by executing gold SQL through `scripts/fde/eval_pack.py`. The control row is one shot from `scripts/bench/bird/baseline.py` (role `sql`, same schema, no DMS). No second grader. Stored answer numbers are not read.

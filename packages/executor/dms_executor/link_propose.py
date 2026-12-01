@@ -67,9 +67,7 @@ _SYSTEM = (
 )
 
 Transport = Callable[[dict[str, Any]], Any]
-_TRANSPORT: ContextVar[Transport | None] = ContextVar(
-    "dms_link_propose_transport", default=None
-)
+_TRANSPORT: ContextVar[Transport | None] = ContextVar("dms_link_propose_transport", default=None)
 
 
 class LinkCallError(Exception):
@@ -511,25 +509,21 @@ def endpoint_url() -> str:
 
 
 def default_transport(body: dict[str, Any]) -> Any:
-    """POST the body. The bearer is an ov_ key. The code never carries the key."""
-    import httpx
+    """POST the body through ``dms_core.ov_chat`` (DMS-OV-WAIT-01).
+
+    The bearer is an ov_ key. The code never carries the key. A busy
+    OpenVault is ``ov_busy``, never ``ov_unreachable``.
+    """
+    from dms_core.ov_chat import OvCallError, post_chat
 
     url = endpoint_url()
     key = load_api_key()
     if not key:
         raise LinkCallError("ov_api_key_missing")
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
     try:
-        response = httpx.post(url, headers=headers, json=body, timeout=60.0)
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status in (401, 403):
-            raise LinkCallError("ov_unauthorized") from None
-        raise LinkCallError(f"ov_http_{status}") from None
-    except httpx.HTTPError:
-        raise LinkCallError("ov_unreachable") from None
-    data = response.json()
+        data = post_chat(body, upstream_s=60.0, api_key=key, url=url)
+    except OvCallError as exc:
+        raise LinkCallError(exc.code) from None
     if isinstance(data, dict) and isinstance(data.get("choices"), list) and data["choices"]:
         message = data["choices"][0].get("message") or {}
         content = message.get("content")

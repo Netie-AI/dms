@@ -134,6 +134,28 @@ def propose_space_ontology(
     """
     if not enabled():
         return {"status": "off", "served": False, "version_id": None, "items": []}
+    return draft_space_ontology(
+        warehouse, tables, space_id=space_id, actor=actor, tenant_id=tenant_id, client=client
+    )
+
+
+def draft_space_ontology(
+    warehouse: Path | str,
+    tables: Sequence[str],
+    *,
+    space_id: str | None,
+    actor: str,
+    tenant_id: str = "",
+    client: Any = None,
+    trigger: str = "steward",
+) -> dict[str, Any]:
+    """The draft, check and store step without the route flag.
+
+    :func:`propose_space_ontology` (steward route) and ``auto_onto`` (on
+    ingest, ``DMS_AUTO_ONTO``) each check their own flag, then call this.
+    ``trigger`` is recorded in the version provenance. Stores ``proposed``
+    only; nothing here approves.
+    """
     granted = _granted(tables)
     path = Path(warehouse)
     if not granted:
@@ -171,6 +193,7 @@ def propose_space_ontology(
             "custody": "schema+counts+masked_samples" if samples_enabled() else "schema+counts",
             "tables": sorted(schema),
             "dropped": dropped,
+            "trigger": trigger,
         },
         "import_items": items,
     }

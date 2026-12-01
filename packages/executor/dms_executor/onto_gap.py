@@ -28,6 +28,7 @@ import json
 import logging
 import math
 import os
+import queue
 import re
 import tempfile
 import threading
@@ -71,6 +72,16 @@ _OPS = {
 _SKIP_PROVENANCE = frozenset({"question", "text", "rows", "samples", "sql"})
 
 _LOCK = threading.Lock()
+#: DMS-OV-WAIT-01: refused asks share this many daemon drain threads. A busy
+#: OpenVault makes every ask refuse, and one new thread per refusal grew the
+#: process without bound.
+DRAIN_WORKERS = 2
+#: Gaps waiting for a drain thread. Past this the gap is not queued: it is in
+#: the gap log already as ``pending``, so ``drain_since`` still picks it up.
+DRAIN_QUEUE_MAX = 64
+_QUEUE: queue.Queue[str] = queue.Queue(maxsize=DRAIN_QUEUE_MAX)
+_WORKERS: list[threading.Thread] = []
+_WORKERS_LOCK = threading.Lock()
 _ENVS: dict[str, dict[str, Any]] = {}
 _BUSY: set[str] = set()
 _CTX: ContextVar[dict[str, Any] | None] = ContextVar("dms_onto_gap_ctx", default=None)
@@ -211,7 +222,38 @@ def note_reconfirm(
     with _LOCK:
         _ENVS[gap_id] = env
     if os.environ.get(ASYNC_FLAG, "1").strip() == "1":
-        threading.Thread(target=_safe_drain, args=(gap_id,), name="onto-gap", daemon=True).start()
+        _queue_drain(gap_id)
+
+
+def _queue_drain(gap_id: str) -> bool:
+    """Hand ``gap_id`` to the fixed drain threads. False when the queue is full."""
+    _start_workers()
+    try:
+        _QUEUE.put_nowait(gap_id)
+    except queue.Full:
+        logger.warning("onto_gap drain queue full; gap stays pending")
+        return False
+    return True
+
+
+def _start_workers() -> None:
+    with _WORKERS_LOCK:
+        _WORKERS[:] = [worker for worker in _WORKERS if worker.is_alive()]
+        while len(_WORKERS) < DRAIN_WORKERS:
+            worker = threading.Thread(
+                target=_drain_worker, name=f"onto-gap-{len(_WORKERS)}", daemon=True
+            )
+            worker.start()
+            _WORKERS.append(worker)
+
+
+def _drain_worker() -> None:
+    while True:
+        gap_id = _QUEUE.get()
+        try:
+            _safe_drain(gap_id)
+        finally:
+            _QUEUE.task_done()
 
 
 def drain_since(*, since: str, client: Any = None) -> list[dict[str, Any]]:

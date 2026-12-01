@@ -31,6 +31,7 @@ from dms_api.routes import (
     amend,
     audit,
     auth_sso,
+    catalog,
     chat,
     connect,
     features,
@@ -42,6 +43,7 @@ from dms_api.routes import (
     learned_memory,
     library,
     mcp,
+    ml_studio,
     ontology,
     ping,
     pipelines,
@@ -294,6 +296,8 @@ def create_app() -> FastAPI:
         app.include_router(studio_knowledge.router)
     if space_bench.enabled():
         app.include_router(space_bench.router)
+    if catalog.enabled():
+        app.include_router(catalog.router)
     if sign_enabled():
         from dms_api.routes import sign as sign_routes
 
@@ -302,6 +306,8 @@ def create_app() -> FastAPI:
         app.include_router(skills.router)
     if web_insight_enabled():
         app.include_router(web_insight.router)
+    if ml_studio.enabled():
+        app.include_router(ml_studio.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
     # the package imports, so the UI can see enabled:false without Cortex.
     _mount_create_docs(app)
