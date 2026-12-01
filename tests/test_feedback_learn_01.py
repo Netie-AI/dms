@@ -22,22 +22,61 @@ from dms_executor.feedback_learn import (
     list_quarantine,
     question_hash,
 )
+from dms_executor.manifest import ManifestMinter, SessionAcl
 from dms_executor.verified_queries import (
     lookup_verified_query,
     register_verified_query,
     retrieve_verified_examples,
 )
-from test_vq02_verified_register import (  # noqa: F401 -- pytest fixtures
+from test_vq02_verified_register import (
     FINANCE,
     QUESTION,
     SQL,
     _live_client,
     _MarkerCortex,
-    minter,
-    warehouse,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture()
+def warehouse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from dms_api.settings import get_settings
+    from dms_executor import demo_warehouse as dw
+
+    path = tmp_path / "learn.duckdb"
+    monkeypatch.setenv("DMS_WAREHOUSE_DB", str(path))
+    dw._SEEDED.clear()
+    dw.ensure_demo_warehouse(path)
+    get_settings.cache_clear()
+    return path
+
+
+@pytest.fixture()
+def minter() -> ManifestMinter:
+    from cortex_contract.execution import Manifest
+
+    m = ManifestMinter()
+
+    def _mint(acl: SessionAcl) -> Manifest:
+        return Manifest(
+            session_id=acl.session_id,
+            org_id=acl.org_id,
+            space_id=acl.space_id,
+            pool_id=acl.pool_id,
+            issuer_key_id="test-kid",
+            allowed_paths=list(acl.allowed_paths),
+            row_predicates=dict(acl.row_predicates),
+            issued_at="2026-07-30T00:00:00+00:00",
+            expires_at="2026-07-30T01:00:00+00:00",
+            signature="dGVzdHNpZw",
+        )
+
+    m.mint_manifest = _mint  # type: ignore[method-assign]
+    m.fetch_intermediate = lambda: None  # type: ignore[method-assign]
+    m.close = lambda: None  # type: ignore[method-assign]
+    m.invalidate = lambda *_a, **_k: None  # type: ignore[method-assign]
+    return m
 OTHER_Q = "VQ-02 steward: capacity of every warehouse?"
 OTHER_SQL = "SELECT name, capacity_kg FROM locations ORDER BY name"
 
