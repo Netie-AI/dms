@@ -3789,7 +3789,7 @@ def _maybe_generative_ask_impl(
                 grantable=set(allowed),
             )
 
-        decided = accept_metric_cube(
+        cube_decided = accept_metric_cube(
             payload,
             cubes=cube_pack,
             serve_sql=_serve_cube,
@@ -3800,9 +3800,9 @@ def _maybe_generative_ask_impl(
             grantable=set(allowed),
             warehouse=lake,
         )
-        if decided is not None:
-            decided["plan_origin"] = "ai_cube_plan"
-            return _stamp(decided)
+        if cube_decided is not None:
+            cube_decided["plan_origin"] = "ai_cube_plan"
+            return _stamp(cube_decided)
 
     if held_preview is not None:
         return _stamp(with_plan_origin(held_preview, PLAN_ORIGIN_ONTOLOGY_COMPILE))
