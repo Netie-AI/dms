@@ -12,21 +12,12 @@ Append-only. Never edited, only added to. Newest first.
 - **Wait cap.** The `X-OpenVault-Max-Wait-S` header never exceeds 120 s (OpenVault's own clamp), and one send never runs past the caller's deadline plus the upstream budget. `ai_floor_direct` now needs an `ov_` key, as every other call site does.
 - **Tests.** `tests/test_ov_wait_01.py`. No flag. Stub 52 not run. Not PASS.
 
-## 2026-12-01 - CHEAP-PATH-01: the cheapest rung that is sufficient and proven (dms#649)
+## 2026-12-02 - ASKBACK-PICK-01: every ask-back reading is a button, and only the picked reading's stored SQL runs (dms#654 P8)
 
-- **Change.** `DMS_CHEAP_PATH=1` (digit 1 only, default off) picks where the ask starts on the ladder: rungs 1-2 (the `exact` lane: a user-confirmed verified query or a governed metric, re-executed live through Cortex submit, no model), rung 3 (the `generative` lane: live AI SQL with its repair loop), or today's product path.
-- **Choice.** The Cortex OSR band, read over HTTP (`CortexClient.engine_osr`, `POST /api/engine/osr`): `known` with a proven winner starts at rungs 1-2, `open` starts at rung 3. Without a band, the SCENARIO-PLAN-01 `chosen` path decides when its confidence is at least 0.6. Otherwise today's path. A lane the caller named (`ask_path`) is never overridden.
-- **Checks.** A rung serves only when it is not abstained, ran a query, returned rows and did not ask back. A failed governed rung climbs to AI SQL and records why.
-- **cost_v1.** Every turn with the flag on carries `cost_v1`: start and why, OSR band, rung served, `counts_as` (rungs 1-2 are `rule`, so grade52 can show the split did not move toward rule), each climb, and each loop call's OpenVault stamps (`tokens_in`, `tokens_out`, `est_cost_usd`; never the model or provider), with the plan's estimate beside it. The action-value table (V(s,a,g)) is not read yet: Cortex serves it per goal, not per question family.
-- **Tests.** `tests/test_cheap_path_01.py`: a proven-winner family serves governed rows with no model call; an open-set ask serves AI SQL rows; a failed governed rung climbs once with its reason; the plan decides without a band and `cost_v1` equals the OpenVault stamps; a caller's lane is kept; flag off reads no band.
-
-## 2026-12-01 - SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before any tool runs (dms#648)
-
-- **Change.** `DMS_SCENARIO_PLAN=1` (digit 1 only, default off): one OpenVault call, role `reason`, returns `PlanV1 {readings[{text, measure, filters, grain, why}], readings_differ, intent, scenarios[{base|upside|downside, driver, change}], alternatives[{path, tools, est_tokens, est_usd, expected_confidence}], chosen, ask_back_if, tables}` before any SQL. Paths are an enum (verified_example, semantic_metric, ai_sql, forecast_tool, external_data, codegen); confidence is 0 to 1.
-- **Ask-back.** When the readings differ and two or more name a measure, the user gets one card that lists them, on the existing clarify block (`save_question_readings`, `/v1/chat/clarify/pick`). A reading with no measure is never offered (dms#620). A picked reading is re-asked and is not asked back again.
-- **Safety.** A plan that fails the schema, or a failed call, falls through to today's path; it never blocks an answer. A plan naming an ungranted table refuses. Scenarios carry drivers, never figures; the forecast tool computes them.
-- **Envelope.** The plan rides on the served answer as `plan_v1` (and on the forecast reply and the ask-back card). Hook: inside `ask_loop.loop_turn`; no shared file changed.
-- **Tests.** `tests/test_scenario_plan_01.py`: served rows and text with `plan_v1`; seven malformed plans still serve the rows; ungranted refusal text; the ask-back card text and a pick through `POST /v1/chat/clarify/pick` that serves rows without a second card; generic readings are not offered; forecast scenarios. Flag off sends nothing.
+- **Change.** `DMS_ASKBACK_PICK=1` (digit 1 only, default off; needs `DMS_ASKBACK_SPECIFIC=1`) turns the specific ask-back into one clarify card: up to 3 probed readings, each with `reading_id`, `label`, `row_count` and up to 3 `preview_rows`. Each reading's SQL is kept server side under the clarify id with a sha256. `POST /v1/chat/clarify/pick` with `{clarify_id, reading_id}` runs that SQL through `validated_sql_reason` and the compiled-SQL check (the same path a reconfirm Yes takes); `{clarify_id, text}` re-enters the ask path as one new question. The client never sends SQL: extra fields are ignored. The pick card is the only confirm (no reconfirm Yes/No on top). Flag off: unchanged, reading 0 is still the only reading Yes can run.
+- **Fixes (flag-independent).** Every clarify reading now also carries `reading_id` and `label` (the names the UI parser reads), next to `id` and `text`. A value-match clarify card is now stored, so a pick on it re-asks the picked reading instead of a 404 `clarify_unknown`.
+- **Gate.** Free text on the pick route is a new question, so `compliance_gate` now gets that text as `question` (before, it saw only the clarify id). A denied re-ask is a 403 before any ask runs, and the card stays pickable. A reading pick sends `reading_id`, never SQL.
+- **Tests.** `tests/test_askback_pick_01.py`: pick reading 2 over the route and assert the rendered text and rows; forged SQL in the body is ignored; a tampered stored reading does not run; a card picks once; free text re-asks; flag off keeps the reconfirm card; value-match pick resolves. `tests/test_askback_pick_gate_01.py`: the gate sees the free text; a denied re-ask runs nothing.
 
 ## 2026-12-01 - FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules (dms#639)
 
@@ -34,6 +25,13 @@ Append-only. Never edited, only added to. Newest first.
 - **Change.** `DMS_AI_INTENT=1` (digit 1 only, default off): one OpenVault call, role `reason`, reads the question with the granted tables' column names (no cells) and returns a typed verdict `{kind: history|forecast|what_if|diagnose|vague, measure, grain, horizon, tables, history_question}`. Only forecast and what_if are forward. A forward verdict gets an honest reply that names the closest history question as a reconfirm, and no figure, until the forecast tool lands. A verdict naming an ungranted table refuses. A missing or invalid verdict falls through to the word rules unchanged. The verdict is cached for the turn, so the envelope's history-pad check reads it without a second call.
 - **Hook.** New modules `loop_call.py` (one typed OpenVault call, shared by the loop steps), `ask_intent.py`, `ask_loop.py` (`loop_turn`, the single call site in `Executor.live_ask`, wraps the live ask). `_is_predictive` and `_forecast_history_pad` consult the verdict first; no new word-rule site.
 - **Tests.** `tests/test_forecast_intent_01.py` with a fake OpenVault: the regexes are replaced by raising stubs and never run when a verdict exists; the forecast reply, the ungranted refusal and the history path (rows served from AI SQL) are asserted on the envelope text and rows, including through `POST /v1/chat/ask`. Flag off sends nothing.
+
+## 2026-12-01 - JUDGE-FIXED-SQL-01: the verifier's corrected SQL runs without a second generate call
+
+- **Bug.** Live on the laptop stack, "Which SKU had the highest outbound cost?" took 90 s and was not served. Claude, as verifier, found the SQL dropped tied SKUs and wrote the fix, but DMS ignored it and asked the generator for new SQL: a second 30 to 60 s call that ran past the deadline. The buyer got their own question back as the "closest answerable question".
+- **Fix.** The verifier returns `fixed_sql`, the complete corrected SELECT. DMS tries it first. It passes the same structural and grant checks as any candidate, then a second verdict, before it runs. The generator repair runs only when the verifier gave no fix, or when its fix fails those checks.
+- **Tests.** `tests/test_judge_fixed_sql_01.py` through `_submit_validated`, asserted on the envelope: the fix is served with every tied row and no generate call; a fix that reads an ungranted table never runs; a fix the second verdict rejects is not served; no fix falls back to the generator. The first fails on the old code. The 33 existing qualifier tests pass.
+- **Live (laptop, Claude Opus via OpenVault role `reason`).** On the tie-dropping SQL the verifier wrote the fix in 9.5 s and approved it in 6.1 s; the served SQL returns every tied SKU and excludes empty SKUs.
 
 ## 2026-12-01 - ACT-03: governed actions on AmendPage, rebuilt on main 22066571 (#489)
 
@@ -59,6 +57,22 @@ Append-only. Never edited, only added to. Newest first.
 - **Runs.** A run is read back only by the actor and Space that started it. At most two run at once (a third POST is 429). A run past 120s reads as failed `time_budget` and its late result is dropped. The thread is not killed.
 - **Wiring.** `dms_executor` exports the run functions, so import-linter sees the edge. `numpy` is declared on the executor.
 - **Not in this round.** No Studio UI. The run reads `DMS_WAREHOUSE_DB`, not a Space's lake or SQL source. Planner and insights were not run against OpenVault. The Harborline proof was not rerun: its three per-order jobs group by `order_id`, which the grain rule would now refuse. Not PASS.
+
+## 2026-12-01 - CHEAP-PATH-01: the cheapest rung that is sufficient and proven (dms#649)
+
+- **Change.** `DMS_CHEAP_PATH=1` (digit 1 only, default off) picks where the ask starts on the ladder: rungs 1-2 (the `exact` lane: a user-confirmed verified query or a governed metric, re-executed live through Cortex submit, no model), rung 3 (the `generative` lane: live AI SQL with its repair loop), or today's product path.
+- **Choice.** The Cortex OSR band, read over HTTP (`CortexClient.engine_osr`, `POST /api/engine/osr`): `known` with a proven winner starts at rungs 1-2, `open` starts at rung 3. Without a band, the SCENARIO-PLAN-01 `chosen` path decides when its confidence is at least 0.6. Otherwise today's path. A lane the caller named (`ask_path`) is never overridden.
+- **Checks.** A rung serves only when it is not abstained, ran a query, returned rows and did not ask back. A failed governed rung climbs to AI SQL and records why.
+- **cost_v1.** Every turn with the flag on carries `cost_v1`: start and why, OSR band, rung served, `counts_as` (rungs 1-2 are `rule`, so grade52 can show the split did not move toward rule), each climb, and each loop call's OpenVault stamps (`tokens_in`, `tokens_out`, `est_cost_usd`; never the model or provider), with the plan's estimate beside it. The action-value table (V(s,a,g)) is not read yet: Cortex serves it per goal, not per question family.
+- **Tests.** `tests/test_cheap_path_01.py`: a proven-winner family serves governed rows with no model call; an open-set ask serves AI SQL rows; a failed governed rung climbs once with its reason; the plan decides without a band and `cost_v1` equals the OpenVault stamps; a caller's lane is kept; flag off reads no band.
+
+## 2026-12-01 - SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before any tool runs (dms#648)
+
+- **Change.** `DMS_SCENARIO_PLAN=1` (digit 1 only, default off): one OpenVault call, role `reason`, returns `PlanV1 {readings[{text, measure, filters, grain, why}], readings_differ, intent, scenarios[{base|upside|downside, driver, change}], alternatives[{path, tools, est_tokens, est_usd, expected_confidence}], chosen, ask_back_if, tables}` before any SQL. Paths are an enum (verified_example, semantic_metric, ai_sql, forecast_tool, external_data, codegen); confidence is 0 to 1.
+- **Ask-back.** When the readings differ and two or more name a measure, the user gets one card that lists them, on the existing clarify block (`save_question_readings`, `/v1/chat/clarify/pick`). A reading with no measure is never offered (dms#620). A picked reading is re-asked and is not asked back again.
+- **Safety.** A plan that fails the schema, or a failed call, falls through to today's path; it never blocks an answer. A plan naming an ungranted table refuses. Scenarios carry drivers, never figures; the forecast tool computes them.
+- **Envelope.** The plan rides on the served answer as `plan_v1` (and on the forecast reply and the ask-back card). Hook: inside `ask_loop.loop_turn`; no shared file changed.
+- **Tests.** `tests/test_scenario_plan_01.py`: served rows and text with `plan_v1`; seven malformed plans still serve the rows; ungranted refusal text; the ask-back card text and a pick through `POST /v1/chat/clarify/pick` that serves rows without a second card; generic readings are not offered; forecast scenarios. Flag off sends nothing.
 
 ## 2026-11-28 - DMS-ML-01: modelling studio
 

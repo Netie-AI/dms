@@ -160,7 +160,7 @@ packages/executor/dms_executor/keyword_routes.py:255	regex	typed_filters	_COLD_N
 packages/executor/dms_executor/keyword_routes.py:263	regex	typed_filters	_WH_A.search(question or "")	#1
 packages/executor/dms_executor/keyword_routes.py:257	regex	typed_filters	re.search(r"\bexpir", qn)	#1
 packages/executor/dms_executor/keyword_routes.py:79	regex	vague_question	_UNSURE_ASK.search(question or "")	#1
-packages/executor/dms_executor/ontology.py:394	regex	detect_supply_chain_grains	pat.search(q)	#1
+packages/executor/dms_executor/ontology.py:406	regex	detect_supply_chain_grains	pat.search(q)	#1
 packages/executor/dms_executor/semantic_retrieve.py:126	regex	question_tokens	re.findall(r"[a-z0-9]+", (question or "").lower())	#1
 packages/executor/dms_executor/session_followup.py:42	regex	is_followup_question	_ADD.match(q)	#1
 packages/executor/dms_executor/session_followup.py:42	regex	is_followup_question	_AVG.match(q)	#1
