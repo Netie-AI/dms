@@ -313,6 +313,41 @@ class ConnectStore:
             )
         return out
 
+    def catalog_rows(self) -> list[dict[str, Any]]:
+        """ESTATE-CATALOG-01: ``list_sources`` plus when, and by whom, each was connected.
+
+        ``owner`` is the actor on the source's first ``save`` audit row.
+        ``last_activity_at`` is its latest audit row. Neither is a secret.
+        """
+        rows = self.list_sources()
+        try:
+            with self._conn() as conn:
+                set_tenant_context(conn, self._tenant, role="steward")
+                meta = conn.execute(
+                    """
+                    SELECT s.id::text,
+                           s.created_at,
+                           (SELECT a.actor FROM dms.connect_audit a
+                             WHERE a.tenant_id = s.tenant_id AND a.source_id = s.id
+                               AND a.action = 'save'
+                             ORDER BY a.created_at LIMIT 1),
+                           (SELECT max(a.created_at) FROM dms.connect_audit a
+                             WHERE a.tenant_id = s.tenant_id AND a.source_id = s.id)
+                    FROM dms.connect_sources s
+                    WHERE s.tenant_id::text = %s
+                    """,
+                    (self._tenant,),
+                ).fetchall()
+        except Exception:
+            raise ConnectStoreError("connect_store_failed") from None
+        by_id = {str(sid): (created, owner, last) for sid, created, owner, last in meta}
+        for row in rows:
+            created, owner, last = by_id.get(row["source_id"], (None, None, None))
+            row["connected_at"] = created.isoformat() if created is not None else None
+            row["last_activity_at"] = last.isoformat() if last is not None else None
+            row["owner"] = str(owner) if owner else None
+        return rows
+
     def get_source(self, source_id: str) -> dict[str, Any] | None:
         for row in self.list_sources():
             if row["source_id"] == source_id:
