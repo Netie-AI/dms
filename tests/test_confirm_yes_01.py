@@ -406,6 +406,28 @@ def test_feedback_rows_are_never_replayed_or_gold(
     assert [(r["sql"], r["provenance"]) for r in examples] == [(OK_SQL, "feedback_yes")]
 
 
+def test_a_grant_proposal_is_never_bench_gold(
+    lake: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A grant ask-back files a formula nobody ran (#606). The bench copy must skip it.
+    from dms_api.wiring import bench_example_rows
+    from dms_executor.verified_queries import PROVENANCE_GRANT_PROPOSAL
+
+    saved = _save_example(
+        question=Q_WIDGETS,
+        sql=OK_SQL,
+        space_id=SPACE,
+        warehouse=lake,
+        grantable={"widgets"},
+        dialect="duckdb",
+        provenance=PROVENANCE_GRANT_PROPOSAL,
+        proposal=True,
+    )
+    assert saved is not None
+    monkeypatch.setattr("dms_api.wiring.bench_warehouse", lambda: lake)
+    assert [row["sql"] for row in bench_example_rows(SPACE)] == []
+
+
 # --- Fix it and steward approval re-run the gates ----------------------------
 
 
