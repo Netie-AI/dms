@@ -22,9 +22,12 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from dms_api.app_login import AppLoginConflictsWithSso, LoginBook
+from dms_api.app_login import enabled as app_login_enabled
 from dms_api.auth_sso import AuthRequiredMiddleware, load_bootstrap, set_secret_loader
 from dms_api.auth_sso import enabled as sso_enabled
 from dms_api.middleware_actor import RejectIdentityHeadersMiddleware
+from dms_api.middleware_login import AppLoginMiddleware
 from dms_api.migrate import run_migrations
 from dms_api.routes import (
     admin,
@@ -59,6 +62,9 @@ from dms_api.routes import (
     trust,
     web_insight,
     webhooks,
+)
+from dms_api.routes import (
+    app_login as app_login_routes,
 )
 from dms_api.settings import get_settings
 from dms_api.store.binding import StoreBinding
@@ -200,6 +206,10 @@ def create_app() -> FastAPI:
     from dms_core.harness_sec import install_redaction
 
     install_redaction()
+    # UX-SIGNIN-01. App login and SSO both mount POST /v1/auth/login. Refuse
+    # to start rather than let route order pick which one answers.
+    if app_login_enabled() and sso_enabled():
+        raise AppLoginConflictsWithSso()
     settings = get_settings()
     app = FastAPI(
         title="DMS API",
@@ -221,6 +231,9 @@ def create_app() -> FastAPI:
         # Added before the identity-header middleware so that middleware stays
         # outermost: a client header is still a 400, not a 401.
         app.add_middleware(AuthRequiredMiddleware)
+    # UX-SIGNIN-01. Off unless DMS_APP_LOGIN=1. Off, no session cookie and no
+    # auth routes. The founder turns it on after the objection window.
+    app.state.app_login = LoginBook.load() if app_login_enabled() else None
     origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
     app.add_middleware(
         CORSMiddleware,
@@ -229,6 +242,8 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    if app.state.app_login is not None:
+        app.add_middleware(AppLoginMiddleware)
     app.add_middleware(RejectIdentityHeadersMiddleware)
 
     @app.exception_handler(RequestValidationError)
@@ -313,6 +328,8 @@ def create_app() -> FastAPI:
         app.include_router(gov.router)
     if webhooks.enabled():
         app.include_router(webhooks.router)
+    if app.state.app_login is not None:
+        app.include_router(app_login_routes.router)
     return app
 
 
