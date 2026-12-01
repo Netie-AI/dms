@@ -49,6 +49,7 @@ _LADDER = {
     "write": "write",
     "run": "run",
     "check": "check",
+    "answer": "answer",
     "escalate": "escalate",
 }
 _PUBLIC = frozenset(_LADDER.values()) | {"retry"}
@@ -68,16 +69,19 @@ _PICKED_LINE = re.compile(
 
 
 def stream_enabled() -> bool:
-    """``DMS_ASK_STREAM``, adaptive deadline, or the digit-1 AI floor.
+    """``DMS_ASK_STREAM``, adaptive deadline, the AI floor, or the sell profile.
 
-    Adaptive and the floor read the env here. ``dms_core`` does not import
-    ``cortex_client``. The floor accepts only the digit 1, same as its serve flag.
+    Adaptive, the floor, and the profile read the env here. ``dms_core`` does
+    not import ``cortex_client``. The floor and the profile accept only the
+    digit 1, same as their serve flags.
     """
     if os.environ.get(FLAG, "").strip().lower() in _TRUE:
         return True
     if os.environ.get("DMS_DEADLINE_ADAPTIVE", "0").strip() == "1":
         return True
-    return os.environ.get("DMS_AI_FLOOR", "").strip() == "1"
+    if os.environ.get("DMS_AI_FLOOR", "").strip() == "1":
+        return True
+    return os.environ.get("DMS_SELL_PROFILE", "").strip() == "1"
 
 
 def valid_ask_id(value: object) -> bool:

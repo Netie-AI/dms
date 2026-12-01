@@ -23,6 +23,7 @@ const LABELS: Record<string, string> = {
   write: "Writing SQL",
   run: "Running",
   check: "Checking result",
+  answer: "Answer",
   escalate: "Retrying with stronger model",
 };
 
@@ -87,6 +88,14 @@ export function AskStages({ stages, onCancel }: Props) {
     return () => window.clearInterval(id);
   }, [open, stages]);
   if (stages.length === 0) return null;
+  // One row per step. Started then done is the same step, not two lines.
+  // A fetch keeps one row per table.
+  const rows: AskStageEvent[] = [];
+  for (const event of stages) {
+    const at = rows.findIndex((row) => row.stage === event.stage && row.table === event.table);
+    if (at >= 0) rows[at] = event;
+    else rows.push(event);
+  }
 
   return (
     <div data-testid="ask-stages" className="mt-3 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3">
@@ -106,23 +115,23 @@ export function AskStages({ stages, onCancel }: Props) {
         ) : null}
       </div>
       <ol className="mt-2 grid gap-1">
-        {stages.map((event, index) => {
+        {rows.map((event, index) => {
           const base = Math.max(0, Math.floor(event.t_ms / 1000));
-          const live = index === stages.length - 1 && event.status === "started";
+          const live = index === rows.length - 1 && event.status === "started";
           const seconds = live ? base + tick : base;
           return (
             <li
-              key={`${event.stage}-${event.status}-${event.t_ms}-${event.table ?? ""}-${index}`}
+              key={`${event.stage}-${event.table ?? ""}`}
               data-testid="ask-stage"
               data-stage={event.stage}
               data-status={event.status}
-              className="flex items-baseline justify-between gap-3 text-sm text-[var(--color-ink)] transition-opacity duration-300"
+              className="flex items-baseline justify-between gap-3 text-sm text-[var(--color-ink)] transition-opacity duration-300 motion-reduce:transition-none"
             >
               <span className="flex items-center gap-2">
                 {live ? (
                   <span
                     data-testid="ask-breath"
-                    className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-accent)] animate-pulse"
+                    className="ask-breath inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-accent)]"
                   />
                 ) : (
                   <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-line)]" />
