@@ -34,6 +34,7 @@ from ao_vendor.llm.ov_client import (
 from ao_vendor.semantic.bridge_tables import propose_bridge_attributes
 from ao_vendor.semantic.semantic_fk import resolve_inferred_fks
 from ao_vendor.semantic.visit_enter import process_table
+from ao_vendor.utils.sample_guard import SampleGuard, bind_sample_guard, reset_sample_guard
 from ao_vendor.utils.sql_identifiers import quoted_identifier
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,7 @@ def compile_catalog(
     conn: Any,
     *,
     transport: Any = None,
+    sample_guard: SampleGuard | None = None,
     tables: Sequence[str] | None = None,
     deadline: float | None = None,
 ) -> dict[str, Any]:
@@ -65,15 +67,21 @@ def compile_catalog(
     Flag on compiles ``tables`` when that list is passed (``None`` still means
     every table on ``conn``). A failed table is a gap. The payload is
     ``partial`` when some tables compiled and ``refused`` only when none did.
+
+    ``sample_guard`` decides which sample values a prompt may carry, on both
+    paths. With none, prompts carry no sample values (dms#272).
     """
     if resilient_enabled():
         token = bind_deadline(deadline)
+        guard_token = bind_sample_guard(sample_guard)
         try:
             return _compile_resilient(conn, transport=transport, tables=tables)
         finally:
+            reset_sample_guard(guard_token)
             reset_deadline(token)
     client = OpenVaultOntologyClient(transport=transport)
     token = bind_client(client)
+    guard_token = bind_sample_guard(sample_guard)
     try:
         catalog = extract_duckdb(conn)
         by_table = _group(catalog)
@@ -139,6 +147,7 @@ def compile_catalog(
     except AoLlmError as exc:
         raise AoCompileRefused(exc.code) from None
     finally:
+        reset_sample_guard(guard_token)
         reset_client(token)
 
 

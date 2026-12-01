@@ -768,6 +768,16 @@ jobs:
         # BIRD-HARNESS-CI-01. Synthetic sqlite. Does not fetch Mini-Dev.
         run: python scripts/bench/bird/__main__.py self-check
 
+      - name: Held-out harness check (stub, not a live score)
+        # DMS-ACC-HELDOUT-01. Four synthetic databases. Does not download
+        # BIRD or Spider, and does not call OpenVault.
+        run: python scripts/bench/bird/__main__.py heldout-check
+
+      - name: Held-out compare check (stub arms, not a live score)
+        # DMS-ACC-HELDOUT-01. Memory is context. A copied example is not served.
+        # Does not call OpenVault. Default budget is the 500/day cap.
+        run: python scripts/bench/bird/__main__.py compare-check
+
       - name: Scale smoke (scratch DuckDB, small N)
         # SCALE-01. 2000 rows, concurrency 1/5/20. Not the live warehouse.
         run: python scripts/verify/scale_smoke.py --rows 2000

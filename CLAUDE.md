@@ -70,6 +70,18 @@ DMS UI → DMS API → HTTP → Cortex (cortex-contract 1.x)
                       → HTTP → OpenVault
 ```
 
+## Product frame: DMS is a governed harness
+
+Founder, 2026-11-30 ([DR-0012](docs/decisions/0012-dms-is-a-governed-harness.md)). The provider model does the reasoning: it reads the customer's data context, writes the SQL, writes the answer, designs the document. DMS builds only the harness around it:
+
+- **Context:** granted schema, the Space ontology, steward definitions, verified examples (retrieved, never replayed as stored answers), documents, earlier attempts, returned rows.
+- **Prompts and tools:** written to [docs/PROMPT_GUIDE.md](docs/PROMPT_GUIDE.md), which follows Anthropic's official guidance. Tools have clear descriptions and strict schemas.
+- **Limits and governance:** grants, Space scope, read-only extract-only SQL, PII masking, audit, approvals, keys and routing in OpenVault.
+- **The judge:** every figure in an answer traces to executed rows before a user sees it.
+- **Surfaces:** Studio, Create, review, sign, disclose.
+
+Never build the solution: no keyword, phrase or regex rule that decides intent, lane or abstain; no SQL template per question type; no rule lane that serves an answer without the model; no special case for one dataset, demo or benchmark. Every review asks: **is this context, a tool, a limit or a check, or does it write the answer?** Existing hand-built mechanisms are listed in DR-0012 Appendix A and are retired one measured ticket at a time. Customers are landed by an FDE with an agent: [docs/fde/README.md](docs/fde/README.md).
+
 ## Hard rules
 
 1. **DMS never imports CortexOS** (the engine). HTTP via `packages/cortex_client` only.
@@ -87,7 +99,7 @@ DMS UI → DMS API → HTTP → Cortex (cortex-contract 1.x)
 12. **Value normalization** — filter values must match the column's actual encoding (`BETA` vs `SKU-BETA`, `KL` vs `Kuala Lumpur`, case/whitespace). A filter that parses, validates, executes, and matches nothing is the most dangerous single failure: plausible number + green badge.
 13. **0 confidently wrong** — abstain over invent.
 14. **Secrets via OpenVault / env** - never commit keys. DMS never holds or routes provider keys. Routing lives in OpenVault.
-15. **AI-first text-to-SQL.** DB-GPT/Genie style. The model writes the SQL from ontology, schema, and verified-example context, then executes, checks, and retries. Escalation ladder: plan-then-solve, error-fed self-correct, stronger model via an OpenVault tier, then reconfirm with the closest answerable question and a Yes button. Direct abstain is only for ungranted tables and destructive SQL. No hand-coded word or phrasing rules.
+15. **The model writes the SQL and the answer.** It writes the SQL from the granted schema, ontology, steward definitions and verified-example context; DMS executes it read-only, checks it, and feeds any error back to the model. When it cannot answer, the model asks back with the closest answerable readings and a Yes button. A stronger model is an OpenVault role, not DMS code. Direct abstain is only for ungranted tables and destructive SQL. No hand-coded word, phrase or regex rules, no per-question SQL templates, and no rule lane that serves an answer without the model (DR-0012).
 16. **A SQL-source Space answers only through its own verified ontology.** Generated SQL, and the contract ask's `sql_used`, that read two or more tables must pass `space_ontology.unverified_join_reason`: one allowlist (verified links only, a child-to-parent tree, safe parent-column positions). Everything else abstains `unverified_join:<why>`. Never widen it with a blocklist or a regex. A new allowed shape needs an adversary round and an envelope test (rule 10a). Measures are never auto-derived or shown as certified: an undeclared measure abstains `no_declared_measure`.
 
 ## Version lines (independent — do not renumber backward)
