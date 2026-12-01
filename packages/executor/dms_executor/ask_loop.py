@@ -12,6 +12,11 @@ Steps wired here:
   A verdict naming an ungranted table refuses. A forecast or what_if verdict
   gets the honest no-forecast reply, with the closest history question, until
   the forecast tool is on. Every other verdict, and a failed one, continues.
+- SCENARIO-PLAN-01 (dms#648, ``DMS_SCENARIO_PLAN``): a typed plan of readings,
+  scenarios and alternatives. A plan naming an ungranted table refuses. Two or
+  more readings that differ get one specific ask-back on the clarify card.
+  Otherwise the plan rides on the envelope as ``plan_v1``. A failed plan
+  continues.
 """
 
 from __future__ import annotations
@@ -26,16 +31,40 @@ from dms_executor.ask_intent import (
     intent_ai_enabled,
     intent_for,
     is_forward,
+    reset_intent_cache,
     reset_intent_scope,
+)
+from dms_executor.scenario_plan import (
+    askback_envelope,
+    clear_current_plan,
+    current_plan,
+    make_plan,
+    needs_askback,
+    public_plan,
+    scenario_plan_enabled,
 )
 
 FORECAST_OFF_CODE = "forecast_tool_off"
 INTENT_UNGRANTED_CODE = "intent_ungranted"
+PLAN_UNGRANTED_CODE = "plan_ungranted"
 
 
 def loop_enabled() -> bool:
     """True when any loop step that can answer at the gate is on."""
-    return intent_ai_enabled()
+    return intent_ai_enabled() or scenario_plan_enabled()
+
+
+def stamp_loop(env: Any, question: str) -> Any:
+    """Put this turn's verdict and plan on the envelope. Calls no model."""
+    if not isinstance(env, dict):
+        return env
+    verdict = cached_verdict(question)
+    if verdict is not None and "intent_v1" not in env:
+        env["intent_v1"] = _public(verdict)
+    plan = current_plan(question)
+    if plan is not None and "plan_v1" not in env:
+        env["plan_v1"] = public_plan(plan)
+    return env
 
 
 def loop_turn(
@@ -58,11 +87,7 @@ def loop_turn(
     )
     if env is not None:
         return env
-    env = live()
-    verdict = cached_verdict(question)
-    if isinstance(env, dict) and verdict is not None and "intent_v1" not in env:
-        env["intent_v1"] = _public(verdict)
-    return env
+    return stamp_loop(live(), question)
 
 
 def loop_answer(
@@ -86,20 +111,42 @@ def loop_answer(
         return None
     warehouse = getattr(service, "_warehouse", None)
     lake = Path(warehouse) if warehouse else None
-    token = bind_intent_scope(lake, grantable)
-    try:
-        verdict = intent_for(question, warehouse=lake, grantable=grantable)
-    finally:
-        reset_intent_scope(token)
-    if verdict is None:
-        return None
-    if verdict.get("ungranted"):
-        return ungranted_envelope(
-            question, verdict, space_id=space_id, session_id=session_id
-        )
+    reset_intent_cache()
+    clear_current_plan()
+    verdict = None
+    if intent_ai_enabled():
+        token = bind_intent_scope(lake, grantable)
+        try:
+            verdict = intent_for(question, warehouse=lake, grantable=grantable)
+        finally:
+            reset_intent_scope(token)
+        if verdict is not None and verdict.get("ungranted"):
+            return ungranted_envelope(
+                question, verdict, space_id=space_id, session_id=session_id
+            )
+    if scenario_plan_enabled():
+        plan = make_plan(question, warehouse=lake, grantable=grantable)
+        if plan is not None and plan.get("ungranted"):
+            return plan_ungranted_envelope(
+                question, plan, space_id=space_id, session_id=session_id
+            )
+        readings = needs_askback(question, plan) if plan is not None else []
+        if plan is not None and readings:
+            return stamp_loop(
+                askback_envelope(
+                    question,
+                    plan,
+                    readings,
+                    space_id=space_id,
+                    session_id=session_id,
+                    tables=grantable,
+                ),
+                question,
+            )
     if is_forward(verdict):
-        return forecast_off_envelope(
-            question, verdict, space_id=space_id, session_id=session_id
+        return stamp_loop(
+            forecast_off_envelope(question, verdict, space_id=space_id, session_id=session_id),
+            question,
         )
     return None
 
@@ -182,6 +229,26 @@ def ungranted_envelope(
     )
 
 
+def plan_ungranted_envelope(
+    question: str,
+    plan: dict[str, Any],
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    tables = ", ".join(_clean(name) for name in plan.get("ungranted") or [])
+    return _envelope(
+        question,
+        reason=PLAN_UNGRANTED_CODE,
+        text=f"I can't answer that here: it needs {tables}, which this Space is not granted.",
+        fallback_text="I can't answer that here: it needs a table this Space is not granted.",
+        assumptions=["plan named a table outside this Space's grant"],
+        space_id=space_id,
+        session_id=session_id,
+        extra={"plan_v1": public_plan(plan)},
+    )
+
+
 def forecast_off_envelope(
     question: str,
     verdict: dict[str, Any],
@@ -224,9 +291,12 @@ def _public(verdict: dict[str, Any]) -> dict[str, Any]:
 __all__ = [
     "FORECAST_OFF_CODE",
     "INTENT_UNGRANTED_CODE",
+    "PLAN_UNGRANTED_CODE",
     "forecast_off_envelope",
     "loop_enabled",
     "loop_answer",
     "loop_turn",
+    "plan_ungranted_envelope",
+    "stamp_loop",
     "ungranted_envelope",
 ]

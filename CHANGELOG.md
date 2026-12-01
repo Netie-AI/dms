@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before any tool runs (dms#648)
+
+- **Change.** `DMS_SCENARIO_PLAN=1` (digit 1 only, default off): one OpenVault call, role `reason`, returns `PlanV1 {readings[{text, measure, filters, grain, why}], readings_differ, intent, scenarios[{base|upside|downside, driver, change}], alternatives[{path, tools, est_tokens, est_usd, expected_confidence}], chosen, ask_back_if, tables}` before any SQL. Paths are an enum (verified_example, semantic_metric, ai_sql, forecast_tool, external_data, codegen); confidence is 0 to 1.
+- **Ask-back.** When the readings differ and two or more name a measure, the user gets one card that lists them, on the existing clarify block (`save_question_readings`, `/v1/chat/clarify/pick`). A reading with no measure is never offered (dms#620). A picked reading is re-asked and is not asked back again.
+- **Safety.** A plan that fails the schema, or a failed call, falls through to today's path; it never blocks an answer. A plan naming an ungranted table refuses. Scenarios carry drivers, never figures; the forecast tool computes them.
+- **Envelope.** The plan rides on the served answer as `plan_v1` (and on the forecast reply and the ask-back card). Hook: inside `ask_loop.loop_turn`; no shared file changed.
+- **Tests.** `tests/test_scenario_plan_01.py`: served rows and text with `plan_v1`; seven malformed plans still serve the rows; ungranted refusal text; the ask-back card text and a pick through `POST /v1/chat/clarify/pick` that serves rows without a second card; generic readings are not offered; forecast scenarios. Flag off sends nothing.
+
 ## 2026-12-01 - FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules (dms#639)
 
 - **Bug.** `_PREDICTIVE` (demo_ask) and `_FORECAST_ASK` (envelope) are word rules. "Shipments per expected arrival month" read as a forecast because of "expected", so sp087, sp089 and sp090 abstained (172 pack at 77fcad37).
