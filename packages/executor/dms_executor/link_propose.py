@@ -274,6 +274,12 @@ def _samples(con: Any, relation: str, column: str) -> list[str]:
     for row in rows:
         text = str(row[0])
         out.append(text[:40])
+    # Masked samples only: a column the PII classifier names, by its name or
+    # its values, sends no values to the model. Errors fail closed (no samples).
+    from dms_core.pii import column_is_pii
+
+    if column_is_pii(column, out, table=relation):
+        return []
     return out
 
 

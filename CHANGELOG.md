@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - FDE-ONTO-LINKS-01: the model names undeclared join links, a steward approves them
+
+- **What.** `DMS_ONTO_LINK_PROPOSE` (default off). On, after a Space's ontology is derived, a value-inclusion check lists integer child columns contained in a unique parent key, with coverage and fan-out. OpenVault role `ontology` ranks and names them from column names, types and samples. Coverage decides eligibility. Eligible pairs are stored as `proposed` ontology items and are not used for joins until a steward approves them.
+- **Masking.** A column the PII classifier (`dms_core.pii.column_is_pii`) flags, by name or values, sends no samples to the model.
+- **Off.** Derive stores the declared catalog only and makes no model call; the snapshot matches `derive_and_verify`.
+
 ## 2026-12-01 - DR-0012: DMS is a governed harness; prompt guide; FDE agent kit
 
 - **Frame.** Founder direction recorded in `docs/decisions/0012-dms-is-a-governed-harness.md`: the model reasons and writes the SQL and the answer; DMS builds context, prompts, tools, limits, the judge and the surfaces. CLAUDE.md gains a "Product frame" section and rule 15 is reworded to match. `handoff/RULES.md`, `.cursorrules` and `.cursor/agents/` carry the same frame. Appendix A inventories the hand-built mechanisms still on by default at `d7fcee1`. Q1 to Q4 are open for the founder. PRD ledger row F-TBD-19 is proposed.

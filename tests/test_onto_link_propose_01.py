@@ -311,3 +311,20 @@ def test_four_synonym_keys_are_proposed_and_unused_until_approval(
     assert check_sql_against_space(MEMBER_SQL, onto, path) is None
     still = check_sql_against_space(BRANCH_SQL, onto, path)
     assert still is not None and still.startswith("unverified_join")
+
+
+def test_a_pii_column_sends_no_samples_to_the_model(tmp_path: Path) -> None:
+    """Masked samples only: a phone-shaped or PII-named column ships no values."""
+    from dms_executor.link_propose import _samples
+
+    path = tmp_path / "pii.duckdb"
+    con = duckdb.connect(str(path))
+    try:
+        con.execute("CREATE TABLE people (customer_phone VARCHAR, member_ref INTEGER)")
+        con.execute(
+            "INSERT INTO people VALUES ('+60 12-345 6789', 1), ('+60 13-222 1111', 2)"
+        )
+        assert _samples(con, "main.people", "customer_phone") == []
+        assert sorted(_samples(con, "main.people", "member_ref")) == ["1", "2"]
+    finally:
+        con.close()
