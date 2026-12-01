@@ -1751,9 +1751,16 @@ class Executor:
                 env = attach_cascade(bronze_env, cascade)
                 self._store_turn(session_id, space_id, env)
                 return env
-        from dms_executor.ontology import Ontology, onto_from_data_enabled
+        from dms_executor.ontology import (
+            Ontology,
+            onto_from_data_enabled,
+            onto_one_view_enabled,
+        )
 
-        data_onto = Ontology.from_store() if onto_from_data_enabled() else None
+        # ONTO-STORE-01: with one view on, the derived source ontology loads
+        # first and the approved items are laid over it below.
+        one_view = onto_from_data_enabled() and onto_one_view_enabled()
+        data_onto = Ontology.from_store() if onto_from_data_enabled() and not one_view else None
         space_onto = None
         if data_onto is None and allow_gen and not is_demo_space(space_id):
             # ONTO-DERIVE-01: the Space's own stored ontology, never the demo
@@ -1773,6 +1780,12 @@ class Executor:
                 )
                 self._store_turn(session_id, space_id, env)
                 return env
+        if one_view:
+            # Approved items for the Space bound on this ask, over the derived
+            # base. A Space with no derived ontology reads as before.
+            data_onto = Ontology.from_store(base=space_onto)
+            if space_onto is not None:
+                space_onto = data_onto
         # The chooser runs inside the generative call, which is before the
         # contract bind. Flag on binds first so that call sees this Space's
         # catalog. A mint failure does not block SQL generation; the later
@@ -2220,6 +2233,11 @@ class Executor:
             dialect=self.dialect or SERVING_DIALECT,
             ask=_ask,
         )
+        if picked.reading is not None:
+            return self._run_specific_reading(
+                picked.reading,
+                answer_text="The reading you picked ran.",
+            )
         if picked.ran is not None:
             return picked.ran
         if picked.envelope is not None:
@@ -2311,8 +2329,10 @@ class Executor:
             )
         return offered
 
-    def _run_specific_reading(self, pending: dict[str, Any]) -> dict[str, Any]:
-        """Yes runs the reading SQL. The asked question is what gets stored."""
+    def _run_specific_reading(
+        self, pending: dict[str, Any], *, answer_text: str | None = None
+    ) -> dict[str, Any]:
+        """Yes, or a pick, runs the reading SQL. The asked question is what gets stored."""
         from datetime import UTC, datetime
 
         from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
@@ -2386,7 +2406,7 @@ class Executor:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
             answer_id="ans_askback_specific_yes",
-            text="The confirmed reading ran.",
+            text=answer_text or "The confirmed reading ran.",
             badge="L2_VALIDATED",
             abstained=False,
             rows=rows,
