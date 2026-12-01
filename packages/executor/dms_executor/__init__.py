@@ -1064,15 +1064,21 @@ class Executor:
                 example_token = begin_example_turn()
             try:
                 try:
-                    env = self._live_ask(
-                        question,
-                        space_id=space_id,
-                        session_id=session_id,
-                        tables=tables,
-                        ask_path=ask_path,
-                        seen=seen,
-                        plan_sql_confirm=plan_sql_confirm,
-                        ask_context=ask_context,
+                    from dms_executor.ask_loop import loop_turn
+
+                    env = loop_turn(
+                        self, question, space_id=space_id, session_id=session_id,
+                        confirm=plan_sql_confirm,
+                        live=lambda: self._live_ask(
+                            question,
+                            space_id=space_id,
+                            session_id=session_id,
+                            tables=tables,
+                            ask_path=ask_path,
+                            seen=seen,
+                            plan_sql_confirm=plan_sql_confirm,
+                            ask_context=ask_context,
+                        ),
                     )
                     if serving_deadline_missed():
                         raise ServingDeadlineExceeded()
