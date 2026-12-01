@@ -55,6 +55,8 @@ import grade52  # noqa: E402
 from bench.bird.baseline import copied_model, reject_model_keys, sql_from_reply  # noqa: E402
 
 ROLE = "sql"
+#: OpenVault accepts these roles and 422s any other. The body never names a model.
+OV_ROLES = frozenset({"sql", "tool", "reason", "summarize", "grain", "ontology"})
 SAMPLE_ROWS = 3
 EXIT_CONFIG = 2
 RAW_CORRECT = grade52.BUCKET_CORRECT
@@ -91,10 +93,15 @@ def schema_text(con: Any, tables: Sequence[str]) -> str:
     return "\n\n".join(blocks)
 
 
-def raw_body(question: str, schema: str) -> dict[str, Any]:
-    """One chat body, role ``sql``. A provider or model key raises."""
+def raw_body(question: str, schema: str, role: str = ROLE) -> dict[str, Any]:
+    """One chat body for an OpenVault role. A provider or model key raises.
+
+    MEASURE-ARMED-01 sends raw through the same role DMS generate uses, so both
+    arms take the real route; ``served_model`` on each row proves it."""
+    if role not in OV_ROLES:
+        raise SystemExit(f"gate_cost: not an OpenVault role: {role}")
     body: dict[str, Any] = {
-        "role": ROLE,
+        "role": role,
         "messages": [
             {"role": "system", "content": _SYSTEM},
             {
@@ -175,6 +182,7 @@ def run_raw(
     headers: dict[str, str],
     post: PostJson = _http_post,
     only: frozenset[str] = frozenset(),
+    role: str = ROLE,
 ) -> Path:
     """One raw shot per question. Appends to ``out/raw.jsonl``; finished ids are skipped."""
     grade52._bootstrap()
@@ -183,7 +191,11 @@ def run_raw(
     spaces = pack.get("spaces") or {}
     out.mkdir(parents=True, exist_ok=True)
     dest = out / "raw.jsonl"
-    done = {row["id"] for row in load_jsonl(dest)} if dest.exists() else set()
+    prior = load_jsonl(dest) if dest.exists() else []
+    roles = {str(row.get("role") or ROLE) for row in prior}
+    if roles and roles != {role}:
+        raise SystemExit(f"gate_cost raw: {dest} holds role {sorted(roles)}, not {role}")
+    done = {row["id"] for row in prior}
     con, as_of, _ = grade52._open_warehouse(Path(tempfile.mkdtemp(prefix="gate-cost-")))
     try:
         for question in pack["questions"]:
@@ -203,7 +215,7 @@ def run_raw(
             started = time.monotonic()
             status, payload = post(
                 ov_url.rstrip("/") + "/v1/chat/completions",
-                raw_body(str(question["question"]), schema),
+                raw_body(str(question["question"]), schema, role),
                 headers,
             )
             seconds = round(time.monotonic() - started, 2)
@@ -213,6 +225,7 @@ def run_raw(
                 "gold_broken": gold_sql is None and not trap,
                 "status": status,
                 "seconds": seconds,
+                "role": role,
                 "served_model": copied_model(payload),
             }
             if status != 200:
@@ -304,6 +317,71 @@ def _dms_detail(record: Mapping[str, Any] | None) -> dict[str, Any]:
     return {key: value for key, value in detail.items() if value}
 
 
+UNATTRIBUTED = "unattributed"
+COST_UNKNOWN = "cost_unknown"
+_CONTEXT_MISS = ("binder", "unknown_column", "referenced column", "does not exist")
+_TIMEOUT = ("timeout", "deadline", "timed_out")
+
+
+def served_models(env: Mapping[str, Any]) -> list[str]:
+    """provider/model of every generate leg that reported one, else the envelope's."""
+    legs = (env.get("generate_legs") or {}).get("legs") if isinstance(env, Mapping) else None
+    out = [
+        f"{leg.get('served_provider')}/{leg.get('served_model')}"
+        for leg in legs or []
+        if isinstance(leg, Mapping) and leg.get("served_model")
+    ]
+    if not out and isinstance(env, Mapping) and env.get("served_model"):
+        out = [f"{env.get('served_provider')}/{env.get('served_model')}"]
+    return out or [UNATTRIBUTED]
+
+
+def ask_cost(env: Mapping[str, Any]) -> tuple[float | None, str]:
+    """The envelope's stamped USD (COST-STAMP-01). Absent is cost_unknown, never 0."""
+    value = env.get("cost_usd") if isinstance(env, Mapping) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value), "stamped"
+    return None, COST_UNKNOWN
+
+
+def wall_ms(record: Mapping[str, Any] | None) -> float | None:
+    spans = ((record or {}).get("timings") or {}).get("spans_ms") or {}
+    total = spans.get("total") if isinstance(spans, Mapping) else None
+    return round(float(total), 1) if isinstance(total, (int, float)) else None
+
+
+def failure_class(gate: str, record: Mapping[str, Any] | None) -> str:
+    """context_miss (binder / unknown column), non_answer (all-NULL or capped rows),
+    timeout, else the gate itself."""
+    env = (record or {}).get("env") or {}
+    text = " ".join(
+        str(x)
+        for x in (
+            gate,
+            env.get("abstain_reason"),
+            (env.get("reconfirm") or {}).get("reason_code")
+            if isinstance(env.get("reconfirm"), Mapping)
+            else "",
+            env.get("error"),
+        )
+        if x
+    ).casefold()
+    if any(hint in text for hint in _CONTEXT_MISS):
+        return "context_miss"
+    rows = env.get("rows")
+    if (
+        isinstance(rows, list)
+        and rows
+        and all(isinstance(row, Mapping) and all(v is None for v in row.values()) for row in rows)
+    ):
+        return "non_answer"
+    if env.get("row_cap_hit") or env.get("truncated"):
+        return "non_answer"
+    if any(hint in text for hint in _TIMEOUT):
+        return "timeout"
+    return gate
+
+
 def join(
     raw_rows: Sequence[Mapping[str, Any]],
     dms_report: Mapping[str, Any],
@@ -319,6 +397,8 @@ def join(
     dms_only: list[str] = []
     excluded: list[str] = []
     missing = sorted(set(dms_by) ^ set(raw_by))
+    dms_served: Counter[str] = Counter()
+    raw_served: Counter[str] = Counter()
     both = raw_right = dms_right = 0
     for qid, case in dms_by.items():
         raw = raw_by.get(qid)
@@ -334,12 +414,26 @@ def join(
         both += r_ok and d_ok
         if d_ok and not r_ok:
             dms_only.append(qid)
+        record = capture.get(qid)
+        env = (record or {}).get("env") or {}
+        served = served_models(env) if record else [UNATTRIBUTED]
+        dms_served.update(served)
+        if raw.get("served_model"):
+            raw_served[str(raw["served_model"])] += 1
         if r_ok and not d_ok:
+            gate = gate_of(case, record)
+            cost, cost_status = ask_cost(env)
             rows.append(
                 {
                     "id": qid,
                     "question": questions.get(qid, ""),
-                    "gate": gate_of(case, capture.get(qid)),
+                    "gate": gate,
+                    "class": failure_class(gate, record),
+                    "dms_served": served,
+                    "raw_served": raw.get("served_model"),
+                    "wall_ms": wall_ms(record),
+                    "cost_usd": cost,
+                    "cost_status": cost_status,
                     "dms_bucket": case.get("bucket"),
                     "dms_reason": case.get("reason"),
                     "raw_sql": raw.get("sql", ""),
@@ -348,7 +442,13 @@ def join(
                 }
             )
     by_gate = Counter(row["gate"] for row in rows)
+    same_model = set(raw_served) == set(dms_served) and UNATTRIBUTED not in dms_served
     return {
+        "raw_served": dict(raw_served.most_common()),
+        "dms_served": dict(dms_served.most_common()),
+        "same_model": same_model,
+        "by_class": dict(Counter(row["class"] for row in rows).most_common()),
+        "cost_unknown": sum(1 for row in rows if row["cost_status"] == COST_UNKNOWN),
         "dms_sha": dms_report.get("dms_sha"),
         "cortex_sha": dms_report.get("cortex_sha"),
         "dms_run": dms_report.get("run"),
@@ -377,10 +477,26 @@ def render_md(table: Mapping[str, Any]) -> str:
         "|---|---|",
     ]
     lines += [f"| `{gate}` | {n} |" for gate, n in table["by_gate"].items()]
-    lines += ["", "| id | gate | DMS bucket | raw SQL |", "|---|---|---|---|"]
+    served = (
+        f"raw served: {table.get('raw_served') or '-'}; "
+        f"DMS generate served: {table.get('dms_served') or '-'}"
+    )
+    if not table.get("same_model", True):
+        served = "NOT SAME MODEL. " + served
+    lines += ["", served, "", f"by class: {table.get('by_class') or {}}"]
+    lines += [
+        "",
+        "| id | gate | class | DMS bucket | DMS served | wall ms | cost USD | raw SQL |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
     for row in table["rows"]:
         sql = " ".join(str(row.get("raw_sql") or "").split())
-        lines.append(f"| {row['id']} | `{row['gate']}` | {row['dms_bucket']} | `{sql}` |")
+        cost = row.get("cost_usd") if row.get("cost_usd") is not None else row.get("cost_status")
+        lines.append(
+            f"| {row['id']} | `{row['gate']}` | {row.get('class')} | {row['dms_bucket']} "
+            f"| {', '.join(row.get('dms_served') or [])} | {row.get('wall_ms')} | {cost} "
+            f"| `{sql}` |"
+        )
     if table["dms_only"]:
         lines += ["", "DMS right, raw not: " + ", ".join(table["dms_only"])]
     return "\n".join(lines) + "\n"
@@ -409,6 +525,7 @@ def main(argv: list[str] | None = None) -> int:
     raw.add_argument("--out", type=Path, required=True)
     raw.add_argument("--pack", type=Path)
     raw.add_argument("--only", default="")
+    raw.add_argument("--role", default=ROLE, help="OpenVault role; use the one DMS generate uses")
     jn = sub.add_parser("join")
     jn.add_argument("--raw", type=Path, required=True)
     jn.add_argument("--dms", type=Path, required=True)
@@ -425,7 +542,7 @@ def main(argv: list[str] | None = None) -> int:
             print("gate_cost raw: OPENVAULT_URL and an ov_ key are required", file=sys.stderr)
             return EXIT_CONFIG
         only = frozenset(item for item in args.only.split(",") if item)
-        print(run_raw(args.out, ov_url=url, headers=headers, only=only))
+        print(run_raw(args.out, ov_url=url, headers=headers, only=only, role=args.role))
         return 0
     table = join(
         load_jsonl(args.raw),

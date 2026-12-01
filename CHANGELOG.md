@@ -2,6 +2,15 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - MEASURE-ARMED-01 (part a): ablate and gate_cost ready for the armed run (#638, #647)
+
+- **What.** Scripts and tests only; no product code. `ablate.py` adds profile arms (`DMS_A+DMS_B`; the live launcher is `DMS_AI_FIRST+DMS_ASK_ENGINE_LAKE+DMS_QUALIFIER_AI`), `--runs N` repeats with a noise band (min-max correct per arm), and a budget estimate sized to each pack.
+- **Eval exclusion fails closed (dms#716).** Before the first ask, `ablate.py` refuses unless `DMS_EVAL_QUESTION_HASHES_FILE` names readable sha256 lines, the checkout reads it (`feedback_learn.question_hash` exists), and every pack question is in it. This holds whatever order #716 and this PR land in. `--dry-run-no-exclusion` runs anyway and marks every row unquotable.
+- **gate_cost rows.** Each row now carries the DMS served model, `wall_ms`, `cost_usd` with `cost_status` (`cost_unknown` is never shown as 0 until COST-STAMP-01), and a class (`context_miss`, `non_answer`, `timeout`, or the gate). The table prints `NOT SAME MODEL` when raw and DMS were served by different models. `raw --role` sends the control through a named OpenVault role and records it on every row.
+- **Why.** The 2026-12-01 dry run on dms 0292dedc showed the raw control served by Claude while DMS generate was groq or unattributed. A gate cost is only meaningful when both arms take the same route.
+- **Tests (local, Windows).** `tests/test_ablate.py` and `tests/test_gate_cost.py`: 29 passed. ruff clean.
+- **Not verified.** No armed run yet; it waits for dms#716 in main.
+
 ## 2026-12-01 - DMS-OV-WAIT-01: one OpenVault client with deadlines, Retry-After and bounded threads
 
 - **Why.** OpenVault will queue requests when the shared provider accounts are busy (Netie-AI/OpenVault#201). Before this, two DMS model calls had no timeout at all, the AI floor retried a 429 four times with no wait, a busy OpenVault was reported as unreachable (Ready) or as HTTP 400 (Studio Create), and every refused ask started a new gap-drain thread.
