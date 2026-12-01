@@ -11,6 +11,8 @@ Append-only. Never edited, only added to. Newest first.
   - the SQL's own shape (`shape_check.sql_shape_facts`).
 
   The judge repairs once through `fixed_sql` or asks back. Nothing refuses in Python on the word-derived slots, no model call is added, and a question that names no measure and no limit sends the request unchanged.
+- **Where the slots come from.** `intent_slots` is the existing extractor that already feeds every Cortex Insights call; this change adds no word list. By default it is keyword-based: the measure comes from `keyword_routes.locked_measure` (the legacy phrase lock, kept byte-identical under R1-RULES-OUT-01) and the limit from the `_TOP_N` regex ("top N"). With `DMS_NO_WORD_RULES` or `DMS_RULES_OFF` on, the measure comes from ontology ranking (`rank_measure_link`), and the limit is still `_TOP_N`. That is why the judge receives them as advisory facts and nothing refuses on them.
+- **A claim until measured.** The test proves the plumbing with a scripted judge. That the real judge model obeys the facts, and that `cq_audit_overdue` and `cq_sales_top3_volume` are served correct or asked back, is a claim until lane A2's armed run on the merge commit shows it.
 - **Note on JUDGE-REASON-01 (#742).** A judge reply whose requirements list is empty reads as `judge_unparseable` (a failed check, fail closed), not as a verdict.
 - **Tests.** `tests/test_non_answer_judge_01.py` posts `POST /v1/chat/ask` in the Finance demo Space with the recorded wrong SQL and a scripted judge that rules only from what it is handed. Audit serves the governed suppliers (rows and text, oracle from DuckDB). Top 3 serves three rows in order. Both fail on main, where the 1-year answer is served as L2_VALIDATED.
 
