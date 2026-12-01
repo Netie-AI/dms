@@ -12,6 +12,7 @@ reading through the normal ask path. The preview is not the answer.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import threading
@@ -57,6 +58,8 @@ class Pick:
     session_id: str | None = None
     tables: list[str] | None = None
     ran: dict[str, Any] | None = None
+    #: ASKBACK-PICK-01: the picked reading's stored SQL, to run as it stands.
+    reading: dict[str, Any] | None = None
 
 
 def clarify_before_sql(
@@ -225,6 +228,25 @@ def resolve_pick(
             break
     if chosen is None:
         raise ValueError("unknown reading")
+    if snapshot.get("sql_readings") is True:
+        sql = str(chosen.get("sql") or "")
+        if not sql or sql_hash(sql) != str(chosen.get("sql_hash") or ""):
+            raise ValueError("reading sql changed")
+        _drop(clarify_id)
+        return Pick(
+            space_id=_str_or_none(snapshot.get("space_id")),
+            session_id=_str_or_none(snapshot.get("session_id")),
+            reading={
+                "sql": sql,
+                "text": str(chosen.get("text") or ""),
+                "question": str(snapshot.get("question") or ""),
+                "space_id": _str_or_none(snapshot.get("space_id")),
+                "session_id": _str_or_none(snapshot.get("session_id")),
+                "warehouse": str(snapshot.get("warehouse") or ""),
+                # Grants as they are now, not as they were when the card was made.
+                "grantable": sorted(str(name) for name in grantable if str(name).strip()),
+            },
+        )
     if snapshot.get("question_readings") is True:
         _drop(clarify_id)
         return Pick(
@@ -268,7 +290,7 @@ def run_pick(
         grantable=grantable,
         dialect=dialect,
     )
-    if picked.question and ask is not None:
+    if picked.question and ask is not None and picked.reading is None:
         picked.ran = ask(
             picked.question,
             space_id=picked.space_id,
@@ -629,9 +651,12 @@ def save_question_readings(
     readings: list[dict[str, Any]],
     space_id: str | None,
     session_id: str | None,
-    tables: list[str],
+    tables: list[str] | None,
 ) -> None:
-    """Store ask-back readings. A pick re-asks the reading. It does not run a preview."""
+    """Store ask-back readings. A pick re-asks the reading. It does not run a preview.
+
+    ``tables`` None means the pick asks with the Space's grants, not an empty list.
+    """
     _save(
         clarify_id,
         {
@@ -639,9 +664,51 @@ def save_question_readings(
             "readings": readings,
             "space_id": space_id,
             "session_id": session_id,
-            "tables": list(tables),
+            "tables": list(tables) if tables is not None else None,
             "question_readings": True,
             "free_text_ok": False,
+        },
+    )
+
+
+def sql_hash(sql: str) -> str:
+    return hashlib.sha256(sql.encode("utf-8")).hexdigest()
+
+
+def save_sql_readings(
+    clarify_id: str,
+    *,
+    question: str,
+    readings: list[dict[str, Any]],
+    space_id: str | None,
+    session_id: str | None,
+    warehouse: str,
+) -> None:
+    """ASKBACK-PICK-01: readings that each carry their own probed SQL.
+
+    A pick runs only that reading's SQL, kept here server side and hashed;
+    the client sends ids, never SQL. Free text is one new question.
+    """
+    _save(
+        clarify_id,
+        {
+            "question": question,
+            "readings": [
+                {
+                    "id": str(item.get("id") or ""),
+                    "text": str(item.get("text") or ""),
+                    "sql": str(item.get("sql") or ""),
+                    "sql_hash": sql_hash(str(item.get("sql") or "")),
+                }
+                for item in readings
+                if isinstance(item, dict)
+            ],
+            "space_id": space_id,
+            "session_id": session_id,
+            "tables": None,
+            "warehouse": warehouse,
+            "sql_readings": True,
+            "free_text_ok": True,
         },
     )
 

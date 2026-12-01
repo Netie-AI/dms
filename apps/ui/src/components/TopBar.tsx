@@ -2,11 +2,17 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useApp, useNavCollapsed } from "@/context/AppContext";
 import { downloadDocx, downloadPptx } from "@/lib/officeExport";
-import { ceoSafeHref } from "@/lib/productMode";
+import { ceoSafeHref, type ProductMode } from "@/lib/productMode";
 import { phoneNavTarget, useFocusHandoff } from "@/lib/useFocusHandoff";
 import type { AppRole } from "@/lib/types";
 
 const ROLES: AppRole[] = ["viewer", "steward", "admin"];
+
+/** The connector panel lives only on Studio, which Ask (cream) mode hides, so no item there. */
+export function connectMenuItem(mode: ProductMode): { label: string; to: string } | null {
+  if (mode === "cream") return null;
+  return { label: "Connect where your data lives (Excel, database)", to: "/studio#connector" };
+}
 
 export function TopBar({ inert = false }: { inert?: boolean }) {
   const {
@@ -41,6 +47,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
       window.removeEventListener("pointerdown", dismiss);
     };
   }, [newOpen]);
+  const connectItem = connectMenuItem(productMode);
   const nextMode = productMode === "cream" ? "graphite" : "cream";
 
   return (
@@ -171,16 +178,18 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             >
               Create slides
             </button>
-            <button
-              type="button"
-              className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
-              onClick={() => {
-                setNewOpen(false);
-                navigate("/studio#connector");
-              }}
-            >
-              Connect a database
-            </button>
+            {connectItem && (
+              <button
+                type="button"
+                className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
+                onClick={() => {
+                  setNewOpen(false);
+                  navigate(connectItem.to);
+                }}
+              >
+                {connectItem.label}
+              </button>
+            )}
             <button
               type="button"
               className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"

@@ -335,6 +335,17 @@ def take_clarify_envelope(
         readings=shown,
         clarify_id=clarify_id,
     )
+    from dms_executor.clarify import save_question_readings
+
+    # A pick re-asks the picked reading, which names the stored value.
+    save_question_readings(
+        clarify_id,
+        question=asked,
+        readings=shown,
+        space_id=space_id,
+        session_id=session_id,
+        tables=None,
+    )
     assert_envelope_valid(env)
     return env
 

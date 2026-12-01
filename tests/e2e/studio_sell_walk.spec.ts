@@ -186,7 +186,7 @@ test.describe("Studio sell walk", () => {
     await page.getByRole("button", { name: "Create app" }).click();
     await expect(page.getByTestId("deliverable-note")).toContainText("Ask a question first");
     await page.getByRole("button", { name: "+ New" }).click();
-    await page.getByRole("button", { name: "Connect a database" }).click();
+    await page.getByRole("button", { name: "Connect where your data lives (Excel, database)" }).click();
     await expect(page.getByRole("heading", { name: "Studio", level: 1 })).toBeVisible();
     await expect(page.getByText("Connector", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "+ New" }).click();

@@ -630,8 +630,12 @@ def reject_hostile_chat_sql(sql: str) -> None:
         logger.error("%s hostile_sql unnest_shadow", _SECURITY)
         raise SecurityEvent("sql_not_analyzable", "unnest name-shadowing")
     # Only allow SELECT / WITH for chat SQL
-    head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
-    if head and head not in {"SELECT", "WITH", "("}:
+    # A leading paren opens a parenthesised SELECT or set operation, so the
+    # head word is the first word past the parens: "(SELECT ..) UNION ALL (..)"
+    # reads "(SELECT" otherwise and was refused. "(DELETE ..)" still is.
+    body = sql.lstrip().lstrip("(").lstrip()
+    head = body.split(None, 1)[0].upper() if body else ""
+    if head and head not in {"SELECT", "WITH"}:
         logger.error("%s hostile_sql non_select head=%s", _SECURITY, head)
         raise SecurityEvent("statement_not_allowed", f"non-select head {head}")
 

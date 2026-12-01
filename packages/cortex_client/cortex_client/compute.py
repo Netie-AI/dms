@@ -1375,6 +1375,16 @@ def _leg_kind(payload: dict[str, Any] | None) -> str:
 #: SERVED-ATTR-01 (dms#305). Per-call attribution Cortex stamps on each
 #: generate response (its RouteStamp through ``served_*``). Copied as received.
 SERVED_LEG_KEYS: tuple[str, ...] = ("served_provider", "served_model")
+#: SERVED-ATTR-02 (dms#305). Why a leg has no served model. Never a model
+#: name: readers that treat any non-empty ``served_model`` as a model stay
+#: right. ``deadline_cut``: DMS stopped the call in flight. ``budget_spent``:
+#: the ask budget was gone, so no call was sent. ``cortex_sent_none``: Cortex
+#: answered without ``served_*``. ``no_reply``: no payload came back.
+SERVED_REASON_KEY = "served_reason"
+SERVED_REASON_DEADLINE_CUT = "deadline_cut"
+SERVED_REASON_BUDGET_SPENT = "budget_spent"
+SERVED_REASON_CORTEX_SENT_NONE = "cortex_sent_none"
+SERVED_REASON_NO_REPLY = "no_reply"
 _NO_MODEL_CLIMB = frozenset({"UNARMED", "NO_KEY", "REFUSED_AUTH"})
 
 
@@ -1385,7 +1395,16 @@ def _leg(payload: dict[str, Any] | None, returned: str) -> dict[str, Any]:
         for key in SERVED_LEG_KEYS:
             if key in payload:
                 leg[key] = payload[key]
+    if not (leg.get("served_provider") and leg.get("served_model")):
+        leg[SERVED_REASON_KEY] = (
+            SERVED_REASON_CORTEX_SENT_NONE if isinstance(payload, dict) else SERVED_REASON_NO_REPLY
+        )
     return leg
+
+
+def _timeout_leg(reason: str) -> dict[str, Any]:
+    """A leg that returned nothing in time, with why no model is named."""
+    return {"returned": "timeout", SERVED_REASON_KEY: reason}
 
 
 def generate_model_called(payload: dict[str, Any] | None) -> bool:
@@ -1460,12 +1479,12 @@ def _run_insights_legs(
         left = model_leg_budget_s()
         if left is not None and left <= 0:
             # The ask budget is spent. Do not start another leg.
-            legs.append({"returned": "timeout"})
+            legs.append(_timeout_leg(SERVED_REASON_BUDGET_SPENT))
             raise _BudgetStop(f"{INSIGHTS_FAIL_TIMEOUT}:{leg}", legs)
         try:
             got = _insights_generate_post(http, root, body, headers)
         except httpx.TimeoutException as exc:
-            legs.append({"returned": "timeout"})
+            legs.append(_timeout_leg(SERVED_REASON_DEADLINE_CUT))
             raise _BudgetStop(f"{INSIGHTS_FAIL_TIMEOUT}:{leg}", legs) from exc
         legs.append(_leg(got, _leg_kind(got)))
         return got
@@ -1478,7 +1497,7 @@ def _run_insights_legs(
     if not _has_ranked_metrics(insights_payload):
         onto_left = model_leg_budget_s()
         if onto_left is not None and onto_left <= 0:
-            legs.append({"returned": "timeout"})
+            legs.append(_timeout_leg(SERVED_REASON_BUDGET_SPENT))
             raise _BudgetStop(f"{INSIGHTS_FAIL_TIMEOUT}:ontology", legs)
         try:
             ranking = _insights_ontology_get(http, root, question, headers)
@@ -1797,6 +1816,11 @@ __all__ = [
     "PLAN_ORIGIN_ONTOLOGY_RANKING",
     "PLAN_SOURCES",
     "SERVED_LEG_KEYS",
+    "SERVED_REASON_BUDGET_SPENT",
+    "SERVED_REASON_CORTEX_SENT_NONE",
+    "SERVED_REASON_DEADLINE_CUT",
+    "SERVED_REASON_KEY",
+    "SERVED_REASON_NO_REPLY",
     "attach_compute_plan_source",
     "classify_insights_fail",
     "compute_insights",

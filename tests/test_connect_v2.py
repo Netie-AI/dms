@@ -894,6 +894,21 @@ def test_connection_survives_a_new_app(
         ids = [item["source_id"] for item in listed.json()["sources"]]
         assert source_id in ids
         _no_secret(listed.text, canary)
+        # ESTATE-CATALOG-01 (dms#632): the catalog read says when and by whom.
+        from dms_api.auth_sso import bound_tenant_id
+        from dms_api.settings import get_settings
+
+        settings = get_settings()
+        catalog = {
+            r["source_id"]: r
+            for r in ConnectStore(
+                os.environ["DATABASE_URL"], bound_tenant_id(settings.dms_tenant_id)
+            ).catalog_rows()
+        }
+        assert catalog[source_id]["connected_at"]
+        assert catalog[source_id]["last_activity_at"]
+        assert catalog[source_id]["owner"] == settings.dms_actor_user_id
+        assert catalog[source_id]["exposed_tables"]
         schema = client2.get(f"/v1/connect/sources/{source_id}/schema", headers=_auth())
         assert schema.status_code == 200, _shown(schema.text, canary)
         text = schema.text

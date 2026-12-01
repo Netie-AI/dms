@@ -13,11 +13,22 @@ import { fetchRuns } from "@/lib/api";
 import { useAsync } from "@/lib/useAsync";
 import type { RunRecord, RunsBody } from "@/lib/types";
 
-const FILTERS: { id: string; label: string }[] = [
+// No Query chip: chat questions are not written to run history yet.
+export const FILTERS: { id: string; label: string }[] = [
   { id: "", label: "All" },
   { id: "ingest", label: "Ingest" },
-  { id: "query", label: "Query" },
 ];
+
+export const RUNS_BLURB =
+  "File ingests, with the file and the fix named when something needs attention. Failed answer reports appear here too.";
+
+export const QUERY_NOT_RECORDED = "Questions you ask in chat are not recorded here yet.";
+
+export function runsEmptyMessage(kind: string, configured: boolean | undefined): string {
+  if (kind === "query") return QUERY_NOT_RECORDED;
+  if (configured === false) return "Run history is not being saved in this deployment.";
+  return "No runs recorded yet. Ingest a file in Studio and it will appear here with its receipt.";
+}
 
 function tone(status: string): "ok" | "warn" | "danger" | "neutral" {
   if (status === "succeeded") return "ok";
@@ -97,7 +108,7 @@ export function RunsPage() {
       <PageHeader
         phase="What ran"
         title="Runs"
-        blurb="Ingest receipts and questions that ran, with the file and the fix named when something needs attention."
+        blurb={RUNS_BLURB}
         actions={
           <button
             type="button"
@@ -151,11 +162,7 @@ export function RunsPage() {
           error={error}
           onRetry={reload}
           empty={runs.length === 0}
-          emptyMessage={
-            data?.configured === false
-              ? "Run history is not being saved in this deployment."
-              : "No runs recorded yet. Ingest a file in Studio and it will appear here with its receipt."
-          }
+          emptyMessage={runsEmptyMessage(kind, data?.configured)}
         >
           <ul className="flex flex-col gap-1.5">
             {runs.map((r) => (

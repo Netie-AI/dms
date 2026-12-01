@@ -18,6 +18,7 @@ import json
 import os
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 ENV = "DMS_ASKBACK_SPECIFIC"
@@ -38,11 +39,20 @@ _RAISE = frozenset(
 )
 # ponytail: four offered readings. Upgrade: the clarify store cap.
 _READING_CAP = 4
+#: ASKBACK-PICK-01: every reading is a button; only the picked one's SQL runs.
+PICK_ENV = "DMS_ASKBACK_PICK"
+_PICK_CAP = 3
+_PREVIEW_ROWS = 3
 
 
 def enabled() -> bool:
     """True only when ``DMS_ASKBACK_SPECIFIC`` is the digit 1."""
     return os.environ.get(ENV, "0").strip() == "1"
+
+
+def pick_enabled() -> bool:
+    """True only when ``DMS_ASKBACK_PICK`` is the digit 1."""
+    return os.environ.get(PICK_ENV, "0").strip() == "1"
 
 
 def grounded_generate_prompt(turn: Any) -> str:
@@ -309,6 +319,17 @@ def specific_askback(
     assert_envelope_valid(env)
     grantable = getattr(turn, "grantable", None)
     warehouse = getattr(turn, "warehouse", None)
+    if pick_enabled():
+        _attach_picks(
+            env,
+            question=question,
+            runnable=runnable,
+            space_id=space_id,
+            session_id=session_id,
+            warehouse=str(warehouse) if isinstance(warehouse, Path) else "",
+        )
+        env["generate_legs"] = legs
+        return env
     env["reconfirm"] = {
         "why": why,
         "reason_code": why,
@@ -325,6 +346,101 @@ def specific_askback(
     env["askback_specific"] = "open"
     env["generate_legs"] = legs
     return env
+
+
+def offer_readings(
+    env: dict[str, Any],
+    *,
+    question: str,
+    readings: list[dict[str, Any]],
+    warehouse: Path | str | None,
+    grantable: set[str] | list[str] | None,
+    dialect: str | None,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """Turn a judge's model-written readings into the pick card.
+
+    ``readings`` is a list of ``{"text", "sql"}``. Each is probed read-only;
+    one that fails the compiled-SQL check or errors is dropped. With
+    ``DMS_ASKBACK_PICK=1`` and at least one runnable reading, a copy of
+    ``env`` gets the clarify card (the caller's text and reason code are
+    kept). Otherwise ``env`` itself comes back unchanged, so the caller can
+    fall back to its own plain question.
+    """
+    if not pick_enabled():
+        return env
+    wanted = _parse_readings({"readings": list(readings or [])})
+    path = Path(warehouse) if isinstance(warehouse, (str, Path)) and str(warehouse) else None
+    probe_turn = SimpleNamespace(
+        warehouse=path,
+        grantable={str(name) for name in (grantable or ()) if str(name).strip()},
+        dialect=dialect or "",
+    )
+    runnable = _probe(probe_turn, wanted)
+    if not runnable:
+        return env
+    out = dict(env)
+    _attach_picks(
+        out,
+        question=question,
+        runnable=runnable,
+        space_id=space_id,
+        session_id=session_id,
+        warehouse=str(path) if path is not None else "",
+    )
+    return out
+
+
+def _attach_picks(
+    env: dict[str, Any],
+    *,
+    question: str,
+    runnable: list[dict[str, Any]],
+    space_id: str | None,
+    session_id: str | None,
+    warehouse: str,
+) -> None:
+    """One button per probed reading, with its row count and first rows.
+
+    The SQL stays server side under the clarify id. A pick runs that SQL
+    through the same gate a Yes does; there is no second Yes/No card.
+    """
+    from uuid import uuid4
+
+    from dms_executor.clarify import save_sql_readings
+    from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
+
+    clarify_id = f"clr_{uuid4().hex[:16]}"
+    readings = [
+        {"id": f"r{n}", "text": str(item["text"]), "sql": str(item["sql"])}
+        for n, item in enumerate(runnable, start=1)
+    ]
+    save_sql_readings(
+        clarify_id,
+        question=question,
+        readings=readings,
+        space_id=space_id,
+        session_id=session_id,
+        warehouse=warehouse,
+    )
+    attach_clarify_block(
+        env,
+        question=question,
+        readings=[
+            {
+                "id": reading["id"],
+                "text": reading["text"],
+                "sql_preview": reading["sql"],
+                "row_count": int(item.get("row_count") or 0),
+                "preview_rows": list(item.get("rows") or [])[:_PREVIEW_ROWS],
+            }
+            for reading, item in zip(readings, runnable, strict=True)
+        ],
+        clarify_id=clarify_id,
+    )
+    assert_envelope_valid(env)
+    env["askback_specific"] = "picks"
 
 
 def classify_leg(payload: Any, *, margin: bool) -> dict[str, str]:
@@ -428,7 +544,7 @@ def _parse_readings(payload: dict[str, Any] | None) -> list[dict[str, str]]:
         if not text or not sql or text in canned:
             continue
         out.append({"text": text, "sql": sql})
-        if len(out) == _READING_CAP:
+        if len(out) == (_PICK_CAP if pick_enabled() else _READING_CAP):
             break
     return out
 

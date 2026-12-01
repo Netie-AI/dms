@@ -173,6 +173,9 @@ def test_unset_timeout_abstain_is_byte_identical_to_6f7139a3(
         # Only the two keys ROUTE-STAMP-01 adds.
         for key in ("served_route", "ladder_rung"):
             env.pop(key, None)
+        # SERVED-ATTR-02 (dms#305) adds served_reason to a leg with no model.
+        for item in (env.get("generate_legs") or {}).get("legs") or []:
+            item.pop("served_reason", None)
         got[leg] = {"payload": payload, "envelope": env}
         assert payload is not None and payload["insights_fail"] == "insights_timeout"
         assert "insights_fail" not in env
