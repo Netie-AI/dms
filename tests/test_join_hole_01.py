@@ -26,7 +26,7 @@ import pytest
 import test_onto_derive_01 as od
 from cortex_client.models import AskResponse
 from dms_core.control_plane.onto_store import OntologyStore
-from dms_executor.envelope import assert_envelope_valid
+from dms_executor.envelope import assert_envelope_valid, cell_text
 from dms_executor.space_ontology import set_ontology_store
 
 # No named filter. VERIFIED_Q says "North", and a one-table read that does not
@@ -84,7 +84,7 @@ def _assert_serves(env: dict[str, Any], rig: od._Space, sql: str) -> None:
     assert env["badge"] == "L2_VALIDATED", (env["badge"], env.get("text"), env.get("assumptions"))
     assert env["abstained"] is False
     assert od._multiset(env["rows"]) == od._multiset(oracle)
-    shown = str(next(iter(oracle[0].values())))
+    shown = cell_text(next(iter(oracle[0].values())))
     assert shown in str(env.get("text") or ""), env.get("text")
 
 
