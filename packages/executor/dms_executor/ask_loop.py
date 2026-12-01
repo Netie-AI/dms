@@ -17,6 +17,9 @@ Steps wired here:
   more readings that differ get one specific ask-back on the clarify card.
   Otherwise the plan rides on the envelope as ``plan_v1``. A failed plan
   continues.
+- FORECAST-TOOL-01 (dms#640, ``DMS_FORECAST_TOOL``): a forecast verdict runs
+  the backtested forecast tool on governed history instead of the honest
+  no-forecast reply. A what_if verdict still gets that reply.
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from dms_executor.cheap_path import (
     osr_band,
     run_ladder,
 )
+from dms_executor.forecast_tool import forecast_tool_enabled, forecast_turn
 from dms_executor.loop_call import begin_loop_ledger, loop_ledger
 from dms_executor.scenario_plan import (
     askback_envelope,
@@ -60,6 +64,10 @@ PLAN_UNGRANTED_CODE = "plan_ungranted"
 def loop_enabled() -> bool:
     """True when any loop step is on."""
     return intent_ai_enabled() or scenario_plan_enabled() or cheap_path_enabled()
+
+
+def _forecast_runs(verdict: dict[str, Any] | None) -> bool:
+    return forecast_tool_enabled() and bool(verdict) and verdict.get("kind") == "forecast"
 
 
 def stamp_loop(env: Any, question: str) -> Any:
@@ -109,6 +117,19 @@ def loop_turn(
                 steps=loop_ledger(),
             )
         return env
+    verdict = cached_verdict(question)
+    if confirm is None and _forecast_runs(verdict):
+        return stamp_loop(
+            forecast_turn(
+                question,
+                dict(verdict or {}),
+                live,
+                space_id=space_id,
+                session_id=session_id,
+                envelope=_envelope,
+            ),
+            question,
+        )
     if not cheap:
         return stamp_loop(live(), question)
     from cortex_client.compute import recorded_model_calls
@@ -183,7 +204,7 @@ def loop_answer(
                 ),
                 question,
             )
-    if is_forward(verdict):
+    if is_forward(verdict) and not _forecast_runs(verdict):
         return stamp_loop(
             forecast_off_envelope(question, verdict, space_id=space_id, session_id=session_id),
             question,
@@ -324,7 +345,9 @@ def forecast_off_envelope(
 
 
 def _public(verdict: dict[str, Any]) -> dict[str, Any]:
-    keys = ("kind", "measure", "grain", "horizon", "tables", "history_question", "why")
+    keys = (
+        "kind", "measure", "grain", "horizon", "horizon_steps", "tables", "history_question", "why"
+    )
     return {key: verdict.get(key) for key in keys}
 
 

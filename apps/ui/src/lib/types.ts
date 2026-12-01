@@ -7,6 +7,7 @@ export type BadgeKind =
   | "L1_GOVERNED_METRIC"
   | "L2_VALIDATED"
   | "L2_ANOMALOUS"
+  | "FORECAST"
   | "ABSTAIN";
 
 export type AnswerValue = {

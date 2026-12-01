@@ -31,6 +31,7 @@ ALLOWED_BADGES = frozenset(
         "L1_GOVERNED_METRIC",
         "L2_VALIDATED",
         "L2_ANOMALOUS",
+        "FORECAST",  # FORECAST-TOOL-01: a backtested model estimate, never a recorded figure
         "ABSTAIN",
     }
 )
@@ -2013,6 +2014,36 @@ def reserved_as_of_abstain(
     return env
 
 
+def _recorded_values(envelope: dict[str, Any], values: list[Any]) -> list[Any]:
+    """values[] less forecast figures, which E13 checks against the forecast table.
+
+    FORECAST-TOOL-01: a forecast figure is not in the executed rows by design.
+    It is exempt from the include-row check only under the FORECAST badge, only
+    tagged ``derived: forecast``, and only if it is a cell of ``forecast_v1.table``.
+    Any other forecast-tagged value fails E13 here.
+    """
+    forecast = [v for v in values if isinstance(v, dict) and v.get("derived") == "forecast"]
+    if not forecast:
+        return values
+    assert envelope.get("badge") == "FORECAST", "E13: forecast figures need the FORECAST badge"
+    block = envelope.get("forecast_v1")
+    table = block.get("table") if isinstance(block, dict) else None
+    assert isinstance(table, list) and table, "E13: forecast figures need forecast_v1.table"
+    cells = [
+        float(cell)
+        for row in table
+        if isinstance(row, dict)
+        for cell in row.values()
+        if isinstance(cell, (int, float)) and not isinstance(cell, bool)
+    ]
+    for v in forecast:
+        raw = v.get("value")
+        assert isinstance(raw, (int, float)) and any(_close(float(raw), c) for c in cells), (
+            f"E13: forecast figure {raw!r} is not in forecast_v1.table"
+        )
+    return [v for v in values if v not in forecast]
+
+
 def assert_envelope_valid(envelope: dict[str, Any]) -> None:
     """E1–E9 property assertions. Raises AssertionError on violation."""
     badge = envelope.get("badge")
@@ -2123,7 +2154,7 @@ def assert_envelope_valid(envelope: dict[str, Any]) -> None:
             assert inc.get("status") == "rows", "E13: SQL answer include.status must be rows"
             assert inc.get("row_count") > 0, "E13: SQL answer must carry include rows"
             extras = invented_totals(
-                values if isinstance(values, list) else [],
+                _recorded_values(envelope, values if isinstance(values, list) else []),
                 env_rows if isinstance(env_rows, list) else [],
             )
             assert not extras, (

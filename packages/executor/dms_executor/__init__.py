@@ -1066,8 +1066,8 @@ class Executor:
                     env = loop_turn(
                         self, question, space_id=space_id, session_id=session_id,
                         confirm=plan_sql_confirm, caller_path=ask_path,
-                        live=lambda lane=None: self._live_ask(
-                            question,
+                        live=lambda lane=None, ask=None: self._live_ask(
+                            ask or question,
                             space_id=space_id,
                             session_id=session_id,
                             tables=tables,

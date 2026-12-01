@@ -14,6 +14,8 @@ export const BADGE_COPY: Record<BadgeKind, { label: string; tone: BadgeTone }> =
   L1_GOVERNED_METRIC: { label: "governed", tone: "ok" },
   L2_VALIDATED: { label: "generated — check sources", tone: "warn" },
   L2_ANOMALOUS: { label: "unusual result — verify", tone: "warn" },
+  // FORECAST-TOOL-01: a model estimate from governed history. Never "ok".
+  FORECAST: { label: "forecast — model estimate", tone: "warn" },
   // "abstain" was jargon wearing a grey chip, and on a projector a grey chip
   // reading "abstain" looks like the product failed. It did not fail: refusing
   // to answer rather than guessing is the thing being sold. The plain-language

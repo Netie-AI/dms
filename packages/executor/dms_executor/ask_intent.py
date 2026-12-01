@@ -50,6 +50,7 @@ _SYSTEM = (
     "measure is the quantity asked about, in the user's words. "
     "grain is the period size (day, week, month, quarter, year) or null. "
     "horizon is how far ahead a forecast or what_if reaches, in the user's words, or null. "
+    "horizon_steps is that reach as a whole number of grain periods, or null. "
     "tables lists the granted tables that would answer it, using names from the schema only. "
     "history_question is, for forecast or what_if, the closest question about past data "
     "that the tables can answer; otherwise null. "
@@ -68,6 +69,7 @@ class IntentVerdict(BaseModel):
     measure: str | None = None
     grain: str | None = None
     horizon: str | None = None
+    horizon_steps: int | None = None
     tables: list[str] = []
     history_question: str | None = None
     why: str | None = None
@@ -100,6 +102,15 @@ def reset_intent_scope(token: Token[Any]) -> None:
 
 def reset_intent_cache() -> None:
     _CACHE.set(None)
+
+
+def remember_verdict(question: str, verdict: dict[str, Any]) -> None:
+    """Record a verdict the loop already holds. Calls no model.
+
+    FORECAST-TOOL-01: the history question a forecast is fitted on is history
+    by construction, so its sub-ask is not classified again.
+    """
+    _CACHE.set((question or "", dict(verdict)))
 
 
 def _default_scope() -> tuple[Path | None, tuple[str, ...] | None]:

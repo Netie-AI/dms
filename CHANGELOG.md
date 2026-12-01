@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive wins (dms#640)
+
+- **Change.** `DMS_FORECAST_TOOL=1` (digit 1 only, default off; needs `DMS_AI_INTENT=1`): a `forecast` intent verdict no longer gets the no-forecast reply. The history comes from the governed AI SQL lane, asked the verdict's `history_question` (marked history, so it is not classified again). The period column and one numeric column become the series.
+- **Sandbox.** `forecast_sandbox.py` runs as its own `python -I` process: standard library only, sockets and name lookup raise before any model code, CPU capped where the OS allows, 120 s wall timeout, and at most `DMS_FORECAST_WORKERS` processes at once (default 1, max 4; swap scenario: a server with spare cores raises it). It backtests seasonal naive, drift, Holt and Holt-Winters on 3 rolling origins at the asked horizon (`horizon_steps`, new on the verdict, default 3) and reports MASE and 80/95 interval coverage.
+- **Served.** A model that beats seasonal naive (strictly lower MASE) is served under a new `FORECAST` badge: rows stay the executed history rows, the text gives each period's point and 80% range and says it is a model estimate, every figure is in `values[]` tagged `derived: forecast`, and `forecast_v1` carries the model, backtest, intervals, history span and SQL. When naive is not beaten the reply says so and serves the history with no forecast. Too little history (two seasons and room for the backtest) gets one ask-back that states how much there is. `what_if` keeps the no-forecast reply.
+- **Envelope.** `FORECAST` joins `ALLOWED_BADGES` (envelope, xlsx export, UI `BadgeKind`, chip copy `forecast — model estimate`, tone warn, never confident). E13 admits a forecast-tagged figure only under the `FORECAST` badge and only if it is a cell of `forecast_v1.table`; untagged it is still an invented total.
+- **Not in v1.** statsforecast AutoETS/AutoARIMA and Chronos-Bolt need a new dependency and pinned weights in the image (rule 6 swap scenario); the stdlib models stand in. The chart band is in `forecast_v1`, not drawn yet.
+
 ## 2026-12-01 - CHEAP-PATH-01: the cheapest rung that is sufficient and proven (dms#649)
 
 - **Change.** `DMS_CHEAP_PATH=1` (digit 1 only, default off) picks where the ask starts on the ladder: rungs 1-2 (the `exact` lane: a user-confirmed verified query or a governed metric, re-executed live through Cortex submit, no model), rung 3 (the `generative` lane: live AI SQL with its repair loop), or today's product path.
