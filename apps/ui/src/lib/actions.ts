@@ -4,7 +4,9 @@
  * api.ts / types.ts stay untouched.
  *
  * The routes exist only while the server runs with DMS_ACTIONS=1; otherwise
- * every path 404s. probeActions() turns that into 'on' / 'off' and the page
+ * every path 404s. AmendPage reads GET /v1/features first and calls nothing
+ * here unless `actions` is true, so a flag-off page sends no 404. Then
+ * probeActions() turns the registry answer into 'on' / 'off' and the page
  * renders nothing new unless it is 'on'.
  */
 
@@ -455,6 +457,13 @@ async function call<T>(path: string, init?: RequestInit, decision = false): Prom
   }
 }
 
+/** A list route answered 2xx with something that is not a list: a server defect, not "none". */
+async function list<T>(path: string): Promise<T[]> {
+  const body = await call<unknown>(path);
+  if (!Array.isArray(body)) throw new ActionRefusal(200, "server_error", null);
+  return body as T[];
+}
+
 function post<T>(path: string, body: unknown, decision = false): Promise<T> {
   return call<T>(
     path,
@@ -484,11 +493,11 @@ export async function probeActions(signal?: AbortSignal): Promise<ActionsAvailab
 }
 
 export function listActionTypes(): Promise<ActionTypeInfo[]> {
-  return call<ActionTypeInfo[]>("/types");
+  return list<ActionTypeInfo>("/types");
 }
 
 export function listActionProposals(spaceId: string): Promise<ActionProposal[]> {
-  return call<ActionProposal[]>(`/proposals?${q(spaceId)}`);
+  return list<ActionProposal>(`/proposals?${q(spaceId)}`);
 }
 
 export type ProposeInput = {
@@ -543,9 +552,9 @@ export function revertDecision(decisionId: string, reason = ""): Promise<Propose
 }
 
 export function fetchOverrides(spaceId: string): Promise<ActionOverride[]> {
-  return call<ActionOverride[]>(`/objects?object_type=inventory_item&${q(spaceId)}`);
+  return list<ActionOverride>(`/objects?object_type=inventory_item&${q(spaceId)}`);
 }
 
 export function fetchDecisions(spaceId: string): Promise<ActionDecision[]> {
-  return call<ActionDecision[]>(`/decisions?${q(spaceId)}`);
+  return list<ActionDecision>(`/decisions?${q(spaceId)}`);
 }

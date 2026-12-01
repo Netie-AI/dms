@@ -8,6 +8,7 @@ import {
   postAmendProposal,
   type AmendProposal,
 } from "@/lib/api";
+import { useFeature } from "@/lib/features";
 
 export type AmendPageProps = {
   /** Seeds for a server render or a test; the browser starts from null / []. */
@@ -27,9 +28,11 @@ export function AmendPage({
 }: AmendPageProps = {}) {
   const { activeSpaceId } = useApp();
   const [list, setList] = useState<AmendProposal[]>(initialProposals ?? []);
-  // Governed actions (ACT-03) render only when the server answers the ACT-02
-  // registry probe with a 200, i.e. it runs with DMS_ACTIONS=1. null (probing)
-  // and 'off' render exactly the page main renders.
+  // Governed actions (ACT-03) render only when GET /v1/features says `actions`
+  // (DMS_ACTIONS=1) and the ACT-02 registry then answers 200. While the flag is
+  // off nothing under /v1/amend/actions is requested, so the page sends no 404.
+  // null (not known yet) and 'off' render exactly the page main renders.
+  const actionsFlag = useFeature("actions");
   const [actionsAvailable, setActionsAvailable] = useState<ActionsAvailability | null>(
     initialActionsAvailable,
   );
@@ -51,6 +54,7 @@ export function AmendPage({
   }, [activeSpaceId]);
 
   useEffect(() => {
+    if (!actionsFlag) return;
     let live = true;
     void probeActions().then((a) => {
       if (live) setActionsAvailable(a);
@@ -58,7 +62,7 @@ export function AmendPage({
     return () => {
       live = false;
     };
-  }, []);
+  }, [actionsFlag]);
 
   const propose = async () => {
     setMsg(null);

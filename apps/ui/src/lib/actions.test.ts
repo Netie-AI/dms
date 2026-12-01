@@ -9,6 +9,10 @@ import {
   REFUSAL_TEXT,
   applyAction,
   describeRefusal,
+  fetchDecisions,
+  fetchOverrides,
+  listActionProposals,
+  listActionTypes,
   probeActions,
   proposeAction,
 } from "./actions";
@@ -229,5 +233,29 @@ describe("calls", () => {
     vi.stubGlobal("fetch", vi.fn(async () => respond(403, { detail: "gate_task_unknown" })));
     const err = (await applyAction("p1", "t1", "CAB-1").catch((e: unknown) => e)) as ActionRefusal;
     expect(err.code).toBe("gate_task_unknown");
+  });
+});
+
+describe("list reads", () => {
+  it("a 2xx list route whose body is not a list is a server_error, never an empty list", async () => {
+    // The sell walk's catch-all answers 200 {} for any path; GovernedActions
+    // called proposals.filter on it and threw.
+    vi.stubGlobal("fetch", vi.fn(async () => respond(200, {})));
+    for (const read of [
+      () => listActionTypes(),
+      () => listActionProposals("s1"),
+      () => fetchDecisions("s1"),
+      () => fetchOverrides("s1"),
+    ]) {
+      const err = (await read().catch((e: unknown) => e)) as ActionRefusal;
+      expect(err).toBeInstanceOf(ActionRefusal);
+      expect(err.code).toBe("server_error");
+      expect(err.sentence).not.toContain("Applied");
+    }
+  });
+
+  it("a list body is returned as is", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => respond(200, [])));
+    await expect(listActionProposals("s1")).resolves.toEqual([]);
   });
 });
