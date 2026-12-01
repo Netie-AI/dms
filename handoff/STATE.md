@@ -124,22 +124,23 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 05:01 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 06:02 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `e0d9df22` fix(qualifier-ai): a judge ask-back always names why (JUDGE-REASON-01) (#742)
+main: `b412ae99` fix(clarify): mint clarify ids without digits so the PII mask cannot eat them (#758)
 
-open PRs: 10 (cap 60)
+open PRs: 11 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #752 | n | `568448d6` | - | 14 ok, 3 running | feat(ingest): DECIMAL-EXACT-01 a CSV decimal column lands as DECIMAL, not DOUBLE |
-| #751 | y | `47fd9019` | - | 10 ok, 3 running | docs(deploy): a clean-host install path, a steward identity, and one prove scrip |
-| #750 | y | `84fcdb17` | - | 10 ok, 1 FAIL, 2 running | fix(vq): a replayed verified query meets the rule-16 join check (salvage #532 ro |
-| #749 | n | `64008383` | - | 14 ok | fix(total-guard): a function the engine cannot bind fails closed; every multipli |
-| #747 | y | `9e904d38` | - | 16 ok, 1 running | fix(executor): the grant check names the relation the engine reads (GRANT-IDENT- |
-| #739 | n | `576991a0` | tier:fast | 14 ok | handoff: state refresh |
+| #760 | n | `eba3055e` | - | 10 ok, 3 running | feat(learn): LEARN-PICKS-01 a confirmed pick becomes Space context (#652) |
+| #759 | n | `bbdaf26a` | - | 13 ok, 1 running | test(generality): the HEAD sha no longer trips the 999 decoy check |
+| #757 | y | `0a07ec60` | - | 10 ok, 3 running | fix(egress): every model call declares what it sends and meets the leave gate (E |
+| #756 | n | `df917b89` | - | 10 ok, 3 running | fix(qualifier-ai): the judge is handed the governed definition and the asked sha |
+| #751 | y | `889ef6e9` | - | 12 ok, 1 running | docs(deploy): a clean-host install path, a steward identity, and one prove scrip |
+| #749 | n | `75a1226a` | - | 11 ok, 2 running | fix(total-guard): a function the engine cannot bind fails closed; every multipli |
+| #739 | n | `bb569298` | tier:fast | 12 ok, 2 FAIL | handoff: state refresh |
 | #713 | y | `72cd40d0` | tier:full | 13 ok, 1 FAIL | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
