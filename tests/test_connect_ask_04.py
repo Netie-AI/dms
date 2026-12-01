@@ -951,7 +951,6 @@ HELD_GATE_SHAPES: dict[str, tuple[str, str, int, str]] = {
 #: The gates these shapes need are not on main yet. Strict: the case fails the
 #: run the day its gate lands, and the mark comes off with it.
 _GATE_NOT_ON_MAIN = {
-    "sum_over_rollup": "TOTAL-GUARD-01 (#531) is not on main",
     "uncorrelated_exists": "JOIN-HOLE-01 (#527) EXISTS rule is not on main",
 }
 

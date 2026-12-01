@@ -18,6 +18,7 @@ import json
 import os
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 ENV = "DMS_ASKBACK_SPECIFIC"
@@ -345,6 +346,50 @@ def specific_askback(
     env["askback_specific"] = "open"
     env["generate_legs"] = legs
     return env
+
+
+def offer_readings(
+    env: dict[str, Any],
+    *,
+    question: str,
+    readings: list[dict[str, Any]],
+    warehouse: Path | str | None,
+    grantable: set[str] | list[str] | None,
+    dialect: str | None,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """Turn a judge's model-written readings into the pick card.
+
+    ``readings`` is a list of ``{"text", "sql"}``. Each is probed read-only;
+    one that fails the compiled-SQL check or errors is dropped. With
+    ``DMS_ASKBACK_PICK=1`` and at least one runnable reading, a copy of
+    ``env`` gets the clarify card (the caller's text and reason code are
+    kept). Otherwise ``env`` itself comes back unchanged, so the caller can
+    fall back to its own plain question.
+    """
+    if not pick_enabled():
+        return env
+    wanted = _parse_readings({"readings": list(readings or [])})
+    path = Path(warehouse) if isinstance(warehouse, (str, Path)) and str(warehouse) else None
+    probe_turn = SimpleNamespace(
+        warehouse=path,
+        grantable={str(name) for name in (grantable or ()) if str(name).strip()},
+        dialect=dialect or "",
+    )
+    runnable = _probe(probe_turn, wanted)
+    if not runnable:
+        return env
+    out = dict(env)
+    _attach_picks(
+        out,
+        question=question,
+        runnable=runnable,
+        space_id=space_id,
+        session_id=session_id,
+        warehouse=str(path) if path is not None else "",
+    )
+    return out
 
 
 def _attach_picks(

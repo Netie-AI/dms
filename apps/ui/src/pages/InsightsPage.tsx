@@ -27,6 +27,58 @@ import {
  * home, and nothing of the feature renders before the answer.
  */
 
+/** One pin's replay, as the page shows it. Nothing here is a figure of its own. */
+export type ReplayState =
+  | { running: true }
+  | { running: false; error: string; code?: string }
+  | { running: false; outcome: string };
+
+const REFUSAL_SENTENCE = "This replay could not be completed. Nothing was changed, so try again later.";
+
+function driftLabels(proof: InsightItem["proof"]): string[] {
+  const d = proof.drift;
+  if (!d) return [];
+  const all = [...d.labels_changed, ...d.labels_added, ...d.labels_removed];
+  return Array.from(new Set(all.map((l) => l ?? "(no value)")));
+}
+
+/** Turns a replay response into what the pin row says, using only fields it returned. */
+export function replayOutcome(
+  got: Awaited<ReturnType<typeof replayPin>>,
+): { state: ReplayState; item: InsightItem | null } {
+  if (!got.ok) {
+    return { state: { running: false, error: REFUSAL_SENTENCE, code: got.refusal.code }, item: null };
+  }
+  const body = got.body;
+  const verdict = body.verdict ?? body.proof?.verdict;
+  if (verdict === "refused" || !body.envelope || body.envelope.abstained) {
+    const code = (body.proof as { code?: string | null } | undefined)?.code ?? undefined;
+    const text = body.envelope?.text?.trim();
+    return {
+      state: { running: false, error: text || REFUSAL_SENTENCE, code: code ?? undefined },
+      item: null,
+    };
+  }
+  if (verdict === "unchanged") return { state: { running: false, outcome: "Unchanged" }, item: body };
+  if (verdict === "definition_changed") {
+    return {
+      state: { running: false, outcome: "Changed: the definition of this figure changed." },
+      item: body,
+    };
+  }
+  if (verdict === "changed") {
+    const labels = driftLabels(body.proof);
+    return {
+      state: {
+        running: false,
+        outcome: labels.length ? `Changed: ${labels.join(", ")}` : "Changed since it was approved.",
+      },
+      item: body,
+    };
+  }
+  return { state: { running: false, error: REFUSAL_SENTENCE }, item: null };
+}
+
 export type InsightsView =
   | { kind: "loading" }
   | { kind: "missing" }
@@ -35,6 +87,9 @@ export type InsightsView =
       kind: "ready";
       items: InsightItem[];
       pins: PinSummary[];
+      /** True when the pin list could not be loaded; it is then not an empty list. */
+      pinsError?: boolean;
+      replayStates?: Record<string, ReplayState>;
       replays: Record<string, InsightItem>;
       approvals: Record<string, ApprovalState>;
     };
@@ -60,12 +115,14 @@ export function InsightsPageView({
   onConfirm,
   onCancel,
   onReplay,
+  onRetryPins,
 }: {
   view: InsightsView;
   onApprove?: (insightId: string) => void;
   onConfirm?: (insightId: string) => void;
   onCancel?: (insightId: string) => void;
   onReplay?: (assetId: string) => void;
+  onRetryPins?: () => void;
 }) {
   if (view.kind === "missing") return <Navigate to="/" replace />;
   if (view.kind === "loading") return null;
@@ -100,10 +157,26 @@ export function InsightsPageView({
           </section>
           <section className="mt-8" data-testid="insights-pins">
             <h2 className="text-sm font-semibold">Approved pins</h2>
-            {view.pins.length === 0 ? <p className="mt-2 text-xs">No pins yet.</p> : null}
+            {view.pinsError ? (
+              <div className="mt-2 text-xs" data-testid="pins-error">
+                <p>Could not load approved numbers.</p>
+                <button
+                  type="button"
+                  data-testid="pins-retry"
+                  className="mt-1 border border-[var(--color-line)] px-2 py-1"
+                  onClick={onRetryPins}
+                >
+                  Try again
+                </button>
+              </div>
+            ) : view.pins.length === 0 ? (
+              <p className="mt-2 text-xs">No pins yet.</p>
+            ) : null}
             <ul className="mt-2 space-y-3">
               {view.pins.map((pin) => {
                 const replay = view.replays[pin.asset_id];
+                const rs = view.replayStates?.[pin.asset_id];
+                const running = rs !== undefined && rs.running;
                 return (
                   <li key={pin.asset_id} className="text-xs">
                     <p>
@@ -114,10 +187,26 @@ export function InsightsPageView({
                       type="button"
                       data-testid="pin-replay"
                       className="mt-1 border border-[var(--color-line)] px-2 py-1"
+                      disabled={running}
                       onClick={onReplay ? () => onReplay(pin.asset_id) : undefined}
                     >
-                      Replay now
+                      {running ? "Replaying…" : "Replay now"}
                     </button>
+                    {rs && !rs.running && "error" in rs ? (
+                      <p className="mt-1" data-testid="pin-replay-error">
+                        {rs.error}
+                        {rs.code ? (
+                          <span className="ml-1 text-[10px] opacity-60" title={rs.code}>
+                            ({rs.code})
+                          </span>
+                        ) : null}
+                      </p>
+                    ) : null}
+                    {rs && !rs.running && "outcome" in rs ? (
+                      <p className="mt-1" data-testid="pin-replay-outcome">
+                        {rs.outcome}
+                      </p>
+                    ) : null}
                     {replay ? (
                       <div className="mt-2">
                         <InsightProofCard item={replay} />
@@ -142,9 +231,12 @@ export function InsightsPage() {
   const load = useCallback(async () => {
     if ((await resolveStatus()) === "missing") return setView({ kind: "missing" });
     let run: Awaited<ReturnType<typeof runInsightProof>>;
-    let pins: Awaited<ReturnType<typeof listPins>>;
+    let pins: Awaited<ReturnType<typeof listPins>> | null;
     try {
-      [run, pins] = await Promise.all([runInsightProof(activeSpaceId), listPins(activeSpaceId)]);
+      [run, pins] = await Promise.all([
+        runInsightProof(activeSpaceId),
+        listPins(activeSpaceId).catch(() => null),
+      ]);
     } catch {
       return setView({ kind: "error", message: "The insight service could not be reached." });
     }
@@ -152,7 +244,9 @@ export function InsightsPage() {
     setView({
       kind: "ready",
       items: run.body.insights,
-      pins: pins.ok ? pins.body.pins : [],
+      pins: pins && pins.ok ? pins.body.pins : [],
+      pinsError: !(pins && pins.ok),
+      replayStates: {},
       replays: {},
       approvals: {},
     });
@@ -162,6 +256,24 @@ export function InsightsPage() {
     flows.current = {};
     void load();
   }, [load]);
+
+  const retryPins = useCallback(async () => {
+    let got: Awaited<ReturnType<typeof listPins>> | null;
+    try {
+      got = await listPins(activeSpaceId);
+    } catch {
+      got = null;
+    }
+    setView((v) =>
+      v.kind === "ready"
+        ? got && got.ok
+          ? { ...v, pins: got.body.pins, pinsError: false }
+          : { ...v, pinsError: true }
+        : v,
+    );
+  }, [activeSpaceId]);
+
+  const replaying = useRef<Set<string>>(new Set());
 
   const setApproval = useCallback((id: string, s: ApprovalState) => {
     setView((v) => (v.kind === "ready" ? { ...v, approvals: { ...v.approvals, [id]: s } } : v));
@@ -187,15 +299,29 @@ export function InsightsPage() {
       onConfirm: (id: string) => void flowFor(id).confirm(),
       onCancel: (id: string) => flowFor(id).cancel(),
       onReplay: async (assetId: string) => {
-        const got = await replayPin(assetId);
-        if (!got.ok) return;
-        setView((v) =>
-          v.kind === "ready" ? { ...v, replays: { ...v.replays, [assetId]: got.body } } : v,
-        );
+        if (replaying.current.has(assetId)) return;
+        replaying.current.add(assetId);
+        const patch = (state: ReplayState, item: InsightItem | null) =>
+          setView((v) => {
+            if (v.kind !== "ready") return v;
+            const replays = { ...v.replays };
+            if (item) replays[assetId] = item;
+            else delete replays[assetId];
+            return { ...v, replays, replayStates: { ...v.replayStates, [assetId]: state } };
+          });
+        patch({ running: true }, null);
+        try {
+          const { state, item } = replayOutcome(await replayPin(assetId));
+          patch(state, item);
+        } catch {
+          patch({ running: false, error: REFUSAL_SENTENCE }, null);
+        } finally {
+          replaying.current.delete(assetId);
+        }
       },
     }),
     [flowFor],
   );
 
-  return <InsightsPageView view={view} {...handlers} />;
+  return <InsightsPageView view={view} {...handlers} onRetryPins={() => void retryPins()} />;
 }

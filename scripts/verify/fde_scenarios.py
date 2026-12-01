@@ -40,7 +40,7 @@ import json
 import os
 import sys
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -683,12 +683,31 @@ def _space_id(company: str) -> str:
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"netie-fde-scenario/{company}"))
 
 
+def _capture_record(
+    grade52: Any, q: dict[str, Any], env: dict[str, Any], payloads: list[Any]
+) -> dict[str, Any]:
+    """One grade52 capture line: ``{id, env, served, timings}``, timings as grade52 takes them."""
+    from cortex_client.ask_clock import take_published_timings
+
+    record: dict[str, Any] = {
+        "id": str(q["id"]),
+        "env": env,
+        "served": grade52._served_block(env, payloads),
+    }
+    published = take_published_timings()
+    timings = env.get("timings") if isinstance(env.get("timings"), dict) else published
+    if isinstance(timings, dict):
+        record["timings"] = timings
+    return record
+
+
 def armed(
     companies: Iterable[str],
     args: argparse.Namespace,
     *,
     packs: dict[str, tuple[list[dict[str, Any]], dict[str, Any]]] | None = None,
     landed: tuple[Path, dict[str, str]] | None = None,
+    on_ask: Callable[[str, dict[str, Any], dict[str, Any], dict[str, Any]], None] | None = None,
 ) -> int:
     """In-process DMS app on the real ask path, as ``grade52 --armed`` builds it.
 
@@ -701,6 +720,11 @@ def armed(
 
     ``packs`` (questions, gold) and ``landed`` (warehouse, Space ids) let the FDE
     pipeline reuse this ask loop for generated tenants it has already landed.
+
+    ``on_ask(company, question, record, judged)`` is called once per answered
+    question (never on an ERROR). ``record`` is grade52's capture line shape
+    (``id``, ``env``, ``served``, ``timings`` when the ask returned any);
+    ``judged`` is ``{expect, verdict, reason}`` from ``judge_live``.
     """
     sys.path.insert(0, str(ROOT / "scripts" / "verify"))
     import grade52
@@ -746,7 +770,21 @@ def armed(
     any_wrong = any_error = False
     with grade52._env_value("CORTEX_URL", cfg.cortex_url):
         minter = grade52._armed_minter(cfg)
-        cortex = CortexClient(cfg.cortex_url, timeout=args.timeout, api_key=cfg.api_key)
+
+        class _Observed(CortexClient):
+            """The product client; keeps each Insights payload for the served block."""
+
+            payloads: list[Any]
+
+            def compute_insights(self, question: str, **kwargs: Any) -> dict[str, Any] | None:
+                got = super().compute_insights(question, **kwargs)
+                self.payloads.append(got)
+                return got
+
+        cortex = (_Observed if on_ask else CortexClient)(
+            cfg.cortex_url, timeout=args.timeout, api_key=cfg.api_key
+        )
+        cortex.payloads = []  # type: ignore[attr-defined]
         settings = Settings(
             _env_file=None,
             dms_ask_mode="live",
@@ -782,6 +820,7 @@ def armed(
                 tally = {"CORRECT": 0, "WRONG": 0, "ABSTAIN": 0, "RECONFIRM": 0, "ERROR": 0}
                 cases = []
                 for q in questions:
+                    cortex.payloads = []  # type: ignore[attr-defined]
                     try:
                         res = client.post(
                             "/v1/chat/ask", json={"question": q["question"], "space_id": spaces[c]}
@@ -791,6 +830,13 @@ def armed(
                             verdict, why = "ERROR", f"http_{res.status_code}"
                         else:
                             verdict, why = judge_live(q, env, frozen.get(q["id"]))
+                            if on_ask is not None:
+                                on_ask(
+                                    c,
+                                    q,
+                                    _capture_record(grade52, q, env, cortex.payloads),  # type: ignore[attr-defined]
+                                    {"expect": q["expect"], "verdict": verdict, "reason": why},
+                                )
                     except Exception as exc:  # noqa: BLE001 - named per question
                         verdict, why, env = "ERROR", type(exc).__name__, {}
                     tally[verdict] += 1

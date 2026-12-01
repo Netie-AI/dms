@@ -65,6 +65,8 @@ type AppState = {
   role: AppRole;
   setRole: (r: AppRole) => void;
   setActiveSpaceId: (id: string | null) => void;
+  /** Put a just-created Space in the list now, so no reload is needed to see it. */
+  addSpace: (space: SpaceSummary, persisted?: boolean, hint?: string) => void;
   selectedValueId: string | null;
   selectValue: (id: string | null) => void;
   sessionId: string;
@@ -195,6 +197,17 @@ export function AppProvider({ children }: { children: ReactNode }) {
     activeSpaceIdRef.current = id;
     setActiveSpaceIdState(id);
   }, []);
+
+  const addSpace = useCallback(
+    (space: SpaceSummary, persisted: boolean = true, hint?: string) => {
+      setSpaces((prev) => [...prev.filter((s) => s.id !== space.id), space]);
+      if (persisted === false) {
+        setSpacesPersisted(false);
+        if (hint) setSpacesStorageHint(hint);
+      }
+    },
+    [],
+  );
 
   const setProductMode = useCallback((mode: ProductMode) => {
     setProductModeState(mode);
@@ -481,6 +494,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     role,
     setRole,
     setActiveSpaceId,
+    addSpace,
     selectedValueId,
     selectValue,
     sessionId,

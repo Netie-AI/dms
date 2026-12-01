@@ -127,6 +127,56 @@ def table_name_refusal(name: str) -> str | None:
     )
 
 
+# CSV-HEADER-01 (dms#541): kinds no real header cell ever holds. A date is not
+# here: date-pivot sheets ("region,2024-01-01,2024-02-01") have date headers.
+_HEADER_PII_KINDS = frozenset({"email", "phone", "nric", "account", "passport"})
+
+
+def personal_first_row(text: str) -> str | None:
+    """The PII kind of a first-row cell no header would hold, or None.
+
+    Column names reach the model even with value samples off, so a first row
+    that is really data (a headerless export) would leave as names. The
+    content detectors decide, not a word list: "Customer Name" or "2023" is
+    never flagged. Errors fail closed: the row is then landed as data.
+    """
+    import csv
+    import io
+
+    from dms_core.pii import classify_column
+
+    try:
+        first = next(csv.reader(io.StringIO(text)), [])
+        for cell in first:
+            value = cell.strip()
+            kind = classify_column("", [value]) if value else None
+            if kind in _HEADER_PII_KINDS:
+                return str(kind)
+    except Exception:  # noqa: BLE001 -- doubt: land the row as data
+        return "unknown"
+    return None
+
+
+def csv_header_detected(con: Any, path: Path) -> bool | None:
+    """DuckDB's own header verdict (``sniff_csv`` HasHeader), or None if it fails.
+
+    A note on the receipt only, never the decision. The sniffer cannot tell a
+    headerless typed file ("Siti,42,2024-01-01") from a year pivot
+    ("region,2023,2024"): both read False. It also reads every all-text file
+    as headed. Landing on its verdict would turn real pivot headers into data.
+    """
+    try:
+        row = con.execute(
+            "SELECT HasHeader FROM sniff_csv(?, delim := ',', quote := '\"')",
+            [Path(path).as_posix()],
+        ).fetchone()
+    except Exception:  # noqa: BLE001
+        return None
+    if not row or row[0] is None:
+        return None
+    return bool(row[0])
+
+
 def _safe_table_stem(filename: str) -> str:
     raw = Path(filename).stem
     if unicode_ident_enabled() and has_non_ascii(raw):
@@ -707,8 +757,14 @@ def ingest_csv_bytes(
     if not text.endswith("\n"):
         text += "\n"
     tmp.write_text(text, encoding="utf-8")
+    personal = personal_first_row(text)
+    header_note: str | None = None
     con = connect_file(db, write=True)
     try:
+        if personal:
+            header_note = "csv_header_personal"
+        elif csv_header_detected(con, tmp) is False:
+            header_note = "csv_header_unconfirmed"
         ensure_lake_schemas(con)
         # The registry has to exist before *any* path that renames a table into
         # place. It used to be created only by _claim_table_name, which the xlsx
@@ -738,7 +794,7 @@ def ingest_csv_bytes(
               '{ingest_id}'::VARCHAR AS _ingest_id
             FROM read_csv(
               '{tmp.as_posix()}',
-              header := true,
+              header := {'false' if personal else 'true'},
               auto_detect := true,
               delim := ',',
               quote := '\"',
@@ -803,7 +859,11 @@ def ingest_csv_bytes(
         files_seen=files_seen,
         ingested=n,
         quarantined=0,
-        reasons=([{"file": filename, "reason": collision_note}] if collision_note else []),
+        reasons=[
+            {"file": filename, "reason": note}
+            for note in (collision_note, header_note)
+            if note
+        ],
         ingest_id=ingest_id,
         source_ref_id=ref_id,
         table=table_qual,

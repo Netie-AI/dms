@@ -14,7 +14,7 @@ export function SignPanel({ enabled }: { enabled: boolean }) {
   const current = useRef<Stroke>([]);
   const [kind, setKind] = useState<Kind>("typed");
   const [typed, setTyped] = useState("");
-  const [title, setTitle] = useState("Agreement");
+  const [title, setTitle] = useState("");
   const [email, setEmail] = useState("");
   const [agreed, setAgreed] = useState(false);
   const [note, setNote] = useState("");
@@ -84,7 +84,7 @@ export function SignPanel({ enabled }: { enabled: boolean }) {
     };
     try {
       const created = await post("/api/v1/sign/envelopes", {
-        title,
+        title: title.trim(),
         body: "",
         fields: {},
         order: "parallel",
@@ -113,6 +113,9 @@ export function SignPanel({ enabled }: { enabled: boolean }) {
   return (
     <section className="mt-8 max-w-xl" data-testid="sign-panel">
       <h2 className="font-[family-name:var(--font-display)] text-xl font-semibold">Sign</h2>
+      <p className="mt-2 text-sm" data-testid="sign-purpose">
+        Put your signature on a title and keep a signed record of it.
+      </p>
       <label className="mt-4 block text-sm">
         Title
         <input
@@ -120,8 +123,12 @@ export function SignPanel({ enabled }: { enabled: boolean }) {
           value={title}
           onChange={(event) => setTitle(event.target.value)}
           aria-label="Document title"
+          placeholder="Type a title"
         />
       </label>
+      <p className="mt-1 text-sm text-[var(--color-ink-muted)]" data-testid="sign-scope">
+        This signs only the title you type. No document is attached.
+      </p>
       <label className="mt-3 block text-sm">
         Email
         <input
@@ -206,11 +213,15 @@ export function SignPanel({ enabled }: { enabled: boolean }) {
       </label>
       <button
         type="button"
-        className="mt-4 border border-[var(--color-line)] px-3 py-2 text-sm"
+        className="mt-4 border border-[var(--color-line)] px-3 py-2 text-sm disabled:opacity-50"
+        disabled={title.trim() === ""}
         onClick={() => void submit()}
       >
         Sign
       </button>
+      <p className="mt-1 text-sm text-[var(--color-ink-muted)]">
+        This signs only the title you type. No document is attached.
+      </p>
       {note ? <p className="mt-3 text-sm">{note}</p> : null}
     </section>
   );

@@ -23,6 +23,7 @@ from dms_executor import action_keys as action_keys
 from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, for wiring
 from dms_executor import executed_trace
 from dms_executor import feedback_loop as feedback_loop
+from dms_executor import profile_card as profile_card  # PROFILE-CARD-01, for wiring
 from dms_executor.abstain import (
     backstop_missing_ticket,
     build_abstain,
@@ -311,6 +312,7 @@ from dms_executor.space_ontology import (
 from dms_executor.sql_currency import tables_read as tables_read_by_sql
 from dms_executor.sql_currency import tables_read_checked as tables_read_checked_by_sql
 from dms_executor.sql_loop import apply_sql_credit, extract_dialect
+from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
 from dms_executor.verified_queries import (
     list_verified_queries,
@@ -1100,13 +1102,13 @@ class Executor:
 
                     env = loop_turn(
                         self, question, space_id=space_id, session_id=session_id,
-                        confirm=plan_sql_confirm,
-                        live=lambda: self._live_ask(
+                        confirm=plan_sql_confirm, caller_path=ask_path,
+                        live=lambda lane=None: self._live_ask(
                             question,
                             space_id=space_id,
                             session_id=session_id,
                             tables=tables,
-                            ask_path=ask_path,
+                            ask_path=lane or ask_path,
                             seen=seen,
                             plan_sql_confirm=plan_sql_confirm,
                             ask_context=ask_context,
@@ -2095,6 +2097,17 @@ class Executor:
                 )
                 self._store_turn(session_id, space_id, env)
                 return env
+        if sql_used and not getattr(resp, "abstained", False):
+            # TOTAL-GUARD-01 (dms#531): the contract ask's SQL meets the same
+            # class rule as generated SQL, last, so only a would-be serve is
+            # refused.
+            repeat_why = repeated_input_reason(sql_used, self.dialect or SERVING_DIALECT)
+            if repeat_why:
+                env = path_miss_envelope(
+                    question, repeat_why, space_id=space_id, session_id=session_id
+                )
+                self._store_turn(session_id, space_id, env)
+                return env
         # DMS_AI_FIRST still ran the contract grant check above. An ungranted,
         # hostile, numeric, or unverified-join SQL stayed a direct abstain.
         # A SQL that would have been served is not the answer.
@@ -2764,6 +2777,11 @@ class Executor:
         )
         if gap or why:
             return abstain(gap or why or "ungranted")
+        # TOTAL-GUARD-01 (dms#531): a Yes is not a proof either. Held SQL meets
+        # the same class rule as generated SQL before it runs.
+        repeat_why = repeated_input_reason(sql, self.dialect or SERVING_DIALECT)
+        if repeat_why:
+            return abstain(repeat_why)
         warehouse = self._warehouse
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")

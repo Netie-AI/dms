@@ -39,12 +39,16 @@ from cortex_client.ask_clock import (
 )
 from cortex_client.compute import (
     INSIGHTS_FAIL_AI_ERROR,
+    INSIGHTS_FAIL_TIMEOUT,
     INSIGHTS_FAIL_UNAUTHORIZED,
     PLAN_ORIGIN_GENERATE_SQL,
     PLAN_ORIGIN_ONTOLOGY_COMPILE,
     PLAN_ORIGIN_ONTOLOGY_RANKING,
     PLAN_ORIGINS,
     SERVED_LEG_KEYS,
+    SERVED_REASON_CORTEX_SENT_NONE,
+    SERVED_REASON_DEADLINE_CUT,
+    SERVED_REASON_KEY,
     cloop_b_enabled,
     gen01_rules_enabled,
     generate_model_called,
@@ -193,6 +197,7 @@ from dms_executor.sql_vote import (
     reconfirm_prompt,
 )
 from dms_executor.stated_values import dropped_stated_value_reason
+from dms_executor.total_guard import repeated_input_reason
 from dms_executor.verified_queries import (
     examples_text,
     maybe_save_checked_sql,
@@ -287,6 +292,10 @@ def generate_legs_view(
                 for key in SERVED_LEG_KEYS:
                     if key in item:
                         leg[key] = item[key]
+                # SERVED-ATTR-02: why no model is named. Never in served_model.
+                reason = item.get(SERVED_REASON_KEY)
+                if isinstance(reason, str) and reason.strip():
+                    leg[SERVED_REASON_KEY] = reason.strip()
             legs.append(leg)
         count = int(raw.get("count") or len(legs))
         if not validate_reason:
@@ -300,10 +309,21 @@ def generate_legs_view(
         else:
             got = "nothing"
         legs = [{"returned": got}]
+        for key in SERVED_LEG_KEYS:
+            if key in payload:
+                legs[0][key] = payload[key]
+        # The bare timeout payload carries no legs: DMS stopped waiting.
+        if str(payload.get("insights_fail") or "").startswith(INSIGHTS_FAIL_TIMEOUT):
+            legs[0][SERVED_REASON_KEY] = SERVED_REASON_DEADLINE_CUT
         count = 1
     else:
         legs = []
         count = 0
+    for leg in legs:
+        # SERVED-ATTR-02: every leg names its model or says why it cannot.
+        named = leg.get("served_provider") and leg.get("served_model")
+        if not named and not leg.get(SERVED_REASON_KEY):
+            leg[SERVED_REASON_KEY] = SERVED_REASON_CORTEX_SENT_NONE
     out: dict[str, Any] = {"count": count, "legs": legs}
     if validate_reason:
         out["validate_reason"] = validate_reason
@@ -2650,7 +2670,7 @@ def _run_extract_loop(
         return note_model_payload(body, sql)
 
     def check(sql: str) -> str | None:
-        return ai_lane_sql_check(
+        why = ai_lane_sql_check(
             sql,
             question=question,
             grantable=grantable,
@@ -2664,6 +2684,12 @@ def _run_extract_loop(
             grounded=grounded_defs,
             held=held,
         )
+        if why:
+            return why
+        # TOTAL-GUARD-01 (dms#531): last, so it refuses only what would
+        # otherwise be served. The model's statement, not a DMS compile (those
+        # share ai_lane_sql_check). The reason goes back to the retry.
+        return repeated_input_reason(sql, dialect)
 
     def vote_rows(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
         return _vote_rows(
@@ -3794,9 +3820,12 @@ def _maybe_generative_ask_impl(
                 session_id=session_id,
                 ontology=onto,
                 attempts=loop_attempts,
+                # TOTAL-GUARD-01 (dms#531): the climb's SQL meets the class rule
+                # too; its reason climbs like any checker reason.
                 check=lambda sql: validate_compiled_sql(
                     sql, grantable=set(allowed), warehouse=lake, dialect=dialect
-                ),
+                )
+                or repeated_input_reason(sql, dialect),
                 submit=lambda sql, payload: _submit_validated(
                     sql,
                     question=q,
@@ -4559,6 +4588,20 @@ def _maybe_generative_ask_impl(
                 )
                 if blocked is not None:
                     return _stamp(blocked)
+            # TOTAL-GUARD-01 (dms#531): the statement passed every other check
+            # and is about to be served. An aggregate that can read one input
+            # value twice is the plausible wrong total; refuse it by name.
+            repeat_why = repeated_input_reason(sql, dialect)
+            if repeat_why:
+                return _stamp(
+                    _abstain(
+                        q,
+                        repeat_why,
+                        space_id=space_id,
+                        session_id=session_id,
+                        plan_source=source,
+                    )
+                )
             sql_route = _sql_route(payload if isinstance(payload, dict) else None)
             return _stamp(
                 _submit_validated(
@@ -4915,12 +4958,14 @@ def _climb_after_silent_verdict(
             session_id=session_id,
             ontology=ontology,
             attempts=attempts,
+            # TOTAL-GUARD-01 (dms#531): as on the generate ladder.
             check=lambda sql: validate_compiled_sql(
                 sql,
                 grantable=set(grantable),
                 warehouse=warehouse,
                 dialect=dialect,
-            ),
+            )
+            or repeated_input_reason(sql, dialect),
             submit=lambda sql, payload: _submit_validated(
                 sql,
                 question=question,

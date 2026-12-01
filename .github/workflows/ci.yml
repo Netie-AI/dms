@@ -294,7 +294,7 @@ jobs:
           # the Postgres service, so the sources route is checked here before
           # the page-load smoke. The test drops schema dms; the API migrates
           # again on boot.
-          python -m pytest tests/control_plane/test_studio_fix_a_pg.py tests/control_plane/test_fde_tenant_01_pg.py tests/control_plane/test_onto_activate_pg.py -q --tb=short -p no:cacheprovider
+          python -m pytest tests/control_plane/test_studio_fix_a_pg.py tests/control_plane/test_fde_tenant_01_pg.py tests/control_plane/test_onto_activate_pg.py tests/control_plane/test_onto_pii_scope_pg.py -q --tb=short -p no:cacheprovider
           python -m uvicorn dms_api.app:app --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/api.log" 2>&1 &
           pid=$!
           ok=0
@@ -1005,7 +1005,7 @@ jobs:
         working-directory: apps/ui
         run: |
           npm ci
-          npx vitest run src/components/studio/ResultView.test.ts src/components/studio/AskStages.test.ts src/components/studio/SellAnswerCard.test.ts src/components/answerStamp.test.ts src/components/AnswerMessage.test.ts src/lib/copy.test.ts src/lib/reasonCopy.test.ts src/lib/ontologyRead.test.ts src/lib/trustEmpty.test.ts src/components/studio/clarifyCards.test.tsx src/lib/clarifyAsk.test.ts src/pages/SpaceBenchPanel.test.tsx src/pages/SkillsPanel.test.tsx src/components/FeedbackLoop.test.ts
+          npx vitest run src/components/studio/ResultView.test.ts src/components/studio/AskStages.test.ts src/components/studio/SellAnswerCard.test.ts src/components/answerStamp.test.ts src/components/AnswerMessage.test.ts src/lib/copy.test.ts src/lib/reasonCopy.test.ts src/lib/ontologyRead.test.ts src/lib/trustEmpty.test.ts src/components/studio/clarifyCards.test.tsx src/lib/clarifyAsk.test.ts src/pages/SpaceBenchPanel.test.tsx src/pages/SkillsPanel.test.tsx src/components/FeedbackLoop.test.ts src/pages/SignPanelTitle.test.tsx src/pages/StudioEntry.test.tsx src/pages/InsightsPage.p0.test.tsx src/pages/SpacesPage.test.tsx src/pages/AuditPage.test.tsx src/pages/RunsPage.test.tsx src/pages/LibraryErrors.test.tsx 
           npx playwright install --with-deps chromium
           npx playwright test e2e/clarify.spec.ts e2e/space-bench.spec.ts
           npx vitest run src/lib/officeExport.test.ts src/lib/api.error.test.ts src/lib/sourcePanel.test.ts

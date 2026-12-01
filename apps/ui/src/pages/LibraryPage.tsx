@@ -3,7 +3,9 @@ import { Link, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { useApp } from "@/context/AppContext";
 import {
+  ApiHttpError,
   fetchBronzePreview,
+  fetchLibraryTree,
   fetchPromoteReceipt,
   fetchWarehousePreview,
   PREVIEW_PAGE_SIZE,
@@ -45,6 +47,98 @@ type Preview = TablePreview & { table: string; row_count: number };
 function metaField(meta: TreeMeta | Record<string, unknown> | null | undefined, key: string): string {
   const v = meta?.[key as keyof typeof meta];
   return v == null || v === "" ? "—" : String(v);
+}
+
+/** What a failed tree or preview load keeps: words for the reader, raw detail for support. */
+export type LoadFailure = {
+  /** "scope" is a 403 refusal; anything else is a plain failure. */
+  kind: "scope" | "other";
+  technical: string;
+};
+
+export function describeLoadFailure(e: unknown): LoadFailure {
+  if (e instanceof ApiHttpError) {
+    const bits = [`HTTP ${e.status}`, e.code, e.scope, e.serverMessage].filter(Boolean);
+    return { kind: e.status === 403 ? "scope" : "other", technical: bits.join(" · ") };
+  }
+  return { kind: "other", technical: e instanceof Error ? e.message : String(e) };
+}
+
+function TechnicalDetails({ text }: { text: string }) {
+  return (
+    <details className="mt-1 text-xs text-[var(--color-ink-muted)]">
+      <summary className="cursor-pointer">Technical details</summary>
+      <p className="mt-1 break-all font-mono">{text}</p>
+    </details>
+  );
+}
+
+/** The tree pane's body states. The empty-state advice shows only after a clean, empty load. */
+export function TreePaneNotice({
+  loading,
+  failure,
+  empty,
+  productMode,
+  onRetry,
+}: {
+  loading: boolean;
+  failure: LoadFailure | null;
+  empty: boolean;
+  productMode?: string;
+  onRetry: () => void;
+}) {
+  if (loading) {
+    return <p className="px-3 py-3 text-xs text-[var(--color-ink-muted)]">Loading tree…</p>;
+  }
+  if (failure) {
+    return (
+      <div role="alert" className="px-3 py-3 text-xs">
+        <p className="text-[var(--color-danger)]">Could not load your files.</p>
+        <button
+          type="button"
+          onClick={onRetry}
+          className="mt-2 border border-[var(--color-line)] px-2.5 py-1 hover:border-[var(--color-accent)]"
+        >
+          Try again
+        </button>
+        <TechnicalDetails text={failure.technical} />
+      </div>
+    );
+  }
+  if (!empty) return null;
+  return (
+    <p className="px-3 py-3 text-xs text-[var(--color-ink-muted)]">
+      No nodes
+      {productMode === "cream" ? (
+        " — switch to Operate in the top bar to ingest files."
+      ) : (
+        <>
+          {" — "}
+          <Link to="/studio" className="text-[var(--color-accent)] hover:underline">
+            ingest in Studio
+          </Link>
+        </>
+      )}
+    </p>
+  );
+}
+
+export function PreviewErrorNotice({ failure }: { failure: LoadFailure }) {
+  return (
+    <div role="alert" className="text-sm">
+      {failure.kind === "scope" ? (
+        <p className="text-[var(--color-danger)]">
+          You do not have access to this table in this Space.{" "}
+          <Link to="/spaces" className="text-[var(--color-accent)] hover:underline">
+            Switch Space
+          </Link>
+        </p>
+      ) : (
+        <p className="text-[var(--color-danger)]">Could not show this preview. Try again.</p>
+      )}
+      <TechnicalDetails text={failure.technical} />
+    </div>
+  );
 }
 
 type ActiveRef =
@@ -157,11 +251,12 @@ export function LibraryPage() {
   const navigate = useNavigate();
   const [tree, setTree] = useState<LibraryTree | null>(null);
   const [loading, setLoading] = useState(true);
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<LoadFailure | null>(null);
+  const [treeTry, setTreeTry] = useState(0);
   const [active, setActive] = useState<ActiveRef>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
-  const [previewErr, setPreviewErr] = useState<string | null>(null);
+  const [previewErr, setPreviewErr] = useState<LoadFailure | null>(null);
   const [previewOffset, setPreviewOffset] = useState(0);
   const [receipt, setReceipt] = useState<PromoteReceiptState | null>(null);
   const [receiptBusy, setReceiptBusy] = useState(false);
@@ -190,12 +285,7 @@ export function LibraryPage() {
     setLoading(true);
     setErr(null);
     const ctrl = new AbortController();
-    const q = activeSpaceId ? `?space_id=${encodeURIComponent(activeSpaceId)}` : "";
-    void fetch(`/api/v1/library/tree${q}`, { signal: ctrl.signal })
-      .then(async (r) => {
-        if (!r.ok) throw new Error(String(r.status));
-        return r.json();
-      })
+    void fetchLibraryTree(activeSpaceId, ctrl.signal)
       .then((body: LibraryTree) => {
         if (ctrl.signal.aborted) return;
         setTree(body);
@@ -209,13 +299,13 @@ export function LibraryPage() {
       })
       .catch((e) => {
         if (ctrl.signal.aborted) return;
-        setErr(String(e));
+        setErr(describeLoadFailure(e));
       })
       .finally(() => {
         if (!ctrl.signal.aborted) setLoading(false);
       });
     return () => ctrl.abort();
-  }, [activeSpaceId]);
+  }, [activeSpaceId, treeTry]);
 
   useEffect(() => {
     if (!active || active.kind === "source" || active.kind === "promote") {
@@ -236,7 +326,7 @@ export function LibraryPage() {
       .then((p) => setPreview(p as Preview))
       .catch((e) => {
         setPreview(null);
-        setPreviewErr(String(e));
+        setPreviewErr(describeLoadFailure(e));
       })
       .finally(() => setPreviewBusy(false));
   }, [active, previewOffset, activeSpaceId]);
@@ -335,7 +425,6 @@ export function LibraryPage() {
             Saved database sources need a database connection. Warehouse and imported files still open from the local store.
           </p>
         )}
-        {err && <p className="mt-3 text-sm text-[var(--color-danger)] max-lg:short:mt-0">{err}</p>}
       </div>
 
       <div className="flex min-h-0 flex-1 max-lg:flex-col max-lg:short:flex-row">
@@ -353,25 +442,14 @@ export function LibraryPage() {
             />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto py-1">
-            {loading && (
-              <p className="px-3 py-3 text-xs text-[var(--color-ink-muted)]">Loading tree…</p>
-            )}
-            {!loading && filteredNodes.length === 0 && (
-              <p className="px-3 py-3 text-xs text-[var(--color-ink-muted)]">
-                No nodes
-                {productMode === "cream" ? (
-                  " — switch to Operate in the top bar to ingest files."
-                ) : (
-                  <>
-                    {" — "}
-                    <Link to="/studio" className="text-[var(--color-accent)] hover:underline">
-                      ingest in Studio
-                    </Link>
-                  </>
-                )}
-              </p>
-            )}
-            {!loading && (
+            <TreePaneNotice
+              loading={loading}
+              failure={err}
+              empty={filteredNodes.length === 0}
+              productMode={productMode}
+              onRetry={() => setTreeTry((n) => n + 1)}
+            />
+            {!loading && !err && (
               <TreeRows
                 nodes={filteredNodes}
                 depth={0}
@@ -442,7 +520,7 @@ export function LibraryPage() {
             <p className="mb-3 text-xs text-[var(--color-ink-muted)]">Loading preview…</p>
           )}
           {previewErr && active?.kind !== "promote" && (
-            <p className="text-sm text-[var(--color-danger)]">{previewErr}</p>
+            <PreviewErrorNotice failure={previewErr} />
           )}
           {preview && (active?.kind === "bronze" || active?.kind === "warehouse") && (
             <>

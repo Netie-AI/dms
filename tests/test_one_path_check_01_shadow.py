@@ -126,8 +126,24 @@ def _align_rule_stamp(main: dict[str, Any], got: dict[str, Any]) -> dict[str, An
     return aligned
 
 
+def _drop_leg_reason(out: dict[str, Any]) -> None:
+    """SERVED-ATTR-02 (dms#305): a leg with no model says why. Not in the capture."""
+    legs = out.get("generate_legs")
+    if isinstance(legs, dict) and isinstance(legs.get("legs"), list):
+        out["generate_legs"] = {
+            **legs,
+            "legs": [
+                {k: v for k, v in leg.items() if k != "served_reason"}
+                if isinstance(leg, dict)
+                else leg
+                for leg in legs["legs"]
+            ],
+        }
+
+
 def _stable(env: dict[str, Any]) -> dict[str, Any]:
     out = dict(env)
+    _drop_leg_reason(out)
     out.pop(_SHADOW, None)
     # Reconfirm and the grant-miss code are later fields. Route stamps are
     # ROUTE-STAMP-01. This capture is the answer body from before either.
@@ -284,6 +300,7 @@ def _without_row_order(env: dict[str, Any]) -> dict[str, Any]:
     direct before this drop.
     """
     out = json.loads(json.dumps(env, default=str))
+    _drop_leg_reason(out)
     out.pop("as_of", None)
     out.pop("rows", None)
     out.pop("values", None)

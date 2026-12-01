@@ -1,7 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
-  AsyncBoundary,
   DependencyNotice,
   Page,
   PageHeader,
@@ -20,7 +19,204 @@ import {
 import { createSpace, fetchSpaceSources } from "@/lib/api";
 import { copyText } from "@/lib/copilotPrompts";
 import { ceoSafeHref } from "@/lib/productMode";
-import type { LibrarySource } from "@/lib/types";
+import type { LibrarySource, SpaceSummary } from "@/lib/types";
+
+
+/** What the page knows about one Space's sources. A failure here never hides the Space. */
+export type SourceState =
+  | { status: "loading" }
+  | { status: "ok"; sources: LibrarySource[] }
+  | { status: "error" };
+
+/** One lookup per Space. A rejection becomes that Space's own error, not the page's. */
+export async function loadSpaceSources(
+  ids: string[],
+  fetcher: typeof fetchSpaceSources = fetchSpaceSources,
+  signal?: AbortSignal,
+): Promise<Record<string, SourceState>> {
+  const settled = await Promise.allSettled(ids.map((id) => fetcher(id, signal)));
+  const out: Record<string, SourceState> = {};
+  settled.forEach((r, i) => {
+    out[ids[i]] =
+      r.status === "fulfilled"
+        ? { status: "ok", sources: r.value.sources }
+        : { status: "error" };
+  });
+  return out;
+}
+
+export type CreateOutcome = { name: string; persisted: boolean };
+
+/** Create, then make the new Space visible and active at once. Throws on failure. */
+export async function createAndAdoptSpace(
+  name: string,
+  deps: {
+    addSpace: (space: SpaceSummary, persisted?: boolean, hint?: string) => void;
+    setActiveSpaceId: (id: string | null) => void;
+    create?: typeof createSpace;
+  },
+): Promise<CreateOutcome> {
+  const body = await (deps.create ?? createSpace)(name);
+  deps.addSpace(body.space, body.persisted, body.hint);
+  deps.setActiveSpaceId(body.space.id);
+  return { name: body.space.name, persisted: body.persisted };
+}
+
+export function CreateNotice({
+  outcome,
+  onStudio,
+}: {
+  outcome: CreateOutcome;
+  onStudio: () => void;
+}) {
+  return (
+    <div data-testid="space-created" className="mt-2 text-sm text-[var(--color-ink-muted)]">
+      <p>Space created. Next: add your files in Studio</p>
+      {!outcome.persisted && <p>This Space will be lost when the app restarts.</p>}
+      <button
+        type="button"
+        onClick={onStudio}
+        className="mt-2 border border-[var(--color-accent)] px-2.5 py-1 text-xs hover:bg-[var(--color-accent-soft)]/30"
+      >
+        Go to Studio
+      </button>
+    </div>
+  );
+}
+
+/** The list always renders from `spaces`; per-Space sources load or fail on their own row. */
+export function SpaceRows({
+  spaces,
+  activeSpaceId,
+  sourceState,
+  isLg,
+  shareFlash,
+  onRetry,
+  onSelect,
+  onOpenChat,
+  onShare,
+  onMockStock,
+}: {
+  spaces: SpaceSummary[];
+  activeSpaceId: string | null;
+  sourceState: Record<string, SourceState>;
+  isLg: boolean;
+  shareFlash: string | null;
+  onRetry: (spaceId: string) => void;
+  onSelect: (spaceId: string) => void;
+  onOpenChat: (spaceId: string) => void;
+  onShare: (space: SpaceSummary) => void;
+  onMockStock: (spaceId: string) => void;
+}) {
+  if (spaces.length === 0) {
+    return (
+      <p className="border border-[var(--color-line)] bg-[var(--color-surface)]/50 px-3 py-6 text-sm text-[var(--color-ink-muted)]">
+        No spaces yet. Create one above, then attach sources in Studio.
+      </p>
+    );
+  }
+  return (
+    <ul className="flex flex-col gap-2">
+      {spaces.map((space) => {
+        const st = sourceState[space.id] ?? { status: "loading" as const };
+        const attached = st.status === "ok" ? st.sources : [];
+        const active = space.id === activeSpaceId;
+        return (
+          <li
+            key={space.id}
+            data-testid={`space-row-${space.id}`}
+            className={`border bg-[var(--color-surface)]/60 px-3.5 py-3 ${
+              active
+                ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]/30"
+                : "border-[var(--color-line)]"
+            }`}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-medium">
+                  {space.name}
+                  {active && (
+                    <span className="ml-2 text-xs font-normal text-[var(--color-accent)]">
+                      active scope
+                    </span>
+                  )}
+                </p>
+                <p className="mt-0.5 font-mono text-[11px] text-[var(--color-ink-muted)]">
+                  {space.id}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Pill>{st.status === "ok" ? attached.length : space.source_count} sources</Pill>
+                <Pill>{space.member_count} members</Pill>
+                <button
+                  type="button"
+                  onClick={() => onSelect(space.id)}
+                  disabled={active}
+                  className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)] disabled:opacity-40"
+                >
+                  {active ? "In scope" : "Ask in this Space"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onShare(space)}
+                  className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+                >
+                  {shareFlash === space.id
+                    ? "Copied"
+                    : shareFlash === `fail:${space.id}`
+                      ? "Copy failed"
+                      : "Share Space"}
+                </button>
+                {space.id === MOCK_WAREHOUSE_OPS_ID && (
+                  <button
+                    type="button"
+                    onClick={() => onMockStock(space.id)}
+                    className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
+                    title={MOCK_STOCK_ASK}
+                  >
+                    Mock stock ask
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onOpenChat(space.id)}
+                  className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-2.5 py-1 text-xs text-[var(--color-on-accent)]"
+                >
+                  Open chat
+                </button>
+              </div>
+            </div>
+            {st.status === "error" && (
+              <p className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--color-danger)]">
+                <span>Sources unavailable</span>
+                <button
+                  type="button"
+                  onClick={() => onRetry(space.id)}
+                  className="border border-[var(--color-line)] px-2 py-0.5 text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+                >
+                  Try again
+                </button>
+              </p>
+            )}
+            {attached.length > 0 && (
+              <ul className="mt-2.5 divide-y divide-[var(--color-line)]/60 border-t border-[var(--color-line)]/60 pt-1.5">
+                {attached.map((src) => (
+                  <li key={src.id} className="flex flex-wrap justify-between gap-2 py-1 text-xs">
+                    <span className="font-mono">{src.ref}</span>
+                    <span className="text-[var(--color-ink-muted)]">
+                      {src.kind} · {src.scope}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {active && !isLg && <SpaceOntologyCard spaceId={space.id} />}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 /**
  * Surface 4 of the ten. A Space is the answer to "what can this question see" —
@@ -34,6 +230,7 @@ export function SpacesPage() {
     spaces,
     activeSpaceId,
     setActiveSpaceId,
+    addSpace,
     spacesFromApi,
     databaseConfigured,
     spacesPersisted,
@@ -42,53 +239,59 @@ export function SpacesPage() {
     ask,
   } = useApp();
   const navigate = useNavigate();
-  const [spaceSources, setSpaceSources] = useState<Record<string, LibrarySource[]>>({});
-  const [sourcesLoading, setSourcesLoading] = useState(false);
-  const [sourcesErr, setSourcesErr] = useState<string | null>(null);
+  const [sourceState, setSourceState] = useState<Record<string, SourceState>>({});
+  const requested = useRef<Set<string>>(new Set());
+  const alive = useRef(true);
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [created, setCreated] = useState<CreateOutcome | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [shareFlash, setShareFlash] = useState<string | null>(null);
 
   useEffect(() => {
-    const ctrl = new AbortController();
-    setSourcesLoading(true);
-    setSourcesErr(null);
-    void Promise.all(
-      spaces.map((space) =>
-        fetchSpaceSources(space.id, ctrl.signal).then((body) => [space.id, body.sources] as const),
-      ),
-    )
-      .then((pairs) => {
-        if (!ctrl.signal.aborted) setSpaceSources(Object.fromEntries(pairs));
-      })
-      .catch((err) => {
-        // An aborted run is a superseded one; its error must not outlive its successor.
-        if (!ctrl.signal.aborted) setSourcesErr(err instanceof Error ? err.message : String(err));
-      })
-      .finally(() => {
-        if (!ctrl.signal.aborted) setSourcesLoading(false);
-      });
-    return () => ctrl.abort();
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  // Names are known at once; sources fill in per Space as each lookup settles.
+  useEffect(() => {
+    const fresh = spaces.map((s) => s.id).filter((id) => !requested.current.has(id));
+    if (!fresh.length) return;
+    fresh.forEach((id) => requested.current.add(id));
+    void loadSpaceSources(fresh).then((next) => {
+      if (alive.current) setSourceState((prev) => ({ ...prev, ...next }));
+    });
   }, [spaces]);
+
+  const retrySources = useCallback((id: string) => {
+    setSourceState((prev) => ({ ...prev, [id]: { status: "loading" } }));
+    void loadSpaceSources([id]).then((next) => {
+      if (alive.current) setSourceState((prev) => ({ ...prev, ...next }));
+    });
+  }, []);
+
+  const scopedSourceTotal = Object.values(sourceState).reduce(
+    (n, st) => n + (st.status === "ok" ? st.sources.length : 0),
+    0,
+  );
+  const anySourcesLoading = spaces.some(
+    (sp) => (sourceState[sp.id]?.status ?? "loading") === "loading",
+  );
 
   const companyScoped: LibrarySource[] = [];
 
   async function submit() {
     const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!trimmed || busy) return;
     setBusy(true);
     setFailure(null);
-    setNotice(null);
+    setCreated(null);
     try {
-      const body = await createSpace(trimmed);
+      const outcome = await createAndAdoptSpace(trimmed, { addSpace, setActiveSpaceId });
       setName("");
-      setNotice(
-        body.persisted
-          ? `Space created. ${body.space.name}. Reload to see it in the switcher.`
-          : `Space created in memory. ${body.space.name}. ${body.hint ?? ""}`,
-      );
+      setCreated(outcome);
     } catch (err) {
       setFailure(err instanceof Error ? err.message : String(err));
     } finally {
@@ -146,9 +349,7 @@ export function SpacesPage() {
         <StatTile
           label="Scoped sources"
           value={
-            sourcesLoading
-              ? "—"
-              : Object.values(spaceSources).reduce((n, rows) => n + rows.length, 0)
+            anySourcesLoading ? "—" : scopedSourceTotal
           }
         />
         {!spacesFromApi && (
@@ -180,119 +381,40 @@ export function SpacesPage() {
             {busy ? "Creating…" : "Create Space"}
           </button>
         </div>
-        {notice && <p className="mt-2 text-sm text-[var(--color-ink-muted)]">{notice}</p>}
+        {created && (
+          <CreateNotice
+            outcome={created}
+            onStudio={() => navigate(ceoSafeHref(productMode, "/studio"))}
+          />
+        )}
         {failure && <p className="mt-2 text-sm text-[var(--color-danger)]">{failure}</p>}
       </Section>
 
       <Section title="Spaces" count={spaces.length}>
-        <AsyncBoundary
-          loading={sourcesLoading}
-          error={sourcesErr}
-          onRetry={() => window.location.reload()}
-          empty={spaces.length === 0}
-          emptyMessage="No spaces yet. Create one above, then attach sources in Studio."
-        >
-          <ul className="flex flex-col gap-2">
-            {spaces.map((space) => {
-              const attached = spaceSources[space.id] ?? [];
-              const active = space.id === activeSpaceId;
-              return (
-                <li
-                  key={space.id}
-                  className={`border bg-[var(--color-surface)]/60 px-3.5 py-3 ${
-                    active
-                      ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]/30"
-                      : "border-[var(--color-line)]"
-                  }`}
-                >
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-medium">
-                        {space.name}
-                        {active && (
-                          <span className="ml-2 text-xs font-normal text-[var(--color-accent)]">
-                            active scope
-                          </span>
-                        )}
-                      </p>
-                      <p className="mt-0.5 font-mono text-[11px] text-[var(--color-ink-muted)]">
-                        {space.id}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Pill>{attached.length || space.source_count} sources</Pill>
-                      <Pill>{space.member_count} members</Pill>
-                      <button
-                        type="button"
-                        onClick={() => setActiveSpaceId(space.id)}
-                        disabled={active}
-                        className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)] disabled:opacity-40"
-                      >
-                        {active ? "In scope" : "Ask in this Space"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void copyText(shareSpacePayload(space)).then((ok) => {
-                            setShareFlash(ok ? space.id : `fail:${space.id}`);
-                            window.setTimeout(() => setShareFlash(null), 1600);
-                          });
-                        }}
-                        className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
-                      >
-                        {shareFlash === space.id
-                          ? "Copied"
-                          : shareFlash === `fail:${space.id}`
-                            ? "Copy failed"
-                            : "Share Space"}
-                      </button>
-                      {space.id === MOCK_WAREHOUSE_OPS_ID && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveSpaceId(space.id);
-                            navigate("/");
-                            void ask(MOCK_STOCK_ASK);
-                          }}
-                          className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
-                          title={MOCK_STOCK_ASK}
-                        >
-                          Mock stock ask
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setActiveSpaceId(space.id);
-                          navigate("/");
-                        }}
-                        className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-2.5 py-1 text-xs text-[var(--color-on-accent)]"
-                      >
-                        Open chat
-                      </button>
-                    </div>
-                  </div>
-                  {attached.length > 0 && (
-                    <ul className="mt-2.5 divide-y divide-[var(--color-line)]/60 border-t border-[var(--color-line)]/60 pt-1.5">
-                      {attached.map((src) => (
-                        <li
-                          key={src.id}
-                          className="flex flex-wrap justify-between gap-2 py-1 text-xs"
-                        >
-                          <span className="font-mono">{src.ref}</span>
-                          <span className="text-[var(--color-ink-muted)]">
-                            {src.kind} · {src.scope}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {active && !isLg && <SpaceOntologyCard spaceId={space.id} />}
-                </li>
-              );
-            })}
-          </ul>
-        </AsyncBoundary>
+        <SpaceRows
+          spaces={spaces}
+          activeSpaceId={activeSpaceId}
+          sourceState={sourceState}
+          isLg={isLg}
+          shareFlash={shareFlash}
+          onRetry={retrySources}
+          onSelect={setActiveSpaceId}
+          onOpenChat={(id) => {
+            setActiveSpaceId(id);
+            navigate("/");
+          }}
+          onShare={(space) => {
+            void copyText(shareSpacePayload(space)).then((ok) => {
+              setShareFlash(ok ? space.id : `fail:${space.id}`);
+              window.setTimeout(() => setShareFlash(null), 1600);
+            });
+          }}
+          onMockStock={(id) => {
+            setActiveSpaceId(id);
+            navigate("/");
+            void ask(MOCK_STOCK_ASK);
+          }}
+        />
       </Section>
 
       {!spacesFromApi && !activeSpaceId && (
