@@ -35,6 +35,9 @@ from dms_executor.acl import (
     resolve_session_acl,
 )
 from dms_executor.ao_compile import ao_compile_resilient, compile_source, space_compile_tables
+from dms_executor.auto_onto import after_landing as auto_onto_after_landing
+from dms_executor.auto_onto import job as auto_onto_job
+from dms_executor.auto_onto import latest_job as auto_onto_latest_job
 from dms_executor.batch_ingest import ingest_batch
 from dms_executor.bronze import (
     IngestReceipt,
@@ -3193,6 +3196,9 @@ __all__ = [
     "fde_advise",
     "fde_measure_facts",
     "propose_space_ontology",
+    "auto_onto_after_landing",
+    "auto_onto_job",
+    "auto_onto_latest_job",
     "space_compile_tables",
     "connect_serving",
     "warehouse_path",

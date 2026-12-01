@@ -150,8 +150,45 @@ def scrub_ask_envelope(env: dict[str, Any]) -> dict[str, Any]:
     return dms_executor.hide_echo(env, "")
 
 
-def batch_ingest(files: list[tuple[str, bytes]], *, space_id: str | None = None) -> dict[str, Any]:
-    return dms_executor.ingest_batch(files, space_id=space_id).to_dict()
+def batch_ingest(
+    files: list[tuple[str, bytes]], *, space_id: str | None = None, actor: str = ""
+) -> dict[str, Any]:
+    receipt = dms_executor.ingest_batch(files, space_id=space_id).to_dict()
+    if receipt.get("ingested"):
+        auto_onto = auto_onto_after_landing(space_id=space_id, trigger="upload", actor=actor)
+        if auto_onto is not None:
+            receipt["auto_onto"] = auto_onto
+    return receipt
+
+
+def auto_onto_after_landing(
+    *, space_id: str | None, trigger: str, actor: str = ""
+) -> dict[str, Any] | None:
+    """ONTO-AUTODRAFT-01: queue a proposed-only draft for the Space. Flag off: None.
+
+    The job reads the Space's granted tables when it starts. It never approves;
+    a refusal or model failure is recorded on the job, never raised here.
+    """
+    if not space_id:
+        return None
+    path = dms_executor.warehouse_path()
+
+    def tables() -> list[str]:
+        return dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
+            space_id=space_id
+        )
+
+    try:
+        return dms_executor.auto_onto_after_landing(
+            space_id=space_id,
+            warehouse=path,
+            tables=tables,
+            trigger=trigger,
+            actor=actor or "system:auto-onto",
+        )
+    except Exception as exc:  # noqa: BLE001 - a landing never fails on the draft
+        logger.warning("auto ontology draft not queued for %s: %s", space_id, exc)
+        return None
 
 
 def xlsx_orch_crosscheck(
@@ -714,6 +751,12 @@ def sql_source_ingest(
         receipt["source_id"] = bound["source_id"]
         receipt["exposed_tables"] = bound["exposed_tables"]
         receipt["granted_tables"] = bound["granted_tables"]
+    # ONTO-AUTODRAFT-01: after the grants above, which the draft job reads.
+    auto_onto = (
+        auto_onto_after_landing(space_id=space_id, trigger="sql_source") if extract.pulls else None
+    )
+    if auto_onto is not None:
+        receipt["auto_onto"] = auto_onto
     return receipt
 
 
@@ -1561,6 +1604,16 @@ def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[st
     return dms_executor.propose_space_ontology(
         path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id
     )
+
+
+def auto_onto_status(*, space_id: str | None, job_id: str | None) -> dict[str, Any] | None:
+    """ONTO-AUTODRAFT-01 job status. A job id that belongs to another Space is None."""
+    if job_id:
+        found = dms_executor.auto_onto_job(job_id)
+        if found is None or (space_id and found.get("space_id") != space_id):
+            return None
+        return found
+    return dms_executor.auto_onto_latest_job(space_id) if space_id else None
 
 
 def fde_advice(*, space_id: str, audit_store: Any) -> dict[str, Any]:
