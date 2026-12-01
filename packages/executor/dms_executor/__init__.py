@@ -2064,6 +2064,29 @@ class Executor:
                 )
                 self._store_turn(session_id, space_id, env)
                 return env
+        elif sql_used and not getattr(resp, "abstained", False):
+            # CONNECT-ASK-03: no ontology is zero verified links, not no rule.
+            # With DMS_ONTO_FROM_DATA=1 this guard has no Space ontology
+            # either, so a non-demo Space fails closed here.
+            from dms_executor.generative_ask import no_ontology_join_reason
+
+            join_why = no_ontology_join_reason(
+                sql_used,
+                space_id=space_id,
+                warehouse=self._warehouse or warehouse_path(),
+                grantable=readable,
+                dialect=SERVING_DIALECT,
+            )
+            if join_why:
+                env = path_miss_envelope(
+                    question,
+                    join_why,
+                    space_id=space_id,
+                    session_id=session_id,
+                    sql=sql_used,
+                )
+                self._store_turn(session_id, space_id, env)
+                return env
         # DMS_AI_FIRST still ran the contract grant check above. An ungranted,
         # hostile, numeric, or unverified-join SQL stayed a direct abstain.
         # A SQL that would have been served is not the answer.
