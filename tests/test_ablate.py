@@ -148,3 +148,65 @@ def test_price_events_marks_estimates() -> None:
     ]
     got = ablate.price_events(events, since=2, usd_per_call=0.1)
     assert got["usd"] == 0.6 and got["estimated_calls"] == 1 and got["calls"] == 3
+
+
+def test_ai_refusal_is_graded_from_the_capture_and_resume_skips_it(tmp_path: Path) -> None:
+    """grade52 refuses a run with ai=0. That capture is graded by the checkout's grader."""
+    calls: list[str] = []
+    art = tmp_path / "c52" / "off" / "grade52"
+
+    def refused_ai(argv: Sequence[str], env: Mapping[str, str], cwd: Path) -> int:
+        calls.append("run")
+        art.mkdir(parents=True, exist_ok=True)
+        head = {"mode": "failed", "n_captured": 1, "reason": "FAIL ai_lane_not_reached: x"}
+        (art / ablate.FAILED_CAPTURE).write_text(json.dumps(head) + "\n{}\n")
+        return 1
+
+    def fake_regrade(a: Path, checkout: Path, python: str, expected_n: int) -> bool:
+        assert expected_n == 1
+        report = {
+            "dms_sha": "b" * 40,
+            "correct": 1,
+            "wrong": 0,
+            "split": {"ai": 0, "rule": 1, "unattributed": 0, "abstain": 0},
+            "refused_by_grade52": "FAIL ai_lane_not_reached: x",
+            "cases": [{"id": "q", "bucket": "CORRECT", "abstain_code": None}],
+        }
+        (a / ablate.REGRADED).write_text(json.dumps(report))
+        return True
+
+    real = ablate.regrade_ai_refusal
+    ablate.regrade_ai_refusal = fake_regrade
+    try:
+        kwargs = dict(
+            budget_usd=100,
+            checkout=ROOT,
+            python="py",
+            usage=lambda since: {"usd": 0.0},
+            runner=refused_ai,
+            asks_per_arm=1,
+            base_env={},
+        )
+        body = ablate.run(["off"], ["c52"], tmp_path, **kwargs)
+        again = ablate.run(["off"], ["c52"], tmp_path, **kwargs)
+    finally:
+        ablate.regrade_ai_refusal = real
+    assert calls == ["run"]  # the second run reused the artifact
+    for result in (body, again):
+        row = result["rows"][0]
+        assert row["graded"] and row["correct"] == 1
+        assert row["refused_by_grade52"] == "ai_lane_not_reached"
+        assert result["stopped"] is None
+    assert "grade52 refused; graded from capture" in (tmp_path / "ablation.md").read_text()
+
+
+def test_other_refusals_are_not_regraded(tmp_path: Path) -> None:
+    art = tmp_path / "grade52"
+    art.mkdir()
+    head = {"mode": "failed", "n_captured": 52, "reason": "cortex_unreachable"}
+    (art / ablate.FAILED_CAPTURE).write_text(json.dumps(head) + "\n")
+    assert ablate.regrade_ai_refusal(art, ROOT, "py", 52) is False
+    head["reason"] = "FAIL ai_lane_not_reached"
+    head["n_captured"] = 30
+    (art / ablate.FAILED_CAPTURE).write_text(json.dumps(head) + "\n")
+    assert ablate.regrade_ai_refusal(art, ROOT, "py", 52) is False

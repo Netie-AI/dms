@@ -258,11 +258,31 @@ def _capture_by_id(path: Path | None) -> dict[str, Mapping[str, Any]]:
     return out
 
 
-def gate_of(case: Mapping[str, Any]) -> str:
-    """The blocking reason. The envelope's code when it has one, else the bucket."""
+def _head_code(text: str) -> str:
+    """``unknown_measure: no measure named 'x'`` -> ``unknown_measure``. A sentence stays."""
+    head = text.strip().split(":", 1)[0].strip()
+    return head if head and " " not in head else text.strip()
+
+
+def gate_of(case: Mapping[str, Any], record: Mapping[str, Any] | None = None) -> str:
+    """The blocking reason code.
+
+    The envelope's ``reconfirm.reason_code`` when the capture has one (the
+    route name ``generated`` is not a reason), then ``abstain_reason``, then
+    the bucket.
+    """
+    env = (record or {}).get("env") if isinstance(record, Mapping) else None
+    if isinstance(env, Mapping):
+        reconfirm = env.get("reconfirm")
+        code = reconfirm.get("reason_code") if isinstance(reconfirm, Mapping) else None
+        if isinstance(code, str) and code.strip():
+            return _head_code(code)
+        code = env.get("abstain_reason")
+        if isinstance(code, str) and code.strip():
+            return _head_code(code)
     code = case.get("abstain_code")
-    if isinstance(code, str) and code.strip():
-        return code.strip()
+    if isinstance(code, str) and code.strip() and code.strip() != "generated":
+        return _head_code(code)
     return str(case.get("bucket") or "unknown")
 
 
@@ -272,6 +292,10 @@ def _dms_detail(record: Mapping[str, Any] | None) -> dict[str, Any]:
     env = record.get("env") or {}
     reconfirm = env.get("reconfirm") if isinstance(env.get("reconfirm"), Mapping) else {}
     detail = {
+        "dms_reason_full": str(
+            (reconfirm or {}).get("reason_code") or env.get("abstain_reason") or ""
+        ),
+        "dms_reason_text": str((reconfirm or {}).get("reason_text") or "")[:300],
         "dms_sql": env.get("sql_used") or "",
         "dms_route": env.get("route"),
         "dms_suggested": (reconfirm or {}).get("suggested_question") or "",
@@ -315,7 +339,7 @@ def join(
                 {
                     "id": qid,
                     "question": questions.get(qid, ""),
-                    "gate": gate_of(case),
+                    "gate": gate_of(case, capture.get(qid)),
                     "dms_bucket": case.get("bucket"),
                     "dms_reason": case.get("reason"),
                     "raw_sql": raw.get("sql", ""),

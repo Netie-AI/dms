@@ -147,6 +147,60 @@ def price_events(events: Sequence[Any], since: float, usd_per_call: float) -> di
     }
 
 
+AI_LANE_REFUSAL = "ai_lane_not_reached"
+FAILED_CAPTURE = "grade52.armed.failed.jsonl"
+REGRADED = "grade52.regraded.json"
+# Runs in the checkout under test, so the grade is that commit's own grader.
+_REGRADE = """
+import json, subprocess, sys
+sys.path.insert(0, "scripts/verify")
+import grade52
+cap, dest = sys.argv[1], sys.argv[2]
+lines = open(cap, encoding="utf-8").read().splitlines()
+head, recs = json.loads(lines[0]), [json.loads(x) for x in lines[1:]]
+rep = grade52.grade_envelopes(recs, mode=grade52.MODE_ARMED)
+keys = ("n", "graded", "correct", "wrong", "reconfirm", "clarify", "abstain",
+        "refusal_ok", "refusal_wrong", "gold_broken", "empty_gold")
+sha = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+slim = [{k: c.get(k) for k in ("id", "bucket", "reason", "abstain_code", "served_route",
+         "serve_path")} for c in rep["cases"]]
+out = {k: rep.get(k) for k in keys}
+out.update(dms_sha=sha, cortex_sha=head.get("cortex_sha"), split=grade52.route_split(rep["cases"]),
+           refused_by_grade52=head.get("reason"), cases=slim)
+open(dest, "w", encoding="utf-8").write(json.dumps(out, indent=2, sort_keys=True, default=str))
+"""
+
+
+def failed_header(art: Path) -> dict[str, Any] | None:
+    path = art / FAILED_CAPTURE
+    if not path.is_file():
+        return None
+    first = path.read_text(encoding="utf-8").split("\n", 1)[0]
+    head = json.loads(first) if first.strip() else None
+    return head if isinstance(head, dict) else None
+
+
+def regrade_ai_refusal(art: Path, checkout: Path, python: str, expected_n: int) -> bool:
+    """Grade a full capture grade52 refused only because no answer came from model SQL.
+
+    ai=0 is a measurement (no model-served answer), not a broken stack. Any
+    other refusal, or a short capture, stays NOT GRADED.
+    """
+    head = failed_header(art)
+    if not head or AI_LANE_REFUSAL not in str(head.get("reason") or ""):
+        return False
+    if head.get("n_captured") != expected_n:
+        return False
+    proc = subprocess.run(  # noqa: S603 - fixed code, paths as argv
+        [python, "-c", _REGRADE, str(art / FAILED_CAPTURE), str(art / REGRADED)],
+        cwd=str(checkout),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return proc.returncode == 0 and (art / REGRADED).is_file()
+
+
 def _p50(values: Sequence[float]) -> float | None:
     return round(statistics.median(values), 2) if values else None
 
@@ -155,20 +209,35 @@ def summarize(arm_dir: Path) -> dict[str, Any]:
     """One row from grade52's own artifact and capture. No re-grading here."""
     art = arm_dir / "grade52"
     report_path = art / "grade52.json"
+    refused = None
     if not report_path.is_file():
-        return {"graded": False}
+        report_path = art / REGRADED
+        if not report_path.is_file():
+            return {"graded": False}
     report = json.loads(report_path.read_text(encoding="utf-8"))
+    refused = report.get("refused_by_grade52")
     cases = report.get("cases") or []
     yes = report.get("yes") or {}
     seconds: list[float] = []
     capture = art / "grade52.armed.jsonl"
+    if not capture.is_file():
+        capture = art / FAILED_CAPTURE
+    reasons: dict[str, str] = {}
     if capture.is_file():
         for line in capture.read_text(encoding="utf-8").splitlines()[1:]:
-            timings = (json.loads(line) or {}).get("timings") or {}
-            total = timings.get("total_s") or timings.get("total")
-            if isinstance(total, (int, float)):
-                seconds.append(float(total))
-    codes = [str(c.get("abstain_code") or "") for c in cases]
+            record = json.loads(line) or {}
+            seconds_total = _total_seconds(record.get("timings") or {})
+            if seconds_total is not None:
+                seconds.append(seconds_total)
+            reason = _reason_code(record.get("env") or {})
+            if reason:
+                reasons[str(record.get("id"))] = reason
+    codes = [
+        reasons.get(str(c.get("id")), "")
+        or ("" if c.get("abstain_code") == "generated" else str(c.get("abstain_code") or ""))
+        for c in cases
+        if c.get("bucket") not in ("CORRECT", "CORRECT_AFTER_YES")
+    ]
     return {
         "graded": True,
         "dms_sha": report.get("dms_sha"),
@@ -186,7 +255,28 @@ def summarize(arm_dir: Path) -> dict[str, Any]:
         "p50_s": _p50(seconds),
         "timeouts": sum(1 for code in codes if any(h in code.casefold() for h in _TIMEOUT_HINTS)),
         "by_code": _code_counts(codes),
+        **({"refused_by_grade52": AI_LANE_REFUSAL} if refused else {}),
     }
+
+
+def _total_seconds(timings: Mapping[str, Any]) -> float | None:
+    spans = timings.get("spans_ms")
+    if isinstance(spans, Mapping) and isinstance(spans.get("total"), (int, float)):
+        return float(spans["total"]) / 1000.0
+    total = timings.get("total_s")
+    return float(total) if isinstance(total, (int, float)) else None
+
+
+def _reason_code(env: Mapping[str, Any]) -> str:
+    """``reconfirm.reason_code`` then ``abstain_reason``, cut at the first colon."""
+    reconfirm = env.get("reconfirm")
+    raw = reconfirm.get("reason_code") if isinstance(reconfirm, Mapping) else None
+    if not (isinstance(raw, str) and raw.strip()):
+        raw = env.get("abstain_reason")
+    if not (isinstance(raw, str) and raw.strip()):
+        return ""
+    head = raw.strip().split(":", 1)[0].strip()
+    return head if " " not in head else raw.strip()
 
 
 def _code_counts(codes: Sequence[str]) -> dict[str, int]:
@@ -231,7 +321,14 @@ def run(
             env["TMPDIR"] = str(arm_dir)
             env.pop("RUNNER_TEMP", None)
             t0 = time.time()
-            code = runner(grade_argv(python, checkout, arm, pack), env, checkout)
+            art = arm_dir / "grade52"
+            done = (art / "grade52.json").is_file() or (art / REGRADED).is_file()
+            if done:
+                code = 0  # resume: this arm already ran; its artifact is reused
+            else:
+                code = runner(grade_argv(python, checkout, arm, pack), env, checkout)
+                if not (art / "grade52.json").is_file():
+                    regrade_ai_refusal(art, checkout, python, asks_per_arm)
             after = usage(t0)
             row = {
                 "pack": PACK_C52 if pack == PACK_C52 else Path(pack).name,
@@ -298,6 +395,8 @@ def render_md(body: Mapping[str, Any]) -> str:
             str(split.get(key, "-")) for key in ("ai", "rule", "unattributed", "abstain")
         )
         label = f"{row['arm']} (profile)" if row.get("kind") == "profile" else row["arm"]
+        if row.get("refused_by_grade52"):
+            label += " [ai=0, grade52 refused; graded from capture]"
         if not row.get("graded"):
             label += f" NOT GRADED exit={row.get('exit')}"
         lines.append(

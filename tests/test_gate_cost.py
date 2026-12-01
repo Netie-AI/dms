@@ -132,6 +132,22 @@ def test_join_counts_gate_cost_by_reason() -> None:
     assert "`unverified_join` | 2" in md and "dms_sha=abc" in md
 
 
+def test_gate_reads_the_reconfirm_reason_from_the_capture() -> None:
+    case = {"id": "a", "bucket": "RECONFIRM", "abstain_code": "generated"}
+    record = {
+        "env": {
+            "route": "generated",
+            "reconfirm": {"reason_code": "unknown_measure: no measure named 'x'"},
+        }
+    }
+    assert gate_cost.gate_of(case, record) == "unknown_measure"
+    assert gate_cost.gate_of(case, {"env": {"abstain_reason": "serving_deadline_exceeded"}}) == (
+        "serving_deadline_exceeded"
+    )
+    # The route name is not a reason.
+    assert gate_cost.gate_of(case) == "RECONFIRM"
+
+
 def test_raw_refuses_without_key(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.delenv("OPENVAULT_API_KEY", raising=False)
     monkeypatch.delenv("CORTEX_API_KEY", raising=False)
