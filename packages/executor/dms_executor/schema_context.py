@@ -2276,6 +2276,10 @@ def _open_index_read(serving: Path) -> Any:
 
     Not the ingest lease. The build scans whole columns, and an exclusive
     lease held over those scans made every serving read wait behind it.
+    Not a raw ``duckdb.connect`` either: the lake registry would not see it,
+    and DuckDB refuses an ingest's read-write open beside it instead of
+    letting the ingest wait. Closed between columns, so an ingest waits at
+    most ``INDEX_LEASE_HOLD_S`` plus one column.
     """
     from dms_executor.demo_warehouse import connect_serving
 

@@ -7,6 +7,7 @@ import { GovConsole } from "@/components/studio/GovConsole";
 import { ReadyGuide } from "@/components/studio/ReadyGuide";
 import { ChatTurn } from "@/components/studio/ChatTurn";
 import { CreateSurface } from "@/components/studio/CreateSurface";
+import { CreateAppPanel } from "@/components/studio/CreateAppPanel";
 import { SkillsGate } from "@/pages/SkillsPanel";
 import { useApp } from "@/context/AppContext";
 import {
@@ -356,6 +357,7 @@ export function StudioPage() {
 
       <CreateSurface spaceId={activeSpaceId} />
       <CreateDocsPanel seeds={seedsFromMessages(messages)} spaceId={activeSpaceId} startOpen />
+      <CreateAppPanel spaceId={activeSpaceId} />
       <SkillsGate />
       <GovConsole />
 
