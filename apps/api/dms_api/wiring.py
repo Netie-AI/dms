@@ -2397,7 +2397,7 @@ def skills_embedder(client: Any) -> Any:
 
 
 def estate_catalog_enabled() -> bool:
-    from dms_executor.estate_catalog import enabled
+    enabled = dms_executor.estate_catalog.enabled
 
     return enabled()
 
@@ -2412,14 +2412,14 @@ def _estate_store(database_url: str, tenant_id: str) -> Any:
 def estate_catalog_page(
     *, database_url: str, tenant_id: str, offset: int, limit: int, q: str
 ) -> dict[str, Any]:
-    from dms_executor.estate_catalog import catalog_page
+    catalog_page = dms_executor.estate_catalog.catalog_page
 
     rows = _estate_store(database_url, tenant_id).catalog_rows()
     return catalog_page(rows, offset=offset, limit=limit, q=q)
 
 
 def estate_cluster_list() -> dict[str, Any]:
-    from dms_executor.estate_catalog import list_proposals
+    list_proposals = dms_executor.estate_catalog.list_proposals
 
     return {"proposals": list_proposals()}
 
@@ -2427,14 +2427,14 @@ def estate_cluster_list() -> dict[str, Any]:
 def estate_cluster_propose(
     *, database_url: str, tenant_id: str, actor: str, client: Any = None
 ) -> dict[str, Any]:
-    from dms_executor.estate_catalog import propose
+    propose = dms_executor.estate_catalog.propose
 
     rows = _estate_store(database_url, tenant_id).list_sources()
     return propose(rows, actor=actor, client=client)
 
 
 def estate_cluster_reject(proposal_id: str, *, actor: str) -> dict[str, Any]:
-    from dms_executor.estate_catalog import reject
+    reject = dms_executor.estate_catalog.reject
 
     return reject(proposal_id, actor=actor)
 
@@ -2460,7 +2460,9 @@ def estate_cluster_confirm(
 
     from dms_core.control_plane.connect_grants import grant_tables as grant_book
     from dms_core.control_plane.connect_grants import register_source
-    from dms_executor.estate_catalog import confirm_plan, mark_confirmed, release
+    confirm_plan = dms_executor.estate_catalog.confirm_plan
+    mark_confirmed = dms_executor.estate_catalog.mark_confirmed
+    release = dms_executor.estate_catalog.release
 
     connect = _estate_store(database_url, tenant_id)
     rows = connect.list_sources()
