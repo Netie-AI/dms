@@ -330,6 +330,7 @@ def run_sell(
     dialect: str | None,
     space_id: str | None,
     session_id: str | None,
+    asker: str | None = None,
 ) -> dict[str, Any]:
     """Studio ask for the sell profile. ``run_floor`` is the harness."""
     from dms_core.ask_stream import note_stage
@@ -355,6 +356,7 @@ def run_sell(
         dialect=dialect,
         space_id=space_id,
         session_id=session_id,
+        asker=asker,
     )
     raw = env.get("ai_floor") if isinstance(env, dict) else None
     checks = list(raw.get("checks") or []) if isinstance(raw, dict) else []
