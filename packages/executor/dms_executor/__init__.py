@@ -23,6 +23,7 @@ from dms_executor import action_keys as action_keys
 from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, for wiring
 from dms_executor import executed_trace
 from dms_executor import feedback_loop as feedback_loop
+from dms_executor import profile_card as profile_card  # PROFILE-CARD-01, for wiring
 from dms_executor.abstain import (
     backstop_missing_ticket,
     build_abstain,
@@ -1100,13 +1101,13 @@ class Executor:
 
                     env = loop_turn(
                         self, question, space_id=space_id, session_id=session_id,
-                        confirm=plan_sql_confirm,
-                        live=lambda: self._live_ask(
+                        confirm=plan_sql_confirm, caller_path=ask_path,
+                        live=lambda lane=None: self._live_ask(
                             question,
                             space_id=space_id,
                             session_id=session_id,
                             tables=tables,
-                            ask_path=ask_path,
+                            ask_path=lane or ask_path,
                             seen=seen,
                             plan_sql_confirm=plan_sql_confirm,
                             ask_context=ask_context,

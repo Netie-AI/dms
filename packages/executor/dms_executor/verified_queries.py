@@ -41,9 +41,10 @@ import duckdb
 from dms_executor.demo_ask import normalize_ask_question
 from dms_executor.demo_grants import canonical_space_id
 from dms_executor.demo_warehouse import DEMO_TABLES, ensure_demo_warehouse, warehouse_path
-from dms_executor.envelope import assert_envelope_valid, build_answer_envelope, cell_text
+from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
 from dms_executor.grant_struct import serve_gap
 from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
+from dms_executor.row_listing import found_rows_text
 from dms_executor.skills_quarantine import (
     canonical_pack_hash,
     filter_retrieved_rows,
@@ -540,6 +541,13 @@ def _rank_examples(
     return [rows[index] for _score, index in ranked]
 
 
+def _learn(rows: list[dict[str, Any]], db: Path, dialect: str | None) -> list[dict[str, Any]]:
+    """FEEDBACK-LEARN-01 eval exclusion and EXPLAIN quarantine. Flag off: rows."""
+    from dms_executor.feedback_learn import learn_filter
+
+    return learn_filter(rows, warehouse=db, dialect=dialect)
+
+
 def _example_ok(row: dict[str, Any], allowed: set[str], dialect: str | None) -> bool:
     if row.get("revoked_at"):
         return False
@@ -610,11 +618,15 @@ def retrieve_verified_examples(
         sid = scope_key(space_id)
         db = warehouse or warehouse_path()
         allowed = grantable if grantable is not None else _grantable(space_id, db)
-        rows = [
-            row
-            for row in _rows_for_space(db, sid, seed=seed)
-            if _example_ok(row, allowed, dialect)
-        ]
+        rows = _learn(
+            [
+                row
+                for row in _rows_for_space(db, sid, seed=seed)
+                if _example_ok(row, allowed, dialect)
+            ],
+            db,
+            dialect,
+        )
         if feedback_only:
             rows = [row for row in rows if row.get("provenance") in _FEEDBACK_PROVENANCE]
     except Exception as exc:
@@ -902,7 +914,7 @@ def lookup_verified_query(
     match = next(
         (
             row
-            for row in _rows_for_space(db, sid)
+            for row in _learn(_rows_for_space(db, sid), db, dialect)
             if _replayable(row) and _hit(question, row)
         ),
         None,
@@ -960,12 +972,7 @@ def envelope_from_verified_submit(
     receipt = (audit_id or "").strip() or (str(run_id).strip() if run_id else "")
     if not receipt:
         receipt = f"cortex_submit_{asset_id}"
-    text = f"Found {len(out_rows)} row(s)."
-    if out_rows:
-        text += "\n" + "\n".join(
-            "  - " + ", ".join(f"{k}={cell_text(v)}" for k, v in row.items())
-            for row in out_rows[:12]
-        )
+    text = found_rows_text(out_rows)
     env = build_answer_envelope(
         answer_id=f"ans_{asset_id}",
         text=text,

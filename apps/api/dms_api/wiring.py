@@ -2833,3 +2833,21 @@ def estate_cluster_confirm(
         raise
     done = mark_confirmed(proposal_id, actor=actor, space_id=str(record.id), granted=granted)
     return {"space": _space_payload(record), "sources": made, "proposal": done}
+
+
+# --- PROFILE-CARD-01 (dms#647): the landed-lake profile card ----------------
+
+
+def profile_card_enabled() -> bool:
+    enabled = dms_executor.profile_card.enabled
+
+    return enabled()
+
+
+def space_profile_card(space_id: str, *, refresh: bool = False) -> dict[str, Any]:
+    """One Space's card over its own grants. Read-only; never the ask context."""
+    build_card = dms_executor.profile_card.build_card
+
+    return build_card(
+        bench_warehouse(), space_id, bench_grantable(space_id), refresh=refresh
+    )

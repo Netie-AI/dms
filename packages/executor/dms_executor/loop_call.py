@@ -30,6 +30,7 @@ Transport = Callable[[dict[str, Any]], Any]
 M = TypeVar("M", bound=BaseModel)
 
 _TRANSPORT: ContextVar[Transport | None] = ContextVar("dms_loop_transport", default=None)
+_LEDGER: ContextVar[tuple[dict[str, Any], ...]] = ContextVar("dms_loop_ledger", default=())
 _MAX_TABLES = 40
 _MAX_COLUMNS = 60
 
@@ -96,6 +97,7 @@ def structured_call(
         raise LoopCallError(exc.code) from None
     except Exception:  # noqa: BLE001 -- any transport failure falls through
         raise LoopCallError("loop_transport_error") from None
+    _record(schema_name, role, payload)
     try:
         data = _unwrap(payload)
     except (TypeError, ValueError):
@@ -119,6 +121,47 @@ def usage_of(payload: Any) -> dict[str, int]:
         if isinstance(value, int) and not isinstance(value, bool):
             out[key] = value
     return out
+
+
+def _int(value: Any) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _record(step: str, role: str, payload: Any) -> None:
+    """One ledger line per loop call: OpenVault's own token and cost stamps.
+
+    OpenVault stamps ``tokens_in``, ``tokens_out`` and ``est_cost_usd`` (a
+    number, or ``cost_unknown``) on each reply. The model and provider it also
+    stamps are never kept.
+    """
+    stamps = payload if isinstance(payload, dict) else {}
+    usage = usage_of(payload)
+    tokens_in = _int(stamps.get("tokens_in"))
+    tokens_out = _int(stamps.get("tokens_out"))
+    if tokens_in is None:
+        tokens_in = usage.get("prompt_tokens")
+    if tokens_out is None:
+        tokens_out = usage.get("completion_tokens")
+    cost = stamps.get("est_cost_usd")
+    usd = float(cost) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else None
+    line = {
+        "step": step,
+        "role": role,
+        "tokens_in": tokens_in,
+        "tokens_out": tokens_out,
+        "est_usd": usd,
+    }
+    _LEDGER.set((*_LEDGER.get(), line))
+
+
+def begin_loop_ledger() -> None:
+    """Start of a turn: no loop calls yet."""
+    _LEDGER.set(())
+
+
+def loop_ledger() -> list[dict[str, Any]]:
+    """This turn's loop calls, oldest first."""
+    return [dict(line) for line in _LEDGER.get()]
 
 
 def granted_schema(
@@ -167,7 +210,9 @@ def is_granted(table: str, grantable: Iterable[str] | None) -> bool:
 
 __all__ = [
     "LoopCallError",
+    "begin_loop_ledger",
     "bind_loop_transport",
+    "loop_ledger",
     "granted_schema",
     "is_granted",
     "request_body",

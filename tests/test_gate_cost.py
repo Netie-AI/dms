@@ -171,3 +171,50 @@ def test_join_cli_writes_artifacts(tmp_path: Path) -> None:
     )
     table = json.loads((tmp_path / "g" / "gate_cost.json").read_text())
     assert table["by_gate"] == {"ABSTAIN": 1}
+
+
+def test_join_records_served_model_cost_and_class() -> None:
+    """MEASURE-ARMED-01: every gate row carries the served model, wall ms, cost status
+    and a failure class. cost_unknown is never shown as 0. Unlike models are flagged."""
+    raw = [
+        {"id": "a", "bucket": "CORRECT", "sql": "SELECT 1", "n": 1, "served_model": "claude"},
+        {"id": "b", "bucket": "CORRECT", "sql": "SELECT 2", "n": 1, "served_model": "claude"},
+        {"id": "c", "bucket": "CORRECT", "sql": "SELECT 3", "n": 1, "served_model": "claude"},
+    ]
+    dms = {
+        "dms_sha": "s",
+        "cases": [
+            {"id": "a", "bucket": "RECONFIRM"},
+            {"id": "b", "bucket": "WRONG"},
+            {"id": "c", "bucket": "ABSTAIN"},
+        ],
+    }
+    leg = {"served_provider": "groq", "served_model": "gpt-oss"}
+    capture = {
+        "a": {
+            "env": {
+                "reconfirm": {"reason_code": "explain_binder_error: Binder Error x"},
+                "generate_legs": {"legs": [leg]},
+            },
+            "timings": {"spans_ms": {"total": 10468.7}},
+        },
+        "b": {"env": {"rows": [{"total": None}], "cost_usd": 0.012}},
+        "c": {"env": {"abstain_reason": "insights_timeout"}},
+    }
+    table = gate_cost.join(raw, dms, capture)
+    rows = {row["id"]: row for row in table["rows"]}
+    assert rows["a"]["class"] == "context_miss" and rows["a"]["dms_served"] == ["groq/gpt-oss"]
+    assert rows["a"]["wall_ms"] == 10468.7
+    assert rows["a"]["cost_usd"] is None and rows["a"]["cost_status"] == "cost_unknown"
+    assert rows["b"]["class"] == "non_answer" and rows["b"]["cost_usd"] == 0.012
+    assert rows["c"]["class"] == "timeout" and rows["c"]["dms_served"] == ["unattributed"]
+    assert table["same_model"] is False and table["cost_unknown"] == 2
+    assert table["by_class"] == {"context_miss": 1, "non_answer": 1, "timeout": 1}
+    md = gate_cost.render_md(table)
+    assert "NOT SAME MODEL" in md and "cost_unknown" in md and "| 0 |" not in md
+
+
+def test_raw_role_is_an_openvault_role_and_recorded() -> None:
+    assert gate_cost.raw_body("q", "s", "reason")["role"] == "reason"
+    with pytest.raises(SystemExit):
+        gate_cost.raw_body("q", "s", "claude-sonnet")
