@@ -240,7 +240,9 @@ def _gates(monkeypatch: pytest.MonkeyPatch, seen: list[str]) -> None:
         monkeypatch.setattr(f"dms_api.routes.{mod}.compliance_gate", allow)
 
 
-def _app(path: Path, monkeypatch: pytest.MonkeyPatch, seen: list[str]) -> tuple[Any, str]:
+def _app(
+    path: Path, monkeypatch: pytest.MonkeyPatch, seen: list[str], *, ingest: bool = True
+) -> tuple[Any, str]:
     from dms_api.app import create_app
     from dms_api.settings import get_settings
     from fastapi.testclient import TestClient
@@ -275,6 +277,8 @@ def _app(path: Path, monkeypatch: pytest.MonkeyPatch, seen: list[str]) -> tuple[
     made = client.post("/v1/spaces", json={"name": "Fresh orders"})
     assert made.status_code == 201, made.text
     space_id = str(made.json()["space"]["id"])
+    if not ingest:
+        return app, space_id
     other = client.post("/v1/spaces", json={"name": "Other"})
     assert other.status_code == 201, other.text
     got = client.post(
@@ -523,3 +527,66 @@ def test_without_samples_flag_no_value_leaves_at_all(
     assert columns
     assert all("samples" not in c for c in columns)
     assert all(set(c) == {"name", "type", "nulls", "distinct"} for c in columns)
+
+
+def test_onboard_command_fresh_files_to_confirmed_answer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FDE-ONBOARD-01 (dms#541): one command ingests and drafts; the steward confirms."""
+    import importlib.util
+
+    from fastapi.testclient import TestClient
+
+    spec = importlib.util.spec_from_file_location(
+        "fde_onboard_cli", Path(__file__).resolve().parents[1] / "scripts" / "fde" / "onboard.py"
+    )
+    assert spec and spec.loader
+    onboard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(onboard)
+
+    path = tmp_path / "onboard.duckdb"
+    app, space_id = _app(path, monkeypatch, [], ingest=False)
+    source = tmp_path / "customer_files"
+    source.mkdir()
+    (source / "orders.csv").write_bytes(ORDERS)
+    (source / "customers.csv").write_bytes(CUSTOMERS)
+    (source / "notes.txt").write_text("not a data file", encoding="utf-8")
+    out = tmp_path / "pack"
+    monkeypatch.setenv("DMS_FDE_ADVISOR", "1")
+    monkeypatch.setattr("ao_vendor.llm.ov_client.default_transport", lambda *_a: DRAFT)
+    monkeypatch.setattr(
+        "dms_executor.qualifier_ai.default_transport",
+        lambda _b: {
+            "actions": [
+                {"kind": "confirm_proposals", "title": "Confirm the drafts", "evidence": ["F5"]}
+            ]
+        },
+    )
+    client = TestClient(app)
+    argv = ["--source", str(source), "--space", space_id, "--out", str(out), "--advice"]
+
+    monkeypatch.delenv("DMS_FDE_KIT", raising=False)
+    assert onboard.main(argv, client=client) == 3  # the field kit is off
+    monkeypatch.setenv("DMS_FDE_KIT", "1")
+    assert onboard.main(argv, client=client) == 0
+
+    proposal = json.loads((out / "proposal.json").read_text(encoding="utf-8"))
+    assert proposal["status"] == "proposed"
+    review = (out / "REVIEW.md").read_text(encoding="utf-8")
+    assert "coverage_below_floor" in review and "column_unknown" in review
+    assert f"/v1/ontology/data/versions/{proposal['version_id']}/approve" in review
+    assert "Confirm the drafts (F5)" in review
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert set(manifest["files"]) == {"proposal.json", "advice.json", "REVIEW.md"}
+    for raw in (CANARY_EMAIL, CANARY_NAME):
+        assert raw not in review and raw not in json.dumps(proposal)
+    assert ontology_data_store().approved_items() == []  # the command never approves
+
+    ok = client.post(f"/v1/ontology/data/versions/{proposal['version_id']}/approve")
+    assert ok.status_code == 200, ok.text
+    env, _ = _ask(app, path, space_id, monkeypatch)
+    assert_envelope_valid(env)
+    rows = env.get("rows") or []
+    assert {str(r["region"]): int(r["revenue"]) for r in rows} == {"North": 150, "South": 100}
+    text = str(env.get("text") or "")
+    assert "150" in text and "100" in text, text
