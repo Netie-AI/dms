@@ -13,7 +13,7 @@ from typing import Any
 
 from cortex_client import compliance_gate
 from cortex_client.insights import InsightsError, honest_envelope, redact_secrets
-from dms_core.ask_stream import stream_enabled, valid_ask_id, wait_events
+from dms_core.ask_stream import public_event, stream_enabled, valid_ask_id, wait_events
 from dms_core.studio_chat_turn import (
     confirm_allowed,
     project_studio_turn,
@@ -40,13 +40,19 @@ class ConfirmBody(BaseModel):
     preview: dict[str, Any]
 
 
+def _public_error(message: str) -> str:
+    from dms_core.harness_sec import public_text
+
+    return public_text(redact_secrets(message))[:400]
+
+
 def _closed(message: str, *, status_code: int = 503) -> JSONResponse:
     return JSONResponse(
         {
             "ok": False,
             "sql_ran": False,
             "code": "cortex_unavailable",
-            "message": redact_secrets(message)[:400],
+            "message": _public_error(message),
         },
         status_code=status_code,
     )
@@ -69,6 +75,12 @@ def studio_chat_plan(body: PlanBody, cortex: CortexDep) -> Any:
         client=cortex,
     )
     enforce(decision, mutation=False)
+    from dms_api.gov_guard import guard_feature, guard_text
+    from dms_api.settings import get_settings
+
+    plan_settings = get_settings()
+    guard_feature(plan_settings, "ask")
+    question = guard_text(plan_settings, question, source="ask")
     try:
         raw = cortex.insights_ontology(question)
     except InsightsError as exc:
@@ -95,23 +107,16 @@ def studio_chat_confirm(body: ConfirmBody, cortex: CortexDep) -> dict[str, Any]:
     return {
         "execute": True,
         "sql_ran": False,
-        "question": question_to_execute(
-            body.question, body.clarify_reply, blocks=blocks
-        ),
+        "question": question_to_execute(body.question, body.clarify_reply, blocks=blocks),
     }
 
 
 def _frame(event: dict[str, Any]) -> bytes:
-    """One SSE data line. Only the three public fields."""
-    body = json.dumps(
-        {
-            "stage": event.get("stage"),
-            "t_ms": event.get("t_ms"),
-            "status": event.get("status"),
-        },
-        separators=(",", ":"),
-        sort_keys=True,
-    )
+    """One SSE data line. Stage, time, status, and a catalog table when one was read."""
+    body = json.dumps(public_event(event), separators=(",", ":"), sort_keys=True)
+    from dms_core.harness_sec import redact_sse
+
+    body = redact_sse(body)
     return f"data: {body}\n\n".encode()
 
 
@@ -140,16 +145,27 @@ async def _event_frames(ask_id: str) -> AsyncIterator[bytes]:
             return
 
 
-def events_router() -> APIRouter | None:
-    """Mount only when ``DMS_ASK_STREAM`` is on. Off, the route does not exist."""
-    if not stream_enabled():
-        return None
+async def _disabled_frames() -> AsyncIterator[bytes]:
+    """Flag off. One end event, no stages, and the ask body is not read."""
+    yield b"retry: 86400000\n\n"
+    yield b'data: {"enabled":false}\n\n'
+
+
+def events_router() -> APIRouter:
+    """Always mounted. ``DMS_ASK_STREAM`` off answers ``enabled: false`` and stores nothing."""
     out = APIRouter(prefix="/v1/studio", tags=["studio"])
 
     @out.get("/ask/{ask_id}/events")
     async def studio_ask_events(ask_id: str, cortex: CortexDep) -> StreamingResponse:
         if not valid_ask_id(ask_id):
             raise HTTPException(status_code=404, detail="ask_not_found")
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+        if not stream_enabled():
+            return StreamingResponse(
+                _disabled_frames(),
+                media_type="text/event-stream",
+                headers=headers,
+            )
         decision = compliance_gate(
             action="studio.ask_events",
             metadata={"task_id": "studio.ask_events"},
@@ -159,7 +175,7 @@ def events_router() -> APIRouter | None:
         return StreamingResponse(
             _event_frames(ask_id),
             media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+            headers=headers,
         )
 
     return out

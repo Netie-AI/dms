@@ -202,7 +202,7 @@ jobs:
           python -m pip install --upgrade pip wheel build
           python -m build --wheel ./_cortex/packages/cortex_contract
           pip install ./_cortex/packages/cortex_contract/dist/cortex_contract-*.whl
-          pip install -e "./packages/core" -e "./packages/cortex_client" -e "./packages/executor" -e "./packages/ledger" -e "./packages/ao_vendor"
+          pip install -e "./packages/core" -e "./packages/cortex_client" -e "./packages/executor" -e "./packages/ledger" -e "./packages/ao_vendor" -e "./packages/create_docs"
           pip install -e ".[dev]"
           pip install fastapi uvicorn httpx pydantic-settings cryptography
 
@@ -213,14 +213,24 @@ jobs:
           # no compose service yet; skip is an explicit decision, not a silent green.
           # Add a postgres service job before flipping this off.
           DMS_SKIP_CONTROL_PLANE_TESTS: "1"
+          DMS_STYLE_RENDERS: ${{ runner.temp }}/style-renders
         run: |
           set -euo pipefail
-          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor"
+          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor:${PWD}/packages/create_docs"
           # ONTO-DATA-01: tests/test_onto_data_01.py runs here. No skip.
           # DEF-VALIDATE-01: tests/test_def_validate_01.py runs here. No skip.
+          # HARNESS-SEC-01: tests/test_harness_sec_01.py runs here. No skip.
           bash scripts/ci_pytest_shard.sh files ${{ matrix.shard }} 3 > "$RUNNER_TEMP/shard_files.txt"
           echo "shard ${{ matrix.shard }} of 3: $(wc -l < "$RUNNER_TEMP/shard_files.txt") test files"
           xargs -a "$RUNNER_TEMP/shard_files.txt" python -m pytest -q --tb=short
+
+      - name: Style layout renders
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: create-style-renders-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/style-renders
+          if-no-files-found: ignore
 
   # R1-LIVE-FIX-01. Boots the API on the seeded Postgres and GETs every
   # page-load path. A 4xx or 5xx fails the job. lint-type-test waits on it.
@@ -271,7 +281,7 @@ jobs:
           python -m pip install --upgrade pip wheel build
           python -m build --wheel ./_cortex/packages/cortex_contract
           pip install ./_cortex/packages/cortex_contract/dist/cortex_contract-*.whl
-          pip install -e "./packages/core" -e "./packages/cortex_client" -e "./packages/executor" -e "./packages/ledger" -e "./packages/ao_vendor"
+          pip install -e "./packages/core" -e "./packages/cortex_client" -e "./packages/executor" -e "./packages/ledger" -e "./packages/ao_vendor" -e "./packages/create_docs"
           pip install -e ".[dev]"
           pip install fastapi uvicorn httpx pydantic-settings cryptography
 
@@ -279,12 +289,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor"
+          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor:${PWD}/packages/create_docs"
           # STUDIO-FIX-A. The pytest shards skip control_plane. This job has
           # the Postgres service, so the sources route is checked here before
           # the page-load smoke. The test drops schema dms; the API migrates
           # again on boot.
-          python -m pytest tests/control_plane/test_studio_fix_a_pg.py -q --tb=short -p no:cacheprovider
+          python -m pytest tests/control_plane/test_studio_fix_a_pg.py tests/control_plane/test_fde_tenant_01_pg.py -q --tb=short -p no:cacheprovider
           python -m uvicorn dms_api.app:app --host 127.0.0.1 --port 8000 > "$RUNNER_TEMP/api.log" 2>&1 &
           pid=$!
           ok=0
@@ -378,7 +388,7 @@ jobs:
           python -m pip install --upgrade pip wheel build
           python -m build --wheel ./_cortex/packages/cortex_contract
           pip install ./_cortex/packages/cortex_contract/dist/cortex_contract-*.whl
-          pip install -e "./packages/core" -e "./packages/cortex_client" -e "./packages/executor" -e "./packages/ledger" -e "./packages/ao_vendor"
+          pip install -e "./packages/core" -e "./packages/cortex_client" -e "./packages/executor" -e "./packages/ledger" -e "./packages/ao_vendor" -e "./packages/create_docs"
           pip install -e ".[dev]"
           pip install "PyMySQL>=1.1"
           pip install fastapi uvicorn httpx pydantic-settings cryptography
@@ -387,8 +397,273 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor"
+          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor:${PWD}/packages/create_docs"
           python -m pytest tests/test_connect_v2.py -q --tb=short -p no:cacheprovider
+
+  # FEAT-CONNECT-GAUSS-01. openGauss must connect. A dead container fails
+  # this job and prints its logs. opengauss/opengauss is MulanPSL-2.0.
+  # gvenzl/oracle-free packages Oracle Database Free (Oracle Free Use Terms),
+  # not a paid edition. It skips with a named reason when the image will not
+  # pull or the database never becomes ready. A live probe failure fails the job.
+  connect-gauss-oracle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout cortex-contract package
+        uses: actions/checkout@v4
+        with:
+          repository: Netie-AI/Cortex
+          path: _cortex
+          sparse-checkout: |
+            packages/cortex_contract
+          sparse-checkout-cone-mode: true
+          token: ${{ secrets.CORTEX_CONTRACT_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip wheel build
+          python -m build --wheel ./_cortex/packages/cortex_contract
+          pip install ./_cortex/packages/cortex_contract/dist/cortex_contract-*.whl
+          pip install -e "./packages/core" -e "./packages/cortex_client" -e "./packages/executor" -e "./packages/ledger" -e "./packages/ao_vendor" -e "./packages/create_docs"
+          pip install -e ".[dev,gauss,oracle]"
+          pip install fastapi uvicorn httpx pydantic-settings cryptography
+
+      - name: Probe when the images are available
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor:${PWD}/packages/create_docs"
+          # The 5.0.0 entrypoint exits unless GS_PASSWORD has upper, lower,
+          # digit, and one of #?!@$%^&*-. Generate it here. Never commit it.
+          python - << 'PY'
+          import secrets
+          import string
+          from pathlib import Path
+          special = "@"
+          chars = [
+              secrets.choice(string.ascii_uppercase),
+              secrets.choice(string.ascii_lowercase),
+              secrets.choice(string.digits),
+              special,
+          ]
+          pool = string.ascii_letters + string.digits + special
+          chars.extend(secrets.choice(pool) for _ in range(16))
+          secrets.SystemRandom().shuffle(chars)
+          path = Path("/tmp/dms-gs-password")
+          path.write_text("".join(chars), encoding="utf-8")
+          path.chmod(0o600)
+          PY
+          GS_PASSWORD="$(cat /tmp/dms-gs-password)"
+          export GS_PASSWORD
+          redact_gauss_logs() {
+            python - << 'PY'
+          import subprocess
+          from pathlib import Path
+          pw = ""
+          path = Path("/tmp/dms-gs-password")
+          if path.exists():
+              pw = path.read_text(encoding="utf-8")
+          proc = subprocess.run(["docker", "logs", "opengauss"], capture_output=True)
+          text = proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace")
+          if pw:
+              text = text.replace(pw, "[redacted]")
+          print(text[-24000:])
+          PY
+          }
+          fail_gauss() {
+            echo "openGauss failed: $1"
+            redact_gauss_logs
+            docker inspect opengauss --format 'status={{.State.Status}} exit={{.State.ExitCode}}' || true
+            exit 1
+          }
+          if ! timeout 180 docker pull opengauss/opengauss:5.0.0; then
+            echo "openGauss image pull failed"
+            exit 1
+          fi
+          docker rm -f opengauss >/dev/null 2>&1 || true
+          # Image listens on 5432. Host 15432 is the documented mapping.
+          # --privileged is the image's own start requirement.
+          # OTHER_PG_CONF is appended after the entrypoint's sha256 line, so
+          # the last value is MD5 and psycopg 3 can log in.
+          if ! docker run -d --name opengauss --privileged \
+            -p 15432:5432 \
+            -e GS_PASSWORD \
+            -e GS_HOST_AUTH_METHOD=md5 \
+            -e OTHER_PG_CONF='password_encryption_type = 0' \
+            opengauss/opengauss:5.0.0; then
+            fail_gauss "docker run failed"
+          fi
+          # Entrypoint initdb prints "ready for start up", then execs gaussdb.
+          # gs_ctl "server is running" is the signal after that. 240 * 2s covers
+          # a cold init on a GitHub runner. The loop returns as soon as it is up.
+          # gs_ctl refuses root. Run it as the data-dir owner. This image's
+          # DB login is opengauss; the OS account is whoever owns PGDATA.
+          ready=0
+          last_ctl=""
+          owner=""
+          for _ in $(seq 1 240); do
+            running="$(docker inspect -f '{{.State.Running}}' opengauss 2>/dev/null || echo false)"
+            if [ "$running" != "true" ]; then
+              echo "data owner: ${owner:-unknown}"
+              echo "last gs_ctl: ${last_ctl:-none}"
+              fail_gauss "container exited before gs_ctl reported the server running"
+            fi
+            # The entrypoint's temporary server also reports running, then
+            # it stops. Accept gs_ctl only after init prints this line.
+            init_line="$(docker logs opengauss 2>&1 | grep -F 'ready for start up' || true)"
+            if [ -z "$init_line" ]; then
+              sleep 2
+              continue
+            fi
+            owner="$(docker exec opengauss stat -c '%U' /var/lib/opengauss/data 2>/dev/null || true)"
+            if [ -n "$owner" ] && [ "$owner" != "root" ]; then
+              last_ctl="$(docker exec -u "$owner" \
+                -e PATH="/usr/local/opengauss/bin:/usr/bin:/bin" \
+                -e LD_LIBRARY_PATH="/usr/local/opengauss/lib" \
+                -e GAUSSHOME="/usr/local/opengauss" \
+                opengauss gs_ctl status -D /var/lib/opengauss/data 2>&1 || true)"
+              case "$last_ctl" in
+                *"server is running"*) ready=1; break ;;
+              esac
+            fi
+            sleep 2
+          done
+          if [ "$ready" != 1 ]; then
+            echo "data owner: ${owner:-unknown}"
+            echo "last gs_ctl: ${last_ctl:-none}"
+            fail_gauss "gs_ctl did not report server is running within 8 minutes"
+          fi
+          # Published port must accept a connection after gs_ctl is green.
+          port_ready=0
+          for _ in $(seq 1 30); do
+            if python -c 'import socket; s=socket.create_connection(("127.0.0.1",15432),2); s.close()'; then
+              port_ready=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$port_ready" != 1 ]; then
+            fail_gauss "gs_ctl is running but host port 15432 is closed"
+          fi
+          # gsql to 127.0.0.1 returns "Operation now in progress" on this
+          # image. Seed the one fixture row through the published port.
+          seed_rc=0
+          seed_out="$(python - << 'PY'
+          import os
+          import time
+          import psycopg
+          password = os.environ["GS_PASSWORD"]
+          last = "no attempt"
+          ok = False
+          for _ in range(15):
+              try:
+                  with psycopg.connect(
+                      host="127.0.0.1",
+                      port=15432,
+                      user="gaussdb",
+                      password=password,
+                      dbname="postgres",
+                      connect_timeout=10,
+                  ) as con:
+                      shown = con.execute("SHOW sql_compatibility").fetchone()
+                      print("sql_compatibility", None if shown is None else shown[0])
+                      con.execute("CREATE TABLE public.dms_probe (n int)")
+                      con.execute("INSERT INTO public.dms_probe (n) VALUES (1)")
+                      con.commit()
+                  ok = True
+                  break
+              except Exception as exc:
+                  last = str(exc).replace(password, "[redacted]")
+                  time.sleep(2)
+          if not ok:
+              raise SystemExit(last)
+          PY
+          )" || seed_rc=$?
+          echo "seed note: ${seed_out//$GS_PASSWORD/[redacted]}"
+          if [ "$seed_rc" != 0 ]; then
+            fail_gauss "could not create the probe table"
+          fi
+          export DMS_CONNECT_GAUSS_LIVE=1
+          export CONNECT_GAUSS_HOST=127.0.0.1
+          export CONNECT_GAUSS_PORT=15432
+          # Remote login as the initial user is refused:
+          # "Forbid remote connection with initial user".
+          export CONNECT_GAUSS_USER=gaussdb
+          export CONNECT_GAUSS_DB=postgres
+          export CONNECT_GAUSS_PASSWORD="$GS_PASSWORD"
+          oracle=0
+          export ORACLE_PASSWORD=Ci_only_Oracle1
+          redact_oracle_logs() {
+            python - << 'PY'
+          import os
+          import subprocess
+          pw = os.environ.get("ORACLE_PASSWORD", "")
+          proc = subprocess.run(["docker", "logs", "oracle-free"], capture_output=True)
+          text = (proc.stdout + proc.stderr).decode("utf-8", "replace")
+          if pw:
+              text = text.replace(pw, "[redacted]")
+          print(text[-24000:])
+          PY
+          }
+          if timeout 180 docker pull gvenzl/oracle-free:23-slim; then
+            docker rm -f oracle-free >/dev/null 2>&1 || true
+            if docker run -d --name oracle-free -p 1521:1521 \
+              -e ORACLE_PASSWORD gvenzl/oracle-free:23-slim; then
+              oracle=1
+            else
+              echo "skipped: oracle free container did not start"
+            fi
+          else
+            echo "skipped: oracle free image unavailable"
+          fi
+          if [ "$oracle" = 1 ]; then
+            # The image opens port 1521 before the database is open.
+            # "DATABASE IS READY TO USE" is the real ready line. 90 * 8s.
+            ready=0
+            ora_reason=""
+            for _ in $(seq 1 90); do
+              running="$(docker inspect -f '{{.State.Running}}' oracle-free 2>/dev/null || echo false)"
+              if [ "$running" != "true" ]; then
+                ora_reason="oracle free container exited before ready"
+                break
+              fi
+              if docker logs oracle-free 2>&1 | grep -F 'DATABASE IS READY TO USE' >/dev/null; then
+                ready=1
+                break
+              fi
+              sleep 8
+            done
+            if [ "$ready" != 1 ] && [ -z "$ora_reason" ]; then
+              ora_reason="oracle free did not become ready"
+            fi
+            if [ -n "$ora_reason" ]; then
+              echo "skipped: ${ora_reason}"
+              redact_oracle_logs
+            else
+              export DMS_CONNECT_ORACLE_LIVE=1
+              export CONNECT_ORACLE_HOST=127.0.0.1
+              export CONNECT_ORACLE_PORT=1521
+              export CONNECT_ORACLE_USER=system
+              export CONNECT_ORACLE_DB=FREEPDB1
+              export CONNECT_ORACLE_PASSWORD="$ORACLE_PASSWORD"
+            fi
+          fi
+          if ! python -m pytest tests/test_connect_gauss_oracle_01.py -q --tb=short -p no:cacheprovider -k live_gauss; then
+            redact_gauss_logs
+            exit 1
+          fi
+          if [ "${DMS_CONNECT_ORACLE_LIVE:-}" = 1 ]; then
+            python -m pytest tests/test_connect_gauss_oracle_01.py -q --tb=short -p no:cacheprovider -k live_oracle
+          fi
 
   lint-type-test:
     runs-on: ubuntu-latest
@@ -447,7 +722,7 @@ jobs:
           python -m pip install --upgrade pip wheel build
           python -m build --wheel ./_cortex/packages/cortex_contract
           pip install ./_cortex/packages/cortex_contract/dist/cortex_contract-*.whl
-          pip install -e "./packages/core" -e "./packages/cortex_client" -e "./packages/executor" -e "./packages/ledger" -e "./packages/ao_vendor"
+          pip install -e "./packages/core" -e "./packages/cortex_client" -e "./packages/executor" -e "./packages/ledger" -e "./packages/ao_vendor" -e "./packages/create_docs"
           pip install -e ".[dev]"
           pip install fastapi uvicorn httpx pydantic-settings cryptography
 
@@ -459,7 +734,7 @@ jobs:
 
       - name: Import linter
         run: |
-          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor"
+          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor:${PWD}/packages/create_docs"
           lint-imports
 
       - name: The pytest shards run exactly the suite (no test dropped or run twice)
@@ -468,7 +743,7 @@ jobs:
           DMS_SKIP_CONTROL_PLANE_TESTS: "1"
         run: |
           set -euo pipefail
-          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor"
+          export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor:${PWD}/packages/create_docs"
           bash scripts/ci_pytest_shard.sh verify 3
 
       - name: grade52 metric self-test (stack-free, not a score)
@@ -489,6 +764,14 @@ jobs:
         # BENCH-MATRIX-01. Five synthetic questions. Does not POST /v1/chat/ask.
         run: python scripts/bench_matrix.py --self-check
 
+      - name: BIRD harness self-check (stack-free, not a download)
+        # BIRD-HARNESS-CI-01. Synthetic sqlite. Does not fetch Mini-Dev.
+        run: python scripts/bench/bird/__main__.py self-check
+
+      - name: Scale smoke (scratch DuckDB, small N)
+        # SCALE-01. 2000 rows, concurrency 1/5/20. Not the live warehouse.
+        run: python scripts/verify/scale_smoke.py --rows 2000
+
       - name: Set up Node
         uses: actions/setup-node@v4
         with:
@@ -504,9 +787,11 @@ jobs:
         working-directory: apps/ui
         run: |
           npm ci
-          npx vitest run src/components/studio/ResultView.test.ts src/components/studio/AskStages.test.ts src/components/answerStamp.test.ts src/components/AnswerMessage.test.ts src/lib/copy.test.ts src/lib/ontologyRead.test.ts src/components/studio/clarifyCards.test.tsx src/lib/clarifyAsk.test.ts
+          npx vitest run src/components/studio/ResultView.test.ts src/components/studio/AskStages.test.ts src/components/answerStamp.test.ts src/components/AnswerMessage.test.ts src/lib/copy.test.ts src/lib/reasonCopy.test.ts src/lib/ontologyRead.test.ts src/lib/trustEmpty.test.ts src/components/studio/clarifyCards.test.tsx src/lib/clarifyAsk.test.ts src/pages/SpaceBenchPanel.test.tsx src/pages/SkillsPanel.test.tsx
           npx playwright install --with-deps chromium
-          npx playwright test e2e/clarify.spec.ts
+          npx playwright test e2e/clarify.spec.ts e2e/space-bench.spec.ts
+          npx vitest run src/lib/officeExport.test.ts src/lib/api.error.test.ts src/lib/sourcePanel.test.ts
+          NODE_PATH="${PWD}/node_modules" npx playwright test --config playwright.sell.config.ts
 
   # BANK-04 (#271). Brings the appliance compose stack up and asserts the TLS
   # contract against the live containers: HTTPS answers /health, plain HTTP does

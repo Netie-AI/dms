@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import os
+import time
 from typing import Any
 
 import dms_executor
@@ -199,12 +201,68 @@ def list_verified_queries(*, space_id: str) -> list[dict[str, Any]]:
     return dms_executor.list_verified_queries(space_id=space_id)
 
 
+def propose_space_knowledge(
+    *,
+    space_id: str,
+    body: str,
+    sql_fragment: str | None,
+    actor: str,
+) -> dict[str, Any]:
+    return dms_executor.propose_space_knowledge_note(
+        space_id=space_id,
+        body=body,
+        sql_fragment=sql_fragment,
+        actor=actor,
+    )
+
+
+def approve_space_knowledge(*, note_id: str, actor: str) -> dict[str, Any]:
+    return dms_executor.approve_space_knowledge_note(note_id=note_id, actor=actor)
+
+
+def revise_space_knowledge(
+    *,
+    note_id: str,
+    body: str,
+    sql_fragment: str | None,
+    actor: str,
+) -> dict[str, Any]:
+    return dms_executor.revise_space_knowledge_note(
+        note_id=note_id,
+        body=body,
+        sql_fragment=sql_fragment,
+        actor=actor,
+    )
+
+
+def list_space_knowledge(*, space_id: str) -> list[dict[str, Any]]:
+    return dms_executor.list_space_knowledge_notes(space_id=space_id)
+
+
 def preview_adjusted_sql(*, space_id: str, sql: str) -> dict[str, Any]:
     return dms_executor.preview_adjusted_sql(
         space_id=space_id,
         sql=sql,
         dialect=dms_executor.SERVING_DIALECT,
     )
+
+
+def import_semantic_file(
+    raw: bytes,
+    *,
+    space_id: str,
+    dry_run: bool,
+    actor: str,
+) -> dict[str, Any]:
+    return dms_executor.import_semantic_file(raw, space_id=space_id, dry_run=dry_run, actor=actor)
+
+
+def export_semantic_space(*, space_id: str, export_format: str) -> dict[str, Any]:
+    return dms_executor.export_semantic_space(space_id=space_id, export_format=export_format)
+
+
+def approve_semantic_examples(*, space_id: str, actor: str) -> int:
+    return dms_executor.approve_semantic_examples(space_id=space_id, actor=actor)
 
 
 def save_steward_adjusted(
@@ -240,6 +298,18 @@ def sql_source_describe(
         port=port,
     )
     return cfg.describe()
+
+
+def load_vault_secret(cred_ref: str) -> str:
+    """Reveal one OpenVault secret by reference. The value is not logged."""
+    from dms_api.settings import get_settings
+
+    settings = get_settings()
+    minter = dms_executor.ManifestMinter(openvault_url=settings.openvault_url)
+    try:
+        return minter.resolve_credential(cred_ref)
+    finally:
+        minter.close()
 
 
 def service_bearer_id(authorization: str | None) -> str | None:
@@ -400,9 +470,7 @@ def grant_connected_tables(
     src = source_for(source_id)
     if src is None:
         raise KeyError(source_id)
-    granted = grant_book(
-        source_id=source_id, tables=tables, actor=actor, token_id=token_id
-    )
+    granted = grant_book(source_id=source_id, tables=tables, actor=actor, token_id=token_id)
     return {
         "source_id": source_id,
         "space_id": src.space_id,
@@ -422,9 +490,7 @@ def revoke_connected_tables(
     src = source_for(source_id)
     if src is None:
         raise KeyError(source_id)
-    revoked = revoke_tables(
-        source_id=source_id, tables=tables, actor=actor, token_id=token_id
-    )
+    revoked = revoke_tables(source_id=source_id, tables=tables, actor=actor, token_id=token_id)
     return {
         "source_id": source_id,
         "space_id": src.space_id,
@@ -508,7 +574,7 @@ def sql_source_ingest(
     ontology = _derive_space_ontology(
         extract.manifest_entry, kind=kind, host=host, database=database, space_id=space_id
     )
-    return {
+    receipt = {
         "source": extract.source,
         "tables": [
             {
@@ -540,6 +606,118 @@ def sql_source_ingest(
         "links": links,
         "ontology": ontology,
     }
+    bound = _bind_sql_source(
+        extract, kind=kind, host=host, database=database, port=port, space_id=space_id
+    )
+    if bound is not None:
+        receipt["source_id"] = bound["source_id"]
+        receipt["exposed_tables"] = bound["exposed_tables"]
+        receipt["granted_tables"] = bound["granted_tables"]
+    return receipt
+
+
+def _bind_sql_source(
+    extract: Any,
+    *,
+    kind: str,
+    host: str,
+    database: str,
+    port: int | None,
+    space_id: str | None,
+) -> dict[str, Any] | None:
+    """Register a landed SQL source on its Space. Tables stay proposed, not granted.
+
+    Off unless ``DMS_SQL_SOURCE_BIND`` is on. No password is stored. The row
+    matches ``register_source`` (source, space, connector, exposed). Postgres
+    ``dms.data_sources`` gets the same facts when ``DATABASE_URL`` is set.
+    """
+    from uuid import uuid4
+
+    from dms_core.control_plane.connect_grants import (
+        register_source,
+        sql_source_bind_enabled,
+    )
+
+    if not sql_source_bind_enabled() or not space_id or not extract.pulls:
+        return None
+    sid = dms_executor.canonical_space_id(space_id)
+    names = [p.bronze_table for p in extract.pulls if p.bronze_table]
+    if not names:
+        return None
+    label = sql_source_describe(kind=kind, host=host, database=database, port=port)
+    source_id = str(uuid4())
+    actor = os.environ.get("DMS_ACTOR_USER_ID", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+    try:
+        register_source(
+            source_id=source_id,
+            space_id=sid,
+            connector_id=label,
+            exposed=names,
+            actor=actor,
+            token_id="studio",
+        )
+    except ValueError:
+        logger.warning("sql source bind skipped: source_exists")
+        return None
+    _persist_sql_data_source(
+        source_id=source_id,
+        space_id=sid,
+        ref=label,
+        exposed=names,
+    )
+    out: dict[str, Any] = {
+        "source_id": source_id,
+        "exposed_tables": names,
+        "granted_tables": [],
+    }
+    # READY-04. Flag off: the receipt stays source, exposed, and an empty grant.
+    from dms_core.control_plane.ready_flow import grant_enabled, grant_proposal, note_connected
+
+    if grant_enabled():
+        note_connected(source_id, sid, names)
+        out["grant_proposal"] = grant_proposal(names, source_id)
+    return out
+
+
+def _persist_sql_data_source(
+    *,
+    source_id: str,
+    space_id: str,
+    ref: str,
+    exposed: list[str],
+) -> None:
+    """Insert ``dms.data_sources`` when Postgres is configured. Never stores a secret."""
+    import json
+    from uuid import UUID
+
+    url = os.environ.get("DATABASE_URL", "").strip()
+    if not url:
+        return
+    tenant = os.environ.get("DMS_TENANT_ID", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    try:
+        UUID(source_id)
+        UUID(space_id)
+        UUID(tenant)
+    except ValueError:
+        return
+    meta = json.dumps({"connector_id": ref, "exposed_tables": exposed, "granted": False})
+    try:
+        import psycopg
+        from dms_core.control_plane.session import set_tenant_context
+
+        with psycopg.connect(url) as conn:
+            set_tenant_context(conn, tenant, role="steward")
+            conn.execute(
+                """
+                INSERT INTO dms.data_sources
+                  (id, tenant_id, space_id, kind, ref, scope, meta)
+                VALUES (%s, %s, %s, 'sql', %s, 'team', %s::jsonb)
+                """,
+                (source_id, tenant, space_id, ref, meta),
+            )
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 - the land stands; the receipt names the miss
+        logger.warning("sql source data_sources insert failed: %s", type(exc).__name__)
 
 
 def _derive_space_ontology(
@@ -652,7 +830,7 @@ def _rederive(
             ref = str(pull.get("ref") or "")
             if not ref.startswith(prefix):
                 continue
-            schema, _, name = ref[len(prefix):].partition(".")
+            schema, _, name = ref[len(prefix) :].partition(".")
             tables.append(
                 {
                     "schema": schema,
@@ -690,9 +868,7 @@ def _rederive(
             dms_executor.derive_and_store(
                 catalog,
                 space_id=canon,
-                identity=dms_executor.source_identity(
-                    cfg.kind, cfg.host, cfg.database, catalog
-                ),
+                identity=dms_executor.source_identity(cfg.kind, cfg.host, cfg.database, catalog),
                 warehouse=warehouse,
             )
         )
@@ -811,10 +987,25 @@ def _space_views(space_id: str) -> list[dict[str, Any]]:
 
 
 def _approved_for_space(space_id: str) -> list[dict[str, Any]]:
-    """Approved onto_data items whose version belongs to this Space."""
-    from dms_core.control_plane.onto_data import _public_item, ontology_data_store
+    """Approved onto_data items whose version belongs to this Space.
+
+    ``DMS_ONTO_SPACE_SCOPE`` on uses ``approved_items(space_id)``, which also
+    keeps a steward-marked tenant-wide version. Off, this stays the Space
+    match it had before that flag.
+    """
+    from dms_core.control_plane.onto_data import (
+        _public_item,
+        onto_space_scope_enabled,
+        ontology_data_store,
+    )
 
     store = ontology_data_store()
+    if onto_space_scope_enabled():
+        try:
+            return list(store.approved_items(space_id))
+        except Exception as exc:  # noqa: BLE001 - a down store is a named reason, not a 500
+            logger.warning("approved ontology items unreadable (%s)", type(exc).__name__)
+            raise _OntologyUnread from exc
     versions = getattr(store, "_versions", None)
     if isinstance(versions, dict):
         try:
@@ -1234,31 +1425,78 @@ def health_pack_name() -> str:
     return health_pack_fields()["pack"]
 
 
+def _compile_deadline() -> float | None:
+    """Monotonic deadline from ``DMS_AO_COMPILE_DEADLINE_S``. Unset means no cap."""
+    raw = os.environ.get("DMS_AO_COMPILE_DEADLINE_S", "").strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        return None
+    if seconds <= 0:
+        return time.monotonic()
+    return time.monotonic() + seconds
+
+
 def compile_ontology_proposal(
     *,
     actor: str,
     tenant_id: str,
     space_id: str | None = None,
+    tenant_wide: bool = False,
 ) -> dict[str, Any]:
     """Run AO-VENDOR-01 ``compile_source`` and store the proposal as proposed.
 
     Flag off returns status ``off`` and writes nothing. A proposal is never
-    stored with ``served`` true.
+    stored with ``served`` true. ``DMS_AO_COMPILE_RESILIENT`` off keeps that
+    call. On, only the Space's granted tables are compiled, a gap is stored
+    with whatever succeeded, and a failure is 200 or a typed 4xx/503.
     """
     import duckdb
     from dms_core.control_plane.onto_data import store_proposal
 
+    resilient = dms_executor.ao_compile_resilient()
     path = dms_executor.warehouse_path()
     conn = dms_executor.connect_serving(path) if path.is_file() else duckdb.connect()
     try:
-        proposal = dms_executor.compile_source(conn)
+        if not resilient:
+            proposal = dms_executor.compile_source(conn)
+        else:
+            space = (space_id or "").strip()
+            if not space:
+                raise HTTPException(status_code=400, detail="space_id_required")
+            proposal = dms_executor.compile_source(
+                conn,
+                tables=dms_executor.space_compile_tables(space),
+                deadline=_compile_deadline(),
+            )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        if not resilient:
+            raise
+        code = getattr(exc, "code", None)
+        if type(exc).__name__ == "AoCompileRefused" and isinstance(code, str):
+            raise HTTPException(status_code=503, detail=code) from None
+        logger.error("ontology compile failed: %s", type(exc).__name__)
+        raise HTTPException(status_code=503, detail="ao_compile_failed") from None
     finally:
         conn.close()
+    if proposal.status == "refused":
+        return {
+            "status": "refused",
+            "served": False,
+            "version_id": None,
+            "items": [],
+            "gaps": [dict(row) for row in proposal.gaps],
+        }
     return store_proposal(
         proposal.to_json(),
         created_by=actor,
         space_id=space_id,
         tenant_id=tenant_id,
+        tenant_wide=tenant_wide,
     )
 
 
@@ -1301,8 +1539,12 @@ def prove_insights(
     settings.dms_actor_user_id (DR-0004 Option A), the identity the gate names.
     """
     return dms_executor.prove_for_space(
-        ask, space_id=space_id, session_id=session_id, top=top,
-        ledger_append=_ledger_append(cortex), actor=actor,
+        ask,
+        space_id=space_id,
+        session_id=session_id,
+        top=top,
+        ledger_append=_ledger_append(cortex),
+        actor=actor,
     )
 
 
@@ -1326,9 +1568,7 @@ def confirm_pin(ask: Any, cortex: CortexClient, *, token: str, actor: str) -> di
 
 
 def replay_pin(ask: Any, cortex: CortexClient, asset_id: str, *, actor: str) -> dict[str, Any]:
-    return dms_executor.replay_pin(
-        ask, asset_id, actor=actor, ledger_append=_ledger_append(cortex)
-    )
+    return dms_executor.replay_pin(ask, asset_id, actor=actor, ledger_append=_ledger_append(cortex))
 
 
 def demote_replay(
@@ -1339,9 +1579,7 @@ def demote_replay(
 
 
 def revoke_pin(ask: Any, cortex: CortexClient, asset_id: str, *, actor: str) -> dict[str, Any]:
-    return dms_executor.revoke_pin(
-        ask, asset_id, actor=actor, ledger_append=_ledger_append(cortex)
-    )
+    return dms_executor.revoke_pin(ask, asset_id, actor=actor, ledger_append=_ledger_append(cortex))
 
 
 def list_pinned(ask: Any, *, space_id: str | None) -> list[dict[str, Any]]:
@@ -1386,9 +1624,7 @@ def _group_tables(names: list[str], granted: set[str]) -> list[dict[str, Any]]:
         schema, dot, table = qualified.partition(".")
         if not dot:
             schema, table = "main", qualified
-        buckets.setdefault(schema, []).append(
-            {"name": table, "granted": qualified in granted}
-        )
+        buckets.setdefault(schema, []).append({"name": table, "granted": qualified in granted})
     return [{"name": schema, "tables": tables} for schema, tables in buckets.items()]
 
 
@@ -1454,7 +1690,11 @@ def connect_v2_probe(
         _note_probe(
             code, actor=actor, token_id=token_id, database_url=database_url, tenant_id=tenant_id
         )
-        return {"ok": False, "error": code, "latency_ms": 0}
+        body: dict[str, Any] = {"ok": False, "error": code, "latency_ms": 0}
+        doc = getattr(exc, "doc", "")
+        if doc:
+            body["doc"] = doc
+        return body
     except Exception:
         _note_probe(
             code, actor=actor, token_id=token_id, database_url=database_url, tenant_id=tenant_id
@@ -1610,13 +1850,14 @@ def connect_v2_schema(
         raise KeyError(source_id)
     live = False
     error: str | None = None
+    probed: dict[str, Any] | None = None
     secret = ""
     user = ""
     password = ""
     try:
         secret = _resolve_connect_secret(ask, row["cred_ref"])
         user, password = _connect_v2().parse_login(secret)
-        _connect_v2().probe_source(
+        probed = _connect_v2().probe_source(
             kind=row["kind"],
             host=row["host"],
             port=int(row["port"]),
@@ -1636,7 +1877,7 @@ def connect_v2_schema(
         secret = ""
         user = ""
         password = ""
-    return {
+    body: dict[str, Any] = {
         "source_id": source_id,
         "live": live,
         "error": error,
@@ -1644,6 +1885,11 @@ def connect_v2_schema(
         "truncated": False,
         "bounded": False,
     }
+    if live and row["kind"] in {"gauss", "oracle"} and isinstance(probed, dict):
+        body["dialect"] = str(probed.get("dialect") or "")
+        body["keys"] = probed.get("keys") or {"primary_keys": {}, "foreign_keys": []}
+        body["prompt"] = str(probed.get("prompt") or "")
+    return body
 
 
 def _live_row(database_url: str, tenant_id: str, source_id: str) -> dict[str, Any]:
@@ -1761,9 +2007,7 @@ def connect_v2_set_granted(
     if row is None:
         raise KeyError(source_id)
     _rehydrate([row], actor=actor, token_id=token_id)
-    names = store.set_granted(
-        source_id, tables, granted=granted, actor=actor, token_id=token_id
-    )
+    names = store.set_granted(source_id, tables, granted=granted, actor=actor, token_id=token_id)
     try:
         if granted:
             grant_book(source_id=source_id, tables=names, actor=actor, token_id=token_id)
@@ -1777,3 +2021,311 @@ def connect_v2_set_granted(
     else:
         body["revoked_tables"] = list(names)
     return body
+
+
+def bench_ask_failed() -> dict[str, Any]:
+    """Non-envelope ask result. The builder abstains. The route does not."""
+    import dms_executor
+
+    return dms_executor.ask_failed_envelope()
+
+
+def bench_grantable(space_id: str) -> set[str]:
+    """Tables the Space may read. Tests replace this."""
+    import dms_executor
+
+    return set(dms_executor.Executor(cortex=None).grantable_tables(space_id=space_id))
+
+
+def bench_warehouse() -> Any:
+    from pathlib import Path
+
+    import dms_executor
+
+    path = dms_executor.warehouse_path()
+    return path if isinstance(path, Path) else Path(path)
+
+
+def bench_example_rows(space_id: str) -> list[dict[str, Any]]:
+    """Verified examples only. Benchmarks are a different table."""
+    import dms_executor
+
+    return dms_executor.list_verified_queries(space_id=space_id, path=bench_warehouse())
+
+
+def classify_benchmark_sql(space_id: str, gold_sql: str) -> tuple[str, str]:
+    """``(status, reason)``. A write or a scored row raises ``BenchRefused``."""
+    import dms_executor
+    from dms_core.control_plane.bench_store import BenchRefused
+
+    try:
+        dms_executor.guard_benchmark_write(sql=gold_sql)
+    except ValueError as exc:
+        code = str(exc) or "scored_pack_write_blocked"
+        raise BenchRefused(code) from None
+    check = dms_executor.check_gold_sql(
+        gold_sql,
+        grantable=bench_grantable(space_id),
+        warehouse=bench_warehouse(),
+    )
+    if check.refused:
+        raise BenchRefused(check.reason or "statement_not_allowed")
+    if check.ok:
+        return "valid", ""
+    return "invalid", check.reason
+
+
+def save_space_benchmark(
+    *,
+    space_id: str,
+    question: str,
+    gold_sql: str,
+    source: str = "steward",
+) -> dict[str, Any]:
+    """Gate the SQL, then store it. A write is refused. A grant miss is invalid."""
+    from dms_core.control_plane.bench_store import get_bench_store
+
+    status, reason = classify_benchmark_sql(space_id, gold_sql)
+    return get_bench_store().add_item(
+        space_id=space_id,
+        question=question,
+        gold_sql=gold_sql,
+        status=status,
+        invalid_reason=reason,
+        source=source,
+    )
+
+
+def run_benchmark_job(store: Any, run_id: str, items: list[dict[str, Any]], ask_fn: Any) -> None:
+    """Grade the snapshot. Progress is one item at a time. No extra deadline."""
+    import dms_executor
+
+    warehouse = bench_warehouse()
+
+    def execute(sql: str) -> tuple[list[dict[str, Any]] | None, str | None]:
+        return dms_executor.execute_gold(sql, warehouse)
+
+    done = 0
+
+    def on_result(row: dict[str, Any]) -> None:
+        nonlocal done
+        store.add_result(run_id, row)
+        done += 1
+        store.set_progress(run_id, done, len(items))
+
+    store.set_status(run_id, "running")
+    try:
+        status, results = dms_executor.run_items(
+            items,
+            ask_fn,
+            execute,
+            cancelled=lambda: bool(store.cancel_requested(run_id)),
+            on_result=on_result,
+        )
+        store.finish_run(run_id, status=status, tally=dms_executor.tally(results))
+    except Exception:
+        logger.warning("bench_run_failed")
+        store.finish_run(run_id, status="failed", tally={})
+
+
+def load_sign_pems(tenant_id: str) -> tuple[str, str]:
+    """OpenVault PEM for one tenant. The error code never includes the secret.
+
+    Refs are ``signkey/{tenant}`` and ``signcert/{tenant}`` on the existing
+    ``GET /api/keys/{id}/secret`` path. Swap: another secrets port with the
+    same two refs.
+    """
+    from dms_core.control_plane.connect_secrets import ConnectCredentialError
+    from dms_core.signing.errors import SignError
+
+    from dms_api.settings import get_settings
+
+    settings = get_settings()
+    mint = dms_executor.ManifestMinter(openvault_url=settings.openvault_url)
+    try:
+        try:
+            key = mint.resolve_credential(f"signkey/{tenant_id}")
+            cert = mint.resolve_credential(f"signcert/{tenant_id}")
+        except ConnectCredentialError:
+            raise SignError("signing_key_unavailable", 503) from None
+    finally:
+        mint.close()
+    if not isinstance(key, str) or not isinstance(cert, str):
+        raise SignError("signing_key_rejected", 503)
+    return key, cert
+
+
+def sign_ledger_callback(client: Any) -> Any:
+    """Pointer into the Cortex ledger. Off unless DMS_SIGN_LEDGER is the digit 1.
+
+    The payload is the audit hashes and the signer identity. It never carries
+    a key, a one-time token, or a signature image.
+    """
+    if os.environ.get("DMS_SIGN_LEDGER", "").strip() != "1" or client is None:
+        return None
+
+    def record(event_type: str, payload: dict[str, Any], actor: str) -> str:
+        response = append_event(
+            client, event_type=event_type, payload=payload, actor=actor
+        )
+        return response.entry_id
+
+    return record
+
+def create_caller_key(header: str | None) -> str:
+    """The customer OpenVault key from the request. No install-key fallback."""
+    return (header or "").strip()
+
+
+def create_start(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_start_session(**kwargs)
+
+
+def create_generate(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_generate_artifact(**kwargs)
+
+
+def create_improve(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_improve_artifact(**kwargs)
+
+
+def create_read(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_read_artifact(**kwargs)
+
+
+def create_restore(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_restore_version(**kwargs)
+
+
+def create_guide_read(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_read_guide(**kwargs)
+
+
+def create_guide_save(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_save_guide(**kwargs)
+
+
+def create_events(**kwargs: Any) -> Any:
+    import dms_executor
+
+    return dms_executor.create_draft_events(**kwargs)
+
+
+def create_confirm_final(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_confirm_final(**kwargs)
+
+
+def create_context_enabled() -> bool:
+    import dms_executor
+
+    return bool(dms_executor.create_context_enabled())
+
+
+def create_context_list(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_context_list(**kwargs)
+
+
+def create_context_save_chat(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_context_save_chat(**kwargs)
+
+
+def create_context_save_project(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_context_save_project(**kwargs)
+
+
+def create_context_share(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_context_share(**kwargs)
+
+
+def create_app_contract() -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_app_contract_body()
+
+
+def create_app_generate(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_app_generate_run(**kwargs)
+
+
+def create_app_read(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_app_read_run(**kwargs)
+
+
+def create_app_preview(**kwargs: Any) -> str:
+    import dms_executor
+
+    return dms_executor.create_app_preview_html(**kwargs)
+
+
+def create_app_publish(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_app_publish_run(**kwargs)
+
+
+def create_app_query(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_app_query_run(**kwargs)
+
+
+def create_app_dry_run(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_app_dry_run_run(**kwargs)
+
+
+def create_app_confirm(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_app_confirm_run(**kwargs)
+
+
+def create_app_chain(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_app_chain_run(**kwargs)
+
+
+def create_app_chain_answer(**kwargs: Any) -> dict[str, Any]:
+    import dms_executor
+
+    return dms_executor.create_app_chain_answer_run(**kwargs)
+
+
+def skills_embedder(client: Any) -> Any:
+    """OpenVault embed callable, or None. No model name and no provider key.
+
+    Swap: another embedder with the same ``list[str] -> vectors`` shape.
+    """
+    import dms_executor
+
+    return dms_executor.openvault_embedder(client)
