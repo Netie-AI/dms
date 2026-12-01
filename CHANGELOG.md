@@ -2,14 +2,6 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-## 2026-12-01 - FEEDBACK-LEARN-01: eval questions never see their own saved example; a broken example is quarantined (dms#652)
-
-- **Change.** `DMS_FEEDBACK_LEARN=1` (digit 1 only, default off) adds two guards where the verified-question store hands rows to an ask (few-shot retrieval and exact replay, `verified_queries._learn`). The store already keeps SQL, never a result, and every replay is executed live; a test now pins that the served rows are the fresh submit rows.
-- **Eval exclusion.** `DMS_EVAL_QUESTION_HASHES_FILE` names a file of sha256 hashes of eval-pack questions (normalized as the store normalizes). A stored example whose own question is in the pack is neither replayed nor shown as an example. Named but unreadable, empty or malformed fails closed: no stored example is used. The match is on the stored question, not the asked one, so it is not a word rule.
-- **Report.** `scripts/feedback_leakage_report.py --pack <yaml> --warehouse <lake> --write-hashes <file> --out <json>` lists, per pack question, what the store would hand the ask with leakage on and off, and writes the hashes file the scored run uses. Calls no model.
-- **Quarantine.** A stored example whose SQL no longer passes EXPLAIN on the Space's DuckDB lake is recorded in `main._verified_quarantine` (asset, reason `explain_failed`, the error line) and never used. Other dialects are kept as today.
-- **Not yet.** "Fix it" as a definition proposal waits on the feedback buttons (UX-FEEDBACK-01, dms#604). The model-scored on/off run needs the live stack. Style memory is DECK-STYLE-01.
-
 ## 2026-12-01 - DMS-OV-WAIT-01: one OpenVault client with deadlines, Retry-After and bounded threads
 
 - **Why.** OpenVault will queue requests when the shared provider accounts are busy (Netie-AI/OpenVault#201). Before this, two DMS model calls had no timeout at all, the AI floor retried a 429 four times with no wait, a busy OpenVault was reported as unreachable (Ready) or as HTTP 400 (Studio Create), and every refused ask started a new gap-drain thread.
@@ -19,6 +11,14 @@ Append-only. Never edited, only added to. Newest first.
 - **Cortex leg.** The Insights generate post carries `X-Deadline-Ms` with the ask's remaining time. Forwarding it to OpenVault is Netie-AI/Cortex#496.
 - **Wait cap.** The `X-OpenVault-Max-Wait-S` header never exceeds 120 s (OpenVault's own clamp), and one send never runs past the caller's deadline plus the upstream budget. `ai_floor_direct` now needs an `ov_` key, as every other call site does.
 - **Tests.** `tests/test_ov_wait_01.py`. No flag. Stub 52 not run. Not PASS.
+
+## 2026-12-01 - FEEDBACK-LEARN-01: eval questions never see their own saved example; a broken example is quarantined (dms#652)
+
+- **Change.** `DMS_FEEDBACK_LEARN=1` (digit 1 only, default off) adds two guards where the verified-question store hands rows to an ask (few-shot retrieval and exact replay, `verified_queries._learn`). The store already keeps SQL, never a result, and every replay is executed live; a test now pins that the served rows are the fresh submit rows.
+- **Eval exclusion.** `DMS_EVAL_QUESTION_HASHES_FILE` names a file of sha256 hashes of eval-pack questions (normalized as the store normalizes). A stored example whose own question is in the pack is neither replayed nor shown as an example. Named but unreadable, empty or malformed fails closed: no stored example is used. The match is on the stored question, not the asked one, so it is not a word rule.
+- **Report.** `scripts/feedback_leakage_report.py --pack <yaml> --warehouse <lake> --write-hashes <file> --out <json>` lists, per pack question, what the store would hand the ask with leakage on and off, and writes the hashes file the scored run uses. Calls no model.
+- **Quarantine.** A stored example whose SQL no longer passes EXPLAIN on the Space's DuckDB lake is recorded in `main._verified_quarantine` (asset, reason `explain_failed`, the error line) and never used. Other dialects are kept as today.
+- **Not yet.** "Fix it" as a definition proposal waits on the feedback buttons (UX-FEEDBACK-01, dms#604). The model-scored on/off run needs the live stack. Style memory is DECK-STYLE-01.
 
 ## 2026-12-01 - FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules (dms#639)
 
