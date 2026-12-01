@@ -124,46 +124,28 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 02:59 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 04:01 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `463e98fe` feat(onto): one ontology view on the ask path, and a steward confirms a new version (ONTO-STORE-01) 
+main: `2deffab3` fix(ingest): CSV-HEADER-01 a personal first row lands as data, not column names (#541) (#743)
 
-open PRs: 31 (cap 60)
+open PRs: 13 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #742 | n | `1a916edc` | - | 6 ok, 7 running | fix(qualifier-ai): a judge ask-back always names why (JUDGE-REASON-01) |
-| #741 | n | `689869c8` | - | 10 ok, 3 running | feat(profile): PROFILE-CARD-01 (a) typed profile card per Space lake, flag off ( |
-| #740 | n | `66e0fff2` | - | 12 ok, 1 running | fix(schema-context): an ingest prewarm no longer displaces the index the ask bui |
-| #739 | n | `40805ecb` | tier:fast | 12 ok, 1 running | handoff: state refresh |
-| #738 | n | `5c2ceea4` | - | 1 ok, 8 running | fix(onto): a pii mark approved in one Space guards every Space (F-TBD-56) |
-| #737 | n | `be486503` | - | 4 ok, 5 running | feat(attr): every generate leg names its model or says why it cannot (SERVED-ATT |
-| #736 | y | `ffabe291` | - | 12 ok, 1 running | fix(executor): a parenthesised UNION is a read, plus the SAFE-01 corpus as tests |
-| #735 | n | `577292fb` | - | 10 ok, 3 running | feat(ask): a judge's readings become the pick card (offer_readings, ASKBACK-PICK |
-| #734 | n | `5d4fa03d` | - | 11 ok, 2 running | fix(ui): the seven UI P0s in one merge (#721 #722 #723 #724 #727 #729 #733) |
-| #733 | y | `45e8fd33` | - | 14 ok | fix(ui): Library P0s: a failed tree load or a scope refusal says so in words |
-| #730 | n | `e69e880b` | tier:fast | 18 ok | feat(verify): MEASURE-ARMED-01 FDE pack on the armed path, in grade52's artifact |
-| #729 | n | `eeecc3ef` | - | 13 ok, 1 FAIL | fix(ui): Runs stops promising chat questions it never records (P0) |
-| #727 | n | `33d9bcf9` | - | 14 ok | fix(ui): Audit P0s: a refused or failed record is not 'no entries'; Check the re |
-| #724 | n | `799de20b` | - | 14 ok | fix(ui): Spaces P0s: a new Space appears at once, one failed lookup does not hid |
-| #723 | n | `dae6a863` | - | 12 ok, 2 FAIL | fix(ui): Insights P0s: replay shows its outcome, a failed pin list is not 'No pi |
-| #722 | n | `a87d5513` | - | 13 ok, 1 FAIL | fix(ui): Connect lands on the connector; demo starter questions only on demo dat |
-| #721 | n | `89a2046f` | - | 14 ok | fix(ui): Sign says it signs only the typed title (P0) |
-| #720 | n | `fca77609` | tier:fast | 14 ok | feat(verify): MEASURE-ARMED-01 harness - profile arms, repeats, fail-closed eval |
-| #716 | n | `dc6193ff` | tier:full | 8 ok, 5 running | FEEDBACK-LEARN-01: eval questions never see their own saved example; a broken ex |
-| #715 | y | `90084131` | - | 14 ok | fix(answer): masking never changes a rendered figure (FIG-FIDELITY-01, Refs #508 |
-| #714 | y | `918a126c` | - | 14 ok | fix(ask): a total the query multiplied is refused, not served (TOTAL-GUARD-01, R |
+| #747 | y | `fc6fd1e3` | - | 10 ok, 3 running | fix(executor): the grant check names the relation the engine reads (GRANT-IDENT- |
+| #746 | n | `24fa0d8b` | tier:fast | 10 ok, 3 running | feat(verify): ablate dispatches the FDE pack (MEASURE-ARMED-01 part c) |
+| #745 | n | `c0c29b24` | - | 10 ok, 3 running | feat(budget): the ask deadline, not a call count, stops model calls (STAGE-DEADL |
+| #742 | n | `44e71ea1` | - | no checks | fix(qualifier-ai): a judge ask-back always names why (JUDGE-REASON-01) |
+| #739 | n | `c4de6d91` | tier:fast | 14 ok | handoff: state refresh |
+| #714 | y | `8e4f6d49` | - | 10 ok, 3 running | fix(ask): a total the query multiplied is refused, not served (TOTAL-GUARD-01, R |
 | #713 | y | `452fb4cd` | tier:full | 12 ok, 2 FAIL | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
-| #712 | n | `159d9d3b` | tier:full | 1 ok, 8 running | CHEAP-PATH-01: take the cheapest rung that is sufficient and proven |
-| #711 | n | `2c7d0a97` | tier:full | 10 ok, 3 running | SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before an |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
 | #539 | y | `0b292401` | - | no checks | Answer fidelity: FIG-FIDELITY-01 (#508) E14, BIRD-ALLOWLIST-01 (#304) preflight, |
 | #532 | y | `1fdc548b` | - | 5 ok, 2 FAIL | T1 track, do not merge: epic #178 answer-path P0s (#531, #527, #524, #528, #523, |
-| #454 | y | `e63cd84f` | tier:full | 3 ok | fix(executor): one grant function, one parser: one read-only SELECT, every table |
 | #451 | n | `e0b425dd` | tier:full | no checks | fix(executor): hold L2 until the grant and lake-read grain checks pass on every  |
 
 ### Netie-AI/Cortex
