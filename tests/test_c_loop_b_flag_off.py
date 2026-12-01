@@ -37,6 +37,7 @@ from cortex_contract.execution import Manifest, QueryResult
 from dms_executor import Executor, sql_grounds
 from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse
 from dms_executor.manifest import ManifestMinter, SessionAcl
+from gold_leak_keyed import assert_not_fixture_served, fixture_keyed
 
 _FIXTURE = Path(__file__).resolve().parents[0] / "fixtures" / "c_loop_b" / "flag_off_main.json"
 _BASELINE = "ce08153c7f74418db33a38c0372d675e567d7040"
@@ -109,37 +110,6 @@ def _freeze(env: dict[str, Any]) -> dict[str, Any]:
     frozen = json.loads(json.dumps(_norm(env), sort_keys=True, default=str))
     assert isinstance(frozen, dict)
     return frozen
-
-
-# GOLD-LEAK-01: score-pack ids whose L1 serve came from the scoring fixture.
-_SCORE_IDS = (
-    "cq_sku_count",
-    "cq_sales_top3_volume",
-    "cq_sku_count_by_category",
-    "cq_supplier_ranking",
-    "trap_categoty",
-)
-
-
-def _fixture_keyed(body: Any) -> bool:
-    """True when the captured envelope came from reading the scoring fixture.
-
-    Either an L1 serve of a score-pack id (its oracle SQL), or the
-    ``curated_pack_metric_miss`` text put over a graded l0 abstain. Both are
-    gone, so these captures are not byte-pinned any more.
-    """
-    if not isinstance(body, dict):
-        return False
-    if "pack-metric miss" in str(body.get("text") or ""):
-        return True
-    marks = {f"governed metric {qid}" for qid in _SCORE_IDS}
-    return any(str(item) in marks for item in body.get("assumptions") or [])
-
-
-def _assert_not_fixture_served(question: str, body: Any) -> None:
-    assert isinstance(body, dict), question
-    assert "pack-metric miss" not in str(body.get("text") or ""), question
-    assert not _fixture_keyed(body), question
 
 
 # New in ROUTE-STAMP-01. Main never sends them. Nothing else is masked.
@@ -314,7 +284,11 @@ def test_flag_off_envelopes_match_main(tmp_path: Path, monkeypatch: pytest.Monke
     canned = 0
     version_diffs = 0
     extras_all: list[tuple[str, list[str]]] = []
-    keyed = {i for i, row in enumerate(expected) if _fixture_keyed(row["envelope"])}
+    keyed = {
+        i
+        for i, row in enumerate(expected)
+        if fixture_keyed(row["envelope"], row["question"])
+    }
     # 22 of the 73 captures read the scoring fixture (GOLD-LEAK-01).
     assert len(keyed) == 22, sorted(keyed)
     for index, question in enumerate(_questions()):
@@ -322,7 +296,7 @@ def test_flag_off_envelopes_match_main(tmp_path: Path, monkeypatch: pytest.Monke
         main = expected[index]["envelope"]
         assert expected[index]["question"] == question
         if index in keyed:
-            _assert_not_fixture_served(question, env)
+            assert_not_fixture_served(question, env, main)
             continue
         extras = _extra_keys(main, env)
         if extras:

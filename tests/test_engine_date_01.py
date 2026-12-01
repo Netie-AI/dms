@@ -320,7 +320,9 @@ def test_ab_offline_counts_unchanged(
             int(row["oracle_error"]),
         )
 
-    assert quint(exact) == (0, 23, 29, 0, 0)
+    # GOLD-LEAK-01: was (0, 23, 29, 0, 0) while seven graded ids served from the
+    # scoring fixture's oracle SQL.
+    assert quint(exact) == (0, 16, 36, 0, 0)
     assert quint(gen) == (0, 26, 11, 15, 0)
     assert exact["invalid"] == 0
     assert gen["invalid"] == 0

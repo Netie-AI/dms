@@ -25,6 +25,7 @@ from dms_executor import sql_grounds
 from dms_executor.demo_warehouse import SERVING_DIALECT, ensure_demo_warehouse
 from dms_executor.envelope import cell_text
 from dms_executor.route_stamp import route_class
+from gold_leak_keyed import assert_not_fixture_served, fixture_keyed, keyed_pack_ids
 from sqlglot import exp
 
 from tests.fixtures.ask_guide.capture_flag_off_52 import HERE, dump_rows, replay_pack
@@ -79,6 +80,21 @@ def _main_with_clean_figures(main: dict[str, Any]) -> dict[str, Any]:
 
 
 _DIRECT_GRANT = frozenset({"ops_spend_boundary", "ops_supplier_rank_boundary"})
+
+
+def _fixture_keyed_ids(golden: list[dict[str, Any]]) -> frozenset[str]:
+    """GOLD-LEAK-01: captures produced by reading the scoring fixture.
+
+    Eight of the 52: the five score-pack ids, their two ops twins, and
+    ops_supplier_rank_boundary (its named grant refusal came from an exact
+    match on a score-pack phrase). They are not byte-pinned any more.
+    """
+    pack_keyed = keyed_pack_ids()
+    keyed = frozenset(
+        row["id"] for row in golden if row["id"] in pack_keyed or fixture_keyed(row["env"])
+    )
+    assert len(keyed) == 8, sorted(keyed)
+    return keyed
 
 
 def _assert_direct_grant(env: dict[str, Any], case_id: str) -> None:
@@ -386,9 +402,13 @@ def test_flag_off_executing_matches_main_except_row_order_and_checker(
     live_hash = hashlib.sha256(Path(sql_grounds.__file__).read_bytes()).hexdigest()
     problems: list[str] = []
     stamped = 0
+    keyed = _fixture_keyed_ids(golden)
     for got_row, main_row in zip(live, golden, strict=True):
         got = got_row["env"]
         main = main_row["env"]
+        if got_row["id"] in keyed:
+            assert_not_fixture_served(got_row["id"], got, main)
+            continue
         if got_row["id"] in _CONSTANT_L0:
             assert main.get("badge") == "L0_CERTIFIED", got_row["id"]
             assert main.get("sql_used") == "SELECT 1 AS n", got_row["id"]
@@ -417,7 +437,11 @@ def test_flag_off_envelopes_match_f9ffc3e1_except_shadow(
     assert [row["id"] for row in live] == [row["id"] for row in golden]
     compared_live: list[dict[str, Any]] = []
     compared_golden: list[dict[str, Any]] = []
+    keyed = _fixture_keyed_ids(golden)
     for row, gold in zip(live, golden, strict=True):
+        if row["id"] in keyed:
+            assert_not_fixture_served(row["id"], row["env"], gold["env"])
+            continue
         if row["id"] in _CONSTANT_L0:
             assert gold["env"].get("badge") == "L0_CERTIFIED", row["id"]
             assert gold["env"].get("sql_used") == "SELECT 1 AS n", row["id"]

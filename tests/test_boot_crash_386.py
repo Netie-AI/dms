@@ -40,42 +40,12 @@ from dms_executor.demo_warehouse import ensure_demo_warehouse
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.manifest import ManifestMinter, SessionAcl
 from fastapi.testclient import TestClient
+from gold_leak_keyed import assert_not_fixture_served, fixture_keyed, keyed_pack_ids
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "curated_ceo" / "questions.yaml"
 GOLDEN = ROOT / "tests" / "fixtures" / "boot_crash_386" / "ask_envelopes_f9ffc3e1.json"
 BASE = "f9ffc3e15ac81574ee5d21d326a3b46aa559f960"
-
-# GOLD-LEAK-01: score-pack ids whose L1 serve came from the scoring fixture.
-_SCORE_IDS = (
-    "cq_sku_count",
-    "cq_sales_top3_volume",
-    "cq_sku_count_by_category",
-    "cq_supplier_ranking",
-    "trap_categoty",
-)
-
-
-def _fixture_keyed(body: Any) -> bool:
-    """True when the captured envelope came from reading the scoring fixture.
-
-    Either an L1 serve of a score-pack id (its oracle SQL), or the
-    ``curated_pack_metric_miss`` text put over a graded l0 abstain. Both are
-    gone, so these captures are not byte-pinned any more.
-    """
-    if not isinstance(body, dict):
-        return False
-    if "pack-metric miss" in str(body.get("text") or ""):
-        return True
-    marks = {f"governed metric {qid}" for qid in _SCORE_IDS}
-    return any(str(item) in marks for item in body.get("assumptions") or [])
-
-
-def _assert_not_fixture_served(question: str, body: Any) -> None:
-    assert isinstance(body, dict), question
-    assert "pack-metric miss" not in str(body.get("text") or ""), question
-    assert not _fixture_keyed(body), question
-
 
 # Off by default. The pin is the product path with none of these set.
 _FLAGS_OFF = (
@@ -508,16 +478,23 @@ def test_flag_off_fixture_envelopes_match_f9ffc3e1(
             return [_drop(val) for val in body]
         return body
 
-    keyed = [qid for qid in ids if _fixture_keyed(golden["cases"][qid].get("body"))]
-    # 27 of the 52 captures read the scoring fixture (GOLD-LEAK-01).
-    assert len(keyed) == 27, keyed
+    # GOLD-LEAK-01: 28 of the 52 captures read the scoring fixture. Eight ask
+    # a score-pack phrase (L1 from oracle SQL, or the named grant refusal for
+    # ops_supplier_rank_boundary); the rest carry the "pack-metric miss" text.
+    pack_keyed = keyed_pack_ids()
+    keyed = [
+        qid
+        for qid in ids
+        if qid in pack_keyed or fixture_keyed(golden["cases"][qid].get("body"))
+    ]
+    assert len(keyed) == 28, keyed
     for qid in ids:
         live = _drop(got["cases"][qid])
         if qid in keyed:
             # flag_off_envelopes already ran assert_envelope_valid on the live
             # 200 body; this one has as_of masked.
             assert live["status"] == 200, qid
-            _assert_not_fixture_served(qid, live["body"])
+            assert_not_fixture_served(qid, live["body"], golden["cases"][qid].get("body"))
             continue
         if isinstance(live.get("body"), dict):
             body = dict(live["body"])
