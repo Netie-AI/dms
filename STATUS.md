@@ -41,6 +41,7 @@ With a model configured (Cortex Check, DMS 57d85c52), Cortex rejected every AI c
 [GitHub issues](https://github.com/Netie-AI/dms/issues) and [open PRs](https://github.com/Netie-AI/dms/pulls) are the source of truth. Never a markdown backlog. P0s first.
 | Item | PR |
 |------|----|
+| NL19-EXPLAIN-REPAIR: binder trace, budget repair, ask-back. Flag off. | #621 |
 | NL19-COMPILE-WRONG: honour check before a compile serve. Flag off. | #618 |
 | BIRD-ASKBACK-GENERIC-01: stop the generic Space ask-back. Flag off. | #620 |
 | BIRD-JOIN-GATE-01 / BIRD-FK-ORPHANS-01: declared FK on a key-less child, one join repair, orphan disclose. Flags off. | #625 |
