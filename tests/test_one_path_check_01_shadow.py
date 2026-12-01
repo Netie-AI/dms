@@ -96,7 +96,8 @@ def _stable(env: dict[str, Any]) -> dict[str, Any]:
     # ROUTE-STAMP-01. This capture is the answer body from before either.
     out.pop("reconfirm", None)
     out.pop("abstain_reason", None)
-    for key in ("served_route", "ladder_rung"):
+    # run_id is RUNID-SURFACE-01, added after this capture.
+    for key in ("served_route", "ladder_rung", "run_id"):
         out.pop(key, None)
     if "as_of" in out:
         out["as_of"] = _AS_OF
@@ -252,6 +253,7 @@ def _without_row_order(env: dict[str, Any]) -> dict[str, Any]:
     out.pop("text", None)
     out.pop("served_route", None)
     out.pop("ladder_rung", None)
+    out.pop("run_id", None)
     out.pop("reconfirm", None)
     out.pop("abstain_reason", None)
     shadow = out.get("served_check_shadow")
