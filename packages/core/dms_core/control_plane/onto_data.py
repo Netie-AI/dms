@@ -630,8 +630,14 @@ class OntologyDataStore:
         rows.sort(key=lambda row: (row.ts, row.id))
         return [_public_item(row) for row in rows]
 
-    def revoked_items(self) -> list[dict[str, Any]]:
+    def revoked_items(self, space_id: str | None = None) -> list[dict[str, Any]]:
         rows = [row for row in self._items.values() if row.status == "revoked"]
+        if onto_space_scope_enabled():
+            rows = [
+                row
+                for row in rows
+                if _kept_in_scope(row.kind, self._versions.get(row.version_id), space_id)
+            ]
         rows.sort(key=lambda row: (row.ts, row.id))
         return [_public_item(row) for row in rows]
 
@@ -921,10 +927,12 @@ class PostgresOntologyDataStore:
     def approved_items(self, space_id: str | None = None) -> list[dict[str, Any]]:
         if not onto_space_scope_enabled():
             return [_public_item(row) for row in self._items_by_status("approved")]
-        return [_public_item(row) for row in self._approved_scoped(space_id)]
+        return [_public_item(row) for row in self._scoped("approved", space_id)]
 
-    def revoked_items(self) -> list[dict[str, Any]]:
-        return [_public_item(row) for row in self._items_by_status("revoked")]
+    def revoked_items(self, space_id: str | None = None) -> list[dict[str, Any]]:
+        if not onto_space_scope_enabled():
+            return [_public_item(row) for row in self._items_by_status("revoked")]
+        return [_public_item(row) for row in self._scoped("revoked", space_id)]
 
     def diff(
         self, version_id: str | None = None, *, space_id: str | None = None
@@ -965,8 +973,8 @@ class PostgresOntologyDataStore:
             versions, items = _scope_maps(versions, items, space_id)
         return _diff_rows(versions, items, version_id)
 
-    def _approved_scoped(self, space_id: str | None) -> list[ItemRow]:
-        """Approved rows for one Space, plus steward-marked tenant-wide rows."""
+    def _scoped(self, status: str, space_id: str | None) -> list[ItemRow]:
+        """Rows of ``status`` for one Space, plus steward-marked tenant-wide rows."""
         tenant = self._tenant(None)
         space = _uuid_text(space_id)
         wide = (
@@ -976,10 +984,10 @@ class PostgresOntologyDataStore:
         # A pii mark is kept from every Space in the tenant (``_kept_in_scope``).
         if space is None:
             where = f"(i.kind = 'pii' OR ({wide}))"
-            params: tuple[Any, ...] = ("approved",)
+            params: tuple[Any, ...] = (status,)
         else:
             where = f"(i.kind = 'pii' OR v.space_id = %s::uuid OR ({wide}))"
-            params = ("approved", space)
+            params = (status, space)
         conn = self._connect()
         try:
             set_tenant_context(conn, tenant, role="steward")
@@ -1110,8 +1118,17 @@ def approved_items(space_id: str | None = None) -> list[dict[str, Any]]:
     return store.approved_items()
 
 
-def revoked_items() -> list[dict[str, Any]]:
-    return ontology_data_store().revoked_items()
+def revoked_items(space_id: str | None = None) -> list[dict[str, Any]]:
+    """Revoked items. Under ``DMS_ONTO_SPACE_SCOPE`` only the asking Space's.
+
+    ``space_id`` None reads the Space the ask bound (``bind_ask_space``). A
+    revoke in Space A must not refuse, or be quoted in, Space B's answer
+    (F-TBD-55, dms#523).
+    """
+    store = ontology_data_store()
+    if onto_space_scope_enabled():
+        return store.revoked_items(space_id if space_id is not None else ask_space_id())
+    return store.revoked_items()
 
 
 def store_proposal(

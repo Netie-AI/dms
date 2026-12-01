@@ -111,10 +111,10 @@ def propose_links(
 
 def apply_approved_links(onto: Any, space_id: str) -> None:
     """Add approved link-propose items for this Space. Proposed items stay off."""
-    from dms_core.control_plane.onto_data import ontology_data_store
+    from dms_core.control_plane.onto_data import approved_items
 
     try:
-        rows = ontology_data_store().approved_items()
+        rows = approved_items(space_id)
     except Exception:
         return
     for row in rows:
