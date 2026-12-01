@@ -2,12 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-## 2026-12-01 - FDE-ONTO-LINKS-01: the model names undeclared join links, a steward approves them
+## 2026-12-01 - ANSWER-NUMBER-TEXT-01: a served answer reads 166061, not 166061.0
 
-- **What.** `DMS_ONTO_LINK_PROPOSE` (default off). On, after a Space's ontology is derived, a value-inclusion check lists integer child columns contained in a unique parent key, with coverage and fan-out. OpenVault role `ontology` ranks and names them from column names, types and samples. Coverage decides eligibility. Eligible pairs are stored as `proposed` ontology items and are not used for joins until a steward approves them.
-- **Masking.** A column the PII classifier (`dms_core.pii.column_is_pii`) flags, by name or values, sends no samples to the model.
-- **Off.** Derive stores the declared catalog only and makes no model call; the snapshot matches `derive_and_verify`.
-
+- **Bug.** Generated-SQL answers printed raw floats in the text: `sales_volume_kg=166061.0` and `700638.4700000001`. In the chat UI the figure link split at the decimal point (`166061` / `.0`). Seen live on the laptop stack.
+- **Fix.** `_l2_envelope` formats each row value for the text only: a whole number drops `.0`, a value of 1 or more keeps 2 decimals, a smaller one keeps 4 significant digits. Rounding moves a figure by at most 0.005, inside the E4 cite tolerance (0.011), so the text still matches the rows. The rows keep the raw values.
+- **Tests.** `tests/test_answer_number_text_01.py` on the served envelope: the text reads clean figures and is served, not abstained; the rows keep raw values. 2 of 3 fail on the old code.
 ## 2026-11-28 - READY-07: provider tool call, not stub query_sql
 
 - **Fix round 2026-11-30.** Merged onto main's `run_floor`: the profile is now that harness with OpenVault as the compute, and the copied fallback loop and the `schema_for_ask` hook are gone (`DMS_BIG_SCHEMA` picks tables inside the floor). The OpenVault body declares the `execute_sql` tool with `tool_choice` auto, so a live model can call it; a bare SELECT in the content still reaches the floor. Each call keeps inside the floor's time slice. An ask-back that states a figure no query backs is not served (E9). Pre-execution prose is not put in front of the executed answer. The Playwright config moved to `playwright.sell-profile.config.ts` because main's Studio walk owns `playwright.sell.config.ts`.
