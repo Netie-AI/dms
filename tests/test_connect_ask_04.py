@@ -804,6 +804,42 @@ def test_abstained_yes_stores_no_example_and_a_served_yes_stores_one(
 # --- clause 8: a Space with no ontology keeps the CONNECT-ASK-03 behaviour --------------
 
 
+def test_no_ontology_space_join_abstains_and_one_table_serves_through_cortex(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minter: ManifestMinter
+) -> None:
+    import test_connect_ask_03 as ca3
+
+    monkeypatch.setenv("DMS_DEF_VALIDATE", "1")
+    monkeypatch.setenv("DMS_RECONFIRM_RUN_HELD", "1")
+    file_rig = ca3._file_space(tmp_path, monkeypatch, minter)
+    ledger: list[LedgerAppendRequest] = []
+
+    def _ledger(req: LedgerAppendRequest) -> LedgerAppendResponse:
+        ledger.append(req)
+        return LedgerAppendResponse(entry_id="led_file_space", hash="hash_file_space_x")
+
+    monkeypatch.setattr(file_rig.cortex, "ledger_append", _ledger)
+    token = ca3._parked_join(file_rig)
+    env = file_rig.confirm(token, yes=True)
+    assert env["badge"] == "ABSTAIN" and env["rows"] == [] and env["values"] == []
+    assert ca3.NO_ONTOLOGY in _reasons(env), env.get("assumptions")
+    for figure in ca3.JOIN_FIGURES:
+        assert not re.search(rf"\b{figure}\b", str(env.get("text") or "")), env.get("text")
+    assert file_rig.cortex.executed == [] and ledger == []
+
+    offer = file_rig.ask(ca3.ONE_TABLE_Q, ca3._gen(ca3.ONE_TABLE_SQL))
+    assert offer["badge"] == "ABSTAIN" and offer["rows"] == []
+    env = file_rig.confirm(offer["reconfirm"]["token"], yes=True)
+    assert env["badge"] == "L2_VALIDATED", (env["badge"], env.get("text"), env.get("assumptions"))
+    assert env["rows"] == [{"total": ca3.ONE_TABLE_TRUTH}]
+    assert f"total={ca3.ONE_TABLE_TRUTH}" in str(env.get("text") or ""), env.get("text")
+    assert file_rig.cortex.executed == [ca3.ONE_TABLE_SQL]
+    assert len(ledger) == 1 and env["audit_id"] == "led_file_space"
+
+
+# --- clause 9: flag off, and the demo Space, are the parent's envelopes -----------------
+
+
 def test_run_held_flag_unset_never_runs_the_held_statement(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

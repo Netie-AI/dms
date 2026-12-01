@@ -485,6 +485,43 @@ def ontology_catalog(onto: Ontology) -> dict[str, Any]:
     }
 
 
+def no_ontology_join_reason(
+    sql: str,
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: Sequence[str] | set[str],
+    dialect: str | None = None,
+) -> str | None:
+    """CONNECT-ASK-03: the Space join rule for a Space that has no ontology.
+
+    A demo Space (seeded, or no Space id) is not gated here and returns None.
+    Any other Space with no verified ontology has zero verified links, so the
+    same allowlist decides with an empty ``Ontology()``: one table reference
+    passes, anything reading a second table (or a table function) refuses.
+    The refusal is ``unverified_join:no_ontology``. A lake that cannot be read
+    is ``unverified_join:check_unavailable``. Never a second analyser.
+
+    With ``DMS_SCHEMA_CONTEXT`` on, a granted file join is the confirm card
+    (CATALOG-SCHEMA-01), not this refusal: the caller asks the user first.
+    """
+    from cortex_client.insights import schema_context_enabled
+
+    from dms_executor.demo_grants import is_demo_space
+
+    if is_demo_space(space_id):
+        return None
+    if schema_context_enabled() and _no_ontology_file_join(sql, dialect):
+        return None
+    empty = Ontology()
+    try:
+        cols = relation_columns(empty, warehouse, sorted(grantable))
+        refused = unverified_join_reason(sql, empty, [], columns_of=cols)
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: a check that cannot finish
+        return join_check_unavailable(exc)
+    return f"{REASON_UNVERIFIED_JOIN}:no_ontology" if refused else None
+
+
 def join_check_unavailable(exc: Exception) -> str:
     """CONNECT-ASK-05: the join check raised in a Space that has an ontology.
 
@@ -2501,6 +2538,13 @@ def ai_lane_sql_check(
             return join_check_unavailable(exc)
         if join_why:
             return join_why
+    else:
+        # CONNECT-ASK-03: no ontology is zero verified links, not no rule.
+        join_why = no_ontology_join_reason(
+            sql, space_id=space_id, warehouse=warehouse, grantable=grantable, dialect=dialect
+        )
+        if join_why:
+            return join_why
     why = validate_compiled_sql(
         sql, grantable=grantable, warehouse=warehouse, dialect=dialect
     )
@@ -4262,11 +4306,12 @@ def _maybe_generative_ask_impl(
                     )
                 except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
                     join_why = join_check_unavailable(exc)
-        elif (
-            not why
-            and schema_context_enabled()
-            and _no_ontology_file_join(sql, dialect)
-        ):
+        elif not (schema_context_enabled() and _no_ontology_file_join(sql, dialect)):
+            # CONNECT-ASK-03: no ontology is zero verified links, not no rule.
+            join_why = no_ontology_join_reason(
+                sql, space_id=space_id, warehouse=lake, grantable=allowed, dialect=dialect
+            )
+        elif not why:
             # Granted file join, no stored ontology. Confirm the keys and
             # the SQL. Do not serve the number and do not abstain.
             return _stamp(
