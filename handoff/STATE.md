@@ -124,52 +124,46 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 00:59 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 02:08 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `1904fe95` fix(windows): Start-DMSStack runs on a machine without D:\Cortex or Docker (#701)
+main: `1002678d` feat(catalog): ESTATE-CATALOG-01 one catalog over every source, model-proposed clusters, steward con
 
-open PRs: 36 (cap 60)
+open PRs: 30 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #733 | y | `5c90de3a` | - | 1 ok, 8 running | fix(ui): Library P0s: a failed tree load or a scope refusal says so in words |
-| #732 | n | `7284faef` | - | 7 ok, 2 running | fix(semantic-import): an imported model over uploaded tables can serve (SEMANTIC |
-| #731 | n | `c0be70fa` | - | 10 ok, 7 running | feat(onto): link candidates for any key type with no declared key (LINK-INCLUSIO |
-| #730 | n | `85a48b1c` | tier:fast | 13 ok, 4 running | feat(verify): MEASURE-ARMED-01 FDE pack on the armed path, in grade52's artifact |
-| #729 | n | `eeecc3ef` | - | 7 ok, 2 running | fix(ui): Runs stops promising chat questions it never records (P0) |
-| #728 | n | `b04f146f` | - | 11 ok, 2 running | feat(onto): one ontology view on the ask path, and a steward confirms a new vers |
-| #727 | n | `33d9bcf9` | - | 10 ok, 3 running | fix(ui): Audit P0s: a refused or failed record is not 'no entries'; Check the re |
-| #726 | n | `86589287` | - | 11 ok, 2 running | feat(ask): ask-back readings are buttons; only the picked reading's stored SQL r |
-| #725 | n | `67462112` | - | 12 ok, 1 FAIL, 1 running | feat(onto): a landing drafts the Space's ontology, proposed only (ONTO-AUTODRAFT |
-| #724 | n | `799de20b` | - | 12 ok, 1 running | fix(ui): Spaces P0s: a new Space appears at once, one failed lookup does not hid |
-| #723 | n | `dae6a863` | - | 12 ok, 1 FAIL, 1 running | fix(ui): Insights P0s: replay shows its outcome, a failed pin list is not 'No pi |
-| #722 | n | `a87d5513` | - | 13 ok, 1 running | fix(ui): Connect lands on the connector; demo starter questions only on demo dat |
-| #721 | n | `89a2046f` | - | 13 ok, 1 running | fix(ui): Sign says it signs only the typed title (P0) |
-| #720 | n | `1de8d10c` | tier:fast | 4 ok, 5 running | feat(verify): MEASURE-ARMED-01 harness - profile arms, repeats, fail-closed eval |
-| #718 | n | `15b5a51d` | - | 6 ok, 3 running | feat(ov): one OpenVault client with deadlines, Retry-After and bounded threads ( |
-| #717 | y | `19ea163a` | - | 13 ok, 1 FAIL | feat(catalog): ESTATE-CATALOG-01 one catalog over every source, model-proposed c |
-| #716 | n | `59704e25` | tier:full | 9 ok, 4 running | FEEDBACK-LEARN-01: eval questions never see their own saved example; a broken ex |
-| #715 | y | `dbf8173d` | - | 10 ok, 1 FAIL, 2 running | fix(answer): masking never changes a rendered figure (FIG-FIDELITY-01, Refs #508 |
-| #714 | y | `9d4d4b7b` | - | 10 ok, 3 running | fix(ask): a total the query multiplied is refused, not served (TOTAL-GUARD-01, R |
-| #713 | y | `719711cf` | tier:full | 9 ok, 4 running | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
-| #712 | n | `89d609d9` | tier:full | 11 ok, 2 running | CHEAP-PATH-01: take the cheapest rung that is sufficient and proven |
-| #711 | n | `83f795bd` | tier:full | 2 ok, 7 running | SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before an |
-| #710 | y | `58631434` | - | 9 ok, 4 running | fix(ask): answer serving never reads the scoring fixture (GOLD-LEAK-01, supersed |
-| #709 | n | `421e74c9` | tier:fast | 13 ok, 1 running | handoff: state refresh |
-| #708 | y | `ba4e1ae7` | - | 14 ok | fix(ask): CONNECT-ASK-03 a Space with no ontology answers one-table SQL only |
-| #702 | n | `90f49527` | - | 13 ok | fix(qualifier-ai): run the verifier's corrected SQL, skip the second generate |
-| #691 | y | `68194f8e` | tier:full | 12 ok | DMS-CREATE-01: the draft judge traces figures in Chinese text |
+| #738 | n | `a7b7f1db` | - | 2 ok, 7 running | fix(onto): a pii mark approved in one Space guards every Space (F-TBD-56) |
+| #737 | n | `5d567186` | - | 7 ok, 2 running | feat(attr): every generate leg names its model or says why it cannot (SERVED-ATT |
+| #736 | y | `c5628381` | - | 10 ok, 3 running | fix(executor): a parenthesised UNION is a read, plus the SAFE-01 corpus as tests |
+| #735 | n | `cd03cb12` | - | 5 ok, 4 running | feat(ask): a judge's readings become the pick card (offer_readings, ASKBACK-PICK |
+| #734 | n | `b4f5e49a` | - | 13 ok, 1 running | fix(ui): the seven UI P0s in one merge (#721 #722 #723 #724 #727 #729 #733) |
+| #733 | y | `45e8fd33` | - | 14 ok | fix(ui): Library P0s: a failed tree load or a scope refusal says so in words |
+| #730 | n | `e69e880b` | tier:fast | 5 ok, 8 running | feat(verify): MEASURE-ARMED-01 FDE pack on the armed path, in grade52's artifact |
+| #729 | n | `eeecc3ef` | - | 13 ok, 1 FAIL | fix(ui): Runs stops promising chat questions it never records (P0) |
+| #728 | n | `e1d92500` | - | 6 ok, 3 running | feat(onto): one ontology view on the ask path, and a steward confirms a new vers |
+| #727 | n | `33d9bcf9` | - | 14 ok | fix(ui): Audit P0s: a refused or failed record is not 'no entries'; Check the re |
+| #726 | n | `26e31beb` | - | 9 ok, 4 running | feat(ask): ask-back readings are buttons; only the picked reading's stored SQL r |
+| #724 | n | `799de20b` | - | 14 ok | fix(ui): Spaces P0s: a new Space appears at once, one failed lookup does not hid |
+| #723 | n | `dae6a863` | - | 12 ok, 2 FAIL | fix(ui): Insights P0s: replay shows its outcome, a failed pin list is not 'No pi |
+| #722 | n | `a87d5513` | - | 13 ok, 1 FAIL | fix(ui): Connect lands on the connector; demo starter questions only on demo dat |
+| #721 | n | `89a2046f` | - | 14 ok | fix(ui): Sign says it signs only the typed title (P0) |
+| #720 | n | `fca77609` | tier:fast | 2 ok, 7 running | feat(verify): MEASURE-ARMED-01 harness - profile arms, repeats, fail-closed eval |
+| #716 | n | `ddf9d965` | tier:full | 10 ok, 3 running | FEEDBACK-LEARN-01: eval questions never see their own saved example; a broken ex |
+| #715 | y | `90084131` | - | 1 ok, 8 running | fix(answer): masking never changes a rendered figure (FIG-FIDELITY-01, Refs #508 |
+| #714 | y | `918a126c` | - | 12 ok, 1 running | fix(ask): a total the query multiplied is refused, not served (TOTAL-GUARD-01, R |
+| #713 | y | `452fb4cd` | tier:full | 8 ok, 5 running | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
+| #712 | n | `aa9d0cbd` | tier:full | 8 ok, 5 running | CHEAP-PATH-01: take the cheapest rung that is sufficient and proven |
+| #711 | n | `e29d21f3` | tier:full | 8 ok, 5 running | SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before an |
+| #691 | y | `fe62dc22` | tier:full | 10 ok, 3 running | DMS-CREATE-01: the draft judge traces figures in Chinese text |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
-| #688 | y | `7a41ff7d` | - | 5 ok, 4 running | DMS-ML-01: flag-gated modelling studio |
-| #672 | y | `dc00a0ba` | - | 12 ok, 1 running | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
+| #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
 | #539 | y | `0b292401` | - | no checks | Answer fidelity: FIG-FIDELITY-01 (#508) E14, BIRD-ALLOWLIST-01 (#304) preflight, |
 | #532 | y | `1fdc548b` | - | 5 ok, 2 FAIL | T1 track, do not merge: epic #178 answer-path P0s (#531, #527, #524, #528, #523, |
 | #454 | y | `e63cd84f` | tier:full | 3 ok | fix(executor): one grant function, one parser: one read-only SELECT, every table |
 | #451 | n | `e0b425dd` | tier:full | no checks | fix(executor): hold L2 until the grant and lake-read grain checks pass on every  |
-| #435 | y | `3902002a` | tier:full | 3 ok | GOLD-LEAK-01: stop serving answers from the scoring fixture |
 
 ### Netie-AI/Cortex
 
@@ -180,13 +174,12 @@ open PRs: 0 (cap 60)
 
 ### Netie-AI/OpenVault
 
-main: `4e89980c` feat(web): phone layout, six page groups, tighter pages (Refs #123) (#207)
+main: `7c5a6c98` feat(guard): require credential on every GET outside an allowlist (READY-02) (#196)
 
-open PRs: 3 (cap 60)
+open PRs: 2 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #196 | y | `7a5a7a65` | tier:full | 12 ok | feat(guard): require credential on every GET outside an allowlist (READY-02) |
 | #171 | y | `c5619981` | - | 3 ok, 1 FAIL | DRAFT (founder decision): superapp planner |
 | #99 | y | `cf2383ed` | tier:full | no checks | Fork OmniRoute and Openship into OpenVault as FreeRoute and FreeBuild (DR-0018) |
 
