@@ -154,8 +154,9 @@ def insight_proof_run(
     key = getattr(cortex, "api_key", None)
     # (c) Fail closed: this route appends to the ledger. The gate names the one
     # configured actor (DR-0004 Option A), the same identity the ledger append and
-    # the audit row carry. ``compliance_gate`` puts only ``filled_template`` on the
-    # wire, so the Space goes there too, where F5 can scope the task by it.
+    # the audit row carry. The Space is set in ``filled_template`` so the F5 event
+    # records it. F5 has no rule that reads it: until founder decision F21 this is
+    # an audited pass, not a scope check.
     decision = compliance_gate(
         action=ACTION,
         actor=settings.dms_actor_user_id,
@@ -377,9 +378,9 @@ def _f5_metadata(action: str, space_id: str | None) -> dict[str, Any]:
     """The metadata every pin route sends with ``compliance_gate``, as ``/run`` does.
 
     Each route names the one configured actor (DR-0004 Option A), the identity the
-    ledger append, ``approved_by`` and the audit row carry. ``compliance_gate``
-    puts only ``filled_template`` and ``actor`` on the wire, so the Space goes in
-    ``filled_template``, where F5 can scope the task by it.
+    ledger append, ``approved_by`` and the audit row carry. The Space is set in
+    ``filled_template`` so the F5 event records it. F5 has no rule that reads it:
+    until founder decision F21 this is an audited pass, not a scope check.
     """
     return {"task_id": action, "space_id": space_id, "filled_template": {"space_id": space_id}}
 

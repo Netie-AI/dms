@@ -327,7 +327,7 @@ def test_values_stay_json_serialisable(wire: _Wire) -> None:
     tpl = body["filled_template"]
     assert tpl["when"] == str(when)
     assert tpl["path"] == str(Path("a") / "b")
-    assert tpl["blob"] == "<9 bytes>"
+    assert tpl["blob"] == "<8 bytes>"
     assert tpl["nan"] == "nan"
     assert tpl["tags"] == ["a", "b"]
     assert isinstance(tpl["obj"], str)

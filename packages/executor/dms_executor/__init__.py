@@ -2193,6 +2193,12 @@ class Executor:
 
         return peek_pending(token)
 
+    def clarify_pending(self, clarify_id: str) -> dict[str, Any] | None:
+        """A copy of the stored clarify card, for the pick route's gate. A read only."""
+        from dms_executor.clarify import peek_clarify
+
+        return peek_clarify(clarify_id)
+
     def clarify_pick(
         self,
         clarify_id: str,

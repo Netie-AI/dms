@@ -482,6 +482,46 @@ def _choice_yes(value: bool | str) -> bool:
     return str(value).strip().casefold() == "yes"
 
 
+def _text_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _clarify_gate_context(
+    ask: AskServicePort, clarify_id: str, reading_id: str | None
+) -> dict[str, Any]:
+    """What a pick is about, for the F5 event: the card's question, its Space and,
+    for a reading pick, the reading's text. Never its stored SQL (ASKBACK-PICK-01)."""
+    peek = getattr(ask, "clarify_pending", None)
+    card = peek(clarify_id) if callable(peek) else None
+    if not isinstance(card, dict):
+        return {}
+    out: dict[str, Any] = {
+        "original_question": _text_or_none(card.get("question")),
+        "space_id": _text_or_none(card.get("space_id")),
+    }
+    if reading_id:
+        for item in card.get("readings") or []:
+            if isinstance(item, dict) and item.get("id") == reading_id:
+                out["reading"] = _text_or_none(item.get("text"))
+                break
+    return out
+
+
+def _confirm_gate_context(pending: dict[str, Any], yes: bool | str) -> dict[str, Any]:
+    """What a confirm is about, for the F5 event: the question Yes would run, the
+    question it came from, the Space, and the choice."""
+    if not pending:
+        return {"choice": "yes" if _choice_yes(yes) else "no"}
+    suggested = _text_or_none(pending.get("suggested_question"))
+    original = _text_or_none(pending.get("question"))
+    return {
+        "question": suggested or original,
+        "original_question": original,
+        "space_id": _text_or_none(pending.get("space_id")),
+        "choice": "yes" if _choice_yes(yes) else "no",
+    }
+
+
 def _offer_reconfirm(
     ask: AskServicePort, env: dict[str, Any], body: AskBody, cortex: Any
 ) -> dict[str, Any]:
@@ -692,6 +732,7 @@ def chat_clarify_pick(
         meta["question"] = typed
     else:
         meta["reading_id"] = str(body.reading_id or "")[:32]
+    meta.update(_clarify_gate_context(ask, body.clarify_id, None if typed else body.reading_id))
     decision = compliance_gate(action="chat.ask", metadata=meta, client=cortex)
     if not decision.allowed and decision.reason not in _SOFT_GATE:
         raise HTTPException(status_code=403, detail=decision.reason)
@@ -738,9 +779,14 @@ def chat_ask_confirm(
 ) -> dict[str, Any]:
     """Yes re-runs the suggested question. No logs a pipeline-failure ticket."""
     take_executed(ask)
+    # A peek, not a take: the gate sees what Yes would run, before anything runs.
+    # The token is a capability handle and is not sent (GATE-CARRY-01).
+    pending_of = getattr(ask, "reconfirm_pending", None)
+    pending = pending_of(body.token) if callable(pending_of) else None
+    pending = pending if isinstance(pending, dict) else {}
     decision = compliance_gate(
         action="chat.ask",
-        metadata={"token": body.token[:12], "task_id": "chat.ask"},
+        metadata={"task_id": "chat.ask", **_confirm_gate_context(pending, body.yes)},
         client=cortex,
     )
     if not decision.allowed and decision.reason not in _SOFT_GATE:
@@ -754,9 +800,6 @@ def chat_ask_confirm(
         )
     path_of = getattr(ask, "reconfirm_ask_path", None)
     stored_path = path_of(body.token) if callable(path_of) else None
-    pending_of = getattr(ask, "reconfirm_pending", None)
-    pending = pending_of(body.token) if callable(pending_of) else None
-    pending = pending if isinstance(pending, dict) else {}
     grounded = pending.get("tables")
     grounded_tables = list(grounded) if isinstance(grounded, list) else None
     if stored_path in _HARNESS_ASK_PATHS and not settings.dms_harness_ask_paths:
