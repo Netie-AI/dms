@@ -17,8 +17,9 @@ from create_docs.harness import apply_style, edit, new_run, produce, public_view
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from dms_api.deps import CortexDep
+from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
+from dms_api.gov_guard import guard_feature
 from dms_api.wiring import create_caller_key
 
 router = APIRouter(prefix="/v1/create-docs", tags=["create-docs"])
@@ -129,7 +130,7 @@ def create_docs_status() -> dict[str, bool]:
 
 
 @router.post("/runs")
-def create_docs_run(body: CreateIn, cortex: CortexDep) -> dict[str, Any]:
+def create_docs_run(body: CreateIn, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
     enforce(
         compliance_gate(
             action="create_docs.plan",
@@ -138,6 +139,7 @@ def create_docs_run(body: CreateIn, cortex: CortexDep) -> dict[str, Any]:
             client=cortex,
         )
     )
+    guard_feature(settings, "create")
     try:
         run = new_run([item.model_dump() for item in body.answers], _style(body.style))
     except ValueError as exc:
@@ -148,7 +150,7 @@ def create_docs_run(body: CreateIn, cortex: CortexDep) -> dict[str, Any]:
 
 @router.post("/runs/{run_id}/generate")
 def create_docs_generate(
-    run_id: str, body: GenerateIn, request: Request, cortex: CortexDep
+    run_id: str, body: GenerateIn, request: Request, cortex: CortexDep, settings: SettingsDep
 ) -> dict[str, Any]:
     enforce(
         compliance_gate(
@@ -158,6 +160,7 @@ def create_docs_generate(
             client=cortex,
         )
     )
+    guard_feature(settings, "create")
     key = _key(request)
     run = _load(run_id)
     try:
@@ -172,7 +175,7 @@ def create_docs_generate(
 
 @router.post("/runs/{run_id}/edit")
 def create_docs_edit(
-    run_id: str, body: EditIn, request: Request, cortex: CortexDep
+    run_id: str, body: EditIn, request: Request, cortex: CortexDep, settings: SettingsDep
 ) -> dict[str, Any]:
     enforce(
         compliance_gate(
@@ -182,6 +185,7 @@ def create_docs_edit(
             client=cortex,
         )
     )
+    guard_feature(settings, "create")
     key = _key(request)
     run = _load(run_id)
     try:

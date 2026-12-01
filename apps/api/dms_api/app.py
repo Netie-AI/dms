@@ -13,7 +13,10 @@ from dms_core.control_plane.ask_audit import (
     InMemoryAskAuditStore,
     PostgresAskAuditStore,
 )
+from dms_core.governance import enabled as gov_enabled
 from dms_core.signing.flag import enabled as sign_enabled
+from dms_core.skills.flag import enabled as skills_enabled
+from dms_core.skills.web_insight import enabled as web_insight_enabled
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
@@ -30,6 +33,7 @@ from dms_api.routes import (
     auth_sso,
     chat,
     connect,
+    features,
     freeroute,
     health,
     insight_proof,
@@ -42,15 +46,18 @@ from dms_api.routes import (
     ready,
     runs,
     semantic_import,
+    skills,
     space_bench,
     spaces,
     studio,
     studio_adjust,
+    studio_apps,
     studio_chat,
     studio_create,
     studio_knowledge,
     studio_sql_bind,
     trust,
+    web_insight,
 )
 from dms_api.settings import get_settings
 from dms_api.store.binding import StoreBinding
@@ -108,6 +115,9 @@ def _build_ask_audit_store(settings, binding: StoreBinding) -> AskAuditStorePort
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    from cortex_client.harness_budget import install_ov_budget
+
+    install_ov_budget()
     settings = get_settings()
     # R1-RUNTIME-01. Always log the effective insights timeout. The self-check
     # warning runs only when DMS_RUNTIME_SELFCHECK is on. Neither prints a key.
@@ -174,6 +184,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 
 def create_app() -> FastAPI:
+    from dms_core.harness_sec import install_redaction
+
+    install_redaction()
     settings = get_settings()
     app = FastAPI(
         title="DMS API",
@@ -218,6 +231,7 @@ def create_app() -> FastAPI:
     install_tenant_errors(app)
 
     app.include_router(health.router, tags=["health"])
+    app.include_router(features.router)
     if sso_enabled():
         app.include_router(auth_sso.router)
     app.include_router(ping.router, tags=["skeleton"])
@@ -252,6 +266,9 @@ def create_app() -> FastAPI:
     app.include_router(studio_create.status_router)
     if studio_create.enabled():
         app.include_router(studio_create.router)
+    app.include_router(studio_apps.status_router)
+    if studio_apps.enabled():
+        app.include_router(studio_apps.router)
     if studio_sql_bind.enabled():
         app.include_router(studio_sql_bind.router)
     if ready.mount_enabled():
@@ -266,9 +283,21 @@ def create_app() -> FastAPI:
         from dms_api.routes import sign as sign_routes
 
         app.include_router(sign_routes.router)
+    if skills_enabled():
+        app.include_router(skills.router)
+    if web_insight_enabled():
+        app.include_router(web_insight.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
     # the package imports, so the UI can see enabled:false without Cortex.
     _mount_create_docs(app)
+    # Off, this import and the routes stay out of the app. A mounted no-op
+    # would still be a new URL.
+    if gov_enabled():
+        from dms_api.gov_guard import bind_store
+        from dms_api.routes import gov
+
+        bind_store(settings)
+        app.include_router(gov.router)
     return app
 
 
