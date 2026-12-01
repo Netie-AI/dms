@@ -112,6 +112,7 @@ export const REASON_COPY: Record<string, string> = {
   reading_missing: "That reading had no query to run, so no figure was given.",
   reading_rejected: "That reading did not pass the check, so no figure was given.",
   reconfirm_no: "You declined the suggested question, so no figure was given.",
+  repeated_input: "The query could count the same value more than once, so no figure was given.",
   reserved_param: "That question uses a reserved date setting, so no figure was given.",
   retry: "A later try can answer this. Nothing was served just now.",
   revoked_measure: "That measure was revoked, so no figure was given.",

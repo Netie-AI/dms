@@ -2620,10 +2620,7 @@ def ai_lane_sql_check(
         if blocked is not None:
             box["env"] = blocked
             return "definition_mismatch"
-    # TOTAL-GUARD-01 (dms#531): last, so it refuses only what would otherwise
-    # be served. An aggregate that can read one input value twice is the
-    # plausible wrong total; the reason goes back to the retry like any other.
-    return repeated_input_reason(sql, dialect)
+    return None
 
 
 def _harness_grants(grantable: set[str]) -> set[str] | None:
@@ -2673,7 +2670,7 @@ def _run_extract_loop(
         return note_model_payload(body, sql)
 
     def check(sql: str) -> str | None:
-        return ai_lane_sql_check(
+        why = ai_lane_sql_check(
             sql,
             question=question,
             grantable=grantable,
@@ -2687,6 +2684,12 @@ def _run_extract_loop(
             grounded=grounded_defs,
             held=held,
         )
+        if why:
+            return why
+        # TOTAL-GUARD-01 (dms#531): last, so it refuses only what would
+        # otherwise be served. The model's statement, not a DMS compile (those
+        # share ai_lane_sql_check). The reason goes back to the retry.
+        return repeated_input_reason(sql, dialect)
 
     def vote_rows(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
         return _vote_rows(
