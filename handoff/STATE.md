@@ -124,45 +124,43 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-01 22:07 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-01 23:04 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `26dde240` Generality harness: one scoreboard, recorded slice in CI (#668)
+main: `b642ea0c` IPHONE-PWA-01 to 05: installable iPhone app, one-handed use, one-row composer, phone tables, charts 
 
-open PRs: 32 (cap 60)
+open PRs: 30 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #717 | y | `fc4d89f6` | - | 2 ok, 7 running | feat(catalog): ESTATE-CATALOG-01 one catalog over every source, model-proposed c |
-| #716 | n | `3c270fb5` | tier:full | 4 ok, 4 running | FEEDBACK-LEARN-01: eval questions never see their own saved example; a broken ex |
-| #715 | y | `392b3daa` | - | 5 ok, 7 running | fix(answer): masking never changes a rendered figure (FIG-FIDELITY-01, Refs #508 |
-| #714 | y | `d3273d0d` | - | 9 ok, 3 running | fix(ask): a total the query multiplied is refused, not served (TOTAL-GUARD-01, R |
-| #713 | y | `3fc5ac1f` | tier:full | 5 ok, 4 running | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
-| #712 | n | `58a8cdec` | tier:full | 9 ok, 3 running | CHEAP-PATH-01: take the cheapest rung that is sufficient and proven |
-| #711 | n | `37c28bae` | tier:full | 9 ok, 3 running | SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before an |
-| #710 | y | `9cfa6b9f` | - | 9 ok, 1 FAIL, 2 running | fix(ask): answer serving never reads the scoring fixture (GOLD-LEAK-01, supersed |
-| #709 | n | `a0e9404f` | tier:fast | 13 ok | handoff: state refresh |
-| #708 | y | `2f78b0a1` | - | 8 ok, 4 running | fix(ask): CONNECT-ASK-03 a Space with no ontology answers one-table SQL only |
-| #707 | y | `a44e49b2` | - | 6 ok, 2 running | fix(ask): CONNECT-ASK-04 a Yes on held SQL re-enters the ask door, through Corte |
-| #705 | n | `b20a3455` | - | 2 ok, 11 running | feat(onto): model drafts the ontology, steward confirms, model advises (ONTO-PRO |
-| #704 | n | `105127f8` | tier:full | 13 ok | FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules |
-| #702 | n | `90f49527` | - | 10 ok, 2 running | fix(qualifier-ai): run the verifier's corrected SQL, skip the second generate |
+| #718 | n | `7b995eef` | - | 2 ok, 7 running | feat(ov): one OpenVault client with deadlines, Retry-After and bounded threads ( |
+| #717 | y | `f35a695d` | - | 1 ok, 8 running | feat(catalog): ESTATE-CATALOG-01 one catalog over every source, model-proposed c |
+| #716 | n | `3c270fb5` | tier:full | 10 ok, 3 FAIL | FEEDBACK-LEARN-01: eval questions never see their own saved example; a broken ex |
+| #715 | y | `aab279fd` | - | no checks | fix(answer): masking never changes a rendered figure (FIG-FIDELITY-01, Refs #508 |
+| #714 | y | `7ec24bdf` | - | 10 ok, 3 running | fix(ask): a total the query multiplied is refused, not served (TOTAL-GUARD-01, R |
+| #713 | y | `3fc5ac1f` | tier:full | 13 ok, 1 running | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
+| #712 | n | `146cf184` | tier:full | 13 ok, 1 running | CHEAP-PATH-01: take the cheapest rung that is sufficient and proven |
+| #711 | n | `b8ba7c07` | tier:full | 11 ok, 2 running | SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before an |
+| #710 | y | `5f60fd26` | - | 10 ok, 3 running | fix(ask): answer serving never reads the scoring fixture (GOLD-LEAK-01, supersed |
+| #709 | n | `cd671107` | tier:fast | 11 ok, 2 running | handoff: state refresh |
+| #708 | y | `2f78b0a1` | - | 10 ok, 3 FAIL | fix(ask): CONNECT-ASK-03 a Space with no ontology answers one-table SQL only |
+| #707 | y | `a44e49b2` | - | 11 ok, 2 FAIL | fix(ask): CONNECT-ASK-04 a Yes on held SQL re-enters the ask door, through Corte |
+| #705 | n | `b20a3455` | - | 16 ok, 1 FAIL, 1 running | feat(onto): model drafts the ontology, steward confirms, model advises (ONTO-PRO |
+| #704 | n | `524bfe8e` | tier:full | 11 ok, 2 running | FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules |
+| #702 | n | `90f49527` | - | 13 ok | fix(qualifier-ai): run the verifier's corrected SQL, skip the second generate |
 | #701 | n | `d37b4dfc` | - | 12 ok | fix(windows): Start-DMSStack runs on a machine without D:\Cortex or Docker |
 | #691 | y | `68194f8e` | tier:full | 12 ok | DMS-CREATE-01: the draft judge traces figures in Chinese text |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
-| #688 | y | `ab6f401c` | - | 3 ok, 6 running | DMS-ML-01: flag-gated modelling studio |
-| #672 | y | `056208a7` | - | 9 ok, 1 FAIL, 2 running | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
-| #665 | y | `0b6acfe2` | - | 8 ok, 4 running | Accuracy levers on the AI floor, flags off |
-| #607 | n | `d0fbbe35` | - | 1 ok, 8 running | FEAT-METRIC-CUBE-01: Governed metric cubes the model plans against |
-| #606 | y | `75805b91` | - | 3 ok, 6 running | UX-GRANT-DATA-01: ask back when a measure is outside the Space grant |
-| #604 | y | `d8707c62` | - | 3 ok, 6 running | UX-FEEDBACK-01: Yes, Fix it, and Request review |
-| #601 | y | `9cf71e76` | - | 3 ok, 6 running | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
-| #542 | n | `18c04cdc` | - | 3 ok, 6 running | T5 install hardening: #388 env sentinel, #387 IPv4 + numeric-host guard, #377 at |
+| #688 | y | `ab6f401c` | - | 13 ok, 1 running | DMS-ML-01: flag-gated modelling studio |
+| #672 | y | `7c3940ee` | - | 1 ok, 8 running | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
+| #665 | y | `bc70f630` | - | 11 ok, 2 running | Accuracy levers on the AI floor, flags off |
+| #606 | y | `d11878c8` | - | 8 ok, 5 running | UX-GRANT-DATA-01: ask back when a measure is outside the Space grant |
+| #604 | y | `d8707c62` | - | 14 ok | UX-FEEDBACK-01: Yes, Fix it, and Request review |
+| #601 | y | `9cf71e76` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
+| #542 | n | `18c04cdc` | - | 12 ok, 1 running | T5 install hardening: #388 env sentinel, #387 IPv4 + numeric-host guard, #377 at |
 | #539 | y | `0b292401` | - | no checks | Answer fidelity: FIG-FIDELITY-01 (#508) E14, BIRD-ALLOWLIST-01 (#304) preflight, |
 | #532 | y | `1fdc548b` | - | 5 ok, 2 FAIL | T1 track, do not merge: epic #178 answer-path P0s (#531, #527, #524, #528, #523, |
-| #510 | y | `db4171e9` | - | 9 ok, 3 running | IPHONE-PWA-01 to 05: installable iPhone app, one-handed use, one-row composer, p |
-| #489 | y | `c0d9fe64` | - | 4 ok, 5 running | feat(ui): ACT-03 governed actions on AmendPage - receipt never says Applied with |
 | #454 | y | `e63cd84f` | tier:full | 3 ok | fix(executor): one grant function, one parser: one read-only SELECT, every table |
 | #451 | n | `e0b425dd` | tier:full | no checks | fix(executor): hold L2 until the grant and lake-read grain checks pass on every  |
 | #435 | y | `3902002a` | tier:full | 3 ok | GOLD-LEAK-01: stop serving answers from the scoring fixture |
@@ -176,20 +174,17 @@ open PRs: 0 (cap 60)
 
 ### Netie-AI/OpenVault
 
-main: `4e49244c` feat(freeroute): wire the Anthropic adapter as an opt-in tier (F110) (#173)
+main: `6ad6e07f` fix(web): one-time console sign-in in a same-origin header (Refs #123) (#205)
 
-open PRs: 9 (cap 60)
+open PRs: 6 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #208 | n | `3bd49279` | tier:full | 7 ok, 5 running | feat(freeroute): per-ask budget, light-first role tiers, plan and codegen roles  |
-| #207 | y | `ec35cdad` | tier:full | 12 ok | feat(web): phone layout, six page groups, tighter pages (Refs #123) |
-| #206 | y | `fb27baa8` | tier:full | 5 ok, 7 running | feat(web): plain words and sound button logic on every console page (Refs #114) |
-| #205 | y | `8e374de8` | tier:full | 12 ok | fix(web): one-time console sign-in in a same-origin header (Refs #123) |
-| #203 | y | `96716750` | tier:full | 12 ok | OV: plain-language console, every page checked against a live test stack (Refs # |
-| #199 | y | `1c8f710d` | - | 12 ok | feat(vault): tenant seats behind OV_SEAT_PLANE |
-| #196 | y | `952ecc3d` | tier:full | 12 ok | feat(guard): require credential on every GET outside an allowlist (READY-02) |
+| #207 | y | `08dbff86` | tier:full | 12 ok | feat(web): phone layout, six page groups, tighter pages (Refs #123) |
+| #206 | y | `b74e2de8` | tier:full | 7 ok, 5 running | feat(web): plain words and sound button logic on every console page (Refs #114) |
+| #199 | y | `1abcc524` | - | 0 ok, 6 running | feat(vault): tenant seats behind OV_SEAT_PLANE |
+| #196 | y | `73a3d46c` | tier:full | 0 ok, 6 running | feat(guard): require credential on every GET outside an allowlist (READY-02) |
 | #171 | y | `c5619981` | - | 3 ok, 1 FAIL | DRAFT (founder decision): superapp planner |
-| #99 | y | `20edcf1d` | tier:full | 12 ok | Fork OmniRoute and Openship into OpenVault as FreeRoute and FreeBuild (DR-0018) |
+| #99 | y | `cf2383ed` | tier:full | no checks | Fork OmniRoute and Openship into OpenVault as FreeRoute and FreeBuild (DR-0018) |
 
 <!-- MACHINE:END -->
