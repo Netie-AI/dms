@@ -34,12 +34,15 @@ from dms_api.routes import (
     chat,
     connect,
     features,
+    feedback,
     freeroute,
     health,
     insight_proof,
     insights,
+    learned_memory,
     library,
     mcp,
+    ml_studio,
     ontology,
     ping,
     pipelines,
@@ -300,6 +303,8 @@ def create_app() -> FastAPI:
         app.include_router(skills.router)
     if web_insight_enabled():
         app.include_router(web_insight.router)
+    if ml_studio.enabled():
+        app.include_router(ml_studio.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
     # the package imports, so the UI can see enabled:false without Cortex.
     _mount_create_docs(app)
@@ -311,8 +316,12 @@ def create_app() -> FastAPI:
 
         bind_store(settings)
         app.include_router(gov.router)
+    if learned_memory.enabled():
+        app.include_router(learned_memory.router)
     if webhooks.enabled():
         app.include_router(webhooks.router)
+    if feedback.enabled():
+        app.include_router(feedback.router)
     return app
 
 

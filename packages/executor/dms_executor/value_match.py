@@ -191,13 +191,17 @@ def match_prompt(
     embedder: Callable[[list[str]], Any] | None = None,
     per_column: int | None = None,
     budget: int | None = None,
+    active: bool | None = None,
 ) -> MatchResult:
     """Candidate block, tie readings, and the granted values those columns hold.
 
     Flag off returns an empty result and does not read the columns.
+    ``active`` lets the value-link lever call this matcher without turning
+    ``DMS_VALUE_MATCH`` on for the other lanes. None keeps the flag.
     """
     empty = MatchResult("", (), (), "", (), {})
-    if not value_match_enabled():
+    on = value_match_enabled() if active is None else active
+    if not on:
         return empty
     try:
         corpora = _corpora(columns)

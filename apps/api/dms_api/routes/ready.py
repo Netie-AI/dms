@@ -6,6 +6,7 @@ and the OpenAPI document is unchanged.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from cortex_client import compliance_gate
@@ -73,6 +74,11 @@ class AnswerIn(BaseModel):
 
 
 def _http(exc: ReadyError) -> HTTPException:
+    retry = getattr(exc, "retry_after_s", None)
+    if retry is not None:
+        # DMS-OV-WAIT-01: a busy OpenVault says how long to wait.
+        headers = {"Retry-After": str(max(1, math.ceil(retry)))}
+        return HTTPException(status_code=exc.status, detail=exc.code, headers=headers)
     return HTTPException(status_code=exc.status, detail=exc.code)
 
 

@@ -523,22 +523,31 @@ def test_catalog_foreign_key_is_a_proposed_join_key(tmp_path: Path) -> None:
     assert "INT" in key["left_type"].upper()
 
 
-def test_two_table_sql_is_served_when_schema_context_is_off(
+def test_two_table_sql_abstains_no_ontology_when_schema_context_is_off(
     file_space: tuple[Any, Path, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """CONNECT-ASK-03 (#520): with no confirm card, no ontology proves no join.
+
+    This used to serve 250 from a join nothing had checked.
+    """
     monkeypatch.delenv("DMS_SCHEMA_CONTEXT", raising=False)
     app, path, space_id = file_space
     env, posts = _ask(app, path, JOIN_SQL, space_id, monkeypatch)
     assert_envelope_valid(env)
-    assert env.get("abstained") is not True, env.get("text")
-    assert env.get("reconfirm") in (None, {})
-    rows = env.get("rows") or []
-    assert len(rows) == 1
-    assert int(rows[0]["total"]) == 250
+    assert env.get("abstained") is True, env.get("text")
+    assert env.get("badge") == "ABSTAIN"
+    # Not #593's join-confirm card: no definition to confirm. A Yes on the
+    # ladder's offer re-enters the generate door and meets this gate again.
+    offer = env.get("reconfirm") or {}
+    assert offer.get("reason_code") in (None, "unverified_join:no_ontology")
+    assert not offer.get("definition")
+    assert not env.get("rows")
+    assert not env.get("values")
+    text = str(env.get("text") or "")
+    assert "250" not in text
     assumptions = " ".join(str(item) for item in env.get("assumptions") or [])
-    assert "unverified_join" not in assumptions
+    assert "unverified_join:no_ontology" in assumptions + " " + text
     assert JOIN_CONFIRM_CODE not in assumptions
-    assert posts
     listed = " ".join(str(post) for post in posts)
     assert CANARY_EMAIL not in listed
 

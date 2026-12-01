@@ -246,8 +246,13 @@ export async function postAskConfirm(
   return (await res.json()) as AnswerEnvelope;
 }
 
-/** One tap on a clarify reading. The server runs that reading_id. */
-export function postClarifyPick(
+/**
+ * One tap on a clarify reading: POST /v1/chat/clarify/pick with the ids only.
+ * The server holds the question, Space and the reading's SQL with the clarify
+ * id and runs that reading. /v1/chat/ask has no clarify fields, so sending the
+ * pick there dropped it and re-asked the original question.
+ */
+export async function postClarifyPick(
   body: {
     question: string;
     space_id?: string | null;
@@ -258,17 +263,19 @@ export function postClarifyPick(
   signal?: AbortSignal,
   askId?: string,
 ): Promise<AnswerEnvelope> {
-  return postAsk(
-    {
-      question: body.question,
-      space_id: body.space_id,
-      session_id: body.session_id,
-      clarify_id: body.clarify_id,
-      reading_id: body.reading_id,
-    },
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (askId) headers["X-Dms-Ask-Id"] = askId;
+  const res = await fetch("/api/v1/chat/clarify/pick", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ clarify_id: body.clarify_id, reading_id: body.reading_id }),
     signal,
-    askId,
-  );
+  });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`clarify pick ${res.status}: ${detail}`);
+  }
+  return (await res.json()) as AnswerEnvelope;
 }
 
 export type AccessRequestResult = { ok: true } | { ok: false; missing: boolean };
