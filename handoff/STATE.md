@@ -124,24 +124,30 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 06:02 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 07:01 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `b412ae99` fix(clarify): mint clarify ids without digits so the PII mask cannot eat them (#758)
+main: `d19a8b76` fix(egress): every model call declares what it sends and meets the leave gate (EGRESS-GATE-01, Refs 
 
-open PRs: 11 (cap 60)
+open PRs: 17 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #760 | n | `eba3055e` | - | 10 ok, 3 running | feat(learn): LEARN-PICKS-01 a confirmed pick becomes Space context (#652) |
-| #759 | n | `bbdaf26a` | - | 13 ok, 1 running | test(generality): the HEAD sha no longer trips the 999 decoy check |
-| #757 | y | `0a07ec60` | - | 10 ok, 3 running | fix(egress): every model call declares what it sends and meets the leave gate (E |
-| #756 | n | `df917b89` | - | 10 ok, 3 running | fix(qualifier-ai): the judge is handed the governed definition and the asked sha |
-| #751 | y | `889ef6e9` | - | 12 ok, 1 running | docs(deploy): a clean-host install path, a steward identity, and one prove scrip |
-| #749 | n | `75a1226a` | - | 11 ok, 2 running | fix(total-guard): a function the engine cannot bind fails closed; every multipli |
-| #739 | n | `bb569298` | tier:fast | 12 ok, 2 FAIL | handoff: state refresh |
-| #713 | y | `72cd40d0` | tier:full | 13 ok, 1 FAIL | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
+| #773 | n | `fd10075a` | - | 1 ok, 8 running | test(onto): a database landing drafts and confirms in one call; F-TBD-74 pinned |
+| #772 | n | `e3526f77` | - | 3 ok, 10 running | fix(connect): the Postgres and MySQL landing verify TLS by default and name the  |
+| #771 | y | `b853b0ea` | - | 3 ok, 6 running | fix(harness): the budget probe reads the token deployments set, and its OV route |
+| #770 | n | `387e7b7f` | - | 12 ok, 5 running | fix(envelope): a cut-off landing is never answered as whole, and as_of is the pu |
+| #769 | n | `c5c4fef5` | tier:fast | 8 ok, 5 running | fix(fde): K5 and the armed FDE runner grade with eval_pack's grader plus the env |
+| #768 | y | `6847a37d` | - | 11 ok, 2 running | feat(health): /health names the running build (HEALTH-SHA-01) |
+| #767 | n | `d4e6d5c3` | - | 12 ok, 1 running | fix(grant-askback): a grant ask-back token answers only its principal (#654) |
+| #766 | y | `cf9030a8` | - | 12 ok, 1 FAIL, 1 running | fix(gate): F5 sees what the request is about (GATE-CARRY-01) |
+| #765 | n | `26a2aaa6` | - | 14 ok | fix(profile): a system sample that reads no row is redone as a seeded reservoir |
+| #763 | n | `08bddd65` | - | 8 ok, 5 running | fix(qualifier_ai): read a judge reply that carries every verdict (JUDGE-PARSE-01 |
+| #756 | n | `df917b89` | - | 12 ok, 2 FAIL | fix(qualifier-ai): the judge is handed the governed definition and the asked sha |
+| #749 | n | `184b964a` | - | 10 ok, 3 running | fix(total-guard): a function the engine cannot bind fails closed; every multipli |
+| #739 | n | `5913c75e` | tier:fast | 14 ok | handoff: state refresh |
+| #713 | y | `3a9b2ece` | tier:full | 13 ok, 1 FAIL | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
@@ -155,13 +161,12 @@ open PRs: 0 (cap 60)
 
 ### Netie-AI/OpenVault
 
-main: `7c5a6c98` feat(guard): require credential on every GET outside an allowlist (READY-02) (#196)
+main: `1139743e` fix(mesh): a handshake cannot change the URL OpenVault advertises (#189) (#210)
 
-open PRs: 3 (cap 60)
+open PRs: 2 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #210 | n | `3efe0500` | - | 12 ok | fix(mesh): a handshake cannot change the URL OpenVault advertises (#189) |
 | #171 | y | `c5619981` | - | 3 ok, 1 FAIL | DRAFT (founder decision): superapp planner |
 | #99 | y | `cf2383ed` | tier:full | no checks | Fork OmniRoute and Openship into OpenVault as FreeRoute and FreeBuild (DR-0018) |
 
