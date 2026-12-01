@@ -3461,6 +3461,12 @@ def _maybe_generative_ask_impl(
             if declared_violations or not onto.verified:
                 declared = onto
                 onto = None
+    if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+        # NON-ANSWER-JUDGE-01: the judge sees the governed definitions of this
+        # ask's verified ontology. maybe_generative_ask resets it.
+        from dms_executor.qualifier_ai import bind_judge_ontology
+
+        bind_judge_ontology(onto)
     allowed = grantable if grantable is not None else set(_KNOWN)
     if os.environ.get("DMS_EXPLAIN_REPAIR_TRACE", "0").strip() == "1":
         from dms_executor.explain_repair import bind_facts
@@ -5061,7 +5067,11 @@ def maybe_generative_ask(
     turn_token = bind_turn(None)
     honour_tokens = _reset_honour_state()
     repair_token = None
+    judge_onto_token = None
     if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+        from dms_executor.qualifier_ai import bind_judge_ontology
+
+        judge_onto_token = bind_judge_ontology(None)
         asked = kwargs.get("question")
         if not isinstance(asked, str) and args:
             asked = args[0]
@@ -5087,6 +5097,10 @@ def maybe_generative_ask(
             from dms_executor.qualifier_ai import reset_qualifier_repair
 
             reset_qualifier_repair(repair_token)
+        if judge_onto_token is not None:
+            from dms_executor.qualifier_ai import reset_judge_ontology
+
+            reset_judge_ontology(judge_onto_token)
         _release_honour_state(honour_tokens)
         reset_session(schema_token)
         reset_turn(turn_token)

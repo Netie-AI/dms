@@ -2,6 +2,18 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - NON-ANSWER-JUDGE-01: the judge is handed the governed definition and the asked shape (#647, #638)
+
+- **Bug.** A2's armed run on dms 04a7dadc (dms#638) served two WRONG answers at L2_VALIDATED through `_submit_validated`. "Which suppliers have an audit overdue?" got a 1-year rule the model wrote, so 2 of 4 suppliers were served, while the governed `audit_overdue` measure is "> 90 days". "Top 3 SKUs by quantity sold" got SQL with no ORDER BY and no LIMIT 3, so 7 unsorted rows were served. The QUALIFIER_AI judge ran at that site but was handed neither fact: the catalog keeps measure expressions off the Cortex wire, and the shape check only runs in the extract loop.
+- **Fix (flag `DMS_QUALIFIER_AI`, default off).** `review_candidate` sends the judge advisory `facts`:
+  - the measure the question names, with its expression, grain, table and description, from the ask's verified ontology (bound per ask);
+  - the row count and grouping the wording asks for (`intent_slots`);
+  - the SQL's own shape (`shape_check.sql_shape_facts`).
+
+  The judge repairs once through `fixed_sql` or asks back. Nothing refuses in Python on the word-derived slots, no model call is added, and a question that names no measure and no limit sends the request unchanged.
+- **Note on JUDGE-REASON-01 (#742).** A judge reply whose requirements list is empty reads as `judge_unparseable` (a failed check, fail closed), not as a verdict.
+- **Tests.** `tests/test_non_answer_judge_01.py` posts `POST /v1/chat/ask` in the Finance demo Space with the recorded wrong SQL and a scripted judge that rules only from what it is handed. Audit serves the governed suppliers (rows and text, oracle from DuckDB). Top 3 serves three rows in order. Both fail on main, where the 1-year answer is served as L2_VALIDATED.
+
 ## 2026-12-02 - JUDGE-PARSE-01: a judge reply that carries every verdict is read (#647)
 
 - **Defect.** A2's armed 52 on dms e0d9df22 (judge on, `DMS_SCALE_BUDGET`): 9 of 19 ask-backs were `judge_unparseable` on answerable questions, while OpenVault logged the model returning 200. `parse_qualifier_reply` refused a whole reply for loose wrapping.
