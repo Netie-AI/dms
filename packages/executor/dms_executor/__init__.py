@@ -22,6 +22,7 @@ from dms_core.ports import ServingEnginePort
 
 from dms_executor import action_keys as action_keys
 from dms_executor import executed_trace
+from dms_executor import feedback_loop as feedback_loop
 from dms_executor.abstain import (
     backstop_missing_ticket,
     build_abstain,
@@ -222,6 +223,9 @@ from dms_executor.lake_registry import (
     serving_deadline_missed,
     serving_deadline_s,
 )
+from dms_executor.learned_memory import MemoryDisabled as LearnedMemoryDisabled
+from dms_executor.learned_memory import MemoryRefused as LearnedMemoryRefused
+from dms_executor.learned_memory import confirm as learned_confirm
 from dms_executor.library_tree import build_library_tree
 from dms_executor.manifest import (
     ManifestMinter,
@@ -570,6 +574,8 @@ class Executor:
         self.dialect = dialect
         self._bound_sessions: set[str] = set()
         self._turns: dict[tuple[str, str], dict[str, Any]] = {}
+        # The asker id for learned-memory confirms. Empty until wiring sets it.
+        self.learned_asker = ""
         # The Space boundary reads its facts from here. Defaults to the DR-0002
         # seed so the boundary holds without Postgres; swap for a Postgres-backed
         # store when P-DMS-2 lands, without touching the serving path.
@@ -1509,6 +1515,7 @@ class Executor:
                     dialect=self.dialect or SERVING_DIALECT,
                     space_id=space_id,
                     session_id=session_id,
+                    asker=getattr(self, "learned_asker", None) or session_id,
                 )
                 self._store_turn(session_id, space_id, env)
                 return env
@@ -3082,6 +3089,40 @@ def get_serving_engine() -> ServingEnginePort:
     return Executor()
 
 
+def learned_fix(
+    *,
+    answer_id: str,
+    question: str,
+    intent: str,
+    confirmer: str,
+    sql: str,
+    space_id: str | None,
+    interpretation: str = "",
+) -> dict[str, Any]:
+    """Learned-memory Fix on the serving warehouse, gated by that Space's grants."""
+    from dms_executor.demo_warehouse import SERVING_DIALECT, warehouse_path
+    from dms_executor.learned_memory import apply_fix
+
+    path = warehouse_path()
+    exe = Executor(cortex=None, warehouse_path=path)
+    try:
+        allowed = set(exe.grantable_tables(space_id=space_id))
+    finally:
+        exe.close()
+    return apply_fix(
+        answer_id=answer_id,
+        question=question,
+        intent=intent,
+        confirmer=confirmer,
+        sql=sql,
+        warehouse=path,
+        grantable=allowed,
+        dialect=SERVING_DIALECT,
+        interpretation=interpretation,
+        space_id=space_id,
+    )
+
+
 def grant_askback_action(**kwargs: Any) -> dict[str, Any]:
     """UX-GRANT-DATA-01 card action. The api reaches it here, not by module.
 
@@ -3161,6 +3202,10 @@ __all__ = [
     "create_restore_version",
     "create_save_guide",
     "create_start_session",
+    "LearnedMemoryDisabled",
+    "LearnedMemoryRefused",
+    "learned_confirm",
+    "learned_fix",
     "create_app_preview_html",
     "create_app_chain_answer_run",
     "create_app_chain_run",
