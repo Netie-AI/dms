@@ -16,6 +16,7 @@ from cortex_client.models import AskRequest, AskResponse, LedgerAppendRequest, L
 from cortex_contract.execution import Manifest, QueryResult
 from dms_core.ask_stream import bind_ask, finish_ask, wait_events
 from dms_executor import Executor
+from dms_executor.demo_pack import STOCK_BY_CATEGORY_Q
 from dms_executor.demo_warehouse import ensure_demo_warehouse
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.manifest import ManifestMinter, SessionAcl
@@ -23,6 +24,9 @@ from dms_executor.sell_profile import enabled, provider_calls, reset_provider_fi
 
 FINANCE = "cccccccc-cccc-cccc-cccc-cccccccccccc"
 SKU_Q = "How many SKUs do we have in inventory?"
+# GOLD-LEAK-01: SKU_Q is a graded question and was a pack phrase only because
+# the ask path read the scoring fixture. PACK_Q is an in-code base metric.
+PACK_Q = STOCK_BY_CATEGORY_Q
 GOOD_SQL = "SELECT COUNT(*) AS n FROM inventory"
 BAD_SQL = "SELECT nope FROM inventory"
 DROP_SQL = "DROP TABLE inventory"
@@ -150,12 +154,12 @@ def test_flag_accepts_only_the_digit_1(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_flag_off_matches_unset_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DMS_SELL_PROFILE", raising=False)
-    unset = _ask(tmp_path, _Spoof())
+    unset = _ask(tmp_path, _Spoof(), PACK_Q)
     assert unset["badge"] == "L1_GOVERNED_METRIC"
     assert "sell_profile" not in unset
     for token in ("0", "true", "yes", "on"):
         monkeypatch.setenv("DMS_SELL_PROFILE", token)
-        env = _ask(tmp_path, _Spoof())
+        env = _ask(tmp_path, _Spoof(), PACK_Q)
         assert_envelope_valid(env)
         assert env["badge"] == "L1_GOVERNED_METRIC"
         assert "sell_profile" not in env
@@ -328,7 +332,9 @@ def test_openvault_call_declares_the_tool_and_keeps_the_floor_slice(
     assert "model" not in body
     assert [tool["function"]["name"] for tool in body["tools"]] == ["execute_sql"]
     assert body["tool_choice"] == "auto"
-    assert sent[0]["timeout"] == 4.5
+    timeout = sent[0]["timeout"]
+    assert getattr(timeout, "read", timeout) == 4.5
+    assert sent[0]["headers"]["X-OpenVault-Max-Wait-S"] == "0"
 
 
 def test_sql_written_as_text_reaches_the_floor(

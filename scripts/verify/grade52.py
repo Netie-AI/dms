@@ -143,6 +143,20 @@ PACK_DIR = PACK_PATH.parent
 # The curated pack is the only one copy-only hides: the API image never holds tests/.
 CURATED_PACK_DIR = PACK_DIR
 CURATED_N = 52
+
+# Score-pack ids that main served from the fixture's oracle SQL until
+# GOLD-LEAK-01 (the ask path read this answer key). Scoring-side only: the
+# runtime package no longer names score ids. ``pack_gold_served_ids`` flags
+# these so an old capture that served gold is not read as earned.
+SCORE_PACK_EXACT_IDS: frozenset[str] = frozenset(
+    {
+        "cq_sku_count",
+        "cq_sales_top3_volume",
+        "cq_sku_count_by_category",
+        "cq_supplier_ranking",
+        "trap_categoty",
+    }
+)
 # ``--pack DIR`` (armed and envelopes only) grades an external pack, for
 # example a held-out split frozen outside this tree. None is the curated 52.
 EXTERNAL_PACK: Path | None = None
@@ -1664,8 +1678,6 @@ def pack_gold_served_ids(
 
     The mirror is the ``ops_`` rename of a ``cq_`` id. Synonym ids stay out.
     """
-    from dms_executor.demo_pack import SCORE_PACK_EXACT_IDS
-
     known = {str(item["id"]) for item in questions}
     found: set[str] = set()
     for qid in SCORE_PACK_EXACT_IDS:

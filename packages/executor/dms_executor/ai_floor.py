@@ -117,7 +117,11 @@ def _direct(reason: str) -> bool:
 
 
 def _sentence(reason: str) -> str:
+    from dms_core.ov_chat import CODE_BUSY, busy_text, retry_from_reason
+
     head = _head(reason)
+    if head == CODE_BUSY:
+        return busy_text(retry_from_reason(reason))
     if head in _GRANT_HEADS:
         return (
             "I can't answer this: the query reads a table this Space does "
@@ -715,6 +719,7 @@ def run_floor(
     flag is the digit 1. Off, this is main's harness.
     """
     from dms_core.ask_stream import note_stage
+    from dms_core.ov_chat import OvBusy, busy_reason
 
     from dms_executor.generative_ask import validate_compiled_sql
     from dms_executor.lake_registry import SERVING_ERRORS
@@ -974,6 +979,12 @@ def run_floor(
             break
         except OpenVaultTokenError:
             raise
+        except OvBusy as exc:
+            # DMS-OV-WAIT-01: busy stops the ask with its retry time. Another
+            # call now would only add load to a queue that is already full.
+            _lap("generate", tick)
+            note_stage("write", "failed")
+            return _stop(busy_reason(exc.retry_after_s))
         except Exception:
             payload = None
         _lap("generate", tick)

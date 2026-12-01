@@ -1526,15 +1526,23 @@ def health_pack_name() -> str:
     return health_pack_fields()["pack"]
 
 
-def _compile_deadline() -> float | None:
-    """Monotonic deadline from ``DMS_AO_COMPILE_DEADLINE_S``. Unset means no cap."""
+#: DMS-OV-WAIT-01: the AO compile route always has a total deadline. Unset
+#: or unreadable ``DMS_AO_COMPILE_DEADLINE_S`` is this many seconds, so a
+#: busy OpenVault can never hold the route open past it.
+DEFAULT_AO_COMPILE_DEADLINE_S = 300.0
+
+
+def _compile_deadline() -> float:
+    """Monotonic deadline from ``DMS_AO_COMPILE_DEADLINE_S``, else the default."""
     raw = os.environ.get("DMS_AO_COMPILE_DEADLINE_S", "").strip()
-    if not raw:
-        return None
-    try:
-        seconds = float(raw)
-    except ValueError:
-        return None
+    seconds = DEFAULT_AO_COMPILE_DEADLINE_S
+    if raw:
+        try:
+            seconds = float(raw)
+        except ValueError:
+            seconds = DEFAULT_AO_COMPILE_DEADLINE_S
+    if seconds != seconds or seconds in (float("inf"), float("-inf")):
+        seconds = DEFAULT_AO_COMPILE_DEADLINE_S
     if seconds <= 0:
         return time.monotonic()
     return time.monotonic() + seconds
@@ -1606,10 +1614,14 @@ def compile_ontology_proposal(
     """
     import duckdb
     from dms_core.control_plane.onto_data import store_proposal
+    from dms_core.ov_chat import bind_deadline, reset_deadline
 
     resilient = dms_executor.ao_compile_resilient()
     path = dms_executor.warehouse_path()
     conn = dms_executor.connect_serving(path) if path.is_file() else duckdb.connect()
+    deadline = _compile_deadline()
+    # Every OpenVault call in this compile waits and retries inside it.
+    deadline_token = bind_deadline(deadline)
     try:
         if not resilient:
             proposal = dms_executor.compile_source(conn)
@@ -1620,7 +1632,7 @@ def compile_ontology_proposal(
             proposal = dms_executor.compile_source(
                 conn,
                 tables=dms_executor.space_compile_tables(space),
-                deadline=_compile_deadline(),
+                deadline=deadline,
             )
     except HTTPException:
         raise
@@ -1633,6 +1645,7 @@ def compile_ontology_proposal(
         logger.error("ontology compile failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="ao_compile_failed") from None
     finally:
+        reset_deadline(deadline_token)
         conn.close()
     if proposal.status == "refused":
         return {
@@ -2547,6 +2560,27 @@ def skills_embedder(client: Any) -> Any:
     import dms_executor
 
     return dms_executor.openvault_embedder(client)
+
+
+class MlStudioBusy(RuntimeError):
+    """Every modelling slot is working. The route answers 429."""
+
+
+def ml_start(**kwargs: Any) -> dict[str, Any]:
+    """Start a modelling run. The flag, the grant check, and the fit live in the executor."""
+    import dms_executor
+
+    try:
+        return dms_executor.ml_start_run(**kwargs)
+    except dms_executor.MlRunBusy:
+        raise MlStudioBusy("ml_studio_busy") from None
+
+
+def ml_read(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
+    """The run, only for the actor and Space that started it."""
+    import dms_executor
+
+    return dms_executor.ml_read_run(run_id, actor=actor, space_id=space_id)
 
 
 def confirm_learned(

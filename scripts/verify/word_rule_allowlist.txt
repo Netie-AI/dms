@@ -1,7 +1,7 @@
 # Question-text rule sites. This file may only shrink.
 # Do not add a key. Remove a line when that site is deleted.
 # A moved statement may replace its line number. Columns: path:line, kind, qualname, snippet.
-packages/cortex_client/cortex_client/compute.py:1135	in	question_with_examples	sql in question	#1
+packages/cortex_client/cortex_client/compute.py:1154	in	question_with_examples	sql in question	#1
 packages/cortex_client/cortex_client/qualifiers.py:432	regex	_by_phrase_tokens	_BY_PHRASE_RE.search(qn)	#1
 packages/cortex_client/cortex_client/qualifiers.py:309	regex	_entity_hits	pat.finditer(qn)	#1
 packages/cortex_client/cortex_client/qualifiers.py:324	regex	_excluded_noun	_EXCL_TOP_RE.search(qn)	#1
@@ -79,8 +79,7 @@ packages/executor/dms_executor/demo_ask.py:242	regex	normalize_ask_question	_NO_
 packages/executor/dms_executor/demo_ask.py:246	regex	normalize_ask_question	_WITHOUT_EXCLUSION_DECLINE.search(q)	#1
 packages/executor/dms_executor/demo_ask.py:232	in	with_grounded_scope	t.lower() not in q.lower()	#1
 packages/executor/dms_executor/demo_ask.py:232	in	with_grounded_scope	t.split(".", 1)[-1].lower() not in q.lower()	#1
-packages/executor/dms_executor/demo_pack.py:600	in	is_curated_l0_without_pack_metric	n in curated_l0_question_norms()	#1
-packages/executor/dms_executor/demo_pack.py:436	in	is_uncertified_paraphrase	qn in _UNCERTIFIED_PARAPHRASE	#1
+packages/executor/dms_executor/demo_pack.py:303	in	is_uncertified_paraphrase	qn in _UNCERTIFIED_PARAPHRASE	#1
 packages/executor/dms_executor/envelope.py:859	regex	_forecast_history_pad	_FORECAST_ASK.search(question or "")	#1
 packages/executor/dms_executor/envelope.py:643	regex	_negated_concepts	_NEGATION_MARK.finditer(question)	#1
 packages/executor/dms_executor/envelope.py:647	regex	_negated_concepts	_WORD.finditer(tail)	#1
