@@ -2475,6 +2475,7 @@ def _prepare_flag_off() -> None:
     os.environ.pop("DMS_ASK_CLARIFY", None)
     os.environ.pop("DMS_CLOOP_B", None)
     os.environ.pop("DMS_AI_FIRST", None)
+    os.environ.pop("DMS_SELL_PROFILE", None)
     os.environ.pop("DMS_AI_FLOOR", None)
     os.environ["DMS_DEMO_FALLBACK"] = "0"
     _scrub_credentials()
@@ -2521,11 +2522,14 @@ def _resolve_mode(mode: str | None) -> str:
     return str(mode)
 
 
-def replay_executing(*, ai_first: bool = False, ai_floor: bool = False) -> list[dict[str, Any]]:
+def replay_executing(
+    *, ai_first: bool = False, ai_floor: bool = False, sell_profile: bool = False
+) -> list[dict[str, Any]]:
     """Same capture, but submit executes the SQL it is given.
 
     ``ai_first`` sets ``DMS_AI_FIRST`` after the flag-off scrub. ``ai_floor``
-    sets ``DMS_AI_FLOOR`` to the digit 1. The default stays off, which is the
+    sets ``DMS_AI_FLOOR`` to the digit 1. ``sell_profile`` sets
+    ``DMS_SELL_PROFILE`` the same way. The default stays off, which is the
     number of record. The flag is cleared before return so a later in-process
     grade stays off.
     """
@@ -2534,6 +2538,8 @@ def replay_executing(*, ai_first: bool = False, ai_floor: bool = False) -> list[
         os.environ["DMS_AI_FIRST"] = "1"
     if ai_floor:
         os.environ["DMS_AI_FLOOR"] = "1"
+    if sell_profile:
+        os.environ["DMS_SELL_PROFILE"] = "1"
     from cortex_client.models import (
         AskRequest,
         AskResponse,
@@ -2667,6 +2673,8 @@ def replay_executing(*, ai_first: bool = False, ai_floor: bool = False) -> list[
         os.environ.pop("DMS_AI_FIRST", None)
     if ai_floor:
         os.environ.pop("DMS_AI_FLOOR", None)
+    if sell_profile:
+        os.environ.pop("DMS_SELL_PROFILE", None)
     return rows
 
 
@@ -3870,17 +3878,22 @@ def _print_floor_latency(rows: Sequence[Mapping[str, Any]]) -> None:
 
 
 def grade_main(
-    mode: str | None = None, *, ai_first: bool = False, ai_floor: bool = False
+    mode: str | None = None,
+    *,
+    ai_first: bool = False,
+    ai_floor: bool = False,
+    sell_profile: bool = False,
 ) -> dict[str, Any]:
     """In-repo proof: exec-SQL stub. Default flags off.
 
     ``ai_first`` turns ``DMS_AI_FIRST`` on for this replay only.
     ``ai_floor`` turns ``DMS_AI_FLOOR`` on for this replay only.
+    ``sell_profile`` turns ``DMS_SELL_PROFILE`` on for this replay only.
     """
     chosen = MODE_STUB_EXEC if mode is None else _resolve_mode(mode)
     if chosen != MODE_STUB_EXEC:
         raise SystemExit("grade52: --main grades the exec-SQL stub as stub-exec")
-    rows = replay_executing(ai_first=ai_first, ai_floor=ai_floor)
+    rows = replay_executing(ai_first=ai_first, ai_floor=ai_floor, sell_profile=sell_profile)
     if ai_floor:
         _print_floor_latency(rows)
     return grade_loaded(rows, mode=MODE_STUB_EXEC, dms_sha=product_sha())
@@ -4892,6 +4905,11 @@ def main(argv: list[str] | None = None) -> int:
         help="with --main, set DMS_AI_FLOOR=1 for the stub replay",
     )
     parser.add_argument(
+        "--sell-profile",
+        action="store_true",
+        help="with --main, set DMS_SELL_PROFILE=1 for the stub replay",
+    )
+    parser.add_argument(
         "--ai-first-also",
         action="append",
         choices=AI_FIRST_HELD_FLAGS,
@@ -4953,6 +4971,10 @@ def main(argv: list[str] | None = None) -> int:
             "grade52: --ai-first is the stub switch for --main or the profile for --armed; "
             "a capture names its own profile"
         )
+    if args.sell_profile and not args.main:
+        raise SystemExit("grade52: --sell-profile is the stub switch for --main")
+    if args.sell_profile and args.ai_first:
+        raise SystemExit("grade52: --sell-profile does not combine with --ai-first")
     profile = PROFILE_AI_FIRST if args.ai_first and args.armed else None
     if (args.ai_first_also or args.runs is not None) and profile is None:
         raise SystemExit("grade52: --ai-first-also and --runs are for --armed --ai-first")
@@ -4985,7 +5007,11 @@ def main(argv: list[str] | None = None) -> int:
             args.layout or "copy-only", all_flags=bool(args.all_flags), baseline=baseline
         )
     elif args.main:
-        grade_main(ai_first=bool(args.ai_first), ai_floor=bool(args.ai_floor))
+        grade_main(
+            ai_first=bool(args.ai_first),
+            ai_floor=bool(args.ai_floor),
+            sell_profile=bool(args.sell_profile),
+        )
     if args.gate and report is not None and _yes_pass(report):
         return ai_first_gate(report)
     if args.gate and report is not None:
