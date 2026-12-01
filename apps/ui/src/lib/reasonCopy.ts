@@ -68,6 +68,8 @@ export const REASON_COPY: Record<string, string> = {
   join_unconfirmed:
     "That join is not confirmed for this Space, so no figure was given until you say yes.",
   judge_refused: "A required check did not pass, so no figure was given.",
+  judge_unavailable: "The answer check could not run, so no figure was given.",
+  judge_unparseable: "The answer check gave no usable verdict, so no figure was given.",
   ladder_exhausted: "The attempts to answer are used up, so no figure was given.",
   loop_exhausted: "The attempts to repair the query are used up, so no figure was given.",
   measure_drift:
@@ -103,6 +105,7 @@ export const REASON_COPY: Record<string, string> = {
   predictive: "History is not a forecast, so no figure was given.",
   projection_mismatch:
     "The result has a column the question did not ask to see, so no figure was given until you confirm it.",
+  qualifier_ai: "The answer check asked about the meaning first, so no figure was given.",
   query_sql_empty: "No query was produced, so no figure was given.",
   rank_window_entity_mismatch:
     "The ranking does not match the thing being counted, so no figure was given.",
