@@ -33,6 +33,15 @@ class SpaceCreate(BaseModel):
 
 @router.get("")
 def list_spaces(store: SpaceStoreDep, binding: StoreBindingDep) -> dict[str, Any]:
+    rows = list(store.list_spaces())
+    from dms_core.scim import enabled as scim_on
+
+    if scim_on():
+        from dms_api.scim_apply import granted_spaces
+
+        grant = granted_spaces()
+        if grant is not None:
+            rows = [row for row in rows if row.id in set(grant)]
     spaces = [
         SpaceOut(
             id=s.id,
@@ -40,7 +49,7 @@ def list_spaces(store: SpaceStoreDep, binding: StoreBindingDep) -> dict[str, Any
             source_count=s.source_count,
             member_count=s.member_count,
         ).model_dump()
-        for s in store.list_spaces()
+        for s in rows
     ]
     return {
         "spaces": spaces,

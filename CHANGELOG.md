@@ -25,6 +25,18 @@ Append-only. Never edited, only added to. Newest first.
 - **CI.** Every PR runs the recorded offline slice and uploads `generality.json` and `generality.md`. The full packs are a `workflow_dispatch` job with a hard budget cap. `DMS_GENERALITY` defaults off. The slice is not a DMS measurement. Not PASS.
 
 
+## 2026-12-01 - SCIM-01: a space grant is enforced, not only listed
+
+- **Bug.** A mapped space grant only filtered `GET /v1/spaces`. A person limited to one Space could still ask, ingest, or connect on any other Space by sending its id.
+- **Fix.** With `DMS_SCIM=1`, an app-wide dependency refuses a request from a signed-in person whose grant does not include a Space the request names (path, query, JSON `space_id` or `space_ids`, or form `space_id`) with 403 `space_not_granted`, before the route runs. The message does not echo the id. No grant means no restriction. Off, the dependency returns at once.
+- **Tests.** `test_space_grant_is_enforced_on_ask` through `POST /v1/chat/ask`: another Space is 403 and the answer is never built; the granted Space answers; an admin with no grant is unrestricted.
+
+## 2026-12-01 - SCIM-01: SCIM needs SSO, and only a signed-in manager holds the bearer
+
+- **Start.** `DMS_SCIM=1` with `DMS_SSO` not the digit 1 refuses to start with `scim_requires_sso`, naming both variables. SCIM provisions SSO users and has no meaning without SSO.
+- **Admin.** `/v1/scim/admin/*` (token issue and status, maps, audit, users) refuses any caller that is not a signed-in person with 403 `scim_admin_requires_signin`. Before this, with SSO off every caller was the deployment actor (role steward, a manager), and with SSO on the service bearer was too, so either could rotate and read the directory bearer.
+- **Features.** `GET /v1/features` has `scim`. The Directory sync panel does not call `/v1/scim/admin/maps` while it is false.
+- **Tests.** `tests/test_scim_01.py` signs in an admin by default. New: SCIM without SSO refuses to start; no session is 401; the service bearer gets 403 on token issue, token status, and map save, and no token is stored. Flag-off routes are unchanged.
 
 ## 2026-12-01 - ANSWER-NUMBER-TEXT-01: a served answer reads 166061, not 166061.0
 
@@ -195,6 +207,18 @@ Append-only. Never edited, only added to. Newest first.
 - **Budget tail.** With `DMS_SCALE_BUDGET` on, a model leg stops 2s plus the serving-lease reserve (0.55s) before the ask deadline. The suggestion call can still use the time that remains. `DMS_DEADLINE_ADAPTIVE` leaves the leg timeout alone.
 - **Index.** A text column's distinct count is `approx_count_distinct`. A column that might still fit the cap is confirmed by an exact read of at most 501 values. A wide column is not hashed in full.
 - **Smoke.** `scripts/verify/scale_smoke.py` times governed asks on a scratch DuckDB. CI runs it at 2000 rows. It does not open the demo warehouse.
+## 2026-11-28 - SCIM-01: Alembic head is 0016_scim
+
+- **Chain.** `0016_scim` revises `0015_cubes`. The single-head check stays. Renumbered on the 2026-12-01 rebases after FEAT-PIPELINE-STEP-01 landed `0014_webhooks` and FEAT-METRIC-CUBE-01 landed `0015_cubes`.
+
+## 2026-11-28 - SCIM-01: directory provisioning behind DMS_SCIM
+
+- **Flag.** `DMS_SCIM` defaults off. Only the exact digit 1 turns it on. `true`, `yes`, `on`, and a padded ` 1 ` stay off. Off, `/scim/v2` is not mounted and the space list is unchanged.
+- **Protocol.** `/scim/v2` serves ServiceProviderConfig, ResourceTypes, Schemas, Users, and Groups. PATCH op names are case-insensitive. Pagination uses startIndex and count. Enterprise User carries department and manager. DELETE sets `active` false and leaves the row so a later GET still returns it.
+- **Auth.** A manager issues a per-tenant bearer. OpenVault stores the secret. DMS stores the sha256 and the cred_ref. The token is not logged. Rotation replaces the hash. The protocol path is rate limited. Writes call `compliance_gate` and fail closed.
+- **Mapping.** A manager saves department or group name to role, budget, and space grants in the Directory sync panel. Match is exact, ignoring case. The lowest priority number wins. A new hire in a mapped department gets that role. A leaver loses their sessions on the same call. Every provisioning event is audited.
+- **Stub 52.** Not remeasured. The ask path is unchanged when the flag is off. Armed grade52 and pack H were not run. Not PASS. SAML 2.0 stays parked (#634).
+
 ## 2026-11-28 - DMS-GOV-01: manager governance console behind DMS_GOV_CONSOLE
 
 - **Flag.** `DMS_GOV_CONSOLE` defaults off. Only the exact digit 1 turns it on. `true`, `yes`, `on`, and a padded ` 1 ` stay off. Off, `/v1/gov` is not mounted and the ask, ingest, and connect handlers return the same result they returned before.

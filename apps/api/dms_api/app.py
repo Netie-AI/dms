@@ -14,10 +14,12 @@ from dms_core.control_plane.ask_audit import (
     PostgresAskAuditStore,
 )
 from dms_core.governance import enabled as gov_enabled
+from dms_core.scim import ScimRequiresSso
+from dms_core.scim import enabled as scim_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from dms_core.skills.flag import enabled as skills_enabled
 from dms_core.skills.web_insight import enabled as web_insight_enabled
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -196,16 +198,31 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         cortex.close()
 
 
+async def _scim_space_grant(request: Request) -> None:
+    """SCIM-01. Off, a no-op. On, a request naming a Space outside the signed-in
+    person's directory grant is 403 ``space_not_granted`` before any route runs."""
+    if not scim_enabled():
+        return
+    from dms_api.scim_apply import require_space_grant
+
+    await require_space_grant(request)
+
+
 def create_app() -> FastAPI:
     from dms_core.harness_sec import install_redaction
 
     install_redaction()
+    # SCIM-01. SCIM provisions SSO users. On without SSO, refuse to start
+    # rather than serve a directory API that no signed-in manager controls.
+    if scim_enabled() and not sso_enabled():
+        raise ScimRequiresSso()
     settings = get_settings()
     app = FastAPI(
         title="DMS API",
         version="0.1.0",
         description="DMS consumer app — Cortex via HTTP only (cortex-contract major 1)",
         lifespan=lifespan,
+        dependencies=[Depends(_scim_space_grant)],
     )
     app.state.space_store = DemoSpaceStore.seeded()
     app.state.ask_audit_store = InMemoryAskAuditStore()
@@ -313,6 +330,14 @@ def create_app() -> FastAPI:
         app.include_router(gov.router)
     if webhooks.enabled():
         app.include_router(webhooks.router)
+    if scim_enabled():
+        from dms_core.scim.store import get_store
+
+        from dms_api.routes import scim
+
+        get_store().bind(settings.database_url, settings.dms_tenant_id)
+        app.include_router(scim.router)
+        app.include_router(scim.admin)
     return app
 
 
