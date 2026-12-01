@@ -207,7 +207,7 @@ def test_verified_run_id_matches_ledger_and_submit_wins_over_bind(
 ) -> None:
     warehouse = tmp_path / "vq.duckdb"
     register_verified_query(
-        space_id=FINANCE, question=VQ_QUESTION, sql=VQ_SQL, path=warehouse
+        space_id=FINANCE, question=VQ_QUESTION, sql=VQ_SQL, path=warehouse, dialect="duckdb"
     )
     present, led_present, cortex = _live(
         minter,
@@ -280,8 +280,8 @@ def test_generative_run_id_matches_ledger_and_submit_wins_over_bind(
         return env
 
     present = _ask()
-    assert present["route"] == "generated"
-    assert present["badge"] == "L2_VALIDATED"
+    assert present["route"] == "generated", (present.get("text"), present.get("assumptions"))
+    assert present["badge"] == "L2_VALIDATED", (present.get("text"), present.get("abstain_reason"), present.get("assumptions"))
     led_present = str(cortex.appends[-1].payload.get("run_id") or "")
     _assert_submit_wins(present, led_present, cortex)
 
