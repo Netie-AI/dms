@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - MEASURE-ARMED-01 (part c): ablate dispatches the FDE pack (#638, #647)
+
+- **What.** Scripts and tests only. `ablate.py --packs fde` reads the 90 questions from every `tests/fde_scenarios/*/questions.yaml` (a repeated id refuses), checks them against the eval exclusion file like the 52, and runs each arm through `foreign_armed.py --pack fde` instead of grade52. The `ai-first` arm is a grade52 profile and is refused for `fde` before any run.
+- **Why.** Lets one driver run the curated 52 and the FDE 90 with the same arms, repeats and budget.
+- **Tests (local, Windows).** `test_ablate.py` (4 new) and `test_foreign_armed.py`: 32 passed. ruff clean. No live run here.
+
 ## 2026-12-02 - MEASURE-ARMED-01 (part b): FDE pack on the armed path (#638, #647)
 
 - **What.** Scripts and tests only. `scripts/verify/foreign_armed.py --pack fde` runs the in-repo `fde_scenarios` 90 (80 answerable / 5 clarify / 5 refuse) through the real in-process ask path, the same way `grade52 --armed` does. It writes grade52's own artifacts (`grade52.armed.jsonl` with `{id, env, served, timings}`, and `grade52.json` with `cases[{id, bucket, abstain_code}]`), so `gate_cost join` and `ablate` read them unchanged.
