@@ -302,12 +302,12 @@ def ask_headers(
 
 
 # ------------------------------------------------------------------ leave gate
-def egress_gate_enabled() -> bool:
+def leave_check_enabled() -> bool:
     """True only when ``DMS_EGRESS_GATE`` is the digit 1."""
     return os.environ.get(EGRESS_FLAG, "").strip() == "1"
 
 
-def _gate_why(reasons: Any) -> str:
+def _leave_why(reasons: Any) -> str:
     text = " ".join(str(r) for r in reasons) if isinstance(reasons, list) else ""
     lowered = text.lower()
     if "sealed" in lowered:
@@ -333,7 +333,7 @@ def require_leave(
     """
     if not isinstance(egress, Egress):
         raise TypeError("egress_declaration_required")
-    if egress.local or not egress_gate_enabled():
+    if egress.local or not leave_check_enabled():
         return
     base = base_url(default_base)
     if not base:
@@ -364,7 +364,7 @@ def require_leave(
     if isinstance(data, dict) and data.get("allowed") is True:
         return
     reasons = data.get("reasons") if isinstance(data, dict) else None
-    raise EgressDenied(_gate_why(reasons))
+    raise EgressDenied(_leave_why(reasons))
 
 
 # ------------------------------------------------------------------ the call
@@ -580,7 +580,7 @@ __all__ = [
     "MAX_WAIT_HEADER",
     "OvBudgetStop",
     "Sends",
-    "egress_gate_enabled",
+    "leave_check_enabled",
     "is_egress_denied",
     "require_leave",
     "OvBusy",
