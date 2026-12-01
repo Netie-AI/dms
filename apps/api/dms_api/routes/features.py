@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 
+from dms_core.control_plane.action_types import actions_enabled
 from dms_core.control_plane.ready_flow import guide_enabled
 from dms_core.governance import enabled as gov_enabled
 from dms_core.signing.flag import enabled as sign_enabled
@@ -32,4 +33,5 @@ def read_features() -> dict[str, bool]:
         "sign": sign_enabled(),
         "insight_proof": _digit(_INSIGHT_PROOF),
         "gov_console": gov_enabled(),
+        "actions": actions_enabled(),
     }

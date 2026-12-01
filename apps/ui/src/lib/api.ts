@@ -7,6 +7,7 @@ import type {
   LibrarySource,
   OntologyBundle,
   RunsBody,
+  SpaceOntologyBody,
   SpaceSummary,
   TrustRunDetailItem,
   TrustSummary,
@@ -323,6 +324,14 @@ export async function fetchOntology(
 ): Promise<OntologyBundle> {
   const body = await getJson<OntologyReadBody>(ontologyReadPath("", spaceId), signal);
   return ontologyBundle(body);
+}
+
+/** Read-only. The derive route is a mutation and is never called from the UI. */
+export function fetchSpaceOntology(
+  spaceId: string,
+  signal?: AbortSignal,
+): Promise<SpaceOntologyBody> {
+  return getJson<SpaceOntologyBody>(`/v1/spaces/${encodeURIComponent(spaceId)}/ontology`, signal);
 }
 
 /* ── Trust ──────────────────────────────────────────────────────────────── */
