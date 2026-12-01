@@ -20,6 +20,7 @@ from dms_core.ask import AskServiceError, ExecutedTrace, GroundingRefused
 from dms_core.ports import ServingEnginePort
 
 from dms_executor import action_keys as action_keys
+from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, for wiring
 from dms_executor import executed_trace
 from dms_executor import feedback_loop as feedback_loop
 from dms_executor.abstain import (
@@ -35,6 +36,9 @@ from dms_executor.acl import (
     resolve_session_acl,
 )
 from dms_executor.ao_compile import ao_compile_resilient, compile_source, space_compile_tables
+from dms_executor.auto_onto import after_landing as auto_onto_after_landing
+from dms_executor.auto_onto import job as auto_onto_job
+from dms_executor.auto_onto import latest_job as auto_onto_latest_job
 from dms_executor.batch_ingest import ingest_batch
 from dms_executor.bronze import (
     IngestReceipt,
@@ -2216,6 +2220,11 @@ class Executor:
             dialect=self.dialect or SERVING_DIALECT,
             ask=_ask,
         )
+        if picked.reading is not None:
+            return self._run_specific_reading(
+                picked.reading,
+                answer_text="The reading you picked ran.",
+            )
         if picked.ran is not None:
             return picked.ran
         if picked.envelope is not None:
@@ -2307,8 +2316,10 @@ class Executor:
             )
         return offered
 
-    def _run_specific_reading(self, pending: dict[str, Any]) -> dict[str, Any]:
-        """Yes runs the reading SQL. The asked question is what gets stored."""
+    def _run_specific_reading(
+        self, pending: dict[str, Any], *, answer_text: str | None = None
+    ) -> dict[str, Any]:
+        """Yes, or a pick, runs the reading SQL. The asked question is what gets stored."""
         from datetime import UTC, datetime
 
         from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
@@ -2382,7 +2393,7 @@ class Executor:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
             answer_id="ans_askback_specific_yes",
-            text="The confirmed reading ran.",
+            text=answer_text or "The confirmed reading ran.",
             badge="L2_VALIDATED",
             abstained=False,
             rows=rows,
@@ -3193,6 +3204,9 @@ __all__ = [
     "fde_advise",
     "fde_measure_facts",
     "propose_space_ontology",
+    "auto_onto_after_landing",
+    "auto_onto_job",
+    "auto_onto_latest_job",
     "space_compile_tables",
     "connect_serving",
     "warehouse_path",
