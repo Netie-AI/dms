@@ -124,39 +124,40 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 02:08 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 02:59 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `1002678d` feat(catalog): ESTATE-CATALOG-01 one catalog over every source, model-proposed clusters, steward con
+main: `463e98fe` feat(onto): one ontology view on the ask path, and a steward confirms a new version (ONTO-STORE-01) 
 
-open PRs: 30 (cap 60)
+open PRs: 31 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #738 | n | `a7b7f1db` | - | 2 ok, 7 running | fix(onto): a pii mark approved in one Space guards every Space (F-TBD-56) |
-| #737 | n | `5d567186` | - | 7 ok, 2 running | feat(attr): every generate leg names its model or says why it cannot (SERVED-ATT |
-| #736 | y | `c5628381` | - | 10 ok, 3 running | fix(executor): a parenthesised UNION is a read, plus the SAFE-01 corpus as tests |
-| #735 | n | `cd03cb12` | - | 5 ok, 4 running | feat(ask): a judge's readings become the pick card (offer_readings, ASKBACK-PICK |
-| #734 | n | `b4f5e49a` | - | 13 ok, 1 running | fix(ui): the seven UI P0s in one merge (#721 #722 #723 #724 #727 #729 #733) |
+| #742 | n | `1a916edc` | - | 6 ok, 7 running | fix(qualifier-ai): a judge ask-back always names why (JUDGE-REASON-01) |
+| #741 | n | `689869c8` | - | 10 ok, 3 running | feat(profile): PROFILE-CARD-01 (a) typed profile card per Space lake, flag off ( |
+| #740 | n | `66e0fff2` | - | 12 ok, 1 running | fix(schema-context): an ingest prewarm no longer displaces the index the ask bui |
+| #739 | n | `40805ecb` | tier:fast | 12 ok, 1 running | handoff: state refresh |
+| #738 | n | `5c2ceea4` | - | 1 ok, 8 running | fix(onto): a pii mark approved in one Space guards every Space (F-TBD-56) |
+| #737 | n | `be486503` | - | 4 ok, 5 running | feat(attr): every generate leg names its model or says why it cannot (SERVED-ATT |
+| #736 | y | `ffabe291` | - | 12 ok, 1 running | fix(executor): a parenthesised UNION is a read, plus the SAFE-01 corpus as tests |
+| #735 | n | `577292fb` | - | 10 ok, 3 running | feat(ask): a judge's readings become the pick card (offer_readings, ASKBACK-PICK |
+| #734 | n | `5d4fa03d` | - | 11 ok, 2 running | fix(ui): the seven UI P0s in one merge (#721 #722 #723 #724 #727 #729 #733) |
 | #733 | y | `45e8fd33` | - | 14 ok | fix(ui): Library P0s: a failed tree load or a scope refusal says so in words |
-| #730 | n | `e69e880b` | tier:fast | 5 ok, 8 running | feat(verify): MEASURE-ARMED-01 FDE pack on the armed path, in grade52's artifact |
+| #730 | n | `e69e880b` | tier:fast | 18 ok | feat(verify): MEASURE-ARMED-01 FDE pack on the armed path, in grade52's artifact |
 | #729 | n | `eeecc3ef` | - | 13 ok, 1 FAIL | fix(ui): Runs stops promising chat questions it never records (P0) |
-| #728 | n | `e1d92500` | - | 6 ok, 3 running | feat(onto): one ontology view on the ask path, and a steward confirms a new vers |
 | #727 | n | `33d9bcf9` | - | 14 ok | fix(ui): Audit P0s: a refused or failed record is not 'no entries'; Check the re |
-| #726 | n | `26e31beb` | - | 9 ok, 4 running | feat(ask): ask-back readings are buttons; only the picked reading's stored SQL r |
 | #724 | n | `799de20b` | - | 14 ok | fix(ui): Spaces P0s: a new Space appears at once, one failed lookup does not hid |
 | #723 | n | `dae6a863` | - | 12 ok, 2 FAIL | fix(ui): Insights P0s: replay shows its outcome, a failed pin list is not 'No pi |
 | #722 | n | `a87d5513` | - | 13 ok, 1 FAIL | fix(ui): Connect lands on the connector; demo starter questions only on demo dat |
 | #721 | n | `89a2046f` | - | 14 ok | fix(ui): Sign says it signs only the typed title (P0) |
-| #720 | n | `fca77609` | tier:fast | 2 ok, 7 running | feat(verify): MEASURE-ARMED-01 harness - profile arms, repeats, fail-closed eval |
-| #716 | n | `ddf9d965` | tier:full | 10 ok, 3 running | FEEDBACK-LEARN-01: eval questions never see their own saved example; a broken ex |
-| #715 | y | `90084131` | - | 1 ok, 8 running | fix(answer): masking never changes a rendered figure (FIG-FIDELITY-01, Refs #508 |
-| #714 | y | `918a126c` | - | 12 ok, 1 running | fix(ask): a total the query multiplied is refused, not served (TOTAL-GUARD-01, R |
-| #713 | y | `452fb4cd` | tier:full | 8 ok, 5 running | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
-| #712 | n | `aa9d0cbd` | tier:full | 8 ok, 5 running | CHEAP-PATH-01: take the cheapest rung that is sufficient and proven |
-| #711 | n | `e29d21f3` | tier:full | 8 ok, 5 running | SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before an |
-| #691 | y | `fe62dc22` | tier:full | 10 ok, 3 running | DMS-CREATE-01: the draft judge traces figures in Chinese text |
+| #720 | n | `fca77609` | tier:fast | 14 ok | feat(verify): MEASURE-ARMED-01 harness - profile arms, repeats, fail-closed eval |
+| #716 | n | `dc6193ff` | tier:full | 8 ok, 5 running | FEEDBACK-LEARN-01: eval questions never see their own saved example; a broken ex |
+| #715 | y | `90084131` | - | 14 ok | fix(answer): masking never changes a rendered figure (FIG-FIDELITY-01, Refs #508 |
+| #714 | y | `918a126c` | - | 14 ok | fix(ask): a total the query multiplied is refused, not served (TOTAL-GUARD-01, R |
+| #713 | y | `452fb4cd` | tier:full | 12 ok, 2 FAIL | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
+| #712 | n | `159d9d3b` | tier:full | 1 ok, 8 running | CHEAP-PATH-01: take the cheapest rung that is sufficient and proven |
+| #711 | n | `2c7d0a97` | tier:full | 10 ok, 3 running | SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before an |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
@@ -176,10 +177,11 @@ open PRs: 0 (cap 60)
 
 main: `7c5a6c98` feat(guard): require credential on every GET outside an allowlist (READY-02) (#196)
 
-open PRs: 2 (cap 60)
+open PRs: 3 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
+| #210 | n | `ee5e5098` | - | 12 ok | fix(mesh): a handshake cannot change the URL OpenVault advertises (#189) |
 | #171 | y | `c5619981` | - | 3 ok, 1 FAIL | DRAFT (founder decision): superapp planner |
 | #99 | y | `cf2383ed` | tier:full | no checks | Fork OmniRoute and Openship into OpenVault as FreeRoute and FreeBuild (DR-0018) |
 
