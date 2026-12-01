@@ -393,7 +393,7 @@ def _connect_error(cfg: SourceConfig, exc: BaseException) -> SourceConnectionErr
     if _tls_failure(exc) and tls_mode(cfg) == "verified":
         return SourceConnectionError(
             f"could not connect to {cfg.describe()}: TLS verification failed. "
-            "Install a certificate the server's name verifies against, or land with "
+            "Give the server a certificate its name verifies against, or land with "
             "trust_server_certificate (encrypted, unverified) or encrypt off "
             "(not required); the receipt names the mode either way"
         )
