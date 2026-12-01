@@ -9,8 +9,11 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+from dms_executor.abstain import build_abstain
+from dms_executor.demo_grants import is_demo_space
 from dms_executor.demo_warehouse import (
     DEMO_TABLES,
+    DEMO_WAREHOUSE_ORIGIN,
     execute_sql,
     stamp_engine_clock,
     total_outbound_revenue,
@@ -33,7 +36,7 @@ _SOURCES = [
         "kind": "sql",
         "row_count": 10,
         "contribution": 1.0,
-        "origin_uri": "duckdb://dms_demo/transactions",
+        "origin_uri": f"{DEMO_WAREHOUSE_ORIGIN}transactions",
     },
     {
         "ref_id": "ref_loc",
@@ -41,7 +44,7 @@ _SOURCES = [
         "kind": "sql",
         "row_count": 3,
         "contribution": 0.0,
-        "origin_uri": "duckdb://dms_demo/locations",
+        "origin_uri": f"{DEMO_WAREHOUSE_ORIGIN}locations",
     },
 ]
 
@@ -92,7 +95,66 @@ _PREDICTIVE = re.compile(
 )
 
 
+def _rules_off() -> bool:
+    """Digit 1 only. Unset, ``0``, and ``true`` leave the regex router in place."""
+    return __import__("dms_executor.rules_legacy", fromlist=["rules_off_lane"]).rules_off_lane()
+
+
+RULES_OFF_CODE = "rules_off"
+
+
+def is_rules_off_envelope(env: dict[str, Any] | None) -> bool:
+    """True when this envelope is the router hold, not a served answer."""
+    if not isinstance(env, dict):
+        return False
+    if env.get("reason_code") == RULES_OFF_CODE:
+        return True
+    block = env.get("reconfirm")
+    return isinstance(block, dict) and block.get("reason_code") == RULES_OFF_CODE
+
+
+def rules_off_envelope(question: str, *, space_id: str | None) -> dict[str, Any]:
+    """The question-word router did not decide. Ask back. Do not serve a number.
+
+    A caller that still has a model client takes the AI path instead of
+    serving this card.
+    """
+    text = (
+        "I am not answering that from the question-word router. "
+        "Ask again so the model can write the query."
+    )
+    env = build_abstain(
+        reason=RULES_OFF_CODE,
+        question=question,
+        stage="demo",
+        abstain_reason=RULES_OFF_CODE,
+        answer_id="ans_rules_off",
+        text=text,
+        values=[],
+        assumptions=["rules_off: the question-word router did not decide"],
+        space_id=space_id,
+        contributing_sources=[],
+        rows=[],
+        ask_mode="live",
+        as_of=_as_of(),
+        route="abstain",
+    )
+    env["reason_code"] = RULES_OFF_CODE
+    env["reconfirm"] = {
+        "reason_code": RULES_OFF_CODE,
+        "why": RULES_OFF_CODE,
+        "suggested_question": question,
+        "closest_question": question,
+    }
+    stamp_engine_clock(env)
+    assert_envelope_valid(env)
+    return env
+
+
 def _is_predictive(question: str) -> bool:
+    # Flag on: the predictive regex does not decide. The ask falls through.
+    if _rules_off():
+        return False
     return bool(_PREDICTIVE.search(question or ""))
 
 
@@ -278,8 +340,23 @@ def _rank_window(question: str) -> tuple[int, int] | None:
     return start, end
 
 
-def answer_demo_question(question: str, *, space_id: str | None = None) -> dict[str, Any]:
-    """Return UI answer envelope from DuckDB. Badge is always L2 or ABSTAIN."""
+def answer_demo_question(
+    question: str, *, space_id: str | None = None
+) -> dict[str, Any] | None:
+    """Return a UI answer envelope from DuckDB. Badge is L2 or ABSTAIN.
+
+    ``DMS_RULES_OFF=1`` on a demo Space returns the rules_off ask-back. The
+    regex router does not decide. A caller with a model client takes the AI
+    path instead of serving that card.
+
+    A customer Space returns None. Demo SQL is not its data. The caller
+    continues on that Space's own granted sources, and asks back only when
+    nothing is granted.
+    """
+    if not is_demo_space(space_id):
+        return None
+    if _rules_off():
+        return rules_off_envelope(question, space_id=space_id)
     q = question.lower().strip()
 
     # Mirror Cortex live path, ahead of every keyword match: a predictive ask must
@@ -508,7 +585,7 @@ def _capacity(*, space_id: str | None) -> dict[str, Any]:
                 "kind": "sql",
                 "row_count": len(rows),
                 "contribution": 1.0,
-                "origin_uri": "duckdb://dms_demo/locations",
+                "origin_uri": f"{DEMO_WAREHOUSE_ORIGIN}locations",
             }
         ],
         rows=[
@@ -611,7 +688,7 @@ def _active_alerts(*, space_id: str | None) -> dict[str, Any]:
                 "kind": "sql",
                 "row_count": len(rows),
                 "contribution": 1.0,
-                "origin_uri": "duckdb://dms_demo/alerts",
+                "origin_uri": f"{DEMO_WAREHOUSE_ORIGIN}alerts",
             }
         ],
         rows=[
@@ -633,7 +710,9 @@ def _abstain(
     text: str | None = None,
     assumptions: list[str] | None = None,
 ) -> dict[str, Any]:
-    return _pack(
+    env = build_abstain(
+        reason="abstain",
+        stage="demo",
         answer_id=answer_id,
         text=text
         or (
@@ -641,13 +720,61 @@ def _abstain(
             "Try one of the suggested questions."
         ),
         values=[],
-        badge="ABSTAIN",
-        abstained=True,
         assumptions=assumptions or ["demo router abstained — 0 confidently wrong"],
         space_id=space_id,
         contributing_sources=[],
         rows=[],
+        ask_mode="demo",
+        as_of=_as_of(),
+        suggestions=SUGGESTIONS,
     )
+    stamp_engine_clock(env)
+    assert_envelope_valid(env)
+    return env
+
+
+def customer_scope_askback(
+    question: str,
+    *,
+    space_id: str | None,
+    missing: str,
+) -> dict[str, Any]:
+    """Ask back when a customer Space has no granted source that can answer.
+
+    The demo lanes already did not run. This names the missing grant. It does
+    not read the question for a table, and it does not serve a demo figure.
+    """
+    gap = missing.strip() or "a granted table"
+    text = (
+        f"This Space cannot answer from its own data yet: {gap}. "
+        "Grant that source, then ask again."
+    )
+    env = build_abstain(
+        reason="demo_scope",
+        question=question,
+        stage="demo_scope",
+        abstain_reason="demo_scope",
+        answer_id="ans_demo_scope",
+        text=text,
+        values=[],
+        assumptions=[f"demo_scope: {gap}"],
+        space_id=space_id,
+        contributing_sources=[],
+        rows=[],
+        ask_mode="live",
+        as_of=_as_of(),
+        route="abstain",
+    )
+    env["reconfirm"] = {
+        "reason_code": "demo_scope",
+        "reason_text": gap,
+        "suggested_question": question,
+        "closest_question": question,
+        "missing": gap,
+    }
+    stamp_engine_clock(env)
+    assert_envelope_valid(env)
+    return env
 
 
 def _abstain_predictive(*, space_id: str | None) -> dict[str, Any]:

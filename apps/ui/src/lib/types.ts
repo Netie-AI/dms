@@ -59,6 +59,31 @@ export type AuditReceipt = {
   unsure: AuditReceiptPart;
 };
 
+/** One reading the user can run. The text is the envelope's label, not a local phrase. */
+export type ClarifyReading = {
+  reading_id: string;
+  label: string;
+};
+
+/** R1-CLARIFY-01 block. Absent on every envelope the server does not ask back. */
+export type ClarifyBlock = {
+  clarify_id: string;
+  question: string;
+  readings: ClarifyReading[];
+};
+
+export type GrantedSpace = {
+  id: string;
+  name: string;
+};
+
+/** R2-GRANT-POLICY-01. can_request is true only when the access route exists. */
+export type AccessNeeded = {
+  table: string;
+  granted_in_spaces: GrantedSpace[];
+  can_request: boolean;
+};
+
 export type AnswerEnvelope = {
   answer_id: string;
   text: string;
@@ -86,6 +111,25 @@ export type AnswerEnvelope = {
   constraint_trace?: ConstraintStage[];
   /** ONTOLOGY-AUDIT-01 include / exclude / unsure receipt. Never COMPLETE. */
   audit_receipt?: AuditReceipt;
+  /** Insights copy-through. Absent, null, or blank is not a model name. */
+  served_model?: string | null;
+  /** Named abstain when the writer set it. Other names live in assumptions. */
+  abstain_reason?: string | null;
+  /** Lane that served this answer. "document" is a Cortex answer cited from
+   *  the Space's documents: no SQL ran. */
+  route?: string | null;
+  /** Set when the ladder ended without a checked answer and the user can confirm. */
+  reconfirm?: {
+    reason_code: string;
+    reason_text: string;
+    suggested_question: string;
+    token: string;
+    definition?: string;
+  } | null;
+  /** Present only when DMS asks the user to pick a reading. */
+  clarify?: ClarifyBlock | null;
+  /** Present only when the table is not shared with this Space. */
+  access_needed?: AccessNeeded | null;
 };
 
 export type SpaceSummary = {
@@ -198,11 +242,13 @@ export type OntologyGraphEdge = {
   cardinality: string;
 };
 
-/** Every ontology read degrades to `ok: false` + hint when Cortex is down. */
-export type Degradable = { ok: boolean; error?: string; hint?: string };
+/** An ontology read with no store rows is `ok: false` plus a named reason. */
+export type Degradable = { ok: boolean; error?: string; hint?: string; reason?: string };
 
 export type OntologySummary = Degradable & {
   pack?: string;
+  space_id?: string;
+  source?: string;
   counts?: OntologyCounts;
   objects_without_metrics?: string[];
 };
@@ -289,6 +335,9 @@ export type TrustSummary = Degradable & {
   runs?: Record<string, TrustRun>;
   claim: TrustClaim;
   ask_path?: AskPathScore[];
+  empty?: boolean;
+  empty_title?: string;
+  how_to_run?: string;
 };
 
 export type TrustRunDetailItem = {

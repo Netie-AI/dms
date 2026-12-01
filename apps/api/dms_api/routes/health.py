@@ -6,10 +6,12 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
+from cortex_client.runtime_check import runtime_health_fields
+from dms_core.control_plane.ready_flow import health_status
 from fastapi import APIRouter
 
 from dms_api.deps import SettingsDep, StoreBindingDep
-from dms_api.wiring import engine_clock_fields
+from dms_api.wiring import engine_clock_fields, health_pack_fields
 
 router = APIRouter()
 
@@ -219,13 +221,13 @@ def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
     ov_root = _openvault_root_hint()
     host = urlparse(settings.openvault_url).hostname or "127.0.0.1"
     body = {
-        "status": "ok",
+        "status": health_status(binding.persistent),
         "product": "dms",
         "version": "0.1.0",
         "contract": settings.cortex_contract_version,
         "ask_mode": settings.dms_ask_mode,
         "demo_fallback": settings.dms_demo_fallback,
-        "gen_path_climb": dict(GEN_PATH_CLIMB),
+        "gen_path_climb": {**GEN_PATH_CLIMB, **health_pack_fields()},
         "backend": binding.backend,
         # The control plane is "configured" when it is actually serving, not when
         # a URL is present. A DATABASE_URL pointing at a Postgres that is down
@@ -263,4 +265,12 @@ def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
         },
     }
     body.update(engine_clock_fields())
+    # R1-RUNTIME-01. Flag off: this is {} and the body is unchanged.
+    body.update(
+        runtime_health_fields(
+            settings.cortex_api_key,
+            cortex_reachable=bool(cortex_liveness.get("ok")),
+            ov_reachable=bool(ov.get("ok")),
+        )
+    )
     return body

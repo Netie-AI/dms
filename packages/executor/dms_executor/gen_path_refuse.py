@@ -24,6 +24,7 @@ from dms_executor.semantic_retrieve import intent_slots, load_measure_aliases
 GAP_REASONS = frozenset(
     {
         "unknown_measure",
+        "measure_proposed",
         "no_path",
         "unknown_object",
         "unknown_column",
@@ -39,10 +40,29 @@ GAP_REASONS = frozenset(
         "insights_refused",
         "insights_unauthorized",
         "insights_timeout",
+        "insights_call_cap",
         "insights_no_sql_no_ranking",
+        "insights_ai_error",
         "insights_bearer_missing",
         "insights_bearer_insecure_transport",
         "unhonored_qualifier",
+        "ungrounded_measure",
+        # ONTO-DERIVE-01 (dms#277): a SQL-source Space's own ontology.
+        "unverified_join",
+        "no_declared_measure",
+        "ontology_store_unavailable",
+        "untyped_numeric",
+        "ambiguous_measure",
+        "rank_window_unhandled_terms",
+        "ungrounded_qualifier",
+        "rank_window_entity_mismatch",
+        "rank_window_open_ended",
+        "unrequested_offset",
+        "loop_exhausted",
+        "empty_result_unverified",
+        "no_sql",
+        "multi_statement",
+        "warehouse_missing",
     }
 )
 
@@ -50,6 +70,17 @@ _GENERIC_ABSTAIN = (
     "I cannot certify an ontology-grounded query for that question, "
     "so I am not executing one."
 )
+
+#: GRANT-READ-02 (dms#307): the Space's grant could not be read or was empty.
+GRANT_UNREADABLE = "grant_unreadable"
+_GRANT_UNREADABLE_TEXT = (
+    "I could not read which tables this Space may use (gap: grant_unreadable), "
+    "so I am not answering. No query ran and nothing was sent to a model. "
+    "Check the Space's sources in Studio, then ask again."
+)
+
+#: The customer sentence shows the head only. The measure name stays in assumptions.
+_HEAD_ONLY_GAPS = frozenset({"no_declared_measure"})
 
 
 def gap_reason_name(reason: str) -> str | None:
@@ -61,14 +92,18 @@ def gap_reason_name(reason: str) -> str | None:
 def customer_abstain_text(reason: str) -> str:
     """Rendered ABSTAIN text. Named gaps appear in the sentence (hard rule 10)."""
     gap = str(reason or "").strip()
+    if gap == GRANT_UNREADABLE:
+        return _GRANT_UNREADABLE_TEXT
     if gap.startswith("currency_mismatch:"):
         body = gap.split(":", 1)[1].strip()
         return body if body else _GENERIC_ABSTAIN
-    if not gap or gap_reason_name(gap) is None:
+    head = gap_reason_name(gap)
+    if head is None:
         return _GENERIC_ABSTAIN
+    shown = head if head in _HEAD_ONLY_GAPS else gap
     return (
         "I cannot certify an ontology-grounded query for that question "
-        f"(gap: {gap}), so I am not executing one."
+        f"(gap: {shown}), so I am not executing one."
     )
 
 
@@ -132,6 +167,7 @@ def ranking_missing_metric_gap(
 
 __all__ = [
     "GAP_REASONS",
+    "GRANT_UNREADABLE",
     "customer_abstain_text",
     "gap_reason_name",
     "ranking_missing_metric_gap",

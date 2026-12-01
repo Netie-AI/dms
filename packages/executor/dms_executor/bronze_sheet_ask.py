@@ -19,8 +19,11 @@ from typing import Any
 import duckdb
 from dms_core.ask import MODEL_LANES, NO_MODEL_LANES
 
+from dms_executor.abstain import build_abstain
 from dms_executor.bronze import bronze_table_for_sheet
+from dms_executor.demo_warehouse import connect_serving
 from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
+from dms_executor.stated_values import dropped_stated_value_reason
 from dms_executor.warehouse_identity import ingest_warehouse_path, serving_warehouse_path
 
 _IDENT = re.compile(r"^[A-Za-z0-9_]+$")
@@ -56,13 +59,39 @@ def sheet_lane() -> str:
     return name
 
 
+def _rules_off() -> bool:
+    """Digit 1 only. The sheet lane stays when the flag is off."""
+    from dms_executor.rules_legacy import rules_off_lane
+
+    return rules_off_lane()
+
+
+def bronze_sheet_lane_enabled() -> bool:
+    """Hand-coded workbook lane. Off unless ``DMS_LANE_BRONZE_SHEET`` is set.
+
+    Only ``1``, ``true``, ``yes``, and ``on`` (any case) turn it on. Swap: a
+    host that still wants this lane sets the env. Default off, so the ask
+    continues down the generative path. Read per call. ``DMS_RULES_OFF``
+    turns the lane off even when the host flag is on.
+    """
+    import os
+
+    if _rules_off():
+        return False
+    raw = os.environ.get("DMS_LANE_BRONZE_SHEET", "")
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def bronze_lane_table(question: str) -> str | None:
-    """Bronze table this question would read, or None if it is not that lane.
+    """Bronze table the sheet server would read, or None if it is not that lane.
 
     Same scope as ``maybe_bronze_sheet_ask`` before any DuckDB open. The
-    grant decision stays with ``table_is_granted`` on the caller's readable
-    set. This function does not decide grants.
+    phrase match only names that table. It does not grant, and it does not
+    build SQL. The grant decision is ``relation_gap`` on this name.
+    ``DMS_RULES_OFF`` names no table, so the ask does not enter this lane.
     """
+    if _rules_off():
+        return None
     if _NO_SQL.search(question or ""):
         return None
     scoped = _SCOPED.search(question or "")
@@ -98,11 +127,12 @@ def bronze_grant_abstain(
     session_id: str | None = None,
 ) -> dict[str, Any]:
     """Named ABSTAIN. No rows, no SQL, no figure from the table."""
-    env = build_answer_envelope(
+    env = build_abstain(
+        reason=reason,
+        question=question,
+        stage="bronze",
         answer_id="ans_bronze_grant",
         text=f"ABSTAIN {reason}",
-        badge="ABSTAIN",
-        abstained=True,
         rows=[],
         values=[],
         sql_used=None,
@@ -111,7 +141,6 @@ def bronze_grant_abstain(
         session_id=session_id,
         ask_mode="live",
         route="abstain",
-        question=question,
     )
     env["lane"] = sheet_lane()
     assert_envelope_valid(env)
@@ -125,6 +154,16 @@ def maybe_bronze_sheet_ask(
     session_id: str | None = None,
     warehouse: Path | None = None,
 ) -> dict[str, Any] | None:
+    if _rules_off():
+        return None
+    if not bronze_sheet_lane_enabled():
+        return None
+    from dms_executor.demo_grants import is_demo_space
+
+    # Hand-coded sheet phrases stay a demo-Space regression. A customer Space
+    # keeps the grant refusal above this call and does not get this answer.
+    if not is_demo_space(space_id):
+        return None
     if bronze_lane_table(question) is None:
         return None
     scoped = _SCOPED.search(question or "")
@@ -145,17 +184,19 @@ def maybe_bronze_sheet_ask(
         measure_m = _MEASURE.search(question or "")
         raw_measure = (measure_m.group(1) if measure_m else "sales_value_myr").lower()
         measure = "sales_value_myr" if raw_measure == "myr sales" else raw_measure
-        return _grouped_top_n(
-            ident,
-            measure=measure,
-            n=n,
-            workbook=workbook,
-            sheet=sheet,
-            warehouse=warehouse,
-            space_id=space_id,
-            session_id=session_id,
-            question=question,
-            table=table,
+        return _bronze_origin(
+            _grouped_top_n(
+                ident,
+                measure=measure,
+                n=n,
+                workbook=workbook,
+                sheet=sheet,
+                warehouse=warehouse,
+                space_id=space_id,
+                session_id=session_id,
+                question=question,
+                table=table,
+            )
         )
 
     filt = _FOR_FILTER.search(question or "")
@@ -167,20 +208,66 @@ def maybe_bronze_sheet_ask(
         value = filt.group(2).strip().strip("'\"")
         if not value or not _IDENT.match(col):
             return None
-        return _eq_filter_total(
-            ident,
-            col=col,
-            value=value,
-            measure=measure,
-            workbook=workbook,
-            sheet=sheet,
-            warehouse=warehouse,
-            space_id=space_id,
-            session_id=session_id,
-            question=question,
-            table=table,
+        return _bronze_origin(
+            _eq_filter_total(
+                ident,
+                col=col,
+                value=value,
+                measure=measure,
+                workbook=workbook,
+                sheet=sheet,
+                warehouse=warehouse,
+                space_id=space_id,
+                session_id=session_id,
+                question=question,
+                table=table,
+            )
         )
     return None
+
+
+def _bronze_origin(env: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Attribution for a sheet-lane envelope. ``served_attribution`` stays ``none``."""
+    if not isinstance(env, dict):
+        return None
+    env["plan_origin"] = "bronze_sheet"
+    return env
+
+
+def _qualifier_hold(
+    question: str,
+    gap: str | None,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any] | None:
+    """The lexical named-filter gap. Flag on reconfirms. Flag off abstains."""
+    if not gap:
+        return None
+    import os
+
+    if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+        from dms_executor.qualifier_ai import is_candidate_note, note_reconfirm
+
+        if is_candidate_note(gap):
+            return note_reconfirm(
+                question, space_id=space_id, session_id=session_id, notes=(gap,)
+            )
+    return bronze_grant_abstain(
+        question, reason=gap, space_id=space_id, session_id=session_id
+    )
+
+
+def _dropped_value(
+    question: str, *, workbook: str, sheet: str, sql: str, db: Path, table: str
+) -> str | None:
+    """STATED-VALUE-01 for this lane: a value the question states and the SQL leaves open.
+
+    The lane builds its own SQL, so the check reads the SQL it is about to run. The workbook
+    and sheet names scope the lane; they are not conditions.
+    """
+    asked = question.replace(workbook, " ").replace(sheet, " ")
+    return dropped_stated_value_reason(asked, sql, db, grantable={table})
 
 
 def _grouped_top_n(
@@ -199,7 +286,18 @@ def _grouped_top_n(
     db = _db_with_table(ident, warehouse)
     if db is None:
         return None
-    con = duckdb.connect(str(db), read_only=True)
+    gap = _dropped_value(
+        question,
+        workbook=workbook,
+        sheet=sheet,
+        sql=f'SELECT category, SUM("{measure}") FROM bronze."{ident}" GROUP BY 1 LIMIT {n}',
+        db=db,
+        table=table,
+    )
+    held = _qualifier_hold(question, gap, space_id=space_id, session_id=session_id)
+    if held is not None:
+        return held
+    con = connect_serving(db)
     try:
         cols = _cols(con, ident)
         if "category" not in cols or measure not in cols:
@@ -267,7 +365,19 @@ def _eq_filter_total(
     db = _db_with_table(ident, warehouse)
     if db is None:
         return None
-    con = duckdb.connect(str(db), read_only=True)
+    quoted = value.replace("'", "''")
+    gap = _dropped_value(
+        question,
+        workbook=workbook,
+        sheet=sheet,
+        sql=f'SELECT SUM("{measure}") FROM bronze."{ident}" WHERE "{col}" = \'{quoted}\'',
+        db=db,
+        table=table,
+    )
+    held = _qualifier_hold(question, gap, space_id=space_id, session_id=session_id)
+    if held is not None:
+        return held
+    con = connect_serving(db)
     try:
         cols = _cols(con, ident)
         if col not in cols or measure not in cols:
@@ -357,7 +467,7 @@ def _db_with_table(ident: str, warehouse: Path | None) -> Path | None:
         con = None
         for _attempt in range(2):
             try:
-                con = duckdb.connect(str(db), read_only=True)
+                con = connect_serving(db)
                 break
             except duckdb.Error:
                 time.sleep(0.1)

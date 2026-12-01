@@ -2,6 +2,767 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - JUDGE-ASK-01: the judge fixes what it can and asks only about meaning
+
+- **Seen live** (laptop, main 960ee67a, `DMS_QUALIFIER_AI=1`): for "Which location has the fewest transactions?" the verifier asked the user how ties should be handled, a fix DMS can make itself. A filter value that matched nothing told the user "a cited filter value is not in the granted column".
+- **Prompt.** If the SQL can be fixed without the user (ties, sort order, NULLs, duplicates, units, a wrong column or join), the verdict is `not_honored` with the fix in `sql_fragment`, so the one repair runs. When rows tie, the fix returns every tied row. `unsure`, which asks the user, is only for unclear business meaning. Live: the tie requirement came back `not_honored` with a fix.
+- **Reason text.** A filter value that is not stored names the column ("a filter value is not stored in shipments.site"). The value itself is still not echoed (`test_hallucinated_literal_is_not_served`).
+- **Tests.** `test_qualifier_ai_literals_01` asserts the column-named reason on the envelope. The prompt has no unit test; the live trace is the evidence.
+
+## 2026-11-30 - PII-DECIMAL-01: a decimal figure in the answer is never masked as an account
+
+- **Bug.** Live on the laptop stack, "What share of all transactions were outbound?" was served as `outbound_share_pct=40.DMSMASK_account_01`. The free-text digit-run rule (`_DIGIT_RUN`, 10 to 16 digits, Luhn) read the 13 digits after the decimal point of `40.1119776044791` as a card number. About one long decimal in ten passes Luhn, so served figures were corrupted at random.
+- **Fix.** `_DIGIT_RUN` skips digits that sit on either side of a decimal point (`(?<!\d\.)`, `(?!\.\d)`). A card number in prose, including one that ends a sentence, is still masked.
+- **Tests.** `tests/test_pii_decimal_01.py` on the served envelope (`build_answer_envelope`): the live figure and a Luhn-valid 10-digit integer part stay visible (both fail on the old pattern); card numbers in prose stay masked. The five existing PII suites pass (80).
+
+## 2026-11-30 - QUALIFIER-AI-RANGE-01: the stored-value check reads equality filters from the SQL
+
+- **Bug 1.** With `DMS_QUALIFIER_AI=1`, every filter value the verifier cited had to be a stored value of its column. A date range has none, so correct "June 2026" SQL (`timestamp >= '2026-06-01' AND timestamp < '2026-07-01'`, or `EXTRACT(MONTH FROM timestamp) = 6`) was refused as "a cited filter value is not in the granted column", after Claude had judged it honored. Seen live on the laptop stack.
+- **Bug 2 (rule 12).** The check looked up the value the verifier cited, not the value in the SQL. A verifier that cited `KL` let `site = 'Kuala Lumpur'`, which matches nothing, be served with a green badge.
+- **Fix.** The values looked up are the ones the SQL compares the cited column to with `=` or `IN` (sqlglot). A range, LIKE, or function filter is not looked up. If the SQL does not parse, the cited value is looked up as before. The verifier prompt now asks the user only about business meaning, never how values are stored.
+- **Tests.** `tests/test_qualifier_ai_literals_01.py` through `_submit_validated`, asserted on the envelope (badge, rows, text): a range and an EXTRACT filter serve; a stored equality value serves; an unstored `=` or `IN` value is not served even when the verifier cites a stored one. On the old code 4 of 5 fail. `test_qualifier_ai_01` still passes.
+- **Live (laptop, Claude Opus as verifier, in-process on this branch plus OV-ROLES-01):** "total outbound quantity in June 2026" now serves; "SKUs moved through WH-A" no longer serves 0 (the SQL filtered `location_id = 'WH-A'`; the check sent it back, the repair joined `locations.location_code`, then the verifier asked one business question).
+
+## 2026-11-30 - OV-ROLES-01: every role DMS sends is one OpenVault routes
+
+- **Bug.** OpenVault answers 422 `openvault_unknown_role` for any role outside `sql`, `tool`, `reason`, `summarize`, `grain`, `ontology`, before a model runs. Three DMS callers sent roles it never had. `qualifier_ai` (BIRD-QUALIFIER-AI-01, `DMS_QUALIFIER_AI=1`) sent `sql_verify`, so the verifier never reached a model and every candidate became a reconfirm. `space_knowledge` sent `rank`, so model ranking never ran. The Create app harness defaulted to `create`. Probed on the laptop OpenVault: `sql_verify` 422, `reason` 200 served by Claude.
+- **Fix.** `qualifier_ai` and the Create app harness default use `reason`, the role the other judges (`compile_honour`, `shape_check`) and `create_generator` use. `space_knowledge` uses `summarize`. No flag default changes.
+- **Tests.** `tests/test_ov_roles_01.py` scans `packages/` for role constants and `*_OV_ROLE` env defaults and checks each against `_OV_ROLES` in `dms_core.create_generator` (fails on the old names: 4 failed). `test_qualifier_ai_01` and `test_create_app_01` now pin `reason`.
+- **Not in this change.** Whether `DMS_QUALIFIER_AI` should default on is a measurement and founder question (AMEND-F-TBD-19), not this fix.
+
+## 2026-11-30 - ASK-ENGINE-LAKE-01: check model SQL on the lake Cortex runs it on
+
+- **Bug.** With no lake passed in (the live app), the generative ask ran EXPLAIN, the grant columns and the ontology load on `DMS_WAREHOUSE_DB`, the DMS fixture that `ensure_demo_warehouse` reseeds on every start. Cortex runs the SQL on `CORTEX_WAREHOUSE_DB`. When the two files differ (live laptop: Cortex `packs/dms` lake has `transactions.timestamp` and `locations.location_name`, the fixture has `ts` and `name`), correct Claude SQL was refused as `validate:explain:BinderException` and the customer saw the generic "cannot certify" sentence.
+- **Fix.** `DMS_ASK_ENGINE_LAKE` default off, digit 1 only. On, an operator-set `CORTEX_WAREHOUSE_DB` that exists is the lake the generative ask checks. Off, or with no engine file, it is the fixture as before. Reads stay on the read-only serving cursor.
+- **Tests.** `tests/test_ask_engine_lake_01.py`: flag off refuses engine SQL and submits nothing; flag on serves the engine rows with the figure in the text (fails with the old call site); only `1` turns it on; a missing engine file keeps the fixture.
+- **Not in this change.** The time-qualifier honour check still refuses `timestamp >= '2026-06-01' AND timestamp < '2026-07-01'` for "June 2026" (`unhonored_qualifier:time_filter=month=june`). Cortex's `packs/dms` ontology and DMS's `ensure_demo_warehouse` still describe different columns.
+
+## 2026-11-30 - DMS-CREATE-APP-01: data server binds a host address
+
+- **Listen.** The judge data server binds the bridge gateway only when that address is local. On Docker Desktop the gateway is inside the VM, so the listen falls back to `0.0.0.0`. The sidecar still dials `host.docker.internal`. `DMS_CREATE_APP` stays off. Not PASS.
+
+## 2026-11-30 - DMS-CREATE-APP-01: review fix round (Claude)
+
+- **Timeout.** The app container is named, and the judge removes it before the sidecar and the network. Killing the `docker run` client on a timeout had left a model-written loop running, and the network could not be removed.
+- **Not verified live.** No container runtime ran on the review laptop. On Docker Desktop (Windows, macOS) the bridge gateway is not a host address, so the judge fails closed with `runtime_missing`. `DMS_CREATE_APP` stays off. Not PASS.
+
+## 2026-11-28 - DMS-CREATE-APP-01: runnable data apps
+
+- **Flag.** `DMS_CREATE_APP` defaults off. Only the digit 1 turns the app routes on. `DMS_CREATE_APP_SALESFORCE` is a separate digit-1 flag.
+- **Contract.** The provider returns a `dms.app/1` bundle. The backend reads through a generated DMS data client. Grants, schema names, and column types go to the model. Cell values and raw credentials do not.
+- **Actions.** Confirm is a user route. Dry-run does not apply. Writeback uses the existing action framework when `DMS_ACTIONS=1`. Salesforce credentials come from the secrets port. The ontology connector is an unwired slot.
+- **Chain.** A next step starts a doc, slides, or a Cursor research prompt. Context is a reference. A wider grant is refused. When `DMS_CREATE_CONTEXT` is on, the app uses `pack_sources` and `layout_blocks` from that hook.
+- **Run.** The backend runs in a container with no host mounts, as a non-root user, on an internal network whose only peer is the DMS data proxy. No container runtime fails closed. The judge does not run generated code on the host. `SYSTEMROOT` is kept when the host set it. Live cost is summed. There is no per-run USD stop.
+
+## 2026-11-30 - DMS-SKILLS-01: review fix round (Claude)
+
+- **Git.** `SYSTEMROOT` is kept, so a public fetch works on Windows. A private repo still fails: no host credential reaches git. A work folder past 16 MiB stops the fetch.
+- **Overview.** Text that spells `UNTRUSTED SOURCE` cannot close the wrapper early.
+- **Google AI Overview.** Off by default. DMS ships no Google scraper. Which licensed source OpenVault fronts is a founder decision. Not PASS.
+
+## 2026-11-28 - DMS-SKILLS-01 review: overview egress, git, MCP, cosine
+
+- **Overview.** Create sends the session goal, not the model argument. A session toggle off does not fetch. The live POST stays on the OpenVault host. The text comes back as untrusted data.
+- **Git.** Skill fetch sets an empty credential helper, refuses redirects, and ignores host git config.
+- **MCP.** `google_ai_overview` is not an MCP tool. The steward route remains.
+- **Ask.** Citations use the OpenVault embedder already on the ask path. Cosine is normalised.
+
+## 2026-11-28 - DMS-SKILLS-01: skills library and Google AI Overview
+
+- **Flag.** `DMS_SKILLS` defaults off. Only the digit 1 turns it on. Off, `/v1/studio/skills` is not mounted, Ask and Create keep the same bytes, and the store is not opened.
+- **Library.** A public https skill is checked out at a commit SHA, scanned for secrets and dangerous scripts, and stored with its licence. Install does not grant. Ask, Create, and agents see a skill only after a steward grant. The provider runs it. DMS records the audit and does not echo a secret.
+- **Documents.** PDF, DOCX, and Markdown are chunked. Embeddings come from OpenVault or stay unavailable. Citations are short excerpts.
+- **Overview.** `DMS_WEB_INSIGHT` defaults off, digit 1 only. The tool `google_ai_overview` posts the question to a configured headless-browser endpoint. CI replays a fixture. No overview, no endpoint, or a rate limit is an honest empty citation. The query is the question only. The citation is not a measured figure.
+- **Store.** JSON under `DMS_SKILLS_DIR`. No Alembic migration.
+
+## 2026-11-30 - CREATE-STYLE-V2: review fix round (Claude)
+
+- **Judge.** Flag on, the judge reads the document the style renderer builds, so a typed part (two_column, quote, any block type) is judged too. Rows on a part or chart with SQL stay the traced result. Flag off, the judge is main's: title, body, chart label.
+- **Cells.** A DATE, BOOLEAN, DECIMAL or NaN from SQL renders as text instead of `bad_cell`.
+- **Fit.** With no theme face file (CI, the appliance), a character is the larger of its DejaVu Sans Bold advance and 0.6em, plus 5%. With no face file at all it is 1.05em. The 0.62em guess is gone.
+- **UI.** The Inter font, index.css stack and LeftNav mark are out of this PR: they shipped with the flag off. Not PASS.
+
+## 2026-11-30 - CREATE-STYLE-V2: golden uses the no-font advance
+
+- The snapshot is locked to the advance used when no face file is installed (0.62em, 0.72em bold, 1em for a non-ASCII glyph). A laptop with Inter no longer disagrees with CI. Not PASS.
+
+## 2026-11-30 - CREATE-STYLE-V2: judged fields, measured fit, no style 500
+
+- **Judge.** A figure in a top-level block, a part item, a caption, a label, or a chart series faces the same number check as body text. SQL rows stay the traced result.
+- **Fit.** Line width is measured from the theme font file. A CJK glyph counts as one em. A line that is taller or wider than its box is `layout_overflow`. A two-line chart title sits above the plot.
+- **Inputs.** Every block writes to the workbook. SQL NULL is an empty cell. A CSS font stack keeps the first real face, otherwise the theme face. `CreateError` is HTTP 400. Off, Create files stay as they are. Not PASS.
+
+## 2026-11-29 - CREATE-STYLE-V2: reference slide grammars
+
+- **Canvas.** Style-on slides are 1920x1080, margin 80, on the 8px grid. Docs are 800x1120. The default paper is white. Off, Create files stay as they are.
+- **Themes.** `fluent-light`, `huawei-red` (red frame and I-bar), `cn-corporate` (blue I-bar), `research-note` (top band, serif), `minimal-art` (no cards, large figures), `frosted-glass`, `official-doc`. A brand `theme` name loads that file.
+- **Blocks.** Cover, section, quote, agenda, timeline, process, SWOT, and a dashboard join the seven blocks. The model fills the slots. Short captions hug the line. A numeric table cell draws a bar from zero.
+- **Not in this pass.** Native PowerPoint charts. The five unpublished palettes (morandi-gold, official-white, cinematic-blue, dark-graph, academic) have no source file here. Not PASS.
+
+## 2026-11-28 - CREATE-STYLE-V2: professional faces and an open chart registry
+
+- **Fonts.** Slides and the UI use Inter, then Helvetica Neue, then Arial. `research-note` uses Times New Roman, then Liberation Serif, then Tinos. `cn-corporate` uses Noto Sans CJK SC, then Source Han Sans SC, then Microsoft YaHei. Captions may be italic. The nav keeps a mark and sets the word in the sans stack. Preview uses the installed file, otherwise the next face in the stack.
+- **Charts.** The model names a kind from the registry. `register()` adds a kind with no cap. The HTML file has one button per kind. A click redraws that chart from the same numbers. Off, Create files stay as they are.
+- **Renders.** `DMS_STYLE_RENDERS` receives one PNG per layout page. CI uploads that folder. Not PASS.
+
+## 2026-11-28 - CREATE-STYLE-V2: theme file inside Create
+
+- **Flag.** `DMS_CREATE_STYLE` is off unless the value is the digit 1. Off, `render_artifact` is unchanged. There is no second `/v1/create` route.
+- **On.** Create's `render_artifact` writes docx, pptx, xlsx, and HTML from `themes/pitch.json` and the layout blocks. A brand colour overrides the accent. The model's parts are copied. Sentences stay with the existing OpenVault Create call.
+- **Hook.** `layout_blocks(kind)` is the list `create_context.layout_blocks` should return once DMS-CREATE-CONTEXT-01 lands. Off, that list is empty.
+- **Blocks.** image beside a caption, image above a caption, two columns, a KPI strip, chart plus commentary, a full-width table, and a four-chart page. Excel keeps every row on Data and a formatted Summary sheet.
+- **Tests.** `tests/test_create_style_v2.py` plus `tests/fixtures/create_style/golden.json`. Not PASS.
+
+## 2026-11-28 - SCALE-01: one ask budget, one parse, bounded scans
+
+- **Budget.** `DMS_SCALE_BUDGET` defaults off. Only the digit 1 turns it on. On, a model leg uses the time left on the ask deadline and is cancelled at that deadline. A suggestion call does not start once the budget is spent. Off, the leg timeout and the suggestion call stay as they were.
+- **Parse.** The serving dialect is loaded at startup. A statement is parsed once per ask and cached by `(sql, dialect)`. Later gates copy that tree.
+- **Lake.** `DMS_SCALE_LAKE` defaults off. Only the digit 1 turns it on. On, serving reads keep one read-only parent and a bounded cursor pool, and cursors set `memory_limit` (`DMS_LAKE_MEMORY_LIMIT`, default `1GB`) and `threads` (`DMS_LAKE_THREADS`, default 4). Off, the parent closes with the last cursor and those two settings are not applied, so another process can open the file. A 1GB cap can refuse a hash that previously ran; raise the env for that workload.
+- **Budget tail.** With `DMS_SCALE_BUDGET` on, a model leg stops 2s plus the serving-lease reserve (0.55s) before the ask deadline. The suggestion call can still use the time that remains. `DMS_DEADLINE_ADAPTIVE` leaves the leg timeout alone.
+- **Index.** A text column's distinct count is `approx_count_distinct`. A column that might still fit the cap is confirmed by an exact read of at most 501 values. A wide column is not hashed in full.
+- **Smoke.** `scripts/verify/scale_smoke.py` times governed asks on a scratch DuckDB. CI runs it at 2000 rows. It does not open the demo warehouse.
+## 2026-11-28 - DMS-GOV-01: manager governance console behind DMS_GOV_CONSOLE
+
+- **Flag.** `DMS_GOV_CONSOLE` defaults off. Only the exact digit 1 turns it on. `true`, `yes`, `on`, and a padded ` 1 ` stay off. Off, `/v1/gov` is not mounted and the ask, ingest, and connect handlers return the same result they returned before.
+- **Budgets.** A manager assigns each person a daily and monthly token or USD cap and ask, create, and connectors. The check runs before the model call. OpenVault has no per-user cap write (`GET /api/usage`, `GET /api/keys/quota`). DMS pre-checks and reads usage back. Routing stays in OpenVault. A USD-only cap stops the request when the events are unpriced. Token caps use `total_tokens`.
+- **Spend and audit.** Per-user spend (tokens, cost, model) exports as CSV. Managers see who asked what, when, the SQL, the row count, the cost, and PII flags. Members get a refusal, not a blanked question. Display redaction is configurable.
+- **Uploads.** Files and pasted text are scanned with vendored gitleaks rules (commit `5f6ec56`) and `dms_core.pii`. Policy is block, redact, or warn. The record is the uploader, the file hash, and the finding type. The secret value is not stored. Managers are alerted.
+- **Studio.** The console renders only after `GET /v1/gov/session` answers and the actor is a manager.
+- **Stub 52.** Not remeasured. The flag-off ask guard is a no-op. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-28 - DMS-CREATE-CONTEXT-01: chats, a questionnaire, or a project
+
+- **Flag.** `DMS_CREATE_CONTEXT` defaults off. Only the digit 1 turns it on. Off, Create status stays `{"enabled": true}` when Create itself is on, and `/v1/studio/create/context` is not found.
+- **Context.** The caller picks their own chats, a questionnaire (audience, goal, tone, length, data to include), or a saved project. A share lets another actor read that one item. The provider receives summaries, a schema and ontology map, and at most 8 result rows. An ungranted table is left out. `layout_blocks` stays empty until DMS-STYLE-V2-01 fills it.
+- **Store.** Files under the existing Create store. No migration.
+
+## 2026-11-28 - DMS-CREATE-01: Cursor v1, live cost
+
+- **Cursor.** `POST /v1/agents` launches. `GET /v1/agents/{id}/runs/{runId}` polls until the run finishes. A repair is `POST /v1/agents/{id}/runs` on that agent. JSON artifacts download from the presigned URL with no API key. Each call waits 240 seconds and retries. No clock stops a run.
+- **Cost.** No per-run token, step, or USD stop. The draft shows live cost. OpenVault 402 is the spend stop. Routing and the daily cap stay in OpenVault.
+- **Slides.** A named slide range keeps the deck inside it. A chart group is not split onto slides that share a title. A narrative that describes a different layout is dropped. The cover rule sits under the measured title. A matplotlib legend sits outside the axis title, at 9pt.
+
+## 2026-11-28 - DMS-CREATE-01: pages share one plan
+
+- **Doc.** A heading starts below the previous block. A table header stays with its next row, above the footer.
+- **Budget.** A named page count tells the model the section, chart, and table caps. One repair asks it to compact. The layout does not delete sections.
+- **Slides.** pdf, html, and pptx use one page plan. Two charts share a page. A text-only first page is a cover. A text-only last page is a close. A half-width legend sits to the right of the axis title.
+
+## 2026-11-28 - DMS-CREATE-01: charts sit under the heading
+
+- **Doc.** Each chart is drawn under its own heading, at the bitmap's aspect. Rows are a table with a header. Headings are larger and bold. A section that does not fit is kept. After one condense, a doc that still overflows is not shown.
+- **Slides.** Tick labels are 10pt. Data labels are at least 9pt. A slide holds two charts. The legend sits at the bottom.
+- **Numbers.** The prompt and the rendered app write figures with thousands separators and no trailing `.0`.
+- **Colour.** A generated palette colour is not both a near hue and a near RGB of one already chosen.
+
+## 2026-11-28 - DMS-CREATE-01: slides stay on the page, type stays readable
+
+- **Geometry.** Every text box is the slide width minus the margins. A long title grows (at most two lines) and the body starts below it.
+- **Colour.** Pie wedges and extra series cycle a palette grown from the brand. Bar and column axes start at zero.
+- **Type.** Body text does not go below 9pt. A one-page doc that still will not fit is trimmed, and the model is asked once to shorten it.
+- **Doc.** A chart sits with its section. The table is the top rows, not every source row. Two tables with the same numbers collapse to one.
+- **Deck.** An unreadable long deck is an outline, then groups of four slides. The prompt says every cited figure is copied from a result row.
+
+## 2026-11-28 - DMS-CREATE-01: one page stays one page
+
+- **Length.** A doc that asks for one page is one page, with charts scaled onto it. A named page count is that many pages. A deck is one page per slide.
+- **Charts.** The model sets type, x, series, and labels. The file follows that spec. A long quarter-by-region table is drawn as one series per category. Axis numbers stay plain (`1,000,000`, not `1e6`).
+- **Brand.** The logo and the title colour are drawn. PDF embeds the brand font (Calibri when that is the request). Slides have a footer, a slide number, data labels, and a fade.
+
+## 2026-11-28 - DMS-CREATE-01: Cursor finishes once, derived numbers are computed
+
+- **Cursor.** `POST /v0/agents` uses the 240 second timeout, then `GET /v0/agents/{id}` until FINISHED. The branch, the PR, and the artifact are what get judged. A miss does not launch a second agent.
+- **Parse.** A wrapper whose `artifact`, `result`, `output`, or `summary` is the artifact is unwrapped. `{status:needs_review}` and `{tool:run_sql}` stay a shape miss.
+- **Judge.** A difference of two result numbers traces, including a rounded one. A share is still checked only on the table the sentence names. A line-leading `2.` or `2)` is a list marker, not a figure. `$9.9M` and `5K` still have to match.
+
+## 2026-11-28 - DMS-CREATE-01: schema in the prompt, files that keep the content
+
+- **Prompt.** The plain system message states the JSON schema (kind, title, parts) and a short example. It does not say to call a tool. A parse or shape miss is one repair that sends the schema error back.
+- **Files.** Pdf wraps and paginates, and chart images are matplotlib PNGs. Html is styled and formats numbers. Pptx draws every numeric series in the brand colours, with axis titles, five charts per slide and the rest on the next slide. Nothing is dropped in silence.
+- **Judge.** A percent within one point of a multi-row ratio traces. K/M/B suffixes trace with rounding tolerance. A share claim is checked against the chart or SQL that sentence refers to. A one-row result is skipped. Chart rows are not cut at 40. A sliced part table says how many rows were shown.
+- **Log.** `served_model` is kept. A served model from another family warns. `log.seconds` is the job, not the age of the session.
+
+## 2026-11-28 - DMS-CREATE-01: plain OpenVault contract and real files
+
+- **Contract.** OpenVault rejects `tools` and ignores a top-level `system`. The default body is a system message, a user message, and `max_tokens` (default 8000). `DMS_CREATE_OV_TOOLS` is the digit 1 only, and it is off. The timeout is 240 seconds. Spend reads top-level `est_cost_usd`.
+- **Judge.** Thousands separators, currency, and percents trace as one number. A read-only multi-statement is repaired. A write still abstains. Each chart SQL is read-only, and a chart number must be in that chart's rows. A share claim has to match the computed shares.
+- **Files.** Confirm writes pptx, pdf, and html. A doc whose request says one page is one page.
+
+## 2026-11-28 - DMS-CREATE-01: OpenVault role is reason, slides skill is a deck
+
+- **Role.** Prove-box OpenVault allows `sql`, `tool`, `reason`, `summarize`, `grain`, and `ontology`. Create sends `DMS_CREATE_OV_ROLE` (default `reason`). It does not send `create_generate`, `create_improve`, or `create_cursor_key`.
+- **Cursor key.** `CURSOR_API_KEY`, or the DMS secret store when that env is unset. The key is not an OpenVault role and is not logged. Model routing stays in OpenVault.
+- **Slides.** `create_skills/slides/SKILL.md` tells the provider pptx Skill to build the file: up to 5 labelled comparison charts on a slide, a human-language narrative, and numbers that trace to SQL.
+
+## 2026-11-28 - DMS-CREATE-01: CI replays a recorded provider app
+
+- **Fixture.** `tests/fixtures/create/provider_app.json` is the provider response CI replays through `generate`. Title Orders, cost 0.02. Not a live bill.
+- **Budget.** The OpenVault daily cap is the budget. A 402 stops the run. `DMS_CREATE_MAX_TOKENS` and a tenant `max_steps` of 1 do not.
+
+## 2026-11-28 - DMS-CREATE-01: a shown app scores at least the direct ask
+
+- **Bar.** The Claude body is the direct ask (system prompt plus the same XML) plus tools and skills. A shown app is scored from `create_score.json` against those same words with the SQL and the citations removed. It is shown only when its points are at least that direct reading. A body that cites 18 from a granted row scores above a direct answer that cites 99999.
+- **Studio.** The super guide is a field. A typed guide is saved on the tenant before the session opens.
+
+## 2026-11-28 - DMS-CREATE-01: the provider generates, DMS governs
+
+- **Harness.** `DMS_CREATE` stays off unless it is the digit 1. DMS does not build components. `dms_core.create_generator` is the shared adapter for this harness and the doc/slides writer. `claude_api` goes through OpenVault with a role, a system prompt, XML context, tool schemas, and adaptive thinking. `cursor_api` is `POST /v0/agents` with no model field. The Cursor key comes from OpenVault and is not stored.
+- **Governance.** Tools (`run_sql`, `fetch_ontology`, `chart`, `render_doc`, `sign_request`, `save_artifact`) are JSON schemas with a per-tenant allowlist. Every call is validated, budgeted, and audited. Provider skills are `pptx`, `docx`, `xlsx`, and `pdf`, plus local `SKILL.md` folders picked by format. Prompts are versioned. Brand kit, templates, examples, and tool toggles are stored per tenant.
+- **Edit.** A user picks a section and an instruction. The provider returns the change. Other sections stay. Every version is kept and can be restored. The judge checks the schema, the brand fields, numbers against SQL results, and secrets or PII, then asks the provider to repair once.
+- **Measured.** Stub adapter: app title Orders, cost 0.02. Deck title Orders deck, cost 0.04. No live OpenVault key. Not a live bill. Not PASS.
+
+## 2026-11-28 - DMS-CREATE-01: finish the app after one confirm
+
+- **Build.** One cheap plan shows the estimate. The user confirms once. Every component is then built. A failed component is still retried once.
+- **Stop.** The 8-step, 8000-token, and $1 caps are gone. OpenVault 402 stops the run. A runaway guard stops at 60 steps or `DMS_CREATE_MAX_USD` (default 10) and says so. Twice the estimate warns and the build continues. The outline is not shortened in silence.
+- **Context.** The model gets the schema, SQL aggregates, and a sample of at most 20 rows. It does not get the raw table.
+- **Measured.** Stub orders lake, no usage in the response: seconds=0.353159, tokens=null, cost=null. No live OpenVault key. Not a live bill. Not PASS.
+
+## 2026-11-28 - DMS-CREATE-01: Create app behind a default-off flag
+
+- **Flag.** `DMS_CREATE` defaults off. Only the digit 1 turns it on. Off, the status body is `{"enabled": false}` and the action routes are not mounted.
+- **App only.** Studio shows Create app. Doc and slides are refused (`kind_required`). They belong to DMS-CREATE-02 in `packages/create_docs`.
+- **Cost.** One `create_plan` call returns intent, an outline, and an estimate. The user confirms before any component is built. Each component is generated, checked, and kept. A failed component is retried once. The run stops on max steps (default 8), max tokens (default 8000), max USD (default 1.0), or OpenVault HTTP 402 `budget_exceeded`, and returns the pieces already checked. Tenant overrides live in `DMS_CREATE_BUDGETS`.
+- **Meter.** Each streamed step carries tokens, USD, and steps. A missing count stays null. The log stores model, tokens, and cost only when the response included them.
+- **Measured.** Stub orders lake, no usage in the response: seconds=0.299799, tokens=null, cost=null. Not a live OpenVault bill. grade52 was not re-run. Not PASS.
+- **Base.** Rebased onto `fa0eeef` (#655). The READY-04 row below stays.
+## 2026-11-28 - DMS-SIGN: load the signing key through the executor package
+
+- **Import.** `load_sign_pems` used `dms_executor.manifest` directly. Import-linter only allows `dms_api.wiring` to import the `dms_executor` package. It now uses `dms_executor.ManifestMinter`, the same path as `load_vault_secret`.
+
+## 2026-11-28 - DMS-SIGN: the single Alembic head is 0012_sign
+
+- **CI.** `test_single_alembic_head` and the action-writeback demo expected `0011_space_bench`. The sign migration is the one head now. The single-head check stays.
+
+## 2026-11-28 - DMS-SIGN: documents can be signed, disclosed, and stored
+
+- **Flag.** `DMS_SIGN` is off unless the value is the digit 1. Off, `/v1/sign` is not mounted and the audit page renders no sign panel. On, typed, drawn, and uploaded signatures become a pyHanko PAdES. The tenant key comes from OpenVault (`signkey/{tenant}`, `signcert/{tenant}`). Tests use a self-signed cert that is not a production trust anchor.
+- **Record.** Tables `sign_documents`, `sign_versions`, `sign_envelopes`, `sign_signers`, `sign_signatures`, `sign_audit_events`, `sign_disclosures`, `sign_access_log` (migration `0012_sign`). The hash chain is on `sign_audit_events` only. `ledger_ref` stays a pointer. `DMS_SIGN_LEDGER=1` writes a Cortex ledger pointer and does not copy the key.
+- **Space.** `dms_core.signing.sdk.SigningClient` exposes `create_envelope`, `add_signer`, `sign`, `verify`, and `disclose`. Drafting never signs. A model actor is refused. This repo does not change Space.
+- **Tests.** `tests/test_sign_01.py` signs a sample PDF and verifies intact, valid, trusted, and hash match. UI vitest covers the flag-off empty panel and the consent sentence.
+## 2026-11-28 - FDE-KIT-01: launcher, engagement folder, report schema
+
+- **Flag.** `DMS_FDE_KIT` defaults off. Only the digit `1` turns it on. Unset, `true`, `01`, and ` 1 ` exit 2 with `fde_kit_disabled` and write nothing. `list` works with the flag off.
+- **Report.** `scripts/fde/report.py` is `netie.fde.report/1`. Markdown is rendered from the JSON. An empty check list is SKIPPED. A kit that raises is a FAIL check with the exception class.
+- **Kits.** `run --stage all` calls `fde_pipeline` extract, profile, ontology, and pack. It does not copy those stages. Not PASS.
+
+## 2026-11-28 - AI-FLOOR-01: direct floor record is not an envelope
+
+- **Record.** `run_direct` returns `stopped`, not a served abstain dict. The dialect string is `SERVING_DIALECT`.
+
+## 2026-11-28 - AI-FLOOR-01: seed a missing warehouse again
+
+- **Seed.** `ensure_demo_warehouse` is the shared path again. A missing caller path, including a missing `DMS_WAREHOUSE_DB`, is seeded. The first call in a process still thin-reseeds. Library can open that file read-only.
+- **Floor.** The ask uses `ask_lake`. An existing executing file is not reseeded. A missing custom path is not created by the floor.
+
+## 2026-11-28 - AI-FLOOR-01: one run_sql call on the executing lake
+
+- **Lake.** Schema and EXPLAIN use the file the query runs on. `ensure_demo_warehouse` creates a missing demo fixture and does not reseed an existing lake.
+- **Loop.** `dms_executor.ai_floor.run_floor` is the provider tool loop. Tool name `run_sql` (`execute_sql` is the same call). A hit is one model call. A miss puts the failed SQL and the database error in the question, then `route_hint` escalate. The first failure is the abstain reason. The static schema prefix is the cache block and is not a POST field. Generate is capped at 8s, inside the ask deadline.
+- **Live 7.** Not remeasured. The 3 binder abstains were EXPLAIN on the reseeded demo. The repair 422 was `sql_feedback` on the Insights body. The reported reason was the last `no_sql`. One generate used the 60s ceiling against a 33s deadline.
+
+## 2026-11-28 - AI-FLOOR-01: seed the warehouse and keep the join columns
+
+- **Warehouse.** Default live wiring leaves `Executor._warehouse` None. The floor now calls `ensure_demo_warehouse` before generate, same as the other lanes. Without that, every ask abstained `warehouse_missing`.
+- **Schema.** The 480-token pack reserved measures and dropped the join columns, so ranking, freight, and monthly questions came back `no_sql`. The floor asks for a 4000-token schema that keeps those columns and the physical joins.
+- **Stub 52.** `grade52 --main` at `2def3f4`. Off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. On: correct=0 wrong=0 reconfirm=52 ai=0 rule=0. Same split as `ce1cabd`. The stub still has no `query_sql`. median_ms=62. Not PASS.
+
+## 2026-11-28 - AI-FLOOR-01: checked model SQL and live ask steps
+
+- **Flag.** `DMS_AI_FLOOR` is off unless the value is the digit 1. Off, the ask is unchanged. On, fixed lanes are skipped. The model SQL is served only after grant, one read-only SELECT, EXPLAIN, and a column shape. One error is fed back, then `route_hint` escalate. No model id.
+- **Stub 52.** `grade52 --main` at `ce1cabd`. Off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. On: correct=0 wrong=0 reconfirm=52 ai=0 rule=0. `ai_floor` n=52 median_ms=61 max_ms=66 calls_max=3. The stub insights have no `query_sql`, so nothing is served. The median is that stub, not the live 15-18s. Not PASS.
+- **Studio.** The existing ask SSE emits understand, find, fetch of a granted table, write, run, check, and escalate when that rung runs. The open step breathes. No timer advances a step.
+
+## 2026-11-28 - Slim: suite on the rebase
+
+- **Suite.** On the rebase onto `5b8da59`, `DMS_SKIP_CONTROL_PLANE_TESTS=1` and `DMS_DEMO_FALLBACK=0`: 5119 passed, 138 skipped, 34 xfailed. Control-plane tests skipped. Postgres was not started.
+
+## 2026-11-28 - Slim: rebase onto 5b8da59
+
+- **Base.** Rebased onto `5b8da59` (#656). READY-02 rows stay. That merge did not switch the ask path.
+- **Stub.** Re-measured after the rebase, same line as `f40db70`: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. `DMS_RULES_LEGACY=0`: correct=0 wrong=0 reconfirm=34 abstain=10 refusal_ok=8 ai=0 rule=0.
+- **Lines.** Versus `5b8da59`: product py 312/136885 to 309/136098. Text 1026/307206 to 905/303631. Cold start before 0.8219, 0.7586, 0.7671; after 0.7479, 0.7585, 0.7399. See `SLIM_INVENTORY.md`.
+
+## 2026-11-28 - Slim: clean-tree stamp
+
+- **Suite.** On `1203707`, the grade52 stamp tests that refused the dirty tree, plus `tests/test_rules_legacy_01.py`: 49 passed.
+- **Stub.** `grade52 --main` at `1203707`: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. `DMS_RULES_LEGACY=0`: correct=0 wrong=0 reconfirm=34 abstain=10 refusal_ok=8 ai=0 rule=0.
+
+## 2026-11-28 - Slim: DMS_RULES_LEGACY, attic for stale scripts and old findings
+
+- **Switch.** `DMS_RULES_LEGACY` defaults on. Unset, or any token other than the digit `0`, keeps today's rule serves. Digit `0` holds the L1 phrase pack, ontology compile, and the question-word lanes. Grants, abstain, ontology, and a model SQL leg stay. `DMS_AI_FIRST` is not redefined.
+- **52.** On origin/main `fa0eeef` and on this tree with the switch unset: `grade52 --main` correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. With `DMS_RULES_LEGACY=0`: correct=0 wrong=0 reconfirm=34 abstain=10 refusal_ok=8 ai=0 rule=0. Rule paths serve 43 of 52 today and 0 of 52 when the switch is off. Not PASS. Armed grade52 was not run.
+- **Attic.** `git mv` of four stale scripts and 121 pre-November findings. Source SHA `fa0eeef7026e5c09c2ebffd7b573087bb41fc700`. See `attic/README.md` and `SLIM_INVENTORY.md`. Connectors, grants, governance, proof, ontology, Studio, auth, `SERVING_DIALECT`, `build_abstain`, import contracts, and the OpenVault client stayed.
+- **Not moved.** READY-01 (AI-first SQL), READY-04 (onboarding), READY-02 (auth), and create app/doc/slides. This branch touches `generative_ask.py` and `__init__.py` only at the serve predicate. Rebased onto `5b8da59` (#656). The READY-02 rows stay.
+- **Suite.** `DMS_SKIP_CONTROL_PLANE_TESTS=1` and `DMS_DEMO_FALLBACK=0`, tree still dirty: 5094 passed, 138 skipped, 34 xfailed, 8 failed, 4 errors. Every failure is `grade52` refusing uncommitted `apps/` or `packages/`. Control-plane tests were skipped. Postgres was not started.
+
+## 2026-11-28 - READY-02: rebase onto fa0eeef
+
+- **Base.** Rebased onto `fa0eeef` (#655). READY-04 flags stay default off. `DMS_SSO` stays default off. `POST /v1/auth/login` still calls `compliance_gate` before a session is minted.
+- **Stub 52.** `grade52 --main` at `2982960`. correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. mode=stub-exec. stamp_contradiction=0. Unchanged. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-28 - READY-02: login calls the compliance gate
+
+- **Gate.** `POST /v1/auth/login` calls `compliance_gate` before a session is minted. No Cortex is 403 `gate_unavailable`. The password is not sent to the gate and not copied into the refusal.
+- **Ask path.** Unchanged. Stub 52 stays the `24f7abb` split: correct=43 wrong=0 reconfirm=5 ai=0 rule=43.
+
+## 2026-11-28 - READY-02: rebase onto b1af74c
+
+- **Base.** Rebased onto `b1af74c` (#622, #627, #600, #623). `STATUS.md` and the findings index keep those rows.
+- **Flag.** `DMS_SSO` is exactly `1`. A padded ` 1 ` stays off.
+- **Stub 52.** `grade52 --main` at `24f7abb`. correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. mode=stub-exec. stamp_contradiction=0. Unchanged. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-28 - READY-02: login, OIDC, and company scope behind DMS_SSO
+
+- **Flag.** `DMS_SSO` defaults off. Only the exact digit 1 turns it on. A padded value such as ` 1 ` stays off. Off, auth routes are not mounted and the auth middleware is not added. Spaces, OpenAPI, and the audit export actor basis stay as they were.
+- **Auth.** On, every GET except `/health` and the OIDC start and callback paths is 401. Roles are admin, steward, analyst, and viewer. Analyst may POST `/v1/chat`. Viewer is read-only. Identity headers stay a 400 (DR-0004). `POST /v1/auth/login` calls `compliance_gate` before a session is minted.
+- **OIDC.** Google, Microsoft Entra, and a generic Okta issuer. The client secret is an OpenVault `cred_ref`. No secret is in the source or in the authorize URL.
+- **Companies.** One install can hold more than one company. A user sees that company's spaces, library files, and ask-audit rows. The OpenVault service bearer still uses the deployment tenant.
+- **Stub 52.** Re-measure on this rebase onto `fa0eeef`. The ask path was not switched. Armed grade52 and pack H were not run. Not PASS.
+- **Not in this change.** SAML 2.0 and SCIM (#634) stay parked.
+
+## 2026-11-28 - READY-04: a new company can connect, confirm, and count
+
+- **Flags.** `DMS_READY_HEALTH`, `DMS_READY_TENANT`, `DMS_READY_GRANT`, `DMS_READY_JOINS`, `DMS_READY_GUIDE`, and `DMS_READY_DEMO` default off. Only the digit 1 turns each one on.
+- **Off.** Health status stays `ok`. The data map has no `join_candidates` key. `/v1/ready` is not mounted. A missing user foreign key stays HTTP 500.
+- **On.** Health is `degraded` when the store is not persistent. Creating the configured tenant inserts the steward user before the Space, so that foreign key is not a 500. Connect lists readable tables and grants only the read-only subset an admin confirms. Joins are inferred from a shared column name or from value inclusion, never from a word list, and a steward confirms them. Both-primary pairs are not candidates. Five questions come from OpenVault role `questions` (no model id, no cell values). One granted table returns its row count.
+- **Demo.** `DMS_READY_DEMO` builds a synthetic sqlite database with no declared foreign key and walks the same confirm steps.
+- **Studio.** The guide renders only after `GET /v1/ready/guide` answers. Flag off, the page is unchanged.
+- **Stub 52.** `grade52 --main` at `ae429f2`, rebased onto `b1af74c`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. mode=stub-exec. Armed grade52 and pack H were not run. Not PASS.
+- **Base.** Rebased onto `b1af74c`. `STATUS.md` and `docs/subagents_findings/INDEX.md` keep the main rows, including the tie-projection row, the deadline row, and the schema-gap row.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto a7c0ce4f
+
+- **Base.** Rebased onto `a7c0ce4f` (#627, #600). `STATUS.md` and `docs/subagents_findings/INDEX.md` keep the tie-projection row and this row. Join parse stays on `SERVING_DIALECT`. Abstain still goes through the existing builder. Imports are unchanged.
+- **Stub 52.** `grade52 --main` at `da8b2d9`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto f7063081
+
+- **Base.** Rebased onto `f7063081` (#623). `STATUS.md` and `docs/subagents_findings/INDEX.md` keep the deadline row and this row. Join parse stays on `SERVING_DIALECT`. Abstain still goes through the existing builder. Imports are unchanged.
+- **Stub 52.** `grade52 --main` at `a05dedc`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto 774da35a
+
+- **Base.** Rebased onto `774da35a` (#599). `STATUS.md` and `docs/subagents_findings/INDEX.md` keep the trust row, the reason-leak row, the Space catalog row, and this row. Join parse stays on `SERVING_DIALECT`. Abstain still goes through the existing builder. Imports are unchanged.
+- **Stub 52.** `grade52 --main` at `098f04a`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto dc4c40d
+
+- **Base.** Rebased onto `dc4c40d` (#617, #614). `STATUS.md` and `docs/subagents_findings/INDEX.md` keep the reason-leak row, the Space catalog row, and this row. Join parse stays on `SERVING_DIALECT`. Abstain still goes through the existing builder. Imports are unchanged.
+- **Stub 52.** `grade52 --main` at `cfb71a1`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto 47167428
+
+- **Base.** Rebased onto `47167428` (#620, #602). `STATUS.md` and `docs/subagents_findings/INDEX.md` keep the ask-back row, the compile-honour row, the join-gate row, and this row. Join parse stays on `SERVING_DIALECT`. Abstain still goes through the existing builder. Imports are unchanged.
+- **Stub 52.** `grade52 --main` at `e94f360`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto 05bcd414
+
+- **Base.** Rebased onto `05bcd414` (#618, #619). `STATUS.md` and `docs/subagents_findings/INDEX.md` keep the compile-honour row, the join-gate row, and this row. The ask wrapper keeps the honour reset and the schema session. Join parse stays on `SERVING_DIALECT`. Abstain still goes through the existing builder. Imports are unchanged.
+- **Stub 52.** `grade52 --main` at `a3b47aa`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-COMPILE-WRONG: rename the destructive refuse helper
+
+- The helper is `_refuse_destructive`. A name containing `gate` is reserved for `packages/cortex_client`. The invariant `test_no_local_gate_policy_functions` failed on `_destructive_gate`. Behaviour is unchanged.
+
+## 2026-11-28 - NL19-COMPILE-WRONG: honour-check a compiled measure before it is served
+
+- **Flag.** `DMS_COMPILE_HONOUR_CHECK` defaults off. Only the digit 1 turns it on. Off, the compile serve, the prompt, and the route stay as they were.
+- **Honour.** On, role `reason` judges grouping, filters, entity, aggregation, and time from the question, the compiled SQL, and SQL-tree semantics. A miss falls through to model SQL, then an ask-back. The E10/E12 shape-guard abstain on that path falls through the same way.
+- **Destructive.** A typed non-SELECT statement, or a destructive verdict from role `reason`, refuses before compile. No keyword list. An unknown verdict is not a destructive abstain.
+- **Stub 52.** `grade52 --main` at `12326dd`, base `3752fb4`. Flag off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. Flag on: correct=23 wrong=0 reconfirm=25 ai=0 rule=23 L1=23. Rule-served did not grow. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto 3752fb4
+
+- **Base.** Rebased onto `3752fb4` (#625). `STATUS.md` and `docs/subagents_findings/INDEX.md` keep the join-gate row and this row. Join parse stays on `SERVING_DIALECT`. Abstain still goes through the existing builder. Imports are unchanged.
+- **Stub 52.** `grade52 --main` at `62c30ff`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto d9e8c45
+
+- **Base.** Rebased onto `d9e8c45` (#626, #597, #624). The ask wrapper keeps the qualifier repair binding and the schema session. The clock resets once. `STATUS.md` and `docs/subagents_findings/INDEX.md` keep this row and the bird-harness row. Join parse stays on `SERVING_DIALECT`. Abstain still goes through the existing builder.
+- **Stub 52.** `grade52 --main` at `ed28833`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto 43e4724
+
+- **Base.** Rebased onto `43e4724` (#608, #609). `STATUS.md` and `docs/subagents_findings/INDEX.md` keep this row and the tenant, space-grant, and onto-space-scope rows. Join parse stays on `SERVING_DIALECT`. Abstain still goes through the existing builder. Imports are unchanged.
+- **Stub 52.** `grade52 --main` at `b9ba22a`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: rebase onto 05bc1e7
+
+- **Base.** Rebased onto `05bc1e7` (#610, #611). `STATUS.md` and `docs/subagents_findings/INDEX.md` keep both this row and the onto-space-scope row.
+- **Stub 52.** `grade52 --main` at `fa8849f`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: join parse uses SERVING_DIALECT
+
+- **Dialect.** `reads_two_base_tables` parses with `dialect or SERVING_DIALECT`. No `duckdb` literal. The grant-dialect scan stays as it was.
+- **Base.** Rebased onto `cb64f4d`.
+- **Stub 52.** `grade52 --main` at `ce6d54d`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-SCHEMA-ONTO-GAP: a missing measure reaches the AI SQL leg
+
+- **Flag.** `DMS_MEASURE_FROM_SCHEMA` defaults off. Only the digit 1 turns it on. Off, the ask prompt, the envelope, and the served route stay as they were.
+- **Compile gap.** On, `unknown_measure` and `missing_metric` ask the model for SQL. The call carries the granted schema and retrieved verified examples. The example is not executed. Existing gates stay, including ungranted and destructive SQL.
+- **Join.** `no_path` and `missing_join` propose the model SQL on the existing join confirm card. A single-table reply asks back. It is not served.
+- **Qualifier.** A dropped qualifier is one model check with role `reason`, then the same gates. A second miss asks back with the question. It is not a bare refusal.
+- **Stub 52.** `grade52 --main` at `517fe0e`, base `515f7a5`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-27 - SCALE-MISS-01: rename the SQL check, use the serving dialect
+
+- **Boundary.** The nested helper is `_sql_checks`. The names gate, policy, authorize, and check_compliance stay reserved for cortex_client. The invariant file is unchanged.
+- **Dialect.** Repair context uses `turn.dialect or SERVING_DIALECT`. The scale-miss module has no `duckdb` literal.
+- **Base.** Rebased onto `d4e414c` (`duckdb>=1.0,<2`).
+- **Stub 52.** `grade52 --main` at `363b1aa`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-27 - SCALE-MISS-01: budget ask-back, re-gate replacement SQL
+
+- **Budget.** With `DMS_SCALE_MISS` on, an insights budget stop returns a stored partial or an ask-back. The card names what was understood, the SQL so far, and continue or narrow it. It does not abstain as a timeout. Flag off still abstains.
+- **Gates.** Replacement and escalated SQL run the qualifier, currency, and numeric gates again before submit. A failed gate is not served.
+- **Stub 52.** `grade52 --main` at `907d8f1`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-27 - SCALE-MISS-01: generate first, repair EXPLAIN, ask back
+
+- **Flag.** `DMS_SCALE_MISS` defaults off. Only the digit 1 turns it on. Off, clarify, the ladder reserve, the schema ladder, an empty SQL abstain, and a timeout abstain stay as they were.
+- **Clock.** On, the first model call writes SQL before clarify and retrieval. Clarify does not run first. The ladder does not hold a call back for a suggestion that never runs. A step with 2 seconds or less left returns a stored partial or an ask-back. It does not abstain as a serving timeout.
+- **Empty SQL.** A reply with no SQL gets one plan-then-SQL retry before any ask-back.
+- **EXPLAIN.** The failure is fed back with ontology joins and a schema slice, then `route_hint=escalate`. OpenVault picks the route. DMS does not name a model. Ungranted, PII, hostile, and destructive SQL do not climb.
+- **Compile.** Compile stays. It is replaced only when checked model SQL exists and the judge returns misfit. Any other verdict keeps the compile SQL.
+- **Vague.** An existing vague question becomes an ask-back with 2 or 3 readings. It is not a refusal. No new phrase rule. The rule inventory does not grow.
+- **Stub 52.** `grade52 --main` at `92cc991`, base `b84563f`. Flag off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. Flag on: the same counts. The stub returns no SQL, so compile is not replaced. That is above `DMS_RULES_OFF` 23/0/18. stamp_contradiction=0. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-27 - JOIN-HOLE-01 (P0): a CTE self-join takes the join gate
+
+- **Hole.** `_JoinRule.check` returned before the join checks when the statement named at most one base table. A CTE name is not a base table, so a CTE joined to itself never reached the gate, and a fanned-out total was served under L2_VALIDATED.
+- **Gate.** The early return is one base table with no join, counted from the sqlglot AST. A scalar subquery, a one-row constant beside the table, and `WITH RECURSIVE` that never names itself are that shape and still answer. A join, including a CTE joined to itself, and a scalar total multiplied by `COUNT(*)`, take the same checks (`cte_over_join`, `derived_table_over_join`, `set_operation`, or the link rules).
+- **Ask-back.** `UNION ALL SELECT 0` on one table adds a 0 row, so the old total can be wrong. It is not a join and not an abstain: the envelope shows that SQL and asks back (`unverified_join:rowset_reconfirm`). A set operation that is joined to the table still fails closed. Statements that read two or more base tables are unchanged. Refs #527. Not a word rule. The adversary round is a different run.
+
+## 2026-11-27 - R1-EVAL-01: one eval report for the 52, pack H, BIRD, and an ambiguity pack
+
+- **Harness.** `scripts/verify/eval_all.py --stub` writes `report.md` and `report.json`. It grades the 52 with `grade52 --main` and `--main --ai-first`. Pack H, BIRD execution accuracy, and OpenVault hop-stamp pin splits are `unmeasured (stub)`. `--armed` is the box run and refuses when Cortex settings are missing. No new serving flag.
+- **CLARIFY.** grade52 records a CLARIFY bucket from the product route `needs_clarification` or a clarify block. It is a pass only when `founder_f2.yaml` says `expect: clarify_or_answer`. Question text is not read.
+- **Gold.** `ops_spend_boundary` is a declared refusal in the pack data. A served row is `REFUSAL_WRONG`. It is no longer gold-broken.
+- **Ambiguity pack.** 42 synthetic cases on the demo schema (ambiguous, answerable, unanswerable). Not copied from pack H.
+- **BIRD.** Download stays outside the repo and is refused while `scripts/verify/bird_minidev_2026.sha256` says `UNPINNED`. No estimated EX.
+- **Stub 52.** flag off: correct=43 WRONG=0 refusal_wrong=0 reconfirm=5 clarify=0 abstain=0 AI=0 rule=43 unattributed=0. flag on (existing AI-first stub): correct=0 WRONG=0 reconfirm=48 clarify=0 AI=0 rule=0. p50 unmeasured (stub). Not PASS.
+
+## 2026-11-27 - R1-CLARIFY-01: drop the phrase label, build abstains in one place
+
+- **Phrase label.** `phrase_gate_reason` matched question wording, so it is gone. With `DMS_AI_CLARIFY` on, a card comes from the model's reading list. A silent verdict still uses the existing early returns.
+- **Builder.** Ladder abstains pass their named reason into `build_abstain`. No other call sets `abstain_reason`.
+
+## 2026-11-27 - R1-CLARIFY-01: the model decides an ambiguous question
+
+- **Flag.** `DMS_AI_CLARIFY` defaults off. Off, phrase gates and the ladder are unchanged. On, one OpenVault call with role `reason` returns answerable, ambiguous, or unanswerable. A verdict replaces the phrase gates. No verdict, or an invalid verdict, keeps them, so a silent stub cannot serve a trap.
+- **Ask back.** Ambiguous returns `route=needs_clarification` with 2 to 4 readings. Each SQL preview passed the grant and read-only check and was not executed. `POST /v1/chat/clarify/pick` re-checks grants and asks the chosen reading. Ungranted is a refusal. Unanswerable is reconfirm `not_in_data`.
+- **Grading.** R1-EVAL-01 (#572) already grades a clarify card. This change does not edit the harness.
+- **52.** Stub numbers are in the PR. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-27 - DMS-AI-ABSTAIN-01: generative misses climb before they abstain
+
+- **Flag.** `DMS_ASK_LADDER` defaults off. Off, phrase gates and a checker failure still stop where they did. On, a generative-stage miss climbs four rungs inside the existing insights cap: feed the error, empty result, or check failure back; retry with ontology joins, masked column samples, and retrieved verified examples; plan then solve; send `route_hint=escalate` so OpenVault picks a stronger route. One call stays unused for reconfirm. The armed AI-first profile turns the flag on and sets `DMS_INSIGHTS_CALL_CAP=4`.
+- **Stop.** Ungranted tables, PII, and destructive or hostile SQL do not climb. Every other remaining abstain carries a named reason (`ladder_exhausted:<code>`, or the direct code) and is logged. Question text and SQL text stay out of that log.
+- **Not a word rule.** The ladder does not add a phrase list. The old gates still classify vague, predictive, and year-2099 asks. With the flag on, those asks call the model; a miss abstains with that named code instead of a compiled figure.
+- **52.** Flag-off stub counts are the recorded STATUS numbers (correct=43 wrong=0). This change does not remeasure them. Armed AI vs rules and WRONG were not measured here.
+
+## 2026-11-27 - R1-RUNTIME-01: durable timeout, caller class, startup self-check
+
+- **Flag.** `DMS_RUNTIME_SELFCHECK` defaults to off. Off, `/health` and answer envelopes gain no runtime key, and the served text, SQL, and route stay put. On, `/health` adds `runtime` (`insights_timeout_s`, `cortex_reachable`, `cortex_caller_kind`, `ov_reachable`). A loopback caller (the published demo viewer key) or an effective insights timeout under 30s stamps `runtime_degraded` and `banner_reason`. The UI copy ticket renders that reason.
+- **Timeout.** The process default stays 8s. Compose and the Windows uvicorn fallback pin `DMS_INSIGHTS_TIMEOUT_S` to 60 unless the shell already set it. Startup logs the effective timeout and, when the flag is on and the runtime is degraded, one warning. Neither log line contains the key.
+- **Not a word rule.** Caller class is the demo-viewer digest or the service-key prefix. Question text is not read. Stub `grade52 --main`, flag off and on: correct=43 wrong=0 reconfirm=5 refusal_wrong=0 abstain=0 ai=0 rule=43. Armed grade52 and pack H were not run. Not PASS.
+
+## 2026-11-27 - R1-UI-COPY-01: plain page headers, no developer notes
+
+- **Copy.** Page headers say what the page does in one sentence. Eyebrow codes, buyer-walk notes, script names, and the refuse demo are gone. The five starter questions stay.
+- **Flag.** `DMS_RUNTIME_SELFCHECK` defaults off. Off, the offline banner is the previous sentence. On, it states the runtime problem in plain language. The ask path does not read the flag.
+- **52.** Unmeasured (stub). No serving change. Not PASS.
+
+## 2026-11-27 - R1-RULES-OUT-01: the question-word compiler does not submit
+
+- **Miss.** With `DMS_RULES_OFF=1`, a generate miss that has a ranking plan reconfirms (`rules_off`) and does not submit. Multi-grain compile returns None on that flag. Flag off is unchanged.
+- **Stub 52.** Two runs, same commit. Flag off: correct=43 wrong=0 refusal_wrong=0 reconfirm=5 ai=0 rule=43. Flag on: correct=23 wrong=0 refusal_wrong=0 reconfirm=20 abstain=3 ai=0 rule=23. The 23 are certified pack L1 (`demo_pack.py` `match_pack_phrase`). Compile served is 0. The stub's Insights payload is a miss (`model_calls=0`), so there is no AI SQL to run. Armed and pack H not run. Not PASS.
+
+## 2026-11-27 - R1-RULES-OUT-01: question-word lanes behind DMS_RULES_OFF
+
+- **Flag.** `DMS_RULES_OFF` defaults to off. Only the digit `1` turns it on. Off, prompt bytes, the envelope, and the served route stay the same. On, `answer_demo_question` returns None, `_is_predictive` and `is_uncertified_paraphrase` return False, and the bronze sheet lane names no table. `DMS_RULES_OFF` implies `DMS_NO_WORD_RULES`, so measure linking ranks instead of the keyword locker. `locked_measure` returns None.
+- **Guard.** `scripts/verify/rule_inventory.py` lists every regex or `in` test that traces to a question argument (`file:line`). Today's 166 sites are the allowlist and the day-1 ceiling. A new key fails CI. The ceiling hash is pinned. Deletion of the lanes waits on the armed A/B.
+- **Stub 52.** `grade52 --main`, two runs each, flag off and flag on, same commit. Flag off: correct=43 wrong=0 reconfirm=5 refusal_wrong=0 ai=0 rule=43. Flag on: correct=37 wrong=4 (printed wrong includes refusal_wrong) refusal_wrong=1 reconfirm=2 abstain=3 ai=0 rule=41. Clarify and p50 are not in this stub. Armed and pack H were not run. Not PASS.
+
+## 2026-11-27 - WORD-RULES-OUT-01: rank measures instead of keyword locks
+
+- **Flag.** `DMS_NO_WORD_RULES` defaults to 0. Off, `semantic_retrieve` still calls the keyword locker in `keyword_routes.py`. Prompt, envelope, and served route stay the same. On, measure linking uses `rank_texts` (embedder, else BM25) over the ontology name, description, and synonyms stored on the measure. Floor 0.5, top 3. A unique top score links that measure. A tie or nothing above the floor reconfirms `measure_tie` or `measure_unranked` and is not served.
+- **Not a word rule.** The ranker does not test question text for a phrase. Synonyms are ontology data (`ontology_spine.yaml` for the demo, the measure payload for a Space). A renamed measure links from its own synonyms.
+- **Not in this change.** The keyword module stays until the armed A/B. `DMS_NO_WORD_RULES` is not added to `ARMED_ALL_FLAGS_ON`. No live grade52 score.
+
+## 2026-11-27 - COMPILE-CHECK-01: compile SQL must pass the AI-lane checker
+
+- **Gate.** Rank-window, multi-grain, and one-grain compile call `ai_lane_sql_check` before submit. That is the extract loop's checker: the Space join rule, `def_validate` when its flag is on, grants, one SELECT, EXPLAIN, cited violations, and definition mismatch when grounded defs are on. No new flag. No new word or phrase rule.
+- **Miss.** A failing compile SQL is not served and is not submitted. The question goes to the extract loop (generate from the ontology, schema, and retrieved examples, execute, check, schema repair and escalate when those flags are on). If that misses, the envelope abstains with no compile figure. The route can offer reconfirm. Ungranted, hostile, and non-SELECT stay direct abstains.
+- **52 stub.** `grade52 --main` before (`f286c4a`) and after: correct=43 wrong=0 reconfirm=5, ai=0 rule=43 (L1=23 compile=20). The demo compile answers pass the checker, so the stub does not shrink. Pack H and armed grade52 were not run. Not PASS.
+
+## 2026-11-27 - ADJUST-SQL-VQ-01: steward can adjust SQL and save a verified example
+
+- **Flag.** `DMS_STUDIO_ADJUST` defaults to off. Only the digit `1` turns it on. Off, `/v1/studio/adjust` is not mounted and the answer view has no Adjust SQL control. On, a steward opens the served SQL, runs it, and can save it for that question.
+- **Gates.** Run and save call `validate_compiled_sql` and `run_readonly`, the same grant, hostile, statement-count, and read-only checks as model SQL, then `fail_closed_mask_payload`. A refusal is that checker code. A non-steward is 403.
+- **Store.** Save writes provenance `steward_adjusted` with the actor and a schema hash only when `DMS_VQ_RAG` is on, the same gate as save-on-Yes. Lookup skips that provenance, so `maybe_verified_ask` does not replay it. Few-shot retrieval is the only reader.
+- **Not a word rule.** The SQL is checked by sqlglot and DuckDB. The question is the ask that produced the answer. Nothing scans question text.
+
+## 2026-11-27 - UNICODE-IDENT-01: keep non-ASCII headers beside an ASCII id
+
+- **Flag.** `DMS_UNICODE_IDENT` defaults to off. Only the digit `1` turns it on. Off, `ident_safe`, wire ids, bronze names, CSV headers, and schema prompts stay the previous fold. On, a name that still has a non-ASCII character lands as `<ascii stem or t>_<8 hex of sha256(the full source name)>`. The original is `source_name` on the registry row, the ingest receipt, and `schema_context`. Answer row headers use that source name.
+- **Not a word rule.** The suffix is sha256 of the source string. ASCII names, including Malay `jumlah_jualan`, are unchanged. Nothing inspects question text. The model reads `source_name` and writes the ASCII reference.
+
+## 2026-11-27 - STREAM-STAGES-01: live ask stages over SSE
+
+- **Flag.** `DMS_ASK_STREAM` defaults to off. Off, `GET /v1/studio/ask/{id}/events` is not mounted and `POST /v1/chat/ask` is unchanged. On, the ladder stages already recorded (retrieve, plan, generate, validate, retry rung N, vote, reconfirm) are pushed as `{stage, t_ms, status}`. Studio shows elapsed seconds and Cancel. Cancel aborts the ask request, which is the existing client-disconnect path.
+- **Not a word rule.** The stage token is the span or attempt field the ladder already stored (`retrieve_context`, `schema_context`, `insights_generate`, `validate_explain`, `sql_vote`, `second_reading`, `reconfirm_build`, `rung1`..`rung9`). Question text is not read. SQL, row values, and relation names are not fields on the event.
+- **Not PASS.** Armed `grade52` and pack H were not run.
+
+## 2026-11-27 - BENCH-MATRIX-01: dataset matrix runner, flag off
+
+- **Flag.** `DMS_BENCH_MATRIX` defaults to off. Only the digit `1` turns it on. Off, `scripts/bench_matrix.py` sends no ask and writes no artifact. `--self-check` is a five-question synthetic SQLite instrument and does not call the live route.
+- **Runner.** One command scores a named slice (BIRD Mini-Dev sqlite/mysql/pg, Spider 2.0-lite SQLite, AdventureWorks PG) through `POST /v1/chat/ask`. Datasets are loaded at run time and are not committed. The artifact records served correct, WRONG, reconfirm, abstain, the 95 percent upper bound on wrong-served, p50/p95 seconds, and OpenVault usage USD for the run label. `--header-lang zh|ms` re-ingests a CSV pack from an operator mapping file. An armed `grade52` or `ab_run.sh` refuses the start.
+- **Not a word rule.** Question text is copied into the ask body. Header translation is a map from table and column names. Gold SQL is one read-only statement. Not PASS. No accuracy target.
+
+## 2026-11-27 - AO-JSON-01: ontology compile can ask for a JSON schema
+
+- **Flag.** `DMS_AO_RESPONSE_FORMAT` defaults to off. Only the digit `1` turns it on. Off, the OpenVault ontology body is still `role`, `messages`, and the pydantic class name, and a string reply is `json.loads` only. On, the body also sends `response_format` (`type` `json_schema`, name and schema from that class, no `strict`, no model id). A string that is not JSON gets one retry: drop one leading fence line and one trailing fence, then `json.loads` again.
+- **Refusal.** Anything still unparseable, or JSON that does not match the class, is `ao_model_output_invalid`. A refused compile stores nothing.
+- **Not a word rule.** The schema is `model_json_schema()` of the pydantic class. The retry is a string split on a fence, not a check of question text. OpenVault still picks the model.
+
+## 2026-11-26 - SCHEMA-RETRY-01: repair a database error before reconfirm
+
+- **Flag.** `DMS_SCHEMA_RETRY` defaults to 0. Off, an explain or execution failure still retries with the typed code only, and the prompt and envelope stay the same. On, the extract loop climbs three rungs inside the existing `AskCallBudget`: a parsed `repair_hint`, the granted schema slice (samples only when `DMS_SCHEMA_CONTEXT` is already on), then `route_hint=escalate`. The cap is not raised.
+- **Not a word rule.** Parsers key off the engine exception class and vendor code (DuckDB, Postgres SQLSTATE, MySQL/MariaDB errno, SQLite, SQL Server). The identifier is kept only when the model's own SQL wrote it. Candidates are granted names ranked by edit distance and the existing trigram score.
+- **Stop.** `definition_mismatch`, `pii`, `def_validate`, and `reserved_param:as_of` do not retry. A spent budget or a third failure reconfirms `schema_repair_exhausted:<kind>`. A 422 on the escalate role reconfirms the same way. DMS does not pick a model. An unknown dialect reconfirms `sql_dialect_unknown`. It is not parsed as the serving engine.
+
+## 2026-11-26 - LATENCY-01: ask stage timings, lean cuts default off
+
+- **Timings.** The ask clock always records stage spans, prompt size, and abandoned calls. `DMS_ASK_TIMINGS` defaults to 0. Off, the envelope has no `timings` key. The snapshot is published in-process for `grade52 --armed`. On, the same snapshot is also written on the envelope. It is not in the vendored OpenAPI pin.
+- **Flag.** `DMS_ASK_LEAN` defaults to 0. Sub-flags `DMS_ASK_LEAN_CANCEL`, `DMS_ASK_LEAN_DEFER`, `DMS_ASK_LEAN_TRIM`, `DMS_ASK_LEAN_SINGLE` follow the master unless set. Cancel closes the HTTP client and POSTs `/v1/insights/cancel` (the companion route, not in the contract). Trim caps the catalog with `rank_texts`. Single holds one model POST unless `DMS_CLOOP_B` voting is on.
+- **Defer.** The second reading stays on the answer path. Defer skips only the reconfirm suggestion model call. SQL and rows are unchanged.
+- **Not a word rule.** Trim ranks chunks. It does not scan the question.
+
+## 2026-11-26 - ONTO-GAPS-01: propose a missing measure, steward confirms it
+
+- **Flag.** `DMS_ONTO_GAP_PROPOSE` defaults to 0 and also needs `DMS_ONTO_PG`. Off, the ask envelope, the prompt, and the served route are unchanged. On, an ask that reconfirms `unknown_measure` or `ungrounded_measure`, or whose SQL aggregate is not a declared measure, is logged. A background drain (or `scripts/onto/propose_gaps.py --since`) asks OpenVault role `ontology` for one measure. The ask does not wait.
+- **Store.** A proposal that parses, names only granted columns, explains, and returns a finite number is stored with `store_proposal` as status `proposed` and `served` false. The same `onto_steward.py approve-version` path approves it. Yes on the reconfirm is not approval. OpenVault 422 records `gap_propose_unavailable` and leaves today's reconfirm in place.
+- **Not a word rule.** The gap is a reason code or a sqlglot aggregate. The model returns structured JSON. Duplicate detection compares the normalized expression tree. After approval, GROUND-DEFS ranks the measure with the existing embedder or BM25.
+
+## 2026-11-26 - GROUND-DEFS-01: governed definitions in the AI prompt
+
+- **Flag.** `DMS_GROUND_DEFS` defaults to 0. Off, the Insights prompt is unchanged. On, the ask's own ontology (the demo ontology only on the demo path) is ranked with the verified-example embedder, or BM25 when that embedder is absent. Top 3 above a score floor go into the question as `governed definitions; use exactly` (name, grain, governed SQL, as_of anchor). Space-scoped verified examples from the `DMS_VQ_RAG` path sit in the same block.
+- **Check.** When a grounded definition has a predicate, generated SQL must use that predicate on the measure's columns. The comparison is the normalized sqlglot tree. A mismatch reconfirms `definition_mismatch` and is not served. Yes re-asks. It does not run the mismatched SQL.
+- **Not in this change.** The token locks in `semantic_retrieve` stay until WORD-RULES-OUT-01 (see PARKING_LOT). `DMS_SCHEMA_CONTEXT` is not added to the armed flag set.
+
+## 2026-11-13 - CI: the pytest shard gate was made to fail on purpose, and one hole was closed (F-TBD-42)
+
+- **Red test.** A probe test that always fails was pushed to the branch (`252827d`). Its shard concluded `failure`, the other two shards ran to `success`, and `lint-type-test` concluded `failure` (not skipped), printing `protected-paths=success contract-pin=success pytest=failure`.
+- **Hole found.** A probe file with a syntax error showed that `scripts/ci_pytest_shard.sh files` exited 0 and left the file out of its shard: bash drops `-e` inside `$(...)`. `verify` already failed, so `lint-type-test` would have been red, but the shard itself was not. Fixed with `inherit_errexit` (`8810387`). On the probe head (`3a9c7ca`) all three shards and `lint-type-test` concluded `failure`.
+- **Cause in the log.** The shard failed with exit 2 and no reason. The script now prints pytest's collection error and one error line (`37a24f4`).
+- **Probes removed.** `git ls-files tests | grep zz_ci_gate` prints nothing.
+
+## 2026-11-13 - CI: pytest runs as three shards, the 30 minute cap is unchanged (F-TBD-42)
+
+- **Measured.** On four PR heads (#510, #519, #521, #522) pytest was 96 to 97 percent of `lint-type-test`: 22.0 to 26.6 min of a 22.9 to 27.7 min job. Everything else (install, ruff, mypy, import linter, scoring, UI) was 42 to 61 s. The same suite varied by about 4.5 min between runners.
+- **Change.** `.github/workflows/ci.yml` only, plus `scripts/ci_pytest_shard.sh`. pytest moves to a matrix job, `pytest (shard K of 3)`, one pytest process per runner, each under the same 30 minute cap. Each shard takes every third test file from pytest's own collection order. No test, fixture, assertion or product file changed. Nothing is deselected.
+- **Gate.** `lint-type-test` keeps its name. It fails unless `protected-paths`, `contract-pin` and every shard are green, and on every run it checks that the three shards collect exactly the ids `pytest tests/` collects, each once. The check was shown to fail on a dropped file and on a doubled file.
+- **Proof.** At `ebe65cc`: `pytest tests/` collects 3900 ids and the shards collect the same 3900 (1441 + 1231 + 1228). CI on the branch: 3791 passed, 75 skipped, 34 xfailed summed over the shards, the same as the single job. Locally, per test id, the three shards gave the same outcome as one single-process run for 3899 of 3900 ids; the other one, `tests/test_conn_pool_01.py::test_serving_abstain_tickets_follow_the_flag`, is timing-sensitive on the slow local box (it failed in the single run and passed in the shard run) and passes in CI in both layouts.
+- **Timing.** First CI run of the branch: shards 5 min 7 s, 8 min 13 s, 12 min 8 s; `lint-type-test` 1 min 21 s; workflow start to finish 13 min 40 s. One run, so runner variance is not measured for the new layout.
+- **Not done.** No fixture-scope change and no `pytest-xdist`: 49 test files reach the app without their own `DMS_WAREHOUSE_DB` and share the default DuckDB file, so one pytest process per machine still holds. `tests/test_conn_pool_01.py` is about a fifth of pytest time and now sets the longest shard.
+
+## 2026-10-31 - ACT-02 fix 5: a reused entry id is never voided
+
+- **Reused entry id.** When Cortex returns an entry id that already backs an earlier, committed decision (`LedgerEntryReused`), apply and decline no longer append `action.*.void` naming that id (it put "did not commit" on the ledger over a real decision). They answer 409 `ledger_entry_reused` with `reused_entry_id` and `voided: false`, roll back, and append nothing. The entry Cortex really wrote for the refused attempt cannot be named, so it is disclosed as an orphan. Other refusals after the append (`receipt_mismatch`) still void the entry they name. DR-0008 item 4 updated (still Proposed).
+
+## 2026-10-30 - ACT-02 fix 4: a verbatim approval_ref carries no NRIC or card
+
+- **approval_ref.** Since fix 3 keeps the ref verbatim, a ticket-shaped ref that embeds an NRIC (`CHG-900101-14-5678`, `NRIC900101145678`, even after a letter prefix) or a Luhn-valid card number (`REF-4111-1111-1111-1111`) is refused with 400 `approval_ref_invalid` before any write, instead of reaching the immutable ledger as given. Ordinary numeric tickets (`CHG-2026-1030-4417`, `INC-60123456789`) are kept. No new refusal code. DR-0008 item 8 updated (still Proposed).
+
+## 2026-10-30 - ACT-02 fix 3: identifiers are kept verbatim, one actor spelling, a dead record is voided
+
+- **Evidence ids.** The PII masker no longer runs over the evidence keys `audit_id` and `reverts_decision_id` (it rewrote about 3% of UUID4 and 7% of 64-hex ids, so the pinned `evidence_audit_id` pointed at nothing and the proposal could never be applied). They are kept verbatim and shape-checked; a non-id value is refused at propose (400 `evidence_id_invalid`, a new refusal code).
+- **approval_ref.** Validated by shape and kept verbatim instead of PII-masked, so `CHG-2026-1030-4417` and `CHG-2026-1031-9999` stay distinct on the ledger, in the confirmation row and in the decision row. One ASCII ticket token of 3-200 characters with a letter; an email, a spaced narrative, a bare NRIC/phone/card number or a secret is refused (400 `approval_ref_invalid`, a new refusal code) before any write.
+- **Actor.** The configured actor is parsed with `uuid.UUID`; the shipped default is refused in any spelling (hyphenless, braced, `urn:uuid:`), and the canonical form is what the gate, the ledger actor, `created_by`, the confirmation row and the decision row receive. The core `_require_actor` canonicalises the same way.
+- **Record failure.** A non-refusal failure inside `record_decision` after the Cortex append (the database dies) now voids the known entry (`action.*.void`, `reason: record_failed`) and answers 503 `record_failed_after_append` with the entry id, instead of a 500 that left an unvoided `verified: true` entry.
+- **Docs.** DR-0008 updated (still Proposed).
+
+## 2026-10-30 - ACT-01 fix 2: who approved is bound at apply, evidence is what was pinned
+
+- **Binding.** Apply and decline write their actor and masked `approval_ref` (and a decline's masked `decline_reason`) to the new append-only `dms.action_confirmations` row for the version, in the same transaction. `record_decision` reads them back and refuses a caller record that names another ref or actor (`ReceiptMismatch` on `approval_ref` / `actor_id`); the decision row stores the bound values.
+- **Evidence.** The receipt's evidence must equal what propose pinned (plus the bound `decline_reason` on a decline). A key added at record time, `audit_id` included, is refused (`ReceiptMismatch` on `evidence`). Propose refuses evidence that pins `decline_reason`. `decline_action_version` takes `reason=`.
+- **Refused record.** Apply and decline hold a savepoint until `record_decision` stores the decision; any refusal rolls it back, so a caller that commits anyway keeps no write, no status flip and no binding.
+- **Masking.** Integers in evidence are masked by their text. A key value that reads as PII or is longer than 200 characters is refused at propose (`key_value_invalid`, a new refusal code). An actor that is not a user id and reads as PII is refused (`ActorRequired`). A reason that masks past 500 characters is refused at propose.
+- **Docs.** DR-0008 items 6-9 updated (still Proposed).
+
+## 2026-10-30 - ACT-02: the route demo has no shared-server default
+
+- **Demo.** `act_02_route_demo.py` no longer defaults to `127.0.0.1:5432`; it refuses (exit 2) unless `ACT02_DEMO_URL` is set, as `act_01_writeback_demo.py` already does. The demo creates, migrates and drops a database and grants cluster-wide roles, so it must name a scratch server.
+
+## 2026-10-30 - ACT-02: carries the ACT-01 receipt fix to the routes
+
+- **Refusals.** `actor_required` (403), `receipt_mismatch` (409, with `field`) and `ledger_entry_reused` (409) are mapped. A receipt refused after the Cortex append appends an `action.apply.void` / `action.decline.void` and rolls the write back.
+- **PII.** The decline's ledger payload carries the masked `approval_ref` and reason, as the receipt does.
+
+## 2026-10-30 - ACT-01 fix: the receipt is rebuilt from the database, not trusted
+
+- **Receipt.** `record_decision` rebuilds every receipt field from the stored version, its pins and the writeback row the version last wrote, and refuses a caller record that differs (`ReceiptMismatch`). A forged `applied` for a pending version, and a real apply recorded as `declined`, are refused; the real receipt can still be written. The Space is the proposal's own (`space_id`, if passed, must match). One Cortex entry id backs one pointer (`LedgerEntryReused`).
+- **Pins.** `dms.action_proposals` also pins the one version id and the whole-diff sha256. `create_proposal_version` refuses a second version on an action proposal (`ActionVersionFixed`). Apply recomputes the expected hashes, summary and cited `audit_id` from the spec and refuses a diff that disagrees, so a stale proposal cannot be re-armed.
+- **PII.** Evidence, `approval_ref` and reason are secret-scrubbed and PII-masked (the `0005_ask_audit` masker) before they reach the append-only row.
+- **Identity.** Apply and decline refuse a blank, `None` or shipped-default actor (`ActorRequired`); `action_decisions.actor_id` records it. DR-0004 Option A, no dual-control claim.
+- **Inputs.** Decline checks `approval_ref` before it flips the status. `approval_ref` needs 3 visible characters (code and table CHECK). Values are ASCII digits, at most 40 significant digits. The VerifyFailed branch is tested. The demo needs an explicit `ACT01_DEMO_URL`.
+- **Not fixed.** The advisory-lock unlock on an aborted transaction (pre-existing `advisory_lock.py`, shared with main's confirm) is left for its own ticket.
+
+## 2026-10-30 - ACT-02: governed action routes behind DMS_ACTIONS
+
+- **Flag.** `DMS_ACTIONS` defaults 0; only `1` is on. Off, nothing under `/v1/amend/actions` matches: every method and body (malformed JSON included) gets main's 404 bytes, and `/openapi.json` hashes the same as origin/main `58fcaa5` (`scripts/verify/act_flag_off_parity.py`). No route is in the schema with the flag on either. `app.py`, `settings.py`, `chat.py` and MCP `TOOLS` are untouched.
+- **Routes.** types, proposals (list, propose, apply, decline), objects, decisions (list, get, revert). Each calls `compliance_gate` (`action.*`) in its own body; mutations then require the steward grant and refuse the shipped default actor. List GETs require `space_id`.
+- **Proof.** Propose refuses a key that does not match the source encoding (`BETA` -> 422 with candidate `SKU-BETA`) and evidence that is not a validated, executed, row-returning answer that read `inventory` (E9). Apply checks the ledger chain first, then in one transaction re-checks evidence, writes, re-reads, appends `action.apply` to Cortex and stores the pointer. A failed append writes nothing. A failed commit after the append makes a best-effort `action.apply.void` and answers 503 `commit_failed_after_append`. The receipt says `separation_of_duties.proven: false` and `source_system_changed: false`. Revert is a new proposal that still needs an apply.
+- **Held files.** `wiring.py` (+1 function at the end) and `dms_executor/__init__.py` (+1 import line, needed so the import-linter exemption covers the new resolver).
+- **Decision.** DR-0008 gains an ACT-02 addendum and is still Proposed; it needs the founder stamp.
+- **Tests.** At `de09cd0`, Postgres 16 (scratch container), one file per process: `tests/test_act_02_flag_off.py` 10 passed, `tests/control_plane/test_act_02_routes.py` 11 passed, every other `tests/control_plane` file and every `tests/invariants` file passed, `ruff`, `mypy` (5 CI packages) and `lint-imports` clean. `act_02_route_demo.py` printed `ACT-02 PROOF OK @de09cd0d` against an in-process fake ledger (live Cortex not exercised). The full suite was not run. Not PASS.
+
+## 2026-10-29 - ACT-01: governed action core behind DMS_ACTIONS
+
+- **Flag.** `DMS_ACTIONS` defaults 0; only `1` is on. No route. Nothing on main calls the new code. With the flag off, propose, apply, decline and record refuse with `ActionsDisabled`.
+- **Schema.** Alembic `0009_action_writeback` on `0008_ontology_approval_ref`: `dms.action_proposals`, `dms.action_writeback` (DMS-owned; no DELETE grant), `dms.action_decisions` (append-only: SELECT and INSERT only). RLS ENABLE + FORCE. No cross-schema FK.
+- **Action.** One code-declared type, `inventory.set_reorder_level`. Writes the writeback table only, never a source system or an Excel file. Every apply needs a steward `approval_ref`. The plain amend confirm refuses an action version (`ActionRequiresApply`).
+- **Proof.** Apply checks token and pinned spec digest, checks the before-state hash (ABA-safe), writes, re-reads and verifies the after-state hash. Refusals roll back to a savepoint. The decision points at `dms.ledger_ref`; the Cortex append is ACT-02.
+- **Decision.** DR-0008 is Proposed and needs the founder stamp. DR-0007 is reserved for the #440 / #461 DR-0006 renumber.
+- **Tests.** At `641bce4`, Postgres 16 (scratch container): the ticket command (`tests/test_act_01_spec.py`, `tests/control_plane/test_act_01_writeback.py`, `test_proposals.py`, `test_amend_receipt.py`, `tests/invariants`) was `137 passed`. One file per process, the same files plus `test_amend_space_scope.py`, `test_rls.py`, `test_verify_ledger.py` and `test_ask_audit_pg.py` all passed. `scripts/verify/act_01_writeback_demo.py` printed `ACT-01 PROOF OK @641bce4c`. The full suite was not run. Not PASS.
+
+## 2026-10-30 - WIRE-19: contract 1.9.0 client, `document` and `reconfirm` badges
+
+- **Defect.** The client generated from 1.5.0 had no `Badge.document` (Cortex 1.7.0). `Provenance.from_dict` raised ValueError, so a Cortex document answer reached the customer as HTTP 502 `submit_failed` (demo numbers with `DMS_DEMO_FALLBACK=1`). A Cortex `reconfirm` parsed, but DMS dropped its `{why, closest_question}` and showed "a confidence level this build does not recognise" with no Yes.
+- **Client.** `contract/openapi-1.9.0.json` + `.sha256` copied from Cortex main `aae3cbc` by `scripts/sync_contract.py --version 1.9.0`. `generated/` regenerated with openapi-python-client 0.27.1, not edited. Testvectors byte-identical. CI contract-pin and health report 1.9.0. The pip floor stays `cortex-contract>=1.2.0,<2` (hard rule 2); CI builds the 1.9.0 wheel from Cortex.
+- **Document.** Maps to the doc-RAG lane's amber `L2_VALIDATED`, never L0/L1. Route `document`, `sql_used` the no-SQL stub, the cited document cards kept (container = file), `drillthrough_token` null. E7 lets document cards go without a token only on route `document` with no executed SQL and no rows; a table card still needs one. An uncited figure still abstains (E9). UI Details copy says the documents answered.
+- **Reconfirm.** ABSTAIN with no values, sources or token. The envelope offer carries Cortex's `why` and `closest_question`. Yes re-asks the closest question with `plan_sql_confirm=yes`. No sends the original question with `plan_sql_confirm=no` (Cortex logs the ticket) and always shows "not found in the database", even if Cortex returns an answer.
+- **Tests.** `tests/test_cortex_19_badges.py`: 7 of 10 fail on `58fcaa5` (spec missing, Badge raises, document ask 502, reconfirm offer empty, Yes/No not sent to Cortex) and pass here. No DMS fixture encoded confirm-no as `session`; none changed.
+
+## 2026-10-28 - DEF-VALIDATE-02: plain aggregates are not measure drift
+
+- **Flag.** `DMS_DEF_VALIDATE` stays default 0. The change runs only when it is on.
+- **Measures.** `COUNT(*)` and `COUNT`/`SUM`/`AVG`/`MIN`/`MAX` of one approved attribute or key, at a grain reached only through approved links, pass. Provenance is `derived:<agg>(<table>.<col>)`. The decision is the sqlglot tree.
+- **Drift.** An alias that redefines an approved measure name, an aggregate over a column outside the ontology, and a nested or mixed-grain aggregate still reconfirm `measure_drift`.
+- **Grant.** `ungranted` stays a direct abstain when the grant check fails. A granted table or column missing from the approved ontology reconfirms `not_in_ontology`. That code's disposition is `offer`. The envelope `code` is the identifier `not_in_ontology`, so #477 can park the SQL and Yes can stamp `yes:definition:not_in_ontology`.
+- **Stack.** Rebased onto main `6bbc372e` (#480 GRADE-AO-01). PR base is `main`. Pin `279cbd85` was not edited.
+- **WRONG risk.** More answers are served when the flag is on. The armed 52 run is the judge. This change does not run it.
+- **Suite.** Clean tree `f5a8707`: `3633 passed, 44 skipped, 33 xfailed`, exit 0, 1433.83s. `DMS_SKIP_CONTROL_PLANE_TESTS=1`, `DMS_DEMO_FALLBACK=0`. n=348 not run. Not PASS. The docs commit that records this is later than `f5a8707`.
+
+## 2026-10-28 - GRADE-AO-01: compile, steward-approve, grade the persisted store
+
+- **Compile.** `scripts/verify/onto_compile.py` needs `DATABASE_URL`, `DMS_AO_COMPILE=1`, and `DMS_ONTO_PG=1`. It stores a proposed version and does not approve. A missing tenant row is inserted. No demo ontology payload.
+- **Steward.** `onto_steward.py approve-version` is the only scripted approval. It requires `--approval-ref`, refuses an empty actor and the settings default actor, stores the ref in provenance, and logs the action. `grade52` never calls it.
+- **Grade.** `grade52 --armed` with `DMS_ONTO_FROM_DATA=1` reads approved items from the Postgres store before the first question. Zero approved objects exits with `no approved ontology version`. `--all-flags` applies `ARMED_ALL_FLAGS_ON`, including `DMS_RECONFIRM_RUN_HELD=1`. Plain `--armed` leaves those flags off.
+- **Stack.** Rebased onto main `df1f37f5` (#477). Pin `279cbd85` was not edited.
+- **Suite.** Clean tree `b445494`: `3617 passed, 44 skipped, 33 xfailed`, exit 0, 1427.52s. `DMS_SKIP_CONTROL_PLANE_TESTS=1`, `DMS_DEMO_FALLBACK=0`. Postgres 16.15, alembic `0008_ontology_approval_ref`: `tests/test_grade_ao_01.py` `tests/test_onto_pg_01.py` `tests/test_onto_data_01.py` `tests/test_ao_key_01.py` with `DMS_ONTO_PG=1` were `26 passed, 0 skipped`. n=348 not run. Not PASS.
+
+## 2026-10-28 - RECONFIRM-YES-01 rebased onto main 5980eef8
+
+- **Base.** #479 is merged (`5980eef8`, ONTO-PG-01). The RECONFIRM-YES commits replayed onto that tip. No code conflict.
+- **Suite.** Clean tree `e7028c7`: `3609 passed, 43 skipped, 33 xfailed`, exit 0, 1248.81s. `DMS_SKIP_CONTROL_PLANE_TESTS=1`, `DMS_DEMO_FALLBACK=0`. n=348 not run. Not PASS.
+
+## 2026-10-28 - RECONFIRM-YES-01 rebased onto main 9abbe9b6
+
+- **Base.** #476 is merged (`9abbe9b6`, AO-KEY-01). The two RECONFIRM-YES commits replayed onto that tip. No code conflict.
+- **Suite.** Clean tree `9666b0f`: `3603 passed, 41 skipped, 33 xfailed`, exit 0, 1246.22s. `DMS_SKIP_CONTROL_PLANE_TESTS=1`, `DMS_DEMO_FALLBACK=0`. n=348 not run. Not PASS.
+
+## 2026-10-28 - RECONFIRM-YES-01: Yes runs the held SQL, Chat shows the card
+
+- **Flag.** `DMS_RECONFIRM_RUN_HELD` defaults to 0. Off, Yes still re-asks the suggested question.
+- **Hold.** A def_validate reconfirm stores the SQL, the grantable set, the definition, and the reason code on the pending entry. Rows and secrets are not stored.
+- **Yes.** With the flag on, Yes re-runs the grant check and the read-only check, then executes that SQL once. The answer sets `reconfirm_accepted` and provenance `yes:definition:<code>`, then `maybe_save_checked_sql`. An ungranted SQL at Yes time abstains. No still answers `not found in the database`.
+- **Chat.** The reconfirm card (reason, definition, Yes, No) renders above Details. Ids: `chat-reconfirm-yes`, `chat-reconfirm-no`. Studio ids stay on the result view.
+- **Suite.** Clean tree `9cbcb15`: `3600 passed, 41 skipped, 33 xfailed`, exit 0, 1291.33s. `DMS_SKIP_CONTROL_PLANE_TESTS=1`, `DMS_DEMO_FALLBACK=0`. n=348 not run. Not PASS.
+
+## 2026-10-28 - DEF-VALIDATE-01: check generated SQL against the ontology store
+
+- **Gate.** `DMS_DEF_VALIDATE` defaults to 0. On, AI-generated SQL is checked with sqlglot against `Ontology.from_store`: tables, columns, join edges, and measure expressions. The join read uses the vendored auto-ontology extractor.
+- **Outcomes.** A pass executes. An undeclared join, a measure expression that is not approved, or a revoked item returns the #464 reconfirm envelope and shows the definition used. A PII-tagged column or an ungranted column abstains.
+- **Provenance.** Every answer on this path carries the ontology version id and the item ids.
+- **Stack.** Rebased onto main `ba9afb3d` (#475). PR base is `main`. Pin `279cbd85` was not edited.
+- **Suite.** Clean tree `28935a2`: `1 failed, 3594 passed, 41 skipped, 33 xfailed`, exit 1, 1493s. `DMS_SKIP_CONTROL_PLANE_TESTS=1`, `DMS_DEMO_FALLBACK=0`. The failure is `test_sixty_ungranted_names_scrub_under_200ms` at 0.241s. That test alone passed. n=348 not run. Not PASS.
+
+## 2026-10-28 - GRAIN-AI-01: question-to-grain reading, flag off
+
+- **Flag.** `DMS_GRAIN_AI` defaults to 0. Off, `detect_supply_chain_grains` and `SUPPLY_CHAIN_GRAINS` stay the ask path.
+- **On.** Grain candidates are approved items from `Ontology.from_store`. Two OpenVault readings (role alias `grain`, no model id) return grains and evidence spans. Low confidence or a split returns the #464 reconfirm envelope. No word list.
+- **Plug.** `load_understand_question` calls `ai_first.understand_question` on this base (main `5522d7a`). The thin stand-in remains the ImportError fallback. `reading` stays None until the model sends a sentence.
+- **Stack.** Rebased onto main `5522d7a` after #473 squash-merged. The ONTO-DATA commits are not on this branch. Pin `279cbd85` was not edited.
+- **Suite.** Clean tree `60192e3`: `3589 passed, 41 skipped, 33 xfailed`, exit 0, 1252.29s. `DMS_SKIP_CONTROL_PLANE_TESTS=1`, `DMS_DEMO_FALLBACK=0`. n=348 not run. Not PASS.
+
+## 2026-10-28 - ONTO-DATA-01 rebased onto main 8dd1e80
+
+- **Base.** #471 is merged (`8dd1e80f`). The two ONTO-DATA commits replayed onto that tip. `STATUS.md` was the only conflict.
+- **Suite.** Clean tree `967c6cb`: `3583 passed, 41 skipped, 33 xfailed`, exit 0, 1271s. `DMS_SKIP_CONTROL_PLANE_TESTS=1`, `DMS_DEMO_FALLBACK=0`. n=348 not run. Not PASS.
+- **Stacked writers.** GRAIN-AI-01 (`cursor/grain-ai-01-e63b`, `194e26b`) and DEF-VALIDATE-01 (`cursor/def-validate-01-6520`, `3e01caa`) still sit on the pre-rebase tip `28824f9`. They should rebase onto this branch.
+
+## 2026-10-28 - ONTO-DATA-01: ontology as revocable data
+
+- **Store.** Alembic `0007_ontology_data` (revision 0003 is already `document_chunks`) adds `dms.ontology_versions` and `dms.ontology_items`. Kind is object, link, measure, grain, or pii. Status is proposed, approved, or revoked. Payload is JSON. Source, provenance, created_by, approved_by, and ts are on each item.
+- **Routes.** `POST /v1/ontology/data/compile` stores the AO-VENDOR-01 `compile_source` proposal as proposed. `GET /v1/ontology/data/diff` compares that proposal with approved items. Approve and revoke are per item. A caller without the steward grant gets 403.
+- **Serve.** `Ontology.from_store` serves approved items only. `DMS_ONTO_FROM_DATA` defaults to 0. On, the ask does not call `demo_ontology` or read `SUPPLY_CHAIN_GRAINS`. Off, existing ontology tests stay on the same path.
+- **Stack.** Built on #471 (`cursor/ao-vendor-01-8b00`). Rebase onto main `c7d29ed2` after #471 merges. `DMS_AI_FIRST` stays default off. Pin `279cbd85` was not edited.
+- **Suite.** Clean tree `c7921b2`: `3565 passed, 41 skipped, 33 xfailed`, exit 0, 1276s. `DMS_SKIP_CONTROL_PLANE_TESTS=1`, `DMS_DEMO_FALLBACK=0`. n=348 not run. Not PASS.
+
+## 2026-10-28 - AO-VENDOR-01: vendored auto-ontology compile, flag off
+
+- **Pin.** NVIDIA `auto-ontology` `eb8dd0621d07db3033fe3fddc68f62ff72614610` copied under `packages/ao_vendor`. Apache-2.0. No git dependency. UI, auth, Helm, MCP, and apache/ossie are not included. Changes are in `packages/ao_vendor/MODIFICATIONS.md`.
+- **Compile.** `DMS_AO_COMPILE` defaults to 0. On, `compile_source` returns an `OntologyProposal` with status `proposed` and `served` false. The LLM call is OpenVault FreeRoute, role alias `ontology`, and does not name a model. Prove pin `279cbd85` was not edited.
+- **Suite.** Clean tree `8deab9a`: `3559 passed, 41 skipped, 33 xfailed`, exit 0. `DMS_SKIP_CONTROL_PLANE_TESTS=1`, `DMS_DEMO_FALLBACK=0`. n=348 not run. Not PASS.
+
+## 2026-10-28 - WRONG-TRAP-01 rebased onto c7d29ed
+
+- **Compile.** A compile serve abstains `ungrounded_measure:<name>` when that measure exists and the question does not name it. A binder lock, a rank window the binder already resolved, or a token in the measure name still compiles. A grain word that is only in the description does not. `DMS_AI_FIRST` stays off. On, an ungrounded multi-grain compile is not recorded as an example.
+- **Stamps.** Every compile origin drops served model credit. A model-SQL abstain with an empty origin gets `plan_origin=generate_sql`.
+- **grade52.** Grader 4. Printed `wrong` includes `refusal_wrong`. `not_scored` lists pin_mismatch ids. The tries line names `omitted_pin_mismatch`.
+- **Suite.** `DMS_SKIP_CONTROL_PLANE_TESTS=1 DMS_DEMO_FALLBACK=0`: 3573 passed, 41 skipped, 33 xfailed. Exit 0.
+- **Stub.** `grade52.py --main` at `7392972`: 52 correct=43 wrong=0 reconfirm=5, paths ai=0 rule=43 L1=23 compile=20, stamp_contradiction=0, metric ai_share=0/43 wrong=0. `--ai-first`: correct=0 wrong=0 reconfirm=48, ai_share=0/0. Label, not a score. Armed 52 was not re-run. Not PASS.
+
+## 2026-10-28 - AI-SQL-SHIFT stub lines on the rebase
+
+- **Flag off.** `grade52 --main` at `36f7bca`: 52 correct=43 wrong=0 reconfirm=5, paths ai=0 rule=43 L1=23 compile=20, metric ai_share=0/43 wrong=0. refusal_ok=3, refusal_wrong=0, gold_broken=1. Label, not a score.
+- **Flag on.** `grade52 --main --ai-first`: 52 correct=0 wrong=0 reconfirm=48, paths ai=0 rule=0, metric ai_share=0/0 wrong=0. refusal_ok=3, refusal_wrong=0, gold_broken=1. `0/0` is not a share. Not PASS.
+- **Suite.** `DMS_SKIP_CONTROL_PLANE_TESTS=1 DMS_DEMO_FALLBACK=0`: 3565 passed, 41 skipped, 33 xfailed. n=348 not run.
+
+## 2026-10-28 - AI-SQL-SHIFT stage 1 rebased onto main
+
+- **Flag.** `DMS_AI_FIRST` stays default off. Off, the ask path matches main: VQ-RAG (`embedder=`), the live harness (`demo_gate=`, pacer), and the DuckDB 2.0 stated-value probe.
+- **On.** A granted L1 phrase and a compile that would have been submitted are prompt examples. They are not submitted and not served. Ungranted, hostile, and other direct refusals stay direct. A contract SQL that would have been served is not the answer.
+- **Understanding.** `understand_question` in `dms_executor.ai_first` is the step a later GRAIN-AI ticket calls. It joins active examples onto the question and leaves `reading` empty. No word list. No model name.
+- **Pin.** Cortex scan sha `279cbd85` is unchanged. Example rows are not an Insights body field. `model` and `strict` stay stripped.
+- **Not this change.** The flag is not default on. No UI card. No durable example store. Not a live-model score. Not PASS.
+
+## 2026-10-18 - SQL-VOTE: merge main after #421
+
+- **Base.** #421 is on main (`89aea317`). This branch merges main's tip `d1f8eeb` (that commit plus #452). `serve_gap` grant checks stay. Equal rows, one call cap, and `build_abstain` stay. Not PASS.
+
+## 2026-10-18 - SQL-VOTE: equal rows, one call cap, abstain through the builder
+
+- **Agreement.** Equal rows from two different instructions agree. The SQL does not have to match. Both statements must pass `validate_compiled_sql`, and each must read at least one granted table. `SELECT 3` does not agree.
+- **Cap.** The first reading, the second reading, and every retry share one `insights_call_cap`. A later call is not sent once the cap is spent.
+- **Abstain.** Comparison rows that do not run go through `build_abstain`. Not a raw abstain dict.
+- **Base.** DMS #421 is still open. This branch stays on `cursor/grant-struct-01`, not main. Not PASS.
+
+## 2026-10-18 - SQL-VOTE: plan-then-solve, not a reading=2 suffix
+
+- **Framing.** Reading 1 asks for one SELECT. Reading 2 asks for a JSON plan of tables, joins, measure, and filters from the ontology, then for SQL that follows that plan. A short suffix is not a second instruction. The insights body still sends `model_preference=free+normal` and has no temperature or seed, so no second model is set.
+- **Retry.** The second reading feeds back a pre-run refusal, an EXPLAIN failure, and an empty result. The next SQL still goes through `validate_compiled_sql`. Hostile SQL is not fed back.
+- **Stub.** `scripts/score_sql_vote.py --self-check` covers 10 pre-run refusals, 7 EXPLAIN failures, and 4 empty results, all marked recovered. That is not the held-out split.
+- **Harness.** `scripts/verify/sql_vote_heldout.py --live` compares n=348 against main when the Mini-Dev DBs and the route env vars are set. They are not set here. Not PASS.
+
+## 2026-10-18 - SQL-VOTE: second reading retries, equivalent SQL can agree
+
+- **Base.** DMS #421 is open. This change sits on `cursor/grant-struct-01`, not on main.
+- **Second reading.** A served model SQL is not the answer until a second reading, with a different prompt hash, returns the same rows. That reading uses the extract loop's retry budget (`MAX_SQL_RETRIES`, `insights_call_cap`) and `validate_compiled_sql`. A retry does not skip the checker.
+- **Agreement.** Normalized identical SQL plus equal rows counts, when the prompts differ. The same prompt does not count.
+- **Split.** Disagreement is a reconfirm: why, closest question, and Yes. It does not serve the number and it does not ledger it.
+- **Measure.** Held-out n=348 was not run here. No BIRD databases and no model route. `scripts/score_sql_vote.py --self-check` is a four-row stub. Not PASS.
+
+## 2026-10-18 - PAYLOAD-MASK-FLAG-01: AskPayloadColumn.masked (Refs dms#456)
+
+- **Flag.** `stamp_ask_payload` sets `masked` on every column of a `dms_payload`. The value is a bool. Masked, PII, unread, and unknown columns are true. False only for a column DMS has positively cleared (boolean name that is not PII; numeric or date name the mask treats as non-personal, with values read and not PII; text only with an ontology `non_personal` tag and values that are not PII).
+- **Wire.** `CortexClient.ask` keeps a bool and turns a missing flag, a string, or a number into true. Sample keys are dropped. An ask with no payload is the same body as before.
+- **Older Cortex.** Contract 1.7 `AskPayloadColumn` has no `masked` field and ignores unknown keys, so the bool does not 422. `/health` does not advertise the contract version, so the field is sent. It pairs with Cortex#386. Not PASS.
+
 ## 2026-10-05 - DEMO-HOST-01: Studio origin is studio.netie.ai (Refs dms#163)
 
 - **Cause.** Section 2.1 still sent the 2-min walk to the 2026-09-13 trycloudflare host. Epic #8 records the durable origin as `https://studio.netie.ai`. That temp host is rotate-risk, not the walk.

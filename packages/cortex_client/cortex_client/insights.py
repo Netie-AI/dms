@@ -8,7 +8,9 @@ invented values.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
+import os
 import re
 from typing import Any
 from urllib.parse import urlparse
@@ -16,9 +18,24 @@ from urllib.parse import urlparse
 import httpx
 
 INSIGHTS_PATH = "/v1/insights"
-#: Cortex's published demo viewer key (also the DMS settings default). Not a
-#: secret. Generate=true must not send it; KEY-01 (dms#273) removes the default.
-DEMO_VIEWER_KEY = "dms-demo-viewer-key"
+#: sha256 of Cortex's published demo viewer key. The key is not a secret, but
+#: KEY-01 (dms#273) keeps its text out of apps/ and packages/ entirely: DMS has
+#: no default and no fallback for it, and a refusal needs only to recognise it.
+#: Compared on the stripped key, exactly as before. tests/test_key_01_fail_closed.py
+#: pins this digest to the real value, so it cannot drift silently.
+_DEMO_VIEWER_KEY_SHA256 = "76ecf0a7405d1368942588172e70fab3c396c269ae48e90bab33851e226eef08"
+#: Top-level Insights POST field for the granted-schema prompt.
+#: Cortex pin 279cbd85 InsightsAskIn does not declare it. DMS sends it only
+#: when DMS_SCHEMA_CONTEXT is on, so a pin that 422s unknown fields stays quiet.
+SCHEMA_CONTEXT_FIELD = "schema_context"
+SCHEMA_CONTEXT_ENV = "DMS_SCHEMA_CONTEXT"
+#: Catalog key for verified-example rows. Lifted before the Insights POST.
+#: Pin 279cbd85 does not declare it, so it must never be a body field.
+VERIFIED_EXAMPLES_FIELD = "verified_examples"
+#: Line inserted between the question and steward notes. The masker and the
+#: qualifier gates see only the text before this line. Pin 279cbd85 does not
+#: declare a knowledge field, so the block rides in the question after the split.
+SPACE_KNOWLEDGE_MARK = "\nspace knowledge; not a filter\n"
 INSIGHTS_FAIL_BEARER_MISSING = "insights_bearer_missing"
 INSIGHTS_FAIL_BEARER_INSECURE_TRANSPORT = "insights_bearer_insecure_transport"
 
@@ -82,26 +99,32 @@ def generate_transport_is_safe(base_url: str) -> bool:
     return bool(ip.is_loopback)
 
 
-def generate_bearer_refuse(
-    api_key: str | None,
-    base_url: str,
-    *,
-    missing_none: bool = True,
-) -> str | None:
-    """Named generate=true refuse, or None if the call may go out.
+def is_published_demo_key(api_key: str | None) -> bool:
+    """True when ``api_key`` is Cortex's published demo viewer key.
 
-    Empty / demo-viewer keys never generate. Plain http to a non-loopback
-    host never generates. ``api_key is None`` is missing unless
-    ``missing_none=False`` (compute_insights default used by frozen
-    GEN-RESTORE client tests).
+    A recogniser for refusals only. Nothing in DMS may default to, fall back to
+    or send this value.
     """
     if api_key is None:
-        if missing_none:
-            return INSIGHTS_FAIL_BEARER_MISSING
-    else:
-        key = str(api_key).strip()
-        if not key or key == DEMO_VIEWER_KEY:
-            return INSIGHTS_FAIL_BEARER_MISSING
+        return False
+    digest = hashlib.sha256(str(api_key).strip().encode("utf-8")).hexdigest()
+    return digest == _DEMO_VIEWER_KEY_SHA256
+
+
+def generate_bearer_refuse(api_key: str | None, base_url: str) -> str | None:
+    """Named generate=true refuse, or None if the call may go out.
+
+    A missing key (``None``), an empty key and the published demo viewer key
+    never generate. Plain http to a non-loopback host never generates. There is
+    no ``None`` exception: KEY-01 (dms#273) removed ``missing_none=False``, so an
+    unconfigured Python default is a refusal like any other, never a call.
+    """
+    from dms_core.harness_sec import demo_key_denied
+
+    if api_key is None or not str(api_key).strip() or is_published_demo_key(api_key):
+        return INSIGHTS_FAIL_BEARER_MISSING
+    if demo_key_denied(api_key):
+        return INSIGHTS_FAIL_BEARER_MISSING
     if not generate_transport_is_safe(base_url):
         return INSIGHTS_FAIL_BEARER_INSECURE_TRANSPORT
     return None
@@ -158,12 +181,26 @@ def _request(
     timeout: float,
     extra_headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    from dms_core.harness_sec import demo_key_denied
+
+    if demo_key_denied(api_key):
+        raise InsightsError(
+            "insights_bearer_missing",
+            status_code=401,
+            code="insights_bearer_missing",
+        )
     url = f"{base_url.rstrip('/')}{path}"
     headers = auth_headers(api_key)
     if extra_headers:
         merged = dict(headers or {})
         merged.update(extra_headers)
         headers = merged
+    if (
+        method.upper() == "POST"
+        and path.rstrip("/") == INSIGHTS_PATH
+        and isinstance(json_body, dict)
+    ):
+        json_body = without_route_fields(json_body)
     try:
         with httpx.Client(timeout=timeout) as http:
             res = http.request(
@@ -226,6 +263,69 @@ def insights_get(
     )
 
 
+def schema_context_enabled() -> bool:
+    """True when the schema prompt may leave on the Insights POST."""
+    return os.environ.get(SCHEMA_CONTEXT_ENV, "").strip().lower() in {"1", "true", "yes"}
+
+
+_SCHEMA_SECTIONS = frozenset({"SCHEMA", "JOINS", "FILTER HINTS", "MEASURES"})
+_HEAD_KEYS = ("reason=", "description=")
+
+
+def schema_context_is_empty(text: str | None) -> bool:
+    """True when a schema prompt declares no table: blank, or header only.
+
+    Header only is the renderer's shape (``DIALECT: x``, section labels, ``- ``
+    entries) with no table head under ``SCHEMA``. Cortex names that
+    ``schema_context_empty`` and abstains without calling the model. The head
+    rule is Cortex ``parse_schema_context``'s: ``- <table>`` alone or followed
+    by ``reason=`` / ``description=``; a column line has a type after the name.
+    Text in any other shape is not judged here.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return True
+    section = ""
+    for raw in text.split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        if line in _SCHEMA_SECTIONS:
+            section = line
+            continue
+        if not section:
+            if line.startswith("DIALECT:"):
+                continue
+            return False
+        if not line.startswith("-"):
+            return False
+        parts = line[1:].split()
+        head = len(parts) == 1 or (len(parts) > 1 and parts[1].startswith(_HEAD_KEYS))
+        if section == "SCHEMA" and head:
+            return False
+    return True
+
+
+def without_route_fields(body: dict[str, Any]) -> dict[str, Any]:
+    """Copy a Cortex body. OpenVault routes. DMS does not send model or strict."""
+    out = dict(body)
+    out.pop("model", None)
+    out.pop("strict", None)
+    return out
+
+
+def apply_schema_context(body: dict[str, Any], text: str | None) -> dict[str, Any]:
+    """Put ``schema_context`` on the body only when the flag is on.
+
+    The key is removed first so a caller cannot leave it on a nested object
+    and also send it while the flag is off. A prompt that names no table is
+    not sent: Cortex would abstain ``schema_context_empty`` on it.
+    """
+    body.pop(SCHEMA_CONTEXT_FIELD, None)
+    if schema_context_enabled() and not schema_context_is_empty(text):
+        body[SCHEMA_CONTEXT_FIELD] = text
+    return body
+
+
 def insights_post(
     base_url: str,
     *,
@@ -238,7 +338,21 @@ def insights_post(
     consumer: str = "dms",
     api_key: str | None = None,
     timeout: float = 120.0,
+    schema_context: str | None = None,
 ) -> dict[str, Any]:
+    from dms_core.harness_sec import budget_allows, note_audit
+    from dms_core.harness_sec import enabled as harness_enabled
+
+    if harness_enabled():
+        tenant = os.environ.get("DMS_TENANT_ID", "").strip() or "default"
+        if not budget_allows(tenant):
+            return generate_abstain_payload("tenant_budget_denied")
+        note_audit(
+            actor=os.environ.get("DMS_ACTOR_USER_ID", "").strip() or "unknown",
+            prompt=question or intent,
+            tables=[],
+            cost=1,
+        )
     if generate:
         refuse = generate_bearer_refuse(api_key, base_url)
         if refuse:
@@ -252,13 +366,16 @@ def insights_post(
         "space_id": space_id,
         "consumer": consumer,
     }
+    apply_schema_context(body, schema_context)
+    # InsightsAskIn plus schema_context, nothing else. Cortex 422s an undeclared
+    # field (unknown_request_fields), so no max_tokens, model or strict.
     extra_headers: dict[str, str] | None = None
     if generate:
-        from cortex_client.strict_pin import stamp_generate_body, stamp_generate_headers
+        from cortex_client.strict_pin import pin_config, stamp_generate_headers
 
-        body = stamp_generate_body(body)
-        if body.get("pin_refusal"):
-            return generate_abstain_payload(str(body["pin_refusal"]))
+        refusal = pin_config().refusal
+        if refusal:
+            return generate_abstain_payload(refusal)
         extra_headers = stamp_generate_headers({})
     return _request(
         "POST",
@@ -272,7 +389,6 @@ def insights_post(
 
 
 __all__ = [
-    "DEMO_VIEWER_KEY",
     "INSIGHTS_FAIL_BEARER_INSECURE_TRANSPORT",
     "INSIGHTS_FAIL_BEARER_MISSING",
     "INSIGHTS_PATH",
@@ -282,7 +398,14 @@ __all__ = [
     "generate_bearer_refuse",
     "generate_transport_is_safe",
     "honest_envelope",
+    "SCHEMA_CONTEXT_ENV",
+    "SCHEMA_CONTEXT_FIELD",
+    "SPACE_KNOWLEDGE_MARK",
+    "apply_schema_context",
+    "without_route_fields",
     "insights_get",
     "insights_post",
+    "is_published_demo_key",
     "redact_secrets",
+    "schema_context_enabled",
 ]

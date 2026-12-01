@@ -22,6 +22,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from dms_core.control_plane.connect_grants import (
+    connected_table_names,
+    granted_tables,
+    is_connected_space,
+)
+
 from dms_executor.acl import SourceGrant
 
 logger = logging.getLogger(__name__)
@@ -82,6 +88,22 @@ def company_default_tables() -> tuple[str, ...]:
     return tuple(seen)
 
 
+def _bind_withheld(space_id: str | None = None) -> set[str]:
+    """Landed SQL tables the steward has not granted.
+
+    Only when ``DMS_SQL_SOURCE_BIND`` is on. Off, this is empty, so the
+    bronze listing the ask path already used stays byte-identical.
+    """
+    from dms_core.control_plane.connect_grants import (
+        proposed_ungranted,
+        sql_source_bind_enabled,
+    )
+
+    if not sql_source_bind_enabled():
+        return set()
+    return proposed_ungranted(space_id)
+
+
 def source_id_for(table: str) -> uuid.UUID:
     """Stable id for a table-backed source."""
     return uuid.uuid5(_SOURCE_NS, table)
@@ -94,6 +116,15 @@ def canonical_space_id(space_id: str) -> str:
 def space_name(space_id: str) -> str | None:
     entry = DEMO_SPACE_GRANTS.get(canonical_space_id(space_id))
     return entry[0] if entry else None
+
+
+def is_demo_space(space_id: str | None) -> bool:
+    """A seeded DR-0002 Space, or no Space at all.
+
+    A Space created for its own SQL source is not one of these. Its ask reads
+    the tables that Space was granted, not the demo spine.
+    """
+    return space_id is None or canonical_space_id(space_id) in DEMO_SPACE_GRANTS
 
 
 def ingested_bronze_tables(
@@ -110,11 +141,26 @@ def ingested_bronze_tables(
     "exists, was never seeded".
     """
     from dms_executor.bronze import list_bronze_tables
+    from dms_executor.lake_registry import (
+        ServingDeadlineExceeded,
+        ServingDeadlineReserve,
+        ServingLeaseCap,
+        ServingLeaseQueueFull,
+        ServingWaitCancelled,
+    )
 
     try:
         if space_id:
             return tuple(t["table"] for t in list_bronze_tables(path=path, space_id=space_id))
         return tuple(t["table"] for t in list_bronze_tables(path=path))
+    except (
+        ServingLeaseCap,
+        ServingLeaseQueueFull,
+        ServingWaitCancelled,
+        ServingDeadlineExceeded,
+        ServingDeadlineReserve,
+    ):
+        raise
     except Exception as exc:  # noqa: BLE001
         # A warehouse that cannot be read must not silently mean "no uploads are
         # grantable" — that would present as your own file being refused.
@@ -137,23 +183,37 @@ class DemoSessionStore:
         return tuple(self.uploads())
 
     def _tables_for(self, space_id: str) -> tuple[str, ...]:
-        entry = DEMO_SPACE_GRANTS.get(canonical_space_id(space_id))
-        return entry[1] if entry else ()
+        sid = canonical_space_id(space_id)
+        entry = DEMO_SPACE_GRANTS.get(sid)
+        seeded = entry[1] if entry else ()
+        # Connected grants live in the parked in-memory book, not in this seed.
+        return tuple(dict.fromkeys((*seeded, *granted_tables(sid))))
 
     def is_space_member(self, space_id: str, user_id: str) -> bool:
-        # The demo has one steward who belongs to every seeded Space. An id that
-        # is not seeded is not a Space you are a member of.
-        return canonical_space_id(space_id) in DEMO_SPACE_GRANTS
+        # The demo has one steward who belongs to every seeded Space. A Space
+        # that has bronze ingested into it is theirs too, so its own tables can
+        # be granted. A Space registered by the connect API is a member too. An
+        # id with no seed, no connect registration and nothing ingested grants
+        # nothing.
+        sid = canonical_space_id(space_id)
+        if sid in DEMO_SPACE_GRANTS or is_connected_space(sid):
+            return True
+        if not str(sid or "").strip():
+            return False
+        return bool(ingested_bronze_tables(self.warehouse, space_id=sid))
 
     def list_space_source_ids(self, space_id: str) -> list[uuid.UUID]:
         sid = canonical_space_id(space_id)
         space_uploads = ingested_bronze_tables(self.warehouse, space_id=sid)
         tables = (*self._tables_for(sid), *self.extra_grants, *space_uploads)
+        held_back = _bind_withheld(sid)
+        tables = tuple(name for name in dict.fromkeys(tables) if name not in held_back)
         return [source_id_for(t) for t in tables]
 
     def list_user_source_grants(self, tenant_id: str, user_id: str) -> list[SourceGrant]:
         seeded = {t for _, tables in DEMO_SPACE_GRANTS.values() for t in tables}
-        every = seeded | set(self.extra_grants) | set(self._uploaded())
+        every = seeded | set(self.extra_grants) | set(self._uploaded()) | connected_table_names()
+        every -= _bind_withheld()
         return [
             SourceGrant(
                 source_id=source_id_for(t),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
 
@@ -9,7 +10,13 @@ from typing import Any, Protocol, runtime_checkable
 class AskServicePort(Protocol):
     """Demo or live ask. Injected on app.state; API must not import dms_executor."""
 
-    def demo_ask(self, question: str, *, space_id: str | None = None) -> dict[str, Any]: ...
+    def demo_ask(
+        self,
+        question: str,
+        *,
+        space_id: str | None = None,
+        allow_live: bool = True,
+    ) -> dict[str, Any] | None: ...
 
     def live_ask(
         self,
@@ -25,9 +32,26 @@ class AskServicePort(Protocol):
         #: Cortex ask; exact = pack/VQ only; generative = skip pack, no plan
         #: source on live_ask (bind_plan and POST /dms/query are off). None = product.
         ask_path: str | None = None,
+        #: Steward text for this ask only. The model sees it when
+        #: DMS_SPACE_KNOWLEDGE is on. Gates keep the question.
+        ask_context: str | None = None,
     ) -> dict[str, Any]: ...
 
     def close(self) -> None: ...
+
+
+@dataclass(frozen=True)
+class ExecutedTrace:
+    """What actually ran for one ask, kept apart from the customer envelope (BANK-02).
+
+    ``statements`` are ``(sql, row_count)`` for each statement the engine ran, in
+    order. ``ledger`` are ``(entry_id, seq)`` for each ledger entry DMS appended;
+    ``seq`` is None when the append response did not say. An ask service that can
+    report this offers ``take_executed()``; the audit recorder reads it once.
+    """
+
+    statements: tuple[tuple[str, int], ...] = ()
+    ledger: tuple[tuple[str, int | None], ...] = ()
 
 
 class AskServiceError(Exception):

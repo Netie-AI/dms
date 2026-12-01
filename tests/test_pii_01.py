@@ -224,6 +224,7 @@ def test_seeded_values_never_reach_compute_or_export(tmp_path: Path) -> None:
         submit=_submitter(lake),
         ledger_append=_ledger,
         ontology=_ontology(),
+        dialect="duckdb",
     )
     assert env is not None
     assert_envelope_valid(env)
@@ -282,6 +283,7 @@ def test_count_over_pii_column_still_answers(tmp_path: Path) -> None:
         submit=_submitter(lake),
         ledger_append=_ledger,
         ontology=_ontology(),
+        dialect="duckdb",
     )
     assert env is not None
     assert_envelope_valid(env)
@@ -389,10 +391,13 @@ def test_insights_ontology_body_has_no_seeded_values(tmp_path: Path) -> None:
             return _Resp()
 
     def compute(catalog: dict[str, Any]) -> dict[str, Any] | None:
+        # KEY-01 (dms#273): the ask lane makes no call without a key, so this body-capture
+        # test carries a seeded fake token. Not a credential.
         return compute_insights(
             "http://127.0.0.1:8010",
             question=LIST_Q,
             ontology=catalog,
+            api_key="seeded-test-token-pii01",
         )
 
     with patch("cortex_client.compute.httpx.Client", _CaptureHttp):
@@ -404,6 +409,7 @@ def test_insights_ontology_body_has_no_seeded_values(tmp_path: Path) -> None:
             submit=_submitter(lake),
             ledger_append=_ledger,
             ontology=_ontology(),
+            dialect="duckdb",
         )
 
     bodies = [

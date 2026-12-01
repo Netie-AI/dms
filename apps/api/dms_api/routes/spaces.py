@@ -7,7 +7,7 @@ so rather than letting the UI imply a Space survived a redeploy that it did not.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from cortex_client import compliance_gate
 from fastapi import APIRouter, HTTPException
@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 
 from dms_api.deps import CortexDep, SettingsDep, SpaceStoreDep, StoreBindingDep
 from dms_api.gatekeeping import enforce
+from dms_api.wiring import space_ontology, space_ontology_rederive
 
 router = APIRouter(prefix="/v1/spaces", tags=["spaces"])
 
@@ -66,6 +67,9 @@ def create_space(
         client=cortex,
     )
     enforce(decision)
+    from dms_api.gov_guard import guard_feature
+
+    guard_feature(settings, "create")
 
     try:
         record = store.create(body.name.strip())
@@ -105,7 +109,120 @@ def space_sources(space_id: str, store: SpaceStoreDep, settings: SettingsDep) ->
     """Sources attached to this Space — the concrete answer to "what can it see"."""
     if store.get(space_id) is None:
         raise HTTPException(status_code=404, detail="space_not_found")
-    from dms_api.routes.library import list_sources
+    # The route function's space_id default is a FastAPI Query object. Calling
+    # it as a plain function made that object the filter, and UUID() raised
+    # AttributeError only when DATABASE_URL was set.
+    from dms_api.routes.library import _list_sources
 
-    sources = [s for s in list_sources(settings) if s.get("space_id") == space_id]
+    sources = _list_sources(settings, space_id=space_id)
     return {"space_id": space_id, "sources": sources, "count": len(sources)}
+
+
+# --- ONTO-DERIVE-01 (dms#277): the Space's own ontology, shown honestly --------
+
+
+class OntologySourceIn(BaseModel):
+    """A source connection for a keys-only catalog read. Never stored, never echoed."""
+
+    kind: Literal["sqlserver", "mysql", "postgresql", "sqlite"]
+    host: str
+    database: str
+    user: str
+    password: str = Field(default="", max_length=256)
+    port: int | None = None
+    encrypt: bool = True
+    trust_server_certificate: bool = False
+
+
+class OntologyDeriveIn(BaseModel):
+    source: OntologySourceIn | None = None
+
+
+@router.get("/{space_id}/ontology")
+def get_space_ontology(space_id: str, store: SpaceStoreDep) -> dict[str, Any]:
+    """Objects and links with verified/unverified status and the violation that failed."""
+    if store.get(space_id) is None:
+        raise HTTPException(status_code=404, detail="space not found")
+    return space_ontology(space_id)
+
+
+@router.post("/{space_id}/ontology/derive")
+def derive_space_ontology(
+    space_id: str,
+    store: SpaceStoreDep,
+    cortex: CortexDep,
+    settings: SettingsDep,
+    body: OntologyDeriveIn | None = None,
+) -> dict[str, Any]:
+    """Re-derive and re-verify an existing Space's ontology. Reads keys, never rows."""
+    if store.get(space_id) is None:
+        raise HTTPException(status_code=404, detail="space not found")
+    decision = compliance_gate(
+        action="spaces.ontology.derive",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "spaces.ontology.derive", "space_id": space_id},
+        client=cortex,
+    )
+    enforce(decision)
+    source = body.source.model_dump() if body is not None and body.source is not None else None
+    return space_ontology_rederive(space_id, source=source)
+
+
+class OrphanThresholdIn(BaseModel):
+    """Steward ratio of child rows that may reference a missing parent. 0 refuses."""
+
+    ratio: float = Field(ge=0.0, le=1.0)
+
+
+@router.get("/{space_id}/orphan-threshold")
+def get_orphan_threshold(space_id: str, store: SpaceStoreDep) -> dict[str, Any]:
+    """The recorded ratio. Flag off reports 0 and does not apply a stored value."""
+    from dms_core.orphan_threshold import fk_orphan_disclose_enabled, orphan_threshold_record
+
+    if store.get(space_id) is None:
+        raise HTTPException(status_code=404, detail="space not found")
+    if not fk_orphan_disclose_enabled():
+        return {"space_id": space_id, "ratio": 0.0, "set_by": None, "enabled": False}
+    row = orphan_threshold_record(space_id)
+    if row is None:
+        return {"space_id": space_id, "ratio": 0.0, "set_by": None, "enabled": True}
+    return {
+        "space_id": space_id,
+        "ratio": row.ratio,
+        "set_by": row.set_by,
+        "enabled": True,
+    }
+
+
+@router.put("/{space_id}/orphan-threshold")
+def put_orphan_threshold(
+    space_id: str,
+    body: OrphanThresholdIn,
+    store: SpaceStoreDep,
+    cortex: CortexDep,
+    settings: SettingsDep,
+) -> dict[str, Any]:
+    """Record who set the ratio. The default stays 0 until this is called."""
+    from dms_core.orphan_threshold import fk_orphan_disclose_enabled, set_orphan_threshold
+
+    if store.get(space_id) is None:
+        raise HTTPException(status_code=404, detail="space not found")
+    if not fk_orphan_disclose_enabled():
+        raise HTTPException(status_code=404, detail="orphan_threshold_disabled")
+    decision = compliance_gate(
+        action="spaces.orphan_threshold.set",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "spaces.orphan_threshold.set", "space_id": space_id},
+        client=cortex,
+    )
+    enforce(decision)
+    try:
+        row = set_orphan_threshold(space_id, body.ratio, actor=settings.dms_actor_user_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "space_id": row.space_id,
+        "ratio": row.ratio,
+        "set_by": row.set_by,
+        "enabled": True,
+    }

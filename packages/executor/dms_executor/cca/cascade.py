@@ -51,11 +51,12 @@ from pathlib import Path
 from typing import Any
 
 from dms_executor.cca import intent
-from dms_executor.cca.asset_class import bind_asset_class, parse_class_intent
+from dms_executor.cca import proposer as proposer_module
+from dms_executor.cca.asset_class import bind_asset_class
 from dms_executor.cca.binder import BinderResult
-from dms_executor.cca.geo import bind_geo, propose_countries, propose_region
-from dms_executor.cca.segment import bind_segment, propose_segment
-from dms_executor.cca.sense import bind_sense, propose_senses
+from dms_executor.cca.geo import bind_geo
+from dms_executor.cca.segment import bind_segment
+from dms_executor.cca.sense import bind_sense
 from dms_executor.constraint_cascade import ConstraintSchemaError, parse_trace
 
 #: Env flag for the ask-path hook. Default OFF, and that is the honest setting
@@ -275,18 +276,18 @@ def _polarity_abstain(res: BinderResult) -> BinderResult:
 
 
 def _proposals(question: str) -> dict[str, bool]:
-    include, exclude = parse_class_intent(question)
-    return {
-        "sense": bool(propose_senses(question)),
-        "class": bool(include or exclude),
-        "segment": propose_segment(question) is not None,
-        # A named country is a geo constraint. Gating this stage on a region
-        # alone meant "rental in Malaysia, commercial only" derived no geo
-        # filter and then recorded that no geo term was recognised, beside a
-        # fully green trace, while Cortex filtered on the literal 'Malaysia'
-        # against a column encoded 'MY'.
-        "geo": propose_region(question) is not None or bool(propose_countries(question)),
-    }
+    """Which stages this ask constrains, per the configured recogniser.
+
+    The default recogniser is the shipped word list and returns exactly what
+    this function always did: sense, class, segment, and geo for a region OR a
+    named country (a named country is a geo constraint; gating geo on a region
+    alone let "rental in Malaysia" filter on the literal 'Malaysia' against a
+    column encoded 'MY'). DMS_CCA_PROPOSER swaps in a model instead, which
+    changes only WHO NOTICES a filter: every value that reaches a predicate
+    still comes from a granted column through certify_pack, so a model cannot
+    invent one. See cca/proposer.py for why that split is the safety argument.
+    """
+    return proposer_module.get_proposer().propose(question).as_proposal_flags()
 
 
 def engages(question: str) -> bool:
@@ -340,13 +341,21 @@ def run_cascade(
     *,
     warehouse: Path | str | None,
     tables: Iterable[str],
+    space_id: str | None = None,
 ) -> CascadeOutcome:
     """Settle sense, class and geo before anything is executed.
 
     Stops at the first stage that does not certify. Later stages are not run at
     all, so their absence from the trace is a fact about the cascade rather than
     a gap in it.
+
+    ``space_id`` omitted is the demo Space, which is every caller that predates
+    the scope gate. A customer Space does not enter the hand-coded binders.
     """
+    from dms_executor.demo_grants import is_demo_space
+
+    if not is_demo_space(space_id):
+        return CascadeOutcome(engaged=False)
     asked = _proposals(question)
     if not any(asked.values()):
         return CascadeOutcome(engaged=False)
@@ -416,13 +425,15 @@ def cascade_abstain_envelope(
     grounded_tables: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """The answer a blocked cascade returns. No values, no SQL, no green badge."""
-    from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
+    from dms_executor.abstain import build_abstain
+    from dms_executor.envelope import assert_envelope_valid
 
-    env = build_answer_envelope(
+    env = build_abstain(
+        reason="abstain",
+        question=question,
+        stage="cascade",
         answer_id=f"cca_{abs(hash((question, outcome.blocked_at))) % 10**10}",
         text=outcome.abstain_text(),
-        badge="ABSTAIN",
-        abstained=True,
         values=[],
         sql_used=None,
         assumptions=[
@@ -431,7 +442,6 @@ def cascade_abstain_envelope(
         ],
         space_id=space_id,
         session_id=session_id,
-        question=question,
         grounded_tables=list(grounded_tables or []),
         constraint_trace=list(outcome.trace),
         cascade_path=True,
@@ -451,15 +461,15 @@ def attach_cascade(env: dict[str, Any], outcome: CascadeOutcome) -> dict[str, An
     try:
         env["constraint_trace"] = parse_trace(list(outcome.trace))
     except ConstraintSchemaError as exc:
-        env["constraint_trace"] = []
-        env["badge"] = "ABSTAIN"
-        env["abstained"] = True
-        env["values"] = []
-        env["rows"] = []
-        env["sql_used"] = None
-        env["text"] = f"Constraint cascade trace did not parse: {exc}. No answer is certified."
-        env.setdefault("assumptions", []).append(f"CCA-05: {exc}")
-        return env
+        from dms_executor.abstain import build_abstain
+
+        return build_abstain(
+            reason="envelope_demoted",
+            stage="cascade",
+            demote=env,
+            text=f"Constraint cascade trace did not parse: {exc}. No answer is certified.",
+            demote_note=f"CCA-05: {exc}",
+        )
     notes = outcome.coverage_notes()
     if notes:
         env.setdefault("assumptions", []).extend(notes)

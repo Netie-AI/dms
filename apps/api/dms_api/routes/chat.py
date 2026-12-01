@@ -2,20 +2,29 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+from datetime import UTC, datetime
 from typing import Any, Literal
 
-from cortex_client import compliance_gate
-from dms_core.ask import AskServiceError, GroundingRefused
+import anyio
+from cortex_client import CortexClient, compliance_gate
+from cortex_client.ask_clock import attach_timings, ensure_clock, release_clock, span
+from dms_core.ask import AskServiceError, AskServicePort, GroundingRefused
+from dms_core.ask_stream import bind_ask, finish_ask, mark_cancelled, note_stage
 from dms_core.bi_export import export_envelope_bi
+from dms_core.control_plane.spaces import SpaceStorePort
 from dms_core.xlsx_export import EnvelopeExportError, export_envelope_xlsx
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-from dms_api.deps import AskServiceDep, CortexDep, SettingsDep, SpaceStoreDep
+from dms_api.ask_audit import record_ask, take_executed
+from dms_api.deps import AskAuditDep, AskServiceDep, CortexDep, SettingsDep, SpaceStoreDep
 from dms_api.gatekeeping import enforce
+from dms_api.gov_guard import guard_feature, guard_text
+from dms_api.settings import Settings
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/chat", tags=["chat"])
@@ -30,6 +39,7 @@ _MANIFEST_TABLE_RE = re.compile(r"table '([^']+)' is not named by this manifest"
 def _missing_table(detail: str | None) -> str | None:
     m = _MANIFEST_TABLE_RE.search(detail or "")
     return m.group(1) if m else None
+
 
 _POLICY_CODES = frozenset(
     {
@@ -127,10 +137,28 @@ class AskBody(BaseModel):
     #: sets DMS_HARNESS_ASK_PATHS (GEN-03). A body field, not an x-dms header
     #: (DR-0004), and the switch that allows it is server config, not the request.
     ask_path: Literal["product", "exact", "generative"] | None = None
+    #: Steward text for this ask only. Passed to the model when
+    #: DMS_SPACE_KNOWLEDGE is on. Qualifier and PII gates keep ``question``.
+    context: str | None = Field(default=None, max_length=4000)
 
 
 #: The ask_path values only a measurement origin may run (GEN-03).
 _HARNESS_ASK_PATHS = frozenset({"exact", "generative"})
+
+
+class ConfirmBody(BaseModel):
+    """Yes re-asks the suggested question. No declines it."""
+
+    token: str = Field(min_length=1)
+    yes: bool | Literal["yes", "no"]
+
+
+class ClarifyPickBody(BaseModel):
+    """Pick one stored reading, or send one free-text question."""
+
+    clarify_id: str = Field(min_length=1)
+    reading_id: str | None = None
+    text: str | None = None
 
 
 class DrillthroughBody(BaseModel):
@@ -167,7 +195,7 @@ def _space_refusal_envelope(
 
     where = f"in {space_name}" if space_name else "in this Space"
     subject = f"{missing_table} data" if missing_table else "data"
-    return build_validated_envelope(
+    out = build_validated_envelope(
         answer_id=f"ans_refused_{space_id[:8]}",
         text=(
             f"I can't answer that {where}. It needs {subject}, which this Space "
@@ -180,6 +208,22 @@ def _space_refusal_envelope(
         space_id=space_id,
         session_id=session_id,
     )
+    # Space boundary is an ungranted table. It stays a direct abstain.
+    out["abstain_reason"] = "ungranted"
+    return out
+
+
+def _release(env: dict[str, Any]) -> dict[str, Any]:
+    """Scrub ungranted names from an envelope ``live_ask`` did not build.
+
+    ``live_ask`` scrubs its own envelope as its last step, with the grant
+    set its turn resolved. These envelopes have no turn, so nothing is
+    granted: every relation a grant check named is dropped. An answer's
+    text and SQL are left as built. Opens no connection.
+    """
+    from dms_api.wiring import scrub_ask_envelope
+
+    return scrub_ask_envelope(env)
 
 
 def _stamp_demo_fallback(env: dict[str, Any], note: str) -> dict[str, Any]:
@@ -210,6 +254,50 @@ def _stamp_demo_fallback(env: dict[str, Any], note: str) -> dict[str, Any]:
     )
 
 
+def _arm_client_disconnect(request: Request, ctrl: Any) -> asyncio.Task[None] | None:
+    """Wait for ``http.disconnect`` on the event loop. The ask thread is not killed.
+
+    ``Request.is_disconnected`` cancels its read immediately, so a client that
+    drops while the sync ask is blocked never shows up. This waits on the
+    receive channel instead.
+    """
+
+    async def _watch() -> None:
+        try:
+            while not ctrl.stop.is_set() and not ctrl.disconnected.is_set():
+                message = await request.receive()
+                if message.get("type") == "http.disconnect":
+                    ctrl.disconnected.set()
+                    return
+        except Exception:  # noqa: BLE001 - a dropped watcher must not kill the ask
+            return
+
+    async def _start() -> asyncio.Task[None]:
+        return asyncio.create_task(_watch())
+
+    try:
+        return anyio.from_thread.run(_start)
+    except RuntimeError:
+        return None
+
+
+def _stop_client_disconnect(task: asyncio.Task[None] | None) -> None:
+    if task is None:
+        return
+
+    async def _cancel() -> None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            return
+
+    try:
+        anyio.from_thread.run(_cancel)
+    except RuntimeError:
+        return
+
+
 @router.post("/ask")
 def chat_ask(
     body: AskBody,
@@ -217,7 +305,12 @@ def chat_ask(
     store: SpaceStoreDep,
     cortex: CortexDep,
     ask: AskServiceDep,
+    audit: AskAuditDep,
+    request: Request,
 ) -> dict[str, Any]:
+    # BANK-02: start from a clean trace. A path that never took its executed-SQL
+    # trace (it is per thread) must not leave it for this request to record.
+    take_executed(ask)
     # GEN-03 (dms#194). The isolated lanes are a measurement harness, not a
     # product surface: on ask_path=generative a keyword-bound plan answered
     # under L2_VALIDATED with wrong numbers. A caller naming one is refused, not
@@ -240,41 +333,120 @@ def chat_ask(
     if body.space_id and store.get(body.space_id) is None:
         raise HTTPException(status_code=404, detail="space_not_found")
 
-    decision = compliance_gate(
-        action="chat.ask",
-        metadata={"question": body.question, "space_id": body.space_id, "task_id": "chat.ask"},
-        client=cortex,
+    # The clock covers the gate and the answer. A refused lane or an unknown
+    # Space never reaches here, so those are not asks.
+    clock_token = ensure_clock()
+    stream_token = bind_ask(request.headers.get("x-dms-ask-id"))
+    try:
+        asked_at = datetime.now(UTC)
+        with span("tasks_choose"):
+            decision = compliance_gate(
+                action="chat.ask",
+                metadata={
+                    "question": body.question,
+                    "space_id": body.space_id,
+                    "task_id": "chat.ask",
+                },
+                client=cortex,
+            )
+        guard_feature(settings, "ask")
+        cleaned = guard_text(settings, body.question, source="ask")
+        if cleaned != body.question:
+            body.question = cleaned
+        if body.context:
+            cleaned_context = guard_text(settings, body.context, source="ask")
+            if cleaned_context != body.context:
+                body.context = cleaned_context
+
+        # BANK-02 (dms#269): one audit row per ask, written once the outcome is known.
+        # Asks that never reach the gate (the lane refusal, an unknown Space) are
+        # rejected requests, not asks, and are not recorded.
+        try:
+            env = _answer_ask(
+                body,
+                decision,
+                settings=settings,
+                store=store,
+                cortex=cortex,
+                ask=ask,
+                request=request,
+            )
+            with span("reconfirm_build"):
+                note_stage("reconfirm_build", "started")
+                try:
+                    env = _offer_reconfirm(ask, env, body, cortex)
+                finally:
+                    note_stage("reconfirm_build", "done")
+        except Exception as exc:
+            record_ask(
+                audit,
+                settings,
+                question=body.question,
+                space_id=body.space_id,
+                asked_at=asked_at,
+                error=exc,
+                executed=take_executed(ask),
+            )
+            raise
+        if isinstance(env, dict):
+            attach_timings(env)
+        record_ask(
+            audit,
+            settings,
+            question=body.question,
+            space_id=body.space_id,
+            asked_at=asked_at,
+            envelope=env,
+            executed=take_executed(ask),
+        )
+        return env
+    finally:
+        finish_ask(stream_token)
+        release_clock(clock_token)
+
+
+def _choice_yes(value: bool | str) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().casefold() == "yes"
+
+
+def _offer_reconfirm(
+    ask: AskServicePort, env: dict[str, Any], body: AskBody, cortex: Any
+) -> dict[str, Any]:
+    clarify = env.get("clarify") if isinstance(env, dict) else None
+    if isinstance(clarify, dict) and clarify.get("blocks") is True:
+        return env
+    block = env.get("reconfirm") if isinstance(env, dict) else None
+    if isinstance(block, dict) and block.get("reason_code") == "not_in_data":
+        return env
+    offer = getattr(ask, "offer_reconfirm", None)
+    if not callable(offer):
+        return env
+    return offer(
+        env,
+        question=body.question,
+        space_id=body.space_id,
+        session_id=body.session_id,
+        tables=body.grounded_tables,
+        ask_path=body.ask_path,
+        cortex=cortex,
     )
 
-    want_demo = settings.dms_ask_mode == "demo"
-    if want_demo:
-        if not decision.allowed and decision.reason not in _SOFT_GATE:
-            raise HTTPException(status_code=403, detail=decision.reason)
-        env = ask.demo_ask(body.question, space_id=body.space_id)
-        env["ask_mode"] = "demo"
-        return env
 
-    if not decision.allowed and decision.reason not in _SOFT_GATE:
-        raise HTTPException(status_code=403, detail=decision.reason)
-
-    if cortex is None:
-        if settings.dms_demo_fallback:
-            env = ask.demo_ask(body.question, space_id=body.space_id)
-            return _stamp_demo_fallback(env, "fallback — Cortex client missing")
-        raise HTTPException(
-            status_code=503,
-            detail={"code": "cortex_unavailable", "message": "Cortex client not configured"},
-        )
-
-    try:
-        return ask.live_ask(
-            body.question,
-            space_id=body.space_id,
-            session_id=body.session_id,
-            tables=body.grounded_tables,
-            ask_path=body.ask_path,
-        )
-    except GroundingRefused as exc:
+def _map_live_exception(
+    exc: Exception,
+    *,
+    settings: Settings,
+    store: SpaceStorePort,
+    ask: AskServicePort,
+    question: str,
+    space_id: str | None,
+    session_id: str | None,
+    grounded_tables: list[str] | None,
+) -> dict[str, Any]:
+    """The /ask error map. Returns an envelope or raises the HTTP error."""
+    if isinstance(exc, GroundingRefused):
         # Refusing is the fix, not the failure: this used to widen the manifest
         # to the whole demo warehouse while the UI read "Grounded in 1 file".
         # Demo fallback must not catch this either — answering from demo numbers
@@ -288,24 +460,24 @@ def chat_ask(
                 "grantable_tables": list(exc.grantable),
             },
         ) from exc
-    except AskServiceError as exc:
+    if isinstance(exc, AskServiceError):
         # A grounded question that needs a table the user did not tick is not a
         # failure — it is the scope working. Saying so beats handing back
         # "path_not_allowed: table 'alerts' is not named by this manifest",
         # which reads as a bug rather than as the answer to what was asked.
-        if exc.code == "path_not_allowed" and body.grounded_tables:
+        if exc.code == "path_not_allowed" and grounded_tables:
             missing = _missing_table(exc.detail)
-            chosen = ", ".join(body.grounded_tables)
+            chosen = ", ".join(grounded_tables)
             raise HTTPException(
                 status_code=403,
                 detail={
                     "code": "outside_grounded_scope",
                     "message": (
                         f"That needs {missing or 'a table'}, which is not in the "
-                        f"{len(body.grounded_tables)} file(s) you grounded this question in "
+                        f"{len(grounded_tables)} file(s) you grounded this question in "
                         f"({chosen}). Widen the selection or clear it to use the whole Space."
                     ),
-                    "grounded_tables": list(body.grounded_tables),
+                    "grounded_tables": list(grounded_tables),
                     "required_table": missing,
                 },
             ) from exc
@@ -314,44 +486,276 @@ def chat_ask(
         # it to arrive as an envelope with abstained: true and a reason - not as
         # a raw "path_not_allowed / Unexpected status code: 403", which reads as
         # a crash. This is the half of the demo that must look deliberate.
-        if exc.code == "path_not_allowed" and body.space_id:
-            space = store.get(body.space_id)
+        if exc.code == "path_not_allowed" and space_id:
+            space = store.get(space_id)
             missing = _missing_table(exc.detail)
             return _space_refusal_envelope(
-                space_id=body.space_id,
+                space_id=space_id,
                 space_name=getattr(space, "name", None),
                 missing_table=missing,
-                session_id=body.session_id,
+                session_id=session_id,
             )
 
         # Never mask policy refusals with demo numbers (0 confidently wrong).
         if settings.dms_demo_fallback and exc.code not in _POLICY_CODES:
             logger.warning("live ask failed (%s); demo fallback", exc.code)
-            env = ask.demo_ask(body.question, space_id=body.space_id)
-            return _stamp_demo_fallback(env, f"fallback after live error: {exc.code}")
+            env = ask.demo_ask(question, space_id=space_id, allow_live=False)
+            if isinstance(env, dict) and env.get("ask_mode") == "demo":
+                return _stamp_demo_fallback(env, f"fallback after live error: {exc.code}")
         raise HTTPException(
             status_code=_status_for(exc.code, exc.detail),
             detail={"code": exc.code, "message": exc.detail or exc.code},
         ) from exc
-    except Exception as exc:  # noqa: BLE001
-        if settings.dms_demo_fallback:
-            logger.warning("live ask failed: %s; demo fallback", exc)
-            env = ask.demo_ask(body.question, space_id=body.space_id)
+    if settings.dms_demo_fallback:
+        logger.warning("live ask failed: %s; demo fallback", exc)
+        env = ask.demo_ask(question, space_id=space_id, allow_live=False)
+        if isinstance(env, dict) and env.get("ask_mode") == "demo":
             return _stamp_demo_fallback(env, "fallback — live ask failed")
-        # A slow engine and a broken one are different answers. 504 tells the
-        # caller to try again; 503 says the dependency is out. The launcher
-        # prints "Cortex ok" the moment /health responds, which is before the
-        # first submit can actually complete, so on a cold start this branch is
-        # reached by a timeout more often than by a real outage.
-        timed_out = _looks_like_timeout(str(exc), type(exc).__name__)
+    # A slow engine and a broken one are different answers. 504 tells the
+    # caller to try again; 503 says the dependency is out. The launcher
+    # prints "Cortex ok" the moment /health responds, which is before the
+    # first submit can actually complete, so on a cold start this branch is
+    # reached by a timeout more often than by a real outage.
+    timed_out = _looks_like_timeout(str(exc), type(exc).__name__)
+    raise HTTPException(
+        status_code=504 if timed_out else 503,
+        detail={
+            "code": "live_ask_timeout" if timed_out else "live_ask_failed",
+            "message": str(exc)[:400],
+            "retryable": timed_out,
+        },
+    ) from exc
+
+
+def _answer_ask(
+    body: AskBody,
+    decision: Any,
+    *,
+    settings: Settings,
+    store: SpaceStorePort,
+    cortex: CortexClient | None,
+    ask: AskServicePort,
+    request: Request,
+) -> dict[str, Any]:
+    """The ask ladder after the compliance gate. Moved here unchanged by BANK-02
+    so ``chat_ask`` can record the outcome; the gate stays in the route."""
+    want_demo = settings.dms_ask_mode == "demo"
+    if want_demo:
+        if not decision.allowed and decision.reason not in _SOFT_GATE:
+            raise HTTPException(status_code=403, detail=decision.reason)
+        env = ask.demo_ask(body.question, space_id=body.space_id)
+        # None: a customer Space that still needs the live path. A live
+        # envelope keeps its own ask_mode, including the rules_off ask-back
+        # when no model client is configured. Only a demo-router envelope
+        # is labelled demo.
+        if isinstance(env, dict):
+            # live_ask already scrubbed with this turn's grants. _release
+            # grants nothing, so it must not run over that envelope.
+            if env.get("ask_mode") == "live":
+                return env
+            env["ask_mode"] = "demo"
+            return _release(env)
+
+    if not decision.allowed and decision.reason not in _SOFT_GATE:
+        raise HTTPException(status_code=403, detail=decision.reason)
+
+    if cortex is None:
+        if settings.dms_demo_fallback:
+            env = ask.demo_ask(body.question, space_id=body.space_id, allow_live=False)
+            if isinstance(env, dict) and env.get("ask_mode") == "demo":
+                return _release(_stamp_demo_fallback(env, "fallback — Cortex client missing"))
         raise HTTPException(
-            status_code=504 if timed_out else 503,
-            detail={
-                "code": "live_ask_timeout" if timed_out else "live_ask_failed",
-                "message": str(exc)[:400],
-                "retryable": timed_out,
-            },
+            status_code=503,
+            detail={"code": "cortex_unavailable", "message": "Cortex client not configured"},
+        )
+
+    begin = getattr(ask, "begin_client_watch", None)
+    watch = begin() if callable(begin) else None
+    task = _arm_client_disconnect(request, watch[1]) if watch is not None else None
+    try:
+        try:
+            # live_ask scrubs its own envelope with its turn's grant set.
+            return ask.live_ask(
+                body.question,
+                space_id=body.space_id,
+                session_id=body.session_id,
+                tables=body.grounded_tables,
+                ask_path=body.ask_path,
+                ask_context=body.context,
+            )
+        except Exception as exc:  # noqa: BLE001
+            return _release(
+                _map_live_exception(
+                    exc,
+                    settings=settings,
+                    store=store,
+                    ask=ask,
+                    question=body.question,
+                    space_id=body.space_id,
+                    session_id=body.session_id,
+                    grounded_tables=body.grounded_tables,
+                )
+            )
+    finally:
+        if watch is not None and watch[1].disconnected.is_set():
+            mark_cancelled()
+        _stop_client_disconnect(task)
+        if watch is not None:
+            end = getattr(ask, "end_client_watch", None)
+            if callable(end):
+                end(watch[0])
+
+
+@router.post("/clarify/pick")
+def chat_clarify_pick(
+    body: ClarifyPickBody,
+    cortex: CortexDep,
+    ask: AskServiceDep,
+) -> dict[str, Any]:
+    """Run the chosen reading. The preview SQL is not the answer."""
+    decision = compliance_gate(
+        action="chat.ask",
+        metadata={"clarify_id": body.clarify_id[:12], "task_id": "chat.ask"},
+        client=cortex,
+    )
+    if not decision.allowed and decision.reason not in _SOFT_GATE:
+        raise HTTPException(status_code=403, detail=decision.reason)
+    from dms_api.settings import get_settings
+
+    guard_feature(get_settings(), "ask")
+    pick = getattr(ask, "clarify_pick", None)
+    if not callable(pick):
+        raise HTTPException(
+            status_code=501,
+            detail={"code": "clarify_unsupported", "message": "this ask service has no clarify"},
+        )
+    try:
+        env = pick(body.clarify_id, reading_id=body.reading_id, text=body.text)
+    except KeyError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail={"code": "clarify_unknown", "message": "that clarify id is unknown"},
         ) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "clarify_pick", "message": str(exc)},
+        ) from exc
+    if not isinstance(env, dict):
+        raise HTTPException(
+            status_code=400,
+            detail={"code": "clarify_pick", "message": "empty clarify pick"},
+        )
+    return env
+
+
+@router.post("/ask/confirm")
+def chat_ask_confirm(
+    body: ConfirmBody,
+    settings: SettingsDep,
+    store: SpaceStoreDep,
+    cortex: CortexDep,
+    ask: AskServiceDep,
+    audit: AskAuditDep,
+    request: Request,
+) -> dict[str, Any]:
+    """Yes re-runs the suggested question. No logs a pipeline-failure ticket."""
+    take_executed(ask)
+    decision = compliance_gate(
+        action="chat.ask",
+        metadata={"token": body.token[:12], "task_id": "chat.ask"},
+        client=cortex,
+    )
+    if not decision.allowed and decision.reason not in _SOFT_GATE:
+        raise HTTPException(status_code=403, detail=decision.reason)
+    guard_feature(settings, "ask")
+    confirm = getattr(ask, "confirm_reconfirm", None)
+    if not callable(confirm):
+        raise HTTPException(
+            status_code=501,
+            detail={"code": "reconfirm_unsupported", "message": "this ask service has no confirm"},
+        )
+    path_of = getattr(ask, "reconfirm_ask_path", None)
+    stored_path = path_of(body.token) if callable(path_of) else None
+    pending_of = getattr(ask, "reconfirm_pending", None)
+    pending = pending_of(body.token) if callable(pending_of) else None
+    pending = pending if isinstance(pending, dict) else {}
+    grounded = pending.get("tables")
+    grounded_tables = list(grounded) if isinstance(grounded, list) else None
+    if stored_path in _HARNESS_ASK_PATHS and not settings.dms_harness_ask_paths:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "ask_path_not_allowed",
+                "message": (
+                    f"ask_path '{stored_path}' is a measurement lane and this server "
+                    "does not run it."
+                ),
+            },
+        )
+    asked_at = datetime.now(UTC)
+    stream_token = bind_ask(request.headers.get("x-dms-ask-id"))
+    try:
+        try:
+            try:
+                env = confirm(body.token, _choice_yes(body.yes))
+            except KeyError as exc:
+                raise HTTPException(
+                    status_code=404,
+                    detail={
+                        "code": "reconfirm_unknown",
+                        "message": "that confirm token is unknown",
+                    },
+                ) from exc
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "reconfirm_empty", "message": str(exc)},
+                ) from exc
+            except Exception as exc:  # noqa: BLE001
+                # Same map as /ask. Yes re-enters live_ask, so a grounding refusal
+                # or an engine error must not become an unmapped 500.
+                env = _release(
+                    _map_live_exception(
+                        exc,
+                        settings=settings,
+                        store=store,
+                        ask=ask,
+                        question=str(pending.get("question") or ""),
+                        space_id=pending.get("space_id")
+                        if isinstance(pending.get("space_id"), str)
+                        else None,
+                        session_id=pending.get("session_id")
+                        if isinstance(pending.get("session_id"), str)
+                        else None,
+                        grounded_tables=grounded_tables,
+                    )
+                )
+        except Exception as exc:
+            record_ask(
+                audit,
+                settings,
+                question=str(pending.get("question") or ""),
+                space_id=pending.get("space_id")
+                if isinstance(pending.get("space_id"), str)
+                else None,
+                asked_at=asked_at,
+                error=exc,
+                executed=take_executed(ask),
+            )
+            raise
+        record_ask(
+            audit,
+            settings,
+            question=str(env.get("question") or ""),
+            space_id=env.get("space_id"),
+            asked_at=asked_at,
+            envelope=env,
+            executed=take_executed(ask),
+        )
+        return env
+    finally:
+        finish_ask(stream_token)
 
 
 @router.post("/drillthrough")
@@ -413,9 +817,7 @@ def chat_export_xlsx(
         ) from exc
     return Response(
         content=data,
-        media_type=(
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        ),
+        media_type=("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 
