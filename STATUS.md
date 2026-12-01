@@ -44,6 +44,7 @@ With a model configured (Cortex Check, DMS 57d85c52), Cortex rejected every AI c
 | Item | PR |
 |------|----|
 | NL19-EXPLAIN-REPAIR: binder trace, budget repair, ask-back. Flag off. | #621 |
+| UX-FEEDBACK-01: Yes / No / Fix it / Request review. `DMS_FEEDBACK_LOOP` default off. Yes files only the SQL served for that answer (CONFIRM-YES-01 #645). | #604 |
 | NL19-COMPILE-WRONG: honour check before a compile serve. Flag off. | #618 |
 | BIRD-ASKBACK-GENERIC-01: stop the generic Space ask-back. Flag off. | #620 |
 | BIRD-JOIN-GATE-01 / BIRD-FK-ORPHANS-01: declared FK on a key-less child, one join repair, orphan disclose. Flags off. | #625 |

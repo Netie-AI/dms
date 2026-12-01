@@ -34,6 +34,7 @@ from dms_api.routes import (
     chat,
     connect,
     features,
+    feedback,
     freeroute,
     health,
     insight_proof,
@@ -316,6 +317,8 @@ def create_app() -> FastAPI:
         app.include_router(learned_memory.router)
     if webhooks.enabled():
         app.include_router(webhooks.router)
+    if feedback.enabled():
+        app.include_router(feedback.router)
     return app
 
 
