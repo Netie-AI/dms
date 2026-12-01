@@ -2,6 +2,20 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - STAGE-DEADLINE-01 (part a): the ask deadline, not a call count, stops model calls
+
+- **Change.** `DMS_STAGE_BUDGET=1` (digit 1 only, default off), while the ask has a live deadline from `DMS_SCALE_BUDGET=1`, makes `insights_call_cap()` return its ceiling (4) and lets the deadline decide. A model leg does not start with less than `STAGE_MIN_LEG_S` (1 s) left; it is recorded as `budget_spent`. Off, without SCALE_BUDGET, or with `DMS_DEADLINE_ADAPTIVE`: the count cap, unchanged.
+- **Why.** Generate, the ranked retry, extract-loop retries, the reconfirm suggestion and `client.complete` all share one count (2 by default). Once it was used, a reconfirm offer shipped with an empty suggestion and a ranked retry was refused with `insights_call_cap`, even when most of the 24.55 s ask deadline was left. The per-item call budget is listed at `compute.STAGE_BUDGET_ENV`.
+- **Found while reading.** `DMS_SCALE_BUDGET=1` already gives each generate POST the time left on the ask deadline instead of the fixed 8 s, so per-leg slicing exists. A generate cut at about 8 s means SCALE_BUDGET was off for that run.
+- **Only `compute.py` changes**, because the cap readers in client.py, reconfirm.py and sql_loop.py are held by open PRs.
+- **Tests.** `tests/test_stage_deadline_01.py`. Through POST /v1/chat/ask with `DMS_INSIGHTS_CALL_CAP=1`: off, the customer reads the `insights_call_cap:1` gap after one POST; on, the ranked retry goes out (two POSTs, each waiting more than 8 s), and the cap is not the stated reason. Unit: the reconfirm suggestion runs on the flag after two calls and stays empty off. 34 passed with `test_insights_budget_01.py`.
+- **Not yet.** No cost budget: DMS has no per-call USD until the COST-STAMP baseline. Optional think leg and repair-only rungs are later STAGE-DEADLINE-01 parts. Not measured on the live stack.
+## 2026-12-02 - MEASURE-ARMED-01 (part c): ablate dispatches the FDE pack (#638, #647)
+
+- **What.** Scripts and tests only. `ablate.py --packs fde` reads the 90 questions from every `tests/fde_scenarios/*/questions.yaml` (a repeated id refuses), checks them against the eval exclusion file like the 52, and runs each arm through `foreign_armed.py --pack fde` instead of grade52. The `ai-first` arm is a grade52 profile and is refused for `fde` before any run.
+- **Why.** Lets one driver run the curated 52 and the FDE 90 with the same arms, repeats and budget.
+- **Tests (local, Windows).** `test_ablate.py` (4 new) and `test_foreign_armed.py`: 32 passed. ruff clean. No live run here.
+
 ## 2026-12-02 - ASKBACK-DIFF-01: ask back only when the readings disagree (dms#654, F-TBD-66)
 
 - **Flag.** `DMS_ASKBACK_DIFF=1` (digit 1 only, default off), with `DMS_ASKBACK_SPECIFIC=1` for probed readings and `DMS_AI_INTENT=1` for the model verdict. Flag off is unchanged.
@@ -61,6 +75,12 @@ Append-only. Never edited, only added to. Newest first.
 - **Change.** `DMS_AI_INTENT=1` (digit 1 only, default off): one OpenVault call, role `reason`, reads the question with the granted tables' column names (no cells) and returns a typed verdict `{kind: history|forecast|what_if|diagnose|vague, measure, grain, horizon, tables, history_question}`. Only forecast and what_if are forward. A forward verdict gets an honest reply that names the closest history question as a reconfirm, and no figure, until the forecast tool lands. A verdict naming an ungranted table refuses. A missing or invalid verdict falls through to the word rules unchanged. The verdict is cached for the turn, so the envelope's history-pad check reads it without a second call.
 - **Hook.** New modules `loop_call.py` (one typed OpenVault call, shared by the loop steps), `ask_intent.py`, `ask_loop.py` (`loop_turn`, the single call site in `Executor.live_ask`, wraps the live ask). `_is_predictive` and `_forecast_history_pad` consult the verdict first; no new word-rule site.
 - **Tests.** `tests/test_forecast_intent_01.py` with a fake OpenVault: the regexes are replaced by raising stubs and never run when a verdict exists; the forecast reply, the ungranted refusal and the history path (rows served from AI SQL) are asserted on the envelope text and rows, including through `POST /v1/chat/ask`. Flag off sends nothing.
+
+## 2026-12-02 - JUDGE-REASON-01: a QUALIFIER_AI ask-back always names why
+
+- **Bug.** A2's live 52 on the VM (dms 7731396, dms#638) had 14 ask-backs on answerable questions, all reading `unspecified`. Some were the generic "Confirm whether this SQL answers the question." on one-word rephrasings. The judge call had failed (transport error, OpenVault 429 or 401, or an unreadable reply), and `review_candidate` turned the failure into a question about the SQL. Its code was dropped, so the envelope's `abstain_reason` fell through to `unspecified`.
+- **Fix.** A failed call is `judge_unavailable:<code>` (for example `judge_unavailable:ov_http_429`). An unreadable or empty reply is `judge_unparseable`. In both cases the text says the check could not run. A real verdict is `qualifier_ai:not_honored`, `qualifier_ai:unsure`, `qualifier_ai:fix_refused` or `qualifier_ai:note`. `_reconfirm` writes the code to `abstain_reason`. `reasonCopy.ts` has plain copy for `judge_unavailable`, `judge_unparseable` and `qualifier_ai`. Flag off (`DMS_QUALIFIER_AI` not the digit 1) never reaches this code.
+- **Tests.** `tests/test_judge_reason_01.py` goes through `POST /v1/chat/ask` and asserts on the envelope: a 429 judge, an unreadable reply and an unsure verdict each give their own `abstain_reason`, no rows, no values and no SQL, and the text never contains the generic confirm. All three fail on the old code.
 
 ## 2026-12-02 - ASKBACK-PICK-01 (part 2): a judge's readings become the same pick card (dms#654)
 
