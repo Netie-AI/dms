@@ -5,8 +5,8 @@
 load_score_pack_metrics()`` at import, so the process died with
 ``FileNotFoundError``.
 
-A missing fixture is an empty pack (no file-backed phrases), the same as
-``curated_l0_question_norms``. ``/health`` says the pack is absent. An
+Since GOLD-LEAK-01 the ask path never reads the fixture at all, so a
+missing fixture changes no answer. ``/health`` says the pack is absent. An
 ungrounded ``POST /v1/chat/ask`` returns a normal envelope, never 503.
 
 Flag-off live envelopes for every question already in
@@ -40,6 +40,7 @@ from dms_executor.demo_warehouse import ensure_demo_warehouse
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.manifest import ManifestMinter, SessionAcl
 from fastapi.testclient import TestClient
+from gold_leak_keyed import assert_not_fixture_served, fixture_keyed, keyed_pack_ids
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "curated_ceo" / "questions.yaml"
@@ -210,12 +211,8 @@ def flag_off_envelopes(warehouse: Path) -> dict[str, Any]:
 def pack_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from dms_executor import demo_pack
 
-    demo_pack.score_pack_exact_metrics.cache_clear()
-    demo_pack.curated_l0_question_norms.cache_clear()
     monkeypatch.setattr(demo_pack, "_score_fixture_dir", lambda: tmp_path / "absent")
     yield
-    demo_pack.score_pack_exact_metrics.cache_clear()
-    demo_pack.curated_l0_question_norms.cache_clear()
 
 
 def _image_layout(dst: Path) -> None:
@@ -412,15 +409,16 @@ def test_pack_is_not_read_at_import() -> None:
     assert not re.search(r"^\w[\w: .,\[\]]*=\s*load_score_pack_metrics\(", src, re.M)
     from dms_executor import demo_pack
 
-    assert demo_pack.SCORE_PACK_EXACT_METRICS == demo_pack.score_pack_exact_metrics()
+    # GOLD-LEAK-01: the loader is gone, not just deferred.
+    assert not hasattr(demo_pack, "load_score_pack_metrics")
+    assert not hasattr(demo_pack, "SCORE_PACK_EXACT_METRICS")
 
 
 def test_missing_pack_is_empty_and_ask_is_not_503(
     pack_missing: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from dms_executor.demo_pack import maybe_pack_ask, score_pack_exact_metrics
+    from dms_executor.demo_pack import maybe_pack_ask
 
-    assert score_pack_exact_metrics() == ()
     assert (
         maybe_pack_ask(
             "How many SKUs do we have in inventory?",
@@ -480,8 +478,24 @@ def test_flag_off_fixture_envelopes_match_f9ffc3e1(
             return [_drop(val) for val in body]
         return body
 
+    # GOLD-LEAK-01: 28 of the 52 captures read the scoring fixture. Eight ask
+    # a score-pack phrase (L1 from oracle SQL, or the named grant refusal for
+    # ops_supplier_rank_boundary); the rest carry the "pack-metric miss" text.
+    pack_keyed = keyed_pack_ids()
+    keyed = [
+        qid
+        for qid in ids
+        if qid in pack_keyed or fixture_keyed(golden["cases"][qid].get("body"))
+    ]
+    assert len(keyed) == 28, keyed
     for qid in ids:
         live = _drop(got["cases"][qid])
+        if qid in keyed:
+            # flag_off_envelopes already ran assert_envelope_valid on the live
+            # 200 body; this one has as_of masked.
+            assert live["status"] == 200, qid
+            assert_not_fixture_served(qid, live["body"], golden["cases"][qid].get("body"))
+            continue
         if isinstance(live.get("body"), dict):
             body = dict(live["body"])
             if qid in _direct:

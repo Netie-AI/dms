@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -202,8 +203,14 @@ def _generate_column_descriptions(
 
     max_workers = min(len(batches), _DESCRIPTION_MAX_WORKERS)
     with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        # DMS-OV-WAIT-01: each worker runs in a copy of the caller's context,
+        # so it keeps the bound OpenVault client, the compile deadline and the
+        # sample guard. A bare submit started each batch with none of them.
         futures = [
-            pool.submit(_describe_column_batch, batch, profiling) for batch in batches
+            pool.submit(
+                contextvars.copy_context().run, _describe_column_batch, batch, profiling
+            )
+            for batch in batches
         ]
         for future in as_completed(futures):
             descriptions.update(future.result())

@@ -25,6 +25,7 @@ from dms_executor.arbiter import (
     compile_context,
     serve,
 )
+from dms_executor.demo_pack import STOCK_BY_CATEGORY_Q
 from dms_executor.route_stamp import (
     ROUTE_AI,
     ROUTE_AI_EXAMPLE,
@@ -38,6 +39,9 @@ ROOT = Path(__file__).resolve().parents[1]
 ARBITER = ROOT / "packages" / "executor" / "dms_executor" / "arbiter.py"
 FINANCE = "cccccccc-cccc-cccc-cccc-cccccccccccc"
 SKU_Q = "How many SKUs do we have in inventory?"
+# GOLD-LEAK-01: SKU_Q is a graded question and was a pack phrase only because
+# the ask path read the scoring fixture. PACK_Q is an in-code base metric.
+PACK_Q = STOCK_BY_CATEGORY_Q
 COMPILE_SQL = "SELECT SUM(qty) AS total_qty FROM stock"
 MODEL_SQL = "SELECT location, qty FROM stock"
 GRAIN = {"group_by": ["location"]}
@@ -480,7 +484,7 @@ def warehouse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return db
 
 
-def _pack_ask(db: Path, question: str = SKU_Q) -> tuple[dict[str, Any], list[str]]:
+def _pack_ask(db: Path, question: str = PACK_Q) -> tuple[dict[str, Any], list[str]]:
     from cortex_client.models import (
         AskRequest,
         AskResponse,

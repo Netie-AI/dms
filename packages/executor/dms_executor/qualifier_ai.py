@@ -84,6 +84,9 @@ API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
 API_KEY_PREFIX = "ov_"
 URL_ENV = "OPENVAULT_URL"
 CHAT_PATH = "/v1/chat/completions"
+#: Model seconds once OpenVault has a slot. It had no timeout at all before
+#: DMS-OV-WAIT-01; the queue wait is now the ask deadline.
+UPSTREAM_S = 60.0
 
 Transport = Callable[[dict[str, Any]], Any]
 Repair = Callable[[str, str], str | None]
@@ -94,8 +97,9 @@ _REPAIR: ContextVar[Repair | None] = ContextVar("dms_qualifier_ai_repair", defau
 class QualifierCallError(RuntimeError):
     """The verifier call could not be sent. The message is a code, never a cell."""
 
-    def __init__(self, code: str) -> None:
+    def __init__(self, code: str, *, retry_after_s: float | None = None) -> None:
         self.code = code
+        self.retry_after_s = retry_after_s
         super().__init__(code)
 
 
@@ -289,7 +293,16 @@ def review_candidate(
         )
         payload = fn(body) if fn is not None else default_transport(body)
         parsed = parse_qualifier_reply(payload)
-    except QualifierCallError:
+    except QualifierCallError as exc:
+        if exc.code == "ov_busy":
+            return _busy(
+                asked,
+                sql,
+                notes=notes,
+                retry_after_s=exc.retry_after_s,
+                space_id=space_id,
+                session_id=session_id,
+            )
         parsed = _unsure("verifier_unavailable")
     except Exception:
         parsed = _unsure("verifier_unavailable")
@@ -422,32 +435,23 @@ def endpoint_url() -> str:
 
 
 def default_transport(body: dict[str, Any]) -> Any:
-    """POST the body. No ``ov_`` key raises before anything is sent."""
-    import httpx
+    """POST the body through ``dms_core.ov_chat``. No ``ov_`` key raises first.
+
+    402 and 429 are terminal here: OpenVault already walked its ladder, and
+    the helper has already waited out any Retry-After that fit the ask.
+    A busy OpenVault is ``ov_busy`` with its retry seconds.
+    """
+    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, post_chat
 
     key = _api_key()
     if not key:
         raise QualifierCallError("ov_api_key_missing")
+    url = endpoint_url()
     try:
-        url = endpoint_url()
-    except QualifierCallError:
-        raise
-    headers = {"Authorization": f"Bearer {key}"}
-    try:
-        response = httpx.post(url, headers=headers, json=body, timeout=None)
-        response.raise_for_status()
-    except httpx.HTTPStatusError as exc:
-        status = exc.response.status_code
-        if status in (401, 403):
-            raise QualifierCallError("ov_unauthorized") from None
-        # 402 and 429 are terminal: OpenVault already walked its ladder.
-        raise QualifierCallError(f"ov_http_{status}") from None
-    except httpx.HTTPError:
-        raise QualifierCallError("ov_unreachable") from None
-    try:
-        return response.json()
-    except ValueError:
-        raise QualifierCallError("qualifier_unreadable") from None
+        return post_chat(body, upstream_s=UPSTREAM_S, api_key=key, url=url)
+    except OvCallError as exc:
+        code = "qualifier_unreadable" if exc.code == CODE_UNREADABLE else exc.code
+        raise QualifierCallError(code, retry_after_s=exc.retry_after_s) from None
 
 
 def _decide(
@@ -668,6 +672,37 @@ def _result(
         "envelope": envelope,
         "reason": reason,
     }
+
+
+def _busy(
+    asked: str,
+    sql: str,
+    *,
+    notes: list[str],
+    retry_after_s: float | None,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """OpenVault is busy: reconfirm with "busy, retry in N s". Nothing is served."""
+    from dms_core.ov_chat import busy_reason, busy_text
+
+    out = _result(
+        "reconfirm",
+        sql,
+        notes=notes,
+        repaired=False,
+        envelope=_reconfirm(
+            asked,
+            requirement=busy_text(retry_after_s),
+            suggested=asked,
+            space_id=space_id,
+            session_id=session_id,
+            notes=notes,
+        ),
+        reason=busy_reason(retry_after_s),
+    )
+    out["retry_after_s"] = retry_after_s
+    return out
 
 
 def _unsure(code: str) -> dict[str, Any]:
