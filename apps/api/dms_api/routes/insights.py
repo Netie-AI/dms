@@ -179,7 +179,8 @@ def insights_ask(body: InsightsAskIn, settings: SettingsDep, cortex: CortexDep) 
         client=cortex,
     )
     # Query, not a lake write: catalog-miss/unreachable F5 may proceed; Cortex
-    # HTTP still fails closed below. A hard F5 deny stays 403.
+    # HTTP still fails closed below. A hard F5 deny would stay 403, but F5 has no
+    # read rule: this call is an audited pass until founder decision F21.
     if not decision.allowed and decision.reason not in _SOFT_ASK:
         enforce(decision, mutation=True)
 
