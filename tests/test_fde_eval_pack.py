@@ -251,7 +251,10 @@ def test_gold_uses_the_read_only_login_not_the_lake(tmp_path: Path) -> None:
         ep.open_source(ep.SourceSpec(kind="sqlite", database=str(tmp_path / "serve.duckdb")))
 
 
-def test_yaml_loader_refuses_an_inline_password(tmp_path: Path) -> None:
+def test_yaml_loader_refuses_an_inline_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DMS_SCORED_ITEM_HASHES_FILE", str(tmp_path / "scored.txt"))
     db = tmp_path / "shop.sqlite"
     _seed(db)
     defs = tmp_path / "tenant.yaml"
@@ -327,12 +330,12 @@ def test_raw_arm_is_one_shot_and_dms_arm_shares_the_grade(
         schema = ep.schema_text(con, "sqlite")
     assert all(name in schema for name in ("supplier", "product", "customer", "sale"))
     body = ep.raw_body(schema, pack["definitions"], "How many sales count?")
-    assert body["role"] == "fde_eval"
+    assert body["role"] == "sql"
     assert "model" not in body and "provider" not in body
     blob = json.dumps(body)
     assert DEF_COMPLETED in blob and ALT_SENTENCE not in blob
     with pytest.raises(ep.EvalPackError, match="model key refused"):
-        ep._reject_model_keys({"role": "fde_eval", "model": "hidden"})
+        ep._reject_model_keys({"role": "sql", "model": "hidden"})
 
     calls: list[dict] = []
     tied = (
@@ -442,16 +445,22 @@ def test_built_pack_is_refused_by_the_scored_hash_gate(
     )
 
     hash_file = tmp_path / "scored-item-hashes.txt"
+    monkeypatch.delenv("DMS_SCORED_ITEM_HASHES", raising=False)
     monkeypatch.setenv("DMS_SCORED_ITEM_HASHES_FILE", str(hash_file))
     pack, _spec = _pack(tmp_path)
+    ep.register_scored_items(pack)
     item = _item(pack, "q_count")
     alt = item["alt"][0]
-    listed = set(os.environ["DMS_SCORED_ITEM_HASHES"].replace(",", " ").split())
-    for text in (item["question"], item["sql"], alt["sql"]):
-        assert item_content_hash(text) in listed
-    assert set(pack["scored_item_hashes"]) <= listed
+    # The gate is the file the serving process reads, not this process's env.
+    assert "DMS_SCORED_ITEM_HASHES" not in os.environ
     filed = set(hash_file.read_text(encoding="utf-8").split())
-    assert item_content_hash(item["sql"]) in filed
+    for text in (item["sql"], alt["sql"]):
+        assert item_content_hash(text) in filed
+    assert item_content_hash(item["question"]) not in filed
+    assert set(pack["scored_item_hashes"]) == filed
+    # Reformatted gold SQL is the same item.
+    with pytest.raises(ValueError, match=WRITE_BLOCKED):
+        reject_scored_write({"sql": "  " + item["sql"].replace(" ", "\n  ") + "  "})
 
     path = tmp_path / "vq.duckdb"
     con = duckdb.connect(str(path))
@@ -536,3 +545,43 @@ def test_built_pack_is_refused_by_the_scored_hash_gate(
         warehouse=path,
     )
     assert [row["question"] for row in kept] == [keeper_q]
+
+
+def test_registration_reaches_a_fresh_process(tmp_path: Path) -> None:
+    """After build, a new process that only has the FILE env refuses the gold SQL."""
+    import subprocess
+
+    hash_file = tmp_path / "scored-item-hashes.txt"
+    pack, _spec = _pack(tmp_path)
+    ep.register_scored_items(pack, str(hash_file))
+    item = _item(pack, "q_count")
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]);"
+        "from dms_executor.skills_quarantine import reject_scored_write;"
+        "reject_scored_write({'sql': sys.argv[2]})"
+    )
+    env = {k: v for k, v in os.environ.items() if not k.startswith("DMS_SCORED_")}
+    env["DMS_SCORED_ITEM_HASHES_FILE"] = str(hash_file)
+    proc = subprocess.run(
+        [sys.executable, "-c", code, str(ROOT / "packages" / "executor"), item["sql"]],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0 and "scored" in (proc.stderr or "").casefold()
+    env.pop("DMS_SCORED_ITEM_HASHES_FILE")
+    ok = subprocess.run(
+        [sys.executable, "-c", code, str(ROOT / "packages" / "executor"), item["sql"]],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ok.returncode == 0, ok.stderr
+
+
+def test_build_refuses_without_the_hash_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DMS_SCORED_ITEM_HASHES_FILE", raising=False)
+    with pytest.raises(ep.EvalPackError, match="DMS_SCORED_ITEM_HASHES_FILE"):
+        ep.register_scored_items({"questions": [{"sql": "SELECT 1"}]})
