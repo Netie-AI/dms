@@ -791,3 +791,66 @@ def test_admin_routes_need_a_signed_in_person(monkeypatch: pytest.MonkeyPatch) -
     assert get_store()._tokens == {}
     assert get_store().token_status(tenant) is None
     assert client.get("/v1/scim/admin/maps", headers=service).status_code == 403
+
+
+def test_space_grant_is_enforced_on_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A mapped grant is access control, not only the space list."""
+    tenant = get_settings().dms_tenant_id
+    provision_tenant(tenant, "company")
+    provision_user(email="grant@example.com", password=PASSWORD, role="viewer", tenant_id=tenant)
+    client = _client(monkeypatch)
+    asked: list[str | None] = []
+
+    def fake_answer(body: object, *_args: object, **_kwargs: object) -> dict[str, object]:
+        asked.append(getattr(body, "space_id", None))
+        return {"badge": "ABSTAIN", "abstained": True, "answer": "held", "rows": [], "values": []}
+
+    from cortex_client.gate import ComplianceDecision
+
+    def allow(*, action: str, **_: object) -> ComplianceDecision:
+        return ComplianceDecision(allowed=True, reason="test_allow", action=action)
+
+    monkeypatch.setattr("dms_api.routes.chat.compliance_gate", allow)
+    monkeypatch.setattr("dms_api.routes.chat._answer_ask", fake_answer)
+    _map(client, directory_role="analyst", spaces=[WAREHOUSE])
+    token = _issue(client)
+    created = _scim(client, "POST", "/scim/v2/Users", token, _sample("grant@example.com"))
+    assert created.status_code == 201, created.text
+    login = client.post("/v1/auth/login", json={"email": "grant@example.com", "password": PASSWORD})
+    assert login.status_code == 200, login.text
+    assert login.json()["role"] == "analyst"
+    person = _auth(login.json()["token"])
+
+    refused = client.post(
+        "/v1/chat/ask",
+        headers=person,
+        json={"question": "how many pallets", "space_id": FINANCE},
+    )
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == {
+        "code": "space_not_granted",
+        "message": "This Space is not in your directory grant.",
+    }
+    assert FINANCE not in refused.text
+    assert asked == []
+    listed = client.get(f"/v1/spaces?space_id={FINANCE}", headers=person)
+    assert listed.status_code == 403
+    assert listed.json()["detail"]["code"] == "space_not_granted"
+
+    granted = client.post(
+        "/v1/chat/ask",
+        headers=person,
+        json={"question": "how many pallets", "space_id": WAREHOUSE},
+    )
+    assert granted.status_code == 200, granted.text
+    assert asked == [WAREHOUSE]
+    spaces = client.get("/v1/spaces", headers=person).json()["spaces"]
+    assert [row["id"] for row in spaces] == [WAREHOUSE]
+
+    # No grant (the signed-in admin was not provisioned by SCIM) is unrestricted.
+    admin = client.post(
+        "/v1/chat/ask", json={"question": "how many pallets", "space_id": FINANCE}
+    )
+    assert admin.status_code == 200, admin.text
+    assert asked == [WAREHOUSE, FINANCE]
+

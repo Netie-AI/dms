@@ -18,6 +18,12 @@ Append-only. Never edited, only added to. Newest first.
 - **CI.** Every PR runs the recorded offline slice and uploads `generality.json` and `generality.md`. The full packs are a `workflow_dispatch` job with a hard budget cap. `DMS_GENERALITY` defaults off. The slice is not a DMS measurement. Not PASS.
 
 
+## 2026-12-01 - SCIM-01: a space grant is enforced, not only listed
+
+- **Bug.** A mapped space grant only filtered `GET /v1/spaces`. A person limited to one Space could still ask, ingest, or connect on any other Space by sending its id.
+- **Fix.** With `DMS_SCIM=1`, an app-wide dependency refuses a request from a signed-in person whose grant does not include a Space the request names (path, query, JSON `space_id` or `space_ids`, or form `space_id`) with 403 `space_not_granted`, before the route runs. The message does not echo the id. No grant means no restriction. Off, the dependency returns at once.
+- **Tests.** `test_space_grant_is_enforced_on_ask` through `POST /v1/chat/ask`: another Space is 403 and the answer is never built; the granted Space answers; an admin with no grant is unrestricted.
+
 ## 2026-12-01 - SCIM-01: SCIM needs SSO, and only a signed-in manager holds the bearer
 
 - **Start.** `DMS_SCIM=1` with `DMS_SSO` not the digit 1 refuses to start with `scim_requires_sso`, naming both variables. SCIM provisions SSO users and has no meaning without SSO.

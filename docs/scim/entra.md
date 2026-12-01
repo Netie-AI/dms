@@ -54,6 +54,11 @@ daily token budget, and space ids. A person with no matching row becomes a
 viewer and keeps the catalog. The lowest priority number wins when two rows
 match.
 
+Space ids are access control, not only what the space list shows. A signed-in
+person with a grant who names any other Space (path, query, JSON body, or form
+`space_id`), for example on `POST /v1/chat/ask`, gets 403 `space_not_granted`
+before the route runs. No grant means no restriction.
+
 ## 4. Provision on demand
 
 1. Save the mappings.
