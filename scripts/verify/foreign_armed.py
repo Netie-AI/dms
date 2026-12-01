@@ -6,7 +6,7 @@ question through the real in-process ``POST /v1/chat/ask`` (product ``CortexClie
 real OpenVault mint, exactly as ``fde_scenarios.armed`` does), and writes the SAME two
 artifacts grade52 writes under ``$TMPDIR/grade52/`` (``RUNNER_TEMP`` first, as grade52):
 
-  grade52.armed.jsonl   header ``{mode: armed, dms_sha, cortex_sha, pack, n_captured}``,
+  grade52.armed.jsonl   header ``{mode: armed, dms_sha, cortex_sha, pack, n_captured, flags_on}``,
                         then one ``{id, env, served, timings}`` per question.
   grade52.json          ``{dms_sha, cortex_sha, n, correct, wrong, refusal_wrong,
                         reconfirm, clarify, abstain, split, cases, pack}``.
@@ -200,7 +200,11 @@ def run_fde(
     with tempfile.TemporaryDirectory(prefix="foreign-armed-") as tmp:
         wh, spaces = land_fde(companies, Path(tmp))
         ns = argparse.Namespace(
-            source="sqlite", all_flags=args.all_flags, timeout=args.timeout, json=None
+            source="sqlite",
+            all_flags=args.all_flags,
+            keep_ai_first=bool(getattr(args, "keep_ai_first", False)),
+            timeout=args.timeout,
+            json=None,
         )
         try:
             fs.armed(list(companies), ns, packs=packs, landed=(wh, spaces), on_ask=on_ask)
@@ -217,6 +221,7 @@ def run_fde(
         )
         print(f"foreign_armed: not graded, capture of what answered: {kept}")
         return EXIT_NOT_GRADED
+    flags = grade52.flags_on()  # the armed scrub is still in force: the asks' flag set
     header = {
         "mode": "armed",
         "dms_sha": sha,
@@ -224,6 +229,7 @@ def run_fde(
         "pack": "fde",
         "companies": list(companies),
         "n_captured": len(records),
+        "flags_on": flags,
     }
     capture = grade52.write_capture(records, header, art / "grade52.armed.jsonl")
     report = build_report(cases, dms_sha=sha, cortex_sha=cfg.cortex_sha, pack="fde")
@@ -244,6 +250,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--pack", required=True, choices=PACKS)
     ap.add_argument("--companies", help="comma list; default every FDE company")
     ap.add_argument("--all-flags", action="store_true", help="grade52 ARMED_ALL_FLAGS_ON")
+    ap.add_argument(
+        "--keep-ai-first", action="store_true", help="keep DMS_AI_FIRST=1 through the armed scrub"
+    )
     ap.add_argument("--timeout", type=float, default=180.0)
     args = ap.parse_args(argv)
     companies = [c.strip() for c in (args.companies or "").split(",") if c.strip()]

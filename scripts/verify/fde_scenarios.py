@@ -738,7 +738,9 @@ def armed(
 
     cfg = grade52.armed_config()
     grade52.armed_preflight(cfg)
-    grade52._prepare_armed_flags(all_flags=bool(args.all_flags))
+    grade52._prepare_armed_flags(
+        all_flags=bool(args.all_flags), keep_ai_first=bool(getattr(args, "keep_ai_first", False))
+    )
     companies = list(companies)
     if landed is not None:
         db, spaces = landed

@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ARMED-KEEP-AI-FIRST-01: an ablation arm that names DMS_AI_FIRST runs with it
+
+- **Bug.** `grade52._prepare_armed_flags` pops `DMS_AI_FIRST` (the flag-off armed scrub). `ablate.py` arms such as `DMS_AI_FIRST+DMS_ASK_ENGINE_LAKE+DMS_QUALIFIER_AI+DMS_SCALE_BUDGET` set it in the child env, and both `grade52 --armed` and `foreign_armed.py` dropped it before the first ask. Every armed "profile" arm on c52 and FDE so far (04a7dadc, e0d9df22) ran without AI-first while its label said on.
+- **Fix.** Harness only. `--keep-ai-first` on `grade52 --armed` and `foreign_armed.py` sets it back after the scrub; `ablate.grade_argv` passes it when an arm names `DMS_AI_FIRST`. Plain `--armed` is unchanged (flag-off). Both armed capture headers now carry `flags_on`: every `DMS_*` flag that was 1 for the asks.
+- **Tests (local, Windows).** New: an arm naming `DMS_AI_FIRST` passes `--keep-ai-first` on c52 and fde, no other arm does; the scrub pops it unless kept; `--keep-ai-first` without `--armed` is refused. `tests/test_ablate.py tests/test_grade52_armed.py tests/test_foreign_armed.py tests/test_grade52.py tests/test_fde_scenarios_01.py` pass.
+
 ## 2026-12-02 - CLARIFY-ID-MASK-01: the PII masker no longer eats clarify ids or proposal pointers
 
 - **Bug.** `live_ask` runs `mask_unknown_keys` over the whole envelope last. `_scan_text` reads digit runs in a hex id as an account, phone or NRIC number. About 1.5% of `clr_` + 16-hex clarify ids came back rewritten (`clr_cae8cDMSMASK_phone_01b3`), so the pick returned 404 `clarify_unknown`. About 3% of grant-askback `proposal_version:<uuid>` pointers came back garbled.

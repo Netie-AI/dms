@@ -433,3 +433,16 @@ def test_ai_first_on_fde_is_refused_before_any_run(
                 str(tmp_path),
             ]
         )
+
+
+def test_an_arm_naming_ai_first_keeps_it_through_the_armed_scrub() -> None:
+    """grade52's armed scrub pops DMS_AI_FIRST; an arm that names it passes --keep-ai-first."""
+    arm = "DMS_AI_FIRST+DMS_ASK_ENGINE_LAKE+DMS_QUALIFIER_AI+DMS_SCALE_BUDGET"
+    c52 = ablate.grade_argv("py", ROOT, arm, ablate.PACK_C52)
+    fde = ablate.grade_argv("py", ROOT, arm, ablate.PACK_FDE)
+    assert c52[-1] == "--keep-ai-first" and "--ai-first" not in c52
+    assert fde[2:] == ["--pack", "fde", "--keep-ai-first"]
+    for other in ("off", "DMS_SCALE_BUDGET", "DMS_AI_FIRSTISH"):
+        assert "--keep-ai-first" not in ablate.grade_argv("py", ROOT, other, ablate.PACK_C52)
+        assert "--keep-ai-first" not in ablate.grade_argv("py", ROOT, other, ablate.PACK_FDE)
+    assert ablate.grade_argv("py", ROOT, ablate.ARM_AI_FIRST, ablate.PACK_C52)[-1] == "--ai-first"
