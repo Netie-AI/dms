@@ -10,6 +10,14 @@ Append-only. Never edited, only added to. Newest first.
 - **Only `compute.py` changes**, because the cap readers in client.py, reconfirm.py and sql_loop.py are held by open PRs.
 - **Tests.** `tests/test_stage_deadline_01.py`. Through POST /v1/chat/ask with `DMS_INSIGHTS_CALL_CAP=1`: off, the customer reads the `insights_call_cap:1` gap after one POST; on, the ranked retry goes out (two POSTs, each waiting more than 8 s), and the cap is not the stated reason. Unit: the reconfirm suggestion runs on the flag after two calls and stays empty off. 34 passed with `test_insights_budget_01.py`.
 - **Not yet.** No cost budget: DMS has no per-call USD until the COST-STAMP baseline. Optional think leg and repair-only rungs are later STAGE-DEADLINE-01 parts. Not measured on the live stack.
+## 2026-12-02 - MEASURE-ARMED-01 (part b): FDE pack on the armed path (#638, #647)
+
+- **What.** Scripts and tests only. `scripts/verify/foreign_armed.py --pack fde` runs the in-repo `fde_scenarios` 90 (80 answerable / 5 clarify / 5 refuse) through the real in-process ask path, the same way `grade52 --armed` does. It writes grade52's own artifacts (`grade52.armed.jsonl` with `{id, env, served, timings}`, and `grade52.json` with `cases[{id, bucket, abstain_code}]`), so `gate_cost join` and `ablate` read them unchanged.
+- **How.** Each company lands as a SQLite source through the product `ingest_source_database` (kind sqlite) into one scratch warehouse, one Space per company. No live postgres is needed. `fde_scenarios.armed` gains an optional `on_ask` callback; its CLI and existing behaviour are unchanged.
+- **Buckets.** `judge_live` supplies the verdict, mapped in grade52's order: WRONG (REFUSAL_WRONG on clarify/refuse items), RECONFIRM, CLARIFY, CORRECT, then ABSTAIN or REFUSAL_OK. A question with no envelope blocks the run (exit 3, failed capture kept).
+- **Why.** The plan's "FDE 42" pack is not in git (#647). The 90 is the reproducible FDE pack and is labelled as such.
+- **Tests (local, Windows).** `test_foreign_armed.py` (11), with `test_fde_scenarios_01`, `test_gate_cost` and `test_ablate`: 38 passed. ruff clean.
+- **Not verified.** No live run against Cortex/OpenVault. SQLite landing fidelity against the real engines is what `fde_scenarios --fidelity` measures; that was not run here. ablate dispatch for this pack follows after dms#720.
 
 ## 2026-12-01 - MEASURE-ARMED-01 (part a): ablate and gate_cost ready for the armed run (#638, #647)
 
