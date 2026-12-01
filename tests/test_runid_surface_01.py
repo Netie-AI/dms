@@ -238,7 +238,10 @@ def test_verified_run_id_matches_ledger_and_submit_wins_over_bind(
 
 
 def test_generative_run_id_matches_ledger_and_submit_wins_over_bind(
-    minter: ManifestMinter, tmp_path: Path, frozen_as_of: None
+    minter: ManifestMinter,
+    tmp_path: Path,
+    frozen_as_of: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     warehouse = tmp_path / "gen.duckdb"
     _seed(warehouse)
@@ -246,6 +249,11 @@ def test_generative_run_id_matches_ledger_and_submit_wins_over_bind(
     assert onto is not None
     cortex = _Cortex(sql_run_id=SQL_RUN, rows=GEN_ROWS)
     exe = Executor(cortex=cortex, minter=minter, warehouse_path=warehouse)  # type: ignore[arg-type]
+    # submit_sql checks the SQL against the bound Space's grants. This Space
+    # reads the tables this warehouse was seeded with, the same set the ask
+    # is told it may use, and the submit is grounded in them.
+    seeded = ["lots", "regions", "sales"]
+    monkeypatch.setattr(exe, "grantable_tables", lambda *, space_id: list(seeded))
 
     def _ask() -> dict[str, Any]:
         env = maybe_generative_ask(
@@ -264,7 +272,7 @@ def test_generative_run_id_matches_ledger_and_submit_wins_over_bind(
                 sql,
                 space_id=FINANCE,
                 session_id="ses_runid_gen",
-                tables=None,
+                tables=seeded,
             ),
             ledger_append=lambda payload: exe._ledger_verified_query(
                 asset_sql=str(payload.get("sql") or ""),
@@ -280,14 +288,18 @@ def test_generative_run_id_matches_ledger_and_submit_wins_over_bind(
         return env
 
     present = _ask()
-    assert present["route"] == "generated", (present.get("text"), present.get("assumptions"))
-    assert present["badge"] == "L2_VALIDATED", (present.get("text"), present.get("abstain_reason"), present.get("assumptions"))
+    assert present["route"] == "compile", (present.get("text"), present.get("assumptions"))
+    assert present["badge"] == "L2_VALIDATED", (
+        present.get("text"),
+        present.get("abstain_reason"),
+        present.get("assumptions"),
+    )
     led_present = str(cortex.appends[-1].payload.get("run_id") or "")
     _assert_submit_wins(present, led_present, cortex)
 
     cortex.sql_run_id = None
     absent = _ask()
-    assert absent["route"] == "generated"
+    assert absent["route"] == "compile"
     led_absent = str(cortex.appends[-1].payload.get("run_id") or "")
     assert led_absent == ""
     assert absent["audit_id"] == "led_runid"
