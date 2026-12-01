@@ -1394,6 +1394,7 @@ def build_answer_envelope(
     cascade_path: bool = False,
     exclude_reasons: list[Any] | None = None,
     column_schema: dict[str, Any] | None = None,
+    run_id: str | None = None,
     _from_builder: bool = False,
 ) -> dict[str, Any]:
     """Sole envelope constructor — badge and abstained stay in lockstep."""
@@ -1782,6 +1783,10 @@ def build_answer_envelope(
         env["constraint_trace"] = trace_out
     if demo_fallback_banner is not None:
         env["demo_fallback_banner"] = bool(demo_fallback_banner)
+    # SQL submit id only. Empty / missing stays off the dict so an envelope
+    # Cortex did not tag is byte-identical to one built without this argument.
+    if isinstance(run_id, str) and run_id.strip():
+        env["run_id"] = run_id
     masked = mask_unknown_keys(env)
     if unicode_ident_enabled():
         raw_rows = masked.get("rows")

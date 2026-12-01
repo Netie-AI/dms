@@ -58,6 +58,24 @@ describe("AskStages", () => {
     expect(stageLabel({ stage: "fetch", t_ms: 1, status: "done", table: "a b" })).toBe("Fetching");
   });
 
+  it("shows one row per sell-profile step and breathes without motion when reduced", () => {
+    const live: AskStageEvent[] = [
+      { stage: "understand", t_ms: 10, status: "started" },
+      { stage: "understand", t_ms: 20, status: "done" },
+      { stage: "fetch", t_ms: 30, status: "done", table: "inventory" },
+      { stage: "fetch", t_ms: 35, status: "done", table: "orders" },
+      { stage: "write", t_ms: 80, status: "started" },
+    ];
+    const markup = renderToStaticMarkup(createElement(AskStages, { stages: live }));
+    expect(markup.split('data-testid="ask-stage"').length - 1).toBe(4);
+    expect(markup).toContain('data-stage="understand" data-status="done"');
+    expect(markup).toContain("Fetching inventory");
+    expect(markup).toContain("Fetching orders");
+    expect(markup).toContain("ask-breath");
+    expect(markup).toContain("motion-reduce:transition-none");
+    expect(stageLabel({ stage: "answer", t_ms: 1, status: "done" })).toBe("Answer");
+  });
+
   it("shows the big schema step when the event carries that phrase", () => {
     expect(
       stageLabel({

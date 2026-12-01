@@ -268,7 +268,11 @@ async def _maybe_elicit(ctx: Context, env: dict[str, Any]) -> str | None:
     _settings, _store, cortex, ask, _audit, _binding = _handles()
     body = ClarifyPickBody(clarify_id=clarify_id, reading_id=chosen)
     return await anyio.to_thread.run_sync(
-        lambda: _call_handler(lambda: chat_clarify_pick(body, cortex, ask))
+        lambda: _call_handler(
+            lambda: chat_clarify_pick(
+                body, cortex, ask, _stub_request(_fastapi(), secrets.token_hex(8))
+            )
+        )
     )
 
 
@@ -354,7 +358,11 @@ def register(server: Any) -> None:
         except ValidationError as exc:
             return _dump({"error": "invalid_clarify", "detail": exc.errors()})
         return await anyio.to_thread.run_sync(
-            lambda: _call_handler(lambda: chat_clarify_pick(body, cortex, ask_svc))
+            lambda: _call_handler(
+                lambda: chat_clarify_pick(
+                    body, cortex, ask_svc, _stub_request(_fastapi(), secrets.token_hex(8))
+                )
+            )
         )
 
     @server.tool(name="list_spaces", description=LIST_SPACES_DESCRIPTION, structured_output=False)
