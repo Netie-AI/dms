@@ -22,7 +22,7 @@ from dms_core.ask import MODEL_LANES, NO_MODEL_LANES
 from dms_executor.abstain import build_abstain
 from dms_executor.bronze import bronze_table_for_sheet
 from dms_executor.demo_warehouse import connect_serving
-from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
+from dms_executor.envelope import assert_envelope_valid, build_answer_envelope, cell_text
 from dms_executor.stated_values import dropped_stated_value_reason
 from dms_executor.warehouse_identity import ingest_warehouse_path, serving_warehouse_path
 
@@ -322,7 +322,7 @@ def _grouped_top_n(
     if not out_rows:
         return None
     text = f"Found {len(out_rows)} row(s).\n" + "\n".join(
-        f"  - category={r['category']}, {measure}={r[measure]}" for r in out_rows
+        f"  - category={r['category']}, {measure}={cell_text(r[measure])}" for r in out_rows
     )
     return build_answer_envelope(
         answer_id=f"ans_bronze_{ident}",
@@ -423,7 +423,7 @@ def _eq_filter_total(
             question=question,
         )
     text = f"Found {len(out_rows)} row(s).\n" + "\n".join(
-        f"  - {col}={r[col]}, {measure}={r[measure]}" for r in out_rows
+        f"  - {col}={cell_text(r[col])}, {measure}={cell_text(r[measure])}" for r in out_rows
     )
     return build_answer_envelope(
         answer_id=f"ans_bronze_{ident}",

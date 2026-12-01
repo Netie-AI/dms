@@ -2,6 +2,24 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - ANSWER-NUMBER-TEXT-01: a served answer reads 166061, not 166061.0
+
+- **Bug.** Generated-SQL answers printed raw floats in the text: `sales_volume_kg=166061.0` and `700638.4700000001`. In the chat UI the figure link split at the decimal point (`166061` / `.0`). Seen live on the laptop stack.
+- **Fix.** `_l2_envelope` formats each row value for the text only: a whole number drops `.0`, a value of 1 or more keeps 2 decimals, a smaller one keeps 4 significant digits. Rounding moves a figure by at most 0.005, inside the E4 cite tolerance (0.011), so the text still matches the rows. The rows keep the raw values.
+- **Tests.** `tests/test_answer_number_text_01.py` on the served envelope: the text reads clean figures and is served, not abstained; the rows keep raw values. 2 of 3 fail on the old code.
+## 2026-11-28 - READY-07: provider tool call, not stub query_sql
+
+- **Fix round 2026-11-30.** Merged onto main's `run_floor`: the profile is now that harness with OpenVault as the compute, and the copied fallback loop and the `schema_for_ask` hook are gone (`DMS_BIG_SCHEMA` picks tables inside the floor). The OpenVault body declares the `execute_sql` tool with `tool_choice` auto, so a live model can call it; a bare SELECT in the content still reaches the floor. Each call keeps inside the floor's time slice. An ask-back that states a figure no query backs is not served (E9). Pre-execution prose is not put in front of the executed answer. The Playwright config moved to `playwright.sell-profile.config.ts` because main's Studio walk owns `playwright.sell.config.ts`.
+- **Root cause.** Flag-on `/ask` called `_insights_compute_seam` (`packages/executor/dms_executor/__init__.py`, the sell-profile compute lambda) and read only `payload["query_sql"]` (`generative_ask.query_sql_from_payload`, used from `sell_profile._harness`). `grade52` `_Stub.compute_insights` (`scripts/verify/grade52.py`) returns recorded insights with no `query_sql`, so all 52 reconfirmed.
+- **Path.** `DMS_SELL_PROFILE=1` now asks OpenVault `POST /v1/chat/completions` and runs the `execute_sql` tool argument through `run_floor` when that module imports, else the same floor loop. A bare insights `query_sql` is ignored. No `ov_` key and no fixture is a miss, not a figure.
+- **Fixture.** `tests/fixtures/sell_profile/provider_demo.json` is a recorded provider response. `tests/test_sell_profile_provider_01.py` answers the 3 demo-warehouse questions from SQL executed on the warehouse. No live key. Stub 52 at `f7f3dac`: off correct=43 wrong=0 reconfirm=5 ai=0 rule=43; on correct=0 wrong=0 reconfirm=52 ai=0 rule=0. WRONG stays 0.
+
+## 2026-11-28 - READY-07: Studio sell profile
+
+- **Flag.** `DMS_SELL_PROFILE` default off, digit 1 only. On, Studio `/ask` skips the rule lanes and asks the model to plan, pick tables, write read-only SQL, check, and answer. Self-repair and OpenVault escalation use the existing route hint. A clarify block is a question plus options.
+- **UI.** The card leads with the answer, then a chart from the result shape, with See SQL, See rows, and How I checked. Steps stream on the ask SSE with a breathing dot, elapsed time, and a short land animation. `prefers-reduced-motion` turns the motion off.
+- **Stub 52.** `grade52 --main` at `0294d87`. Off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. On: correct=0 wrong=0 reconfirm=52 ai=0 rule=0. The stub insights have no `query_sql`, so nothing is served. WRONG stays 0. Not PASS.
+- **Rebase.** Calls `run_floor` when that module is present, and `big_schema.schema_for_ask` when that module is present. Neither file is edited here.
 ## 2026-11-30 - BIG-SCHEMA-01: index reads on its own connection
 
 - **Index.** The schema index reads on a serving lease from the lake registry, as before. A raw read-only connection beside the lake made DuckDB refuse an ingest's read-write open (`different configuration`) instead of letting it wait. The CI `No open result set` came from test teardown: `close_lakes` zeroed the lease count while an index thread from the last test still held a lease, so the parent closed under the next test's cursor. The fixture now stops index builds around `close_lakes`.
