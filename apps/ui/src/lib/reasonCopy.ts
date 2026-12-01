@@ -155,6 +155,11 @@ export const REASON_COPY: Record<string, string> = {
   value_not_found: "That filter is not a stored value, so no figure was given.",
   warehouse_missing: "The data file for this Space is missing, so no figure was given.",
   year_not_certified: "That year is not in the certified data, so no figure was given.",
+  missing_data: "You said data was missing from this answer. It was logged for review.",
+  report_problem: "You reported a problem. It was logged for review.",
+  too_slow: "You said this answer was too slow. It was logged for review.",
+  wrong_grain: "You said this answer was at the wrong level of detail. It was logged for review.",
+  wrong_number: "You said this figure was wrong. It was logged for review.",
 };
 
 /** Sentence used when a badge token would otherwise be shown. The chip stays short. */
