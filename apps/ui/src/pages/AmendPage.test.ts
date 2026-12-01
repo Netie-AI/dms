@@ -56,6 +56,11 @@ async function page(props: Record<string, unknown>): Promise<string> {
   return renderToStaticMarkup(createElement(AmendPage, props));
 }
 
+// Each test re-imports AmendPage after resetModules, so the whole module graph
+// is transformed again. That takes over 5 s on a loaded laptop; the assertions
+// are synchronous string compares, so a longer budget hides nothing.
+vi.setConfig({ testTimeout: 30_000 });
+
 beforeEach(() => {
   vi.resetModules();
   vi.doUnmock("@/components/GovernedActions");
