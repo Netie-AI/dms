@@ -371,6 +371,17 @@ def _in_ask_space(version: VersionRow | None, space_id: str | None) -> bool:
     return _space_key(version.space_id) == key
 
 
+def _kept_in_scope(kind: str, version: VersionRow | None, space_id: str | None) -> bool:
+    """Space scoping for an approved item. A ``pii`` mark is never scoped away.
+
+    A pii mark names a physical ``relation.column``: it describes the data, not
+    one Space's view of it. Dropping Space B's mark when Space A asks would let
+    A's answers show a column a steward marked personal. Keeping every mark in
+    the tenant can only over-mask, which fails closed (F-TBD-56, dms#523).
+    """
+    return kind == "pii" or _in_ask_space(version, space_id)
+
+
 def _scope_maps(
     versions: Mapping[str, VersionRow],
     items: Mapping[str, ItemRow],
@@ -614,7 +625,7 @@ class OntologyDataStore:
             rows = [
                 row
                 for row in rows
-                if _in_ask_space(self._versions.get(row.version_id), space_id)
+                if _kept_in_scope(row.kind, self._versions.get(row.version_id), space_id)
             ]
         rows.sort(key=lambda row: (row.ts, row.id))
         return [_public_item(row) for row in rows]
@@ -962,11 +973,12 @@ class PostgresOntologyDataStore:
             "v.space_id IS NULL AND COALESCE(v.provenance, '{}'::jsonb) "
             "@> '{\"tenant_wide\": true}'::jsonb"
         )
+        # A pii mark is kept from every Space in the tenant (``_kept_in_scope``).
         if space is None:
-            where = wide
+            where = f"(i.kind = 'pii' OR ({wide}))"
             params: tuple[Any, ...] = ("approved",)
         else:
-            where = f"(v.space_id = %s::uuid OR ({wide}))"
+            where = f"(i.kind = 'pii' OR v.space_id = %s::uuid OR ({wide}))"
             params = ("approved", space)
         conn = self._connect()
         try:
