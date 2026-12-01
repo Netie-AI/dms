@@ -67,7 +67,7 @@ async def ingest_file(
     raw = await file.read()
     name = file.filename or "upload.csv"
     raw = guard_bytes(settings, filename=name, data=raw)
-    receipt = batch_ingest([(name, raw)], space_id=space_id)
+    receipt = batch_ingest([(name, raw)], space_id=space_id, actor=settings.dms_actor_user_id)
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
         files_seen=receipt["files_seen"],
@@ -114,7 +114,7 @@ async def ingest_batch_files(
     for f in files:
         name = f.filename or "upload.csv"
         payloads.append((name, guard_bytes(settings, filename=name, data=await f.read())))
-    receipt = batch_ingest(payloads, space_id=space_id)
+    receipt = batch_ingest(payloads, space_id=space_id, actor=settings.dms_actor_user_id)
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
         files_seen=receipt["files_seen"],
