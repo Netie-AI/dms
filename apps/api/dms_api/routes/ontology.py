@@ -12,6 +12,7 @@ calling the same function. It does not select a Cortex pack or a default Space.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from cortex_client import compliance_gate
@@ -19,7 +20,7 @@ from dms_core.control_plane.onto_data import _public_item, ontology_data_store
 from fastapi import APIRouter, HTTPException
 
 from dms_api.auth_sso import bound_tenant_id
-from dms_api.deps import CortexDep, SettingsDep
+from dms_api.deps import AskAuditDep, CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.wiring import read_live_ontology
 
@@ -90,6 +91,103 @@ def compile_ontology_data(
         space_id=space_id,
         tenant_wide=tenant_wide,
     )
+
+
+@router.post("/data/propose")
+def propose_ontology_data(
+    settings: SettingsDep,
+    cortex: CortexDep,
+    space_id: str,
+) -> dict[str, Any]:
+    """ONTO-PROPOSE-02 (dms#282): the model drafts this Space's ontology.
+
+    ``DMS_ONTO_PROPOSE_AI`` off is 404 and nothing runs. On, every drafted
+    item is checked against the data and stored ``proposed``; none is served
+    until a steward approves it.
+    """
+    if os.environ.get("DMS_ONTO_PROPOSE_AI", "").strip() != "1":
+        raise HTTPException(status_code=404, detail="onto_propose_off")
+    space = (space_id or "").strip()
+    if not space:
+        raise HTTPException(status_code=400, detail="space_id_required")
+    _require_steward(settings)
+    decision = compliance_gate(
+        action="ontology.propose",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.propose", "space_id": space},
+        client=cortex,
+    )
+    enforce(decision)
+    from dms_api.wiring import propose_ontology_ai
+
+    return propose_ontology_ai(
+        actor=settings.dms_actor_user_id,
+        tenant_id=bound_tenant_id(settings.dms_tenant_id),
+        space_id=space,
+    )
+
+
+@router.post("/data/versions/{version_id}/approve")
+def approve_ontology_version(
+    version_id: str,
+    settings: SettingsDep,
+    cortex: CortexDep,
+) -> dict[str, Any]:
+    """ONTO-CONFIRM-01 (dms#283): confirm every still-proposed item of a version.
+
+    ``DMS_ONTO_CONFIRM`` off is 404. A rejected (revoked) item stays revoked.
+    All items share one ``approval_ref``.
+    """
+    if os.environ.get("DMS_ONTO_CONFIRM", "").strip() != "1":
+        raise HTTPException(status_code=404, detail="onto_confirm_off")
+    _require_steward(settings)
+    decision = compliance_gate(
+        action="ontology.approve_version",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.approve_version", "version_id": version_id},
+        client=cortex,
+    )
+    enforce(decision)
+    try:
+        count = ontology_data_store().approve_version(version_id, settings.dms_actor_user_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="ontology_version_not_found") from None
+    return {"version_id": version_id, "approved": count}
+
+
+@router.get("/advice")
+def ontology_advice(
+    settings: SettingsDep,
+    cortex: CortexDep,
+    audit: AskAuditDep,
+    space_id: str,
+) -> dict[str, Any]:
+    """FDE-ADVISOR-01 (dms#651): up to three next steps, each citing measured facts.
+
+    ``DMS_FDE_ADVISOR`` off is 404. ``DMS_ONTO_SPACE_SCOPE`` off is 409, so no
+    other Space's items are counted. Steward only. Read-only: nothing is applied.
+    """
+    if os.environ.get("DMS_FDE_ADVISOR", "").strip() != "1":
+        raise HTTPException(status_code=404, detail="fde_advisor_off")
+    from dms_core.control_plane.onto_data import onto_space_scope_enabled
+
+    # Off, the store ignores space_id and the facts would count other Spaces.
+    if not onto_space_scope_enabled():
+        raise HTTPException(status_code=409, detail="onto_space_scope_required")
+    space = (space_id or "").strip()
+    if not space:
+        raise HTTPException(status_code=400, detail="space_id_required")
+    _require_steward(settings)
+    decision = compliance_gate(
+        action="ontology.advice",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.advice", "space_id": space},
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
+    from dms_api.wiring import fde_advice
+
+    return fde_advice(space_id=space, audit_store=audit)
 
 
 @router.get("/data/diff")

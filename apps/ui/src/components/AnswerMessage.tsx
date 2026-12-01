@@ -703,6 +703,7 @@ export function AnswerMessage({
           busy={cardBusy}
           serverSpaceIds={memberIds}
           onSwitch={switchSpace}
+          onFollow={setFollow}
         />
       ) : null}
     </>
