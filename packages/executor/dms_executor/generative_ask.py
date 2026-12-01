@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -27,6 +29,14 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import sqlglot
+from cortex_client.ask_clock import (
+    attach_timings,
+    ensure_clock,
+    note_progress,
+    note_prompt_ctx,
+    release_clock,
+    span,
+)
 from cortex_client.compute import (
     INSIGHTS_FAIL_AI_ERROR,
     INSIGHTS_FAIL_UNAUTHORIZED,
@@ -44,6 +54,8 @@ from cortex_client.compute import (
     insights_was_reached,
     ontology_ranked_lane_enabled,
     query_plan_from_insights_ranking,
+    recorded_model_calls,
+    schema_retry_enabled,
     typed_query_plan,
 )
 from cortex_client.insights import SCHEMA_CONTEXT_FIELD, schema_context_enabled
@@ -54,6 +66,7 @@ from cortex_client.qualifiers import (
     rank_window_shape_reason,
     unhonored_qualifier_reason,
 )
+from dms_core.ask_stream import note_rungs, note_stage
 from dms_core.pii import mask_unknown_keys
 from sqlglot import exp
 
@@ -88,7 +101,27 @@ from dms_executor.grant_struct import (
     sqlglot_dialect,
     structural_grant_stop,
 )
+from dms_executor.ground_defs import (
+    GroundedDef,
+    build_grounding,
+    ground_defs_enabled,
+    mismatch_envelope,
+)
+from dms_executor.keyword_routes import vague_question
 from dms_executor.manifest import OpenVaultTokenError
+from dms_executor.measure_from_schema import (
+    SchemaGap,
+    Session,
+    bind_session,
+    current_session,
+    handoff_head,
+    reset_session,
+    run_schema_handoff,
+)
+from dms_executor.measure_from_schema import (
+    enabled as measure_from_schema_enabled,
+)
+from dms_executor.measure_link import no_word_rules_enabled, reconfirm_for_reason
 from dms_executor.ontology import (
     CompiledQuery,
     Coverage,
@@ -115,6 +148,7 @@ from dms_executor.route_stamp import (
 from dms_executor.schema_context import (
     SCHEMA_CONTEXT_ENVELOPE_KEY,
     SCHEMA_INDEX_STAMP_KEY,
+    join_key_facts,
     prepare_generate_context,
 )
 from dms_executor.semantic_retrieve import (
@@ -125,6 +159,7 @@ from dms_executor.semantic_retrieve import (
     retrieve_short_context,
     slots_for_measure,
 )
+from dms_executor.space_catalog_manifest import release_chooser_handoff
 from dms_executor.space_ontology import (
     REASON_NO_DECLARED_MEASURE,
     REASON_UNVERIFIED_JOIN,
@@ -165,10 +200,6 @@ from dms_executor.verified_queries import (
 )
 
 _KNOWN = frozenset(DEMO_TABLES)
-_UNSURE_ASK = re.compile(
-    r"\b(worry about|is this good|just give me)\b",
-    re.I,
-)
 PLAN_SOURCE_ONTOLOGY = "ontology_plan"
 PLAN_SOURCE_BIND = "bind_plan"
 PLAN_SOURCE_OTHER = "other"
@@ -454,7 +485,12 @@ def ontology_catalog(onto: Ontology) -> dict[str, Any]:
     }
 
 
-def load_verified_ontology(warehouse: Path | None, onto: Ontology | None = None) -> Ontology | None:
+def load_verified_ontology(
+    warehouse: Path | None,
+    onto: Ontology | None = None,
+    *,
+    space_id: str | None = None,
+) -> Ontology | None:
     """Verify against the lake. Failed subjects stay marked; the rest can answer.
 
     A caller-declared ontology that fails verify is returned with those
@@ -462,8 +498,13 @@ def load_verified_ontology(warehouse: Path | None, onto: Ontology | None = None)
     still returns None on failure so lakes it was never declared for
     (BIRD, live product) keep today's SQL behaviour.
 
+    A customer Space does not fall back to ``demo_ontology``. The caller
+    abstains with a named reason instead of compiling the demo measures.
+    ``space_id`` omitted is the demo Space, which is every caller that
+    predates the scope gate.
+
     Does not reseed. A test warehouse must already hold the relations the
-    ontology names — ``ensure_demo_warehouse`` would drop them.
+    ontology names. ``ensure_demo_warehouse`` would drop them.
     """
     if warehouse is None or not Path(warehouse).is_file():
         return None
@@ -471,9 +512,16 @@ def load_verified_ontology(warehouse: Path | None, onto: Ontology | None = None)
         target = onto
         declared = True
     elif onto_from_data_enabled():
-        target = Ontology.from_store()
+        from dms_core.control_plane.onto_data import use_ask_space
+
+        with use_ask_space(space_id):
+            target = Ontology.from_store()
         declared = True
     else:
+        from dms_executor.demo_grants import is_demo_space
+
+        if not is_demo_space(space_id):
+            return None
         target = demo_ontology(Path(warehouse))
         declared = False
     con = connect_serving(Path(warehouse))
@@ -771,30 +819,48 @@ def validate_compiled_sql(
     file does not know stays a grant miss, and the contract ask is what binds
     a qualifier against the catalog.
     """
-    if sql_has_reserved_as_of(sql):
-        return RESERVED_PARAM_AS_OF
-    cite = dialect is None and warehouse is not None and Path(warehouse).is_file()
-    read = dialect if dialect is not None else (SERVING_DIALECT if cite else None)
-    gap = serve_gap(
-        sql, grantable=grantable, dialect=read, cite_missing=cite
-    )
-    if gap:
-        return gap
-    if warehouse is None or not Path(warehouse).is_file():
-        return "warehouse_missing"
-    # EXPLAIN runs on the pooled serving cursor (read-only, external access
-    # off). Refuse anything that is not one SELECT before EXPLAIN runs.
-    con = connect_serving(Path(warehouse))
+    note_stage("validate_explain", "started")
     try:
-        gate = _refusal_before_explain(con, sql)
-        if gate:
-            return gate
-        con.execute(f"EXPLAIN {sql}")
-    except Exception as exc:  # noqa: BLE001
-        return f"explain:{type(exc).__name__}"
+        return _validate_compiled_sql(
+            sql, grantable=grantable, warehouse=warehouse, dialect=dialect
+        )
     finally:
-        con.close()
-    return None
+        note_stage("validate_explain", "done")
+        note_progress("gate")
+
+
+def _validate_compiled_sql(
+    sql: str,
+    *,
+    grantable: set[str],
+    warehouse: Path | None,
+    dialect: str | None = None,
+) -> str | None:
+    with span("validate_explain"):
+        if sql_has_reserved_as_of(sql):
+            return RESERVED_PARAM_AS_OF
+        cite = dialect is None and warehouse is not None and Path(warehouse).is_file()
+        read = dialect if dialect is not None else (SERVING_DIALECT if cite else None)
+        gap = serve_gap(
+            sql, grantable=grantable, dialect=read, cite_missing=cite
+        )
+        if gap:
+            return gap
+        if warehouse is None or not Path(warehouse).is_file():
+            return "warehouse_missing"
+        # EXPLAIN runs on the pooled serving cursor (read-only, external access
+        # off). Refuse anything that is not one SELECT before EXPLAIN runs.
+        con = connect_serving(Path(warehouse))
+        try:
+            gate = _refusal_before_explain(con, sql)
+            if gate:
+                return gate
+            con.execute(f"EXPLAIN {sql}")
+        except Exception as exc:  # noqa: BLE001
+            return f"explain:{type(exc).__name__}"
+        finally:
+            con.close()
+        return None
 
 
 REASON_UNTYPED_NUMERIC = "untyped_numeric"
@@ -942,10 +1008,47 @@ def _abstain(
     retries: int = 0,
     stage: str = "generative",
     ticket_reason: str | None = None,
+    named: str | None = None,
 ) -> dict[str, Any]:
+    from dms_executor.ask_ladder import ask_ladder_enabled, current_climb
+
+    session = current_climb()
+    if (
+        session is not None
+        and not session.climbing
+        and stage in {"generative", "ai_call"}
+    ):
+        served = session.on_abstain(reason, sql, stage)
+        if isinstance(served, dict) and served.get("abstained") is not True:
+            return served
+        code = session.exhausted_reason(reason)
+        session.finalizing = True
+        session.climbing = True
+        try:
+            return _abstain(
+                question,
+                code,
+                space_id=space_id,
+                session_id=session_id,
+                plan_source=plan_source,
+                notes=(*notes, *session.notes()),
+                sql=sql,
+                retries=retries,
+                stage=stage,
+                ticket_reason=code,
+                named=code,
+            )
+        finally:
+            session.climbing = False
+            session.finalizing = False
+    log_ticket = not (
+        session is not None and session.climbing and not session.finalizing
+    )
     env = build_abstain(
         reason=reason,
         ticket_reason=ticket_reason,
+        abstain_reason=named,
+        log_ticket=log_ticket,
         question=question,
         sql=sql,
         retries=retries,
@@ -961,6 +1064,26 @@ def _abstain(
         ask_mode="live",
         route="generated",
     )
+    if named and log_ticket and ask_ladder_enabled() and not cloop_b_enabled():
+        try:
+            from dms_executor.pipeline_failure import log_pipeline_failure_ticket
+
+            ticket_id = log_pipeline_failure_ticket(
+                reason=ticket_reason or named,
+                question=question,
+                sql=sql,
+                retries=retries,
+                stage=stage,
+                ask_id=str(env.get("answer_id") or ""),
+            )
+            if isinstance(ticket_id, str) and ticket_id:
+                env["ticket_id"] = ticket_id
+        except Exception:
+            pass
+    note_stage(stage, "done")
+    _offer_rowset_sql(env, question, reason, sql)
+    if isinstance(env.get("reconfirm"), dict):
+        note_stage("reconfirm", "done")
     assert_envelope_valid(env)
     # build_abstain already wrote abstain:<stage>. Successes stamp their own.
     return with_plan_source(env, plan_source)
@@ -1033,6 +1156,10 @@ def _l2_envelope(
         *list(env.get("assumptions") or []),
         *stamped.assumption_lines(),
     ]
+    if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1":
+        from dms_executor.join_repair import stamp_orphan_exclusion
+
+        stamp_orphan_exclusion(env)
     assert_envelope_valid(env)
     env = with_plan_origin(with_plan_source(env, plan_source), plan_origin)
     if where_paths:
@@ -1059,6 +1186,68 @@ def _l2_envelope(
     return env
 
 
+def validated_sql_reason(
+    sql: str,
+    *,
+    question: str,
+    warehouse: Path | None,
+    grantable: set[str] | None,
+    space_onto: Ontology | None = None,
+    declared_violations: Sequence[Violation] | None = None,
+    columns_of: Mapping[str, set[str]] | None = None,
+    dialect: str | None = None,
+) -> str | None:
+    """Pre-execute gates shared with ``_submit_validated``.
+
+    Qualifier, a stated value, currency, reserved ``$as_of``, and an untyped
+    numeric. None means those gates passed. Coverage and the compile-only
+    hold stay with the caller.
+
+    A join repair passes ``space_onto`` so this same call also re-runs the
+    join rule and ``validate_compiled_sql``. Callers that omit it keep the
+    previous checks only.
+    """
+    if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+        from dms_executor.qualifier_ai import deciding_qualifier_reason
+
+        gap = deciding_qualifier_reason(question, sql, warehouse, grantable)
+    else:
+        gap = unhonored_qualifier_reason(question, sql=sql) or dropped_stated_value_reason(
+            question, sql, warehouse, grantable=grantable
+        )
+    if gap:
+        return gap
+    from dms_executor.sql_parse import one_statement
+
+    root = one_statement(sql, dialect or SERVING_DIALECT)
+    ccy_why = currency_mismatch_reason(
+        question, sql, warehouse=warehouse, tree=root
+    )
+    if ccy_why:
+        return ccy_why
+    if sql_has_reserved_as_of(sql):
+        return RESERVED_PARAM_AS_OF
+    numeric = untyped_numeric_reason(sql, warehouse)
+    if numeric:
+        return numeric
+    if space_onto is None or columns_of is None:
+        return None
+    join_why = unverified_join_reason(
+        sql,
+        space_onto,
+        list(declared_violations or ()),
+        columns_of=columns_of,
+        root=root,
+    )
+    if join_why:
+        return join_why
+    if grantable is None:
+        return None
+    return validate_compiled_sql(
+        sql, grantable=set(grantable), warehouse=warehouse, dialect=dialect
+    )
+
+
 def _submit_validated(
     sql: str,
     *,
@@ -1078,62 +1267,85 @@ def _submit_validated(
     lead: str = "",
     served_route: str = "",
     grantable: set[str] | None = None,
+    hint: str = "",
+    qualifier_notes: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    if not coverage_valid(coverage):
-        return _abstain(
-            question,
-            "coverage_invalid: numeric answer missing include/exclude/unsure",
-            space_id=space_id,
-            session_id=session_id,
-            plan_source=plan_source,
-            notes=notes,
+    def _sql_checks(statement: str) -> dict[str, Any] | None:
+        """Qualifier, currency, and numeric checks. None means the SQL may be served."""
+        if not coverage_valid(coverage):
+            return _abstain(
+                question,
+                "coverage_invalid: numeric answer missing include/exclude/unsure",
+                space_id=space_id,
+                session_id=session_id,
+                plan_source=plan_source,
+                notes=notes,
+            )
+        blocked = validated_sql_reason(
+            statement, question=question, warehouse=warehouse, grantable=grantable
         )
-    gap = unhonored_qualifier_reason(question, sql=sql) or dropped_stated_value_reason(
-        question, sql, warehouse, grantable=grantable
-    )
-    if gap:
-        return _abstain(
-            question,
-            gap,
-            space_id=space_id,
-            session_id=session_id,
-            plan_source=plan_source,
-            notes=notes,
-        )
-    ccy_why = currency_mismatch_reason(question, sql, warehouse=warehouse)
-    if ccy_why:
-        return _abstain(
-            question,
-            ccy_why,
-            space_id=space_id,
-            session_id=session_id,
-            plan_source=plan_source,
-        )
-    if sql_has_reserved_as_of(sql):
-        return reserved_as_of_abstain(
-            space_id=space_id,
-            session_id=session_id,
-            route="generated",
-            question=question,
-        )
-    num_why = untyped_numeric_reason(sql, warehouse)
-    if num_why:
-        return _abstain(
-            question,
-            num_why,
-            space_id=space_id,
-            session_id=session_id,
-            plan_source=plan_source,
-            notes=notes,
-        )
-    from dms_executor.ai_first import (
-        NO_MODEL_SQL,
-        ai_first_enabled,
-        compile_example,
-        note_example,
-    )
+        if blocked == RESERVED_PARAM_AS_OF:
+            return reserved_as_of_abstain(
+                space_id=space_id,
+                session_id=session_id,
+                route="generated",
+                question=question,
+            )
+        if (
+            blocked
+            and measure_from_schema_enabled()
+            and str(blocked).startswith("unhonored_qualifier:")
+        ):
+            from dms_executor.measure_from_schema import (
+                qualifier_reconfirm,
+                try_qualifier_repair,
+            )
 
-    if ai_first_enabled() and served_route in {ROUTE_COMPILE, ROUTE_LADDER}:
+            repaired = try_qualifier_repair(statement, question, str(blocked))
+            if repaired and repaired != statement:
+                return _submit_validated(
+                    repaired,
+                    question=question,
+                    space_id=space_id,
+                    session_id=session_id,
+                    submit=submit,
+                    ledger_append=ledger_append,
+                    notes=notes,
+                    plan_source=plan_source,
+                    keep_gt=keep_gt,
+                    measure=measure,
+                    coverage=coverage,
+                    where_paths=where_paths,
+                    warehouse=warehouse,
+                    plan_origin=plan_origin,
+                    lead=lead,
+                    served_route=served_route,
+                    grantable=grantable,
+                )
+            return qualifier_reconfirm(
+                question,
+                str(blocked),
+                space_id=space_id,
+                session_id=session_id,
+            )
+        if blocked:
+            return _abstain(
+                question,
+                blocked,
+                space_id=space_id,
+                session_id=session_id,
+                plan_source=plan_source,
+                notes=() if str(blocked).startswith("currency_mismatch") else notes,
+            )
+        return None
+
+    stopped = _sql_checks(sql)
+    if stopped is not None:
+        return stopped
+    from dms_executor.ai_first import NO_MODEL_SQL, compile_example, note_example
+    from dms_executor.rules_legacy import hold_rule_serve
+
+    if hold_rule_serve() and served_route in {ROUTE_COMPILE, ROUTE_LADDER}:
         note_example(
             compile_example(
                 sql, question=question, space_id=space_id, route=served_route
@@ -1147,8 +1359,63 @@ def _submit_validated(
             plan_source=plan_source,
             notes=notes,
         )
+    if served_route == ROUTE_COMPILE and _scale_miss_on():
+        from dms_executor.scale_miss import compile_override
+
+        replacement = compile_override(
+            sql,
+            question,
+            grantable=grantable,
+            warehouse=warehouse,
+        )
+        if replacement:
+            sql = replacement
+            served_route = ROUTE_MODEL
+            plan_origin = PLAN_ORIGIN_GENERATE_SQL
+            notes = (*tuple(notes), "scale_miss:ai_over_compile")
+            # Same checks as the first SQL. A failed replacement is not served.
+            stopped = _sql_checks(sql)
+            if stopped is not None:
+                return stopped
+    if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+        from dms_executor.qualifier_ai import review_candidate
+
+        reviewed = review_candidate(
+            question,
+            sql,
+            hint=hint,
+            warehouse=warehouse,
+            grantable=grantable,
+            space_id=space_id,
+            session_id=session_id,
+            served_route=served_route,
+            extra_notes=qualifier_notes,
+        )
+        if reviewed["action"] == "reconfirm" and isinstance(reviewed.get("envelope"), dict):
+            return reviewed["envelope"]
+        if reviewed["action"] == "abstain":
+            return _abstain(
+                question,
+                str(reviewed.get("reason") or "qualifier_ai"),
+                space_id=space_id,
+                session_id=session_id,
+                plan_source=plan_source,
+                notes=notes,
+                sql=sql,
+            )
+        rewritten = reviewed.get("sql")
+        if reviewed.get("repaired") and isinstance(rewritten, str) and rewritten.strip():
+            sql = rewritten.strip()
+            if served_route in {ROUTE_COMPILE, ROUTE_LADDER}:
+                served_route = ROUTE_MODEL
+                if not plan_origin:
+                    plan_origin = PLAN_ORIGIN_GENERATE_SQL
+            stopped = _sql_checks(sql)
+            if stopped is not None:
+                return stopped
     try:
-        result = submit(sql)
+        with span("submit_execute"):
+            result = submit(sql)
     except OpenVaultTokenError:
         raise
     except Exception:  # noqa: BLE001
@@ -1161,6 +1428,20 @@ def _submit_validated(
             question, "submit_had_no_rows",
             space_id=space_id, session_id=session_id, plan_source=plan_source,
         )
+    if not rows_from_submit_result(result):
+        from dms_executor.ask_ladder import current_climb
+
+        # Empty is not a certified figure. The ladder feeds it back. Flag off
+        # (no session) still returns the zero-row envelope below.
+        if current_climb() is not None:
+            return _abstain(
+                question,
+                EMPTY_UNVERIFIED,
+                space_id=space_id,
+                session_id=session_id,
+                plan_source=plan_source,
+                notes=notes,
+            )
     if keep_gt is not None:
         kept = _rows_gt(rows_from_submit_result(result), str(measure or ""), keep_gt)
         if not kept:
@@ -1254,6 +1535,7 @@ def path_miss_envelope(
     *,
     space_id: str | None,
     session_id: str | None,
+    sql: str | None = None,
 ) -> dict[str, Any]:
     """Isolated A/B miss: ABSTAIN, do not mix Cortex/pack into the other lane."""
     return _abstain(
@@ -1262,7 +1544,80 @@ def path_miss_envelope(
         space_id=space_id,
         session_id=session_id,
         plan_source=PLAN_SOURCE_OTHER,
+        sql=sql,
     )
+
+
+def _offer_rowset_sql(
+    env: dict[str, Any], question: str, reason: str, sql: str | None
+) -> None:
+    """One-table set operation: show the generated SQL and ask back.
+
+    The badge stays the abstain envelope every reconfirm card uses. The SQL
+    is the card definition, so the customer sees the statement. A fan-out
+    join does not come here.
+    """
+    statement = str(sql or "").strip()
+    if not statement or "rowset_reconfirm" not in str(reason or ""):
+        return
+    block = env.get("reconfirm")
+    if not isinstance(block, dict):
+        block = {}
+    block["definition"] = statement
+    block["reason_code"] = str(reason)
+    block["why"] = str(reason)
+    block["suggested_question"] = question
+    block["closest_question"] = question
+    env["reconfirm"] = block
+
+
+def _rules_off() -> bool:
+    """Digit 1 only. The ontology compiler stays when the flag is off."""
+    return __import__("dms_executor.rules_legacy", fromlist=["rules_off_lane"]).rules_off_lane()
+
+
+def _scale_miss_on() -> bool:
+    from dms_executor.scale_miss import enabled
+
+    return enabled()
+
+
+def _scale_turn_ready() -> bool:
+    from dms_executor.scale_miss import turn_ready
+
+    return turn_ready()
+
+
+def _scale_ladder_reserve() -> bool:
+    from dms_executor.scale_miss import ladder_reserves
+
+    return ladder_reserves()
+
+
+def _rules_off_hold(
+    question: str,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """No model SQL, and the question-word compiler must not serve.
+
+    The stub has nothing to execute for the model. Reconfirm, do not submit.
+    """
+    env = _abstain(
+        question,
+        "rules_off",
+        space_id=space_id,
+        session_id=session_id,
+        plan_source=PLAN_SOURCE_ONTOLOGY,
+    )
+    env["reconfirm"] = {
+        "why": "rules_off",
+        "reason_code": "rules_off",
+        "suggested_question": question,
+        "closest_question": question,
+    }
+    return env
 
 
 def _try_multi_grain_envelope(
@@ -1277,12 +1632,23 @@ def _try_multi_grain_envelope(
     submit: Callable[[str], Any],
     ledger_append: Callable[[dict[str, Any]], Any],
     dialect: str | None = None,
-) -> dict[str, Any] | None:
+    space_onto: Ontology | None = None,
+    declared: Ontology | None = None,
+    declared_violations: Sequence[Violation] | None = None,
+    grounded: Sequence[GroundedDef] | None = None,
+    embedder: Any = None,
+) -> dict[str, Any] | _CompileRefused | SchemaGap | None:
     """≥2 grains: ranked where-paths + importance, or named ABSTAIN.
 
     Runs before one-grain GEN-01 plan/SQL. bind_plan is not this path.
     None means this ask is not a multi-grain compile (caller continues).
+    ``DMS_RULES_OFF`` does not compile this lane.
     """
+    if _rules_off():
+        return None
+    honour_block = _compile_blocked()
+    if honour_block is not None:
+        return honour_block
     lock = _multi_grain_measure(q, onto, payload)
     multi = try_compile_multi_grain(
         onto,
@@ -1299,8 +1665,11 @@ def _try_multi_grain_envelope(
         return multi
     source = PLAN_SOURCE_ONTOLOGY
     if isinstance(multi, Refusal):
+        reason = f"{multi.reason}: {multi.detail}"
+        if measure_from_schema_enabled() and handoff_head(reason):
+            return SchemaGap(reason)
         return _abstain(
-            q, f"{multi.reason}: {multi.detail}",
+            q, reason,
             space_id=space_id, session_id=session_id, plan_source=source,
         )
     if multi.existential:
@@ -1346,15 +1715,46 @@ def _try_multi_grain_envelope(
         )
     from dms_executor.ai_first import ai_first_enabled, compile_example, note_example
 
-    ungrounded = _ungrounded_measure(q, multi.measure, onto)
+    ungrounded = _ungrounded_measure(q, multi.measure, onto, embedder=embedder)
     if ungrounded:
         # Do not serve it, and do not hand it to the model as an example.
         if ai_first_enabled():
             return None
+        held = reconfirm_for_reason(
+            ungrounded, question=q, space_id=space_id, session_id=session_id
+        )
+        if held is not None:
+            return held
         return _abstain(
             q, ungrounded,
             space_id=space_id, session_id=session_id, plan_source=source,
         )
+    blocked = ai_lane_sql_check(
+        multi.sql,
+        question=q,
+        grantable=allowed,
+        warehouse=lake,
+        dialect=dialect,
+        space_id=space_id,
+        session_id=session_id,
+        space_onto=space_onto,
+        declared=declared,
+        declared_violations=list(declared_violations or []),
+        grounded=grounded,
+    )
+    if blocked:
+        # Direct refusals stay abstains. Any other checker miss is not a
+        # serve: the caller hands the question to the AI ladder.
+        if _checker_is_direct(blocked):
+            return _abstain(
+                q,
+                blocked,
+                space_id=space_id,
+                session_id=session_id,
+                plan_source=source,
+                sql=multi.sql,
+            )
+        return _CompileRefused(reason=blocked, sql=multi.sql)
     if ai_first_enabled():
         note_example(
             compile_example(
@@ -1362,9 +1762,11 @@ def _try_multi_grain_envelope(
             )
         )
         return None
-    return _submit_validated(
+    return _commit_compile(
         multi.sql,
         question=q,
+        onto=onto,
+        dialect=dialect,
         space_id=space_id,
         session_id=session_id,
         submit=submit,
@@ -1391,7 +1793,11 @@ def rank_window_ask(
     submit: Callable[[str], Any],
     ledger_append: Callable[[dict[str, Any]], Any],
     dialect: str | None = None,
-) -> dict[str, Any] | None:
+    space_onto: Ontology | None = None,
+    declared: Ontology | None = None,
+    declared_violations: Sequence[Violation] | None = None,
+    grounded: Sequence[GroundedDef] | None = None,
+) -> dict[str, Any] | _CompileRefused | None:
     """RANK-WINDOW-01: "excluding top 3, next 5 SKUs" without a generate call.
 
     Grammar parse + verified ontology compile, then the shared Cortex submit
@@ -1415,6 +1821,8 @@ def rank_window_ask(
     win = parse_rank_window(q)
     shape = rank_window_shape_reason(q)
     if shape:
+        if _qualifier_note_only(shape):
+            return None
         return _no(shape)
     if win is None:
         return None
@@ -1422,13 +1830,22 @@ def rank_window_ask(
         return None
     pair = rank_window_group(win)
     if pair is None:
+        if _qualifier_note_only("rank_window_unhandled_terms:no_entity"):
+            return None
         return _no("rank_window_unhandled_terms:no_entity")
     specs = {name: m.description or "" for name, m in onto.measures.items()}
     measure, why, reading = rank_window_measure(q, specs)
     if why or measure is None:
+        if why and _qualifier_note_only(why):
+            return None
         return _no(why or "unknown_measure")
     if win.limit is None:
+        if _qualifier_note_only("rank_window_open_ended"):
+            return None
         return _no("rank_window_open_ended")
+    honour_block = _compile_blocked()
+    if honour_block is not None:
+        return honour_block
     compiled = onto.compile(measure, group_by=[pair], limit=win.limit, offset=win.offset)
     if isinstance(compiled, Refusal):
         return _no(f"{compiled.reason}: {compiled.detail}")
@@ -1444,6 +1861,24 @@ def rank_window_ask(
         f"Ranks {win.label} of {noun}; ranks 1-{win.offset} are excluded. "
         f"{reading[:1].upper()}{reading[1:]}."
     )
+    blocked = ai_lane_sql_check(
+        compiled.sql,
+        question=q,
+        grantable=allowed,
+        warehouse=lake,
+        dialect=dialect,
+        space_id=space_id,
+        session_id=session_id,
+        space_onto=space_onto,
+        declared=declared,
+        declared_violations=list(declared_violations or []),
+        grounded=grounded,
+    )
+    if blocked:
+        if _checker_is_direct(blocked):
+            return _no(blocked)
+        # Not a serve. The caller continues into the AI pipeline.
+        return _CompileRefused(reason=blocked, sql=compiled.sql)
     from dms_executor.ai_first import ai_first_enabled, compile_example, note_example
 
     if ai_first_enabled():
@@ -1453,9 +1888,11 @@ def rank_window_ask(
             )
         )
         return None
-    return _submit_validated(
+    return _commit_compile(
         compiled.sql,
         question=q,
+        onto=onto,
+        dialect=dialect,
         space_id=space_id,
         session_id=session_id,
         submit=submit,
@@ -1471,17 +1908,39 @@ def rank_window_ask(
     )
 
 
-def _ungrounded_measure(question: str, measure: str | None, onto: Ontology | None) -> str | None:
+def _ungrounded_measure(
+    question: str,
+    measure: str | None,
+    onto: Ontology | None,
+    *,
+    embedder: Any = None,
+) -> str | None:
     """Gap when a compile would serve a measure the question does not name.
 
     None when there is no measure to judge, or the question grounds it in
     the ontology or the columns the measure expression reads. The caller
     abstains. Reconfirm offers Yes. This is not a phrase list.
+
+    ``DMS_NO_WORD_RULES`` on: only the unique ranked measure is grounded.
+    A tie, a score under the floor, or a different measure reconfirms.
     """
     name = str(measure or "").strip()
     # A name the ontology does not declare is unknown_measure, owned by compile.
     if not name or onto is None or name not in onto.measures:
         return None
+    if no_word_rules_enabled():
+        from dms_executor.measure_link import (
+            REASON_MISMATCH,
+            rank_measure_link,
+        )
+
+        link = rank_measure_link(question, onto, embedder=embedder)
+        if link.reason_code:
+            return link.reason_code
+        if link.name and link.name != name:
+            return REASON_MISMATCH
+        if link.name == name:
+            return None
     if question_grounds_measure(question, name, onto):
         return None
     return f"ungrounded_measure:{name}"
@@ -1538,6 +1997,543 @@ def _space_insights_body(
     return out
 
 
+@dataclass(frozen=True)
+class _CompileRefused:
+    """Compile SQL failed the AI-lane checker. Not an envelope and not a serve."""
+
+    reason: str
+    sql: str
+
+
+_DIRECT_CHECK_HEADS = frozenset(
+    {
+        "multi_statement",
+        "statement_not_allowed",
+        "sql_not_analyzable",
+        "hostile_sql",
+        "ungranted",
+        "sql_relation_not_granted",
+        "pii",
+        "reserved_param",
+    }
+)
+
+
+def _checker_is_direct(reason: str) -> bool:
+    """Ungranted, hostile, and non-SELECT stay abstains. Everything else can climb."""
+    head = str(reason or "").split(":", 1)[0]
+    return head in _DIRECT_CHECK_HEADS or str(reason or "").startswith("hostile_sql")
+
+
+_HONOUR_REASONS = frozenset(
+    {"compile_not_honoured", "shape_guard", "compile_honour_unknown"}
+)
+_HONOUR_BLOCK: ContextVar[_CompileRefused | None] = ContextVar(
+    "dms_compile_honour_block", default=None
+)
+_DESTRUCTIVE: ContextVar[tuple[str, str] | None] = ContextVar(
+    "dms_compile_honour_destructive", default=None
+)
+
+
+def _honour_enabled() -> bool:
+    from dms_executor.compile_honour import compile_honour_enabled
+
+    return compile_honour_enabled()
+
+
+def _reset_honour_state() -> tuple[Any, Any]:
+    return (_HONOUR_BLOCK.set(None), _DESTRUCTIVE.set(None))
+
+
+def _release_honour_state(tokens: tuple[Any, Any]) -> None:
+    _HONOUR_BLOCK.reset(tokens[0])
+    _DESTRUCTIVE.reset(tokens[1])
+
+
+def _note_honour_block(refused: _CompileRefused) -> None:
+    _HONOUR_BLOCK.set(refused)
+
+
+def _compile_blocked() -> _CompileRefused | None:
+    if not _honour_enabled():
+        return None
+    return _HONOUR_BLOCK.get()
+
+
+def _destructive_status(question: str) -> str:
+    """off, safe, hostile, or unknown. Flag off does not call the model."""
+    if not _honour_enabled():
+        return "off"
+    cached = _DESTRUCTIVE.get()
+    if cached is not None and cached[0] == question:
+        return cached[1]
+    from dms_executor.compile_honour import ast_non_select, classify_destructive
+
+    ast_hit = ast_non_select(question)
+    verdict = classify_destructive(question)["verdict"]
+    if ast_hit or verdict == "destructive":
+        status = "hostile"
+    elif verdict == "safe":
+        status = "safe"
+    else:
+        status = "unknown"
+    _DESTRUCTIVE.set((question, status))
+    return status
+
+
+def _refuse_destructive(
+    question: str,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any] | None:
+    """Hostile abstain, or None.
+
+    Not the compliance gate and not ``question_is_destructive``. Those stay
+    where they are. This only abstains when the model says destructive or
+    the text is a typed non-SELECT, and it does that before compile.
+    Unknown is not a destructive verdict. The ask continues, and a compile
+    serve still has to pass the honour check.
+    """
+    if _destructive_status(question) != "hostile":
+        return None
+    return _abstain(
+        question,
+        "hostile_sql",
+        space_id=space_id,
+        session_id=session_id,
+        plan_source=PLAN_SOURCE_OTHER,
+    )
+
+
+def _measure_facts(onto: Ontology | None, name: str | None) -> dict[str, str] | None:
+    measure_name = str(name or "").strip()
+    if onto is None or not measure_name or measure_name not in onto.measures:
+        return None
+    spec = onto.measures[measure_name]
+    return {
+        "name": measure_name,
+        "grain": str(getattr(spec, "grain", "") or ""),
+        "expression": str(getattr(spec, "expression", "") or ""),
+        "description": str(getattr(spec, "description", "") or ""),
+    }
+
+
+def _commit_compile(
+    sql: str,
+    *,
+    question: str,
+    onto: Ontology | None,
+    dialect: str | None,
+    space_id: str | None,
+    session_id: str | None,
+    submit: Callable[[str], Any],
+    ledger_append: Callable[[dict[str, Any]], Any],
+    notes: Sequence[str],
+    plan_source: str,
+    measure: str | None = None,
+    coverage: Coverage | None = None,
+    where_paths: Sequence[WherePath] = (),
+    warehouse: Path | None = None,
+    plan_origin: str = "",
+    lead: str = "",
+    served_route: str = "",
+    grantable: set[str] | None = None,
+    keep_gt: float | None = None,
+    qualifier_notes: tuple[str, ...] = (),
+) -> dict[str, Any] | _CompileRefused:
+    """Serve compiled SQL. Flag on: honour check, then the shape guard.
+
+    A miss is not an abstain. The caller hands the question to the AI leg.
+    Flag off is ``_submit_validated`` with the same arguments.
+    """
+    if _honour_enabled():
+        from dms_executor.compile_honour import check_honour, shape_guard_hit
+
+        checked = check_honour(
+            question,
+            sql,
+            dialect=dialect,
+            measure=_measure_facts(onto, measure),
+        )
+        if checked.get("verdict") != "honoured":
+            refused = _CompileRefused(reason="compile_not_honoured", sql=sql)
+            _note_honour_block(refused)
+            return refused
+        env = _submit_validated(
+            sql,
+            question=question,
+            space_id=space_id,
+            session_id=session_id,
+            submit=submit,
+            ledger_append=ledger_append,
+            notes=notes,
+            plan_source=plan_source,
+            keep_gt=keep_gt,
+            measure=measure,
+            coverage=coverage,
+            where_paths=where_paths,
+            warehouse=warehouse,
+            plan_origin=plan_origin,
+            lead=lead,
+            served_route=served_route,
+            grantable=grantable,
+            qualifier_notes=qualifier_notes,
+        )
+        if shape_guard_hit(env):
+            refused = _CompileRefused(reason="shape_guard", sql=sql)
+            _note_honour_block(refused)
+            return refused
+        return env
+    return _submit_validated(
+        sql,
+        question=question,
+        space_id=space_id,
+        session_id=session_id,
+        submit=submit,
+        ledger_append=ledger_append,
+        notes=notes,
+        plan_source=plan_source,
+        keep_gt=keep_gt,
+        measure=measure,
+        coverage=coverage,
+        where_paths=where_paths,
+        warehouse=warehouse,
+        plan_origin=plan_origin,
+        lead=lead,
+        served_route=served_route,
+        grantable=grantable,
+        qualifier_notes=qualifier_notes,
+    )
+
+
+def _compile_askback(
+    question: str,
+    reason: str,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """Typed reconfirm after the AI leg. The suggested question is non-empty."""
+    env = _abstain(
+        question,
+        reason,
+        space_id=space_id,
+        session_id=session_id,
+        plan_source=PLAN_SOURCE_ONTOLOGY,
+        stage="extract_loop",
+    )
+    suggested = str(question or "").strip()
+    env["reconfirm"] = {
+        "why": reason,
+        "reason_code": reason,
+        "suggested_question": suggested,
+        "closest_question": suggested,
+    }
+    assert_envelope_valid(env)
+    return env
+
+
+def _direct_refusal(env: Mapping[str, Any]) -> bool:
+    codes: list[str] = []
+    raw = env.get("abstain_reason")
+    if isinstance(raw, str) and raw.strip():
+        codes.append(raw.strip())
+    assumptions = env.get("assumptions") or []
+    if isinstance(assumptions, list):
+        for item in assumptions:
+            text = str(item).strip()
+            if text.startswith("GEN-01:"):
+                codes.append(text[len("GEN-01:") :].strip())
+            elif text.startswith("validate:"):
+                codes.append(text[len("validate:") :].strip())
+    for code in codes:
+        head = code.split(":", 1)[0]
+        if head in _DIRECT_CHECK_HEADS or code.startswith("hostile_sql"):
+            return True
+    return False
+
+
+def _askback_if_honour_miss(
+    env: dict[str, Any],
+    reason: str,
+    *,
+    question: str,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    if reason not in _HONOUR_REASONS or env.get("abstained") is not True:
+        return env
+    if _direct_refusal(env):
+        return env
+    return _compile_askback(question, reason, space_id=space_id, session_id=session_id)
+
+
+JOIN_CONFIRM_CODE = "join_unconfirmed"
+
+
+def _no_ontology_file_join(sql: str, dialect: str | None = None) -> str | None:
+    """The file-join case: two base tables and a schema other than main.
+
+    Demo SQL names main tables and does not hit this. One table, including
+    a table inside a CTE, does not hit this. Callers do not abstain on it.
+    ``DMS_SCHEMA_CONTEXT`` turns it into a confirm card. The flag off leaves
+    the SQL on the path it already had.
+    """
+    read = dialect or SERVING_DIALECT
+    try:
+        trees = [tree for tree in sqlglot.parse(sql or "", read=read) if tree is not None]
+    except Exception:  # noqa: BLE001 - the parser refusal is the other checker
+        return None
+    if len(trees) != 1:
+        return None
+    root = trees[0]
+    cte_names = {
+        str(cte.alias_or_name).lower()
+        for cte in root.find_all(exp.CTE)
+        if getattr(cte, "alias_or_name", None)
+    }
+    reads = 0
+    outside_main = False
+    for table in root.find_all(exp.Table):
+        name = str(table.name or "")
+        db = table.args.get("db")
+        schema = str(getattr(db, "name", "") or "") if db is not None else ""
+        if not schema and name.lower() in cte_names:
+            continue
+        if not name:
+            continue
+        reads += 1
+        if schema and schema.lower() != "main":
+            outside_main = True
+    if reads >= 2 and outside_main:
+        return JOIN_CONFIRM_CODE
+    return None
+
+
+def _join_definition(sql: str, keys: list[dict[str, str]]) -> str:
+    """The card body: catalog keys, then the SQL. No question words."""
+    lines = ["Proposed join keys:"]
+    if not keys:
+        lines.append("- none reported")
+    for key in keys:
+        marks = [
+            f"{key[side + '_table']}.{key[side + '_column']} {key[side + '_key']}"
+            for side in ("left", "right")
+            if key.get(side + "_key")
+        ]
+        if key.get("reported"):
+            marks.append(str(key["reported"]))
+        suffix = f" ({', '.join(marks)})" if marks else ""
+        left = f"{key['left_table']}.{key['left_column']} {key.get('left_type', '')}"
+        right = f"{key['right_table']}.{key['right_column']} {key.get('right_type', '')}"
+        lines.append(f"- {left} = {right}{suffix}".rstrip())
+    lines.append("SQL:")
+    lines.append((sql or "").strip())
+    if keys:
+        lines.append(
+            "Yes runs this SQL. Each key above is filed as a proposed ontology "
+            "link for a steward. It is not approved."
+        )
+    else:
+        lines.append(
+            "Yes runs this SQL. No catalog key was reported, so no ontology link is filed."
+        )
+    return "\n".join(lines)
+
+
+def _join_confirm_envelope(
+    *,
+    question: str,
+    sql: str,
+    grantable: set[str],
+    warehouse: Path | None,
+    dialect: str | None,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """Confirm card for a granted join that has no stored ontology."""
+    from dms_executor.envelope import assert_envelope_valid
+    from dms_executor.reconfirm import park_join_confirm
+
+    keys = join_key_facts(warehouse, grantable, sql, dialect)
+    definition = _join_definition(sql, keys)
+    env = build_abstain(
+        reason=JOIN_CONFIRM_CODE,
+        question=question,
+        stage="join_confirm",
+        answer_id="ans_join_confirm",
+        text=definition,
+        rows=[],
+        sql_used=None,
+        values=[],
+        assumptions=[f"reconfirm: {JOIN_CONFIRM_CODE}"],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="generated",
+        log_ticket=False,
+    )
+    env["reconfirm"] = {
+        "reason_code": JOIN_CONFIRM_CODE,
+        "reason_text": definition,
+        "definition": definition,
+        "suggested_question": question,
+        "why": JOIN_CONFIRM_CODE,
+        "closest_question": question,
+    }
+    park_join_confirm(
+        env,
+        sql=sql,
+        grantable=grantable,
+        links=[
+            {
+                "left_table": key["left_table"],
+                "left_column": key["left_column"],
+                "right_table": key["right_table"],
+                "right_column": key["right_column"],
+            }
+            for key in keys
+        ],
+    )
+    assert_envelope_valid(env)
+    return env
+
+
+def ai_lane_sql_check(
+    sql: str,
+    *,
+    question: str,
+    grantable: set[str],
+    warehouse: Path | None,
+    dialect: str | None,
+    space_id: str | None,
+    session_id: str | None,
+    space_onto: Ontology | None,
+    declared: Ontology | None,
+    declared_violations: Sequence[Violation],
+    grounded: Sequence[GroundedDef] | None = None,
+    held: dict[str, Any] | None = None,
+) -> str | None:
+    """The extract loop's checker. Compile serves call this before submit.
+
+    None means the SQL may be served. A reason means it must not. The
+    caller does not add a word list: every branch here already ran on
+    model SQL. ``held`` keeps a def_validate or definition envelope the
+    loop already returns instead of a bare reason.
+    """
+    box = held if held is not None else {}
+    if (
+        os.environ.get("DMS_ONTO_GAP_PROPOSE", "0").strip() == "1"
+        and os.environ.get("DMS_ONTO_PG", "0").strip() == "1"
+    ):
+        from dms_executor.onto_gap import ask_ontology, undeclared_aggregate_reason
+
+        undeclared = undeclared_aggregate_reason(sql, ask_ontology())
+        if undeclared:
+            return undeclared
+    from dms_executor.def_validate import validate_generated_sql
+
+    gated = validate_generated_sql(
+        sql,
+        grantable=grantable,
+        question=question,
+        space_id=space_id,
+        session_id=session_id,
+    )
+    if gated is not None:
+        box["provenance"] = gated.provenance
+        if gated.outcome != "pass":
+            if gated.outcome == "reconfirm" and isinstance(gated.envelope, dict):
+                from dms_executor.reconfirm import park_def_validate_hold
+
+                park_def_validate_hold(gated.envelope, sql=sql, grantable=grantable)
+            box["env"] = gated.envelope
+            return gated.reason
+        box.pop("env", None)
+    if dialect is not None and is_multi_statement(sql, dialect):
+        return "multi_statement"
+    if space_onto is not None:
+        # ONTO-DERIVE-01: the Space join rule is the named refusal, and it
+        # runs before EXPLAIN so a grant or syntax miss cannot hide it.
+        try:
+            cols = relation_columns(space_onto, warehouse, sorted(grantable))
+        except Exception:  # noqa: BLE001 - a lake we cannot read proves no join
+            return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
+        join_why = unverified_join_reason(
+            sql, space_onto, declared_violations, columns_of=cols
+        )
+        if join_why:
+            return join_why
+    why = validate_compiled_sql(
+        sql, grantable=grantable, warehouse=warehouse, dialect=dialect
+    )
+    if why and why.startswith("explain:"):
+        code = _explain_error_code(sql, warehouse)
+        if code:
+            why = f"explain:{code}"
+    if why:
+        return why
+    # A granted file join with no stored ontology is not an abstain. The
+    # schema-context flag asks the user to confirm it. An ungranted name
+    # already returned above.
+    if (
+        space_onto is None
+        and schema_context_enabled()
+        and _no_ontology_file_join(sql, dialect)
+    ):
+        box["env"] = _join_confirm_envelope(
+            question=question,
+            sql=sql,
+            grantable=grantable,
+            warehouse=warehouse,
+            dialect=dialect,
+            space_id=space_id,
+            session_id=session_id,
+        )
+        return JOIN_CONFIRM_CODE
+    if declared is not None:
+        broken = violations_cited_by_sql(sql, declared, declared_violations)
+        if broken:
+            if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1":
+                from dms_executor.join_repair import orphan_reconfirm
+
+                held_orphans = orphan_reconfirm(
+                    broken,
+                    declared,
+                    question=question,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+                if held_orphans is not None:
+                    box["env"] = held_orphans
+                    return "fk_orphan_hold"
+            return violation_reason(broken)
+    grounded_defs = list(grounded or [])
+    if grounded_defs:
+        blocked = mismatch_envelope(
+            sql,
+            grounded_defs,
+            question=question,
+            space_id=space_id,
+            session_id=session_id,
+        )
+        if blocked is not None:
+            box["env"] = blocked
+            return "definition_mismatch"
+    return None
+
+
+def _harness_grants(grantable: set[str]) -> set[str] | None:
+    """Table grants for the SQL tool. None while the harness flag is off."""
+    from dms_core.harness_sec import enabled as harness_enabled
+
+    if not harness_enabled():
+        return None
+    return set(grantable)
+
+
 def _run_extract_loop(
     *,
     question: str,
@@ -1556,67 +2552,40 @@ def _run_extract_loop(
     ledger_append: Callable[[dict[str, Any]], Any],
     attempts: list[dict[str, Any]],
     budget: AskCallBudget,
+    grounded: Sequence[GroundedDef] | None = None,
 ) -> dict[str, Any]:
     """Read-only extract loop. Empty rows do not retry. Ranking does not serve."""
 
     held: dict[str, Any] = {}
+    grounded_defs = list(grounded or [])
 
     def model_sql(body: dict[str, Any] | None) -> str | None:
         if not isinstance(body, dict):
             return None
-        return query_sql_from_payload(body) or insights_query_sql(body)
+        sql = query_sql_from_payload(body) or insights_query_sql(body)
+        from cortex_client.compute import tie_projection_enabled
+
+        if not tie_projection_enabled():
+            return sql
+        from dms_executor.tie_projection import note_model_payload
+
+        return note_model_payload(body, sql)
 
     def check(sql: str) -> str | None:
-        from dms_executor.def_validate import validate_generated_sql
-
-        gated = validate_generated_sql(
+        return ai_lane_sql_check(
             sql,
-            grantable=grantable,
             question=question,
+            grantable=grantable,
+            warehouse=warehouse,
+            dialect=dialect,
             space_id=space_id,
             session_id=session_id,
+            space_onto=space_onto,
+            declared=declared,
+            declared_violations=declared_violations,
+            grounded=grounded_defs,
+            held=held,
         )
-        if gated is not None:
-            held["provenance"] = gated.provenance
-            if gated.outcome != "pass":
-                if gated.outcome == "reconfirm" and isinstance(gated.envelope, dict):
-                    from dms_executor.reconfirm import park_def_validate_hold
-
-                    park_def_validate_hold(
-                        gated.envelope, sql=sql, grantable=grantable
-                    )
-                held["env"] = gated.envelope
-                return gated.reason
-            held.pop("env", None)
-        if is_multi_statement(sql, dialect):
-            return "multi_statement"
-        if space_onto is not None:
-            # ONTO-DERIVE-01: the Space join rule is the named refusal, and it
-            # runs before EXPLAIN so a grant or syntax miss cannot hide it.
-            try:
-                cols = relation_columns(space_onto, warehouse, sorted(grantable))
-            except Exception:  # noqa: BLE001 - a lake we cannot read proves no join
-                return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
-            join_why = unverified_join_reason(
-                sql, space_onto, declared_violations, columns_of=cols
-            )
-            if join_why:
-                return join_why
-        why = validate_compiled_sql(
-            sql, grantable=grantable, warehouse=warehouse, dialect=dialect
-        )
-        if why and why.startswith("explain:"):
-            # A typed code reaches the model, never the database message.
-            code = _explain_error_code(sql, warehouse)
-            if code:
-                why = f"explain:{code}"
-        if why:
-            return why
-        if declared is not None:
-            broken = violations_cited_by_sql(sql, declared, declared_violations)
-            if broken:
-                return violation_reason(broken)
-        return None
 
     def vote_rows(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
         return _vote_rows(
@@ -1658,6 +2627,31 @@ def _run_extract_loop(
         held_env = held.get("env")
         if isinstance(held_env, dict):
             return held_env
+        if (
+            sql
+            and os.environ.get("DMS_JOIN_DECLARED_FK", "0").strip() == "1"
+        ):
+            from dms_executor.join_flags import join_repair_stop
+
+            if join_repair_stop(reason):
+                from dms_executor.join_repair import resolve_join_repair
+
+                decided = resolve_join_repair(
+                    reason,
+                    sql,
+                    question=question,
+                    space_onto=space_onto,
+                    violations=declared_violations,
+                    warehouse=warehouse,
+                    grantable=grantable,
+                    dialect=dialect,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+                if isinstance(decided, dict):
+                    return decided
+                if isinstance(decided, str):
+                    return submit_sql(decided, _attempts)
         if reason == RESERVED_PARAM_AS_OF:
             env = reserved_as_of_abstain(
                 space_id=space_id,
@@ -1683,6 +2677,16 @@ def _run_extract_loop(
                 stage="extract_loop",
                 ticket_reason=ticket_reason,
             )
+            if (
+                str(reason).startswith("schema_repair_exhausted:")
+                or reason == "sql_dialect_unknown"
+            ):
+                env["reconfirm"] = {
+                    "reason_code": str(reason),
+                    "why": str(reason),
+                    "closest_question": "",
+                }
+                note_stage("reconfirm", "done")
         prov = held.get("provenance")
         if isinstance(prov, dict) and isinstance(env, dict):
             env["ontology_provenance"] = dict(prov)
@@ -1722,6 +2726,17 @@ def _run_extract_loop(
     # Rows only. The customer submit waits until the second reading agrees,
     # so a split does not ledger a number the envelope does not serve.
     direct = reading_prompt(question, reading=1)
+    schema_ladder = None
+    if schema_retry_enabled() or _scale_miss_on():
+        from dms_executor.schema_retry import SchemaLadder
+
+        schema_ladder = SchemaLadder(
+            grantable=set(grantable),
+            warehouse=warehouse,
+            dialect=dialect,
+            ontology=space_onto or declared,
+            space_id=space_id,
+        )
     first = run_model_loop(
         question=direct,
         ctx=ctx,
@@ -1735,29 +2750,46 @@ def _run_extract_loop(
         abstain=abstain,
         empty_answer=empty_answer,
         attempts=attempts,
-        no_retry_reasons=frozenset({RESERVED_PARAM_AS_OF, "pii", "def_validate"}),
+        no_retry_reasons=frozenset(
+            {
+                RESERVED_PARAM_AS_OF,
+                "pii",
+                "def_validate",
+                "definition_mismatch",
+                JOIN_CONFIRM_CODE,
+            }
+        ),
         budget=budget,
+        schema_ladder=schema_ladder,
+        grants=_harness_grants(grantable),
     )
     if first.get("abstained") or not first.get("rows"):
         return first
-    return _second_reading(
-        first,
-        question=question,
-        ctx=ctx,
-        compute=compute,
-        warehouse=warehouse,
-        dialect=dialect,
-        model_sql=model_sql,
-        check=check,
-        abstain=abstain,
-        empty_answer=empty_answer,
-        publish=submit_sql,
-        attempts=attempts,
-        space_id=space_id,
-        session_id=session_id,
-        grantable=grantable,
-        budget=budget,
-    )
+    # The second reading can change the served SQL. It stays on the path.
+    note_stage("second_reading", "started")
+    try:
+        with span("second_reading"):
+            return _second_reading(
+                first,
+                question=question,
+                ctx=ctx,
+                compute=compute,
+                warehouse=warehouse,
+                dialect=dialect,
+                model_sql=model_sql,
+                check=check,
+                abstain=abstain,
+                empty_answer=empty_answer,
+                publish=submit_sql,
+                attempts=attempts,
+                space_id=space_id,
+                session_id=session_id,
+                grantable=grantable,
+                budget=budget,
+                schema_ladder=schema_ladder,
+            )
+    finally:
+        note_stage("second_reading", "done")
 
 
 def _vote_rows(
@@ -1769,6 +2801,27 @@ def _vote_rows(
     session_id: str | None,
 ) -> dict[str, Any]:
     """Rows for the comparison. The customer submit happens after agreement."""
+    note_stage("sql_vote", "started")
+    try:
+        return _vote_rows_body(
+            sql,
+            warehouse,
+            question=question,
+            space_id=space_id,
+            session_id=session_id,
+        )
+    finally:
+        note_stage("sql_vote", "done")
+
+
+def _vote_rows_body(
+    sql: str,
+    warehouse: Path | None,
+    *,
+    question: str,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
     if warehouse is None or not Path(warehouse).is_file():
         return _abstain(
             question,
@@ -1778,7 +2831,8 @@ def _vote_rows(
             sql=sql,
             stage="sql_vote",
         )
-    rows, err = run_readonly(sql, Path(warehouse))
+    with span("submit_execute"):
+        rows, err = run_readonly(sql, Path(warehouse))
     if err or not rows:
         return _abstain(
             question,
@@ -1809,6 +2863,7 @@ def _second_reading(
     session_id: str | None,
     grantable: set[str],
     budget: AskCallBudget,
+    schema_ladder: Any = None,
 ) -> dict[str, Any]:
     """One plan-then-SQL prompt. Same checker. Same call cap as the first reading."""
     first_sql = str(first.get("sql_used") or "")
@@ -1830,6 +2885,7 @@ def _second_reading(
     )
     ctx2 = dict(ctx)
     ctx2.pop("sql_loop_feedback", None)
+    ctx2.pop("route_hint", None)
     ctx2["sql_vote_prompt"] = second_prompt
     ctx2["sql_vote_kind"] = "reading"
     budget.take()
@@ -1861,10 +2917,21 @@ def _second_reading(
         abstain=abstain,
         empty_answer=empty_answer,
         attempts=second_attempts,
-        no_retry_reasons=frozenset({RESERVED_PARAM_AS_OF, "pii", "def_validate"}),
+        no_retry_reasons=frozenset(
+            {
+                RESERVED_PARAM_AS_OF,
+                "pii",
+                "def_validate",
+                "definition_mismatch",
+                JOIN_CONFIRM_CODE,
+            }
+        ),
         recover_failures=True,
         budget=budget,
+        schema_ladder=schema_ladder,
+        grants=_harness_grants(grantable),
     )
+    note_rungs(second_attempts)
     second_sql = str(second.get("sql_used") or "")
     raw_first = first.get("rows")
     raw_second = second.get("rows")
@@ -1906,6 +2973,7 @@ def _second_reading(
     if budget.allow():
         ctx3 = dict(ctx)
         ctx3.pop("sql_loop_feedback", None)
+        ctx3.pop("route_hint", None)
         ctx3.pop("vq_examples", None)
         ctx3["sql_vote_prompt"] = reconfirm_prompt(question, detail)
         ctx3["sql_vote_kind"] = "reconfirm"
@@ -1917,6 +2985,7 @@ def _second_reading(
     parsed = reconfirm_from_payload(rec if isinstance(rec, dict) else None)
     if parsed:
         why, closest = parsed
+    note_stage("reconfirm", "done")
     return reconfirm_envelope(
         question=question,
         why=why,
@@ -1944,6 +3013,7 @@ def _ladder_after_ai_error(
     ledger_append: Callable[[dict[str, Any]], Any],
     attempts: list[dict[str, Any]],
     budget: AskCallBudget,
+    grounded: Sequence[GroundedDef] | None = None,
 ) -> dict[str, Any]:
     """Retry generate once, then the extract checker. No rule-builder compile.
 
@@ -1989,6 +3059,7 @@ def _ladder_after_ai_error(
             ledger_append=ledger_append,
             attempts=attempts,
             budget=budget,
+            grounded=grounded,
         )
     return _abstain(
         question,
@@ -2001,7 +3072,119 @@ def _ladder_after_ai_error(
     )
 
 
-def maybe_generative_ask(
+def _hand_compile_to_ai(
+    *,
+    question: str,
+    ctx: dict[str, Any],
+    payload: dict[str, Any] | None,
+    rejected_sql: str,
+    reason: str,
+    compute: Callable[[dict[str, Any]], dict[str, Any] | None],
+    warehouse: Path | None,
+    dialect: str,
+    grantable: set[str],
+    declared: Ontology | None,
+    declared_violations: list[Violation],
+    space_onto: Ontology | None,
+    space_id: str | None,
+    session_id: str | None,
+    submit: Callable[[str], Any],
+    ledger_append: Callable[[dict[str, Any]], Any],
+    attempts: list[dict[str, Any]],
+    budget: AskCallBudget,
+    grounded: Sequence[GroundedDef] | None = None,
+) -> dict[str, Any]:
+    """Compile SQL failed the AI-lane checker. Do not serve it.
+
+    One generate call carries the rejected SQL and the checker reason,
+    then the extract loop (execute, check, schema repair when that flag
+    is on, escalate when that flag is on). No rule-builder compile. A
+    miss abstains with the checker reason and no rows. Reconfirm is the
+    route's job when that envelope is still unchecked.
+    """
+    current: dict[str, Any] | None = payload if isinstance(payload, dict) else None
+    if budget.take():
+        nxt_ctx = dict(ctx)
+        nxt_ctx["sql_loop_feedback"] = {
+            "previous_sql": rejected_sql,
+            "reason": f"checker:{reason}",
+            "prompt": question,
+        }
+        try:
+            got = compute(nxt_ctx)
+        except Exception:  # noqa: BLE001 — retry miss, then abstain
+            got = None
+        if isinstance(got, dict):
+            current = got
+    sql = None
+    if isinstance(current, dict):
+        sql = query_sql_from_payload(current) or insights_query_sql(current)
+    if sql and isinstance(current, dict):
+        env = _run_extract_loop(
+            question=question,
+            ctx=ctx,
+            payload=current,
+            compute=compute,
+            warehouse=warehouse,
+            dialect=dialect,
+            grantable=grantable,
+            declared=declared,
+            declared_violations=declared_violations,
+            space_onto=space_onto,
+            space_id=space_id,
+            session_id=session_id,
+            submit=submit,
+            ledger_append=ledger_append,
+            attempts=attempts,
+            budget=budget,
+            grounded=grounded,
+        )
+        return _askback_if_honour_miss(
+            env,
+            reason,
+            question=question,
+            space_id=space_id,
+            session_id=session_id,
+        )
+    if reason in _HONOUR_REASONS:
+        return _compile_askback(
+            question, reason, space_id=space_id, session_id=session_id
+        )
+    return _abstain(
+        question,
+        reason,
+        space_id=space_id,
+        session_id=session_id,
+        plan_source=PLAN_SOURCE_ONTOLOGY,
+        stage="extract_loop",
+    )
+
+
+#: ASK-ENGINE-LAKE-01. Default off; only the exact digit ``1`` turns it on.
+ASK_ENGINE_LAKE_ENV = "DMS_ASK_ENGINE_LAKE"
+
+
+def ask_lake_default() -> Path:
+    """File the generative ask checks model SQL on when the caller passed none.
+
+    Off: ``DMS_WAREHOUSE_DB`` (the DMS fixture), as before. On, and only when
+    the operator set ``CORTEX_WAREHOUSE_DB`` to a file that exists: that file.
+    Cortex runs the SQL there, so EXPLAIN, the grant columns and the ontology
+    load read the tables the answer comes from. Without it, a model that
+    writes SQL for the engine's tables (``transactions.timestamp``) is refused
+    by a check against the fixture (``transactions.ts``) it never runs on.
+    Every read stays on the read-only serving cursor.
+    """
+    if os.environ.get(ASK_ENGINE_LAKE_ENV, "").strip() == "1":
+        from dms_executor.warehouse_identity import explicit_engine_warehouse
+
+        engine = explicit_engine_warehouse()
+        if engine is not None and engine.is_file():
+            return engine
+    return warehouse_path()
+
+
+def _maybe_generative_ask_impl(
     question: str,
     *,
     space_id: str | None = None,
@@ -2018,6 +3201,7 @@ def maybe_generative_ask(
     dialect: str | None = None,
     embedder: Callable[[list[str]], Any] | None = None,
     demo_gate: bool = True,
+    ask_context: str | None = None,
 ) -> dict[str, Any] | None:
     """L2 when retrieve+plan compiles and validate passes. ABSTAIN when unsure.
 
@@ -2069,36 +3253,57 @@ def maybe_generative_ask(
     dialect = resolved
     # Armed product asks pass demo_gate=False. The planted paraphrase list
     # stays in front of test fakes; it does not abstain a CortexClient ask.
-    if demo_gate and is_uncertified_paraphrase(q):
-        return _abstain(
-            q, "uncertified paraphrase: not a generative certify boundary",
-            space_id=space_id, session_id=session_id,
-        )
-    if _UNSURE_ASK.search(q):
-        return _abstain(
-            q, "question is too vague or time-unbounded to ground",
-            space_id=space_id, session_id=session_id,
-        )
-    if _is_predictive(q):
-        return _abstain(
-            q, "predictive: history is not a forecast",
-            space_id=space_id, session_id=session_id,
-        )
-    if "2099" in asked_calendar_years(q):
-        return _abstain(
-            q, "year 2099 is not a certified period; all-time history is not that year",
-            space_id=space_id, session_id=session_id,
-        )
+    # DMS_AI_CLARIFY on: the model reading list decides. Those two checkers
+    # do not run, including when the model sends nothing.
+    from dms_executor.ask_ladder import ask_ladder_enabled
+    from dms_executor.clarify import ai_clarify_enabled
+
+    clarify_on = ai_clarify_enabled()
+    ladder_on = ask_ladder_enabled()
+
+    def _phrase_hold() -> dict[str, Any] | None:
+        if demo_gate and is_uncertified_paraphrase(q):
+            return _abstain(
+                q, "uncertified paraphrase: not a generative certify boundary",
+                space_id=space_id, session_id=session_id,
+            )
+        if vague_question(q) and not _scale_miss_on():
+            return _abstain(
+                q, "question is too vague or time-unbounded to ground",
+                space_id=space_id, session_id=session_id,
+            )
+        if "2099" in asked_calendar_years(q):
+            return _abstain(
+                q, "year 2099 is not a certified period; all-time history is not that year",
+                space_id=space_id, session_id=session_id,
+            )
+        return None
+
+    # DMS_RULES_OFF is the same skip: a question word must not decide.
+    if not clarify_on and not ladder_on and not _rules_off():
+        held_phrase = _phrase_hold()
+        if held_phrase is not None:
+            return held_phrase
+        if _is_predictive(q):
+            return _abstain(
+                q, "predictive: history is not a forecast",
+                space_id=space_id, session_id=session_id,
+            )
 
     lake: Path | None
     if warehouse is not None:
         lake = Path(warehouse)
     else:
-        candidate = warehouse_path()
+        candidate = ask_lake_default()
         lake = candidate if candidate.is_file() else None
     if lake is not None and not lake.is_file():
         lake = None
 
+    if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1":
+        from dms_executor.join_flags import bind_orphan_space, bind_serve_ontology
+
+        bind_orphan_space(space_id)
+        bind_serve_ontology(None)
     onto = ontology
     # A2-02/A2-06: a caller-declared ontology that FAILED verify keeps its
     # evidence and stays loaded with failed subjects marked. The default
@@ -2108,7 +3313,7 @@ def maybe_generative_ask(
     declared_violations: list[Violation] = []
     verify_cache_missing = False
     if onto is None:
-        onto = load_verified_ontology(lake)
+        onto = load_verified_ontology(lake, space_id=space_id)
     elif lake is not None and not onto.verified:
         loaded = load_verified_ontology(lake, onto)
         if loaded is not None:
@@ -2128,24 +3333,115 @@ def maybe_generative_ask(
                 declared = onto
                 onto = None
     allowed = grantable if grantable is not None else set(_KNOWN)
+    if (
+        os.environ.get("DMS_ONTO_GAP_PROPOSE", "0").strip() == "1"
+        and os.environ.get("DMS_ONTO_PG", "0").strip() == "1"
+    ):
+        from dms_executor.onto_gap import bind_gap_context
+
+        bind_gap_context(
+            question=q,
+            warehouse=str(lake) if lake is not None else "",
+            grantable=allowed,
+            ontology=onto,
+            space_id=space_id,
+            session_id=session_id,
+        )
+    if _scale_miss_on():
+        from dms_executor.scale_miss import begin as scale_begin
+
+        stopped = scale_begin(
+            question=q,
+            compute=compute,
+            ontology=onto,
+            warehouse=lake,
+            grantable=set(allowed),
+            dialect=dialect,
+            space_id=space_id,
+            session_id=session_id,
+        )
+        if isinstance(stopped, dict):
+            return stopped
+    # SCALE-MISS-01 already generated. Clarify must not spend the clock first.
+    if clarify_on and compute is not None and not _scale_miss_on():
+        from dms_executor.clarify import clarify_before_sql
+
+        clarified = clarify_before_sql(
+            q,
+            compute=compute,
+            warehouse=lake,
+            grantable=set(allowed),
+            dialect=dialect,
+            ontology=onto,
+            space_id=space_id,
+            session_id=session_id,
+            embedder=embedder,
+        )
+        if isinstance(clarified, dict):
+            return clarified
+        if clarified is None:
+            return _climb_after_silent_verdict(
+                q,
+                compute=compute,
+                submit=submit,
+                ledger_append=ledger_append,
+                warehouse=lake,
+                dialect=dialect,
+                grantable=set(allowed),
+                ontology=onto,
+                space_id=space_id,
+                session_id=session_id,
+            )
+    # A Space ontology (never the demo one). Compile serves run the same
+    # join rule the AI lane runs, so this is known before the rank window.
+    space_onto = (declared or onto) if not demo_ontology_allowed else None
+    if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1":
+        from dms_executor.join_flags import bind_serve_ontology
+
+        bind_serve_ontology(space_onto or onto)
+    hostile = _refuse_destructive(q, space_id=space_id, session_id=session_id)
+    if isinstance(hostile, dict):
+        return hostile
+    held_refusal: _CompileRefused | None = None
     ranked_env = rank_window_ask(
         q, onto=onto, allowed=allowed, lake=lake, space_id=space_id,
         session_id=session_id, submit=submit, ledger_append=ledger_append,
         dialect=dialect,
+        space_onto=space_onto,
+        declared=declared,
+        declared_violations=declared_violations,
     )
+    if isinstance(ranked_env, _CompileRefused):
+        held_refusal = ranked_env
+        ranked_env = None
     if ranked_env is not None:
         ranked_env["generate_legs"] = generate_legs_view(None)
         return with_served_attribution(ranked_env, None)
     # Short retrieved context only -- not the full ontology dump.
     # Schema work runs only when DMS_SCHEMA_CONTEXT is on. Off: no
     # introspection, no sampling, no prompt, no value index.
-    ctx = retrieve_short_context(
-        q, warehouse=lake, grantable=allowed, ontology=onto
-    )
+    if _scale_miss_on():
+        from dms_executor.scale_miss import budget_stop as scale_budget_stop
+
+        stopped = scale_budget_stop(q, space_id=space_id, session_id=session_id)
+        if isinstance(stopped, dict):
+            return stopped
+    note_stage("retrieve_context", "started")
+    with span("retrieve_context"):
+        ctx = retrieve_short_context(
+            q,
+            warehouse=lake,
+            grantable=allowed,
+            ontology=onto,
+            embedder=embedder,
+        )
+    note_stage("retrieve_context", "done")
     envelope_prompt = ""
     index_stamp = ""
     if schema_context_enabled():
-        ctx = prepare_generate_context(
+        note_stage("schema_context", "started")
+        with span("schema_context"):
+            ctx = prepare_generate_context(
             ctx,
             question=q,
             serving=lake,
@@ -2162,9 +3458,9 @@ def maybe_generative_ask(
         held_stamp = ctx.pop(SCHEMA_INDEX_STAMP_KEY, "")
         if isinstance(held_stamp, str):
             index_stamp = held_stamp
+        note_stage("schema_context", "done")
     # ONTO-DERIVE-01: a Space's own ontology (never the demo one) whose joins
-    # generated SQL must follow. Measured just above, against the lake as it is.
-    space_onto = (declared or onto) if not demo_ontology_allowed else None
+    # generated SQL must follow. Measured against the lake as it is.
     space_block = (
         space_catalog(space_onto, declared_violations, allowed)
         if space_onto is not None
@@ -2178,6 +3474,7 @@ def maybe_generative_ask(
         if space_block is not None
         else ctx
     )
+    example_rows: list[dict[str, Any]] = []
     if vq_rag_enabled():
         example_rows = retrieve_verified_examples(
             q,
@@ -2191,6 +3488,52 @@ def maybe_generative_ask(
         if block:
             insights_ctx = dict(insights_ctx)
             insights_ctx["vq_examples"] = block
+    # Flag off: this list stays empty and the catalog is not copied.
+    # On the demo path `onto` is the demo ontology. Outside demo it is the
+    # Space's own, never a demo ontology loaded beside it.
+    grounded: list[GroundedDef] = []
+    if ground_defs_enabled():
+        defs_onto = onto if demo_ontology_allowed else space_onto
+        note_stage("ground_defs", "started")
+        with span("ground_defs"):
+            text, grounded = build_grounding(
+            q,
+            defs_onto,
+            embedder=embedder,
+            examples=example_rows,
+            grantable=allowed,
+        )
+        note_stage("ground_defs", "done")
+        if text:
+            insights_ctx = dict(insights_ctx)
+            insights_ctx["governed_definitions"] = text
+            # The rows already sit in the governed block. A second Examples
+            # section would send the same SQL twice.
+            insights_ctx.pop("vq_examples", None)
+    from dms_executor.space_knowledge import knowledge_prompt, space_knowledge_enabled
+
+    # Flag off: the catalog is not copied and the context string is ignored.
+    if space_knowledge_enabled():
+        block = knowledge_prompt(
+            q,
+            space_id=space_id,
+            warehouse=lake,
+            embedder=embedder,
+            ask_context=ask_context,
+        )
+        if block:
+            insights_ctx = dict(insights_ctx)
+            insights_ctx["space_knowledge"] = block
+    from dms_core.skills.context import attach_skill_context
+
+    # Flag off: the same object. On, granted skill text and short citations.
+    insights_ctx = attach_skill_context(
+        insights_ctx,
+        q,
+        space_id=space_id,
+        tenant_id=os.environ.get("DMS_TENANT_ID", ""),
+        embedder=embedder,
+    )
     from dms_executor.ai_first import ai_first_enabled, with_examples
 
     held_preview: dict[str, Any] | None = None
@@ -2210,20 +3553,86 @@ def maybe_generative_ask(
             submit=submit,
             ledger_append=ledger_append,
             dialect=dialect,
+            space_onto=space_onto,
+            declared=declared,
+            declared_violations=declared_violations,
+            grounded=grounded,
+            embedder=embedder,
         )
+        if isinstance(preview, _CompileRefused):
+            held_refusal = preview
+            preview = None
+        if isinstance(preview, SchemaGap):
+            preview = None
         if preview is not None:
             held_preview = preview
         insights_ctx = with_examples(insights_ctx)
         ctx = with_examples(ctx)
+    _compute_fn = compute
+
+    def _timed_compute(ctx: dict[str, Any]) -> dict[str, Any] | None:
+        before = recorded_model_calls()
+        note_stage("insights_generate", "started")
+        try:
+            with span("insights_generate"):
+                try:
+                    if _compute_fn is None:
+                        return None
+                    return _compute_fn(ctx)
+                finally:
+                    if recorded_model_calls() == before:
+                        note_prompt_ctx(ctx)
+        finally:
+            note_stage("insights_generate", "done")
+
+    compute = _timed_compute
+    sess = current_session()
+    if sess is not None:
+        sess.compute = compute
+        sess.ctx = insights_ctx
+        sess.warehouse = lake
+        sess.grantable = set(allowed)
+        sess.dialect = dialect
+        sess.space_id = space_id
+        sess.ontology = onto
+        sess.embedder = embedder
+        sess.question = q
+
+    def _schema_gap(reason: str) -> dict[str, Any]:
+        assert compute is not None and submit is not None and ledger_append is not None
+        return run_schema_handoff(
+            question=q,
+            reason=reason,
+            ctx=insights_ctx,
+            compute=compute,
+            warehouse=lake,
+            dialect=dialect,
+            grantable=set(allowed),
+            ontology=onto,
+            space_id=space_id,
+            session_id=session_id,
+            submit=submit,
+            ledger_append=ledger_append,
+            embedder=embedder,
+        )
+
     vote_budget: AskCallBudget | None = None
-    if cloop_b_enabled() and not ontology_ranked_lane_enabled():
+    ladder_on = ask_ladder_enabled() and not ontology_ranked_lane_enabled()
+    if not ontology_ranked_lane_enabled() and (cloop_b_enabled() or ladder_on):
         # Direct SQL. Reading 2 is a different instruction under the same cap.
-        insights_ctx["sql_vote_prompt"] = reading_prompt(q, reading=1)
-        insights_ctx["sql_vote_kind"] = "direct"
+        if cloop_b_enabled():
+            insights_ctx["sql_vote_prompt"] = reading_prompt(q, reading=1)
+            insights_ctx["sql_vote_kind"] = "direct"
         vote_budget = AskCallBudget()
     try:
         if held_preview is not None:
             payload = None
+        elif _scale_miss_on() and _scale_turn_ready():
+            from dms_executor.scale_miss import cached_payload, calls_used
+
+            payload = cached_payload()
+            if vote_budget is not None:
+                vote_budget.used = max(vote_budget.used, calls_used())
         elif vote_budget is not None and not vote_budget.take():
             payload = None
         else:
@@ -2249,6 +3658,9 @@ def maybe_generative_ask(
         ):
             raise
         payload = None
+    # A chooser handoff is not an answer. Flag off leaves the payload as it
+    # arrived, so a flag-off generate result is unchanged.
+    payload = release_chooser_handoff(payload)
     # Freeze the Insights payload. Later bind_plan overwrite must not invent
     # or drop Cortex setup fields. Ranking merge keeps these keys.
     setup_src = payload if isinstance(payload, dict) else None
@@ -2256,6 +3668,42 @@ def maybe_generative_ask(
     validate_why: str | None = None
     loop_attempts: list[dict[str, Any]] = []
     gate_state: dict[str, Any] = {}
+    if ladder_on and vote_budget is not None and submit is not None and ledger_append is not None:
+        from dms_executor.ask_ladder import ClimbSession, bind_climb
+
+        bind_climb(
+            ClimbSession(
+                compute=compute,
+                budget=vote_budget,
+                ctx=insights_ctx,
+                reserve=_scale_ladder_reserve(),
+                question=q,
+                warehouse=lake,
+                dialect=dialect,
+                grantable=set(allowed),
+                space_id=space_id,
+                session_id=session_id,
+                ontology=onto,
+                attempts=loop_attempts,
+                check=lambda sql: validate_compiled_sql(
+                    sql, grantable=set(allowed), warehouse=lake, dialect=dialect
+                ),
+                submit=lambda sql, payload: _submit_validated(
+                    sql,
+                    question=q,
+                    space_id=space_id,
+                    session_id=session_id,
+                    submit=submit,
+                    ledger_append=ledger_append,
+                    notes=(),
+                    plan_source=PLAN_SOURCE_OTHER,
+                    coverage=coverage_from_sql_path(sql=sql),
+                    warehouse=lake,
+                    grantable=set(allowed),
+                    served_route=_sql_route(payload if isinstance(payload, dict) else None),
+                ),
+            )
+        )
 
     def _stamp(env: dict[str, Any] | None) -> dict[str, Any] | None:
         env = with_setup_fields(env, setup_src)
@@ -2277,6 +3725,7 @@ def maybe_generative_ask(
         stamped = with_served_attribution(env, setup_src)
         if not isinstance(stamped, dict):
             return stamped
+        note_rungs(loop_attempts)
         if loop_attempts:
             stamped["loop"] = list(loop_attempts)
         apply_sql_credit(stamped, setup_src, loop_attempts, dialect=dialect)
@@ -2295,6 +3744,16 @@ def maybe_generative_ask(
             stamped["ontology_provenance"] = dict(prov)
         return freeze_route(stamped)
 
+    def _after_miss() -> dict[str, Any] | None:
+        from dms_executor.ask_ladder import current_climb
+
+        session = current_climb()
+        if session is not None:
+            served = session.finish_miss()
+            if isinstance(served, dict) and served.get("abstained") is not True:
+                return _stamp(served)
+        return _stamp(None)
+
     if held_preview is not None:
         return _stamp(with_plan_origin(held_preview, PLAN_ORIGIN_ONTOLOGY_COMPILE))
 
@@ -2308,12 +3767,73 @@ def maybe_generative_ask(
             )
         )
 
+    from dms_executor.reply_hygiene import (
+        Recovered,
+        generate_reply,
+        reply_hygiene_enabled,
+        transport_code,
+    )
+
+    _stop = insights_budget_stop(payload if isinstance(payload, dict) else None)
+    if (
+        not (_stop and _scale_miss_on())
+        and reply_hygiene_enabled()
+        and transport_code(payload if isinstance(payload, dict) else None, reason=_stop)
+    ):
+
+        def _next_payload(hint: str | None) -> dict[str, Any] | None:
+            if compute is None:
+                return None
+            ctx: dict[str, Any] = {
+                "sql_vote_prompt": q + "\n\nGranted schema:\n" + "\n".join(sorted(allowed)),
+                "question": q,
+            }
+            if hint:
+                ctx["route_hint"] = hint
+            got = compute(ctx)
+            return got if isinstance(got, dict) else None
+
+        cleaned = generate_reply(
+            payload if isinstance(payload, dict) else None,
+            question=q,
+            space_id=space_id,
+            session_id=session_id,
+            reason=_stop,
+            call=_next_payload if compute is not None else None,
+        )
+        if isinstance(cleaned, Recovered):
+            payload = cleaned.payload
+        elif cleaned is not None:
+            return _stamp(cleaned)
+
     kind = parse_compute_plan(payload)
     source = plan_source_from_payload(payload)
     origin = plan_origin_from_payload(payload)
     budget_stop = insights_budget_stop(payload if isinstance(payload, dict) else None)
+
     if budget_stop:
         # Before ranking/multi-grain: a timeout or cap stop never compiles a plan.
+        # Flag on: a partial or an ask-back. Never the timeout abstain.
+        if _scale_miss_on():
+            from dms_executor.scale_miss import budget_stop_envelope
+
+            return _stamp(
+                budget_stop_envelope(
+                    q,
+                    payload if isinstance(payload, dict) else None,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+            )
+        cleaned = generate_reply(
+            payload if isinstance(payload, dict) else None,
+            question=q,
+            space_id=space_id,
+            session_id=session_id,
+            reason=budget_stop,
+        )
+        if isinstance(cleaned, dict):
+            return _stamp(cleaned)
         return _stamp(
             _abstain(
                 q,
@@ -2324,6 +3844,14 @@ def maybe_generative_ask(
                 stage="insights_budget",
             )
         )
+    cleaned = generate_reply(
+        payload if isinstance(payload, dict) else None,
+        question=q,
+        space_id=space_id,
+        session_id=session_id,
+    )
+    if isinstance(cleaned, dict):
+        return _stamp(cleaned)
     if (
         isinstance(payload, dict)
         and insights_fail_reason(payload) == INSIGHTS_FAIL_AI_ERROR
@@ -2355,6 +3883,7 @@ def maybe_generative_ask(
                     ledger_append=ledger_append,
                     attempts=loop_attempts,
                     budget=vote_budget,
+                    grounded=grounded,
                 )
             )
         return _stamp(
@@ -2426,11 +3955,16 @@ def maybe_generative_ask(
                     ledger_append=ledger_append,
                     attempts=loop_attempts,
                     budget=vote_budget,
+                    grounded=grounded,
                 )
             )
     ranked_slots: dict[str, Any] | None = None
     if kind in {"miss", "sql"}:
         ranked_slots = ontology_plan_from_ranking(q, payload, onto=onto, ctx=ctx)
+    if kind == "miss" and _rules_off() and ranked_slots is not None:
+        # Insights returned no SQL. Ranking would compile from the question.
+        # That compiler does not serve while DMS_RULES_OFF is on.
+        return _stamp(_rules_off_hold(q, space_id=space_id, session_id=session_id))
     if kind == "miss" and ranked_slots is not None:
         payload = {**(payload if isinstance(payload, dict) else {}), **ranked_slots}
         kind = parse_compute_plan(payload)
@@ -2442,6 +3976,8 @@ def maybe_generative_ask(
         # compile it. Named ABSTAIN — do not bind_plan or Cortex.ask a guess.
         gap = ranking_missing_metric_gap(q, payload, onto=onto)
         if gap:
+            if measure_from_schema_enabled() and handoff_head(gap):
+                return _stamp(_schema_gap(gap))
             return _stamp(
                 _abstain(
                     q,
@@ -2476,6 +4012,44 @@ def maybe_generative_ask(
                     question=q,
                 )
             )
+    def _ai_budget() -> AskCallBudget:
+        nonlocal vote_budget
+        if vote_budget is None:
+            vote_budget = AskCallBudget()
+        return vote_budget
+
+    def _handoff(refused: _CompileRefused) -> dict[str, Any]:
+        budget = _ai_budget()
+        body = payload if isinstance(payload, dict) else None
+        has_sql = bool(
+            body and (query_sql_from_payload(body) or insights_query_sql(body))
+        )
+        # A charged opening call that returned a plan is not the SQL reading.
+        # Give that slot back so generate plus the second reading fit the cap.
+        if not has_sql and budget.used > 0:
+            budget.used -= 1
+        return _hand_compile_to_ai(
+            question=q,
+            ctx=insights_ctx,
+            payload=payload if isinstance(payload, dict) else None,
+            rejected_sql=refused.sql,
+            reason=refused.reason,
+            compute=compute,
+            warehouse=lake,
+            dialect=dialect,
+            grantable=allowed,
+            declared=declared,
+            declared_violations=declared_violations,
+            space_onto=space_onto,
+            space_id=space_id,
+            session_id=session_id,
+            submit=submit,
+            ledger_append=ledger_append,
+            attempts=loop_attempts,
+            budget=budget,
+            grounded=grounded,
+        )
+
     multi_env = _try_multi_grain_envelope(
         q,
         onto=onto,
@@ -2487,11 +4061,50 @@ def maybe_generative_ask(
         submit=submit,
         ledger_append=ledger_append,
         dialect=dialect,
+        space_onto=space_onto,
+        declared=declared,
+        declared_violations=declared_violations,
+        grounded=grounded,
+        embedder=embedder,
     )
+    if isinstance(multi_env, _CompileRefused):
+        if multi_env.reason in _HONOUR_REASONS:
+            return _stamp(_handoff(multi_env))
+        held_refusal = multi_env
+        multi_env = None
+    if isinstance(multi_env, SchemaGap):
+        return _stamp(_schema_gap(multi_env.reason))
     if multi_env is not None:
         # DMS's own multi-grain compile is served. Any model SQL in the
         # payload never ran, so its generate origin and model do not apply.
         return _stamp(with_plan_origin(multi_env, PLAN_ORIGIN_ONTOLOGY_COMPILE))
+    if kind == "sql" and held_refusal is not None and isinstance(payload, dict):
+        # The compile candidate failed the checker. Run the model SQL through
+        # the same extract loop (check, execute, repair, escalate).
+        sql_budget = _ai_budget()
+        if sql_budget.used == 0:
+            sql_budget.take()
+        return _stamp(
+            _run_extract_loop(
+                question=q,
+                ctx=insights_ctx,
+                payload=payload,
+                compute=compute,
+                warehouse=lake,
+                dialect=dialect,
+                grantable=allowed,
+                declared=declared,
+                declared_violations=declared_violations,
+                space_onto=space_onto,
+                space_id=space_id,
+                session_id=session_id,
+                submit=submit,
+                ledger_append=ledger_append,
+                attempts=loop_attempts,
+                budget=sql_budget,
+                grounded=grounded,
+            )
+        )
     if kind == "sql":
         sql = query_sql_from_payload(payload)
         if source == PLAN_SOURCE_OTHER:
@@ -2556,6 +4169,19 @@ def maybe_generative_ask(
         if broken:
             # The lake's declared ontology says this join is not safe (an
             # orphan FK misattributes or drops rows). SQL is no exemption.
+            # A steward threshold above the measured ratio reconfirms instead.
+            if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1":
+                from dms_executor.join_repair import orphan_reconfirm
+
+                held_orphans = orphan_reconfirm(
+                    broken,
+                    declared,
+                    question=q,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+                if held_orphans is not None:
+                    return _stamp(held_orphans)
             return _stamp(
                 _abstain(
                     q,
@@ -2575,6 +4201,7 @@ def maybe_generative_ask(
                 )
             )
         join_why: str | None = None
+        cols: dict[str, set[str]] | None = None
         # The join rule is the named refusal. An EXPLAIN or grant miss must
         # not hide it behind a generic validate reason.
         if space_onto is not None:
@@ -2586,20 +4213,63 @@ def maybe_generative_ask(
                 join_why = unverified_join_reason(
                     sql, space_onto, declared_violations, columns_of=cols
                 )
+        elif (
+            not why
+            and schema_context_enabled()
+            and _no_ontology_file_join(sql, dialect)
+        ):
+            # Granted file join, no stored ontology. Confirm the keys and
+            # the SQL. Do not serve the number and do not abstain.
+            return _stamp(
+                _join_confirm_envelope(
+                    question=q,
+                    sql=sql,
+                    grantable=allowed,
+                    warehouse=lake,
+                    dialect=dialect,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+            )
         if join_why:
             # No guessed joins: on a Space with a derived ontology, generated
             # SQL may join two relations only over a link the source declared
             # and verify() measured. A confident join on anything else is the
             # plausible wrong number this layer exists to refuse.
-            return _stamp(
-                _abstain(
-                    q,
+            # Flag on, four fixable shapes get one repair, then the same gates.
+            if os.environ.get("DMS_JOIN_DECLARED_FK", "0").strip() == "1":
+                from dms_executor.join_repair import resolve_join_repair
+
+                decided = resolve_join_repair(
                     join_why,
+                    sql,
+                    question=q,
+                    space_onto=space_onto,
+                    violations=declared_violations,
+                    warehouse=lake,
+                    grantable=set(allowed),
+                    dialect=dialect,
                     space_id=space_id,
                     session_id=session_id,
-                    plan_source=source,
+                    columns_of=cols,
                 )
-            )
+                if isinstance(decided, dict):
+                    return _stamp(decided)
+                if isinstance(decided, str):
+                    sql = decided
+                    join_why = None
+                    why = None
+            if join_why:
+                return _stamp(
+                    _abstain(
+                        q,
+                        join_why,
+                        space_id=space_id,
+                        session_id=session_id,
+                        plan_source=source,
+                        sql=sql,
+                    )
+                )
         if why:
             shown = customer_grant_reason(why)
             cited = (
@@ -2646,6 +4316,34 @@ def maybe_generative_ask(
                 f"{NOTE_FALLBACK_VALIDATE_PREFIX}{why}",
             ]
         else:
+            if (
+                os.environ.get("DMS_ONTO_GAP_PROPOSE", "0").strip() == "1"
+                and os.environ.get("DMS_ONTO_PG", "0").strip() == "1"
+            ):
+                from dms_executor.onto_gap import undeclared_aggregate_reason
+
+                undeclared = undeclared_aggregate_reason(sql, onto)
+                if undeclared:
+                    return _stamp(
+                        _abstain(
+                            q,
+                            undeclared,
+                            space_id=space_id,
+                            session_id=session_id,
+                            plan_source=source,
+                            sql=sql,
+                        )
+                    )
+            if grounded:
+                blocked = mismatch_envelope(
+                    sql,
+                    grounded,
+                    question=q,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+                if blocked is not None:
+                    return _stamp(blocked)
             sql_route = _sql_route(payload if isinstance(payload, dict) else None)
             return _stamp(
                 _submit_validated(
@@ -2696,14 +4394,26 @@ def maybe_generative_ask(
                         plan_source=source if source != PLAN_SOURCE_BIND else PLAN_SOURCE_OTHER,
                     )
                 )
-            return _stamp(None)
+            if held_refusal is not None:
+                return _stamp(_handoff(held_refusal))
+            return _after_miss()
         if not bind_on_miss:
-            return _stamp(None)
-        payload = bind_plan(q, ctx)
+            if held_refusal is not None:
+                return _stamp(_handoff(held_refusal))
+            return _after_miss()
+        payload = bind_plan(q, ctx, ontology=onto, embedder=embedder)
         kind = parse_compute_plan(payload)
         source = PLAN_SOURCE_BIND
         origin = ""
         if kind == "unsure":
+            code = ""
+            if isinstance(payload, dict):
+                code = str(payload.get("reason_code") or "")
+            blocked = reconfirm_for_reason(
+                code, question=q, space_id=space_id, session_id=session_id
+            )
+            if blocked is not None:
+                return _stamp(blocked)
             return _stamp(
                 _abstain(
                     q, "retrieve bind abstained (unsure)",
@@ -2736,10 +4446,20 @@ def maybe_generative_ask(
             )
         )
     raw_plan = payload.get("query_plan")
-    gap = unhonored_qualifier_reason(
-        q, plan=raw_plan if isinstance(raw_plan, dict) else None
-    )
+    plan_body = raw_plan if isinstance(raw_plan, dict) else None
+    plan_notes: tuple[str, ...] = ()
+    if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+        from dms_executor.qualifier_ai import NOTE_KINDS, is_candidate_note
+
+        full = unhonored_qualifier_reason(q, plan=plan_body)
+        gap = unhonored_qualifier_reason(q, plan=plan_body, skip_kinds=NOTE_KINDS)
+        if is_candidate_note(full):
+            plan_notes = (str(full),)
+    else:
+        gap = unhonored_qualifier_reason(q, plan=plan_body)
     if gap:
+        if measure_from_schema_enabled() and str(gap).startswith("unhonored_qualifier"):
+            return _stamp(_schema_gap(gap))
         return _stamp(
             _abstain(
                 q,
@@ -2803,8 +4523,16 @@ def maybe_generative_ask(
                 )
             )
 
-    ungrounded = _ungrounded_measure(q, plan.measure, onto)
+    honour_block = _compile_blocked()
+    if honour_block is not None:
+        return _stamp(_handoff(honour_block))
+    ungrounded = _ungrounded_measure(q, plan.measure, onto, embedder=embedder)
     if ungrounded:
+        blocked = reconfirm_for_reason(
+            ungrounded, question=q, space_id=space_id, session_id=session_id
+        )
+        if blocked is not None:
+            return _stamp(blocked)
         return _stamp(
             _abstain(
                 q,
@@ -2817,9 +4545,12 @@ def maybe_generative_ask(
         )
     compiled = _compile_maybe_unverified(onto, plan)
     if isinstance(compiled, Refusal):
+        reason = f"{compiled.reason}: {compiled.detail}"
+        if measure_from_schema_enabled() and handoff_head(reason):
+            return _stamp(_schema_gap(reason))
         return _stamp(
             _abstain(
-                q, f"{compiled.reason}: {compiled.detail}",
+                q, reason,
                 space_id=space_id, session_id=session_id, plan_source=source,
             )
         )
@@ -2879,23 +4610,204 @@ def maybe_generative_ask(
             if NOTE_INSIGHTS_RANKING in trail_notes
             else PLAN_ORIGIN_GENERATE_SQL
         )
-    return _stamp(
-        _submit_validated(
-            compiled.sql,
-            question=q,
+    checker_why = ai_lane_sql_check(
+        compiled.sql,
+        question=q,
+        grantable=allowed,
+        warehouse=lake,
+        dialect=dialect,
+        space_id=space_id,
+        session_id=session_id,
+        space_onto=space_onto,
+        declared=declared,
+        declared_violations=declared_violations,
+        grounded=grounded,
+    )
+    if checker_why:
+        if _checker_is_direct(checker_why):
+            return _stamp(
+                _abstain(
+                    q,
+                    checker_why,
+                    space_id=space_id,
+                    session_id=session_id,
+                    plan_source=source,
+                    sql=compiled.sql,
+                )
+            )
+        return _stamp(_handoff(_CompileRefused(reason=checker_why, sql=compiled.sql)))
+    served = _commit_compile(
+        compiled.sql,
+        question=q,
+        onto=onto,
+        dialect=dialect,
+        space_id=space_id,
+        session_id=session_id,
+        submit=submit,
+        ledger_append=ledger_append,
+        notes=tuple([*compiled.notes, *trail_notes]),
+        plan_source=source,
+        keep_gt=plan.keep_gt,
+        measure=plan.measure,
+        coverage=compiled.coverage,
+        where_paths=compiled.where_paths,
+        warehouse=lake,
+        grantable=allowed,
+        plan_origin=origin,
+        served_route=ROUTE_COMPILE,
+        qualifier_notes=plan_notes,
+    )
+    if isinstance(served, _CompileRefused):
+        return _stamp(_handoff(served))
+    return _stamp(served)
+
+
+def _climb_after_silent_verdict(
+    question: str,
+    *,
+    compute: Callable[[dict[str, Any]], dict[str, Any] | None],
+    submit: Callable[[str], Any] | None,
+    ledger_append: Callable[[dict[str, Any]], Any] | None,
+    warehouse: Path | None,
+    dialect: str,
+    grantable: set[str],
+    ontology: Any,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """No understand verdict. Climb repair, context, plan, then escalate.
+
+    The last rung sends route_hint escalate. OpenVault picks the model.
+    Every rung empty is a reconfirm from build_abstain. No phrase checker.
+    """
+    from dms_executor.ask_ladder import ClimbSession, bind_climb, is_direct_abstain
+    from dms_executor.sql_loop import AskCallBudget
+
+    code = "no_sql"
+    notes: tuple[str, ...] = ()
+    served: dict[str, Any] | None = None
+    if submit is not None and ledger_append is not None:
+        attempts: list[dict[str, Any]] = []
+        session = ClimbSession(
+            compute=compute,
+            budget=AskCallBudget(),
+            ctx={},
+            question=question,
+            warehouse=warehouse,
+            dialect=dialect,
+            grantable=set(grantable),
             space_id=space_id,
             session_id=session_id,
-            submit=submit,
-            ledger_append=ledger_append,
-            notes=tuple([*compiled.notes, *trail_notes]),
-            plan_source=source,
-            keep_gt=plan.keep_gt,
-            measure=plan.measure,
-            coverage=compiled.coverage,
-            where_paths=compiled.where_paths,
-            warehouse=lake,
-            grantable=allowed,
-            plan_origin=origin,
-            served_route=ROUTE_COMPILE,
+            ontology=ontology,
+            attempts=attempts,
+            check=lambda sql: validate_compiled_sql(
+                sql,
+                grantable=set(grantable),
+                warehouse=warehouse,
+                dialect=dialect,
+            ),
+            submit=lambda sql, payload: _submit_validated(
+                sql,
+                question=question,
+                space_id=space_id,
+                session_id=session_id,
+                submit=submit,
+                ledger_append=ledger_append,
+                notes=(),
+                plan_source=PLAN_SOURCE_OTHER,
+                coverage=coverage_from_sql_path(sql=sql),
+                warehouse=warehouse,
+                grantable=set(grantable),
+                served_route=_sql_route(payload if isinstance(payload, dict) else None),
+            ),
+            reserve=False,
         )
+        bind_climb(session)
+        served = session.finish_miss()
+        code = session.exhausted_reason("no_sql")
+        notes = session.notes()
+    if isinstance(served, dict) and served.get("abstained") is not True:
+        return served
+    env = build_abstain(
+        reason=code,
+        ticket_reason=code,
+        abstain_reason=code,
+        question=question,
+        stage="generative",
+        answer_id="ans_gen01_abstain",
+        text=customer_abstain_text(code),
+        rows=[],
+        sql_used=None,
+        assumptions=[f"GEN-01: {code}", *notes],
+        as_of=_as_of(),
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="generated",
     )
+    if not is_direct_abstain(code):
+        env["reconfirm"] = {
+            "reason_code": code,
+            "reason_text": str(env.get("text") or ""),
+            "suggested_question": "",
+        }
+    assert_envelope_valid(env)
+    return env
+
+
+def _qualifier_note_only(reason: str | None) -> bool:
+    """Flag on: this lexical reason is a note, so the rank compiler does not serve it."""
+    if os.environ.get("DMS_QUALIFIER_AI", "0").strip() != "1":
+        return False
+    from dms_executor.qualifier_ai import is_candidate_note
+
+    return is_candidate_note(reason)
+
+
+def maybe_generative_ask(
+    *args: Any, **kwargs: Any
+) -> dict[str, Any] | None:
+    """Bind the ask clock, then stamp ``timings`` on the envelope."""
+    from dms_core.control_plane.onto_data import use_ask_space
+
+    from dms_executor.ask_ladder import bind_climb, reset_climb
+    from dms_executor.scale_miss import bind_turn, reset_turn
+
+    raw_space = kwargs.get("space_id")
+    space_id = raw_space if isinstance(raw_space, str) else None
+    token = ensure_clock()
+    climb = bind_climb(None)
+    turn_token = bind_turn(None)
+    honour_tokens = _reset_honour_state()
+    repair_token = None
+    if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+        asked = kwargs.get("question")
+        if not isinstance(asked, str) and args:
+            asked = args[0]
+        compute = kwargs.get("compute")
+        if isinstance(asked, str) and callable(compute):
+            from dms_executor.qualifier_ai import (
+                bind_qualifier_repair,
+                repair_from_compute,
+            )
+
+            repair_token = bind_qualifier_repair(repair_from_compute(compute, asked))
+    schema_token = bind_session(
+        Session(kwargs.get("compute")) if measure_from_schema_enabled() else None
+    )
+    try:
+        with use_ask_space(space_id):
+            env = _maybe_generative_ask_impl(*args, **kwargs)
+        if isinstance(env, dict):
+            attach_timings(env)
+        return env
+    finally:
+        if repair_token is not None:
+            from dms_executor.qualifier_ai import reset_qualifier_repair
+
+            reset_qualifier_repair(repair_token)
+        _release_honour_state(honour_tokens)
+        reset_session(schema_token)
+        reset_turn(turn_token)
+        reset_climb(climb)
+        release_clock(token)

@@ -24,7 +24,7 @@ Install-time configuration, in `deploy/compose/.env` (gitignored; template `depl
 | `DMS_DB_PASSWORD` | **Required, no default.** `docker compose up` exits before creating anything without it (unset or empty). Letters, digits and `. _ ~ -` only (it is spliced into `DATABASE_URL`); `openssl rand -hex 24` works. Compose's `:?` rejects unset and empty but **accepts a one-space value**, so do not use one: `Start-DMSStack.ps1` treats empty and whitespace-only as absent, and compose itself is unchanged. Applied when the `dms_pg` volume is first created: changing it later does **not** change the password inside an existing volume (`ALTER USER`, or recreate the volume). A wrong password does not stop the API: by `dms_api/app.py` it falls back to in-memory Spaces, visible as `"backend":"memory"` on `/health`. |
 | `DMS_TLS_MODE` | Exactly `internal` (default) or `files`. The ui service's entry command refuses every other value, a glob such as `*` included, and exits before Caddy runs (the value is spliced into the Caddyfile's `import tls_<mode>`, and Caddy alone only warns about a glob that matches nothing). The Caddyfile also sets `local_certs`, so a site can never fall back to a public ACME CA. |
 | `DMS_TLS_DIR` | `files` mode: host directory holding `tls.crt` (leaf plus chain, PEM) and `tls.key` (PEM). Mounted read-only at `/etc/caddy/tls`. A missing or unreadable pair makes Caddy refuse to load. Keep it outside the repository; `.gitignore` also ignores `.p12 .pfx .jks .cer .cert` under `deploy/`, and everything in `deploy/compose/tls/`. |
-| `DMS_TLS_HOST` | The DNS name or IP clients use (default `localhost`). The certificate must carry it. |
+| `DMS_TLS_HOST` | The DNS name or IPv4 address clients use (default `localhost`). The certificate must carry it. Letters, digits, hyphens and dots only; any other value stops the `ui` service before Caddy starts. |
 | `DMS_BIND_ADDR` | Host address the one published port binds to. Default `0.0.0.0` (every interface, as before). Set `127.0.0.1` when a load balancer or IAP on the same host fronts the appliance, or one NIC's address to keep it off the others. |
 
 Why each key exists (hard rule 6: a new key needs a stated swap scenario). None is one of the five ports.
@@ -57,34 +57,26 @@ Not done here: HSTS, client certificates, rate limiting, per-user authentication
 
 ## Presets
 
-| File | Use |
-|------|-----|
-| `deploy/presets/local-appliance.yaml` | Single node / SME laptop |
-| `deploy/presets/company-server.yaml` | Shared server, replicas |
-| `deploy/presets/airgap.yaml` | No external LLM |
-| `deploy/presets/hpc-slurm.yaml` | Batch jobs via Slurm worker |
-
-Env companions: `*.env` next to presets where needed.
+Not shipped. This repository has no `deploy/presets/` directory. Do not install
+from `deploy/presets/local-appliance.yaml`, `company-server.yaml`, `airgap.yaml`,
+or `hpc-slurm.yaml`. The compose file in `deploy/compose/` is the install that
+exists today. Upgrade and rollback: `docs/fde/UPGRADE.md`.
 
 ## Company server (Helm)
 
-```bash
-helm upgrade --install dms deploy/helm/dms \
-  -f deploy/presets/company-server.yaml \
-  -n dms --create-namespace
-```
-
-Ingress terminates TLS; API/web Deployments; Postgres (or external DSN); lake PVC or MinIO.
+Not shipped. This repository has no `deploy/helm/dms` chart. There is no
+`helm upgrade --install` path. Use the compose appliance above until a chart
+is added.
 
 ## Load balancer
 
-- Compose: **Caddy** on `:8080`, TLS only → Studio from `apps/ui/dist`; `/health`, `/v1/*` and `/api/*` to api `:8080` (see "Appliance (Compose)" above)  
-- K8s: Ingress controller (+ cloud LB / MetalLB)
+- Compose: **Caddy** on `:8080`, TLS only → Studio from `apps/ui/dist`; `/health`, `/v1/*` and `/api/*` to api `:8080` (see "Appliance (Compose)" above)
+- A Kubernetes ingress is not shipped. There is no chart in this repository.
 
 ## Slurm
 
-Only with `hpc-slurm` preset. Worker submits ingest/pipeline batch jobs. Web/API stay on K8s or Compose — Slurm is **not** the HTTP control plane.
+Not shipped. There is no `hpc-slurm` preset in this repository. Slurm is not the HTTP control plane.
 
 ## External deps
 
-Set `CORTEX_URL` and `OPENVAULT_URL` to reachable siblings. Charts do not embed Cortex/OpenVault images by default.
+Set `CORTEX_URL` and `OPENVAULT_URL` to reachable siblings. The compose file does not embed Cortex or OpenVault images.

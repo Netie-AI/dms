@@ -2,8 +2,12 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/Badge";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
-import { AbstainNote, AnswerDetails, ServedModelLine } from "@/components/answerStamp";
+import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
 import { SimpleChart } from "@/components/SimpleChart";
+import { AccessCard } from "@/components/AccessCard";
+import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
+import { readAccess, readClarify, serverSpaceIds, switchableSpaces } from "@/components/studio/abstainReason";
+import { CreateDocsPanel, seedFromEnvelope, type CreateDocsSeed } from "@/components/studio/CreateDocsPanel";
 import { ResultView } from "@/components/studio/ResultView";
 import { useApp } from "@/context/AppContext";
 import {
@@ -20,15 +24,17 @@ import {
   type BiTarget,
 } from "@/lib/biExport";
 import { COPILOT_PROMPTS, copilotClipboard, copyText } from "@/lib/copilotPrompts";
-import { postAskConfirm } from "@/lib/api";
+import { describeApiError, postAskConfirm, postClarifyPick } from "@/lib/api";
+import { downloadDocx, downloadPptx, downloadXlsx } from "@/lib/officeExport";
 import {
   csvDownloadName,
   isSummaryExport,
   rowsToCsv,
   xlsxDownloadName,
 } from "@/lib/rowsToCsv";
+import { plainReceiptWhy, visibleReason } from "@/lib/reasonCopy";
 import { splitInsights } from "@/lib/splitInsights";
-import type { AnswerEnvelope, BadgeKind } from "@/lib/types";
+import type { AnswerEnvelope, BadgeKind, ClarifyReading, GrantedSpace } from "@/lib/types";
 
 const EXCLUSION_YES_RE = /^Yes — exclude\b/i;
 const EXCLUSION_NO_RE = /^No — show\b|without excluding/i;
@@ -151,14 +157,34 @@ function reconfirmCard(envelope: AnswerEnvelope): {
   const reasonText = typeof offer.reason_text === "string" ? offer.reason_text.trim() : "";
   return {
     token: offer.token,
-    reason: reasonText || offer.reason_code,
+    reason: visibleReason(reasonText, offer.reason_code),
     suggestion,
     definition,
   };
 }
 
-export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
-  const { selectValue, setSourcePanelOpen, ask, suggestions, productMode } = useApp();
+export function AnswerMessage({
+  envelope,
+  question,
+  seeds,
+}: {
+  envelope: AnswerEnvelope;
+  question?: string;
+  seeds?: CreateDocsSeed[];
+}) {
+  const {
+    selectValue,
+    setSourcePanelOpen,
+    ask,
+    suggestions,
+    productMode,
+    role,
+    activeSpaceId,
+    setActiveSpaceId,
+    sessionId,
+    spaces,
+    spacesFromApi,
+  } = useApp();
   const [follow, setFollow] = useState<AnswerEnvelope | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
@@ -171,15 +197,20 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const [shareNote, setShareNote] = useState<string | null>(null);
   const [exportErr, setExportErr] = useState<string | null>(null);
+  const [showApp, setShowApp] = useState(false);
   const [biPanel, setBiPanel] = useState<BiExportResponse | null>(null);
   const [biFocus, setBiFocus] = useState<BiTarget | null>(null);
   const [biNote, setBiNote] = useState<string | null>(null);
   const [checkNote, setCheckNote] = useState<string | null>(null);
   const [confirmLeft, setConfirmLeft] = useState<number | null>(null);
+  const [cardBusy, setCardBusy] = useState(false);
+  const [cardError, setCardError] = useState<string | null>(null);
   const confirmFired = useRef(false);
   useEffect(() => {
     setFollow(null);
     setConfirmError(null);
+    setCardError(null);
+    setCardBusy(false);
   }, [envelope]);
 
   const rows = envelope.rows ?? [];
@@ -257,6 +288,10 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
   async function downloadRowsXlsx() {
     setExportErr(null);
     const exportRows = await rowsForExport();
+    if (!exportRows.length) {
+      setExportErr("This answer has no rows to export.");
+      return;
+    }
     const res = await fetch("/api/v1/chat/export.xlsx", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -265,7 +300,8 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
       }),
     });
     if (!res.ok) {
-      setExportErr(await res.text());
+      downloadXlsx(exportRows, xlsxDownloadName(envelope.answer_id));
+      setExportErr(`${describeApiError(await res.text())} Saved the rows on screen instead.`);
       return;
     }
     const blob = await res.blob();
@@ -340,6 +376,37 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
   }
 
   const offer = reconfirmCard(envelope);
+  const clarify = readClarify(envelope);
+  const access = readAccess(envelope);
+
+  async function pickReading(reading: ClarifyReading) {
+    if (!clarify || cardBusy) return;
+    setCardBusy(true);
+    setCardError(null);
+    try {
+      const next = await postClarifyPick(
+        clarifyPickBody(clarify, reading, {
+          question,
+          space_id: activeSpaceId,
+          session_id: sessionId,
+        }),
+      );
+      setFollow(next);
+    } catch {
+      setCardError("The reading did not run.");
+    } finally {
+      setCardBusy(false);
+    }
+  }
+
+  const memberIds = serverSpaceIds(spaces, spacesFromApi);
+
+  function switchSpace(space: GrantedSpace) {
+    if (!switchableSpaces([space], memberIds).length) return;
+    setActiveSpaceId(space.id);
+    const asked = (question ?? "").trim();
+    if (asked) void ask(asked);
+  }
 
   async function choose(yes: boolean) {
     if (!offer) return;
@@ -356,7 +423,7 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
   }
 
   if (follow) {
-    return <AnswerMessage envelope={follow} />;
+    return <AnswerMessage envelope={follow} question={question} seeds={seeds} />;
   }
 
   return (
@@ -371,7 +438,6 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
         >
           <Badge kind={envelope.badge} />
         </button>
-        <ServedModelLine envelope={envelope} />
         {(envelope.demo_fallback_used || envelope.ask_mode === "demo") && (
           <span className="border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-warn)]">
             {envelope.demo_fallback_used ? "fallback → demo" : "demo"}
@@ -402,6 +468,54 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
             Download Excel
           </button>
         ) : null}
+        <button
+          type="button"
+          data-testid="answer-word"
+          onClick={() => downloadDocx(envelope)}
+          className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        >
+          Download Word
+        </button>
+        <button
+          type="button"
+          data-testid="answer-slides"
+          onClick={() => downloadPptx(envelope)}
+          className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        >
+          Download slides
+        </button>
+        <button
+          type="button"
+          data-testid="answer-chart-button"
+          onClick={(event) => {
+            const chart = event.currentTarget.closest("article")?.querySelector("[data-answer-chart]");
+            if (chart instanceof HTMLElement) chart.scrollIntoView({ block: "nearest" });
+            else setExportErr("No chart. This answer has no rows to plot.");
+          }}
+          className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        >
+          Chart
+        </button>
+        <button
+          type="button"
+          data-testid="answer-insights-button"
+          onClick={(event) => {
+            const block = event.currentTarget.closest("article")?.querySelector("[data-answer-insights]");
+            if (block instanceof HTMLElement) block.scrollIntoView({ block: "nearest" });
+            else setExportErr("No insights on this answer.");
+          }}
+          className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        >
+          Insights
+        </button>
+        <button
+          type="button"
+          data-testid="answer-create-app"
+          onClick={() => setShowApp((open) => !open)}
+          className="text-xs text-[var(--color-ink-muted)] underline-offset-2 hover:underline"
+        >
+          Create app
+        </button>
         {envelope.answer_id ? (
           <button
             type="button"
@@ -485,7 +599,21 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
           </a>
         )}
       </div>
+      <CreateDocsPanel
+        seeds={seeds && seeds.length > 0 ? seeds : [seedFromEnvelope(envelope, question)]}
+      />
       <AbstainNote envelope={envelope} />
+      {clarify ? (
+        <ClarifyCard block={clarify} busy={cardBusy} error={cardError} onPick={pickReading} />
+      ) : null}
+      {access ? (
+        <AccessCard
+          access={access}
+          busy={cardBusy}
+          serverSpaceIds={memberIds}
+          onSwitch={switchSpace}
+        />
+      ) : null}
       {showLayer && (
         <div className="mb-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5">
           <p className="text-sm font-medium text-[var(--color-ink)]">
@@ -538,13 +666,13 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
             Include / exclude / unsure
           </p>
           <p data-testid="audit-receipt-include" className="mt-1">
-            Include: {receipt.include}
+            Include: {plainReceiptWhy(receipt.include)}
           </p>
           <p data-testid="audit-receipt-exclude" className="mt-1">
-            Exclude: {receipt.exclude}
+            Exclude: {plainReceiptWhy(receipt.exclude)}
           </p>
           <p data-testid="audit-receipt-unsure" className="mt-1">
-            Unsure: {receipt.unsure}
+            Unsure: {plainReceiptWhy(receipt.unsure)}
           </p>
         </div>
       )}
@@ -552,7 +680,7 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
         {renderWithValues(prose, envelope.values, selectValue)}
       </p>
       {insights.length > 0 && (
-        <div className="mt-3">
+        <div className="mt-3" data-answer-insights>
           <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
             Insights
           </p>
@@ -621,8 +749,22 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
         </div>
       )}
       {rows.length > 0 && <AnswerRowsTable rows={rows} />}
+      {showApp && (
+        <section data-testid="answer-app" className="mt-4 border border-[var(--color-line)] bg-[var(--color-paper)] p-3">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
+            App
+          </p>
+          <p className="mt-2 text-sm text-[var(--color-ink)]">{prose}</p>
+          {rows.length > 0 ? <AnswerRowsTable rows={rows} /> : (
+            <p className="mt-2 text-xs text-[var(--color-ink-muted)]">This answer has no rows to show in the app.</p>
+          )}
+          {envelope.chart && rows.length > 0 ? <SimpleChart chart={envelope.chart} rows={rows} /> : null}
+        </section>
+      )}
       {envelope.chart && rows.length > 0 && (
-        <SimpleChart chart={envelope.chart} rows={rows} />
+        <div data-answer-chart>
+          <SimpleChart chart={envelope.chart} rows={rows} />
+        </div>
       )}
       {showCopilot && rows.length > 0 && (
         <div className="mt-4 border border-[var(--color-line)] bg-[var(--color-paper)] p-3">
@@ -776,7 +918,7 @@ export function AnswerMessage({ envelope }: { envelope: AnswerEnvelope }) {
         </div>
       ) : null}
       <AnswerDetails envelope={envelope}>
-        <ResultView envelope={envelope} />
+        <ResultView envelope={envelope} question={question} spaceId={activeSpaceId} role={role} />
       </AnswerDetails>
     </article>
   );

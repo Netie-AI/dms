@@ -59,12 +59,11 @@ def pipeline_failure_jsonl_path() -> Path:
 
 
 def _parsed(text: str) -> list[Any]:
-    from sqlglot import parse
-
     from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.sql_parse import parse_cached
 
     try:
-        return [tree for tree in parse(text, read=SERVING_DIALECT) if tree is not None]
+        return [tree for tree in parse_cached(text, SERVING_DIALECT) if tree is not None]
     except Exception:
         return []
 
@@ -310,11 +309,15 @@ def complete_with_model(cortex: Any, prompt: str) -> str:
     """One completion. Not ``compute_insights``: that is the answer ladder.
 
     A missing completer writes nothing. No fill-in question. When this ask
-    has already used the generate cap, this does not call again.
+    has already used the generate cap, this does not call again, unless
+    ``DMS_DEADLINE_ASKBACK`` is on and only the reserve remains.
     """
+    from cortex_client.ask_clock import askback_window_open
     from cortex_client.compute import insights_call_cap, recorded_model_calls
 
-    if recorded_model_calls() >= insights_call_cap():
+    # The cap saves a generate for the answer. Inside the reserved window the
+    # answer is already uncertified, so the existing suggestion call may run.
+    if recorded_model_calls() >= insights_call_cap() and not askback_window_open():
         return ""
     fn = getattr(cortex, "complete", None)
     if not callable(fn):
@@ -380,6 +383,89 @@ def park_def_validate_hold(
             _HOLDS.pop(next(iter(_HOLDS)))
         _HOLDS[hold_id] = payload
     block["hold_id"] = hold_id
+
+
+def park_join_confirm(
+    env: dict[str, Any],
+    *,
+    sql: str,
+    grantable: set[str],
+    links: list[dict[str, str]],
+) -> None:
+    """Remember a granted join until Yes. Rows stay out. The link is not approved."""
+    block = env.get("reconfirm")
+    if not isinstance(block, dict):
+        return
+    statement = str(sql or "").strip()
+    definition = block.get("definition")
+    if not statement or not isinstance(definition, str) or not definition.strip():
+        return
+    from dms_core.ids import mint_id
+
+    hold_id = mint_id("hld")
+    payload = {
+        "sql": statement,
+        "grantable": sorted({str(name) for name in grantable if str(name).strip()}),
+        "definition": definition.strip(),
+        "reason_code": "join_unconfirmed",
+        "join_confirm": True,
+        "links": [dict(item) for item in links if isinstance(item, dict)],
+    }
+    with _LOCK:
+        if len(_HOLDS) >= _HOLD_CAP:
+            _HOLDS.pop(next(iter(_HOLDS)))
+        _HOLDS[hold_id] = payload
+    block["hold_id"] = hold_id
+
+
+def file_proposed_join(pending: dict[str, Any]) -> bool:
+    """Store the confirmed keys as a proposed link. Yes does not approve it.
+
+    No keys means there is nothing to file, which is success. A store
+    failure returns False and leaves the answer in place.
+    """
+    raw = pending.get("links")
+    if not isinstance(raw, list) or not raw:
+        return True
+    rows: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        left_table = str(item.get("left_table") or "")
+        left_column = str(item.get("left_column") or "")
+        right_table = str(item.get("right_table") or "")
+        right_column = str(item.get("right_column") or "")
+        if left_table and left_column and right_table and right_column:
+            rows.append(
+                {
+                    "left_table": left_table,
+                    "left_column": left_column,
+                    "right_table": right_table,
+                    "right_column": right_column,
+                }
+            )
+    if not rows:
+        return True
+    try:
+        from dms_core.control_plane.onto_data import store_proposal
+
+        stored = store_proposal(
+            {
+                "status": "proposed",
+                "served": False,
+                "source": "join_confirm",
+                "joins": rows,
+            },
+            created_by="eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+            space_id=pending.get("space_id") if isinstance(pending.get("space_id"), str) else None,
+        )
+    except Exception:
+        return False
+    items = stored.get("items") if isinstance(stored, dict) else None
+    return isinstance(items, list) and any(
+        isinstance(item, dict) and item.get("kind") == "link" and item.get("status") == "proposed"
+        for item in items
+    )
 
 
 def take_hold(hold_id: str) -> dict[str, Any] | None:
@@ -450,25 +536,81 @@ def apply_reconfirm(
     ontology: str,
     schema: str,
     complete: Complete,
+    reason_complete: Complete | None = None,
+    retry: Any = None,
 ) -> dict[str, Any]:
     """Attach ``reconfirm`` when the ladder did not check an answer."""
+
+    def _finish(out: dict[str, Any]) -> dict[str, Any]:
+        # Flag off does not import the gap module and does not touch ``out``.
+        if (
+            os.environ.get("DMS_ONTO_GAP_PROPOSE", "0").strip() != "1"
+            or os.environ.get("DMS_ONTO_PG", "0").strip() != "1"
+        ):
+            passed = out
+        else:
+            from dms_executor.onto_gap import note_reconfirm
+
+            note_reconfirm(
+                out,
+                question=question,
+                space_id=space_id,
+                session_id=session_id,
+            )
+            passed = out
+        from dms_executor.reply_hygiene import finish_reconfirm
+
+        return finish_reconfirm(
+            passed,
+            question=question,
+            schema=schema,
+            space_id=space_id,
+            session_id=session_id,
+            tables=tables,
+            complete=reason_complete,
+            ontology=ontology,
+            retry=retry,
+        )
+
     if not isinstance(env, dict):
         return env
+    # A closed specific ask-back has no Yes token. Flag off never sets the key.
+    if env.get("askback_specific") == "closed":
+        return _finish(env)
     direct = direct_abstain_reason(env, question)
     if direct is not None:
-        return _direct_envelope(env, question, direct)
+        return _finish(_direct_envelope(env, question, direct))
     if not _unchecked(env):
-        return env
+        return _finish(env)
     from dms_executor.abstain import _envelope_reason
 
     reason = _envelope_reason(env)
+    from dms_executor.reply_hygiene import reply_hygiene_enabled, transport_code, transport_envelope
+
+    code = transport_code(env, reason=reason)
+    if code is not None:
+        return _finish(
+            transport_envelope(
+                env,
+                code,
+                question=question,
+                space_id=space_id,
+                session_id=session_id,
+            )
+        )
     reason_text = str(env.get("text") or "").strip() or reason
     # The in-budget reading already named a question. Do not spend another call.
     suggested = _existing_suggestion(env)
-    if not suggested:
+    # Flag on: a dead suggestion is an ask-back, not this closest-question call.
+    if not suggested and not reply_hygiene_enabled():
+        from cortex_client.ask_clock import ask_lean_defer, note_skipped
         from cortex_client.compute import insights_call_cap, recorded_model_calls
 
-        if recorded_model_calls() >= insights_call_cap():
+        # The suggestion is not the answer. The second reading is not this call.
+        if ask_lean_defer():
+            note_skipped("reconfirm_suggestion")
+            suggested = ""
+        elif recorded_model_calls() >= insights_call_cap():
             suggested = ""
         else:
             try:
@@ -513,6 +655,22 @@ def apply_reconfirm(
         pending["grantable"] = list(hold["grantable"])
         pending["definition"] = hold["definition"]
         pending["reason_code"] = hold["reason_code"]
+        if hold.get("join_confirm") is True:
+            pending["join_confirm"] = True
+            raw_links = hold.get("links")
+            pending["links"] = list(raw_links) if isinstance(raw_links, list) else []
+    if isinstance(prior, dict) and prior.get("askback_specific") is True:
+        pending["askback_specific"] = True
+        pending["sql"] = str(prior.get("reading_sql") or "")
+        raw_grants = prior.get("grantable")
+        pending["grantable"] = (
+            [str(name) for name in raw_grants if str(name).strip()]
+            if isinstance(raw_grants, list)
+            else []
+        )
+        warehouse = prior.get("warehouse")
+        if isinstance(warehouse, str) and warehouse.strip():
+            pending["warehouse"] = warehouse.strip()
     token = _save_pending(pending)
     out = dict(env)
     block: dict[str, Any] = {
@@ -525,13 +683,19 @@ def apply_reconfirm(
         closest = prior.get("closest_question")
         if isinstance(closest, str) and closest.strip():
             block["closest_question"] = closest.strip()
+        if prior.get("askback_specific") is True:
+            readings = prior.get("readings")
+            if isinstance(readings, list):
+                block["readings"] = readings
+            block["askback_specific"] = True
+            block["question"] = question
     if definition:
         block["definition"] = definition
     out["reconfirm"] = block
     from cortex_client.compute import recorded_model_calls
 
     out["model_calls"] = recorded_model_calls()
-    return out
+    return _finish(out)
 
 
 def record_decline(
