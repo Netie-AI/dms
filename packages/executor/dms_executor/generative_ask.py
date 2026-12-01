@@ -3387,8 +3387,29 @@ def _maybe_generative_ask_impl(
             )
         return None
 
+    # ASKBACK-DIFF-01: with a model intent verdict the regex gates below do
+    # not decide (bypassed, not deleted; AMEND-F-TBD-19 Q2). No verdict keeps
+    # them. Forecast and what-if verdicts were answered in ask_loop already.
+    from dms_executor.askback_diff import is_vague, turn_verdict
+
+    verdict = turn_verdict(
+        question,
+        warehouse=Path(warehouse) if warehouse is not None else None,
+        grantable=grantable,
+    )
+    if verdict is not None:
+        if demo_gate and is_uncertified_paraphrase(q):
+            return _abstain(
+                q, "uncertified paraphrase: not a generative certify boundary",
+                space_id=space_id, session_id=session_id,
+            )
+        if is_vague(verdict):
+            return _abstain(
+                q, "question is too vague to ground: no measure or period can be read",
+                space_id=space_id, session_id=session_id,
+            )
     # DMS_RULES_OFF is the same skip: a question word must not decide.
-    if not clarify_on and not ladder_on and not _rules_off():
+    elif not clarify_on and not ladder_on and not _rules_off():
         held_phrase = _phrase_hold()
         if held_phrase is not None:
             return held_phrase

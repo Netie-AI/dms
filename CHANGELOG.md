@@ -16,6 +16,16 @@ Append-only. Never edited, only added to. Newest first.
 - **Why.** Lets one driver run the curated 52 and the FDE 90 with the same arms, repeats and budget.
 - **Tests (local, Windows).** `test_ablate.py` (4 new) and `test_foreign_armed.py`: 32 passed. ruff clean. No live run here.
 
+## 2026-12-02 - ASKBACK-DIFF-01: ask back only when the readings disagree (dms#654, F-TBD-66)
+
+- **Flag.** `DMS_ASKBACK_DIFF=1` (digit 1 only, default off), with `DMS_ASKBACK_SPECIFIC=1` for probed readings and `DMS_AI_INTENT=1` for the model verdict. Flag off is unchanged.
+- **Execution contrast.** `askback_diff.agreement` hashes each probed reading's result set (order- and alias-blind). Two or more readings with values and one hash are one answer: it is served through `validated_sql_reason` with the first reading's rows, badge L2_VALIDATED, assumption `askback_diff:agree`. Different hashes keep the pick card and say so. Empty or all-null probes are never agreement (CLAUDE.md rule 12) and keep the ask-back.
+- **Verdict over word rules.** With a verdict for the turn, its `kind` decides vague in `scale_miss.begin` and `generative_ask`; `vague_question`, `_phrase_hold`, the predictive word rule and the keyword routes are bypassed, not deleted (deletion waits on AMEND-F-TBD-19 Q2, EPIC-006). No verdict (flag off, model call failed): today's gates.
+- **Clarify context.** Under the flag the clarify schema slice is 24 tables / 12 columns / 8000 chars, with the tables the verdict names first. Flag off keeps 6/6/2000 in name order.
+- **AI_CLARIFY / SCALE_MISS.** Under the flag the probed ask-back is the one ask-back; `clarify_before_sql` stays off while SCALE-MISS generates first.
+- **Tests (local, Windows).** `tests/test_askback_diff_01.py` (10). Neighbours (askback pick/gate, bird askback specific, clarify, scale_miss, forecast intent): 87 passed. `test_deadline_askback_01::test_flag_off_deadline_envelope_matches_the_parent_exit` fails locally on this branch and on its base 2deffab3 alike (3 s deadline on this laptop); CI decides it. ruff clean, rule_inventory 165.
+- **Not verified.** No live run. Readings come from the model only; the union with clarify and sql_vote readings and a model-written "what differs" sentence are follow-ups.
+
 ## 2026-12-02 - MEASURE-ARMED-01 (part b): FDE pack on the armed path (#638, #647)
 
 - **What.** Scripts and tests only. `scripts/verify/foreign_armed.py --pack fde` runs the in-repo `fde_scenarios` 90 (80 answerable / 5 clarify / 5 refuse) through the real in-process ask path, the same way `grade52 --armed` does. It writes grade52's own artifacts (`grade52.armed.jsonl` with `{id, env, served, timings}`, and `grade52.json` with `cases[{id, bucket, abstain_code}]`), so `gate_cost join` and `ablate` read them unchanged.

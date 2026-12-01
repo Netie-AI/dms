@@ -319,7 +319,7 @@ def _understand_prompt(
         "missing is a list of slot names the question does not fix. "
         "Do not write SQL.\n"
         f"Ontology:\n{_ontology_slice(ontology)}\n"
-        f"Schema:\n{_schema_slice(warehouse, grantable)}\n"
+        f"Schema:\n{_schema_slice(warehouse, grantable, question=question)}\n"
         f"Examples:\n{_examples(question, space_id, warehouse, grantable, dialect, embedder)}"
     )
     return f"{body}\nQuestion:\n{question}"
@@ -567,9 +567,27 @@ def _ontology_slice(ontology: Any) -> str:
     return json.dumps({"measures": measures, "objects": objects}, sort_keys=True)[:2000]
 
 
-def _schema_slice(warehouse: Path | None, grantable: set[str]) -> str:
+def _schema_slice(
+    warehouse: Path | None, grantable: set[str], *, question: str | None = None
+) -> str:
+    """Granted tables and columns. Flag off: 6 x 6, name order, 2000 chars.
+
+    ``DMS_ASKBACK_DIFF=1`` widens it (askback_diff limits) and puts the tables
+    the intent verdict names first, so a wide Space is not cut alphabetically.
+    """
+    from dms_executor import askback_diff
+
     if warehouse is None or not Path(warehouse).is_file():
         return "{}"
+    n_tables, n_cols, n_chars = 6, 6, 2000
+    verdict: dict[str, Any] | None = None
+    if askback_diff.diff_enabled():
+        n_tables = askback_diff.CLARIFY_TABLES
+        n_cols = askback_diff.CLARIFY_COLUMNS
+        n_chars = askback_diff.CLARIFY_CHARS
+        from dms_executor.ask_intent import cached_verdict
+
+        verdict = cached_verdict(question)
     granted = {name.casefold() for name in grantable}
     try:
         from dms_executor.demo_warehouse import connect_serving
@@ -589,12 +607,13 @@ def _schema_slice(warehouse: Path | None, grantable: set[str]) -> str:
         if str(table).casefold() not in granted:
             continue
         cols = tables.setdefault(str(table), [])
-        if len(cols) < 6:
+        if len(cols) < n_cols:
             cols.append(str(column))
-        if len(tables) > 6 and len(cols) >= 6:
+        if verdict is None and len(tables) > n_tables and len(cols) >= n_cols:
             break
-    kept = [{"name": name, "columns": cols} for name, cols in sorted(tables.items())[:6]]
-    return json.dumps({"tables": kept}, sort_keys=True)[:2000]
+    order = askback_diff.clarify_table_order(tables, verdict)[:n_tables]
+    kept = [{"name": name, "columns": tables[name]} for name in order]
+    return json.dumps({"tables": kept}, sort_keys=True)[:n_chars]
 
 
 def _examples(

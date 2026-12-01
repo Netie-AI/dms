@@ -294,8 +294,25 @@ def specific_askback(
         env["askback_specific"] = "closed"
         env["generate_legs"] = legs
         return env
+    from dms_executor import askback_diff
+
+    contrast = askback_diff.agreement(runnable) if askback_diff.diff_enabled() else None
+    if contrast == askback_diff.AGREE:
+        served = _serve_agreed(
+            question,
+            runnable,
+            turn=turn,
+            space_id=space_id,
+            session_id=session_id,
+            as_of=as_of,
+        )
+        if served is not None:
+            served["generate_legs"] = legs
+            return served
     texts = [str(item["text"]) for item in runnable]
     text = "Which reading should I run? " + " | ".join(texts)
+    if contrast == askback_diff.DIFFER:
+        text = _DIFFER_TEXT + text
     env = build_abstain(
         reason=why,
         question=question,
@@ -329,7 +346,11 @@ def specific_askback(
             warehouse=str(warehouse) if isinstance(warehouse, Path) else "",
         )
         env["generate_legs"] = legs
+        if contrast is not None:
+            env["askback_diff"] = contrast
         return env
+    if contrast is not None:
+        env["askback_diff"] = contrast
     env["reconfirm"] = {
         "why": why,
         "reason_code": why,
@@ -345,6 +366,61 @@ def specific_askback(
     }
     env["askback_specific"] = "open"
     env["generate_legs"] = legs
+    return env
+
+
+_DIFFER_TEXT = "These readings give different results. "
+_AGREED_TEXT = "The readings I considered all return this same result."
+
+
+def _serve_agreed(
+    question: str,
+    runnable: list[dict[str, Any]],
+    *,
+    turn: Any,
+    space_id: str | None,
+    session_id: str | None,
+    as_of: str,
+) -> dict[str, Any] | None:
+    """ASKBACK-DIFF-01: readings that agree are one answer, served through the gate.
+
+    None (the caller shows the card) when the pre-execute gate refuses it.
+    """
+    from dms_executor import askback_diff
+    from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
+    from dms_executor.generative_ask import validated_sql_reason
+
+    warehouse = getattr(turn, "warehouse", None)
+    grantable = {str(name) for name in (getattr(turn, "grantable", None) or ()) if str(name)}
+    first = runnable[0]
+    sql = str(first["sql"])
+    try:
+        refused = validated_sql_reason(
+            sql, question=question, warehouse=warehouse, grantable=grantable
+        )
+    except Exception as exc:
+        if type(exc).__name__ in _RAISE:
+            raise
+        return None
+    if refused:
+        return None
+    env = build_answer_envelope(
+        answer_id="ans_askback_agreed",
+        text=_AGREED_TEXT,
+        badge="L2_VALIDATED",
+        abstained=False,
+        rows=list(first.get("rows") or []),
+        sql_used=sql,
+        assumptions=["askback_diff:agree", *[f"reading: {item['text']}" for item in runnable]],
+        as_of=as_of,
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="generated",
+        question=question,
+    )
+    assert_envelope_valid(env)
+    env["askback_diff"] = askback_diff.AGREE
     return env
 
 
