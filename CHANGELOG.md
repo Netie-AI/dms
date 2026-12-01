@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - TOTAL-GUARD-01 follow-up: a function the engine cannot bind fails closed; every multiplier pinned (#529, #531)
+
+- **Bug.** A scalar macro stored in the lake (`CREATE MACRO twice(x) AS unnest([x, x])`) is not in DuckDB's own catalog, so total_guard read it as a plain scalar. `SELECT SUM(n) FROM (SELECT n, twice(1) AS u FROM enrollments)` served 214 for a true 107 (lane D's unit probe on #714's head).
+- **Fix.** `_adds_rows` treats a function the in-memory engine cannot bind as row-adding: `repeated_input:unproven_function_under_aggregate`. Built-in macros over a row generator are read from the catalog to a fixpoint. A name the catalog omits (`unlist`) is bound once with no arguments before it is called unknown. No verdict changed over 2,127 SQL statements in tests, scripts and fixtures. Named cost: a lake macro that adds no rows abstains too.
+- **Tests.** `tests/test_total_guard_02_multipliers.py` posts `POST /v1/chat/ask` through the generate, extract-loop and contract doors for the 11 #529 row generators and the north-star list: range and generate_series in FROM and LATERAL, a VALUES cross join, a comma self-join, UNION ALL of one table, string_split / str_split / json_keys / list_transform / list_apply / a list comprehension fed to unnest, json_each and json_tree in FROM, and lake macros. Each asserts ABSTAIN, no rows or values, neither figure in the text, nothing submitted, and the guard's reason. On the contract door the grant gate refuses a FROM table function first, and that is asserted as such.
+
 ## 2026-12-02 - CLARIFY-ID-MASK-01: the PII masker no longer eats clarify ids or proposal pointers
 
 - **Bug.** `live_ask` runs `mask_unknown_keys` over the whole envelope last. `_scan_text` reads digit runs in a hex id as an account, phone or NRIC number. About 1.5% of `clr_` + 16-hex clarify ids came back rewritten (`clr_cae8cDMSMASK_phone_01b3`), so the pick returned 404 `clarify_unknown`. About 3% of grant-askback `proposal_version:<uuid>` pointers came back garbled.

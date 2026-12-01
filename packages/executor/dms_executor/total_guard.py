@@ -80,6 +80,11 @@ _HINTS = {
     "row_generator_under_aggregate": (
         "an aggregate reads rows a generator repeated; aggregate the base rows"
     ),
+    "unproven_function_under_aggregate": (
+        "an aggregate reads rows from a function the engine's catalog does not list "
+        "(a stored macro or an unloaded extension), which can repeat rows; aggregate "
+        "the base rows with built-in functions"
+    ),
     "recursion_under_aggregate": (
         "an aggregate reads the rows of a recursive CTE; aggregate the base rows"
     ),
@@ -202,7 +207,107 @@ _ROW_ADDING_FUNCTIONS = frozenset(
 def _adds_rows(node: exp.Expression) -> bool:
     if isinstance(node, exp.UDTF):
         return True
-    return isinstance(node, exp.Anonymous) and str(node.name).lower() in _ROW_ADDING_FUNCTIONS
+    if not isinstance(node, exp.Anonymous):
+        return False
+    name = str(node.name).lower()
+    return name in _row_adding_names() or _unknown_function(node)
+
+
+def _unknown_function(node: exp.Expression) -> bool:
+    """A function the engine's own catalog does not list: what it returns is unseen.
+
+    A macro stored in the lake (``CREATE MACRO twice(x) AS unnest([x, x])``) or
+    a function from an extension the catalog connection has not loaded. Its body
+    can add rows, so it is taken as adding them: fail closed (dms#529 salvage,
+    lane D's unit probe on 918a126c served 214 for 107 through ``twice(1)``).
+    """
+    if not isinstance(node, exp.Anonymous):
+        return False
+    name = str(node.name).lower()
+    return name not in _row_adding_names() and not _engine_knows(name)
+
+
+_FUNCTION_NAME = re.compile(r"[a-z_][a-z0-9_$]*")
+
+
+@lru_cache(maxsize=4096)
+def _engine_knows(name: str) -> bool:
+    """Does a fresh in-memory engine bind ``name`` as a function?
+
+    The catalog lists names and their aliases, but not every name the parser
+    rewrites (``unlist`` is UNNEST). A name it does not list is bound once with
+    no arguments: a catalog error means no such function, any other error means
+    the engine found it and refused the missing arguments. Reads no lake.
+    """
+    if name in _builtin_functions():
+        return True
+    if not _FUNCTION_NAME.fullmatch(name):
+        return False
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(f'SELECT "{name}"()')
+    except duckdb.CatalogException:
+        return False
+    except duckdb.Error:
+        return True
+    finally:
+        con.close()
+    return True
+
+
+@lru_cache(maxsize=1)
+def _builtin_functions() -> frozenset[str]:
+    """Every function name in DuckDB's own catalog, of any type. In-memory, reads no lake."""
+    con = duckdb.connect(":memory:")
+    try:
+        rows = con.execute(
+            "SELECT DISTINCT lower(function_name) FROM duckdb_functions()"
+        ).fetchall()
+    finally:
+        con.close()
+    return frozenset(str(name) for (name,) in rows)
+
+
+@lru_cache(maxsize=1)
+def _row_adding_names() -> frozenset[str]:
+    """``_ROW_ADDING_FUNCTIONS`` plus every built-in macro whose body adds rows.
+
+    Read from the engine's own macro definitions, to a fixpoint so a macro over
+    such a macro counts (``generate_subscripts`` and ``regexp_split_to_table``
+    are macros over ``unnest``). A definition sqlglot cannot parse counts when
+    it names a row-adding function: fail closed. In-memory, reads no lake.
+    """
+    con = duckdb.connect(":memory:")
+    try:
+        rows = con.execute(
+            "SELECT DISTINCT lower(function_name), macro_definition FROM duckdb_functions() "
+            "WHERE function_type = 'macro'"
+        ).fetchall()
+    finally:
+        con.close()
+    out = set(_ROW_ADDING_FUNCTIONS)
+    trees: list[tuple[str, exp.Expression]] = []
+    for name, body in rows:
+        try:
+            trees.append((str(name), sqlglot.parse_one(f"SELECT {body}", read=SERVING_DIALECT)))
+        except Exception:  # noqa: BLE001 - an unread definition proves nothing
+            words = set(re.findall(r"[a-z_][a-z0-9_]*", str(body).lower()))
+            if words & (out | {"unnest", "explode"}):
+                out.add(str(name))
+    changed = True
+    while changed:
+        changed = False
+        for name, tree in trees:
+            if name in out:
+                continue
+            if any(
+                isinstance(n, exp.UDTF)
+                or (isinstance(n, exp.Anonymous) and str(n.name).lower() in out)
+                for n in tree.walk()
+            ):
+                out.add(name)
+                changed = True
+    return frozenset(out)
 
 
 @lru_cache(maxsize=1)
@@ -721,8 +826,12 @@ class _Guard:
 
         # What this SELECT hands on.
         out = _Rel(repeats=repeats or ("grouping_sets" if many else None), reads=reads)
-        if any(_adds_rows(n) for n in mine):
-            out.repeats = out.repeats or "row_generator"
+        adding = [n for n in mine if _adds_rows(n)]
+        if adding:
+            # A known generator names itself; only functions the catalog does not list
+            # are named as unproven.
+            unknown = all(_unknown_function(n) for n in adding)
+            out.repeats = out.repeats or ("unproven_function" if unknown else "row_generator")
         known: dict[str, str] = dict(collections)
         for _ in range(len(select.expressions) + 1):
             before = dict(known)
