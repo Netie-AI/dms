@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -519,7 +520,10 @@ def no_ontology_join_reason(
 ) -> str | None:
     """CONNECT-ASK-03: the Space join rule for a Space that has no ontology.
 
-    A demo Space (seeded, or no Space id) is not gated here and returns None.
+    A seeded demo Space is checked with the demo ontology's own links
+    (DEMO-JOIN-RULE-01, ``demo_join_reason``): a fan-out join there served a
+    WRONG total at ``L2_VALIDATED``. No Space id (benches, BIRD) is not gated
+    here and returns None, as before.
     Any other Space with no verified ontology has zero verified links, so the
     same allowlist decides with an empty ``Ontology()``: one table reference
     passes, anything reading a second table (or a table function) refuses.
@@ -533,8 +537,10 @@ def no_ontology_join_reason(
 
     from dms_executor.demo_grants import is_demo_space
 
-    if is_demo_space(space_id):
+    if space_id is None:
         return None
+    if is_demo_space(space_id):
+        return demo_join_reason(sql, warehouse=warehouse, grantable=grantable)
     if schema_context_enabled() and _no_ontology_file_join(sql, dialect):
         return None
     empty = Ontology()
@@ -544,6 +550,109 @@ def no_ontology_join_reason(
     except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: a check that cannot finish
         return join_check_unavailable(exc)
     return f"{REASON_UNVERIFIED_JOIN}:no_ontology" if refused else None
+
+
+def demo_join_reason(
+    sql: str,
+    *,
+    warehouse: Path | None,
+    grantable: Sequence[str] | set[str],
+) -> str | None:
+    """DEMO-JOIN-RULE-01: rule 16 on a seeded demo Space, with the demo links.
+
+    The same ``unverified_join_reason`` a Space ontology runs, over the demo
+    ontology renamed to the tables the SQL reads (``demo_join_ontology``) and
+    measured by ``verify()`` against this lake. A child-to-parent join along a
+    declared link passes; a parent value summed over its children is a fan
+    trap; two tables no declared link joins refuse. Fail closed.
+    """
+    if warehouse is None or not Path(warehouse).is_file():
+        return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
+    try:
+        onto, violations = demo_join_ontology(Path(warehouse))
+        cols = relation_columns(onto, warehouse, sorted(grantable))
+        return unverified_join_reason(sql, onto, violations, columns_of=cols)
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: a check that cannot finish
+        return join_check_unavailable(exc)
+
+
+def demo_join_ontology(warehouse: Path) -> tuple[Ontology, list[Violation]]:
+    """The demo ontology as rule 16 reads it: one object per base table.
+
+    Rule 16 names objects by the table a query reads. The demo ontology names
+    them by business noun (``lot`` reads ``inventory``) and gives some a
+    derived relation. An object whose relation is a base table, or every row
+    and column of one (``SELECT *, <extra> FROM t``), becomes an object named
+    for that table with the same key. A link carries over only when both ends
+    did. ``verify()`` then measures every link on this lake. Cached per file
+    state, so the lake is measured once per change, not once per ask.
+    """
+    stat = Path(warehouse).stat()
+    return _demo_join_ontology(str(Path(warehouse).resolve()), stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=8)
+def _demo_join_ontology(
+    path: str, _mtime_ns: int, _size: int
+) -> tuple[Ontology, list[Violation]]:
+    demo = demo_ontology(Path(path))
+    out = Ontology()
+    renamed: dict[str, str] = {}
+    for name, obj in demo.objects.items():
+        table = _whole_table(obj.relation)
+        if table is None or table in out.objects:
+            continue
+        out.add_object(table, table, obj.key)
+        renamed[name] = table
+    for name, link in demo.links.items():
+        child, parent = renamed.get(link.from_object), renamed.get(link.to_object)
+        if child is None or parent is None:
+            continue
+        out.add_link(
+            name,
+            child,
+            link.from_columns,
+            parent,
+            link.to_columns,
+            one_to_one=link.one_to_one,
+        )
+    con = connect_serving(Path(path))
+    try:
+        violations = out.verify(con)
+    finally:
+        con.close()
+    return out, violations
+
+
+def _whole_table(relation: str) -> str | None:
+    """The base table a relation reads whole, or None (an aggregate, a filter)."""
+    text = str(relation or "").strip()
+    while text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    if text.isidentifier() and text.isascii():
+        return text.lower()
+    try:
+        tree = sqlglot.parse_one(text, read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - an unreadable relation carries no link
+        return None
+    if isinstance(tree, exp.Table) and isinstance(tree.this, exp.Identifier):
+        return None if tree.args.get("db") or tree.args.get("catalog") else tree.name.lower()
+    if not isinstance(tree, exp.Select):
+        return None
+    if any(
+        tree.args.get(key)
+        for key in ("joins", "where", "group", "having", "qualify", "distinct", "limit", "with")
+    ):
+        return None
+    if not any(isinstance(e, exp.Star) for e in tree.expressions):
+        return None
+    source = tree.args.get("from")
+    table = source.this if source is not None else None
+    if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
+        return None
+    if table.args.get("db") or table.args.get("catalog"):
+        return None
+    return table.name.lower()
 
 
 def join_check_unavailable(exc: Exception) -> str:
