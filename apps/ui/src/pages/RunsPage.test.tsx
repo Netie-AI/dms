@@ -12,11 +12,13 @@ function header(): string {
 
 function empty(kind: string, configured?: boolean): string {
   return renderToStaticMarkup(
-    createElement(
-      AsyncBoundary,
-      { loading: false, error: null, empty: true, emptyMessage: runsEmptyMessage(kind, configured) },
-      createElement("ul"),
-    ),
+    createElement(AsyncBoundary, {
+      loading: false,
+      error: null,
+      empty: true,
+      emptyMessage: runsEmptyMessage(kind, configured),
+      children: createElement("ul"),
+    }),
   );
 }
 
