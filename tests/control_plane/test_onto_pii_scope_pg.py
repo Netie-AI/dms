@@ -1,7 +1,7 @@
 """F-TBD-56 (dms#523), Postgres store: another Space's approved pii mark survives Space scoping.
 
 The ask-path proof is tests/test_onto_pii_scope_01.py (memory store). This
-checks the same rule in ``PostgresOntologyDataStore._approved_scoped``.
+checks the same rule in ``PostgresOntologyDataStore._scoped``.
 """
 
 from __future__ import annotations
