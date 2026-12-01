@@ -25,6 +25,15 @@ Append-only. Never edited, only added to. Newest first.
 - **Hook.** New modules `loop_call.py` (one typed OpenVault call, shared by the loop steps), `ask_intent.py`, `ask_loop.py` (`loop_turn`, the single call site in `Executor.live_ask`, wraps the live ask). `_is_predictive` and `_forecast_history_pad` consult the verdict first; no new word-rule site.
 - **Tests.** `tests/test_forecast_intent_01.py` with a fake OpenVault: the regexes are replaced by raising stubs and never run when a verdict exists; the forecast reply, the ungranted refusal and the history path (rows served from AI SQL) are asserted on the envelope text and rows, including through `POST /v1/chat/ask`. Flag off sends nothing.
 
+## 2026-11-28 - GENERALITY-HARNESS-01: one scoreboard, recorded slice in CI
+
+- **Harness.** `scripts/verify/generality.py` grades by executing gold SQL through `scripts/fde/eval_pack.py`. The control row is one shot from `scripts/bench/bird/baseline.py` (role `sql`, same schema, no DMS). No second grader. Stored answer numbers are not read.
+- **Rows.** DMS under each digit-1 flag profile, plus `control`. Live cannot flip a remote server's flags, so those profile rows are `not_run` and the one real DMS row is `dms:server`.
+- **Columns.** correct, wrong, abstain, unsafe, rule-served (a failure), p50, p95, cost. `correct_alt` is stored and is not a pass.
+- **CI.** Every PR runs the recorded offline slice and uploads `generality.json` and `generality.md`. The full packs are a `workflow_dispatch` job with a hard budget cap. `DMS_GENERALITY` defaults off. The slice is not a DMS measurement. Not PASS.
+
+
+
 ## 2026-12-01 - ANSWER-NUMBER-TEXT-01: a served answer reads 166061, not 166061.0
 
 - **Bug.** Generated-SQL answers printed raw floats in the text: `sales_volume_kg=166061.0` and `700638.4700000001`. In the chat UI the figure link split at the decimal point (`166061` / `.0`). Seen live on the laptop stack.
@@ -478,6 +487,13 @@ Append-only. Never edited, only added to. Newest first.
 - **Join.** `no_path` and `missing_join` propose the model SQL on the existing join confirm card. A single-table reply asks back. It is not served.
 - **Qualifier.** A dropped qualifier is one model check with role `reason`, then the same gates. A second miss asks back with the question. It is not a bare refusal.
 - **Stub 52.** `grade52 --main` at `517fe0e`, base `515f7a5`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-EXPLAIN-REPAIR: binder trace and budget repair
+
+- **Flag.** `DMS_EXPLAIN_REPAIR_TRACE` defaults off. Only the digit 1 turns it on. Off, prompt bytes, the envelope, and the served route stay as they were.
+- **Trace.** On, an EXPLAIN failure stores the failing SQL hash, the DuckDB class, the scrubbed message, and the repair count on the envelope debug field and the audit receipt. SQL text is not on that viewer surface. A non-viewer audit row keeps the SQL only when the statement is granted.
+- **Repair.** The repair turn carries the binder error, the granted table.column types, low-cardinality enum values, and the ask-ladder rung. A personal-data column (`column_is_pii`) sends no values. Repairs stop when the insights call budget is spent or the SQL repeats. A repeat asks back with a suggested question. Ungranted and destructive SQL still abstain.
+- **Stub 52.** `grade52 --main` at `2a9018a`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52, pack H, and the 18-id rerun were not run. Not PASS.
 
 ## 2026-11-27 - SCALE-MISS-01: rename the SQL check, use the serving dialect
 
