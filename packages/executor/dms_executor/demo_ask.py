@@ -152,9 +152,9 @@ def rules_off_envelope(question: str, *, space_id: str | None) -> dict[str, Any]
 
 
 def _is_predictive(question: str) -> bool:
-    # Flag on: the predictive regex does not decide. The ask falls through.
-    if _rules_off():
-        return False
+    verdict = __import__("dms_executor.ask_intent", fromlist=["x"]).model_forward(question)
+    if verdict is not None or _rules_off():  # model verdict, or rules off: no regex
+        return bool(verdict)
     return bool(_PREDICTIVE.search(question or ""))
 
 
