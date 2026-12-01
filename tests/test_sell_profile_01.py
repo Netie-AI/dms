@@ -332,7 +332,9 @@ def test_openvault_call_declares_the_tool_and_keeps_the_floor_slice(
     assert "model" not in body
     assert [tool["function"]["name"] for tool in body["tools"]] == ["execute_sql"]
     assert body["tool_choice"] == "auto"
-    assert sent[0]["timeout"] == 4.5
+    timeout = sent[0]["timeout"]
+    assert getattr(timeout, "read", timeout) == 4.5
+    assert sent[0]["headers"]["X-OpenVault-Max-Wait-S"] == "0"
 
 
 def test_sql_written_as_text_reaches_the_floor(

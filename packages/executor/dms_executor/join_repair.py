@@ -31,6 +31,8 @@ from dms_executor.join_flags import (
 from dms_executor.ontology import Ontology, Violation
 
 ROLE = "sql"
+#: Model seconds once OpenVault has a slot. The queue wait is the ask deadline.
+UPSTREAM_S = 60.0
 SCHEMA_NAME = "JoinRepairReply"
 _TRANSPORT: ContextVar[Callable[[dict[str, Any]], Any] | None] = ContextVar(
     "dms_join_repair_transport", default=None
@@ -394,31 +396,24 @@ def _reject_route_fields(body: Mapping[str, Any]) -> None:
 
 
 def _default_transport(body: dict[str, Any]) -> Any:
-    """POST the body. No timeout. The error is a code, never a cell or a key."""
-    import httpx
+    """POST the body through ``dms_core.ov_chat``. The error is a code, never a cell or a key.
 
-    key = ""
-    for name in ("OPENVAULT_API_KEY", "CORTEX_API_KEY"):
-        raw = os.environ.get(name, "").strip()
-        if raw.startswith("ov_"):
-            key = raw
-            break
+    The call had no timeout before DMS-OV-WAIT-01. It now waits at most the
+    ask deadline in OpenVault's queue plus ``UPSTREAM_S`` for the model. A
+    busy OpenVault is ``ov_busy``; the caller reconfirms as on any miss.
+    """
+    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, load_api_key, post_chat
+
+    key = load_api_key()
     if not key:
         raise RuntimeError("ov_api_key_missing")
     base = os.environ.get("OPENVAULT_URL", "").strip().rstrip("/")
     if not base:
         raise RuntimeError("openvault_url_missing")
     try:
-        response = httpx.post(
-            base + "/v1/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json=body,
-            timeout=None,
+        return post_chat(
+            body, upstream_s=UPSTREAM_S, api_key=key, url=base + "/v1/chat/completions"
         )
-        response.raise_for_status()
-    except httpx.HTTPError:
-        raise RuntimeError("ov_unreachable") from None
-    try:
-        return response.json()
-    except ValueError:
-        raise RuntimeError("repair_unreadable") from None
+    except OvCallError as exc:
+        code = "repair_unreadable" if exc.code == CODE_UNREADABLE else exc.code
+        raise RuntimeError(code) from None
