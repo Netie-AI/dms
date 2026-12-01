@@ -372,7 +372,8 @@ def forecast_turn(
         for label, band in zip(labels, result.get("forecast") or [], strict=False)
     ]
     winner = str(result.get("winner") or "")
-    models = result.get("models") if isinstance(result.get("models"), dict) else {}
+    raw_models = result.get("models")
+    models = raw_models if isinstance(raw_models, dict) else {}
     served = str(result.get("served_model") or "")
     score = models.get(served) if isinstance(models.get(served), dict) else {}
     block = {

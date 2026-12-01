@@ -237,7 +237,7 @@ def run(request: dict[str, object]) -> dict[str, object]:
     rivals = {name: s for name, s in scored.items() if name != BASELINE}
     winner = min(rivals, key=lambda name: rivals[name]["mase"]) if rivals else None
     beats = winner is not None and rivals[winner]["mase"] < naive
-    chosen = winner if beats else BASELINE
+    chosen = winner if winner is not None and beats else BASELINE
     fc, resid = MODELS[chosen](y, m, h)
     return {
         "ok": True,
