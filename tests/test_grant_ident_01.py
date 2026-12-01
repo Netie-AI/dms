@@ -52,8 +52,8 @@ from fastapi.testclient import TestClient
 
 _SPACE = "cccccccc-cccc-cccc-cccc-cccccccccccc"
 _QUESTION = "Count the rows for grant-ident-nonce"
-_NBSP = "\\u00a0"
-_ZETA2 = "\\u0396\\u0396"  # GREEK CAPITAL LETTER ZETA twice: looks like ZZ
+_NBSP = "\u00a0"
+_ZETA2 = "\u0396\u0396"  # GREEK CAPITAL LETTER ZETA twice: looks like ZZ
 _UNRESOLVED = "sql_relation_unresolved"
 
 # Ungranted tables planted beside the granted ``zz``. Each holds one value
@@ -298,9 +298,9 @@ def test_a_grant_token_with_nbsp_does_not_open_the_plain_table(
 
 @pytest.mark.parametrize(
     ("mark", "label"),
-    [("\\u200b", "zwsp"), ("\\u2060", "word_joiner"), ("\\ufeff", "bom"), ("\\u0085", "nel"),
-     ("\\u2028", "line_sep"), ("\\u2029", "para_sep"), ("\\u3000", "ideographic_space"),
-     ("\\u202f", "narrow_nbsp"), ("\\u200d", "zwj"), ("\\u200e", "lrm"), ("\\x07", "bell")],
+    [("\u200b", "zwsp"), ("\u2060", "word_joiner"), ("\ufeff", "bom"), ("\u0085", "nel"),
+     ("\u2028", "line_sep"), ("\u2029", "para_sep"), ("\u3000", "ideographic_space"),
+     ("\u202f", "narrow_nbsp"), ("\u200d", "zwj"), ("\u200e", "lrm"), ("\x07", "bell")],
 )
 def test_every_hidden_class_outside_quotes_is_refused(mark: str, label: str) -> None:
     del label
@@ -455,8 +455,8 @@ def test_file_and_table_readers_are_refused(
 @pytest.mark.parametrize(
     "value",
     [
-        "\\u0915\\u094d\\u200d\\u0937",
-        "\\u0645\\u06cc\\u200c\\u062e\\u0648\\u0627\\u0647\\u0645",
+        "\u0915\u094d\u200d\u0937",
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",
         f"a{_NBSP}b",
     ],
     ids=["devanagari_zwj", "persian_zwnj", "nbsp_value"],
@@ -501,8 +501,8 @@ def test_coverage_cost_hidden_character_in_a_comment_abstains(
 
 def test_hidden_ident_char_classes() -> None:
     assert gs.hidden_ident_char("zz") is None
-    assert gs.hidden_ident_char("\\u00c4pfel_2024") is None
-    for ch in (" ", _NBSP, "\\u200b", "\\u200d", "\\u2028", "\\u2029", "\\x85", "\\ufeff", "\\t"):
+    assert gs.hidden_ident_char("\u00c4pfel_2024") is None
+    for ch in (" ", _NBSP, "\u200b", "\u200d", "\u2028", "\u2029", "\x85", "\ufeff", "\t"):
         assert gs.hidden_ident_char(f"zz{ch}") == ch
     assert gs.hidden_ident_char("hr data", space_ok=True) is None
     assert gs.hidden_ident_char(f"hr{_NBSP}data", space_ok=True) == _NBSP
@@ -517,7 +517,7 @@ def test_upload_file_name_with_nbsp_lands_an_ascii_name(tmp_path: Path) -> None:
 
 
 def test_sheet_name_with_hidden_characters_folds_to_ascii() -> None:
-    table = bronze_table_for_sheet(f"book{_NBSP}.xlsx", f"Sheet{_NBSP}1\\u200b")
+    table = bronze_table_for_sheet(f"book{_NBSP}.xlsx", f"Sheet{_NBSP}1\u200b")
     assert gs.hidden_ident_char(table) is None
     assert table == "bronze.book__Sheet_1_"
 
@@ -541,7 +541,7 @@ def test_caller_table_name_with_nbsp_is_refused_at_ingest(tmp_path: Path) -> Non
     assert f"zz{_NBSP}" not in names
 
 
-@pytest.mark.parametrize("name", [f"zz{_NBSP}", "zz ", "zz\\u200d"], ids=["nbsp", "space", "zwj"])
+@pytest.mark.parametrize("name", [f"zz{_NBSP}", "zz ", "zz\u200d"], ids=["nbsp", "space", "zwj"])
 def test_write_bronze_rows_refuses_a_hidden_character(tmp_path: Path, name: str) -> None:
     """Hole on main: the connector sink wrote any name it was handed."""
     db = tmp_path / "sink.duckdb"
