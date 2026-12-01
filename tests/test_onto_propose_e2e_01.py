@@ -95,6 +95,13 @@ DRAFT: dict[str, Any] = {
             "expression": "COUNT(*)",
             "description": "number of orders",
         },
+        # A host function: dropped function_not_allowed before it runs.
+        {
+            "name": "home_dir",
+            "table": "bronze.orders",
+            "expression": "MAX(getenv('HOME'))",
+            "description": "not a measure",
+        },
         # No such column: dropped column_unknown.
         {
             "name": "margin",
@@ -372,6 +379,7 @@ def test_fresh_csv_to_model_ontology_to_confirmed_answer(
     assert ("object", "table_not_granted") in dropped
     assert ("link", "coverage_below_floor") in dropped
     assert ("measure", "column_unknown") in dropped
+    assert ("measure", "function_not_allowed") in dropped
     kept = {(i["kind"], i["payload"]["name"]) for i in proposal["items"]}
     assert kept == {
         ("object", "bronze.orders"),

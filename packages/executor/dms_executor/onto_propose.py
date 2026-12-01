@@ -413,6 +413,19 @@ def _check_link(
 
 
 _AGGS = (exp.Sum, exp.Count, exp.Avg, exp.Min, exp.Max)
+#: Every function in a drafted measure must be one of these. Anything else
+#: (an unknown or host function such as ``getenv``) is refused before it runs.
+_SAFE_FUNCS = (
+    *_AGGS,
+    exp.Case,
+    exp.If,
+    exp.Coalesce,
+    exp.Cast,
+    exp.TryCast,
+    exp.Nullif,
+    exp.Round,
+    exp.Abs,
+)
 
 
 def _check_measure(
@@ -438,6 +451,8 @@ def _check_measure(
         return "expression_not_a_column_aggregate", {}
     if not isinstance(tree, _AGGS) and not tree.find(*_AGGS):
         return "expression_not_an_aggregate", {}
+    if any(not isinstance(fn, _SAFE_FUNCS) for fn in tree.find_all(exp.Func)):
+        return "function_not_allowed", {}
     known = {c.casefold() for c in schema[measure.table]}
     for col in tree.find_all(exp.Column):
         if col.table or col.name.casefold() not in known:
