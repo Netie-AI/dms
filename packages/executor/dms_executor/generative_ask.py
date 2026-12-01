@@ -18,14 +18,12 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 import os
 import re
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -89,6 +87,7 @@ from dms_executor.envelope import (
     asked_calendar_years,
     assert_envelope_valid,
     build_answer_envelope,
+    cell_text,
     chart_from_rows,
     reserved_as_of_abstain,
 )
@@ -1091,25 +1090,6 @@ def _abstain(
     return with_plan_source(env, plan_source)
 
 
-def _cell_text(value: Any) -> str:
-    """ANSWER-NUMBER-TEXT-01: how a row value reads in the answer text.
-
-    166061.0 reads 166061 and 700638.4700000001 reads 700638.47. The rows keep
-    the raw value. Rounding moves a figure by at most 0.005, inside the E4 cite
-    tolerance, so every figure in the text still matches a row.
-    """
-    if isinstance(value, bool) or not isinstance(value, (float, Decimal)):
-        return str(value)
-    number = float(value)
-    if not math.isfinite(number) or abs(number) >= 1e15:
-        return str(value)
-    if number.is_integer():
-        return str(int(number))
-    if abs(number) >= 1:
-        return f"{number:.2f}"
-    return f"{number:.4g}"
-
-
 def _l2_envelope(
     *,
     sql: str,
@@ -1131,7 +1111,7 @@ def _l2_envelope(
     text += f"Found {len(out_rows)} row(s)."
     if out_rows:
         text += "\n" + "\n".join(
-            "  - " + ", ".join(f"{k}={_cell_text(v)}" for k, v in row.items())
+            "  - " + ", ".join(f"{k}={cell_text(v)}" for k, v in row.items())
             for row in out_rows[:12]
         )
     # Same row-based builder as the Cortex contract path when Cortex omits chart.

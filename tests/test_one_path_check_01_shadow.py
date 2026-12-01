@@ -14,6 +14,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ import pytest
 import sqlglot
 from dms_executor import sql_grounds
 from dms_executor.demo_warehouse import SERVING_DIALECT, ensure_demo_warehouse
+from dms_executor.envelope import cell_text
 from dms_executor.route_stamp import route_class
 from sqlglot import exp
 
@@ -55,6 +57,25 @@ def _pin_capture_day(monkeypatch: pytest.MonkeyPatch) -> None:
             return base(*_CAPTURE_DAY)
 
     monkeypatch.setattr(dt, "date", _CaptureDate)
+
+
+# ANSWER-NUMBER-TEXT-01 changed one thing on purpose: a decimal cell in the
+# answer bullets reads 820, not 820.0. Main's recorded text gets that format;
+# everything else in the text stays strict.
+_BULLET_DECIMAL = re.compile(r"=(-?\d+\.\d+)(?=, |$)", re.M)
+
+
+def _main_with_clean_figures(main: dict[str, Any]) -> dict[str, Any]:
+    text = main.get("text")
+    if not isinstance(text, str):
+        return main
+
+    def clean(line: str) -> str:
+        if not line.startswith("  - "):
+            return line
+        return _BULLET_DECIMAL.sub(lambda m: "=" + cell_text(float(m.group(1))), line)
+
+    return {**main, "text": "\n".join(clean(line) for line in text.split("\n"))}
 
 
 _DIRECT_GRANT = frozenset({"ops_spend_boundary", "ops_supplier_rank_boundary"})
@@ -373,7 +394,7 @@ def test_flag_off_executing_matches_main_except_row_order_and_checker(
             continue
         if got_row["id"] in _DIRECT_GRANT:
             _assert_direct_grant(got, got_row["id"])
-        hit = flag_off_problems(_align_rule_stamp(main, got), got)
+        hit = flag_off_problems(_align_rule_stamp(_main_with_clean_figures(main), got), got)
         if hit:
             problems.append(f"{got_row['id']}: {hit}")
         shadow = got.get("served_check_shadow")

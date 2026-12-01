@@ -12,7 +12,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import dms_executor.generative_ask as ga
-from dms_executor.envelope import assert_envelope_valid
+from dms_executor.envelope import assert_envelope_valid, cell_text
 from dms_executor.ontology import NO_SILENT_PAD, Coverage
 
 ROWS = [
@@ -65,11 +65,13 @@ def test_rows_keep_the_raw_values() -> None:
 
 
 def test_cell_text_edges() -> None:
-    assert ga._cell_text(Decimal("1250.500")) == "1250.50"
-    assert ga._cell_text(Decimal("300.000")) == "300"
-    assert ga._cell_text(-2.0) == "-2"
-    assert ga._cell_text(True) == "True"
-    assert ga._cell_text(None) == "None"
-    assert ga._cell_text(float("nan")) == "nan"
-    assert ga._cell_text(1e20) == "1e+20"
-    assert ga._cell_text("SKU-1.0") == "SKU-1.0"
+    assert cell_text(Decimal("1250.500")) == "1250.5"
+    assert cell_text(56.3) == "56.3"
+    assert cell_text(1800.0) == "1800"
+    assert cell_text(Decimal("300.000")) == "300"
+    assert cell_text(-2.0) == "-2"
+    assert cell_text(True) == "True"
+    assert cell_text(None) == "None"
+    assert cell_text(float("nan")) == "nan"
+    assert cell_text(1e20) == "1e+20"
+    assert cell_text("SKU-1.0") == "SKU-1.0"
