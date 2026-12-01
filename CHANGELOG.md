@@ -81,6 +81,14 @@ Append-only. Never edited, only added to. Newest first.
 - **Envelope.** The plan rides on the served answer as `plan_v1` (and on the forecast reply and the ask-back card). Hook: inside `ask_loop.loop_turn`; no shared file changed.
 - **Tests.** `tests/test_scenario_plan_01.py`: served rows and text with `plan_v1`; seven malformed plans still serve the rows; ungranted refusal text; the ask-back card text and a pick through `POST /v1/chat/clarify/pick` that serves rows without a second card; generic readings are not offered; forecast scenarios. Flag off sends nothing.
 
+## 2026-12-01 - CHEAP-PATH-01: the cheapest rung that is sufficient and proven (dms#649)
+
+- **Change.** `DMS_CHEAP_PATH=1` (digit 1 only, default off) picks where the ask starts on the ladder: rungs 1-2 (the `exact` lane: a user-confirmed verified query or a governed metric, re-executed live through Cortex submit, no model), rung 3 (the `generative` lane: live AI SQL with its repair loop), or today's product path.
+- **Choice.** The Cortex OSR band, read over HTTP (`CortexClient.engine_osr`, `POST /api/engine/osr`): `known` with a proven winner starts at rungs 1-2, `open` starts at rung 3. Without a band, the SCENARIO-PLAN-01 `chosen` path decides when its confidence is at least 0.6. Otherwise today's path. A lane the caller named (`ask_path`) is never overridden.
+- **Checks.** A rung serves only when it is not abstained, ran a query, returned rows and did not ask back. A failed governed rung climbs to AI SQL and records why.
+- **cost_v1.** Every turn with the flag on carries `cost_v1`: start and why, OSR band, rung served, `counts_as` (rungs 1-2 are `rule`, so grade52 can show the split did not move toward rule), each climb, and each loop call's OpenVault stamps (`tokens_in`, `tokens_out`, `est_cost_usd`; never the model or provider), with the plan's estimate beside it. The action-value table (V(s,a,g)) is not read yet: Cortex serves it per goal, not per question family.
+- **Tests.** `tests/test_cheap_path_01.py`: a proven-winner family serves governed rows with no model call; an open-set ask serves AI SQL rows; a failed governed rung climbs once with its reason; the plan decides without a band and `cost_v1` equals the OpenVault stamps; a caller's lane is kept; flag off reads no band.
+
 ## 2026-11-30 - Accuracy levers on the AI floor, flags off
 
 - **Flags.** `DMS_SELF_CONSISTENCY`, `DMS_VALUE_LINK`, and `DMS_LEARNED_MEMORY` are off unless the value is the digit 1. They hook main's `run_floor` (the run_sql harness). Off, the prompt, the calls, and the envelope are main's.
