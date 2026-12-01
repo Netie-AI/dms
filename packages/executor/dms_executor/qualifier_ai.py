@@ -55,8 +55,12 @@ _SYSTEM = (
     "and sql_fragment to the SQL that honors it, or null. "
     "When a requirement is a filter value, set column to table.column "
     "and literal to the value the SQL filters on. "
-    "If you are not sure, verdict is unsure and suggested_question is "
-    "one short question the user can confirm. "
+    "If the SQL can be fixed without asking the user, verdict is not_honored "
+    "and sql_fragment is the fix. That covers ties, sort order, NULLs, "
+    "duplicates, units, and a wrong column or join. When rows tie, the fix "
+    "returns every tied row. "
+    "Use unsure only when the business meaning of the question is unclear. "
+    "Then suggested_question is one short question the user can confirm. "
     "Ask the user only what the question means for the business. "
     "Never ask how values are stored: the schema and the sample show that, "
     "and every cited value is checked against its column. "
@@ -763,9 +767,18 @@ def _equality_literals(sql: str | None, column: str) -> list[str] | None:
 
 
 def _missing_literal(item: Mapping[str, Any]) -> dict[str, Any]:
-    """A cited value that is not in the granted column cannot pass."""
+    """A filter value that is not stored in its granted column cannot pass.
+
+    The requirement names the column, so the repair knows where to look and
+    the user reads why no figure was given. The value itself is not echoed.
+    """
+    column = str(item.get("column") or "").strip()
+    if column:
+        text = f"a filter value is not stored in {column}"
+    else:
+        text = "a filter value is not stored in its column"
     return {
-        "requirement": "a cited filter value is not in the granted column",
+        "requirement": text,
         "verdict": "not_honored",
         "sql_fragment": item.get("sql_fragment"),
         "column": item.get("column"),
