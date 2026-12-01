@@ -306,8 +306,12 @@ def reconfirm_envelope(
     closest_question: str,
     space_id: str | None,
     session_id: str | None,
+    named_reason: str | None = None,
 ) -> dict[str, Any]:
-    """Disagreement the customer can answer. Yes runs ``closest_question``."""
+    """Disagreement the customer can answer. Yes runs ``closest_question``.
+
+    ``named_reason`` is the customer's abstain_reason, written by the builder.
+    """
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import assert_envelope_valid
 
@@ -319,6 +323,7 @@ def reconfirm_envelope(
         reason=reason,
         question=question,
         stage="sql_vote",
+        abstain_reason=named_reason,
         answer_id="ans_sql_vote_reconfirm",
         text=text,
         rows=[],
