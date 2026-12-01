@@ -13,7 +13,8 @@ It fails (exit 1) when WRONG > 0, when any scale_smoke p95 is over 2x the record
 could not run is a failure, never a pass. Cost that is not stamped is reported as
 ``cost_unknown``, never as 0.
 
-  sudo python scripts/verify/vm_prove.py \n      --estate-pack /srv/netie/estate10 --out /var/log/netie/vm_prove
+  sudo python scripts/verify/vm_prove.py --estate-pack /srv/netie/estate10 \
+      --out /var/log/netie/vm_prove
 
 grade52 --armed needs CORTEX_BASE_URL, the armed key and sha settings it documents.
 Pure parts (thresholds, parsing, the report) are unit-tested in tests/test_vm_prove_01.py;
