@@ -2272,16 +2272,18 @@ def _open_serving(serving: Path) -> Any:
 
 
 def _open_index_read(serving: Path) -> Any:
-    """Own read-only connection for the index build.
+    """Serving lease for the index build: read-only, shared with live asks.
 
-    Not the serving parent. Cursors on that parent share one result, so an
-    index ``execute`` on another thread replaces it and the ask's fetch
-    raises ``No open result set``. Closed between columns, same as the lease
-    this replaced, so an ingest is not held for the whole build.
+    Not the ingest lease. The build scans whole columns, and an exclusive
+    lease held over those scans made every serving read wait behind it.
+    Not a raw ``duckdb.connect`` either: the lake registry would not see it,
+    and DuckDB refuses an ingest's read-write open beside it instead of
+    letting the ingest wait. Closed between columns, so an ingest waits at
+    most ``INDEX_LEASE_HOLD_S`` plus one column.
     """
-    import duckdb
+    from dms_executor.demo_warehouse import connect_serving
 
-    return duckdb.connect(str(Path(serving)), read_only=True)
+    return connect_serving(Path(serving))
 
 
 @contextlib.contextmanager

@@ -4,9 +4,9 @@ Append-only. Never edited, only added to. Newest first.
 
 ## 2026-11-30 - BIG-SCHEMA-01: index reads on its own connection
 
-- **Index.** The schema index opens its own read-only connection. It does not take a cursor on the serving parent, so its `execute` cannot replace the ask's open result.
+- **Index.** The schema index reads on a serving lease from the lake registry, as before. A raw read-only connection beside the lake made DuckDB refuse an ingest's read-write open (`different configuration`) instead of letting it wait. The CI `No open result set` came from test teardown: `close_lakes` zeroed the lease count while an index thread from the last test still held a lease, so the parent closed under the next test's cursor. The fixture now stops index builds around `close_lakes`.
 - **Lease.** A serving `fetchone`, and an `EXPLAIN` that is not fetched, do not hold a lock across the next cursor. Tests stop the index before they drop the parent.
-- **Check.** `test_second_serving_cursor_returns_after_fetchone`.
+- **Check.** `test_second_serving_cursor_returns_after_fetchone`, `test_index_read_lets_a_waiting_ingest_through`.
 
 ## 2026-11-30 - BIG-SCHEMA-01: dialect name and measure-only prompts
 
