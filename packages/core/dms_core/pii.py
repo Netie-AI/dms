@@ -138,7 +138,8 @@ _PHONE_FIND = re.compile(
 )
 _ACCOUNT_FIND = re.compile(r"(?<!\d)(\d{3,4}[-\s]\d{3,4}[-\s]\d{4,8})(?!\d)")
 _URL_ACCOUNT = re.compile(r"(?i)[?&][a-z0-9_]+=\d{10,16}(?!\d)")
-_DIGIT_RUN = re.compile(r"(?<!\d)(\d{10,16})(?!\d)")
+# PII-DECIMAL-01: digits on either side of a decimal point are one number, not a card.
+_DIGIT_RUN = re.compile(r"(?<!\d)(?<!\d\.)(\d{10,16})(?!\d)(?!\.\d)")
 _PASSPORT_FIND = re.compile(r"\b[A-Z]{1,2}\d{7,9}\b")
 _ADDRESS_VALUE = re.compile(
     r"\b\d{1,5}\s+[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,3}\s+"
