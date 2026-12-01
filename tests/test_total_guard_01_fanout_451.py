@@ -17,6 +17,7 @@ to this ticket, and is pinned so it cannot grow or shrink silently.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
@@ -202,7 +203,13 @@ def _outcome(env: dict[str, Any]) -> str:
     if env["badge"] == "ABSTAIN":
         assert env["abstained"] is True
         assert env["rows"] == [] and env["values"] == []
-        return "ABSTAIN " + od._reasons(env)[:120]
+        gap = re.search(r"gap: (\S+)", str(env.get("text") or ""))
+        codes = [
+            str(a)[:80]
+            for a in env.get("assumptions") or []
+            if re.match(r"^[a-z_]+:[a-z_]", str(a))
+        ]
+        return f"ABSTAIN gap={gap.group(1) if gap else '-'} codes={codes[:3]}"
     return f"{env['badge']} rows={env.get('rows')!r}"[:160]
 
 

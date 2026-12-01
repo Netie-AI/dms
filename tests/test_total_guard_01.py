@@ -38,7 +38,7 @@ from dms_executor import Executor
 from dms_executor import demo_warehouse as dw
 from dms_executor.demo_grants import is_demo_space
 from dms_executor.demo_warehouse import ensure_demo_warehouse
-from dms_executor.envelope import assert_envelope_valid
+from dms_executor.envelope import assert_envelope_valid, cell_text
 from dms_executor.manifest import ManifestMinter
 from dms_executor.space_ontology import (
     load_space_ontology,
@@ -1000,20 +1000,22 @@ def test_issue_row_abstains(
     _assert_refused_by_the_rule(env, rig, sql, why, (wrong, TRUE))
 
 
-def test_no_issue_row_is_shown_under_the_join_rule_on_main(
+def test_one_issue_row_is_shown_under_the_join_rule_on_main(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     minter: ManifestMinter,  # noqa: F811
     store: OntologyStore,  # noqa: F811
 ) -> None:
-    """No row has a refusal but the class rule (so removing it serves them).
+    """Only the r14 statement form has a refusal before the class rule on main.
 
     On the integration branch #529's function and one-read rules refused r10,
-    r11 and the r14 statement form first. #529 is not on main.
+    r11 and the r14 statement form first. #529 is not on main; main's join
+    rule still refuses the statement form by itself. Every other row has
+    no refusal but the class rule (so removing it serves them).
     """
     rig = od._space(tmp_path, monkeypatch, minter)
     shown_by_join_rule = {n for n, (sql, _w, _y) in ISSUE_ROWS.items() if _join_why(rig, sql)}
-    assert shown_by_join_rule == set()
+    assert shown_by_join_rule == {"r14_unpivot_statement_on_columns_star"}
 
 
 @pytest.mark.parametrize("name", sorted(MORE_SHAPES))
@@ -1228,7 +1230,8 @@ def _assert_served(
     if door == "contract":
         assert f"The total is {next(iter(first.values()))}." in text, text
     else:
-        assert ", ".join(f"{k}={v}" for k, v in first.items()) in text, text
+        # Main renders figures in the text with cell_text (#700): 28.04, not 28.0373...
+        assert ", ".join(f"{k}={cell_text(v)}" for k, v in first.items()) in text, text
         assert rig.cortex.executed == [sql]
     return oracle
 
