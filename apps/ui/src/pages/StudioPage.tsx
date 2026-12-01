@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { SqlSourcePanel } from "@/components/SqlSourcePanel";
 import { CreateDocsPanel, seedsFromMessages } from "@/components/studio/CreateDocsPanel";
@@ -61,6 +61,45 @@ const STARTER_QUESTIONS = [
   "Which locations are cold storage?",
 ] as const;
 
+/** Fixed demo-warehouse questions: shown only when the demo dataset is what the user is on. */
+export function StarterQuestions({ demo }: { demo: boolean }) {
+  const navigate = useNavigate();
+  return (
+    <section
+      data-testid="starter-questions"
+      className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4"
+    >
+      {demo ? (
+        <>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
+            Questions to start from
+          </p>
+          <p className="mt-2 max-w-3xl text-sm text-[var(--color-ink-muted)]">
+            Click a question to open it in Chat. The answer uses only the data this space can see.
+          </p>
+          <ul className="mt-3 grid gap-2 sm:grid-cols-2">
+            {STARTER_QUESTIONS.map((q) => (
+              <li key={q}>
+                <button
+                  type="button"
+                  onClick={() => navigate("/", { state: { draftQuestion: q } })}
+                  className="h-full w-full border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2 text-left text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+                >
+                  {q}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <p className="text-sm text-[var(--color-ink-muted)]">
+          Add your files above, then ask a question about them.
+        </p>
+      )}
+    </section>
+  );
+}
+
 /** Flatten the tree to the leaves that can actually be previewed and asked about. */
 function askableLeaves(nodes: TreeNode[], out: TreeNode[] = []): TreeNode[] {
   for (const n of nodes) {
@@ -71,8 +110,13 @@ function askableLeaves(nodes: TreeNode[], out: TreeNode[] = []): TreeNode[] {
 }
 
 export function StudioPage() {
-  const { setActivity, activeSpaceId, messages } = useApp();
+  const { setActivity, activeSpaceId, messages, askMode } = useApp();
   const navigate = useNavigate();
+  const { hash } = useLocation();
+  // React Router does not scroll to a hash on client navigation (e.g. /studio#connector).
+  useEffect(() => {
+    if (hash) document.getElementById(hash.slice(1))?.scrollIntoView({ block: "start" });
+  }, [hash]);
 
   const receiptRef = useRef<HTMLDivElement | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
@@ -383,30 +427,7 @@ export function StudioPage() {
         {studioSourcesOpen ? "Hide sources" : "Sources"}
       </button>
 
-      <section
-        data-testid="starter-questions"
-        className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4"
-      >
-        <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
-          Questions to start from
-        </p>
-        <p className="mt-2 max-w-3xl text-sm text-[var(--color-ink-muted)]">
-          Click a question to open it in Chat. The answer uses only the data this space can see.
-        </p>
-        <ul className="mt-3 grid gap-2 sm:grid-cols-2">
-          {STARTER_QUESTIONS.map((q) => (
-            <li key={q}>
-              <button
-                type="button"
-                onClick={() => navigate("/", { state: { draftQuestion: q } })}
-                className="h-full w-full border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-2 text-left text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)]"
-              >
-                {q}
-              </button>
-            </li>
-          ))}
-        </ul>
-      </section>
+      <StarterQuestions demo={askMode === "demo"} />
 
       <ChatTurn spaceId={activeSpaceId} />
 
