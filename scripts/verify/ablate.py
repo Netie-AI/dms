@@ -549,7 +549,9 @@ def noise_band(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _slug(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(text).name if os.sep in text else text)
+    # A pack is a directory: use its last part whichever separator it was written with.
+    name = text.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name)
 
 
 def render_md(body: Mapping[str, Any]) -> str:

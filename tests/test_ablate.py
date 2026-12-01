@@ -370,3 +370,9 @@ def test_budget_uses_the_pack_size(tmp_path: Path) -> None:
         exclusion={"file_sha256": HEX, "n_hashes": 172, "covered": 172},
     )
     assert body["rows"] == [] and "est 8.60" in body["stopped"]
+
+
+def test_a_pack_path_slugs_to_its_folder_name_with_either_separator() -> None:
+    assert ablate._slug("C:/tmp/scratch/probe5") == "probe5"
+    assert ablate._slug(r"C:\tmp\scratch\probe5" + "\\") == "probe5"
+    assert ablate._slug("DMS_A+DMS_B") == "DMS_A_DMS_B" and ablate._slug("c52") == "c52"
