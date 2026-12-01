@@ -42,6 +42,22 @@ def enabled() -> bool:
     return os.environ.get(FLAG, "0").strip() == "1"
 
 
+class AppLoginConflictsWithSso(RuntimeError):
+    """``DMS_APP_LOGIN`` and ``DMS_SSO`` are both on. The API refuses to start.
+
+    Both mount ``POST /v1/auth/login`` and each installs its own auth
+    middleware. Only one sign-in may own that path.
+    """
+
+    code = "app_login_conflicts_with_sso"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "app_login_conflicts_with_sso: DMS_APP_LOGIN and DMS_SSO are both on. "
+            "Turn one off."
+        )
+
+
 def hash_password(password: str, *, salt: bytes | None = None) -> str:
     """Hash a password. The plaintext is not retained."""
     if not isinstance(password, str) or password == "":

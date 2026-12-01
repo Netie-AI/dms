@@ -13,7 +13,13 @@ from pathlib import Path
 
 import pytest
 from cortex_client.gate import ComplianceDecision
-from dms_api.app_login import enabled, hash_password, membership_for_email, parse_accounts
+from dms_api.app_login import (
+    AppLoginConflictsWithSso,
+    enabled,
+    hash_password,
+    membership_for_email,
+    parse_accounts,
+)
 from fastapi.testclient import TestClient
 
 PASSWORD = "test-password"
@@ -62,6 +68,7 @@ def _app(monkeypatch: pytest.MonkeyPatch, *, flag: str | None, limit: str | None
         monkeypatch.delenv("DMS_APP_LOGIN", raising=False)
     else:
         monkeypatch.setenv("DMS_APP_LOGIN", flag)
+    monkeypatch.delenv("DMS_SSO", raising=False)
     if limit is None:
         monkeypatch.delenv("DMS_APP_LOGIN_ATTEMPT_LIMIT", raising=False)
     else:
@@ -294,3 +301,22 @@ def test_identity_header_is_still_refused(monkeypatch: pytest.MonkeyPatch, accou
         res = client.get("/health", headers={"x-dms-role": "admin"})
         assert res.status_code == 400
         assert res.json()["code"] == "identity_header_not_accepted"
+
+
+def test_app_login_with_sso_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dms_api.app import create_app
+
+    monkeypatch.setenv("DMS_APP_LOGIN", "1")
+    monkeypatch.setenv("DMS_SSO", "1")
+    with pytest.raises(AppLoginConflictsWithSso) as caught:
+        create_app()
+    message = str(caught.value)
+    assert message.startswith("app_login_conflicts_with_sso")
+    assert "DMS_APP_LOGIN" in message
+    assert "DMS_SSO" in message
+    assert caught.value.code == "app_login_conflicts_with_sso"
+    # Either flag alone still starts: the other's value is not the digit 1.
+    monkeypatch.setenv("DMS_SSO", "true")
+    monkeypatch.setattr("dms_api.routes.app_login.compliance_gate", _allow)
+    assert create_app().state.app_login is not None
+

@@ -6,6 +6,8 @@ export type SessionBody = {
   authenticated?: boolean;
   email?: string | null;
   role?: string | null;
+  /** AppLoginMiddleware's 401 body carries code sign_in_required. */
+  code?: string;
 };
 
 export function surfaceForSession(
@@ -13,7 +15,9 @@ export function surfaceForSession(
   body: SessionBody | null,
 ): "app" | "sign-in" {
   if (status === 404 || status === 0) return "app";
-  if (status === 401) return "sign-in";
+  // Only app login's own 401 shows its sign-in page. Another 401 (DMS_SSO's
+  // auth_required, which has its own login) is not this page's to answer.
+  if (status === 401) return body?.code === "sign_in_required" ? "sign-in" : "app";
   if (status >= 200 && status < 300 && body?.enabled && !body.authenticated) return "sign-in";
   return "app";
 }

@@ -1,7 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { surfaceForSession, withoutSecret } from "@/lib/appLogin";
+import { surfaceForSession, withoutSecret, type SessionBody } from "@/lib/appLogin";
 import { SignInPage } from "@/pages/SignInPage";
 import { StatusPage } from "@/pages/StatusPage";
 
@@ -13,7 +13,13 @@ describe("app login surface", () => {
 
   it("an enabled session that is signed out shows sign-in", () => {
     expect(surfaceForSession(200, { enabled: true, authenticated: false })).toBe("sign-in");
-    expect(surfaceForSession(401, { enabled: true })).toBe("sign-in");
+    expect(surfaceForSession(401, { code: "sign_in_required" })).toBe("sign-in");
+  });
+
+  it("a 401 that is not app login's (DMS_SSO auth_required) stays in the app", () => {
+    const ssoBody = { detail: { code: "auth_required" } } as unknown as SessionBody;
+    expect(surfaceForSession(401, null)).toBe("app");
+    expect(surfaceForSession(401, ssoBody)).toBe("app");
   });
 
   it("a signed-in session stays in the app", () => {

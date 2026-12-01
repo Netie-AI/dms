@@ -69,6 +69,10 @@ Leave it unset for a local http run.
 `DMS_APP_LOGIN_ATTEMPT_LIMIT` defaults to 5 sign-in attempts per email and
 client address in 15 minutes. You do not need to set it.
 
+`DMS_APP_LOGIN=1` and `DMS_SSO=1` together refuse to start with
+`app_login_conflicts_with_sso`: both mount `POST /v1/auth/login`. Turn one off.
+With only `DMS_SSO=1`, the app does not show this sign-in page for SSO's 401.
+
 ## Switching nginx off basic auth
 
 Do this on the host, after the flag is on and a steward can sign in. Do not

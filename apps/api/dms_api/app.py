@@ -22,7 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from dms_api.app_login import LoginBook
+from dms_api.app_login import AppLoginConflictsWithSso, LoginBook
 from dms_api.app_login import enabled as app_login_enabled
 from dms_api.auth_sso import AuthRequiredMiddleware, load_bootstrap, set_secret_loader
 from dms_api.auth_sso import enabled as sso_enabled
@@ -206,6 +206,10 @@ def create_app() -> FastAPI:
     from dms_core.harness_sec import install_redaction
 
     install_redaction()
+    # UX-SIGNIN-01. App login and SSO both mount POST /v1/auth/login. Refuse
+    # to start rather than let route order pick which one answers.
+    if app_login_enabled() and sso_enabled():
+        raise AppLoginConflictsWithSso()
     settings = get_settings()
     app = FastAPI(
         title="DMS API",
