@@ -370,9 +370,19 @@ def test_prose_never_serves_a_changed_figure(
     assert_envelope_valid(env)
     text = env["text"]
     assert not _MASK_IN_NUMBER.search(text), text
+    # A figure masked whole in the row and the text alike hides a value and
+    # changes none (#318 widen-only): the same token in both is accepted.
+    tokens = {
+        cell
+        for row in env["rows"]
+        for cell in row.values()
+        if isinstance(cell, str) and re.fullmatch(r"DMSMASK_[a-z]+_\d+", cell)
+    }
     for figure in figures:
         # Served means the reader sees the figure Cortex wrote, digit for digit.
-        assert figure in text, (figure, text)
+        assert figure in text or any(
+            re.search(rf"(?<![\w.]){t}(?![\w.])", text) for t in tokens
+        ), (figure, text, env["rows"])
     assert _changed_cells(env, rows) == [], env["rows"]
     assert _changed_values(env, rows) == [], env["values"]
 
