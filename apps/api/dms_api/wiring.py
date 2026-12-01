@@ -2392,19 +2392,23 @@ def skills_embedder(client: Any) -> Any:
 
     return dms_executor.openvault_embedder(client)
 
-def _ml_studio() -> Any:
-    """The modelling module. Loaded through the package the import contract allows."""
-    from importlib import import_module
 
-    import dms_executor
-
-    return import_module(dms_executor.__name__ + ".ml_studio")
+class MlStudioBusy(RuntimeError):
+    """Every modelling slot is working. The route answers 429."""
 
 
 def ml_start(**kwargs: Any) -> dict[str, Any]:
-    """Queue a modelling run. The flag and the fit live in the executor."""
-    return _ml_studio().start_run(**kwargs)
+    """Start a modelling run. The flag, the grant check, and the fit live in the executor."""
+    import dms_executor
+
+    try:
+        return dms_executor.ml_start_run(**kwargs)
+    except dms_executor.MlRunBusy:
+        raise MlStudioBusy("ml_studio_busy") from None
 
 
-def ml_read(run_id: str) -> dict[str, Any] | None:
-    return _ml_studio().read_run(run_id)
+def ml_read(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
+    """The run, only for the actor and Space that started it."""
+    import dms_executor
+
+    return dms_executor.ml_read_run(run_id, actor=actor, space_id=space_id)

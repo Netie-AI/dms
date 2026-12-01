@@ -116,6 +116,8 @@ def test_classification_beats_logistic(ml_on: None) -> None:
     assert card["winner"] != "logistic"
     assert card["result_metric"]["split"] == "held_out"
     assert card["result_metric"]["value"] > card["baseline_metric"]["value"]
+    assert "labels" not in card["error_analysis"]
+    assert card["error_analysis"]["classes"] == 2
     matrix = card["error_analysis"]["confusion"]
     total = sum(sum(row) for row in matrix)
     hit = sum(matrix[i][i] for i in range(len(matrix)))
@@ -146,9 +148,10 @@ def test_regression_beats_linear(ml_on: None) -> None:
     assert card["row_count"] == 400
     assert card["proven_solution"] is True
     assert card["winner"] != "linear"
-    resid = np.array(card["error_analysis"]["residuals"], dtype=float)
-    rmse = float(np.sqrt(np.mean(resid**2)))
-    assert rmse == pytest.approx(card["result_metric"]["value"])
+    errors = card["error_analysis"]
+    assert "residuals" not in errors
+    assert errors["count"] == card["split"]["holdout_count"]
+    assert errors["rmse"] == pytest.approx(card["result_metric"]["value"])
     assert card["result_metric"]["value"] < card["baseline_metric"]["value"]
     assert card["result_metric"]["split"] == "held_out"
     _assert_held_out_only(card)
@@ -391,12 +394,17 @@ def test_saved_run_finishes_in_the_background(
     from dms_api.settings import get_settings
     from fastapi.testclient import TestClient
 
+    # Five source rows per month: the monthly SUM is coarser than the rows.
+    # ``transactions`` is granted to the Finance Space.
     db = tmp_path / "sales.duckdb"
     con = duckdb.connect(str(db))
-    con.execute("CREATE TABLE sales (month INTEGER, revenue DOUBLE, secret DOUBLE)")
+    con.execute("CREATE TABLE transactions (month INTEGER, revenue DOUBLE, secret DOUBLE)")
     for i in range(40):
         revenue = 1.5 * i + 4.0 * math.sin(2 * math.pi * i / 4)
-        con.execute("INSERT INTO sales VALUES (?, ?, ?)", [i, revenue, 987654321.25])
+        for _ in range(5):
+            con.execute(
+                "INSERT INTO transactions VALUES (?, ?, ?)", [i, revenue / 5, 987654321.25]
+            )
     con.close()
     monkeypatch.setenv("DMS_WAREHOUSE_DB", str(db))
     monkeypatch.setenv("DMS_ML_STUDIO_DIR", str(tmp_path / "runs"))
@@ -425,7 +433,7 @@ def test_saved_run_finishes_in_the_background(
                                 "season": 4,
                                 "sql": (
                                     "SELECT month, SUM(revenue) AS revenue "
-                                    "FROM sales GROUP BY month ORDER BY month"
+                                    "FROM transactions GROUP BY month ORDER BY month"
                                 ),
                                 "candidates": ["seasonal_naive", "ets", "gboost_lag"],
                             }
@@ -443,12 +451,15 @@ def test_saved_run_finishes_in_the_background(
     monkeypatch.setattr("dms_api.routes.ml_studio.compliance_gate", allow)
     app = create_app()
     client = TestClient(app)
-    created = client.post("/v1/studio/ml/runs", json={"question": "What happens next month?"})
+    created = client.post(
+        "/v1/studio/ml/runs",
+        json={"question": "What happens next month?", "space_id": "sp_finance"},
+    )
     assert created.status_code == 202, created.text
     run_id = created.json()["run_id"]
     doc = {}
     for _ in range(90):
-        doc = client.get(f"/v1/studio/ml/runs/{run_id}").json()
+        doc = client.get(f"/v1/studio/ml/runs/{run_id}?space_id=sp_finance").json()
         if doc["status"] in {"succeeded", "refused", "failed"}:
             break
         import time
@@ -462,8 +473,241 @@ def test_saved_run_finishes_in_the_background(
     assert card["audit"]["gate_event_id"] == "evt"
     assert card["audit"]["question_sha256"]
     assert _SENTINEL not in json.dumps(card["audit"])
+    assert card["audit"]["space_id"] == "sp_finance"
     saved = tmp_path / "runs" / f"{run_id}.json"
     assert saved.is_file()
+    # Another Space cannot read the run, and a missing space_id is a 422.
+    other = client.get(f"/v1/studio/ml/runs/{run_id}?space_id=sp_warehouse_ops")
+    assert other.status_code == 404
+    assert client.get(f"/v1/studio/ml/runs/{run_id}").status_code == 422
+
+
+def _grant_warehouse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Finance grants transactions and suppliers. No Space grants payroll."""
+    import duckdb
+
+    db = tmp_path / "grants.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute(
+        "CREATE TABLE payroll (employee VARCHAR, email VARCHAR, salary DOUBLE, tenure INTEGER)"
+    )
+    con.execute(
+        "CREATE TABLE transactions "
+        "(employee VARCHAR, email VARCHAR, salary DOUBLE, tenure INTEGER, month INTEGER)"
+    )
+    con.execute("CREATE TABLE suppliers (region VARCHAR, contact_email VARCHAR, spend DOUBLE)")
+    for i in range(200):
+        row = [f"Person {i:03d}", f"p{i:03d}@example.com", 3000.0 + i, i % 9]
+        con.execute("INSERT INTO payroll VALUES (?, ?, ?, ?)", row)
+        con.execute("INSERT INTO transactions VALUES (?, ?, ?, ?, ?)", [*row, i % 12])
+        con.execute(
+            "INSERT INTO suppliers VALUES (?, ?, ?)",
+            [("north", "south")[i % 2], f"s{i:03d}@example.com", float(i)],
+        )
+    con.close()
+    monkeypatch.setenv("DMS_WAREHOUSE_DB", str(db))
+    monkeypatch.setenv("DMS_ML_STUDIO_DIR", str(tmp_path / "runs"))
+    return db
+
+
+def _planner(sql: str, seen: list[str]) -> object:
+    def chat(role: str, messages: list[dict[str, str]], timeout: float) -> dict[str, object]:
+        del timeout
+        seen.append(json.dumps(messages))
+        if role == "summarize":
+            return {"choices": [{"message": {"content": "not a proven solution"}}]}
+        plan = {
+            "task": "regression",
+            "target": "salary",
+            "features": ["tenure"],
+            "time_column": "",
+            "season": 12,
+            "sql": sql,
+            "candidates": ["linear"],
+        }
+        return {"choices": [{"message": {"content": json.dumps(plan)}}]}
+
+    return chat
+
+
+def test_ungranted_payroll_is_refused(
+    ml_on: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.ml_studio import execute_run
+
+    _grant_warehouse(tmp_path, monkeypatch)
+    seen: list[str] = []
+    sql = "SELECT tenure, AVG(salary) AS salary, COUNT(*) AS n FROM payroll GROUP BY tenure"
+    card = execute_run(question="q", space_id="sp_finance", chat=_planner(sql, seen))
+    assert card["status"] == "refused"
+    assert card["reason"] == "unknown_table"
+    assert card["models"] == []
+    # The planner saw the Finance grant and nothing else.
+    prompt = seen[0]
+    assert "transactions" in prompt
+    assert "payroll" not in prompt
+    # A Space that does not exist grants nothing, so nothing is planned.
+    seen.clear()
+    card = execute_run(question="q", space_id="no-such-space", chat=_planner(sql, seen))
+    assert card["reason"] == "no_granted_table"
+    assert seen == []
+
+
+def test_pii_column_is_refused(
+    ml_on: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.ml_studio import check_model_sql, execute_run
+
+    _grant_warehouse(tmp_path, monkeypatch)
+    seen: list[str] = []
+    sql = (
+        "SELECT contact_email, SUM(spend) AS spend, COUNT(*) AS n "
+        "FROM suppliers GROUP BY contact_email"
+    )
+    card = execute_run(question="q", space_id="sp_finance", chat=_planner(sql, seen))
+    assert card["status"] == "refused"
+    assert card["reason"] == "pii_column"
+    assert card["models"] == []
+    assert "contact_email" not in seen[0]
+    assert "@example.com" not in json.dumps(card)
+    # Inside an aggregate is still a PII read.
+    assert (
+        check_model_sql(
+            "SELECT region, STRING_AGG(contact_email, ',') AS e FROM suppliers GROUP BY region",
+            {"suppliers"},
+            {"contact_email"},
+        )
+        == "pii_column"
+    )
+
+
+def test_row_level_group_by_is_refused(
+    ml_on: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The review repro: GROUP BY every column returned 200 row-level rows."""
+    from dms_executor.ml_studio import check_model_sql, execute_run
+
+    _grant_warehouse(tmp_path, monkeypatch)
+    repro = (
+        "SELECT employee, email, salary, tenure, COUNT(*) AS n "
+        "FROM transactions GROUP BY employee, email, salary, tenure"
+    )
+    assert check_model_sql(repro, {"transactions"}, {"email"}) == "pii_column"
+    no_email = (
+        "SELECT employee, salary, tenure, COUNT(*) AS n "
+        "FROM transactions GROUP BY employee, salary, tenure"
+    )
+    for sql in (repro, no_email):
+        card = execute_run(question="q", space_id="sp_finance", chat=_planner(sql, []))
+        assert card["status"] == "refused", sql
+        assert card["reason"] in {"pii_column", "row_level_grain"}
+        assert card["models"] == []
+        blob = json.dumps(card)
+        assert "Person 0" not in blob
+        assert "@example.com" not in blob
+    card = execute_run(question="q", space_id="sp_finance", chat=_planner(no_email, []))
+    assert card["reason"] == "row_level_grain"
+    # A star or a top-level UNION is not one grouped SELECT.
+    star = "SELECT *, COUNT(*) AS n FROM transactions GROUP BY ALL"
+    assert check_model_sql(star, {"transactions"}) == "row_level_grain"
+    union = (
+        "SELECT tenure, COUNT(*) AS n FROM transactions GROUP BY tenure "
+        "UNION ALL SELECT tenure, COUNT(*) AS n FROM transactions GROUP BY tenure"
+    )
+    assert check_model_sql(union, {"transactions"}) == "row_level_grain"
+
+
+def test_grouped_read_fits_and_keeps_aggregates_only(
+    ml_on: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import duckdb
+    from dms_executor.ml_studio import execute_run
+
+    db = _grant_warehouse(tmp_path, monkeypatch)
+    con = duckdb.connect(str(db))
+    con.execute("DELETE FROM transactions")
+    for month in range(60):
+        for k in range(5):
+            con.execute(
+                "INSERT INTO transactions VALUES (?, ?, ?, ?, ?)",
+                [f"Person {k}", f"p{k}@example.com", float(month * month + k), month, month],
+            )
+    con.close()
+    sql = (
+        "SELECT tenure, AVG(salary) AS salary FROM transactions "
+        "GROUP BY tenure ORDER BY tenure"
+    )
+    card = execute_run(question="q", space_id="sp_finance", chat=_planner(sql, []))
+    assert card["status"] == "succeeded", card
+    assert card["row_count"] == 60
+    errors = card["error_analysis"]
+    assert "residuals" not in errors
+    assert set(errors) == {"count", "rmse", "mae", "abs_error_p50", "abs_error_p90"}
+    blob = json.dumps(card)
+    assert "_ml_group_rows" not in blob
+    assert "Person" not in blob
+    assert "@example.com" not in blob
+
+
+def test_read_run_is_scoped_to_actor_and_space(
+    ml_on: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor import ml_studio
+
+    _grant_warehouse(tmp_path, monkeypatch)
+    sql = "SELECT tenure, AVG(salary) AS salary FROM transactions GROUP BY tenure"
+    doc = ml_studio.start_run(
+        question="q", space_id="sp_finance", actor="alice", chat=_planner(sql, []), inline=True
+    )
+    run_id = doc["run_id"]
+    assert ml_studio.read_run(run_id, actor="alice", space_id="sp_finance") is not None
+    assert ml_studio.read_run(run_id, actor="bob", space_id="sp_finance") is None
+    assert ml_studio.read_run(run_id, actor="alice", space_id="sp_warehouse_ops") is None
+    assert ml_studio.read_run(run_id, actor=None, space_id="sp_finance") is None
+
+
+def test_runs_are_bounded_and_timed(
+    ml_on: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import threading
+    import time
+
+    from dms_executor import ml_studio
+
+    monkeypatch.setenv("DMS_ML_STUDIO_DIR", str(tmp_path / "runs"))
+    slots = threading.BoundedSemaphore(1)
+    monkeypatch.setattr(ml_studio, "_SLOTS", slots)
+    assert slots.acquire(blocking=False)
+    with pytest.raises(ml_studio.RunBusy):
+        ml_studio.start_run(question="q", space_id="sp_finance", inline=True)
+    slots.release()
+    # Past its deadline an open run reads as failed, and a late result is dropped.
+    run_id = "a" * 32
+    ml_studio._write(
+        run_id,
+        {
+            "run_id": run_id,
+            "status": "running",
+            "space_id": "sp_finance",
+            "actor": "alice",
+            "deadline_epoch": time.time() - 1,
+        },
+    )
+    doc = ml_studio.read_run(run_id, actor="alice", space_id="sp_finance")
+    assert doc is not None
+    assert doc["status"] == "failed"
+    assert doc["card"]["reason"] == "time_budget"
+    ml_studio._finish_if_open(run_id, status="succeeded", card={"status": "succeeded"})
+    again = ml_studio.read_run(run_id, actor="alice", space_id="sp_finance")
+    assert again is not None
+    assert again["status"] == "failed"
+    # The run budget also stops the planner before it is called.
+    monkeypatch.setattr(ml_studio, "RUN_SECONDS", 0.0)
+    _grant_warehouse(tmp_path, monkeypatch)
+    seen: list[str] = []
+    card = ml_studio.execute_run(question="q", space_id="sp_finance", chat=_planner("x", seen))
+    assert card["reason"] == "time_budget"
+    assert seen == []
 
 
 def _assert_held_out_only(card: dict) -> None:

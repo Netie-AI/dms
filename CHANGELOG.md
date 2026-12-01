@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - DMS-ML-01: review fix round (Claude)
+
+- **Grants.** A run takes `space_id`. Granted tables come from `Executor.grantable_tables`, the ask path's resolver. The planner sees only those tables, without PII columns. `check_sql` gets only those tables. A column the PII classifier (`dms_core.pii.column_is_pii`) names is refused in the SQL and in the result. An unknown Space grants nothing.
+- **Grain.** "Aggregated" meant any aggregate anywhere: a GROUP BY over employee, email, salary and tenure returned 200 rows. Now the outermost SELECT runs with `COUNT(*)` added, and every result row must cover at least 5 source rows (`row_level_grain`). A top-level UNION or a bare `*` is refused. Cards keep error counts and quantiles, not per-row residuals or class labels.
+- **Runs.** A run is read back only by the actor and Space that started it. At most two run at once (a third POST is 429). A run past 120s reads as failed `time_budget` and its late result is dropped. The thread is not killed.
+- **Wiring.** `dms_executor` exports the run functions, so import-linter sees the edge. `numpy` is declared on the executor.
+- **Not in this round.** No Studio UI. The run reads `DMS_WAREHOUSE_DB`, not a Space's lake or SQL source. Planner and insights were not run against OpenVault. The Harborline proof was not rerun: its three per-order jobs group by `order_id`, which the grain rule would now refuse. Not PASS.
+
 ## 2026-11-28 - DMS-ML-01: modelling studio
 
 - **Flag.** `DMS_ML_STUDIO` defaults off. Only the digit 1 turns it on. Off, `/v1/studio/ml` is not mounted and the ask path is unchanged.

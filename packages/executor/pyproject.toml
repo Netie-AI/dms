@@ -24,6 +24,9 @@ dependencies = [
   # Swap: another CPU library with the same fit and held-out metrics.
   # ETS is implemented here. Swap for that piece: statsmodels Holt-Winters.
   "scikit-learn>=1.4,<1.8",
+  # Arrays for the fits and ETS (ml_fit imports it directly). Swap: none
+  # needed; scikit-learn already requires it.
+  "numpy>=1.26,<3",
   # Charts on the results card. Swap: another PNG writer.
   "pillow>=10,<12",
 ]

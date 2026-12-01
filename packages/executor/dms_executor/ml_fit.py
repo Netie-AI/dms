@@ -753,16 +753,20 @@ def _score(np: Any, task: str, y: Any, pred: Any) -> float:
 def _supervised_errors(np: Any, task: str, y: Any, pred: Any) -> dict[str, Any]:
     y = np.asarray(y)
     pred = np.asarray(pred)
+    # Aggregates only. Class names and per-row residuals echo result rows, so
+    # the card keeps counts and error quantiles, never a value per row.
     if task == "classification":
         labels = sorted(set(y.tolist()) | set(pred.tolist()))
         matrix = [
             [int(np.sum((y == actual) & (pred == guess))) for guess in labels] for actual in labels
         ]
-        return {"labels": labels, "confusion": matrix}
-    resid = [float(v) for v in (y - pred)]
-    abs_err = np.sort(np.abs(y - pred))
+        return {"classes": len(labels), "confusion": matrix}
+    err = np.asarray(y - pred, dtype=float)
+    abs_err = np.sort(np.abs(err))
     return {
-        "residuals": resid,
+        "count": int(err.size),
+        "rmse": float(np.sqrt(np.mean(err**2))),
+        "mae": float(np.mean(abs_err)),
         "abs_error_p50": float(abs_err[len(abs_err) // 2]),
         "abs_error_p90": float(abs_err[min(len(abs_err) - 1, int(len(abs_err) * 0.9))]),
     }

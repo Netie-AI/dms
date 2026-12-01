@@ -230,6 +230,15 @@ from dms_executor.manifest import (
     match_service_bearer,
     should_rement,
 )
+from dms_executor.ml_studio import (  # noqa: F401 - re-exported
+    RunBusy as MlRunBusy,
+)
+from dms_executor.ml_studio import (
+    read_run as ml_read_run,  # noqa: F401 - re-exported
+)
+from dms_executor.ml_studio import (
+    start_run as ml_start_run,  # noqa: F401 - re-exported
+)
 from dms_executor.name_echo import (
     begin_grant_turn,
     end_grant_turn,
@@ -2993,6 +3002,9 @@ __all__ = [
     "create_app_publish_run",
     "create_app_query_run",
     "create_app_read_run",
+    "MlRunBusy",
+    "ml_read_run",
+    "ml_start_run",
     "create_context_enabled",
     "create_context_list",
     "create_context_save_chat",

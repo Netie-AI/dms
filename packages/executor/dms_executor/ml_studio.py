@@ -1,11 +1,22 @@
 """Question to a saved modelling run. OpenVault plans and explains.
 
-The harness checks the SQL is one aggregated read, then fits in
+A run belongs to one Space and one actor. The planner sees only the
+Space's granted tables, with PII columns left out. The harness checks the
+SQL reads granted tables only, names no PII column, and groups source rows:
+the outermost SELECT is run with ``COUNT(*)`` added, and every result row
+must cover at least ``MIN_GROUP_ROWS`` source rows. Then it fits in
 ``ml_fit``. Raw rows are not put in the planner prompt or the insight
-prompt. Credentials stay in OpenVault: the chat call sends a role only.
+prompt, and the card keeps aggregate metrics only. Credentials stay in
+OpenVault: the chat call sends a role only.
 
 ponytail: runs are JSON files under DMS_ML_STUDIO_DIR with one process
-lock. Upgrade: a file lock when more than one worker shares the directory.
+lock. Swap: the same JSON records in the dms schema once a second API
+worker shares runs. Upgrade: a file lock when more than one worker shares
+the directory.
+ponytail: at most ``MAX_ACTIVE_RUNS`` runs work at once per process. A run
+past ``RUN_SECONDS`` reads as failed ``time_budget`` and its late result is
+dropped. The thread still holds its slot until it returns: Python cannot
+stop it, and the warehouse read has no statement timeout here.
 """
 
 from __future__ import annotations
@@ -16,6 +27,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,11 +49,21 @@ __all__ = [
     "insight_messages",
     "plan_messages",
     "read_run",
+    "RunBusy",
     "register_task",
     "start_run",
 ]
 
 _LOCK = threading.Lock()
+#: Runs working at once in this process. A POST past it is refused, not queued.
+MAX_ACTIVE_RUNS = 2
+_SLOTS = threading.BoundedSemaphore(MAX_ACTIVE_RUNS)
+#: Wall-clock budget for one run: plan, read, fit, and insight.
+RUN_SECONDS = 120.0
+#: Every result row must aggregate at least this many source rows.
+MIN_GROUP_ROWS = 5
+GROUP_ROWS_COLUMN = "_ml_group_rows"
+_OPEN = {"queued", "running"}
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SCHEMA_SQL = """
 SELECT table_schema, table_name, column_name, data_type
@@ -56,6 +78,9 @@ _PLAN_SYSTEM = (
     "task is forecast, classification, regression, or clustering. "
     "sql is one read-only SELECT that aggregates in the database. "
     "It must use SUM, AVG, COUNT, MIN, or MAX. "
+    "The outermost SELECT must GROUP BY the source rows, and every group must "
+    f"cover at least {MIN_GROUP_ROWS} source rows. Do not group by a key or a "
+    "per-person column. "
     "Use only tables and columns from the schema. Do not include cell values. "
     "candidates is a subset of the allowed models. "
     "forecast: seasonal_naive, ets, gboost_lag. "
@@ -86,33 +111,48 @@ def store_dir() -> Path:
     return path
 
 
+class RunBusy(RuntimeError):
+    """``MAX_ACTIVE_RUNS`` runs are already working. Nothing was queued."""
+
+
 def start_run(
     *,
     question: str,
+    space_id: str,
     actor: str | None = None,
     event_id: str | None = None,
     chat: Any = None,
     inline: bool = False,
 ) -> dict[str, Any]:
-    """Queue a run and return the record. The fit continues in the background."""
+    """Start a run in a free slot and return the record. The fit continues in the background."""
     if not enabled():
         raise PermissionError("flag_off")
+    if not _SLOTS.acquire(blocking=False):
+        raise RunBusy("ml_studio_busy")
     run_id = uuid.uuid4().hex
     doc = {
         "run_id": run_id,
         "status": "queued",
         "question": question,
+        "space_id": space_id,
+        "actor": actor or "",
         "card": None,
         "error": None,
         "created": _now(),
+        "deadline_epoch": time.time() + RUN_SECONDS,
     }
-    _write(run_id, doc)
+    try:
+        _write(run_id, doc)
+    except BaseException:
+        _SLOTS.release()
+        raise
 
     def work() -> None:
-        _update(run_id, status="running")
         try:
+            _finish_if_open(run_id, status="running")
             card = execute_run(
                 question=question,
+                space_id=space_id,
                 actor=actor,
                 event_id=event_id,
                 chat=chat or default_chat,
@@ -120,19 +160,47 @@ def start_run(
             status = str(card.get("status") or "failed")
             if status not in {"succeeded", "refused", "failed"}:
                 status = "failed"
-            _update(run_id, status=status, card=card, finished=_now())
+            _finish_if_open(run_id, status=status, card=card, finished=_now())
         except Exception as exc:  # noqa: BLE001 - store the class, never the text
-            _update(run_id, status="failed", error=type(exc).__name__, finished=_now())
+            _finish_if_open(run_id, status="failed", error=type(exc).__name__, finished=_now())
+        finally:
+            _SLOTS.release()
 
     if inline:
         work()
     else:
-        threading.Thread(target=work, name="dms-ml-studio", daemon=True).start()
-    found = read_run(run_id)
+        try:
+            threading.Thread(target=work, name="dms-ml-studio", daemon=True).start()
+        except BaseException:
+            _SLOTS.release()
+            raise
+    found = _load(run_id)
     return found or doc
 
 
-def read_run(run_id: str) -> dict[str, Any] | None:
+def read_run(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
+    """The run, only for the actor and Space that started it. Otherwise None.
+
+    A run still open past its deadline is closed as failed ``time_budget``.
+    """
+    doc = _load(run_id)
+    if doc is None:
+        return None
+    if str(doc.get("actor") or "") != str(actor or "") or doc.get("space_id") != space_id:
+        return None
+    if doc.get("status") in _OPEN and time.time() > float(doc.get("deadline_epoch") or 0):
+        _finish_if_open(
+            run_id,
+            status="failed",
+            error=None,
+            card=_failed("time_budget"),
+            finished=_now(),
+        )
+        doc = _load(run_id) or doc
+    return doc
+
+
+def _load(run_id: str) -> dict[str, Any] | None:
     if not re.fullmatch(r"[a-f0-9]{32}", run_id):
         return None
     path = store_dir() / f"{run_id}.json"
@@ -145,9 +213,18 @@ def read_run(run_id: str) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) else None
 
 
+def granted_tables(space_id: str, warehouse: Path) -> set[str]:
+    """The Space's grant set, from the ask path's own resolver. Lowercased."""
+    from dms_executor import Executor
+
+    found = Executor(cortex=None, warehouse_path=warehouse).grantable_tables(space_id=space_id)
+    return {str(name).lower() for name in found}
+
+
 def execute_run(
     *,
     question: str,
+    space_id: str,
     actor: str | None = None,
     event_id: str | None = None,
     chat: Any = None,
@@ -156,30 +233,52 @@ def execute_run(
     talk = chat or default_chat
     if not enabled():
         return _refused("flag_off")
+    deadline = time.monotonic() + RUN_SECONDS
     from dms_executor.demo_warehouse import warehouse_path
 
     path = warehouse_path()
     if not path.is_file():
         return _refused("warehouse_missing")
-    schema, known, err = describe_schema(path)
+    try:
+        granted = granted_tables(space_id, path)
+    except Exception:  # noqa: BLE001 - an unread grant grants nothing
+        return _refused("grant_unread")
+    if not granted:
+        return _refused("no_granted_table")
+    schema, known, pii, err = describe_schema(path, granted)
     if err:
         return _failed(err)
-    plan, why = plan_job(question, schema, talk)
+    if not schema:
+        return _refused("no_granted_table")
+    plan, why = plan_job(question, schema, talk, deadline=deadline)
     if why or plan is None:
         return _refused(why or "plan_invalid")
     sql = str(plan["sql"])
-    checked = check_model_sql(sql, known)
+    checked = check_model_sql(sql, known, pii)
     if checked:
         return _refused(checked)
+    counted = grain_sql(sql)
+    if counted is None:
+        return _refused("row_level_grain")
+    if time.monotonic() > deadline:
+        return _refused("time_budget")
     from dms_executor.sql_loop import run_readonly
 
-    fetched, sql_err = run_readonly(_cap_sql(sql), path)
+    fetched, sql_err = run_readonly(_cap_sql(counted), path, grants=set(known))
     if sql_err:
         return _failed(_safe_code(sql_err))
     rows = fetched or []
     if len(rows) > MAX_ROWS:
         return _refused("row_budget")
+    rows, grain_why = _drop_group_counts(rows)
+    if grain_why:
+        return _refused(grain_why)
     columns, frame = _frame(rows)
+    leaked = _result_pii(columns, frame)
+    if leaked:
+        return _refused(leaked)
+    if time.monotonic() > deadline:
+        return _refused("time_budget")
     card = fit_frame(
         task=str(plan["task"]),
         columns=columns,
@@ -193,6 +292,7 @@ def execute_run(
     card["audit"] = {
         "action": "studio.ml_run",
         "actor": actor or "",
+        "space_id": space_id,
         "question_sha256": hashlib.sha256(question.encode()).hexdigest(),
         "sql_sha256": hashlib.sha256(sql.encode()).hexdigest(),
         "row_count": card.get("row_count"),
@@ -200,25 +300,48 @@ def execute_run(
         "proven_solution": card.get("proven_solution"),
         "gate_event_id": event_id,
     }
-    return apply_insight(card, talk)
+    if time.monotonic() > deadline:
+        card["insights"] = None
+        card["insights_status"] = "time_budget"
+        return card
+    return apply_insight(card, talk, timeout=min(20.0, max(1.0, deadline - time.monotonic())))
 
 
-def describe_schema(path: Path) -> tuple[list[dict[str, str]], set[str], str | None]:
+def describe_schema(
+    path: Path, granted: set[str]
+) -> tuple[list[dict[str, str]], set[str], set[str], str | None]:
+    """Granted columns for the planner, the granted table names, and PII column names.
+
+    A column the PII classifier names is not shown to the planner and is
+    refused if the SQL names it. A table outside ``granted`` is not shown.
+    """
+    from dms_core.pii import column_is_pii
+
     from dms_executor.sql_loop import run_readonly
 
     rows, err = run_readonly(_SCHEMA_SQL, path)
     if err:
-        return [], set(), _safe_code(err)
+        return [], set(), set(), _safe_code(err)
+    allowed = {name.lower() for name in granted}
     compact: list[dict[str, str]] = []
     known: set[str] = set()
+    pii: set[str] = set()
     for row in rows or []:
         schema = str(row.get("table_schema") or "")
         table = str(row.get("table_name") or "")
         column = str(row.get("column_name") or "")
         if not table or not column:
             continue
-        known.add(table.lower())
-        known.add(f"{schema}.{table}".lower())
+        qualified = f"{schema}.{table}".lower()
+        bare_ok = table.lower() in allowed and schema.lower() in {"", "main"}
+        if qualified not in allowed and not bare_ok:
+            continue
+        known.add(qualified)
+        if bare_ok:
+            known.add(table.lower())
+        if column_is_pii(column, table=table):
+            pii.add(column.lower())
+            continue
         if len(compact) >= 500:
             continue
         compact.append(
@@ -229,7 +352,7 @@ def describe_schema(path: Path) -> tuple[list[dict[str, str]], set[str], str | N
                 "data_type": str(row.get("data_type") or ""),
             }
         )
-    return compact, known, None
+    return compact, known, pii, None
 
 
 def plan_messages(question: str, schema: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -250,13 +373,22 @@ def plan_messages(question: str, schema: list[dict[str, str]]) -> list[dict[str,
 
 
 def plan_job(
-    question: str, schema: list[dict[str, str]], chat: Any
+    question: str,
+    schema: list[dict[str, str]],
+    chat: Any,
+    *,
+    deadline: float | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Ask the model for a plan. A bad reply is refused. The question is not parsed."""
     messages = plan_messages(question, schema)
     for attempt in range(2):
+        timeout = 30.0
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout <= 0:
+                return None, "time_budget"
         try:
-            reply = chat("reason", messages, timeout=30)
+            reply = chat("reason", messages, timeout=timeout)
         except Exception:  # noqa: BLE001
             return None, "model_unreachable"
         parsed = _parse_json(_content(reply))
@@ -282,8 +414,13 @@ def plan_job(
     return None, "plan_invalid"
 
 
-def check_model_sql(sql: str, known: set[str]) -> str | None:
-    """None when the statement is one aggregated read over known tables."""
+def check_model_sql(sql: str, known: set[str], pii_columns: set[str] | None = None) -> str | None:
+    """None when the statement is one aggregated read over granted tables with no PII column.
+
+    ``known`` is the granted set. The source rows behind each result row are
+    counted at run time through ``grain_sql``. This refuses only what the
+    text shows.
+    """
     from dms_executor.ai_floor_direct import check_sql
     from dms_executor.demo_warehouse import SERVING_DIALECT
 
@@ -303,6 +440,66 @@ def check_model_sql(sql: str, known: set[str]) -> str | None:
         return "sql_not_analyzable"
     if tree is None or not any(True for _ in tree.find_all(exp.AggFunc)):
         return "not_aggregated"
+    blocked = {name.lower() for name in pii_columns or ()}
+    if blocked and any(col.name.lower() in blocked for col in tree.find_all(exp.Column)):
+        return "pii_column"
+    if not isinstance(tree, exp.Select):
+        return "row_level_grain"
+    for projection in tree.expressions:
+        if projection.alias_or_name.lower() == GROUP_ROWS_COLUMN:
+            return "plan_invalid"
+        for star in projection.find_all(exp.Star):
+            if star.find_ancestor(exp.AggFunc) is None:
+                return "row_level_grain"
+    return None
+
+
+def grain_sql(sql: str) -> str | None:
+    """The statement with ``COUNT(*) AS _ml_group_rows`` added to the outermost SELECT.
+
+    On a grouped SELECT it counts the source rows in each group. On an
+    ungrouped one it turns the read into one aggregate row, or a database
+    error. None when the statement is not one SELECT.
+    """
+    import sqlglot
+    from sqlglot import exp
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    try:
+        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(tree, exp.Select):
+        return None
+    counted = tree.copy()
+    counted.select(exp.alias_(exp.Count(this=exp.Star()), GROUP_ROWS_COLUMN), copy=False)
+    return counted.sql(dialect=SERVING_DIALECT)
+
+
+def _drop_group_counts(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str | None]:
+    """Refuse when a result row covers fewer than ``MIN_GROUP_ROWS`` source rows."""
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        raw = row.get(GROUP_ROWS_COLUMN)
+        try:
+            count = int(raw) if raw is not None else 0
+        except (TypeError, ValueError):
+            count = 0
+        if count < MIN_GROUP_ROWS:
+            return [], "row_level_grain"
+        out.append({key: value for key, value in row.items() if key != GROUP_ROWS_COLUMN})
+    return out, None
+
+
+def _result_pii(columns: list[str], frame: list[list[Any]]) -> str | None:
+    """A result column the PII classifier names, by its name or its text cells."""
+    from dms_core.pii import column_is_pii
+
+    for index, column in enumerate(columns):
+        texts = [row[index] for row in frame[:200] if isinstance(row[index], str)]
+        if column_is_pii(column, texts):
+            return "pii_column"
     return None
 
 
@@ -335,13 +532,13 @@ def insight_messages(card: dict[str, Any]) -> list[dict[str, str]]:
     ]
 
 
-def apply_insight(card: dict[str, Any], chat: Any) -> dict[str, Any]:
+def apply_insight(card: dict[str, Any], chat: Any, *, timeout: float = 20.0) -> dict[str, Any]:
     if card.get("status") not in {"succeeded", "refused"}:
         card["insights"] = None
         card["insights_status"] = "not_run"
         return card
     try:
-        reply = chat("summarize", insight_messages(card), timeout=20)
+        reply = chat("summarize", insight_messages(card), timeout=timeout)
     except Exception:  # noqa: BLE001
         card["insights"] = None
         card["insights_status"] = "model_unreachable"
@@ -469,9 +666,12 @@ def _write(run_id: str, doc: dict[str, Any]) -> None:
         tmp.replace(path)
 
 
-def _update(run_id: str, **patch: Any) -> None:
+def _finish_if_open(run_id: str, **patch: Any) -> None:
+    """Apply the patch only while the run is queued or running. A closed run stays closed."""
     with _LOCK:
-        current = read_run(run_id) or {"run_id": run_id}
+        current = _load(run_id)
+        if current is None or current.get("status") not in _OPEN:
+            return
         current.update(patch)
         path = _path(run_id)
         tmp = path.with_suffix(".tmp")
