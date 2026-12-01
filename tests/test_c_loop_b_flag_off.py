@@ -122,6 +122,25 @@ def _drop_new_route_keys(env: dict[str, Any]) -> dict[str, Any]:
     return {key: item for key, item in env.items() if key not in _NEW_ROUTE_KEYS}
 
 
+#: SERVED-ATTR-02 (dms#305): a generate leg names the model Cortex sent, or
+#: says why it cannot. Dropped only where main's leg lacks the key.
+_LEG_ATTR_KEYS = frozenset({"served_model", "served_provider", "served_reason"})
+
+
+def _drop_added_leg_attr(env: dict[str, Any], main: dict[str, Any]) -> dict[str, Any]:
+    legs = env.get("generate_legs")
+    main_legs = (main.get("generate_legs") or {}).get("legs") or []
+    if not isinstance(legs, dict) or not isinstance(legs.get("legs"), list):
+        return env
+    kept = []
+    for i, leg in enumerate(legs["legs"]):
+        base = main_legs[i] if i < len(main_legs) and isinstance(main_legs[i], dict) else {}
+        if isinstance(leg, dict):
+            leg = {k: v for k, v in leg.items() if k not in _LEG_ATTR_KEYS or k in base}
+        kept.append(leg)
+    return {**env, "generate_legs": {**legs, "legs": kept}}
+
+
 def _extra_keys(main: Any, got: Any, path: str = "") -> list[str]:
     """Keys present on got that main never sends. Values are ignored."""
     found: list[str] = []
@@ -292,8 +311,8 @@ def test_flag_off_envelopes_match_main(tmp_path: Path, monkeypatch: pytest.Monke
     # 22 of the 73 captures read the scoring fixture (GOLD-LEAK-01).
     assert len(keyed) == 22, sorted(keyed)
     for index, question in enumerate(_questions()):
-        env = _drop_new_route_keys(got[index]["envelope"])
         main = expected[index]["envelope"]
+        env = _drop_added_leg_attr(_drop_new_route_keys(got[index]["envelope"]), main)
         assert expected[index]["question"] == question
         if index in keyed:
             assert_not_fixture_served(question, env, main)
@@ -303,8 +322,8 @@ def test_flag_off_envelopes_match_main(tmp_path: Path, monkeypatch: pytest.Monke
             extras_all.append((question, extras))
     assert extras_all == [], extras_all
     for index, question in enumerate(_questions()):
-        env = _drop_new_route_keys(got[index]["envelope"])
         main = expected[index]["envelope"]
+        env = _drop_added_leg_attr(_drop_new_route_keys(got[index]["envelope"]), main)
         if index in keyed:
             continue
         assert env == main, question
