@@ -39,7 +39,7 @@ The names, links, and measures every answer is allowed to use. An empty or unrea
 exports[`product copy > 'Runs' header is a plain sentence 1`] = `
 "What ran
 Runs
-Ingest receipts and questions that ran, with the file and the fix named when something needs attention."
+File ingests, with the file and the fix named when something needs attention. Failed answer reports appear here too."
 `;
 
 exports[`product copy > 'Spaces' header is a plain sentence 1`] = `
