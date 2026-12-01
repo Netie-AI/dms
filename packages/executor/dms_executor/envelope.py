@@ -19,7 +19,6 @@ from dms_core.pii import fail_closed_mask_payload, mask_unknown_keys
 
 from dms_executor import executed_trace
 from dms_executor.bronze import (
-    lookup_ingest_watermarks,
     relabel_row_headers,
     stamp_contributing_source_watermarks,
     unicode_ident_enabled,
@@ -1651,7 +1650,9 @@ def _landings_read(sql: str | None) -> list[dict[str, Any]]:
         import sqlglot
         from sqlglot import exp
 
-        tree = sqlglot.parse_one(sql, read="duckdb")
+        from dms_executor.demo_warehouse import SERVING_DIALECT
+
+        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
         names = sorted(
             {
                 str(t.name).lower()
@@ -1663,6 +1664,8 @@ def _landings_read(sql: str | None) -> list[dict[str, Any]]:
         return []
     if not names:
         return []
+    from dms_executor.bronze import lookup_ingest_watermarks
+
     marks = lookup_ingest_watermarks()
     out: list[dict[str, Any]] = []
     for name in names:
@@ -1693,7 +1696,9 @@ def _reads_the_whole_table(sql: str | None) -> bool:
         import sqlglot
         from sqlglot import exp
 
-        tree = sqlglot.parse_one(sql, read="duckdb")
+        from dms_executor.demo_warehouse import SERVING_DIALECT
+
+        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
     except Exception:  # noqa: BLE001 -- unreadable SQL fails closed
         return True
     if tree is None:
@@ -1714,15 +1719,23 @@ def _data_as_of(as_of: str, sources: list[dict[str, Any]]) -> str:
     leaves ``as_of`` alone; no time is invented. The stamp is returned verbatim,
     so the envelope shows the same string as the receipt and the source card.
     """
-    best, best_at = as_of, _iso_instant(as_of)
+    ceiling = _iso_instant(as_of)
+    best: str | None = None
+    best_at: datetime | None = None
     for source in sources:
         stamp = source.get("extracted_at")
         if not isinstance(stamp, str):
             continue
         at = _iso_instant(stamp)
-        if at is not None and (best_at is None or at < best_at):
+        if at is None:
+            continue
+        # Against the caller to the whole second: ``as_of`` defaults to a
+        # clock without fractions, so a pull in the same second still counts.
+        if ceiling is not None and at.replace(microsecond=0) > ceiling:
+            continue
+        if best_at is None or at < best_at:
             best, best_at = stamp, at
-    return best
+    return best if best is not None else as_of
 
 
 def _iso_instant(value: str) -> datetime | None:
