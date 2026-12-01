@@ -39,9 +39,7 @@ def _routes() -> list[tuple[str, re.Pattern[str]]]:
 
 
 def _served(method: str | None, path: str) -> bool:
-    return any(
-        (method is None or method == m) and rx.fullmatch(path) for m, rx in _routes()
-    )
+    return any((method is None or method == m) and rx.fullmatch(path) for m, rx in _routes())
 
 
 @pytest.fixture(autouse=True)

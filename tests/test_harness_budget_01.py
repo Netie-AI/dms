@@ -77,9 +77,7 @@ def _probe() -> Callable[[str, int], bool]:
     return ov_remaining
 
 
-def test_env_token_wins_over_the_file(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_env_token_wins_over_the_file(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("DMS_OV_SERVICE_TOKEN", _ENV_TOKEN)
     _token_file(tmp_path, monkeypatch, _FILE_TOKEN)
     seen = _ov(monkeypatch, 200, {"remaining": 5})

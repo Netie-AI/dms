@@ -1,4 +1,8 @@
-"""Per-tenant budget against OpenVault. The service token is not logged."""
+"""Per-tenant budget against OpenVault. The service token is not logged.
+
+The token is read as the rest of DMS reads it: ``DMS_OV_SERVICE_TOKEN``, else
+the file named by ``DMS_OV_SERVICE_TOKEN_FILE`` (HARNESS-BUDGET-01).
+"""
 
 from __future__ import annotations
 
@@ -6,7 +10,8 @@ import os
 import re
 
 import httpx
-from dms_core.harness_sec import demo_key_denied, set_budget_probe
+from dms_core.harness_sec import demo_key_denied, note_secret, set_budget_probe
+from dms_core.ov_service_token import read_service_token
 
 _TENANT = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
@@ -16,9 +21,10 @@ def ov_remaining(tenant: str, cost: int) -> bool:
     if not _TENANT.fullmatch(tenant):
         return False
     base = os.environ.get("OPENVAULT_URL", "").strip().rstrip("/")
-    token = os.environ.get("DMS_OV_SERVICE_TOKEN", "").strip()
+    token = read_service_token()
     if not base or not token or demo_key_denied(token):
         return False
+    note_secret(token)
     url = f"{base}/v1/tenants/{tenant}/budget"
     try:
         with httpx.Client(timeout=3.0) as http:
