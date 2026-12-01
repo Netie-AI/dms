@@ -19,6 +19,7 @@ from dms_core.pii import fail_closed_mask_payload, mask_unknown_keys
 
 from dms_executor import executed_trace
 from dms_executor.bronze import (
+    lookup_ingest_watermarks,
     relabel_row_headers,
     stamp_contributing_source_watermarks,
     unicode_ident_enabled,
@@ -1612,6 +1613,126 @@ def chart_from_rows(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     return None
 
 
+def _cut_off_name(source: dict[str, Any]) -> str:
+    container = str(source.get("container") or source.get("name") or "a source table")
+    return container.removeprefix("bronze:").removeprefix("bronze.")
+
+
+def _cut_off_label(source: dict[str, Any]) -> str:
+    """``x (landed N rows)`` for a source whose landing hit its cap."""
+    name = _cut_off_name(source)
+    rows = source.get("landed_rows")
+    if isinstance(rows, int) and rows >= 0:
+        return f"{name} (landed {rows:,} rows)"
+    return name
+
+
+def _dedupe_cut(sources: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    seen: set[str] = set()
+    out: list[dict[str, Any]] = []
+    for source in sources:
+        key = _cut_off_name(source).lower()
+        if key not in seen:
+            seen.add(key)
+            out.append(source)
+    return out
+
+
+def _landings_read(sql: str | None) -> list[dict[str, Any]]:
+    """Registry stamps for the ``bronze.*`` tables ``sql`` reads.
+
+    Each is ``{container, extracted_at, truncated, landed_rows}``. Tables
+    outside ``bronze`` and CTE names are not landings and are skipped. An
+    unreadable statement or registry gives ``[]``: nothing is invented.
+    """
+    if not sql or not sql.strip():
+        return []
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        tree = sqlglot.parse_one(sql, read="duckdb")
+        names = sorted(
+            {
+                str(t.name).lower()
+                for t in (tree.find_all(exp.Table) if tree is not None else [])
+                if str(t.db or "").lower() == "bronze" and t.name
+            }
+        )
+    except Exception:  # noqa: BLE001 -- unreadable SQL: no landing claimed
+        return []
+    if not names:
+        return []
+    marks = lookup_ingest_watermarks()
+    out: list[dict[str, Any]] = []
+    for name in names:
+        rec = marks.get(f"bronze.{name}")
+        if not rec:
+            continue
+        out.append(
+            {
+                "container": f"bronze.{name}",
+                "extracted_at": rec.get("extracted_at"),
+                "truncated": True if rec.get("truncated") is True else None,
+                "landed_rows": rec.get("row_count"),
+            }
+        )
+    return out
+
+
+def _reads_the_whole_table(sql: str | None) -> bool:
+    """True unless ``sql`` is a key-filtered row read.
+
+    An aggregate, GROUP BY, DISTINCT, window, ORDER BY with LIMIT, or a read
+    with no WHERE needs every row of the table, so over a cut-off table its
+    answer is partial. Unparseable SQL counts as needing every row.
+    """
+    if not sql or not sql.strip():
+        return True
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        tree = sqlglot.parse_one(sql, read="duckdb")
+    except Exception:  # noqa: BLE001 -- unreadable SQL fails closed
+        return True
+    if tree is None:
+        return True
+    if any(
+        tree.find(kind) is not None
+        for kind in (exp.AggFunc, exp.Group, exp.Distinct, exp.Window, exp.Limit)
+    ):
+        return True
+    return tree.find(exp.Where) is None
+
+
+def _data_as_of(as_of: str, sources: list[dict[str, Any]]) -> str:
+    """The oldest ``extracted_at`` of the cited sources, never newer than ``as_of``.
+
+    CONNECT-TRUTH-01 (#762): a landed table is as old as its pull, so an answer
+    over it is too. A source with no stamp (a file upload, no registry row)
+    leaves ``as_of`` alone; no time is invented. The stamp is returned verbatim,
+    so the envelope shows the same string as the receipt and the source card.
+    """
+    best, best_at = as_of, _iso_instant(as_of)
+    for source in sources:
+        stamp = source.get("extracted_at")
+        if not isinstance(stamp, str):
+            continue
+        at = _iso_instant(stamp)
+        if at is not None and (best_at is None or at < best_at):
+            best, best_at = stamp, at
+    return best
+
+
+def _iso_instant(value: str) -> datetime | None:
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except (AttributeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
 def build_answer_envelope(
     *,
     answer_id: str,
@@ -1749,6 +1870,40 @@ def build_answer_envelope(
         assumptions_list.append(
             "empty result after executed SQL: withheld (hard rule 12)"
         )
+
+    # CONNECT-TRUTH-01 (#762) — a cited table that hit its landing row cap is
+    # a prefix of the source. A total, count, ranking or distinct list over it
+    # is partial: abstain and say why. A key-filtered row read may still be
+    # right, so it is served, never above L2, with the cut-off named.
+    # The ask path often passes no source cards, so the bronze tables the
+    # executed SQL reads are looked up in the landing registry as well.
+    landed = _landings_read(sql_used) if _executed_query(sql_used) else []
+    cut = _dedupe_cut([s for s in [*sources, *landed] if s.get("truncated") is True])
+    if cut and not abstained:
+        # Table names only in the text: a row count there is an uncited figure.
+        named = ", ".join(_cut_off_name(s) for s in cut)
+        if _reads_the_whole_table(sql_used):
+            badge_out = "ABSTAIN"
+            abstained = True
+            text = (
+                f"I can't answer this from {named}: the table was cut off when it "
+                "landed, so a total, count or ranking over it would be partial. "
+                "Land it again without the row cap, then ask again."
+            )
+            values_out = []
+            rows_out = []
+            sql_used = None
+        else:
+            if badge_out in {"L0_CERTIFIED", "L1_GOVERNED_METRIC"}:
+                badge_out = "L2_VALIDATED"
+            text = (
+                f"{text} Partial data: {named} was cut off when it landed, "
+                "so a matching row may be missing."
+            ).strip()
+        for s in cut:
+            assumptions_list.append(
+                f"cut_off_source: {_cut_off_label(s)} (landing row cap reached)"
+            )
 
     # E9-03 — a confident badge with no rows and no executed SQL. Hard rule 12
     # covers SQL-that-matched-nothing. E9 covers uncited figures in prose. The
@@ -2022,7 +2177,7 @@ def build_answer_envelope(
         "abstained": abstained,
         "sql_used": sql_out,
         "assumptions": assumptions_list,
-        "as_of": as_of or _now(),
+        "as_of": _data_as_of(as_of or _now(), [*sources, *landed]),
         "contributing_sources": sources,
         "drillthrough_token": drillthrough_token,
         "audit_id": audit_id or answer_id,
