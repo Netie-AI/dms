@@ -642,11 +642,14 @@ def chat_clarify_pick(
     request: Request,
 ) -> dict[str, Any]:
     """Run the chosen reading. The preview SQL is not the answer."""
-    decision = compliance_gate(
-        action="chat.ask",
-        metadata={"clarify_id": body.clarify_id[:12], "task_id": "chat.ask"},
-        client=cortex,
-    )
+    # Free text is a new question: the gate sees the text that will run.
+    typed = " ".join(str(body.text or "").split())
+    meta: dict[str, Any] = {"clarify_id": body.clarify_id[:12], "task_id": "chat.ask"}
+    if typed:
+        meta["question"] = typed
+    else:
+        meta["reading_id"] = str(body.reading_id or "")[:32]
+    decision = compliance_gate(action="chat.ask", metadata=meta, client=cortex)
     if not decision.allowed and decision.reason not in _SOFT_GATE:
         raise HTTPException(status_code=403, detail=decision.reason)
     from dms_api.settings import get_settings
