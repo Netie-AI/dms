@@ -505,6 +505,38 @@ def connect_audit_rows() -> list[dict[str, Any]]:
     return audit_rows()
 
 
+def apply_grant_askback(
+    *,
+    token: str,
+    action: str,
+    allow: bool,
+    role: str,
+    actor: str,
+    rerun: Any,
+    warehouse: Any = None,
+    dialect: str | None = None,
+    formula: str | None = None,
+    candidate: str | None = None,
+) -> dict[str, Any]:
+    """Steward grant, a filed measure, or a pick. The ask service re-runs the question."""
+    from dms_core.control_plane.onto_data import ontology_data_store
+
+    return dms_executor.grant_askback_action(
+        token=token,
+        action=action,
+        allow=allow,
+        role=role,
+        actor=actor,
+        token_id=actor,
+        store=ontology_data_store(),
+        rerun=rerun,
+        warehouse=warehouse,
+        dialect=dialect,
+        formula=formula,
+        candidate=candidate,
+    )
+
+
 def sql_source_ingest(
     *,
     kind: str,
@@ -1440,6 +1472,56 @@ def _compile_deadline() -> float | None:
     return time.monotonic() + seconds
 
 
+def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[str, Any]:
+    """ONTO-PROPOSE-02 (dms#282). The model drafts; DMS checks and stores ``proposed``.
+
+    Context is the Space's granted tables only. The caller checks the flag,
+    the steward grant and ``compliance_gate`` first. Never served.
+    """
+    path = dms_executor.warehouse_path()
+    tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
+        space_id=space_id
+    )
+    return dms_executor.propose_space_ontology(
+        path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id
+    )
+
+
+def fde_advice(*, space_id: str, audit_store: Any) -> dict[str, Any]:
+    """FDE-ADVISOR-01 (dms#651). Measured facts, then ranked next steps. No writes.
+
+    The caller checks the flag and ``compliance_gate``. Ask history is read as
+    reason codes and counts only; question text never reaches the prompt.
+    """
+    from dms_core.control_plane.onto_data import ontology_data_store
+
+    path = dms_executor.warehouse_path()
+    tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
+        space_id=space_id
+    )
+    store = ontology_data_store()
+    approved = store.approved_items(space_id)
+    pending = store.diff(None, space_id=space_id)
+    proposed = len(pending.get("proposed_only") or []) + len(pending.get("changed") or [])
+    from datetime import UTC, datetime, timedelta
+
+    try:
+        window = audit_store.list_between(
+            since=datetime.now(UTC) - timedelta(days=30), until=None, limit=20000
+        )
+        recs = [r for r in window if str(r.space_id) == space_id][-500:]
+    except Exception:
+        recs = []
+    facts = dms_executor.fde_measure_facts(
+        tables=tables,
+        approved=approved,
+        proposed=proposed,
+        abstain_reasons=[r.abstain_reason for r in recs if r.abstain_reason],
+        asks=len(recs),
+    )
+    return dms_executor.fde_advise(facts)
+
+
 def compile_ontology_proposal(
     *,
     actor: str,
@@ -2228,12 +2310,11 @@ def sign_ledger_callback(client: Any) -> Any:
         return None
 
     def record(event_type: str, payload: dict[str, Any], actor: str) -> str:
-        response = append_event(
-            client, event_type=event_type, payload=payload, actor=actor
-        )
+        response = append_event(client, event_type=event_type, payload=payload, actor=actor)
         return response.entry_id
 
     return record
+
 
 def create_caller_key(header: str | None) -> str:
     """The customer OpenVault key from the request. No install-key fallback."""
