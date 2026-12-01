@@ -21,7 +21,7 @@ import os
 import threading
 from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import wait as wait_futures
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -42,9 +42,10 @@ from dms_core.control_plane.webhook_store import (
     WebhookStore,
     WebhookSubscription,
 )
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Header, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from dms_api.connect_auth import require_connect_caller
 from dms_api.deps import CortexDep, SpaceStoreDep
 from dms_api.gatekeeping import enforce
 
@@ -270,7 +271,10 @@ def register_webhook(
     request: Request,
     spaces: SpaceStoreDep,
     cortex: CortexDep,
+    authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
+    # STUDIO-CONNECT-AUTH-01: delivery later POSTs to the caller's URL.
+    require_connect_caller(authorization)
     _known_space(spaces, body.space_id)
     if not _https_url(body.url):
         raise HTTPException(status_code=400, detail="webhook_url")
