@@ -599,3 +599,44 @@ def _string_in_count(source: str) -> int:
         if isinstance(node.left, ast.Constant) and isinstance(node.left.value, str):
             count += 1
     return count
+
+
+def test_a_clarify_id_survives_the_last_pii_scan_of_live_ask() -> None:
+    """live_ask runs mask_unknown_keys over the whole envelope, the clarify block too.
+
+    A hex id lost about 1 card in 66 to it (``clr_cae8c077377945b3`` came back
+    ``clr_cae8cDMSMASK_phone_01b3``), and the pick then 404s as clarify_unknown.
+    """
+    from dms_core.pii import mask_unknown_keys
+    from dms_executor.clarify import _clarify_envelope, peek_clarify
+
+    readings = [
+        {"id": "sku", "text": "List inventory sku values", "slots": {}, "sql_preview": _SKU},
+        {"id": "loc", "text": "List location ids", "slots": {}, "sql_preview": _LOC},
+    ]
+    for _ in range(200):
+        env = _clarify_envelope(
+            _VAGUE,
+            readings,
+            space_id=None,
+            session_id=None,
+            grantable=set(_GRANTS),
+            dialect=SERVING_DIALECT,
+        )
+        minted = env["clarify"]["clarify_id"]
+        shown = mask_unknown_keys(env)["clarify"]["clarify_id"]
+        assert shown == minted
+        assert not any(ch.isdigit() for ch in minted)
+        assert peek_clarify(shown) is not None
+
+
+def test_no_module_mints_a_hex_clarify_id() -> None:
+    import re
+
+    hex_mint = re.compile(r"clr_[\"']?\s*\+\s*uuid|clr_\{uuid")
+    found = [
+        str(path.relative_to(_ROOT))
+        for path in (_ROOT / "packages").rglob("*.py")
+        if hex_mint.search(path.read_text(encoding="utf-8"))
+    ]
+    assert found == []

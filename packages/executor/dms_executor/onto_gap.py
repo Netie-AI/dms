@@ -449,7 +449,7 @@ def _store(
     if not key:
         return "grain_invalid"
     store = ontology_data_store()
-    have_object = _approved_object(store, grain)
+    have_object = _approved_object(grain, _record_space(record))
     provenance = {
         "question_hash": question_hash(question),
         "ask_id": str(record.get("ask_id") or ""),
@@ -821,9 +821,9 @@ def _known_measures(record: Mapping[str, Any]) -> list[dict[str, str]]:
                 }
             )
     try:
-        from dms_core.control_plane.onto_data import ontology_data_store
+        from dms_core.control_plane.onto_data import approved_items
 
-        for item in ontology_data_store().approved_items():
+        for item in approved_items(_record_space(record)):
             if str(item.get("kind") or "") != "measure":
                 continue
             payload = item.get("payload")
@@ -841,9 +841,17 @@ def _known_measures(record: Mapping[str, Any]) -> list[dict[str, str]]:
     return rows
 
 
-def _approved_object(store: Any, grain: str) -> bool:
+def _record_space(record: Mapping[str, Any]) -> str | None:
+    space = record.get("space_id")
+    return space if isinstance(space, str) and space else None
+
+
+def _approved_object(grain: str, space_id: str | None) -> bool:
+    """An approved object for ``grain`` in the asking Space (F-TBD-55)."""
+    from dms_core.control_plane.onto_data import approved_items
+
     try:
-        items = store.approved_items()
+        items = approved_items(space_id)
     except Exception:
         return False
     for item in items:

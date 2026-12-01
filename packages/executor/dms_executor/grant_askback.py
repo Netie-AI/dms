@@ -27,6 +27,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from threading import Lock
 from typing import Any
+from uuid import UUID
 
 logger = logging.getLogger(__name__)
 
@@ -737,7 +738,7 @@ def _file_measure(
         pending,
         text="The measure was filed as a proposal. It is not an answer.",
         reason="measure_proposed",
-        extra=[f"proposal_version:{version}"] if version else [],
+        ids=[f"proposal_version:{UUID(str(version))}"] if version else [],
     )
 
 
@@ -746,7 +747,7 @@ def _note(
     *,
     text: str,
     reason: str,
-    extra: Sequence[str] = (),
+    ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     from datetime import UTC, datetime
 
@@ -762,7 +763,7 @@ def _note(
         values=[],
         rows=[],
         sql_used=None,
-        assumptions=[f"grant_askback:{reason}", "served:false", *extra],
+        assumptions=[f"grant_askback:{reason}", "served:false"],
         as_of=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         space_id=pending.get("space_id") if isinstance(pending.get("space_id"), str) else None,
         session_id=(
@@ -772,6 +773,9 @@ def _note(
         route="abstain",
         abstain_reason=reason,
     )
+    # Store ids go on after the envelope's PII scan: it reads the digit runs in
+    # a uuid as an account or phone number (about 1 uuid in 32) and rewrites them.
+    env["assumptions"] = [*env.get("assumptions", []), *ids]
     assert_envelope_valid(env)
     return env
 
