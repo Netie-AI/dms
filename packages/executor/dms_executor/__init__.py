@@ -2247,10 +2247,14 @@ class Executor:
             ask=_ask,
         )
         if picked.reading is not None:
-            return self._run_specific_reading(
+            from dms_executor.pick_memory import record_pick
+
+            ran = self._run_specific_reading(
                 picked.reading,
                 answer_text="The reading you picked ran.",
             )
+            record_pick(picked.reading, ran, dialect=self.dialect or SERVING_DIALECT)
+            return ran
         if picked.ran is not None:
             return picked.ran
         if picked.envelope is not None:

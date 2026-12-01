@@ -14,6 +14,12 @@ Append-only. Never edited, only added to. Newest first.
 - **Fix.** All seven clarify-id sites (clarify, askback_specific, value_match, tie_projection, reply_hygiene, cube/offer, scenario_plan) mint with `dms_core.ids.mint_id("clr")`, which has no digits. The grant-askback proposal pointer is stamped after the envelope's PII scan.
 - **Tests (local, Windows).** New: a clarify id survives the last scan (200 cards); no module mints a hex clarify id; a pick posted with the id the client was shown runs (20 cards, through `/v1/chat/clarify/pick`); the proposal pointer survives a forced account-shaped uuid. `test_askback_pick_01`, `test_clarify_01`, `test_grant_askback_01`, `test_scenario_plan_01`: 73 passed. ruff clean.
 
+## 2026-12-02 - test(generality): the HEAD sha no longer trips the 999 decoy check
+
+- **Flake.** `test_offline_slice_scoreboard` asserted that "999" (the decoy stored answer) is absent from generality.md and generality.json. Both outputs stamp the full 40-hex HEAD sha, which holds "999" in about 1 run in 115 (CI run 46686503472, merge commit 7500ce4d...). That failed pytest shard 3 and the generality-offline job.
+- **Fix.** Test only. The sha is read from the json and removed from both texts before the decoy check, so a real decoy leak still fails it. The sha stamp itself stays checked.
+- **Tests (local, Windows).** `tests/test_generality.py`: 11 passed.
+
 ## 2026-12-02 - STAGE-DEADLINE-01 (part a): the ask deadline, not a call count, stops model calls
 
 - **Change.** `DMS_STAGE_BUDGET=1` (digit 1 only, default off), while the ask has a live deadline from `DMS_SCALE_BUDGET=1`, makes `insights_call_cap()` return its ceiling (4) and lets the deadline decide. A model leg does not start with less than `STAGE_MIN_LEG_S` (1 s) left; it is recorded as `budget_spent`. Off, without SCALE_BUDGET, or with `DMS_DEADLINE_ADAPTIVE`: the count cap, unchanged.
@@ -46,6 +52,16 @@ Append-only. Never edited, only added to. Newest first.
 - **AI_CLARIFY / SCALE_MISS.** Under the flag the probed ask-back is the one ask-back; `clarify_before_sql` stays off while SCALE-MISS generates first.
 - **Tests (local, Windows).** `tests/test_askback_diff_01.py` (10). Neighbours (askback pick/gate, bird askback specific, clarify, scale_miss, forecast intent): 87 passed. `test_deadline_askback_01::test_flag_off_deadline_envelope_matches_the_parent_exit` fails locally on this branch and on its base 2deffab3 alike (3 s deadline on this laptop); CI decides it. ruff clean, rule_inventory 165.
 - **Not verified.** No live run. Readings come from the model only; the union with clarify and sql_vote readings and a model-written "what differs" sentence are follow-ups.
+
+## 2026-12-02 - LEARN-PICKS-01: a confirmed pick becomes Space context, never an answer on its own (#652, F-TBD-67)
+
+- **Flags.** `DMS_PICK_MEMORY` and `DMS_VQ_SKELETON`, digit 1 only, default off. Flag off is unchanged.
+- **Keep the pick (`DMS_PICK_MEMORY`).** A reading the user picked on `/v1/chat/clarify/pick` that ran is kept for that Space only (no Space, no memory). It is stored in two places. (1) The verified-question store, provenance `pick_confirmed`, stored like a proposal so a steward's row is kept. It is never replayed, and it is a few-shot example only while the flag is on. (2) An ontology proposal through the real proposal store (`onto_data.store_proposal`, status `proposed`, never served) when the reading is one aggregate over one table. It is a measure carrying the chosen meaning, the filter and a literal-masked SQL skeleton, for a steward to confirm (dms#283). Other readings are not filed, and the stamp says `pick_memory:definition_not_filed`.
+- **Use the pick.** On a later ask of the same question in the same Space, the probed reading whose SQL matches the remembered pick is served instead of asking again. The model wrote it this turn, it ran this turn, it passes `validated_sql_reason`, and it must return values (rule 12). It is L2_VALIDATED, never certified, and the text names the pick. Any other Space, or no match, still asks.
+- **Both exclusions.** `skills_quarantine` filters every store read and write. The #716 eval-question exclusion applies to pick rows on write and read whether or not `DMS_FEEDBACK_LEARN` is on. A named hash file that cannot be used drops every pick row and refuses every pick write.
+- **Skeleton ranking (`DMS_VQ_SKELETON`).** Few-shot ranking masks each stored question's own table names, column names and literals, so an example is chosen for its shape. Only the stored side is masked: masking the asked question would add a question-text rule site.
+- **Tests (local, Windows).** `tests/test_learn_picks_01.py` (11), including the end-to-end pick through the route followed by the repeat ask served from memory. ruff clean, rule_inventory 165.
+- **Not verified.** No live run. The held-out score (120 learn / 52 held-out, DMS_EVAL_QUESTION_HASHES_FILE = the 52) runs through `ablate.py`, which already refuses without the hash file; it was not run here. A model-written definition (role reason) is a follow-up; v1 stores the reading text the model already wrote.
 
 ## 2026-12-02 - MEASURE-ARMED-01 (part b): FDE pack on the armed path (#638, #647)
 
