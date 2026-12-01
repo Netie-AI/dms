@@ -10,6 +10,7 @@ from cortex_client.runtime_check import runtime_health_fields
 from dms_core.control_plane.ready_flow import health_status
 from fastapi import APIRouter
 
+from dms_api.build_info import build_info
 from dms_api.deps import SettingsDep, StoreBindingDep
 from dms_api.wiring import engine_clock_fields, health_pack_fields
 
@@ -224,6 +225,9 @@ def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
         "status": health_status(binding.persistent),
         "product": "dms",
         "version": "0.1.0",
+        # HEALTH-SHA-01: the running commit, resolved once per process (never
+        # per request). sha is 40 hex, "unknown", or "unknown:invalid".
+        "build": dict(build_info()),
         "contract": settings.cortex_contract_version,
         "ask_mode": settings.dms_ask_mode,
         "demo_fallback": settings.dms_demo_fallback,

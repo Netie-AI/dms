@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - TOTAL-GUARD-01 follow-up: a function the engine cannot bind fails closed; every multiplier pinned (#529, #531)
+
+- **Bug.** A scalar macro stored in the lake (`CREATE MACRO twice(x) AS unnest([x, x])`) is not in DuckDB's own catalog, so total_guard read it as a plain scalar. `SELECT SUM(n) FROM (SELECT n, twice(1) AS u FROM enrollments)` served 214 for a true 107 (lane D's unit probe on #714's head).
+- **Fix.** `_adds_rows` treats a function the in-memory engine cannot bind as row-adding: `repeated_input:unproven_function_under_aggregate`. Built-in macros over a row generator are read from the catalog to a fixpoint. A name the catalog omits (`unlist`) is bound once with no arguments before it is called unknown. No verdict changed over 2,127 SQL statements in tests, scripts and fixtures. Named cost: a lake macro that adds no rows abstains too.
+- **Tests.** `tests/test_total_guard_02_multipliers.py` posts `POST /v1/chat/ask` through the generate, extract-loop and contract doors for the 11 #529 row generators and the north-star list: range and generate_series in FROM and LATERAL, a VALUES cross join, a comma self-join, UNION ALL of one table, string_split / str_split / json_keys / list_transform / list_apply / a list comprehension fed to unnest, json_each and json_tree in FROM, and lake macros. Each asserts ABSTAIN, no rows or values, neither figure in the text, nothing submitted, and the guard's reason. On the contract door the grant gate refuses a FROM table function first, and that is asserted as such.
+
 ## 2026-12-02 - ARMED-KEEP-AI-FIRST-01: an ablation arm that names DMS_AI_FIRST runs with it
 
 - **Bug.** `grade52._prepare_armed_flags` pops `DMS_AI_FIRST` (the flag-off armed scrub). `ablate.py` arms such as `DMS_AI_FIRST+DMS_ASK_ENGINE_LAKE+DMS_QUALIFIER_AI+DMS_SCALE_BUDGET` set it in the child env, and both `grade52 --armed` and `foreign_armed.py` dropped it before the first ask. Every armed "profile" arm on c52 and FDE so far (04a7dadc, e0d9df22) ran without AI-first while its label said on.
@@ -13,6 +19,12 @@ Append-only. Never edited, only added to. Newest first.
 - **Bug.** `live_ask` runs `mask_unknown_keys` over the whole envelope last. `_scan_text` reads digit runs in a hex id as an account, phone or NRIC number. About 1.5% of `clr_` + 16-hex clarify ids came back rewritten (`clr_cae8cDMSMASK_phone_01b3`), so the pick returned 404 `clarify_unknown`. About 3% of grant-askback `proposal_version:<uuid>` pointers came back garbled.
 - **Fix.** All seven clarify-id sites (clarify, askback_specific, value_match, tie_projection, reply_hygiene, cube/offer, scenario_plan) mint with `dms_core.ids.mint_id("clr")`, which has no digits. The grant-askback proposal pointer is stamped after the envelope's PII scan.
 - **Tests (local, Windows).** New: a clarify id survives the last scan (200 cards); no module mints a hex clarify id; a pick posted with the id the client was shown runs (20 cards, through `/v1/chat/clarify/pick`); the proposal pointer survives a forced account-shaped uuid. `test_askback_pick_01`, `test_clarify_01`, `test_grant_askback_01`, `test_scenario_plan_01`: 73 passed. ruff clean.
+
+## 2026-12-02 - GRANT-ASKBACK-OWNER-01: a grant ask-back token answers only its principal (#654)
+
+- **Defect.** Same shape as CLARIFY-OWNER-01: the grant-askback token (`/v1/chat/grant-askback`) was a bearer id in a process-global store.
+- **Fix.** `grant_askback._remember` stamps the request owner (`dms_core.request_owner`, bound by the SSO middleware). `_peek` treats another owner's token as unknown: 404 `grant_askback_unknown`, and the card is not consumed. SSO off: owner None, unchanged.
+- **Tests (local, Windows).** `test_grant_askback_01::test_route_token_answers_only_the_principal_it_was_minted_for`: another user and another tenant get 404, then the owner's steward allow returns 200, grants and re-asks. `test_grant_askback_01`: 27 passed. ruff clean.
 
 ## 2026-12-02 - test(generality): the HEAD sha no longer trips the 999 decoy check
 
