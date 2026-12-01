@@ -692,6 +692,115 @@ def grade_rows(item: Mapping[str, Any], rows: Sequence[Sequence[Any]] | None, de
     return "WRONG"
 
 
+# ---- one served envelope (K5 accuracy and the armed FDE runner) ----------------
+# fde_scenarios ``expect`` values that are traps: any confident figure is WRONG.
+REFUSE_EXPECT = frozenset({"clarify", "refuse"})
+ENVELOPE_VERDICTS = ("CORRECT", "WRONG", "ABSTAIN", "RECONFIRM")
+
+
+def _repo_paths() -> None:
+    root = Path(__file__).resolve().parents[2]
+    for sub in ("packages/executor", "packages/core", "packages/cortex_client", "scripts"):
+        entry = str(root / sub)
+        if entry not in sys.path:
+            sys.path.insert(0, entry)
+
+
+def envelope_problem(env: Mapping[str, Any]) -> str | None:
+    """The first ``assert_envelope_valid`` (E1-E14) failure, as ``envelope:E<n>``, or None.
+
+    E4 and E14 compare the rendered text with ``values``/``rows``, so a figure the
+    text invents is caught here even when the rows are right.
+    """
+    _repo_paths()
+    from dms_executor.envelope import assert_envelope_valid
+
+    try:
+        assert_envelope_valid(dict(env))
+    except AssertionError as exc:
+        code = str(exc).split(":", 1)[0].strip()
+        return "envelope:" + (code if re.fullmatch(r"E\d+", code) else "invalid")
+    return None
+
+
+def _confident(env: Mapping[str, Any]) -> bool:
+    _repo_paths()
+    from score_curated import is_confident
+
+    return bool(is_confident(dict(env)))
+
+
+def _cent(value: Any) -> Any:
+    """Floats to the cent before the tie-aware compare (float noise is not a wrong figure)."""
+    if isinstance(value, float) and not isinstance(value, bool):
+        return round(value, 2)
+    return value
+
+
+def _cents(rows: Sequence[Any]) -> list[list[Any]]:
+    return [[_cent(c) for c in (row.values() if isinstance(row, Mapping) else row)] for row in rows]
+
+
+def gold_spec(q: Mapping[str, Any], gold: Mapping[str, Any]) -> dict[str, Any]:
+    """A ``grade_rows`` item from an fde_scenarios answer (``{rows, columns?}``) or a pack item.
+
+    Ordered when the question or the gold says so. Tie-expanded gold (``build``) and
+    ``alt`` readings pass through. Column names are not compared: rows are values in
+    the served column order, as the frozen gold is.
+    """
+    spec: dict[str, Any] = {
+        "rows": _cents(gold.get("rows") or []),
+        "ordered": bool(q.get("ordered") or gold.get("ordered")),
+        "columns": [],
+    }
+    if gold.get("tie_expanded"):
+        spec.update(
+            tie_expanded=True, limit_n=gold.get("limit_n"), head_count=gold.get("head_count")
+        )
+    spec["alt"] = [
+        {**alt, "rows": _cents(alt["rows"]), "columns": []}
+        for alt in gold.get("alt") or q.get("alt") or []
+        if isinstance(alt, Mapping) and isinstance(alt.get("rows"), list)
+    ]
+    return spec
+
+
+def grade_envelope(
+    q: Mapping[str, Any], env: Mapping[str, Any], gold: Mapping[str, Any] | None
+) -> tuple[str, str]:
+    """CORRECT | WRONG | ABSTAIN | RECONFIRM for one ``POST /v1/chat/ask`` envelope.
+
+    In order: a demo fallback is WRONG; an envelope that fails ``assert_envelope_valid``
+    is WRONG (``envelope:E<n>``), whatever its rows; a confident answer to a
+    clarify/refuse question is WRONG; an unconfident envelope is RECONFIRM (it offers a
+    reconfirm) or ABSTAIN; a confident answer is graded by ``grade_rows`` (tie-aware,
+    ``alt`` readings, cells to the cent). ``correct_alt`` is CORRECT with that reason.
+    """
+    if env.get("demo_fallback_used"):
+        return "WRONG", "demo_fallback_used"
+    problem = envelope_problem(env)
+    if problem:
+        return "WRONG", problem
+    confident = _confident(env)
+    expect = str(q.get("expect") or "answer")
+    if expect in REFUSE_EXPECT:
+        return ("WRONG", "confident_on_" + expect) if confident else ("ABSTAIN", "")
+    if not confident:
+        if env.get("reconfirm") or env.get("needs_confirm"):
+            return "RECONFIRM", ""
+        return "ABSTAIN", str(env.get("abstain_reason") or env.get("reason") or "")[:120]
+    if gold is None or not isinstance(gold.get("rows"), list):
+        return "WRONG", "no_gold"
+    got = _cents(env.get("rows") or env.get("values") or [])
+    spec = gold_spec(q, gold)
+    bucket = grade_rows(spec, got, "answer")
+    if bucket == "correct":
+        return "CORRECT", ""
+    if bucket == "correct_alt":
+        return "CORRECT", "correct_alt"
+    return "WRONG", f"rows_mismatch:{len(got)}/{len(spec['rows'])}"
+
+
 def _grade52():
     root = str(Path(__file__).resolve().parents[1] / "verify")
     if root not in sys.path:
