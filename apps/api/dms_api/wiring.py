@@ -1445,13 +1445,13 @@ def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[st
     Context is the Space's granted tables only. The caller checks the flag,
     the steward grant and ``compliance_gate`` first. Never served.
     """
-    from dms_executor.onto_propose import propose_space_ontology
-
     path = dms_executor.warehouse_path()
     tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
         space_id=space_id
     )
-    return propose_space_ontology(path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id)
+    return dms_executor.propose_space_ontology(
+        path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id
+    )
 
 
 def fde_advice(*, space_id: str, audit_store: Any) -> dict[str, Any]:
@@ -1461,7 +1461,6 @@ def fde_advice(*, space_id: str, audit_store: Any) -> dict[str, Any]:
     reason codes and counts only; question text never reaches the prompt.
     """
     from dms_core.control_plane.onto_data import ontology_data_store
-    from dms_executor.fde_advisor import advise, measure_facts
 
     path = dms_executor.warehouse_path()
     tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
@@ -1480,14 +1479,14 @@ def fde_advice(*, space_id: str, audit_store: Any) -> dict[str, Any]:
         recs = [r for r in window if str(r.space_id) == space_id][-500:]
     except Exception:
         recs = []
-    facts = measure_facts(
+    facts = dms_executor.fde_measure_facts(
         tables=tables,
         approved=approved,
         proposed=proposed,
         abstain_reasons=[r.abstain_reason for r in recs if r.abstain_reason],
         asks=len(recs),
     )
-    return advise(facts)
+    return dms_executor.fde_advise(facts)
 
 
 def compile_ontology_proposal(
