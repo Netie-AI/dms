@@ -3,7 +3,7 @@
 Steward-approved cube documents. A proposal is not served. No cross-schema
 foreign key. ``space_id`` is text, same as ``connect_sources``.
 
-Chain: ``0014_cubes`` on ``0013_gov_console``.
+Chain: ``0015_cubes`` on ``0014_webhooks``.
 """
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0014_cubes"
-down_revision: str | None = "0013_gov_console"
+revision: str = "0015_cubes"
+down_revision: str | None = "0014_webhooks"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

@@ -473,7 +473,8 @@ def test_flag_off_fixture_envelopes_match_f9ffc3e1(
             return {
                 key: _drop(val)
                 for key, val in body.items()
-                if key not in {"served_route", "ladder_rung"}
+                # run_id is RUNID-SURFACE-01, added after this capture.
+                if key not in {"served_route", "ladder_rung", "run_id"}
             }
         if isinstance(body, list):
             return [_drop(val) for val in body]
