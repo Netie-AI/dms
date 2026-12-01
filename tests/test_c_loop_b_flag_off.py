@@ -112,7 +112,9 @@ def _freeze(env: dict[str, Any]) -> dict[str, Any]:
 
 
 # New in ROUTE-STAMP-01. Main never sends them. Nothing else is masked.
-_NEW_ROUTE_KEYS = frozenset({"served_route", "ladder_rung"})
+# Route stamps are ROUTE-STAMP-01. run_id is RUNID-SURFACE-01: the SQL submit's
+# Cortex run id, added after this capture.
+_NEW_ROUTE_KEYS = frozenset({"served_route", "ladder_rung", "run_id"})
 
 
 def _drop_new_route_keys(env: dict[str, Any]) -> dict[str, Any]:
