@@ -76,16 +76,6 @@ def _error(exc: Exception) -> HTTPException:
     return HTTPException(status_code=400, detail="bad_request")
 
 
-def _gate(action: str, settings: Settings, cortex: Any, **meta: str) -> None:
-    decision = compliance_gate(
-        action=action,
-        actor=settings.dms_actor_user_id,
-        metadata={"task_id": action, **meta},
-        client=cortex,
-    )
-    enforce(decision)
-
-
 @router.get("")
 def list_catalog(
     settings: SettingsDep,
@@ -119,7 +109,13 @@ def list_clusters(settings: SettingsDep) -> dict[str, Any]:
 @router.post("/clusters/propose")
 def propose_clusters(settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
     database_url, tenant_id = _ready(settings)
-    _gate("catalog.cluster.propose", settings, cortex)
+    decision = compliance_gate(
+        action="catalog.cluster.propose",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "catalog.cluster.propose"},
+        client=cortex,
+    )
+    enforce(decision)
     try:
         return estate_cluster_propose(
             database_url=database_url, tenant_id=tenant_id, actor=settings.dms_actor_user_id
@@ -169,7 +165,13 @@ async def confirm_cluster(
         not isinstance(space_name, str) or not space_name.strip() or len(space_name) > 120
     ):
         raise HTTPException(status_code=400, detail="bad_request")
-    _gate("catalog.cluster.confirm", settings, cortex, proposal_id=proposal_id)
+    decision = compliance_gate(
+        action="catalog.cluster.confirm",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "catalog.cluster.confirm", "proposal_id": proposal_id},
+        client=cortex,
+    )
+    enforce(decision)
     try:
         return estate_cluster_confirm(
             store=store,
@@ -187,7 +189,13 @@ async def confirm_cluster(
 @router.post("/clusters/{proposal_id}/reject")
 def reject_cluster(proposal_id: str, settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
     _ready(settings)
-    _gate("catalog.cluster.reject", settings, cortex, proposal_id=proposal_id)
+    decision = compliance_gate(
+        action="catalog.cluster.reject",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "catalog.cluster.reject", "proposal_id": proposal_id},
+        client=cortex,
+    )
+    enforce(decision)
     try:
         return estate_cluster_reject(proposal_id, actor=settings.dms_actor_user_id)
     except Exception as exc:  # noqa: BLE001 - mapped to a named code
