@@ -33,20 +33,20 @@ packages/cortex_client/cortex_client/qualifiers.py:622	regex	rank_window_measure
 packages/cortex_client/cortex_client/qualifiers.py:623	regex	rank_window_measure	_REVENUE_RE.search(qn)	#1
 packages/cortex_client/cortex_client/qualifiers.py:624	regex	rank_window_measure	_SELLING_RE.search(qn)	#1
 packages/cortex_client/cortex_client/qualifiers.py:621	regex	rank_window_measure	_UNIT_WORD_RE.search(qn)	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:107	regex	bronze_lane_table	_CATEGORY.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:112	regex	bronze_lane_table	_FOR_FILTER.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:113	regex	bronze_lane_table	_MEASURE.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:95	regex	bronze_lane_table	_NO_SQL.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:97	regex	bronze_lane_table	_SCOPED.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:106	regex	bronze_lane_table	_TOP_N.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:114	regex	bronze_lane_table	_TOTAL.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:180	regex	maybe_bronze_sheet_ask	_CATEGORY.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:202	regex	maybe_bronze_sheet_ask	_FOR_FILTER.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:184	regex	maybe_bronze_sheet_ask	_MEASURE.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:203	regex	maybe_bronze_sheet_ask	_MEASURE.search(question or "")	#2
-packages/executor/dms_executor/bronze_sheet_ask.py:169	regex	maybe_bronze_sheet_ask	_SCOPED.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:179	regex	maybe_bronze_sheet_ask	_TOP_N.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:204	regex	maybe_bronze_sheet_ask	_TOTAL.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:108	regex	bronze_lane_table	_CATEGORY.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:113	regex	bronze_lane_table	_FOR_FILTER.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:114	regex	bronze_lane_table	_MEASURE.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:96	regex	bronze_lane_table	_NO_SQL.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:98	regex	bronze_lane_table	_SCOPED.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:107	regex	bronze_lane_table	_TOP_N.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:115	regex	bronze_lane_table	_TOTAL.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:181	regex	maybe_bronze_sheet_ask	_CATEGORY.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:203	regex	maybe_bronze_sheet_ask	_FOR_FILTER.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:185	regex	maybe_bronze_sheet_ask	_MEASURE.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:204	regex	maybe_bronze_sheet_ask	_MEASURE.search(question or "")	#2
+packages/executor/dms_executor/bronze_sheet_ask.py:170	regex	maybe_bronze_sheet_ask	_SCOPED.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:180	regex	maybe_bronze_sheet_ask	_TOP_N.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:205	regex	maybe_bronze_sheet_ask	_TOTAL.search(question or "")	#1
 packages/executor/dms_executor/cca/geo.py:246	regex	_cased_ok	_WORD.findall(question or "")	#1
 packages/executor/dms_executor/cca/geo.py:262	regex	propose_region	_WORD.findall(question or "")	#1
 packages/executor/dms_executor/demo_ask.py:258	regex	_excluded_skus	re.finditer( r"\b(?:ignor(?:e|ing)|exclud(?:e|ing)|remov(?:e|ing)|drop(?:ping)?|without|except)\s+(?:the\s+)?(.+)", question, flags=re.I, )	#1
