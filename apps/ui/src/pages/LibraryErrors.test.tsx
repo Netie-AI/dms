@@ -33,7 +33,7 @@ describe("getJson error path", () => {
     stubFetch(403, {
       detail: { code: "table_out_of_scope", message: "x not in scope", scope: "space:s1" },
     });
-    const e = await getJson("/v1/x").catch((err) => err);
+    const e = (await getJson("/v1/x").catch((err: unknown) => err)) as ApiHttpError;
     expect(e).toBeInstanceOf(ApiHttpError);
     expect(e.status).toBe(403);
     expect(e.code).toBe("table_out_of_scope");
@@ -44,7 +44,7 @@ describe("getJson error path", () => {
 
   it("still throws the old message when the body is not JSON", async () => {
     stubFetch(500, undefined);
-    const e = await getJson("/v1/y").catch((err) => err);
+    const e = (await getJson("/v1/y").catch((err: unknown) => err)) as ApiHttpError;
     expect(e.status).toBe(500);
     expect(e.code).toBeNull();
     expect(e.message).toBe("/v1/y → 500");
@@ -52,7 +52,7 @@ describe("getJson error path", () => {
 
   it("the preview fetcher surfaces the same error", async () => {
     stubFetch(403, { code: "table_out_of_scope", message: "m", scope: "company-default" });
-    const e = await fetchWarehousePreview("t").catch((err) => err);
+    const e = (await fetchWarehousePreview("t").catch((err: unknown) => err)) as ApiHttpError;
     expect(e.status).toBe(403);
     expect(e.code).toBe("table_out_of_scope");
   });
