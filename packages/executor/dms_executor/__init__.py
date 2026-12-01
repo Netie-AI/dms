@@ -35,6 +35,9 @@ from dms_executor.acl import (
     resolve_session_acl,
 )
 from dms_executor.ao_compile import ao_compile_resilient, compile_source, space_compile_tables
+from dms_executor.auto_onto import after_landing as auto_onto_after_landing
+from dms_executor.auto_onto import job as auto_onto_job
+from dms_executor.auto_onto import latest_job as auto_onto_latest_job
 from dms_executor.batch_ingest import ingest_batch
 from dms_executor.bronze import (
     IngestReceipt,
@@ -233,6 +236,15 @@ from dms_executor.manifest import (
     classify_submit_error,
     match_service_bearer,
     should_rement,
+)
+from dms_executor.ml_studio import (  # noqa: F401 - re-exported
+    RunBusy as MlRunBusy,
+)
+from dms_executor.ml_studio import (
+    read_run as ml_read_run,  # noqa: F401 - re-exported
+)
+from dms_executor.ml_studio import (
+    start_run as ml_start_run,  # noqa: F401 - re-exported
 )
 from dms_executor.name_echo import (
     begin_grant_turn,
@@ -1045,6 +1057,11 @@ class Executor:
         deadline = time.monotonic() + ask_budget_s
         note_deadline(deadline)
         deadline_tokens = bind_ask_deadline(deadline)
+        # DMS-OV-WAIT-01: every OpenVault call in this ask waits inside it.
+        from dms_core.ov_chat import bind_deadline as bind_ov_deadline
+        from dms_core.ov_chat import reset_deadline as reset_ov_deadline
+
+        ov_deadline_token = bind_ov_deadline(deadline)
         own_control = current_ask_control() is None
         control_token: Any = None
         ctrl = current_ask_control()
@@ -1295,6 +1312,7 @@ class Executor:
                 reset_ask_control(control_token)
             reset_ask_parse(parse_token)
             reset_ask_deadline(deadline_tokens)
+            reset_ov_deadline(ov_deadline_token)
             release_clock(clock_token)
 
     def _live_ask(
@@ -3178,6 +3196,9 @@ __all__ = [
     "fde_advise",
     "fde_measure_facts",
     "propose_space_ontology",
+    "auto_onto_after_landing",
+    "auto_onto_job",
+    "auto_onto_latest_job",
     "space_compile_tables",
     "connect_serving",
     "warehouse_path",
@@ -3215,6 +3236,9 @@ __all__ = [
     "create_app_publish_run",
     "create_app_query_run",
     "create_app_read_run",
+    "MlRunBusy",
+    "ml_read_run",
+    "ml_start_run",
     "create_context_enabled",
     "create_context_list",
     "create_context_save_chat",
