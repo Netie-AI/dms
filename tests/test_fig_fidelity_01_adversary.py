@@ -381,7 +381,7 @@ def test_prose_never_serves_a_changed_figure(
     for figure in figures:
         # Served means the reader sees the figure Cortex wrote, digit for digit.
         assert figure in text or any(
-            re.search(rf"(?<![\w.]){t}(?![\w.])", text) for t in tokens
+            re.search(rf"(?<![\w.]){t}(?!\w|[.,]\d)", text) for t in tokens
         ), (figure, text, env["rows"])
     assert _changed_cells(env, rows) == [], env["rows"]
     assert _changed_values(env, rows) == [], env["values"]
