@@ -68,7 +68,10 @@ def main(argv: list[str] | None = None) -> int:
         actor = os.environ.get(KEY)
     code = check(actor)
     if code:
-        print(f"preflight_steward: {code}: set {KEY} to a UUID that is not the shipped default", file=sys.stderr)
+        print(
+            f"preflight_steward: {code}: set {KEY} to a UUID that is not the shipped default",
+            file=sys.stderr,
+        )
         return 1
     print("preflight_steward: ok")
     return 0

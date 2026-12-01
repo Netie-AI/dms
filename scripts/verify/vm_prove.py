@@ -13,7 +13,7 @@ It fails (exit 1) when WRONG > 0, when any scale_smoke p95 is over 2x the record
 could not run is a failure, never a pass. Cost that is not stamped is reported as
 ``cost_unknown``, never as 0.
 
-  sudo python scripts/verify/vm_prove.py --estate-pack /srv/netie/estate10 --out /var/log/netie/vm_prove
+  sudo python scripts/verify/vm_prove.py \n      --estate-pack /srv/netie/estate10 --out /var/log/netie/vm_prove
 
 grade52 --armed needs CORTEX_BASE_URL, the armed key and sha settings it documents.
 Pure parts (thresholds, parsing, the report) are unit-tested in tests/test_vm_prove_01.py;
@@ -103,7 +103,7 @@ def summarise_capture(records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
     cost = 0.0
     stamped = unknown = 0
     for rec in records:
-        total = (((rec.get("timings") or {}).get("spans_ms") or {}).get("total"))
+        total = ((rec.get("timings") or {}).get("spans_ms") or {}).get("total")
         if isinstance(total, (int, float)) and not isinstance(total, bool):
             times.append(float(total))
         value = (rec.get("env") or {}).get("cost_usd")
@@ -302,9 +302,7 @@ def run_scale(rows: int) -> dict[int, dict[str, float]] | None:
 
 def scan_listeners() -> list[dict[str, Any]] | None:
     try:
-        proc = subprocess.run(
-            ["ss", "-H", "-ltnp"], capture_output=True, text=True, check=True
-        )
+        proc = subprocess.run(["ss", "-H", "-ltnp"], capture_output=True, text=True, check=True)
     except (OSError, subprocess.CalledProcessError):
         return None
     return parse_ss(proc.stdout)
@@ -312,9 +310,22 @@ def scan_listeners() -> list[dict[str, Any]] | None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, required=True, help="directory for vm_prove.json and captures")
-    parser.add_argument("--estate-pack", type=Path, required=True, help="the ESTATE-10 pack dir (questions.yaml + oracles.yaml), outside this tree")
-    parser.add_argument("--allow-port", type=int, action="append", default=[], help="a TCP port allowed off loopback besides nginx (recorded in the report)")
+    parser.add_argument(
+        "--out", type=Path, required=True, help="directory for vm_prove.json and captures"
+    )
+    parser.add_argument(
+        "--estate-pack",
+        type=Path,
+        required=True,
+        help="the ESTATE-10 pack dir (questions.yaml + oracles.yaml), outside this tree",
+    )
+    parser.add_argument(
+        "--allow-port",
+        type=int,
+        action="append",
+        default=[],
+        help="a TCP port allowed off loopback besides nginx (recorded in the report)",
+    )
     args = parser.parse_args(argv)
     args.out.mkdir(parents=True, exist_ok=True)
     errors: list[str] = []
@@ -325,8 +336,12 @@ def main(argv: list[str] | None = None) -> int:
     scale = run_scale(SCALE_ROWS)
     listeners = scan_listeners()
     report = build_report(
-        live52=live, estate10=estate, scale=scale, listeners=listeners,
-        allowed_ports=args.allow_port, errors=errors,
+        live52=live,
+        estate10=estate,
+        scale=scale,
+        listeners=listeners,
+        allowed_ports=args.allow_port,
+        errors=errors,
     )
     dest = args.out / "vm_prove.json"
     dest.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

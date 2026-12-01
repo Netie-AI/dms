@@ -9,8 +9,6 @@ import importlib.util
 import json
 from pathlib import Path
 
-import pytest
-
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -25,9 +23,20 @@ vp = _load("scripts/verify/vm_prove.py", "vm_prove")
 pf = _load("scripts/ops/preflight_steward.py", "preflight_steward")
 pre = _load("deploy/wheelhouse/prefetch.py", "prefetch")
 
-GOOD = {"wrong": 0, "correct": 52, "latency": {"p50_ms": 900.0, "p95_ms": 2000.0, "cost_usd": 0.5, "cost_unknown": 0}}
-SCALE_OK = {1: {"p50_ms": 20.0, "p95_ms": 47.0}, 5: {"p50_ms": 50.0, "p95_ms": 112.0}, 20: {"p50_ms": 200.0, "p95_ms": 379.0}}
-LOOP = [{"host": "127.0.0.1", "port": 8090, "process": "python"}, {"host": "0.0.0.0", "port": 443, "process": "nginx"}]
+GOOD = {
+    "wrong": 0,
+    "correct": 52,
+    "latency": {"p50_ms": 900.0, "p95_ms": 2000.0, "cost_usd": 0.5, "cost_unknown": 0},
+}
+SCALE_OK = {
+    1: {"p50_ms": 20.0, "p95_ms": 47.0},
+    5: {"p50_ms": 50.0, "p95_ms": 112.0},
+    20: {"p50_ms": 200.0, "p95_ms": 379.0},
+}
+LOOP = [
+    {"host": "127.0.0.1", "port": 8090, "process": "python"},
+    {"host": "0.0.0.0", "port": 443, "process": "nginx"},
+]
 
 
 def report(**kw):
@@ -41,7 +50,18 @@ def test_all_green_report_shape():
     assert r["ok"] is True and r["failures"] == []
     assert r["wrong"] == 0 and r["correct"] == 104
     assert r["p50_ms"] == 900.0 and r["p95_ms"] == 2000.0 and r["cost_usd"] == 1.0
-    assert set(r) >= {"schema", "ok", "failures", "wrong", "correct", "p50_ms", "p95_ms", "cost_usd", "scale_smoke", "ports"}
+    assert set(r) >= {
+        "schema",
+        "ok",
+        "failures",
+        "wrong",
+        "correct",
+        "p50_ms",
+        "p95_ms",
+        "cost_usd",
+        "scale_smoke",
+        "ports",
+    }
     json.dumps(r)
 
 
@@ -124,7 +144,9 @@ def test_steward_default_matches_the_route():
 
 def test_steward_env_file(tmp_path):
     f = tmp_path / "dms.env"
-    f.write_text("CORTEX_URL=http://x\nDMS_ACTOR_USER_ID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb # default\n")
+    f.write_text(
+        "CORTEX_URL=http://x\nDMS_ACTOR_USER_ID=bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb # default\n"
+    )
     assert pf.main(["--env-file", str(f)]) == 1
     f.write_text("DMS_ACTOR_USER_ID=0b1f6f0e-52a4-4c7e-9c1a-7e5f1d0c2a11\n")
     assert pf.main(["--env-file", str(f)]) == 0
@@ -147,4 +169,6 @@ def test_shipped_units_bind_no_secret_and_use_only_two_placeholders():
     for f in (ROOT / "deploy" / "systemd" / "bin").glob("start-*.sh"):
         text = f.read_text(encoding="utf-8")
         assert "0.0.0.0" not in text, f
-    assert "0.0.0.0" not in (ROOT / "deploy" / "nginx" / "netie-studio.conf").read_text(encoding="utf-8")
+    assert "0.0.0.0" not in (ROOT / "deploy" / "nginx" / "netie-studio.conf").read_text(
+        encoding="utf-8"
+    )

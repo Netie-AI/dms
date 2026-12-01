@@ -88,7 +88,16 @@ def check_extensions(dest: Path, names: tuple[str, ...] = EXTENSIONS) -> int:
 def fetch_extras(dest: Path) -> int:
     reqs = extras_requirements(ROOT / "pyproject.toml")
     dest.mkdir(parents=True, exist_ok=True)
-    cmd = [sys.executable, "-m", "pip", "download", "--dest", str(dest), "--only-binary=:all:", *reqs]
+    cmd = [
+        sys.executable,
+        "-m",
+        "pip",
+        "download",
+        "--dest",
+        str(dest),
+        "--only-binary=:all:",
+        *reqs,
+    ]
     print("prefetch: " + " ".join(cmd))
     return subprocess.call(cmd)
 
