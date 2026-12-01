@@ -195,9 +195,17 @@ def test_pin_mismatch_is_invalid(pack):
 
 
 def test_live_transports_need_explicit_egress(tmp_path):
-    for transport in ("anthropic", "openvault"):
-        with pytest.raises(SystemExit):
-            lane1.main(["--transport", transport, "--models", "m", "--out", str(tmp_path)])
+    with pytest.raises(SystemExit):
+        lane1.main(["--transport", "openvault", "--models", "m", "--out", str(tmp_path)])
+
+
+def test_no_direct_provider_transport(tmp_path):
+    """Every live call goes through OpenVault. A direct SDK transport is refused."""
+    assert not hasattr(lane1, "AnthropicTransport")
+    with pytest.raises(SystemExit):
+        lane1.main(
+            ["--transport", "anthropic", "--allow-egress", "anthropic", "--out", str(tmp_path)]
+        )
 
 
 def test_upper_bound():

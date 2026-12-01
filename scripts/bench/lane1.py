@@ -15,12 +15,12 @@ CORRECT / WRONG / ABSTAIN / RATE_LIMIT / ORACLE_ERROR / INVALID, one CSV row per
 Transports:
   fake       scripted replies, tests only.
   replay     reads a record directory; a missing entry is an error, never a model call.
-  anthropic  official SDK, imported lazily. Runs only with --allow-egress anthropic.
-             Credentials come from the shell (SDK resolution order). Never sends
-             temperature; depth is output_config.effort.
   openvault  POST {OPENVAULT_URL}/v1/chat/completions with X-OpenVault-Strict: true and
              the exact pin. Runs only with --allow-egress openvault. A served model that
              differs from the pin is INVALID(pin_mismatch).
+There is no direct provider transport. Every live call goes through OpenVault,
+the leave-machine gate. The 2026-10-30 cells were recorded on a direct SDK
+transport that is removed; their record directory still replays.
 Any live transport can be wrapped with --record DIR so the run replays byte-for-byte.
 
 Strategies: s0 plain; s1 plan then SQL; s3 s0 plus one repair on an execution error or
@@ -32,8 +32,8 @@ LEARN=0: the harness writes no store, imports no VQ/route store, and seeds nothi
 
 Usage (cwd = repo root):
     python scripts/bench/lane1.py --transport replay --record DIR --models M --out OUT
-    python scripts/bench/lane1.py --transport anthropic --allow-egress anthropic \
-        --models claude-haiku-5-5 --effort low --strategy s0 --rounds 3 --record DIR --out OUT
+    python scripts/bench/lane1.py --transport openvault --allow-egress openvault \
+        --models MODEL --strategy s0 --rounds 3 --record DIR --out OUT
     python scripts/bench/lane1.py --sizes --out OUT
 """
 
@@ -255,59 +255,6 @@ class ReplayTransport:
         if not path.is_file():
             raise FileNotFoundError(f"no recorded reply for this request: {path.name}")
         return Reply(**json.loads(path.read_text(encoding="utf-8")))
-
-
-class AnthropicTransport:
-    """Official SDK. No temperature (rejected on current models); effort sets depth."""
-
-    provider = "anthropic"
-    key_ref = "shell:sdk-default-credentials"
-
-    def __init__(self, max_tokens: int = 16000):
-        try:
-            import anthropic
-        except ImportError as exc:  # pragma: no cover - bench shell only
-            raise SystemExit(
-                "anthropic transport needs the SDK in the bench shell: pip install anthropic. "
-                "It is deliberately not a repo dependency."
-            ) from exc
-        self._sdk = anthropic
-        self._client = anthropic.Anthropic(max_retries=2)
-        self._max_tokens = max_tokens
-
-    def complete(
-        self, system: str, messages: Sequence[Mapping[str, str]], *, model: str, effort: str
-    ) -> Reply:
-        started = time.perf_counter()
-        try:
-            response = self._client.messages.create(
-                model=model,
-                max_tokens=self._max_tokens,
-                system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
-                messages=[dict(item) for item in messages],
-                output_config={"effort": effort},
-            )
-        except self._sdk.RateLimitError as exc:
-            raise RateLimited(str(exc)[:200]) from exc
-        latency = (time.perf_counter() - started) * 1000
-        text = "".join(block.text for block in response.content if block.type == "text")
-        usage = response.usage
-        return Reply(
-            text=text,
-            input_tokens=int(usage.input_tokens or 0),
-            output_tokens=int(usage.output_tokens or 0),
-            cache_read_tokens=int(getattr(usage, "cache_read_input_tokens", 0) or 0),
-            served_model=str(response.model or ""),
-            served_provider="anthropic",
-            latency_ms=round(latency, 1),
-            refusal=response.stop_reason == "refusal",
-        )
-
-    def count_tokens(self, system: str, messages: Sequence[Mapping[str, str]], model: str) -> int:
-        result = self._client.messages.count_tokens(
-            model=model, system=system, messages=[dict(item) for item in messages]
-        )
-        return int(result.input_tokens)
 
 
 class OpenVaultTransport:
@@ -1037,18 +984,12 @@ def _transport(args: argparse.Namespace) -> Transport:
         if not args.record:
             raise SystemExit("--transport replay needs --record DIR")
         return ReplayTransport(Path(args.record))
-    if args.transport == "anthropic":
-        if "anthropic" not in egress:
-            raise SystemExit(
-                "anthropic sends prompts off this machine: pass --allow-egress anthropic"
-            )
-        live: Transport = AnthropicTransport()
-    elif args.transport == "openvault":
+    if args.transport == "openvault":
         if "openvault" not in egress:
             raise SystemExit(
                 "openvault forwards prompts to providers: pass --allow-egress openvault"
             )
-        live = OpenVaultTransport()
+        live: Transport = OpenVaultTransport()
     else:
         raise SystemExit(f"unknown transport {args.transport}")
     return RecordingTransport(live, Path(args.record)) if args.record else live
@@ -1056,10 +997,8 @@ def _transport(args: argparse.Namespace) -> Transport:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument(
-        "--transport", choices=("replay", "anthropic", "openvault"), default="replay"
-    )
-    parser.add_argument("--allow-egress", action="append", choices=("anthropic", "openvault"))
+    parser.add_argument("--transport", choices=("replay", "openvault"), default="replay")
+    parser.add_argument("--allow-egress", action="append", choices=("openvault",))
     parser.add_argument("--models", nargs="+", default=[])
     parser.add_argument("--strategy", nargs="+", default=["s0"], choices=STRATEGIES)
     parser.add_argument("--effort", nargs="+", default=["medium"], choices=EFFORTS)
