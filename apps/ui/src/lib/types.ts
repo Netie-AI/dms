@@ -78,11 +78,41 @@ export type GrantedSpace = {
   name: string;
 };
 
-/** R2-GRANT-POLICY-01. can_request is true only when the access route exists. */
+/** UX-GRANT-DATA-01. One ranked reading on a grant ask-back. Never a result row. */
+export type AccessCandidate = {
+  id: string;
+  kind: "column" | "measure";
+  name: string;
+  table: string;
+  column: string;
+  source: string;
+  /** Already granted to this Space: a pick re-asks narrowed to this table. */
+  granted: boolean;
+  /** Ungranted and listed by a connected source: a steward may allow it. */
+  can_grant: boolean;
+};
+
+/**
+ * R2-GRANT-POLICY-01. can_request is true only when the access route exists.
+ * UX-GRANT-DATA-01 (DMS_GRANT_ASKBACK=1) adds the optional fields below. With a
+ * token and 1 to 3 candidates, granted_in_spaces may be empty.
+ */
 export type AccessNeeded = {
   table: string;
   granted_in_spaces: GrantedSpace[];
   can_request: boolean;
+  /** "grant": the table is not shared. "define": shared, no measure declared. */
+  kind?: "grant" | "define";
+  column?: string;
+  source?: string;
+  /** What the question needs, in words. */
+  measure?: string;
+  /** Proposed, never run. */
+  formula?: string;
+  /** Proposed, never run. */
+  sql_preview?: string;
+  candidates?: AccessCandidate[];
+  token?: string;
 };
 
 export type AnswerEnvelope = {

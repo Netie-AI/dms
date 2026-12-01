@@ -1,0 +1,495 @@
+"""ONTO-PROPOSE-02 (dms#282): the model drafts a Space's ontology; DMS checks it.
+
+``DMS_ONTO_PROPOSE_AI`` defaults off. Only the digit 1 turns it on. Off,
+:func:`propose_space_ontology` returns status ``off``, opens nothing, calls no
+model and writes nothing.
+
+On, one OpenVault call (role ``ontology``, no model or provider named) gets the
+Space's granted tables as context and returns a draft: objects with a key and a
+readable label, links between them, and measures. DMS supplies context, checks
+and governance; the model does the proposing. Every drafted item is measured
+against the lake before it is stored:
+
+- an object key must be present, non-null and unique;
+- a link's parent columns must be a unique key and the child's non-null values
+  must be contained in it (coverage at least ``LINK_COVERAGE_MIN``);
+- a measure must be one aggregate over its own table's columns, parse, and
+  execute to one finite number.
+
+A drafted item that fails is dropped with a named reason. Nothing gets a
+default value. What survives is stored as ``proposed`` items with their
+evidence in the payload, through the same ``store_proposal`` path the AO
+compile uses. Nothing is served until a steward approves it
+(``POST /v1/ontology/data/items/{id}/approve`` or the version route).
+
+Custody (dms#282 / dms#272): the context is table names, column names and
+types, row counts, null counts and distinct counts. Sample values are sent only
+when ``DMS_ONTO_PROPOSE_SAMPLES`` is also the digit 1, and then only through
+``ao_compile.model_samples`` (the PII-01 masker: a personal-data column sends
+``DMSMASK_<kind>_<nn>`` tokens, never a raw value). Min and max are not sent.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+import sqlglot
+from pydantic import BaseModel, ConfigDict, Field
+from sqlglot import exp
+
+from dms_executor.demo_warehouse import SERVING_DIALECT
+
+FLAG = "DMS_ONTO_PROPOSE_AI"
+SAMPLES_FLAG = "DMS_ONTO_PROPOSE_SAMPLES"
+SOURCE = "onto-propose-ai"
+SCHEMA_NAME = "OntologyDraft"
+PROMPT_VERSION = "onto-propose-02/v1"
+#: Share of a child's distinct non-null values that must exist in the parent key.
+LINK_COVERAGE_MIN = 0.95
+MAX_TABLES = 40
+MAX_COLUMNS = 60
+SAMPLE_ROWS = 5
+
+_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
+
+SYSTEM_PROMPT = (
+    "You draft a data ontology for a business user's tables. You get each table's "
+    "name, its columns with types, row count, null and distinct counts, and "
+    "sometimes masked sample values. Return one JSON object with three lists.\n"
+    "objects: one per table that has a column (or columns) identifying a row. "
+    "table is the exact table name; key lists those columns; label is a short "
+    "business name; description says in one sentence what one row is.\n"
+    "links: a child column that points at another table's key. Give from_table, "
+    "from_column, to_table, to_column and a short label. Only propose a link the "
+    "names, types and counts support.\n"
+    "measures: numbers a business user would ask for. name is snake_case; table "
+    "is the one table it is computed over; expression is one SQL aggregate over "
+    "that table's columns only (SUM, COUNT, AVG, MIN, MAX, COUNT(DISTINCT ...)); "
+    "description says what it means and its unit if known.\n"
+    "Use only the tables and columns given. Do not invent a column. If you are "
+    "not sure, leave the item out. Do not name a model or a provider."
+)
+
+
+class DraftObject(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    table: str
+    key: list[str] = Field(default_factory=list)
+    label: str = ""
+    description: str = ""
+
+
+class DraftLink(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    from_table: str
+    from_column: str
+    to_table: str
+    to_column: str
+    label: str = ""
+
+
+class DraftMeasure(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    name: str
+    table: str
+    expression: str
+    description: str = ""
+    unit: str = ""
+
+
+class OntologyDraft(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    objects: list[DraftObject] = Field(default_factory=list)
+    links: list[DraftLink] = Field(default_factory=list)
+    measures: list[DraftMeasure] = Field(default_factory=list)
+
+
+def enabled() -> bool:
+    return os.environ.get(FLAG, "").strip() == "1"
+
+
+def samples_enabled() -> bool:
+    return os.environ.get(SAMPLES_FLAG, "").strip() == "1"
+
+
+def propose_space_ontology(
+    warehouse: Path | str,
+    tables: Sequence[str],
+    *,
+    space_id: str | None,
+    actor: str,
+    tenant_id: str = "",
+    client: Any = None,
+) -> dict[str, Any]:
+    """Draft, check and store one proposed version. Never served.
+
+    Returns ``status`` ``off`` (flag off), ``refused`` (no usable tables, or the
+    model call failed, with a named ``reason``), or ``proposed`` with
+    ``version_id``, the stored ``items`` and the ``dropped`` drafts.
+    """
+    if not enabled():
+        return {"status": "off", "served": False, "version_id": None, "items": []}
+    granted = _granted(tables)
+    path = Path(warehouse)
+    if not granted:
+        return _refused("no_granted_tables")
+    if not path.is_file():
+        return _refused("warehouse_missing")
+    from dms_executor.demo_warehouse import connect_serving
+
+    con = connect_serving(path)
+    try:
+        schema = _schema(con, granted)
+        if not schema:
+            return _refused("no_readable_tables")
+        context = _context(con, schema)
+        draft, reason = _ask_model(context, client)
+        if draft is None:
+            return _refused(reason or "model_unavailable")
+        items, dropped = _check(con, schema, draft)
+    finally:
+        con.close()
+    if not items:
+        out = _refused("nothing_survived_checks")
+        out["dropped"] = dropped
+        return out
+    from dms_core.control_plane.onto_data import store_proposal
+
+    body = {
+        "status": "proposed",
+        "served": False,
+        "source": SOURCE,
+        "vendor_sha": PROMPT_VERSION,
+        "provenance": {
+            "model_stamp": {"role": "ontology", "schema": SCHEMA_NAME},
+            "prompt": PROMPT_VERSION,
+            "custody": "schema+counts+masked_samples" if samples_enabled() else "schema+counts",
+            "tables": sorted(schema),
+            "dropped": dropped,
+        },
+        "import_items": items,
+    }
+    stored = store_proposal(body, created_by=actor, space_id=space_id, tenant_id=tenant_id)
+    stored["dropped"] = dropped
+    return stored
+
+
+def _refused(reason: str) -> dict[str, Any]:
+    return {
+        "status": "refused",
+        "served": False,
+        "version_id": None,
+        "items": [],
+        "reason": reason,
+    }
+
+
+def _granted(tables: Sequence[str]) -> list[str]:
+    out: list[str] = []
+    for raw in tables:
+        name = str(raw or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out[:MAX_TABLES]
+
+
+def _relation(name: str) -> str:
+    parts = [p for p in name.split(".") if p]
+    return ".".join('"' + p.replace('"', '""') + '"' for p in parts)
+
+
+def _ident(column: str) -> str:
+    return '"' + column.replace('"', '""') + '"'
+
+
+def _schema(con: Any, tables: Sequence[str]) -> dict[str, dict[str, str]]:
+    """``{table: {column: type}}`` for every table this connection can read."""
+    out: dict[str, dict[str, str]] = {}
+    for table in tables:
+        try:
+            described = con.execute(f"DESCRIBE SELECT * FROM {_relation(table)}").fetchall()
+        except Exception:
+            continue
+        cols = {str(row[0]): str(row[1]) for row in described}
+        cols = {c: t for c, t in cols.items() if not c.startswith("_dms_")}
+        if cols:
+            out[table] = dict(list(cols.items())[:MAX_COLUMNS])
+    return out
+
+
+def _context(con: Any, schema: Mapping[str, Mapping[str, str]]) -> dict[str, Any]:
+    """Names, types and counts; masked samples only behind ``SAMPLES_FLAG``."""
+    send_samples = samples_enabled()
+    tables: list[dict[str, Any]] = []
+    for table, cols in schema.items():
+        rel = _relation(table)
+        rows = int(con.execute(f"SELECT COUNT(*) FROM {rel}").fetchone()[0])
+        columns: list[dict[str, Any]] = []
+        for col, ctype in cols.items():
+            q = _ident(col)
+            nulls, distinct = con.execute(
+                f"SELECT COUNT(*) - COUNT({q}), COUNT(DISTINCT {q}) FROM {rel}"
+            ).fetchone()
+            info: dict[str, Any] = {
+                "name": col,
+                "type": ctype,
+                "nulls": int(nulls),
+                "distinct": int(distinct),
+            }
+            if send_samples:
+                info["samples"] = _masked_samples(con, table, col)
+            columns.append(info)
+        tables.append({"table": table, "rows": rows, "columns": columns})
+    return {"tables": tables}
+
+
+def _masked_samples(con: Any, table: str, column: str) -> list[str]:
+    from dms_executor.ao_compile import model_samples
+
+    q = _ident(column)
+    try:
+        raw = [
+            row[0]
+            for row in con.execute(
+                f"SELECT DISTINCT {q} FROM {_relation(table)} WHERE {q} IS NOT NULL "
+                f"LIMIT {SAMPLE_ROWS}"
+            ).fetchall()
+        ]
+    except Exception:
+        return []
+    values, _masked = model_samples(table, column, raw)
+    return [str(v)[:40] for v in values]
+
+
+def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[OntologyDraft | None, str]:
+    import json
+
+    from ao_vendor.llm.messages import HumanMessage, SystemMessage
+    from ao_vendor.llm.ov_client import AoLlmError, get_llm_client
+
+    llm = client or get_llm_client()
+    messages = [
+        SystemMessage(SYSTEM_PROMPT),
+        HumanMessage(json.dumps(context, sort_keys=True, default=str)),
+    ]
+    try:
+        return llm.complete_structured(messages, OntologyDraft), ""
+    except AoLlmError as exc:
+        return None, str(exc.code or "model_unavailable")
+    except ValueError:
+        return None, "output_invalid"
+    except Exception as exc:  # noqa: BLE001 - a failed draft stores nothing
+        return None, type(exc).__name__
+
+
+def _check(
+    con: Any, schema: Mapping[str, Mapping[str, str]], draft: OntologyDraft
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    items: list[dict[str, Any]] = []
+    dropped: list[dict[str, str]] = []
+    objects: dict[str, list[str]] = {}
+    for obj in draft.objects:
+        reason, payload = _check_object(con, schema, obj)
+        if reason:
+            dropped.append({"kind": "object", "item": obj.table, "reason": reason})
+            continue
+        if obj.table in objects:
+            dropped.append({"kind": "object", "item": obj.table, "reason": "duplicate"})
+            continue
+        objects[obj.table] = list(obj.key)
+        items.append({"kind": "object", "payload": payload})
+    names: set[str] = set()
+    for link in draft.links:
+        label = f"{link.from_table}.{link.from_column}->{link.to_table}.{link.to_column}"
+        reason, payload = _check_link(con, schema, objects, link)
+        if not reason and payload["name"] in names:
+            reason = "duplicate"
+        if reason:
+            dropped.append({"kind": "link", "item": label, "reason": reason})
+            continue
+        names.add(payload["name"])
+        items.append({"kind": "link", "payload": payload})
+    measures: set[str] = set()
+    for measure in draft.measures:
+        reason, payload = _check_measure(con, schema, objects, measure)
+        if not reason and measure.name in measures:
+            reason = "duplicate"
+        if reason:
+            dropped.append({"kind": "measure", "item": measure.name, "reason": reason})
+            continue
+        measures.add(measure.name)
+        items.append({"kind": "measure", "payload": payload})
+    return items, dropped
+
+
+def _check_object(
+    con: Any, schema: Mapping[str, Mapping[str, str]], obj: DraftObject
+) -> tuple[str, dict[str, Any]]:
+    cols = schema.get(obj.table)
+    if cols is None:
+        return "table_not_granted", {}
+    key = [str(c) for c in obj.key if str(c).strip()]
+    if not key:
+        return "no_key", {}
+    if any(c not in cols for c in key):
+        return "key_column_unknown", {}
+    rel = _relation(obj.table)
+    tup = ", ".join(_ident(c) for c in key)
+    nonnull = " AND ".join(f"{_ident(c)} IS NOT NULL" for c in key)
+    rows, kept, distinct = con.execute(
+        f"SELECT COUNT(*), COUNT(*) FILTER (WHERE {nonnull}), "
+        f"(SELECT COUNT(*) FROM (SELECT DISTINCT {tup} FROM {rel} WHERE {nonnull})) "
+        f"FROM {rel}"
+    ).fetchone()
+    rows, kept, distinct = int(rows), int(kept), int(distinct)
+    if kept != rows:
+        return "key_has_nulls", {}
+    if distinct != rows:
+        return "key_not_unique", {}
+    label = obj.label.strip()
+    text = obj.description.strip()
+    description = f"{label}: {text}" if label and text else (label or text)
+    return "", {
+        "name": obj.table,
+        "relation": obj.table,
+        "key": key,
+        "label": label,
+        "description": description,
+        "attributes": [],
+        "evidence": {"rows": rows, "distinct_keys": distinct, "null_keys": 0},
+    }
+
+
+def _check_link(
+    con: Any,
+    schema: Mapping[str, Mapping[str, str]],
+    objects: Mapping[str, list[str]],
+    link: DraftLink,
+) -> tuple[str, dict[str, Any]]:
+    child, parent = link.from_table, link.to_table
+    if child not in schema or parent not in schema:
+        return "table_not_granted", {}
+    if link.from_column not in schema[child] or link.to_column not in schema[parent]:
+        return "column_unknown", {}
+    if child not in objects or parent not in objects:
+        return "endpoint_not_an_object", {}
+    if objects[parent] != [link.to_column]:
+        return "target_is_not_the_parent_key", {}
+    c_rel, p_rel = _relation(child), _relation(parent)
+    cq, pq = _ident(link.from_column), _ident(link.to_column)
+    try:
+        distinct, matched, max_fanout = con.execute(
+            f"WITH c AS (SELECT {cq} AS v, COUNT(*) AS n FROM {c_rel} "
+            f"WHERE {cq} IS NOT NULL GROUP BY 1) "
+            f"SELECT COUNT(*), COUNT(*) FILTER (WHERE v IN (SELECT {pq} FROM {p_rel})), "
+            f"COALESCE(MAX(n), 0) FROM c"
+        ).fetchone()
+    except Exception:
+        return "type_mismatch", {}
+    distinct, matched, max_fanout = int(distinct), int(matched), int(max_fanout)
+    if distinct == 0:
+        return "child_column_empty", {}
+    coverage = matched / distinct
+    if coverage < LINK_COVERAGE_MIN:
+        return "coverage_below_floor", {}
+    return "", {
+        "name": f"ai:{child}.{link.from_column}->{parent}.{link.to_column}",
+        "from_object": child,
+        "from_columns": [link.from_column],
+        "to_object": parent,
+        "to_columns": [link.to_column],
+        "one_to_one": max_fanout <= 1,
+        "label": link.label.strip(),
+        "evidence": {
+            "child_distinct": distinct,
+            "matched_parent_keys": matched,
+            "coverage": round(coverage, 4),
+            "max_fanout": max_fanout,
+        },
+    }
+
+
+_AGGS = (exp.Sum, exp.Count, exp.Avg, exp.Min, exp.Max)
+#: Every function in a drafted measure must be one of these. Anything else
+#: (an unknown or host function such as ``getenv``) is refused before it runs.
+_SAFE_FUNCS = (
+    *_AGGS,
+    exp.Case,
+    exp.If,
+    exp.Coalesce,
+    exp.Cast,
+    exp.TryCast,
+    exp.Nullif,
+    exp.Round,
+    exp.Abs,
+)
+
+
+def _check_measure(
+    con: Any,
+    schema: Mapping[str, Mapping[str, str]],
+    objects: Mapping[str, list[str]],
+    measure: DraftMeasure,
+) -> tuple[str, dict[str, Any]]:
+    name = measure.name.strip()
+    if not _NAME.match(name):
+        return "name_invalid", {}
+    if measure.table not in schema:
+        return "table_not_granted", {}
+    if measure.table not in objects:
+        return "grain_not_an_object", {}
+    raw = measure.expression
+    # A comment or a second statement can carry text the parsed tree never shows
+    # (``COUNT(*) -- */ FROM other ...``). Refuse the text before parsing it.
+    if any(mark in raw for mark in ("--", "/*", "*/", ";")):
+        return "expression_has_comment_or_statement", {}
+    try:
+        tree = sqlglot.parse_one(raw, read=SERVING_DIALECT)
+    except Exception:
+        return "expression_unparsed", {}
+    if tree is None or not isinstance(tree, exp.Expression):
+        return "expression_unparsed", {}
+    if any(node.comments for node in tree.walk()):
+        return "expression_has_comment_or_statement", {}
+    if tree.find(
+        exp.Select, exp.Subquery, exp.Insert, exp.Update, exp.Delete, exp.Drop, exp.Window
+    ):
+        return "expression_not_a_column_aggregate", {}
+    if not isinstance(tree, _AGGS) and not tree.find(*_AGGS):
+        return "expression_not_an_aggregate", {}
+    if any(not isinstance(fn, _SAFE_FUNCS) for fn in tree.find_all(exp.Func)):
+        return "function_not_allowed", {}
+    known = {c.casefold() for c in schema[measure.table]}
+    for col in tree.find_all(exp.Column):
+        if col.table or col.name.casefold() not in known:
+            return "column_unknown", {}
+    expression = tree.sql(dialect=SERVING_DIALECT, comments=False)
+    try:
+        got = con.execute(f"SELECT {expression} AS v FROM {_relation(measure.table)}").fetchall()
+    except Exception:
+        return "expression_failed", {}
+    if len(got) != 1 or not _finite(got[0][0]):
+        return "expression_not_one_number", {}
+    return "", {
+        "name": name,
+        "grain": measure.table,
+        "expression": expression,
+        "description": measure.description.strip(),
+        "unit": measure.unit.strip(),
+        "additive": isinstance(tree, (exp.Sum, exp.Count)) and tree.find(exp.Distinct) is None,
+        "evidence": {"executes": True},
+    }
+
+
+def _finite(value: Any) -> bool:
+    if value is None or isinstance(value, bool):
+        return value is None
+    try:
+        return math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
