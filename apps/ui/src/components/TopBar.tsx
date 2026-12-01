@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { useAppLogin } from "@/components/LoginGate";
 import { useApp, useNavCollapsed } from "@/context/AppContext";
 import { downloadDocx, downloadPptx } from "@/lib/officeExport";
 import { ceoSafeHref } from "@/lib/productMode";
@@ -26,6 +27,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
   const toggle = useRef<HTMLButtonElement | null>(null);
   useFocusHandoff((lost) => (lost === toggle.current ? phoneNavTarget(null) : null));
   const navigate = useNavigate();
+  const login = useAppLogin();
   const [newOpen, setNewOpen] = useState(false);
   const newMenu = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
@@ -260,6 +262,16 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
           </>
         )}
       </button>
+
+      {login.enabled && login.session ? (
+        <button
+          type="button"
+          onClick={() => void login.signOut()}
+          className="h-8 shrink-0 px-2 text-xs text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
+        >
+          Sign out
+        </button>
+      ) : null}
 
       {productMode === "graphite" && (
         <select
