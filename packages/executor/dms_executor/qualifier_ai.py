@@ -88,6 +88,21 @@ _CONFIRM = "Confirm whether this SQL answers the question."
 JUDGE_UNAVAILABLE = "judge_unavailable"
 JUDGE_UNPARSEABLE = "judge_unparseable"
 _UNAVAILABLE = "I could not run the answer check, so I am not stating a figure."
+#: An unworded requirement the judge did not pass. It still blocks the serve.
+_UNNAMED = "a requirement the answer check did not word"
+#: JUDGE-PARSE-01: verdict spellings that mean one of the three. Nothing here
+#: reads as honored unless it says so; a partial pass is not honored.
+_VERDICT_ALIASES = {
+    "honoured": "honored",
+    "not_honoured": "not_honored",
+    "nothonored": "not_honored",
+    "partially_honored": "not_honored",
+    "partially_honoured": "not_honored",
+    "partial": "not_honored",
+}
+#: How much of an unreadable reply the failure record keeps, head and tail.
+_RAW_HEAD = 600
+_RAW_TAIL = 200
 API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
 API_KEY_PREFIX = "ov_"
 URL_ENV = "OPENVAULT_URL"
@@ -302,6 +317,8 @@ def review_candidate(
         )
         payload = fn(body) if fn is not None else default_transport(body)
         parsed = parse_qualifier_reply(payload)
+        if parsed.get("code") == JUDGE_UNPARSEABLE:
+            _record_unparseable(payload, str(parsed.get("why") or ""))
     except QualifierCallError as exc:
         if exc.code == "ov_busy":
             return _busy(
@@ -341,54 +358,56 @@ def review_candidate(
 
 
 def parse_qualifier_reply(payload: Any) -> dict[str, Any]:
-    """Requirements plus an optional suggested question. Else unsure."""
+    """Requirements plus an optional suggested question. Else unsure.
+
+    JUDGE-PARSE-01: a reply that carries every verdict is read even when its
+    wrapping is loose: prose or a fence around the object, a list of text
+    parts, a bare list of requirements, a number where text was asked for, an
+    honored item with no wording. A missing or unknown verdict is never read
+    as a pass: the whole reply stays ``judge_unparseable``.
+    """
     try:
         data = _unwrap(payload)
     except (json.JSONDecodeError, TypeError, ValueError):
-        return _unsure(JUDGE_UNPARSEABLE)
+        return _unsure(JUDGE_UNPARSEABLE, why="not_json")
+    if isinstance(data, list):
+        data = {"requirements": data}
     if not isinstance(data, dict):
-        return _unsure(JUDGE_UNPARSEABLE)
+        return _unsure(JUDGE_UNPARSEABLE, why="not_an_object")
     raw = data.get("requirements")
     if not isinstance(raw, list):
-        return _unsure(JUDGE_UNPARSEABLE)
+        return _unsure(JUDGE_UNPARSEABLE, why="no_requirements_list")
     requirements: list[dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict):
-            return _unsure(JUDGE_UNPARSEABLE)
+            return _unsure(JUDGE_UNPARSEABLE, why="requirement_not_an_object")
         verdict = _normalize_verdict(item.get("verdict"))
-        requirement = item.get("requirement")
-        if verdict is None or not isinstance(requirement, str) or not requirement.strip():
-            return _unsure(JUDGE_UNPARSEABLE)
-        fragment = item.get("sql_fragment")
-        column = item.get("column")
-        literal = item.get("literal")
-        if fragment is not None and not isinstance(fragment, str):
-            return _unsure(JUDGE_UNPARSEABLE)
-        if column is not None and not isinstance(column, str):
-            return _unsure(JUDGE_UNPARSEABLE)
-        if literal is not None and not isinstance(literal, str):
-            return _unsure(JUDGE_UNPARSEABLE)
+        if verdict is None:
+            return _unsure(JUDGE_UNPARSEABLE, why="verdict_missing_or_unknown")
+        requirement = _text(item.get("requirement"))
+        if not requirement:
+            if verdict == "honored":
+                # Nothing to tell the user and nothing that blocks a serve.
+                continue
+            requirement = _UNNAMED
+        column = _text(item.get("column"))
         requirements.append(
             {
-                "requirement": requirement.strip(),
+                "requirement": requirement,
                 "verdict": verdict,
-                "sql_fragment": fragment.strip() if isinstance(fragment, str) else None,
-                "column": column.strip() if isinstance(column, str) and column.strip() else None,
-                "literal": literal if isinstance(literal, str) and literal != "" else None,
+                "sql_fragment": _text(item.get("sql_fragment")) or None,
+                "column": column or None,
+                "literal": _literal(item.get("literal")),
             }
         )
     if not requirements:
-        return _unsure(JUDGE_UNPARSEABLE)
-    suggested = data.get("suggested_question")
-    if suggested is not None and not isinstance(suggested, str):
-        return _unsure(JUDGE_UNPARSEABLE)
-    fixed = data.get("fixed_sql")
+        return _unsure(JUDGE_UNPARSEABLE, why="no_requirement_read")
     return {
         "requirements": requirements,
-        "suggested_question": suggested.strip() if isinstance(suggested, str) else "",
+        "suggested_question": _text(data.get("suggested_question")),
         # JUDGE-FIXED-SQL-01: the verifier's own corrected SQL. Not trusted:
         # it passes the structural checks and a second verdict before it runs.
-        "fixed_sql": fixed.strip() if isinstance(fixed, str) else "",
+        "fixed_sql": _text(data.get("fixed_sql")),
     }
 
 
@@ -765,8 +784,8 @@ def _busy(
     return out
 
 
-def _unsure(code: str) -> dict[str, Any]:
-    return {
+def _unsure(code: str, *, why: str | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {
         "requirements": [
             {
                 "requirement": _UNAVAILABLE,
@@ -779,6 +798,42 @@ def _unsure(code: str) -> dict[str, Any]:
         "suggested_question": "",
         "code": code,
     }
+    if why:
+        out["why"] = why
+    return out
+
+
+def _record_unparseable(payload: Any, why: str) -> None:
+    """JUDGE-PARSE-01: keep what the judge sent when it could not be read.
+
+    One line in the pipeline failure JSONL: which check failed, the finish
+    reason (``length`` is a reply cut off at its token cap), and the reply's
+    head and tail. Never raises: a record that cannot be written changes nothing.
+    """
+    from dms_executor.reconfirm import pipeline_failure_jsonl_path
+
+    try:
+        finish = ""
+        content: Any = payload
+        choices = payload.get("choices") if isinstance(payload, dict) else None
+        if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+            finish = str(choices[0].get("finish_reason") or "")
+            content = (choices[0].get("message") or {}).get("content")
+        text = content if isinstance(content, str) else json.dumps(content, default=str)
+        record = {
+            "stage": "judge_unparseable",
+            "why": why,
+            "finish_reason": finish,
+            "chars": len(text),
+            "head": text[:_RAW_HEAD],
+            "tail": text[-_RAW_TAIL:] if len(text) > _RAW_HEAD else "",
+        }
+        path = pipeline_failure_jsonl_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, sort_keys=True) + "\n")
+    except Exception:
+        return
 
 
 def _probe_literals(
@@ -1140,9 +1195,40 @@ def _api_key() -> str:
 def _normalize_verdict(value: Any) -> str | None:
     if not isinstance(value, str):
         return None
-    text = value.strip().lower().replace(" ", "_")
+    text = value.strip().lower().replace(" ", "_").replace("-", "_")
+    text = _VERDICT_ALIASES.get(text, text)
     if text in _VERDICTS:
         return text
+    return None
+
+
+def _text(value: Any) -> str:
+    """A field the judge was asked to give as text. A number is its digits."""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, bool) or value is None:
+        return ""
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+        return "\n".join(v.strip() for v in value if v.strip())
+    return ""
+
+
+def _literal(value: Any) -> str | None:
+    """The cited filter value as text, so the stored-value check still runs.
+
+    A number or a list of values is kept as its JSON text rather than dropped:
+    a dropped literal would skip the check that the value is stored.
+    """
+    if isinstance(value, str):
+        return value if value != "" else None
+    if value is None:
+        return None
+    if isinstance(value, (bool, int, float)):
+        return json.dumps(value)
+    if isinstance(value, list) and value:
+        return json.dumps(value, default=str)
     return None
 
 
@@ -1153,6 +1239,13 @@ def _unwrap(payload: Any) -> Any:
     if isinstance(choices, list) and choices:
         message = choices[0].get("message") or {}
         content = message.get("content")
+        if isinstance(content, list):
+            # A list of text parts is one reply.
+            content = "".join(
+                str(part.get("text") or "")
+                for part in content
+                if isinstance(part, dict) and part.get("type") in (None, "text")
+            )
         if isinstance(content, str):
             return _loads_reply(content)
         if isinstance(content, dict):
@@ -1163,11 +1256,40 @@ def _unwrap(payload: Any) -> Any:
 def _loads_reply(content: str) -> Any:
     try:
         return json.loads(content)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as first:
         stripped = _strip_one_fence(content)
-        if stripped == content:
-            raise
-        return json.loads(stripped)
+        if stripped != content:
+            try:
+                return json.loads(stripped)
+            except json.JSONDecodeError:
+                pass
+        found = _first_object(content)
+        if found is None:
+            raise first from None
+        return found
+
+
+def _first_object(text: str) -> dict[str, Any] | None:
+    """The JSON object inside prose or a fence that is not the first line.
+
+    The first object that names ``requirements`` wins, else the first object.
+    A cut-off reply has no whole object and stays unreadable.
+    """
+    decoder = json.JSONDecoder()
+    first: dict[str, Any] | None = None
+    at = text.find("{")
+    while at >= 0:
+        try:
+            value, _end = decoder.raw_decode(text, at)
+        except json.JSONDecodeError:
+            value = None
+        if isinstance(value, dict):
+            if "requirements" in value:
+                return value
+            if first is None:
+                first = value
+        at = text.find("{", at + 1)
+    return first
 
 
 def _strip_one_fence(text: str) -> str:
