@@ -483,13 +483,17 @@ def test_mapping_assigns_role_budget_and_ignores_a_prefix(monkeypatch: pytest.Mo
     tenant = get_settings().dms_tenant_id
     winner = get_store().user_by_name(tenant, "exact@example.com")
     assert winner is not None
-    assignment = gov_store().assignment(tenant, winner.id)
+    # SCIM runs with SSO on, so the budget is keyed by the linked SSO user.
+    assert winner.sso_user_id
+    assignment = gov_store().assignment(tenant, winner.sso_user_id)
     assert assignment is not None
     assert assignment.daily_tokens == 1000
     assert assignment.role == "member"
     assert assignment.updated_by == "scim"
     other = get_store().user_by_name(tenant, "other@example.com")
     assert other is not None
+    assert other.sso_user_id
+    assert gov_store().assignment(tenant, other.sso_user_id) is None
     assert gov_store().assignment(tenant, other.id) is None
 
 
