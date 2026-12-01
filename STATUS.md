@@ -1,5 +1,6 @@
 # STATUS.md - DMS
 **Last updated:** 2026-11-30, DR-0012 harness frame (docs) on main 2d2dc1a after DMS-CREATE-APP-01
+**Tip:** `DMS_SELL_PROFILE` default off, digit 1 only. On, Studio /ask runs `run_floor` with SQL from the OpenVault `execute_sql` tool call, not stub insights `query_sql`. The stub has no provider reply, so stub 52 on is reconfirm=52 (measured at `f7f3dac`, before the merge onto the floor). `DMS_SCALE_BUDGET` default off (digit 1 only). On, a model leg stops 2s plus the 0.55s lease reserve before the deadline, and a spent budget skips the suggestion call. Off, that path is unchanged. `DMS_SCALE_LAKE` default off. On, serving reads reuse one read-only parent and set memory_limit and threads. Off, the parent closes with the last cursor. Text-column counts use approx_count_distinct. Not PASS. DMS-CREATE-01 Main d7fcee1 adds DMS-GOV-01.
 **Generality:** `DMS_GENERALITY` default off. CI grades a recorded slice (not a measurement). Live packs are workflow_dispatch under a hard budget. Not PASS.
 **Tip:** `DMS_SCALE_BUDGET` default off (digit 1 only). On, a model leg stops 2s plus the 0.55s lease reserve before the deadline, and a spent budget skips the suggestion call. Off, that path is unchanged. `DMS_SCALE_LAKE` default off. On, serving reads reuse one read-only parent and set memory_limit and threads. Off, the parent closes with the last cursor. Text-column counts use approx_count_distinct. Not PASS. DMS-CREATE-01 Main d7fcee1 adds DMS-GOV-01.
 **Remote:** https://github.com/Netie-AI/dms
@@ -22,7 +23,7 @@ STUB at `da8b2d9` and `139b010`, `grade52 --main`, base `a7c0ce4f`. In-process r
 | DMS_ASKBACK_SPECIFIC=1 | correct=43 wrong=0 reconfirm=5 | ai=0 rule=43 L1=23 compile=20 | ai_share=0/43 wrong=0 |
 | DMS_MEASURE_FROM_SCHEMA=1 | correct=43 wrong=0 reconfirm=5 | ai=0 rule=43 L1=23 compile=20 | ai_share=0/43 wrong=0 |
 | DMS_AI_FIRST=1 | correct=0 wrong=0 reconfirm=48 | ai=0 rule=0 | ai_share=0/0 wrong=0 |
-| DMS_AI_FLOOR=1 | correct=0 wrong=0 reconfirm=52 | ai=0 rule=0 | ai_share=0/0 wrong=0 stub median_ms=62 |
+| DMS_AI_FLOOR=1 or DMS_SELL_PROFILE=1 | correct=0 wrong=0 reconfirm=52 | ai=0 rule=0 | ai_share=0/0 wrong=0 stub median_ms=62 |
 Flag off and on: refusal_ok=4, refusal_wrong=0, abstain=0, wrong_ub95=6.7%, coverage 43/43. Flag on moves the five empty cards to clarify=5. Pack H and armed grade52 not measured. Not PASS.
 Compile honour, flag on: correct=23 wrong=0 reconfirm=25 ai=0 rule=23. Twenty compile qids move to reconfirm.
 With a model configured (Cortex Check, DMS 57d85c52), Cortex rejected every AI call with 422 because DMS sent `model` and `strict`. DMS fell back to the GEN-01 rule builder, which served 3 wrong answers. #442 (`79b7a274`) fixed the 422: DMS now strips `model` and `strict` from every Cortex Insights POST (`without_route_fields` in `insights.py` and `compute.py`). The OpenVault chat preflight still pins provider and model (`strict_pin.py`). The open P0 is #430: an AI-call error must not serve a GEN-01 L2. The live-model number is pending. The stub does not arm Insights, so its ai=0 says nothing about the AI lane.
@@ -30,7 +31,6 @@ With a model configured (Cortex Check, DMS 57d85c52), Cortex rejected every AI c
 
 | PR | Squash | What |
 |----|--------|------|
-| [#420](https://github.com/Netie-AI/dms/pull/420) | `404f3999` | CONN-POOL-01: one DuckDB connection per lake |
 | [#432](https://github.com/Netie-AI/dms/pull/432) | `8ff2623a` | GRADER-VALUES-01: grade52 and the copy-only number of record |
 | [#423](https://github.com/Netie-AI/dms/pull/423) | `a52ccb22` | VALUE-HINT-SPAN: mask only person-classified columns |
 | [#342](https://github.com/Netie-AI/dms/pull/342) | `5b2456fb` | BANK-02: auditor export of ask, SQL, tables and outcome |
