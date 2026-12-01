@@ -9,6 +9,11 @@ Swap: in-memory, or Postgres over ``dms.ontology_versions`` and
 only when ``DATABASE_URL`` is set, the factory returns
 ``PostgresOntologyDataStore``. Otherwise the in-memory store.
 
+``DMS_ONTO_SPACE_SCOPE`` defaults off. On, ``approved_items(space_id)``
+returns rows whose version ``space_id`` is the asking Space, plus a
+version with ``space_id`` null only when a steward set provenance
+``tenant_wide`` true. A missing ``space_id`` is not that mark.
+
 ponytail: ``deny_steward`` is process-local on either store. Upgrade path: a
 membership read.
 """
@@ -16,9 +21,12 @@ membership read.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -30,16 +38,48 @@ from dms_core.control_plane.session import set_tenant_context
 
 KINDS = ("object", "link", "measure", "grain", "pii")
 STATUSES = ("proposed", "approved", "revoked")
+SCOPE_FLAG = "DMS_ONTO_SPACE_SCOPE"
+#: FEAT-SEMANTIC-IMPORT-01. A file import uses ``import:<format>`` and the
+#: existing kinds. It does not add a kind.
+IMPORT_FORMATS = ("snowflake", "osi", "genie", "dbt", "wren")
 
 _LOCK = threading.Lock()
 #: Same default as ``Settings.dms_tenant_id``. Used only when the flag is on.
 _DEFAULT_TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
-_CONNECT_TIMEOUT_S = 3
+#: Same knob as ``cortex_client.compute.insights_timeout_s``. Core cannot import
+#: that module. Unset is 8s. Above 60 clamps to 60. Not a fixed 3s connect.
+_INSIGHTS_TIMEOUT_ENV = "DMS_INSIGHTS_TIMEOUT_S"
+_INSIGHTS_TIMEOUT_DEFAULT_S = 8.0
+_INSIGHTS_TIMEOUT_CEILING_S = 60.0
 
 _ITEM_COLUMNS = (
     "id::text, tenant_id::text, version_id::text, kind, payload, status, "
     "source, provenance, created_by::text, approved_by, approval_ref, ts"
 )
+
+
+def store_connect_timeout_s(env: Mapping[str, str] | None = None) -> int:
+    """Seconds for a Postgres connect. ``DMS_INSIGHTS_TIMEOUT_S``, whole seconds.
+
+    A down or slow database raises. The ontology page names that
+    ``store_unreadable`` instead of an empty ontology.
+    """
+    src = os.environ if env is None else env
+    raw = str(src.get(_INSIGHTS_TIMEOUT_ENV) or "").strip()
+    if not raw:
+        seconds = _INSIGHTS_TIMEOUT_DEFAULT_S
+    else:
+        try:
+            val = float(raw)
+        except ValueError:
+            val = math.nan
+        if not math.isfinite(val) or val <= 0:
+            seconds = _INSIGHTS_TIMEOUT_DEFAULT_S
+        elif val > _INSIGHTS_TIMEOUT_CEILING_S:
+            seconds = _INSIGHTS_TIMEOUT_CEILING_S
+        else:
+            seconds = val
+    return max(1, math.ceil(seconds))
 
 
 def _now() -> str:
@@ -133,7 +173,24 @@ def items_from_proposal(body: Mapping[str, Any]) -> list[tuple[str, dict[str, An
             for row in raw:
                 if isinstance(row, dict):
                     rows.append((kind, dict(row)))
+    extra = body.get("import_items")
+    if isinstance(extra, list):
+        for item in extra:
+            if not isinstance(item, dict):
+                continue
+            item_kind = item.get("kind")
+            payload = item.get("payload")
+            if item_kind in KINDS and isinstance(payload, dict):
+                rows.append((str(item_kind), dict(payload)))
     return rows
+
+
+def import_source(fmt: str) -> str:
+    """``import:<format>`` for a semantic-model file. Other sources stay put."""
+    name = str(fmt or "").strip().lower()
+    if name not in IMPORT_FORMATS:
+        raise ValueError("import_format")
+    return f"import:{name}"
 
 
 @dataclass
@@ -260,6 +317,89 @@ def _approval_provenance(ref: str, actor: str) -> dict[str, str]:
     return {"approval_ref": ref, "approved_by": actor}
 
 
+def onto_space_scope_enabled() -> bool:
+    """True only when ``DMS_ONTO_SPACE_SCOPE`` is the digit 1. Unset is off."""
+    return os.environ.get(SCOPE_FLAG, "0").strip() == "1"
+
+
+def _space_key(value: str | None) -> str | None:
+    if value is None:
+        return None
+    raw = str(value).strip()
+    if not raw:
+        return None
+    return _uuid_text(raw) or raw
+
+
+def _tenant_wide_version(version: VersionRow | None) -> bool:
+    """Null ``space_id`` counts only when a steward set ``tenant_wide`` true."""
+    if version is None or _space_key(version.space_id) is not None:
+        return False
+    return version.provenance.get("tenant_wide") is True
+
+
+def _in_ask_space(version: VersionRow | None, space_id: str | None) -> bool:
+    if _tenant_wide_version(version):
+        return True
+    key = _space_key(space_id)
+    if version is None or key is None:
+        return False
+    return _space_key(version.space_id) == key
+
+
+def _scope_maps(
+    versions: Mapping[str, VersionRow],
+    items: Mapping[str, ItemRow],
+    space_id: str | None,
+) -> tuple[dict[str, VersionRow], dict[str, ItemRow]]:
+    kept_versions = {vid: ver for vid, ver in versions.items() if _in_ask_space(ver, space_id)}
+    kept_items = {iid: row for iid, row in items.items() if row.version_id in kept_versions}
+    return kept_versions, kept_items
+
+
+def _version_provenance(
+    body: Mapping[str, Any], *, tenant_wide: bool, space_id: str | None
+) -> dict[str, Any]:
+    """Version provenance. ``tenant_wide`` is set only with no Space id."""
+    prov = proposal_provenance(body, version=True)
+    if tenant_wide and _space_key(space_id) is None:
+        prov["tenant_wide"] = True
+    return prov
+
+
+_ASK_SPACE: ContextVar[str | None] = ContextVar("dms_onto_ask_space", default=None)
+
+
+def bind_ask_space(space_id: str | None) -> Token[str | None]:
+    """Remember the Space this ask is for. The caller resets the token."""
+    return _ASK_SPACE.set(_space_key(space_id))
+
+
+def reset_ask_space(token: Token[str | None]) -> None:
+    _ASK_SPACE.reset(token)
+
+
+def ask_space_id() -> str | None:
+    return _ASK_SPACE.get()
+
+
+@contextmanager
+def use_ask_space(space_id: str | None) -> Iterator[None]:
+    """Bind ``space_id`` while the flag is on. Flag off does not touch the ask.
+
+    None leaves a Space an outer ask already bound. The ask entry binds
+    None itself so the next ask does not keep the previous Space.
+    """
+    if not onto_space_scope_enabled() or space_id is None:
+        yield
+        return
+    token = bind_ask_space(space_id)
+    try:
+        yield
+    finally:
+        reset_ask_space(token)
+
+
 _PROVENANCE_SKIP = frozenset({"question", "text", "rows", "samples", "sql"})
 
 
@@ -342,23 +482,27 @@ class OntologyDataStore:
         created_by: str,
         space_id: str | None = None,
         tenant_id: str = "",
+        tenant_wide: bool = False,
     ) -> dict[str, Any]:
         if body.get("served"):
             raise ValueError("an ontology proposal is never served")
         status = str(body.get("status") or "")
-        if status != "proposed":
-            return {
-                "status": status or "off",
-                "served": False,
-                "version_id": None,
-                "items": [],
-            }
+        if status not in {"proposed", "partial"}:
+            return _attach_gaps(
+                {
+                    "status": status or "off",
+                    "served": False,
+                    "version_id": None,
+                    "items": [],
+                },
+                body,
+            )
         version = VersionRow(
             id=str(uuid4()),
             tenant_id=tenant_id,
             space_id=space_id,
             source=proposal_source(body),
-            provenance=proposal_provenance(body, version=True),
+            provenance=_version_provenance(body, tenant_wide=tenant_wide, space_id=space_id),
             created_by=created_by,
             ts=_now(),
         )
@@ -382,12 +526,15 @@ class OntologyDataStore:
             )
             self._items[row.id] = row
             stored.append(_public_item(row))
-        return {
-            "status": "proposed",
-            "served": False,
-            "version_id": version.id,
-            "items": stored,
-        }
+        return _attach_gaps(
+            {
+                "status": status,
+                "served": False,
+                "version_id": version.id,
+                "items": stored,
+            },
+            body,
+        )
 
     def get_item(self, item_id: str) -> ItemRow | None:
         return self._items.get(item_id)
@@ -437,8 +584,14 @@ class OntologyDataStore:
         row.ts = _now()
         return row
 
-    def approved_items(self) -> list[dict[str, Any]]:
+    def approved_items(self, space_id: str | None = None) -> list[dict[str, Any]]:
         rows = [row for row in self._items.values() if row.status == "approved"]
+        if onto_space_scope_enabled():
+            rows = [
+                row
+                for row in rows
+                if _in_ask_space(self._versions.get(row.version_id), space_id)
+            ]
         rows.sort(key=lambda row: (row.ts, row.id))
         return [_public_item(row) for row in rows]
 
@@ -447,8 +600,14 @@ class OntologyDataStore:
         rows.sort(key=lambda row: (row.ts, row.id))
         return [_public_item(row) for row in rows]
 
-    def diff(self, version_id: str | None = None) -> dict[str, Any]:
-        return _diff_rows(self._versions, self._items, version_id)
+    def diff(
+        self, version_id: str | None = None, *, space_id: str | None = None
+    ) -> dict[str, Any]:
+        versions: Mapping[str, VersionRow] = self._versions
+        items: Mapping[str, ItemRow] = self._items
+        if onto_space_scope_enabled():
+            versions, items = _scope_maps(versions, items, space_id)
+        return _diff_rows(versions, items, version_id)
 
 
 class PostgresOntologyDataStore:
@@ -475,7 +634,7 @@ class PostgresOntologyDataStore:
         return actor_id not in self._denied
 
     def _connect(self) -> psycopg.Connection:
-        return psycopg.connect(self._conninfo, connect_timeout=_CONNECT_TIMEOUT_S)
+        return psycopg.connect(self._conninfo, connect_timeout=store_connect_timeout_s())
 
     def _tenant(self, tenant_id: str | None) -> str:
         return _uuid_text(tenant_id) or self._tenant_id
@@ -487,17 +646,21 @@ class PostgresOntologyDataStore:
         created_by: str,
         space_id: str | None = None,
         tenant_id: str = "",
+        tenant_wide: bool = False,
     ) -> dict[str, Any]:
         if body.get("served"):
             raise ValueError("an ontology proposal is never served")
         status = str(body.get("status") or "")
-        if status != "proposed":
-            return {
-                "status": status or "off",
-                "served": False,
-                "version_id": None,
-                "items": [],
-            }
+        if status not in {"proposed", "partial"}:
+            return _attach_gaps(
+                {
+                    "status": status or "off",
+                    "served": False,
+                    "version_id": None,
+                    "items": [],
+                },
+                body,
+            )
         tenant = self._tenant(tenant_id)
         created = _uuid_text(created_by)
         space = _uuid_text(space_id)
@@ -508,7 +671,7 @@ class PostgresOntologyDataStore:
             tenant_id=tenant,
             space_id=space,
             source=proposal_source(body),
-            provenance=proposal_provenance(body, version=True),
+            provenance=_version_provenance(body, tenant_wide=tenant_wide, space_id=space),
             created_by=created_by,
             ts=ts,
         )
@@ -580,12 +743,15 @@ class PostgresOntologyDataStore:
             raise
         finally:
             conn.close()
-        return {
-            "status": "proposed",
-            "served": False,
-            "version_id": version.id,
-            "items": [_public_item(row) for row in rows],
-        }
+        return _attach_gaps(
+            {
+                "status": status,
+                "served": False,
+                "version_id": version.id,
+                "items": [_public_item(row) for row in rows],
+            },
+            body,
+        )
 
     def approve(self, item_id: str, *, actor: str) -> ItemRow | None:
         item = _uuid_text(item_id)
@@ -717,13 +883,17 @@ class PostgresOntologyDataStore:
             return None
         return _item_from_db(fetched)
 
-    def approved_items(self) -> list[dict[str, Any]]:
-        return [_public_item(row) for row in self._items_by_status("approved")]
+    def approved_items(self, space_id: str | None = None) -> list[dict[str, Any]]:
+        if not onto_space_scope_enabled():
+            return [_public_item(row) for row in self._items_by_status("approved")]
+        return [_public_item(row) for row in self._approved_scoped(space_id)]
 
     def revoked_items(self) -> list[dict[str, Any]]:
         return [_public_item(row) for row in self._items_by_status("revoked")]
 
-    def diff(self, version_id: str | None = None) -> dict[str, Any]:
+    def diff(
+        self, version_id: str | None = None, *, space_id: str | None = None
+    ) -> dict[str, Any]:
         tenant = self._tenant(None)
         conn = self._connect()
         try:
@@ -756,7 +926,47 @@ class PostgresOntologyDataStore:
             raise
         finally:
             conn.close()
+        if onto_space_scope_enabled():
+            versions, items = _scope_maps(versions, items, space_id)
         return _diff_rows(versions, items, version_id)
+
+    def _approved_scoped(self, space_id: str | None) -> list[ItemRow]:
+        """Approved rows for one Space, plus steward-marked tenant-wide rows."""
+        tenant = self._tenant(None)
+        space = _uuid_text(space_id)
+        wide = (
+            "v.space_id IS NULL AND COALESCE(v.provenance, '{}'::jsonb) "
+            "@> '{\"tenant_wide\": true}'::jsonb"
+        )
+        if space is None:
+            where = wide
+            params: tuple[Any, ...] = ("approved",)
+        else:
+            where = f"(v.space_id = %s::uuid OR ({wide}))"
+            params = ("approved", space)
+        conn = self._connect()
+        try:
+            set_tenant_context(conn, tenant, role="steward")
+            fetched = conn.execute(
+                f"""
+                SELECT i.id::text, i.tenant_id::text, i.version_id::text, i.kind,
+                       i.payload, i.status, i.source, i.provenance,
+                       i.created_by::text, i.approved_by, i.approval_ref, i.ts
+                  FROM dms.ontology_items i
+                  JOIN dms.ontology_versions v ON v.id = i.version_id
+                 WHERE i.status = %s
+                   AND ({where})
+                 ORDER BY i.ts, i.id
+                """,
+                params,
+            ).fetchall()
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return [_item_from_db(record) for record in fetched]
 
     def _items_by_status(self, status: str) -> list[ItemRow]:
         tenant = self._tenant(None)
@@ -840,6 +1050,15 @@ def ontology_data_store() -> OntologyDataStore | PostgresOntologyDataStore:
     return _PG
 
 
+def _attach_gaps(result: dict[str, Any], body: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy a typed gap list onto the response. A proposal with no gaps is unchanged."""
+    gaps = body.get("gaps")
+    if not isinstance(gaps, list) or not gaps:
+        return result
+    result["gaps"] = [dict(item) for item in gaps if isinstance(item, dict)]
+    return result
+
+
 def reset_ontology_data_store() -> None:
     global _MEMORY, _PG, _PG_KEY
     with _LOCK:
@@ -848,8 +1067,11 @@ def reset_ontology_data_store() -> None:
         _PG_KEY = None
 
 
-def approved_items() -> list[dict[str, Any]]:
-    return ontology_data_store().approved_items()
+def approved_items(space_id: str | None = None) -> list[dict[str, Any]]:
+    store = ontology_data_store()
+    if onto_space_scope_enabled():
+        return store.approved_items(space_id)
+    return store.approved_items()
 
 
 def revoked_items() -> list[dict[str, Any]]:
@@ -862,10 +1084,12 @@ def store_proposal(
     created_by: str,
     space_id: str | None = None,
     tenant_id: str = "",
+    tenant_wide: bool = False,
 ) -> dict[str, Any]:
     return ontology_data_store().store_proposal(
         body,
         created_by=created_by,
         space_id=space_id,
         tenant_id=tenant_id,
+        tenant_wide=tenant_wide,
     )

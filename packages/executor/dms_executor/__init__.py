@@ -6,6 +6,7 @@ Manifest minting + signing + submit() live here. Path enforcement is Cortex's jo
 from __future__ import annotations
 
 import logging
+import os
 import time
 from pathlib import Path
 from typing import Any, Literal
@@ -32,7 +33,7 @@ from dms_executor.acl import (
     mint_manifest_for_session,
     resolve_session_acl,
 )
-from dms_executor.ao_compile import compile_source
+from dms_executor.ao_compile import ao_compile_resilient, compile_source, space_compile_tables
 from dms_executor.batch_ingest import ingest_batch
 from dms_executor.bronze import (
     IngestReceipt,
@@ -49,6 +50,78 @@ from dms_executor.bronze_sheet_ask import (
 )
 from dms_executor.connectors import connector_tables
 from dms_executor.contract_infer import infer_contract
+from dms_executor.create_app_run import (
+    app_preview as create_app_preview_html,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    chain_answer as create_app_chain_answer_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    chain_app as create_app_chain_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    confirm_app as create_app_confirm_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    contract_body as create_app_contract_body,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    dry_run_app as create_app_dry_run_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    generate_app as create_app_generate_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    publish_app as create_app_publish_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    query_app as create_app_query_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    read_app as create_app_read_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_context import (
+    context_enabled as create_context_enabled,
+)
+from dms_executor.create_context import (
+    list_visible as create_context_list,
+)
+from dms_executor.create_context import (
+    save_chat as create_context_save_chat,
+)
+from dms_executor.create_context import (
+    save_project as create_context_save_project,
+)
+from dms_executor.create_context import (
+    share as create_context_share,
+)
+from dms_executor.create_surface import (
+    confirm_final as create_confirm_final,
+)
+from dms_executor.create_surface import (
+    draft_events as create_draft_events,
+)
+from dms_executor.create_surface import (
+    generate_artifact as create_generate_artifact,
+)
+from dms_executor.create_surface import (
+    improve_artifact as create_improve_artifact,
+)
+from dms_executor.create_surface import (
+    read_artifact as create_read_artifact,
+)
+from dms_executor.create_surface import (
+    read_guide as create_read_guide,
+)
+from dms_executor.create_surface import (
+    restore_version as create_restore_version,
+)
+from dms_executor.create_surface import (
+    save_guide as create_save_guide,
+)
+from dms_executor.create_surface import (
+    start_session as create_start_session,
+)
 from dms_executor.db_connector import (
     DEFAULT_MAX_ROWS,
     SourceConfig,
@@ -184,6 +257,26 @@ from dms_executor.reveal import (
 )
 from dms_executor.session_followup import maybe_followup, snapshot_turn, turn_key
 from dms_executor.source_links import verify_source_links
+from dms_executor.space_bench import (
+    ask_failed_envelope,
+    check_gold_sql,
+    execute_gold,
+    guard_benchmark_write,
+    run_items,
+    tally,
+)
+from dms_executor.space_knowledge import (
+    approve_note as approve_space_knowledge_note,  # noqa: F401 - re-exported
+)
+from dms_executor.space_knowledge import (
+    list_notes as list_space_knowledge_notes,  # noqa: F401 - re-exported
+)
+from dms_executor.space_knowledge import (
+    propose_note as propose_space_knowledge_note,  # noqa: F401 - re-exported
+)
+from dms_executor.space_knowledge import (
+    revise_note as revise_space_knowledge_note,  # noqa: F401 - re-exported
+)
 from dms_executor.space_ontology import (
     REASON_STORE_UNAVAILABLE,
     bronze_catalog,
@@ -217,6 +310,7 @@ from dms_executor.warehouse_browse import (
     preview_warehouse_table,
 )
 from dms_executor.warehouse_identity import (
+    ask_lake,
     bronze_missing_from_serving,
     identity_check,
     ingest_warehouse_path,
@@ -287,9 +381,12 @@ def _insights_compute_seam(
     onto: dict[str, Any] | None = ontology
     feedback = None
     route_hint = None
+    floor_timeout: float | None = None
     asked = question
     examples = ""
     defs = ""
+    knowledge = ""
+    skill = ""
     ai_rows: list[dict[str, Any]] = []
     # vq_examples is a writer prompt, not an Insights field. Pin 279cbd85
     # stays quiet because the key is removed before the POST.
@@ -302,7 +399,11 @@ def _insights_compute_seam(
         "sql_vote_kind",
         "vq_examples",
         "governed_definitions",
+        "space_knowledge",
+        "skill_context",
         "route_hint",
+        "floor_timeout_s",
+        "floor_cache",
     }
     if isinstance(ontology, dict) and (
         _hidden.intersection(ontology) or VERIFIED_EXAMPLES_FIELD in ontology
@@ -316,6 +417,12 @@ def _insights_compute_seam(
             hint = lifted.get("route_hint")
             if hint in {"escalate", "reason"}:
                 route_hint = hint
+            raw_timeout = lifted.get("floor_timeout_s")
+            floor_timeout = (
+                float(raw_timeout)
+                if isinstance(raw_timeout, (int, float)) and not isinstance(raw_timeout, bool)
+                else None
+            )
             vote_prompt = lifted.get("sql_vote_prompt")
             if isinstance(vote_prompt, str) and vote_prompt.strip():
                 asked = vote_prompt
@@ -325,6 +432,12 @@ def _insights_compute_seam(
             raw_defs = lifted.get("governed_definitions")
             if isinstance(raw_defs, str) and raw_defs.strip():
                 defs = raw_defs.strip()
+            raw_knowledge = lifted.get("space_knowledge")
+            if isinstance(raw_knowledge, str) and raw_knowledge.strip():
+                knowledge = raw_knowledge
+            raw_skill = lifted.get("skill_context")
+            if isinstance(raw_skill, str) and raw_skill.strip():
+                skill = raw_skill
             onto = {k: v for k, v in lifted.items() if k not in _hidden}
         else:
             onto = lifted
@@ -342,6 +455,12 @@ def _insights_compute_seam(
         from dms_executor.ai_first import understand_question
 
         asked = str(understand_question(asked, examples=ai_rows)["question"])
+    if knowledge:
+        # After the question, the examples, and any AI-first rewrite. The
+        # posted ontology does not carry this key.
+        asked = f"{asked.rstrip()}{knowledge}"
+    if skill:
+        asked = f"{asked.rstrip()}{skill}"
     try:
         kwargs: dict[str, Any] = {
             "session_id": session_id,
@@ -352,15 +471,22 @@ def _insights_compute_seam(
             kwargs["sql_feedback"] = feedback
         if route_hint in {"escalate", "reason"}:
             kwargs["route_hint"] = route_hint
-        from cortex_client.ask_clock import generate_budget_left_s
+        if floor_timeout is not None:
+            # The floor sized this call to the time still inside the ask
+            # deadline. A non-positive slice does not start a 60s generate.
+            if floor_timeout <= 0:
+                return {"insights_fail": "serving_deadline_reserve"}
+            kwargs["timeout"] = floor_timeout
+        else:
+            from cortex_client.ask_clock import model_leg_budget_s
 
-        left = generate_budget_left_s()
-        if left is not None and left <= 0:
-            # Do not spend the ask-back reserve on another generate. The
-            # existing unsure abstain is what offer_reconfirm turns into a card.
-            return {"unsure": True}
-        if left is not None:
-            kwargs["timeout"] = left
+            left = model_leg_budget_s()
+            if left is not None and left <= 0:
+                # Do not spend the ask-back reserve on another generate. The
+                # existing unsure abstain is what offer_reconfirm turns into a card.
+                return {"unsure": True}
+            if left is not None:
+                kwargs["timeout"] = left
         try:
             return fn(asked, **kwargs)
         except TypeError:
@@ -445,6 +571,9 @@ class Executor:
 
     def startup(self) -> None:
         """Fetch OpenVault intermediate signing key into memory only."""
+        from dms_executor.sql_parse import warm_serving_dialect
+
+        warm_serving_dialect(SERVING_DIALECT)
         ensure_demo_warehouse(self._warehouse)
         resolved, start_cmd = probe_openvault(preferred_url=self._preferred_openvault_url)
         if resolved:
@@ -504,6 +633,8 @@ class Executor:
     ) -> list[dict[str, Any]]:
         if sql_has_reserved_as_of(sql):
             raise ReservedParamError(RESERVED_PARAM_AS_OF)
+        # HARNESS-SEC-01 does not replace this gate. serve_gap is the rule 16
+        # allow-list, and it refuses table functions guard_sql cannot name.
         gap = serve_gap(
             sql,
             grantable=set(grantable or ()),
@@ -726,12 +857,36 @@ class Executor:
             ttl_seconds=900,
         )
 
+    def _mint_for_bind(self, acl: SessionAcl) -> Any:
+        """Mint the signed manifest. Flag on attaches the Space catalog off-signature.
+
+        The demo Space and the flag-off path return the minted object unchanged.
+        """
+        manifest = self._minter.mint_manifest(acl)
+        from dms_executor.space_catalog_manifest import (
+            load_space_catalog_ontology,
+            session_space_catalog,
+            space_catalog_enabled,
+            stamp_manifest,
+        )
+
+        if not space_catalog_enabled() or is_demo_space(acl.space_id):
+            return manifest
+        onto = load_space_catalog_ontology(acl.space_id)
+        catalog = session_space_catalog(onto, list(acl.row_predicates))
+        signature = self._minter.sign_space_catalog(
+            catalog,
+            space_id=acl.space_id or "",
+            session_id=acl.session_id,
+        )
+        return stamp_manifest(manifest, catalog, signature)
+
     def bind_session(self, session: SessionContext | SessionAcl) -> Any:
         """Mint + submit plan.kind=session_bind (C4-min)."""
         if self._cortex is None:
             raise RuntimeError("CortexClient required for bind_session")
         acl = session if isinstance(session, SessionAcl) else resolve_session_acl(session)
-        manifest = self._minter.mint_manifest(acl)
+        manifest = self._mint_for_bind(acl)
         req = SubmitRequest(
             pool=PoolSpec(id=acl.pool_id),
             plan={"kind": "session_bind"},
@@ -744,7 +899,7 @@ class Executor:
             err = classify_submit_error(exc)
             if should_rement(err.code):
                 self._minter.invalidate(acl.session_id)
-                manifest = self._minter.mint_manifest(acl)
+                manifest = self._mint_for_bind(acl)
                 req = SubmitRequest(
                     pool=PoolSpec(id=acl.pool_id),
                     plan={"kind": "session_bind"},
@@ -831,6 +986,7 @@ class Executor:
         tables: list[str] | None = None,
         ask_path: str | None = None,
         plan_sql_confirm: Literal["yes", "no"] | None = None,
+        ask_context: str | None = None,
     ) -> dict[str, Any]:
         """``_live_ask``, then SERVED-ATTR-01 (dms#305) on whatever it returned.
 
@@ -860,6 +1016,12 @@ class Executor:
         # from the envelope (see executed_trace). The caller reads it with
         # take_executed() right after this returns or raises.
         executed_trace.begin()
+        from cortex_client.compute import tie_projection_enabled
+
+        if tie_projection_enabled():
+            from dms_executor.tie_projection import begin_turn
+
+            begin_turn()
         seen: list[dict[str, Any] | None] = []
         # Whole-ask clock. Each Insights leg keeps its own 8s HTTP timeout.
         ask_budget_s = serving_deadline_s()
@@ -879,8 +1041,18 @@ class Executor:
         # recorded here, so the scrub and the served-SQL check read it rather
         # than opening a connection of their own.
         grant_turn = begin_grant_turn(self, space_id)
+        from dms_core.control_plane.onto_data import (
+            bind_ask_space,
+            onto_space_scope_enabled,
+            reset_ask_space,
+        )
+
         from dms_executor.route_stamp import freeze_route
 
+        space_token = bind_ask_space(space_id) if onto_space_scope_enabled() else None
+        from dms_executor.sql_parse import bind_ask_parse, reset_ask_parse
+
+        parse_token = bind_ask_parse()
         try:
             from dms_executor.ai_first import ai_first_enabled, begin_example_turn
             from dms_executor.arbiter import arbiter_enabled
@@ -897,6 +1069,7 @@ class Executor:
                         ask_path=ask_path,
                         seen=seen,
                         plan_sql_confirm=plan_sql_confirm,
+                        ask_context=ask_context,
                     )
                     if serving_deadline_missed():
                         raise ServingDeadlineExceeded()
@@ -997,6 +1170,30 @@ class Executor:
                     if deadline_hit and not scale_miss_enabled():
                         env["serving_deadline_s"] = ask_budget_s
                     assert_envelope_valid(env)
+                    if not (deadline_hit and scale_miss_enabled()):
+                        from dms_executor.reply_hygiene import stamp_capacity
+
+                        def _capacity_rung(hint: str | None) -> dict[str, Any] | None:
+                            fn = getattr(self._cortex, "compute_insights", None)
+                            if not callable(fn):
+                                return None
+                            kwargs: dict[str, Any] = {}
+                            if hint:
+                                kwargs["route_hint"] = hint
+                            got = fn(question, **kwargs)
+                            return got if isinstance(got, dict) else None
+
+                        granted = [str(name) for name in (tables or []) if str(name).strip()]
+                        env = stamp_capacity(
+                            env,
+                            exc.code,
+                            call=_capacity_rung,
+                            question=question,
+                            names=granted,
+                            space_id=space_id,
+                            session_id=session_id,
+                            tables=granted,
+                        )
                 finally:
                     reset_serving_lease_block(token)
             # An answer whose served SQL reads outside the turn's grant is a
@@ -1011,11 +1208,24 @@ class Executor:
             out = stamped if stamped is not None else env
             if isinstance(out, dict):
                 raw_loop = out.get("loop")
-                apply_sql_credit(
+            apply_sql_credit(
+                out,
+                payload if isinstance(payload, dict) else None,
+                raw_loop if isinstance(raw_loop, list) else None,
+                dialect=extract_dialect(self.dialect),
+            )
+            if tie_projection_enabled():
+                from dms_executor.tie_projection import apply_on_warehouse
+
+                grants = turn_grants()
+                out = apply_on_warehouse(
                     out,
-                    payload if isinstance(payload, dict) else None,
-                    raw_loop if isinstance(raw_loop, list) else None,
-                    dialect=extract_dialect(self.dialect),
+                    warehouse=self._warehouse,
+                    dialect=extract_dialect(self.dialect) or SERVING_DIALECT,
+                    question=question,
+                    space_id=space_id,
+                    session_id=session_id,
+                    grantable=set(grants) if grants is not None else None,
                 )
             from dms_core.ask import lane_for_route
             from dms_core.pii import mask_unknown_keys
@@ -1037,6 +1247,8 @@ class Executor:
                 attach_timings(masked)
             return masked
         finally:
+            if space_token is not None:
+                reset_ask_space(space_token)
             if example_token is not None:
                 from dms_executor.ai_first import end_example_turn
 
@@ -1044,6 +1256,7 @@ class Executor:
             end_grant_turn(grant_turn)
             if own_control and control_token is not None:
                 reset_ask_control(control_token)
+            reset_ask_parse(parse_token)
             reset_ask_deadline(deadline_tokens)
             release_clock(clock_token)
 
@@ -1057,6 +1270,7 @@ class Executor:
         ask_path: str | None = None,
         seen: list[dict[str, Any] | None],
         plan_sql_confirm: Literal["yes", "no"] | None = None,
+        ask_context: str | None = None,
     ) -> dict[str, Any]:
         """Mint → session_bind (once per session) → contract ask.
 
@@ -1161,6 +1375,27 @@ class Executor:
             raise
         except Exception:  # noqa: BLE001 -- named refusal, never the whole space
             granted, grant_read = [], False
+        # FDE-SPACE-GRANT-01: a Space whose SQL source is bound has no grant
+        # until a steward grants tables. Both lanes abstain. An ungranted
+        # bronze name is not grounded. Flag off keeps the empty-grant fall
+        # through below.
+        from dms_core.control_plane.connect_grants import (
+            is_connected_space,
+            sql_source_bind_enabled,
+        )
+
+        if (
+            grant_read
+            and not granted
+            and sql_source_bind_enabled()
+            and space_id
+            and is_connected_space(canonical_space_id(space_id))
+        ):
+            env = path_miss_envelope(
+                question, "ungranted", space_id=space_id, session_id=session_id
+            )
+            self._store_turn(session_id, space_id, env)
+            return env
         if not grant_read or (not granted and not allow_cortex):
             env = path_miss_envelope(
                 question, GRANT_UNREADABLE, space_id=space_id, session_id=session_id
@@ -1173,6 +1408,64 @@ class Executor:
         ungrantable = [t for t in selection if t not in set(granted)]
         if ungrantable:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
+
+        if allow_gen and granted:
+            from dms_executor.ai_floor import enabled as floor_enabled
+            from dms_executor.ai_floor import run_floor
+
+            if floor_enabled():
+                from dms_executor import ai_floor_direct
+
+                floor_lake = ask_lake(self._warehouse)
+                if ai_floor_direct.enabled() and floor_lake is not None:
+                    # DMS_AI_FLOOR_DIRECT=1: one OV role=sql call per attempt,
+                    # no Cortex think step (10-20 s of Opus per ask), and every
+                    # failed attempt's SQL and exact DB error fed forward.
+                    floor_compute = ai_floor_direct.floor_compute(
+                        question,
+                        db_path=floor_lake,
+                        grantable=set(granted),
+                        dialect=self.dialect or SERVING_DIALECT,
+                    )
+                else:
+
+                    def floor_compute(catalog: Any) -> Any:
+                        return _seen(
+                            seen,
+                            _insights_compute_seam(
+                                self._cortex,
+                                question,
+                                session_id=session_id,
+                                space_id=space_id,
+                                ontology=catalog,
+                            ),
+                        )
+
+                # Fixed lanes stay off this path. The harness is the ask.
+                env = run_floor(
+                    question,
+                    compute=floor_compute,
+                    submit=lambda sql: self._submit_verified_sql(
+                        sql,
+                        space_id=space_id,
+                        session_id=session_id,
+                        tables=tables,
+                    ),
+                    ledger_append=lambda payload: self._ledger_verified_query(
+                        asset_sql=str(payload.get("sql") or ""),
+                        run_id=str(payload.get("run_id") or ""),
+                        space_id=space_id,
+                        session_id=session_id,
+                        event_type="ask.generated_ontology",
+                    ),
+                    warehouse=floor_lake,
+                    grantable=set(granted),
+                    dialect=self.dialect or SERVING_DIALECT,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+                self._store_turn(session_id, space_id, env)
+                return env
 
         key = turn_key(session_id, space_id)
         if allow_follow:
@@ -1222,19 +1515,17 @@ class Executor:
 
             # Phrase match + a failed later step is a named refusal (not None).
             # None means the phrase missed, so generative / contract ask may run.
-            # DMS_AI_FIRST: a granted phrase is an example, not a submit.
-            # A grant miss or a hostile phrase still goes through maybe_pack_ask.
+            # DMS_AI_FIRST or DMS_RULES_LEGACY=0: a granted phrase is an example,
+            # not a submit. A grant miss or a hostile phrase still goes through
+            # maybe_pack_ask.
             raise_if_ask_stopped()
-            from dms_executor.ai_first import (
-                ai_first_enabled,
-                note_example,
-                pack_example,
-            )
+            from dms_executor.ai_first import note_example, pack_example
             from dms_executor.demo_pack import lookup_pack_metric, match_pack_phrase
             from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
+            from dms_executor.rules_legacy import hold_rule_serve
 
             held_pack = False
-            if ai_first_enabled() and is_demo_space(space_id):
+            if hold_rule_serve() and is_demo_space(space_id):
                 phrase = match_pack_phrase(question, tables=tables)
                 if phrase is not None:
                     hit = lookup_pack_metric(
@@ -1420,6 +1711,21 @@ class Executor:
                 )
                 self._store_turn(session_id, space_id, env)
                 return env
+        # The chooser runs inside the generative call, which is before the
+        # contract bind. Flag on binds first so that call sees this Space's
+        # catalog. A mint failure does not block SQL generation; the later
+        # bind still reports it. Flag off does not bind here.
+        from dms_executor.space_catalog_manifest import space_catalog_enabled
+
+        if space_catalog_enabled() and not is_demo_space(space_id):
+            try:
+                early = self.demo_acl(
+                    session_id=session_id, space_id=space_id, tables=tables
+                )
+                if early.session_id not in self._bound_sessions:
+                    self.bind_session(early)
+            except (AskServiceError, OpenVaultTokenError):
+                logger.warning("space_catalog_bind_skipped")
         if allow_gen:
             # Insights generate + ranking. Never POST /dms/query. Nothing binds
             # on a miss (bind_on_miss=False). Pre-gates stay before this call.
@@ -1466,6 +1772,7 @@ class Executor:
                     dialect=SERVING_DIALECT,
                     embedder=openvault_embedder(self._cortex),
                     demo_gate=not armed_product,
+                    ask_context=ask_context,
                 )
             gen_env = arbitrate_generative(
                 gen_env,
@@ -1545,6 +1852,20 @@ class Executor:
                 )
             else:
                 raise AskServiceError(err.code, err.detail) from exc
+        from dms_executor.space_catalog_manifest import space_catalog_after_ask
+
+        handed = space_catalog_after_ask(
+            resp,
+            question=question,
+            space_id=space_id,
+            session_id=session_id,
+            granted=readable,
+            ontology=space_onto,
+        )
+        if handed is not None:
+            env = attach_cascade(handed, cascade)
+            self._store_turn(session_id, space_id, env)
+            return env
         raw_sql = getattr(resp, "sql_used", None)
         sql_used = str(raw_sql or "")
         if sql_used.strip() and not getattr(resp, "abstained", False):
@@ -1622,6 +1943,59 @@ class Executor:
             join_why = check_sql_against_space(
                 sql_used, space_onto, self._warehouse or warehouse_path(), readable
             )
+            if join_why and os.environ.get("DMS_JOIN_DECLARED_FK", "0").strip() == "1":
+                from dms_executor.generative_ask import _submit_validated
+                from dms_executor.join_repair import resolve_join_repair
+                from dms_executor.ontology import coverage_from_sql_path
+
+                decided = resolve_join_repair(
+                    join_why,
+                    sql_used,
+                    question=question,
+                    space_onto=space_onto,
+                    violations=[],
+                    warehouse=self._warehouse or warehouse_path(),
+                    grantable=set(readable),
+                    dialect=SERVING_DIALECT,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+                if isinstance(decided, dict):
+                    env = attach_cascade(decided, cascade)
+                    self._store_turn(session_id, space_id, env)
+                    return env
+                if isinstance(decided, str):
+                    repaired = _submit_validated(
+                        decided,
+                        question=question,
+                        space_id=space_id,
+                        session_id=session_id,
+                        submit=lambda sql: self._submit_verified_sql(
+                            sql,
+                            space_id=space_id,
+                            session_id=session_id,
+                            tables=tables,
+                        ),
+                        ledger_append=lambda payload: self._ledger_verified_query(
+                            asset_sql=str(payload.get("sql") or ""),
+                            run_id=str(payload.get("run_id") or ""),
+                            space_id=space_id,
+                            session_id=session_id,
+                            event_type="ask.generated_ontology",
+                        ),
+                        notes=("join repair",),
+                        plan_source="ontology_plan",
+                        coverage=coverage_from_sql_path(sql=decided),
+                        warehouse=self._warehouse or warehouse_path(),
+                        grantable=set(readable),
+                    )
+                    if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1":
+                        from dms_executor.join_repair import stamp_orphan_exclusion
+
+                        stamp_orphan_exclusion(repaired, onto=space_onto)
+                    env = attach_cascade(repaired, cascade)
+                    self._store_turn(session_id, space_id, env)
+                    return env
             if join_why:
                 env = path_miss_envelope(
                     question,
@@ -1658,6 +2032,10 @@ class Executor:
             ),
             cascade,
         )
+        if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1" and space_onto is not None:
+            from dms_executor.join_repair import stamp_orphan_exclusion
+
+            stamp_orphan_exclusion(env, onto=space_onto)
         self._store_turn(session_id, space_id, env)
         return env
 
@@ -1680,6 +2058,10 @@ class Executor:
             ontology_text,
             schema_text,
         )
+        from dms_executor.reply_hygiene import reason_completion
+
+        def _next_rung(prompt: str, hint: str | None) -> str:
+            return reason_completion(cortex, prompt, route_hint=hint)
 
         return apply_reconfirm(
             env,
@@ -1691,6 +2073,8 @@ class Executor:
             ontology=ontology_text(space_id),
             schema=schema_text(None, granted_schema_names(space_id, tables)),
             complete=lambda prompt: complete_with_model(cortex, prompt),
+            reason_complete=lambda prompt: reason_completion(cortex, prompt),
+            retry=_next_rung,
         )
 
     def reconfirm_ask_path(self, token: str) -> str | None:
@@ -1808,6 +2192,8 @@ class Executor:
                         env["assumptions"] = assumptions
                     assumptions.append("join_link:not_filed")
                 return env
+        if pending.get("askback_specific") is True:
+            return self._run_specific_reading(pending)
         if reconfirm_run_held_enabled() and held_ready(pending):
             return self._run_held_sql(pending)
         suggested = str(pending.get("suggested_question") or "").strip()
@@ -1848,6 +2234,111 @@ class Executor:
                 or str(offered.get("badge") or "") == "ABSTAIN",
             )
         return offered
+
+    def _run_specific_reading(self, pending: dict[str, Any]) -> dict[str, Any]:
+        """Yes runs the reading SQL. The asked question is what gets stored."""
+        from datetime import UTC, datetime
+
+        from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
+        from dms_executor.generative_ask import validate_compiled_sql, validated_sql_reason
+        from dms_executor.sql_loop import run_readonly
+
+        sql = str(pending.get("sql") or "").strip()
+        question = str(pending.get("question") or "").strip()
+        raw_grants = pending.get("grantable")
+        grantable = (
+            {str(name) for name in raw_grants if str(name).strip()}
+            if isinstance(raw_grants, list)
+            else set()
+        )
+        space_id = pending.get("space_id") if isinstance(pending.get("space_id"), str) else None
+        session_id = (
+            pending.get("session_id") if isinstance(pending.get("session_id"), str) else None
+        )
+        raw_wh = pending.get("warehouse")
+        warehouse = (
+            Path(raw_wh) if isinstance(raw_wh, str) and raw_wh.strip() else self._warehouse
+        )
+
+        def abstain(reason: str) -> dict[str, Any]:
+            env = build_abstain(
+                reason=reason or "reading_rejected",
+                question=question,
+                stage="reconfirm_yes",
+                answer_id="ans_askback_specific_yes",
+                text="That reading did not pass the check, so I am not running it.",
+                abstain_reason=reason or "reading_rejected",
+                values=[],
+                rows=[],
+                sql_used=None,
+                assumptions=[reason or "reading_rejected"],
+                space_id=space_id,
+                session_id=session_id,
+                ask_mode="live",
+                route="abstain",
+            )
+            assert_envelope_valid(env)
+            return env
+
+        if not sql or not question:
+            return abstain("reading_missing")
+        gate = validated_sql_reason(
+            sql,
+            question=question,
+            warehouse=warehouse,
+            grantable=grantable,
+        )
+        compiled = validate_compiled_sql(
+            sql,
+            grantable=grantable,
+            warehouse=warehouse,
+            dialect=self.dialect,
+        )
+        if gate or compiled:
+            return abstain(gate or compiled or "reading_rejected")
+        if warehouse is None or not Path(warehouse).is_file():
+            return abstain("warehouse_missing")
+        from dms_core.harness_sec import enabled as harness_enabled
+
+        if harness_enabled():
+            rows, err = run_readonly(
+                sql, Path(warehouse), grants=grantable, prompt=question
+            )
+        else:
+            rows, err = run_readonly(sql, Path(warehouse))
+        if err or rows is None:
+            return abstain(err or "execute_failed")
+        env = build_answer_envelope(
+            answer_id="ans_askback_specific_yes",
+            text="The confirmed reading ran.",
+            badge="L2_VALIDATED",
+            abstained=False,
+            rows=rows,
+            sql_used=sql,
+            assumptions=["yes:reconfirm"],
+            as_of=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            space_id=space_id,
+            session_id=session_id,
+            ask_mode="live",
+            route="generated",
+            question=question,
+        )
+        assert_envelope_valid(env)
+        env["reconfirm_accepted"] = True
+        env["provenance"] = "yes:reconfirm"
+        route = env.get("served_route")
+        maybe_save_checked_sql(
+            question=question,
+            sql=sql,
+            space_id=space_id,
+            warehouse=warehouse,
+            grantable=grantable,
+            dialect=self.dialect,
+            provenance="yes:reconfirm",
+            served_route=route.strip() if isinstance(route, str) else "",
+            abstained=False,
+        )
+        return env
 
     def _cortex_confirm_no(self, pending: dict[str, Any]) -> dict[str, Any]:
         """No on a Cortex reconfirm. Cortex logs the pipeline-failure ticket.
@@ -1944,6 +2435,26 @@ class Executor:
             grantable=grantable,
         )
         if not blocked:
+            from dms_executor.qualifier_ai import qualifier_ai_enabled, review_candidate
+
+            if qualifier_ai_enabled():
+                reviewed = review_candidate(
+                    question,
+                    sql,
+                    warehouse=self._warehouse,
+                    grantable=grantable,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+                if reviewed["action"] == "reconfirm" and isinstance(
+                    reviewed.get("envelope"), dict
+                ):
+                    return reviewed["envelope"]
+                if reviewed["action"] == "abstain":
+                    blocked = str(reviewed.get("reason") or "qualifier_ai")
+                else:
+                    return None
+        if not blocked:
             return None
         held = build_abstain(
             reason=blocked,
@@ -2035,7 +2546,14 @@ class Executor:
         warehouse = self._warehouse
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")
-        rows, err = run_readonly(sql, Path(warehouse))
+        from dms_core.harness_sec import enabled as harness_enabled
+
+        if harness_enabled():
+            rows, err = run_readonly(
+                sql, Path(warehouse), grants=grantable, prompt=question
+            )
+        else:
+            rows, err = run_readonly(sql, Path(warehouse))
         if err or rows is None:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
@@ -2210,7 +2728,7 @@ def map_ask_response_to_envelope(
     # checking the envelope against itself can catch it. The signal lives in the
     # route, and the route has to outrank the badge.
     #
-    # Reproduced end to end by scripts/repro_refused_badge.py (F40 / Cortex#11).
+    # Reproduced end to end by attic/scripts/repro_refused_badge.py (F40 / Cortex#11).
     # The engine-side fix - teaching _is_abstain_signal about "refused" - is
     # still needed and is not what this is. This is the half DMS owns: whatever
     # the engine sends, DMS does not put a confident badge on a refusal.
@@ -2428,7 +2946,9 @@ __all__ = [
     "canonical_space_id",
     "is_demo_space",
     "default_readable_tables",
+    "ao_compile_resilient",
     "compile_source",
+    "space_compile_tables",
     "connect_serving",
     "warehouse_path",
     "serving_sync_state",
@@ -2441,6 +2961,36 @@ __all__ = [
     "list_promote_targets",
     "list_warehouse_tables",
     "list_verified_queries",
+    "ask_failed_envelope",
+    "create_confirm_final",
+    "create_draft_events",
+    "create_generate_artifact",
+    "create_improve_artifact",
+    "create_read_artifact",
+    "create_read_guide",
+    "create_restore_version",
+    "create_save_guide",
+    "create_start_session",
+    "create_app_preview_html",
+    "create_app_chain_answer_run",
+    "create_app_chain_run",
+    "create_app_confirm_run",
+    "create_app_contract_body",
+    "create_app_dry_run_run",
+    "create_app_generate_run",
+    "create_app_publish_run",
+    "create_app_query_run",
+    "create_app_read_run",
+    "create_context_enabled",
+    "create_context_list",
+    "create_context_save_chat",
+    "create_context_save_project",
+    "create_context_share",
+    "check_gold_sql",
+    "execute_gold",
+    "guard_benchmark_write",
+    "run_items",
+    "tally",
     "load_pipeline_by_name",
     "load_pipeline_yaml",
     "map_ask_response_to_envelope",
@@ -2479,4 +3029,51 @@ __all__ = [
     "replay_pin",
     "revoke_pin",
     "token_space",
+    "import_semantic_file",
+    "export_semantic_space",
+    "approve_semantic_examples",
 ]
+
+
+def import_semantic_file(
+    raw: bytes,
+    *,
+    space_id: str,
+    dry_run: bool = True,
+    actor: str,
+    warehouse: Path | None = None,
+    grantable: set[str] | None = None,
+    dialect: str | None = None,
+) -> dict[str, Any]:
+    from dms_executor.semantic_import.service import import_file
+
+    return import_file(
+        raw,
+        space_id=space_id,
+        dry_run=dry_run,
+        actor=actor,
+        warehouse=warehouse,
+        grantable=grantable,
+        dialect=dialect,
+    )
+
+
+def export_semantic_space(
+    *,
+    space_id: str,
+    export_format: str = "osi",
+    warehouse: Path | None = None,
+) -> dict[str, Any]:
+    from dms_executor.semantic_import.service import export_space
+
+    return export_space(
+        space_id=space_id, export_format=export_format, warehouse=warehouse
+    )
+
+
+def approve_semantic_examples(
+    *, space_id: str, actor: str, warehouse: Path | None = None
+) -> int:
+    from dms_executor.semantic_import.service import approve_import_examples
+
+    return approve_import_examples(space_id=space_id, actor=actor, warehouse=warehouse)

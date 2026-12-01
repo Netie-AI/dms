@@ -113,7 +113,23 @@ def _bool_mask_flags(payload: Any) -> Any:
 
 
 def _to_gen_manifest(m: ContractManifest) -> GenManifest:
-    return GenManifest.from_dict(m.model_dump(mode="json"))
+    dumped = m.model_dump(mode="json")
+    # Contract 1.12 dumps these as null when unset. The generated client
+    # keeps unknown keys, so a null would appear on a flag-off wire.
+    if dumped.get("space_catalog") is None:
+        dumped.pop("space_catalog", None)
+    if not dumped.get("space_catalog_sig"):
+        dumped.pop("space_catalog_sig", None)
+    gen = GenManifest.from_dict(dumped)
+    # FDE-CORTEX-SPACE-CATALOG-01. Catalog and signature are not signed
+    # manifest fields. Flag off never sets the attrs. An unsigned catalog
+    # is not sent.
+    catalog = getattr(m, "_dms_space_catalog", None)
+    signature = getattr(m, "_dms_space_catalog_sig", None)
+    if isinstance(catalog, dict) and isinstance(signature, str) and signature:
+        gen.additional_properties["space_catalog"] = catalog
+        gen.additional_properties["space_catalog_sig"] = signature
+    return gen
 
 
 def _to_gen_submit(req: ContractSubmitRequest) -> GenSubmitRequest:
@@ -293,9 +309,9 @@ class CortexClient:
         bound = min(insights_timeout_s(), float(self.timeout))
         if timeout is not None:
             bound = min(bound, max(float(timeout), 0.0))
-        from cortex_client.ask_clock import generate_budget_left_s
+        from cortex_client.ask_clock import model_leg_budget_s
 
-        left = generate_budget_left_s()
+        left = model_leg_budget_s()
         if left is not None:
             bound = min(bound, left) if left > 0 else 0.0
         return post_compute_insights(
@@ -323,13 +339,23 @@ class CortexClient:
         does not declare it, and Cortex answers an undeclared field with 422
         ``unknown_request_fields`` (WIRE-CONFORM-01, #276).
         """
-        from cortex_client.ask_clock import askback_window_open, current_clock
+        from cortex_client.ask_clock import (
+            askback_window_open,
+            current_clock,
+            scale_budget_left_s,
+        )
         from cortex_client.compute import insights_call_cap, note_model_call, recorded_model_calls
 
         if recorded_model_calls() >= insights_call_cap() and not askback_window_open():
             return ""
+        # The ask deadline is already spent. Do not start the fixed 2s call.
+        scale_left = scale_budget_left_s()
+        if scale_left is not None and scale_left <= 0:
+            return ""
         note_model_call()
         timeout = min(2.0, float(self.timeout))
+        if scale_left is not None:
+            timeout = min(timeout, scale_left)
         clock = current_clock()
         if askback_window_open() and clock is not None and clock.deadline is not None:
             left = clock.deadline - time.monotonic()
