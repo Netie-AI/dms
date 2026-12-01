@@ -28,6 +28,7 @@ export const REASON_COPY: Record<string, string> = {
   compile_without_ai: "There is no checked model query to agree with, so no figure was given.",
   compute_unsure: "The calculation could not be checked, so no figure was given.",
   coverage_invalid: "The figure had no include, exclude, and unsure coverage, so it was not given.",
+  cube_serve_rejected: "The approved metric query could not be run and checked, so no figure was given.",
   currency_mismatch: "The question and the data name different currencies, so no figure was given.",
   db_error: "The database returned an error, so no figure was given.",
   definition_mismatch:
@@ -38,6 +39,9 @@ export const REASON_COPY: Record<string, string> = {
   envelope_demoted: "The result could not be certified, so no figure was given.",
   execute_failed: "That reading could not be run, so no figure was given.",
   explain: "The database could not describe how this query would run, so no figure was given.",
+  explain_repair: "The fixed query still did not fit the data, so no figure was given until you choose.",
+  fanout_grain:
+    "This breakdown would split a per-record figure across its detail rows, so no figure was given until you confirm.",
   fanout_refused: "That join would count the same row more than once, so no figure was given.",
   filter_dropped: "A filter in the question was dropped, so no figure was given.",
   filter_parse_failed: "A filter in the question could not be read, so no figure was given.",

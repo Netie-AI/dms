@@ -318,3 +318,74 @@ test.describe("R1-UI-CLARIFY-01 phone", () => {
     expect(overflow).toBeLessThanOrEqual(1);
   });
 });
+
+const GRANT_CARD = envelope({
+  answer_id: "ans_grant_askback",
+  text: "Sales by month needs sales.amount from erp, which this Space can't see yet.",
+  access_needed: {
+    table: "sales",
+    granted_in_spaces: [],
+    can_request: false,
+    kind: "grant",
+    column: "amount",
+    source: "erp",
+    measure: "Sales by month",
+    formula: "SUM(sales.amount)",
+    sql_preview: "SELECT SUM(sales.amount) AS value FROM sales",
+    candidates: [
+      {
+        id: "sales.amount",
+        kind: "column",
+        name: "amount",
+        table: "sales",
+        column: "amount",
+        source: "erp",
+        granted: false,
+        can_grant: true,
+      },
+      {
+        id: "ledger.net_total",
+        kind: "column",
+        name: "net_total",
+        table: "ledger",
+        column: "net_total",
+        source: "this Space",
+        granted: true,
+        can_grant: false,
+      },
+    ],
+    token: "gakexampletoken",
+  },
+});
+
+test.describe("UX-GRANT-DATA-01", () => {
+  test("one access card lists candidates and a steward allow re-asks", async ({ page }) => {
+    await install(page, [() => GRANT_CARD]);
+    const sent: Record<string, unknown>[] = [];
+    await page.route("**/api/v1/chat/grant-askback", async (route: Route) => {
+      sent.push(JSON.parse(route.request().postData() || "{}") as Record<string, unknown>);
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(SERVED),
+      });
+    });
+    await page.goto("/");
+    await expect(page.getByText("API · ok")).toBeVisible();
+    await page.getByPlaceholder(/Ask about your data/i).fill("Sales by month last year");
+    await page.getByRole("button", { name: "Ask", exact: true }).click();
+    await expect(page.getByTestId("access-card")).toHaveCount(1);
+    await expect(page.getByTestId("access-table")).toHaveText(
+      "sales.amount from erp is not shared with this Space.",
+    );
+    await expect(page.getByTestId("access-candidate-sales.amount")).toBeVisible();
+    await expect(page.getByTestId("access-pick-ledger.net_total")).toBeVisible();
+    await expect(page.getByTestId("access-formula")).toContainText("SUM(sales.amount)");
+    await expect(page.getByRole("button", { name: "Ask the steward for access" })).toHaveCount(0);
+    await page.getByTestId("access-allow-sales.amount").click();
+    await expect(page.getByText("Reading served").first()).toBeVisible();
+    expect(sent).toEqual([
+      { token: "gakexampletoken", action: "grant", allow: true, candidate: "sales.amount" },
+    ]);
+  });
+});
