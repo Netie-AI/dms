@@ -124,29 +124,26 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 04:01 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 05:01 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `2deffab3` fix(ingest): CSV-HEADER-01 a personal first row lands as data, not column names (#541) (#743)
+main: `e0d9df22` fix(qualifier-ai): a judge ask-back always names why (JUDGE-REASON-01) (#742)
 
-open PRs: 13 (cap 60)
+open PRs: 10 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #747 | y | `fc6fd1e3` | - | 10 ok, 3 running | fix(executor): the grant check names the relation the engine reads (GRANT-IDENT- |
-| #746 | n | `24fa0d8b` | tier:fast | 10 ok, 3 running | feat(verify): ablate dispatches the FDE pack (MEASURE-ARMED-01 part c) |
-| #745 | n | `c0c29b24` | - | 10 ok, 3 running | feat(budget): the ask deadline, not a call count, stops model calls (STAGE-DEADL |
-| #742 | n | `44e71ea1` | - | no checks | fix(qualifier-ai): a judge ask-back always names why (JUDGE-REASON-01) |
-| #739 | n | `c4de6d91` | tier:fast | 14 ok | handoff: state refresh |
-| #714 | y | `8e4f6d49` | - | 10 ok, 3 running | fix(ask): a total the query multiplied is refused, not served (TOTAL-GUARD-01, R |
-| #713 | y | `452fb4cd` | tier:full | 12 ok, 2 FAIL | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
+| #752 | n | `568448d6` | - | 14 ok, 3 running | feat(ingest): DECIMAL-EXACT-01 a CSV decimal column lands as DECIMAL, not DOUBLE |
+| #751 | y | `47fd9019` | - | 10 ok, 3 running | docs(deploy): a clean-host install path, a steward identity, and one prove scrip |
+| #750 | y | `84fcdb17` | - | 10 ok, 1 FAIL, 2 running | fix(vq): a replayed verified query meets the rule-16 join check (salvage #532 ro |
+| #749 | n | `64008383` | - | 14 ok | fix(total-guard): a function the engine cannot bind fails closed; every multipli |
+| #747 | y | `9e904d38` | - | 16 ok, 1 running | fix(executor): the grant check names the relation the engine reads (GRANT-IDENT- |
+| #739 | n | `576991a0` | tier:fast | 14 ok | handoff: state refresh |
+| #713 | y | `72cd40d0` | tier:full | 13 ok, 1 FAIL | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
-| #539 | y | `0b292401` | - | no checks | Answer fidelity: FIG-FIDELITY-01 (#508) E14, BIRD-ALLOWLIST-01 (#304) preflight, |
-| #532 | y | `1fdc548b` | - | 5 ok, 2 FAIL | T1 track, do not merge: epic #178 answer-path P0s (#531, #527, #524, #528, #523, |
-| #451 | n | `e0b425dd` | tier:full | no checks | fix(executor): hold L2 until the grant and lake-read grain checks pass on every  |
 
 ### Netie-AI/Cortex
 
@@ -163,7 +160,7 @@ open PRs: 3 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #210 | n | `ee5e5098` | - | 12 ok | fix(mesh): a handshake cannot change the URL OpenVault advertises (#189) |
+| #210 | n | `3efe0500` | - | 12 ok | fix(mesh): a handshake cannot change the URL OpenVault advertises (#189) |
 | #171 | y | `c5619981` | - | 3 ok, 1 FAIL | DRAFT (founder decision): superapp planner |
 | #99 | y | `cf2383ed` | tier:full | no checks | Fork OmniRoute and Openship into OpenVault as FreeRoute and FreeBuild (DR-0018) |
 
