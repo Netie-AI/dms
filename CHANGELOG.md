@@ -22,6 +22,15 @@ Append-only. Never edited, only added to. Newest first.
 - **Only `compute.py` changes**, because the cap readers in client.py, reconfirm.py and sql_loop.py are held by open PRs.
 - **Tests.** `tests/test_stage_deadline_01.py`. Through POST /v1/chat/ask with `DMS_INSIGHTS_CALL_CAP=1`: off, the customer reads the `insights_call_cap:1` gap after one POST; on, the ranked retry goes out (two POSTs, each waiting more than 8 s), and the cap is not the stated reason. Unit: the reconfirm suggestion runs on the flag after two calls and stays empty off. 34 passed with `test_insights_budget_01.py`.
 - **Not yet.** No cost budget: DMS has no per-call USD until the COST-STAMP baseline. Optional think leg and repair-only rungs are later STAGE-DEADLINE-01 parts. Not measured on the live stack.
+
+## 2026-12-02 - CLARIFY-OWNER-01: a clarify card and a reconfirm token answer only their principal (#654)
+
+- **Defect.** A `clarify_id` (`/v1/chat/clarify/pick`) and a reconfirm token (`/v1/chat/ask/confirm`) were bearer ids. The stores are process-global and keyed by id alone, so anyone holding one could pick or confirm, whoever they were. P2; P1 on a multi-company SSO install.
+- **Fix.** The SSO middleware binds `tenant_id:user_id` (`dms_core.request_owner`) next to the principal. `clarify._save` and `reconfirm._save_pending`, the only writers, stamp it. `peek_clarify`, `resolve_pick`, `peek_pending` and `take_pending` treat another owner's entry as unknown: the existing 404 `clarify_unknown` / `reconfirm_unknown`, and the card or token is not consumed. With SSO off nothing is bound, the owner is None, and nothing changes. The executor still does not import `dms_api`.
+- **Routing.** prd-agent intake: BUILD_NOW under dms#654; the reconfirm half also touches dms#369. The principal comes from #267/#634. The ledger row goes to D to number.
+- **Tests (local, Windows).** `tests/test_clarify_owner_01.py` (5): another user and another tenant get 404 while the owner's pick still returns 200 with its rows; an anonymous caller cannot see an owned card; a reconfirm token answers only its owner and is consumed only by the owner; SSO off keeps both bearer ids. Neighbours (askback pick, clarify, SSO auth, gov console, reconfirm): 58 passed. ruff clean.
+- **Not covered.** The grant-askback token store (`grant_askback._PENDING`) has the same shape and is not bound here.
+
 ## 2026-12-02 - MEASURE-ARMED-01 (part c): ablate dispatches the FDE pack (#638, #647)
 
 - **What.** Scripts and tests only. `ablate.py --packs fde` reads the 90 questions from every `tests/fde_scenarios/*/questions.yaml` (a repeated id refuses), checks them against the eval exclusion file like the 52, and runs each arm through `foreign_armed.py --pack fde` instead of grade52. The `ai-first` arm is a grade52 profile and is refused for `fde` before any run.
