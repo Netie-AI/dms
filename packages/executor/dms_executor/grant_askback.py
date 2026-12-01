@@ -136,8 +136,9 @@ def consider(
     trial["sql_used"] = None
     trial["drillthrough_token"] = None
     trial["contributing_sources"] = []
-    trial["badge"] = "ABSTAIN"
-    trial["abstained"] = True
+    # The input is already a build_abstain envelope (abstained is True above).
+    # It is not re-stamped here: only the builder makes an abstain, and E1
+    # below rejects a badge that does not match.
     kind = block.get("kind") if block is not None else "missing"
     if block is not None:
         trial["access_needed"] = block
