@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import threading
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -103,6 +104,27 @@ def quote_ident(name: str) -> str:
     if not isinstance(name, str) or not name or "\x00" in name:
         raise ValueError(f"not a usable identifier: {name!r}")
     return '"' + name.replace('"', '""') + '"'
+
+
+def table_name_refusal(name: str) -> str | None:
+    """Plain reason a lake table name is refused, or None (GRANT-IDENT-01).
+
+    ``ident_safe`` already folds a file, sheet or source-table name to ASCII
+    letters, digits and ``_``. A caller that hands its own name to a sink
+    (``ingest_csv_bytes(table_name=)``, ``write_bronze_rows``) skips that
+    fold, so the sink refuses a name holding a Unicode space, separator,
+    format or control character: the grant check would read ``zz<U+00A0>``
+    as ``zz`` while the engine reads another table.
+    """
+    from dms_executor.grant_struct import hidden_ident_char
+
+    bad = hidden_ident_char(name)
+    if bad is None:
+        return None
+    return (
+        f"table_name_refused: the name holds U+{ord(bad):04X} "
+        f"({unicodedata.name(bad, 'unnamed')}), a hidden character"
+    )
 
 
 # CSV-HEADER-01 (dms#541): kinds no real header cell ever holds. A date is not
@@ -675,6 +697,16 @@ def ingest_csv_bytes(
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
 
+    refused = table_name_refusal(table_name) if table_name is not None else None
+    if refused:
+        return IngestReceipt(
+            files_seen=1,
+            ingested=0,
+            quarantined=1,
+            reasons=[{"file": filename, "reason": refused}],
+            ingest_id=ingest_id,
+            source_ref_id=ref_id,
+        )
     if not data.strip():
         return IngestReceipt(
             files_seen=1,
@@ -993,6 +1025,10 @@ def write_bronze_rows(
         schema, name = "bronze", table
     if not columns:
         raise ValueError("columns required")
+    for part in (schema, name):
+        refused = table_name_refusal(part)
+        if refused:
+            raise ValueError(refused)
     # Every name is quoted (and refused when it cannot be an identifier) BEFORE the lake is
     # opened, so a refused write leaves the existing table in place.
     rel = f"{quote_ident(schema)}.{quote_ident(name)}"

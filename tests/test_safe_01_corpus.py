@@ -372,12 +372,8 @@ def test_an_invisible_character_cannot_hide_a_table_from_the_grant(lake: Path, m
         "\u0085",
         "\u2028",
         "\u2029",
-        pytest.param(
-            "\u00a0",
-            marks=pytest.mark.xfail(
-                strict=True, reason="hole on main, found by SAFE-01 corpus port"
-            ),
-        ),
+        # GRANT-IDENT-01 (F-TBD-65): was a strict xfail, the hole on main.
+        "\u00a0",
     ],
 )
 def test_a_separator_duckdb_keeps_in_a_name_cannot_hide_a_table(tmp_path: Path, mark: str) -> None:
