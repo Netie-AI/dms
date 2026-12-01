@@ -9,6 +9,7 @@ include / exclude / unsure on every envelope; missing or COMPLETE is illegal.
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -878,6 +879,26 @@ def _money_like(text: str) -> list[float]:
 
 def _close(a: float, b: float) -> bool:
     return abs(a - b) < 0.011 or abs(a - b) / max(abs(b), 1e-9) < 1e-4
+
+
+def cell_text(value: Any) -> str:
+    """ANSWER-NUMBER-TEXT-01: how a row value reads in the answer text.
+
+    166061.0 reads 166061, 700638.4700000001 reads 700638.47 and 56.30 reads
+    56.3. The rows keep the raw value. Rounding moves a figure by at most 0.005,
+    inside the ``_close`` tolerance above, so every figure in the text still
+    matches a row.
+    """
+    if isinstance(value, bool) or not isinstance(value, (float, Decimal)):
+        return str(value)
+    number = float(value)
+    if not math.isfinite(number) or abs(number) >= 1e15:
+        return str(value)
+    if number.is_integer():
+        return str(int(number))
+    if abs(number) >= 1:
+        return f"{number:.2f}".rstrip("0").rstrip(".")
+    return f"{number:.4g}"
 
 
 def _value_nums(values: list[dict[str, Any]] | None) -> list[float]:
