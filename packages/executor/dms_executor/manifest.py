@@ -7,16 +7,20 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import logging
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import httpx
 from cortex_contract.execution import Manifest, canonical_manifest_bytes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from dms_core.control_plane.connect_secrets import ConnectCredentialError, key_id_for_ref
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +96,24 @@ def _load_service_token() -> str:
     if path is not None and path.is_file():
         return path.read_text(encoding="utf-8").strip()
     return ""
+
+
+def match_service_bearer(presented: str) -> str | None:
+    """Short id of the configured service bearer when ``presented`` matches.
+
+    Same token ``_load_service_token`` already sends to OpenVault. No new mint.
+    The return value is a hash prefix. The token is not returned or logged.
+    """
+    from dms_core.harness_sec import demo_key_denied
+
+    if demo_key_denied(presented):
+        return None
+    expected = _load_service_token()
+    if not expected or not presented:
+        return None
+    if not hmac.compare_digest(presented.encode("utf-8"), expected.encode("utf-8")):
+        return None
+    return hashlib.sha256(expected.encode("utf-8")).hexdigest()[:12]
 
 
 @dataclass
@@ -195,6 +217,40 @@ class ManifestMinter:
         )
         self._notify_cortex_jwks_refresh()
         return self._key
+
+    def resolve_credential(self, ref: str) -> str:
+        """Reveal one vault secret for a connect. Plaintext stays with the caller.
+
+        Uses the same HTTP client and the reveal header ``_first_mint`` already
+        sends. A bare id or ``service/kid`` both hit the existing
+        ``GET /api/keys/{key_id}/secret`` (the kid, when the ref has a slash).
+        Failures raise ``ConnectCredentialError`` and do not include the secret
+        or the vault body.
+        """
+        key_id = key_id_for_ref(ref)
+        if key_id is None:
+            raise ConnectCredentialError()
+        token = self._token or _load_service_token()
+        headers = {"X-OpenVault-Reveal": "intentional"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            res = self._http.get(
+                f"{self.openvault_url}/api/keys/{key_id}/secret",
+                headers=headers,
+            )
+        except httpx.HTTPError:
+            raise ConnectCredentialError() from None
+        if res.status_code >= 400:
+            raise ConnectCredentialError() from None
+        try:
+            body = res.json()
+        except ValueError:
+            raise ConnectCredentialError() from None
+        secret = body.get("secret") if isinstance(body, dict) else None
+        if not isinstance(secret, str) or secret == "":
+            raise ConnectCredentialError() from None
+        return secret
 
     def _post_intermediate(self, token: str, ttl_s: int) -> httpx.Response:
         try:
@@ -314,6 +370,21 @@ class ManifestMinter:
         self._cache[acl.session_id] = _CacheEntry(manifest=manifest, expires_at=expires)
         return manifest
 
+    def sign_space_catalog(
+        self,
+        catalog: Mapping[str, Any],
+        *,
+        space_id: str,
+        session_id: str,
+    ) -> str:
+        """Sign a Space catalog with the intermediate key that signs manifests."""
+        return sign_space_catalog_bytes(
+            self._ensure_key().private_key,
+            catalog,
+            space_id=space_id,
+            session_id=session_id,
+        )
+
 
 def _assert_minting_invariant(acl: SessionAcl) -> None:
     """Never grant both a raw path and a row predicate over the same data."""
@@ -336,6 +407,27 @@ def _assert_minting_invariant(acl: SessionAcl) -> None:
 
 def sign_manifest_bytes(private_key: Ed25519PrivateKey, manifest: Manifest) -> str:
     sig = private_key.sign(canonical_manifest_bytes(manifest))
+    return base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
+
+
+def sign_space_catalog_bytes(
+    private_key: Ed25519PrivateKey,
+    catalog: Mapping[str, Any],
+    *,
+    space_id: str,
+    session_id: str,
+) -> str:
+    """Ed25519 over the 1.12 catalog bytes. Same key and encoding as the manifest.
+
+    The private key is the manifest issuer key already held by the minter.
+    It is not logged, and this does not open a second vault.
+    """
+    from dms_executor.space_catalog_manifest import canonical_space_catalog_bytes
+
+    signed = canonical_space_catalog_bytes(
+        catalog, space_id=space_id, session_id=session_id
+    )
+    sig = private_key.sign(signed)
     return base64.urlsafe_b64encode(sig).decode("ascii").rstrip("=")
 
 

@@ -18,10 +18,12 @@ the body.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import os
 import re
+import time
 from collections.abc import Mapping
 from contextvars import ContextVar
 from typing import Any
@@ -29,6 +31,19 @@ from typing import Any
 import httpx
 from dms_core.pii import NAME_MASK_KEY, fail_closed_mask_payload
 
+from cortex_client.ask_clock import (
+    deadline_adaptive_enabled,
+    deadline_already_passed,
+    give_up,
+    http_timeout,
+    model_leg_budget_s,
+    model_slot,
+    note_generate_leg,
+    note_prompt_body,
+    note_rate_limit_retry,
+    register_inflight,
+    unregister_inflight,
+)
 from cortex_client.insights import (
     INSIGHTS_FAIL_BEARER_INSECURE_TRANSPORT,
     INSIGHTS_FAIL_BEARER_MISSING,
@@ -91,6 +106,9 @@ INSIGHTS_CALL_CAP_CEILING = 4
 LANE_ONTOLOGY_RANKED_ENV = "DMS_LANE_ONTOLOGY_RANKED"
 #: Extract SQL loop (retry on a database error or a checker flag). Default off.
 CLOOP_B_ENV = "DMS_CLOOP_B"
+#: SCHEMA-RETRY-01. Off, a database error retries with the typed code only.
+SCHEMA_RETRY_ENV = "DMS_SCHEMA_RETRY"
+_REPAIR_LINE = "Fix only the identifier and kind named in repair_hint."
 _LANE_ON = frozenset({"1", "true", "yes", "on"})
 INSIGHTS_FAIL_UNARMED = "insights_unarmed"
 INSIGHTS_FAIL_REFUSED = "insights_refused"
@@ -98,6 +116,12 @@ INSIGHTS_FAIL_UNAUTHORIZED = "insights_unauthorized"
 INSIGHTS_FAIL_TIMEOUT = "insights_timeout"
 INSIGHTS_FAIL_CALL_CAP = "insights_call_cap"
 INSIGHTS_FAIL_EMPTY = "insights_no_sql_no_ranking"
+#: Generate HTTP 4xx/5xx or a validation body. Not a missing model key.
+#: The ontology rule builder must not compile a served answer from this.
+INSIGHTS_FAIL_AI_ERROR = "insights_ai_error"
+#: GEN-01 ontology rule builder after an AI-call error. Default off.
+#: Slated for retirement: leave it off once the ladder covers those shapes.
+GEN01_RULES_ENV = "DMS_GEN01_RULES"
 #: ``insights_timeout:<leg>`` names the call that timed out.
 INSIGHTS_TIMEOUT_LEGS = ("generate", "ontology", "retry")
 #: Budget stops: ``insights_timeout:<leg>`` and ``insights_call_cap:<n>``.
@@ -109,6 +133,7 @@ INSIGHTS_FAIL_REASONS = frozenset(
         INSIGHTS_FAIL_UNAUTHORIZED,
         INSIGHTS_FAIL_TIMEOUT,
         INSIGHTS_FAIL_EMPTY,
+        INSIGHTS_FAIL_AI_ERROR,
         INSIGHTS_FAIL_BEARER_MISSING,
         INSIGHTS_FAIL_BEARER_INSECURE_TRANSPORT,
     }
@@ -151,6 +176,13 @@ def insights_timeout_s(env: Mapping[str, str] | None = None) -> float:
     )
 
 
+def log_effective_insights_timeout(env: Mapping[str, str] | None = None) -> float:
+    """Log the timeout the process will use. Does not change the 8s default."""
+    seconds = insights_timeout_s(env)
+    _log.info("%s effective %s", INSIGHTS_TIMEOUT_ENV, seconds)
+    return seconds
+
+
 def _flag_on(env: Mapping[str, str] | None, name: str) -> bool:
     src = os.environ if env is None else env
     raw = str(src.get(name) or "").strip().lower()
@@ -165,6 +197,25 @@ def ontology_ranked_lane_enabled(env: Mapping[str, str] | None = None) -> bool:
     off, the pre-loop ranking path still runs.
     """
     return _flag_on(env, LANE_ONTOLOGY_RANKED_ENV)
+
+
+def gen01_rules_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """``DMS_GEN01_RULES``: off unless set to a true token.
+
+    Off, an AI-call error is not compiled by the GEN-01 rule builder.
+    The builder is slated for retirement. Turn it on only until the
+    ladder covers the shapes it used to serve.
+    """
+    return _flag_on(env, GEN01_RULES_ENV)
+
+
+def schema_retry_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """``DMS_SCHEMA_RETRY``: off unless set to a true token.
+
+    Off, explain and execution failures retry with the typed code only.
+    On, those failures climb repair hint, schema slice, then the escalate role.
+    """
+    return _flag_on(env, SCHEMA_RETRY_ENV)
 
 
 def cloop_b_enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -798,6 +849,20 @@ def _read_dict(res: httpx.Response) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def ai_call_error_payload(status: int) -> dict[str, Any]:
+    """Named generate failure. No ranked plan. Not ``model_key_missing``."""
+    return {
+        "ok": False,
+        "status": "ABSTAIN",
+        "values": [],
+        "insights_fail": INSIGHTS_FAIL_AI_ERROR,
+        "ai_call_status": int(status),
+        _HTTP_STATUS_KEY: int(status),
+        INSIGHTS_REACHED: True,
+        "live_5000_ci": False,
+    }
+
+
 def _insights_envelope(res: httpx.Response | None) -> dict[str, Any] | None:
     """Insights JSON on 200, or 401/403 A-0009 REFUSE body. None if unreachable."""
     if res is None:
@@ -851,11 +916,14 @@ def _insights_ontology_get(
     if not callable(get):
         return None
     try:
-        res = get(
-            f"{root}{INSIGHTS_PATH}/ontology",
-            params={"q": question},
-            headers=headers,
-        )
+        get_kwargs: dict[str, Any] = {
+            "params": {"q": question},
+            "headers": headers,
+        }
+        left = model_leg_budget_s()
+        if left is not None:
+            get_kwargs["timeout"] = left
+        res = get(f"{root}{INSIGHTS_PATH}/ontology", **get_kwargs)
     except httpx.HTTPError as exc:
         if isinstance(exc, httpx.TimeoutException):
             raise
@@ -863,6 +931,33 @@ def _insights_ontology_get(
     except TypeError:
         return None
     return _insights_envelope(res)
+
+
+#: Extra posts after HTTP 429 when ``DMS_DEADLINE_ADAPTIVE`` is on.
+#: Two failures then a success fit under this cap. Not a clock.
+RATE_LIMIT_RETRIES = 4
+
+
+def rate_limit_delay_s(attempt: int) -> float:
+    """Seconds after a 429. ``attempt`` is 1-based.
+
+    Doubles from 0.2s and stops at 2s, then adds jitter in ``[0, 0.05)``.
+    The transport body is not an input.
+    """
+    import random
+
+    base = min(2.0, 0.2 * (2 ** max(0, attempt - 1)))
+    return base + random.uniform(0.0, 0.05)
+
+
+def _stamp_rate_limits(
+    payload: dict[str, Any] | None, retries: int
+) -> dict[str, Any] | None:
+    """Record how many 429s were backed off. Never copies a response body."""
+    if not retries or not deadline_adaptive_enabled() or not isinstance(payload, dict):
+        return payload
+    payload["rate_limit_retries"] = retries
+    return payload
 
 
 def _insights_generate_post(
@@ -873,8 +968,10 @@ def _insights_generate_post(
 ) -> dict[str, Any] | None:
     """POST /v1/insights generate. None on transport miss.
 
-    One post. A caller-error pin does not go out. A 503 ``pin_unavailable``
-    returns a named abstain and does not retry.
+    One post when ``DMS_DEADLINE_ADAPTIVE`` is off. A caller-error pin does
+    not go out. A 503 ``pin_unavailable`` returns a named abstain and does
+    not retry. On, HTTP 429 backs off and posts again. The response text
+    is not stored.
     """
     from cortex_client.strict_pin import (
         abstain_payload,
@@ -891,28 +988,59 @@ def _insights_generate_post(
         return refusal_payload(refusal)
     hdr = stamp_generate_headers(headers)
     note_model_call()
+    note_prompt_body("insights_generate", body)
+    started = time.perf_counter()
+    retries = 0
+    res: httpx.Response | None = None
     try:
-        res = http.post(
-            f"{root}{INSIGHTS_PATH}",
-            json=body,
-            headers=hdr,
-        )
+        with model_slot(voting=cloop_b_enabled()):
+            while True:
+                post_kwargs: dict[str, Any] = {"json": body, "headers": hdr}
+                left = model_leg_budget_s()
+                if left is not None:
+                    post_kwargs["timeout"] = left
+                res = http.post(f"{root}{INSIGHTS_PATH}", **post_kwargs)
+                status_now = int(getattr(res, "status_code", 0) or 0)
+                if (
+                    status_now == 429
+                    and deadline_adaptive_enabled()
+                    and retries < RATE_LIMIT_RETRIES
+                ):
+                    # Do not read the body. A 429 is not a deadline miss.
+                    retries += 1
+                    note_rate_limit_retry()
+                    time.sleep(rate_limit_delay_s(retries))
+                    continue
+                break
     except httpx.HTTPError as exc:
         if isinstance(exc, httpx.TimeoutException):
+            give_up("timeout")
             raise
+        return None
+    finally:
+        note_generate_leg((time.perf_counter() - started) * 1000.0)
+    if res is None:
         return None
     try:
         payload = res.json()
     except ValueError:
         payload = None
+    status = int(getattr(res, "status_code", 0) or 0)
     shot = interpret(
-        int(getattr(res, "status_code", 0) or 0),
+        status,
         payload,
         getattr(res, "headers", None),
     )
     if shot.kind == "unavailable":
-        return abstain_payload(shot)
-    return _insights_envelope(res)
+        return _stamp_rate_limits(abstain_payload(shot), retries)
+    # 401/403 stay the named unauthorized envelope. Other 4xx/5xx, including
+    # a validation 422, are an AI-call error. A quiet miss is what the
+    # ontology GET used to compile.
+    if status in {401, 403}:
+        return _stamp_rate_limits(_insights_envelope(res), retries)
+    if status >= 400:
+        return _stamp_rate_limits(ai_call_error_payload(status), retries)
+    return _stamp_rate_limits(_insights_envelope(res), retries)
 
 
 def insights_fail_reason(payload: dict[str, Any] | None) -> str | None:
@@ -1050,6 +1178,114 @@ def _masked_model_question(question: str, evidence: Mapping[str, Any] | None) ->
     return text
 
 
+def _repair_candidates(raw: Any) -> list[dict[str, str]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        name = item.get("name")
+        typ = item.get("type")
+        if isinstance(name, str) and name and isinstance(typ, str):
+            out.append({"name": name, "type": typ})
+    return out
+
+
+def _slice_for_prompt(schema_slice: Mapping[str, Any]) -> dict[str, Any]:
+    """Types and joins only. Samples and cell values are not prompt fields."""
+    tables: list[dict[str, Any]] = []
+    for table in schema_slice.get("tables") or []:
+        if not isinstance(table, Mapping) or not isinstance(table.get("name"), str):
+            continue
+        columns: list[dict[str, Any]] = []
+        for column in table.get("columns") or []:
+            if not isinstance(column, Mapping):
+                continue
+            name = column.get("name")
+            typ = column.get("type")
+            if not isinstance(name, str) or not isinstance(typ, str):
+                continue
+            item: dict[str, Any] = {"name": name, "type": typ}
+            if isinstance(column.get("nullable"), bool):
+                item["nullable"] = column["nullable"]
+            columns.append(item)
+        tables.append({"name": table["name"], "columns": columns})
+    joins: list[dict[str, str]] = []
+    for link in schema_slice.get("joins") or []:
+        if not isinstance(link, Mapping):
+            continue
+        kept = {key: link.get(key) for key in ("from", "from_column", "to", "to_column")}
+        if all(isinstance(val, str) and val for val in kept.values()):
+            joins.append({key: str(val) for key, val in kept.items()})
+    return {"tables": tables, "joins": joins}
+
+
+def _repair_question_suffix(sql_feedback: Mapping[str, Any]) -> str:
+    """Prompt lines for a schema retry. Absent when the feedback has no hint."""
+    parts: list[str] = []
+    hint = sql_feedback.get("repair_hint")
+    if isinstance(hint, Mapping):
+        ident = hint.get("identifier")
+        safe = {
+            "kind": hint.get("kind"),
+            "identifier": ident if isinstance(ident, str) else None,
+            "candidates": _repair_candidates(hint.get("candidates")),
+        }
+        blob = json.dumps(safe, sort_keys=True, separators=(",", ":"))
+        parts.append(f"repair_hint:\n{blob}\n{_REPAIR_LINE}")
+    schema_slice = sql_feedback.get("schema_slice")
+    if isinstance(schema_slice, Mapping):
+        blob = json.dumps(_slice_for_prompt(schema_slice), sort_keys=True, separators=(",", ":"))
+        parts.append(f"schema_slice:\n{blob}")
+    if not parts:
+        return ""
+    return "\n" + "\n".join(parts)
+
+
+def _split_knowledge(text: str) -> tuple[str, str]:
+    """Question text, then the steward block including its mark.
+
+    A prompt with no mark comes back whole. The tail is not masked and is
+    not a gate input.
+    """
+    from cortex_client.insights import SPACE_KNOWLEDGE_MARK
+
+    parts = text.split(SPACE_KNOWLEDGE_MARK, 1)
+    if len(parts) == 1:
+        return text, ""
+    return parts[0], SPACE_KNOWLEDGE_MARK + parts[1]
+
+
+# BIRD-TIES-PROJECTION-01. The SQL writer also names columns and readings.
+# Ranking still sees the original question argument, not this suffix.
+TIE_PROJECTION_ENV = "DMS_TIE_PROJECTION"
+_TIE_WRITER_SUFFIX = (
+    "\n\nReply with one JSON object and nothing else. "
+    "Keys are sql, asked_columns, and readings. "
+    "sql is one SELECT. "
+    "asked_columns is a list of result column names the question asks to see. "
+    "readings is a list of objects with keys id, text, and sql. "
+    "Include two readings only when two different answers both fit the schema. "
+    "Otherwise readings is empty. "
+    "Do not pick one reading when two are real."
+)
+
+
+def tie_projection_enabled() -> bool:
+    """True only when ``DMS_TIE_PROJECTION`` is the digit 1."""
+    return os.environ.get(TIE_PROJECTION_ENV, "0").strip() == "1"
+
+
+def question_for_sql_writer(question: str) -> str:
+    """The generate question. Flag off returns the same string."""
+    if not tie_projection_enabled():
+        return question
+    if question.endswith(_TIE_WRITER_SUFFIX):
+        return question
+    return f"{question}{_TIE_WRITER_SUFFIX}"
+
+
 def _insights_body(
     question: str,
     *,
@@ -1057,13 +1293,19 @@ def _insights_body(
     space_id: str | None,
     ontology: dict[str, Any] | None,
     sql_feedback: dict[str, Any] | None = None,
+    route_hint: str | None = None,
 ) -> dict[str, Any]:
-    asked = question
+    head, tail = _split_knowledge(question)
+    asked = head
     if isinstance(sql_feedback, dict):
         reason = str(sql_feedback.get("reason") or "")
         prev = str(sql_feedback.get("previous_sql") or "")
         if reason:
-            asked = f"{question}\n\nprevious_sql:\n{prev}\n\nfeedback:\n{reason}"
+            asked = f"{head}\n\nprevious_sql:\n{prev}\n\nfeedback:\n{reason}"
+            asked += _repair_question_suffix(sql_feedback)
+    preference = (
+        route_hint if route_hint in {"escalate", "reason"} else FREEROUTE_PREFERENCE
+    )
     onto, schema_context = _split_schema_context(ontology)
     onto, examples = lift_verified_examples(onto)
     evidence = None
@@ -1073,6 +1315,9 @@ def _insights_body(
     asked = _masked_model_question(asked, evidence if isinstance(evidence, Mapping) else None)
     if examples:
         asked = question_with_examples(asked, examples)
+    if tail:
+        asked = f"{asked.rstrip()}{tail}"
+    asked = question_for_sql_writer(asked)
     body: dict[str, Any] = {
         "intent": asked,
         "question": asked,
@@ -1082,7 +1327,7 @@ def _insights_body(
         "space_id": space_id,
         "consumer": "dms",
         "mode": ONTOLOGY_MODE,
-        "model_preference": FREEROUTE_PREFERENCE,
+        "model_preference": preference,
     }
     if onto is not None:
         body["ontology"] = onto
@@ -1090,11 +1335,9 @@ def _insights_body(
             slots = onto.get("intent_slots")
             if isinstance(slots, dict) and slots:
                 body["intent_slots"] = slots
-    if isinstance(sql_feedback, dict) and str(sql_feedback.get("reason") or ""):
-        body["sql_feedback"] = {
-            "previous_sql": str(sql_feedback.get("previous_sql") or ""),
-            "reason": str(sql_feedback.get("reason") or ""),
-        }
+    # The repair feedback rides in the question text above. POST /v1/insights
+    # does not model a ``sql_feedback`` field and answers 422 when it is sent,
+    # which killed every repair and escalate call.
     apply_schema_context(body, schema_context)
     return without_route_fields(body)
 
@@ -1195,6 +1438,11 @@ def _run_insights_legs(
     def _generate(body: dict[str, Any], leg: str) -> dict[str, Any] | None:
         if recorded_model_calls() - calls_before >= cap:
             raise _BudgetStop(f"{INSIGHTS_FAIL_CALL_CAP}:{cap}", legs)
+        left = model_leg_budget_s()
+        if left is not None and left <= 0:
+            # The ask budget is spent. Do not start another leg.
+            legs.append({"returned": "timeout"})
+            raise _BudgetStop(f"{INSIGHTS_FAIL_TIMEOUT}:{leg}", legs)
         try:
             got = _insights_generate_post(http, root, body, headers)
         except httpx.TimeoutException as exc:
@@ -1209,9 +1457,14 @@ def _run_insights_legs(
         out["generate_legs"] = {"count": len(legs), "legs": legs}
         return out
     if not _has_ranked_metrics(insights_payload):
+        onto_left = model_leg_budget_s()
+        if onto_left is not None and onto_left <= 0:
+            legs.append({"returned": "timeout"})
+            raise _BudgetStop(f"{INSIGHTS_FAIL_TIMEOUT}:ontology", legs)
         try:
             ranking = _insights_ontology_get(http, root, question, headers)
         except httpx.TimeoutException as exc:
+            give_up("timeout:ontology")
             raise _BudgetStop(f"{INSIGHTS_FAIL_TIMEOUT}:ontology", legs) from exc
         if ranking is not None:
             insights_payload = _merge_ontology_ranking(insights_payload, ranking)
@@ -1262,6 +1515,7 @@ def compute_query(
     dms_query: bool = True,
     call_cap: int | None = None,
     sql_feedback: dict[str, Any] | None = None,
+    route_hint: str | None = None,
 ) -> dict[str, Any] | None:
     """POST Cortex Insights generate, then leftover ``/dms/query``. None on miss.
 
@@ -1283,12 +1537,13 @@ def compute_query(
     never claimed here.
     """
     # ponytail: Ask-lane only (dms_query=False / compute_insights). Leftover
-    # compute_query still posts generate so frozen GEN-PATH-PROVE 401 +
-    # GEN-RESTORE client tests stay green. Product live_ask uses
-    # compute_insights; hosted generate uses insights_post. Empty/demo/insecure
-    # still refuse there. missing_none=False: api_key=None is the unconfigured
-    # Python default those frozen tests use.
-    refuse = generate_bearer_refuse(api_key, base_url, missing_none=False)
+    # compute_query (dms_query=True) still posts generate so frozen GEN-PATH-PROVE
+    # 401 client tests stay green; it has no product caller and
+    # tests/test_key_01_fail_closed.py locks that. Product live_ask uses
+    # compute_insights; hosted generate uses insights_post. Missing (None),
+    # empty, demo and insecure-transport all refuse on the ask lane with zero
+    # outbound calls. KEY-01 (dms#273) removed the missing_none=False exception.
+    refuse = generate_bearer_refuse(api_key, base_url)
     if refuse and not dms_query:
         return insights_fail_payload(refuse)
     headers = _auth_headers(api_key)
@@ -1299,6 +1554,7 @@ def compute_query(
         space_id=space_id,
         ontology=ontology,
         sql_feedback=sql_feedback,
+        route_hint=route_hint,
     )
     from cortex_client.strict_pin import pin_config, refusal_payload
 
@@ -1319,80 +1575,115 @@ def compute_query(
     cap = insights_call_cap() if call_cap is None else call_cap
     if not dms_query:
         timeout = min(float(timeout), INSIGHTS_ASK_TIMEOUT_CEILING_SECONDS)
+    if deadline_already_passed():
+        give_up("deadline")
+        return insights_fail_payload(INSIGHTS_FAIL_TIMEOUT, None)
+    timeout = http_timeout(float(timeout))
+    left = model_leg_budget_s()
+    if left is not None:
+        if left <= 0:
+            give_up("deadline")
+            return insights_fail_payload(f"{INSIGHTS_FAIL_TIMEOUT}:generate", None)
+        timeout = min(timeout, left)
     try:
         with httpx.Client(timeout=timeout) as http:
+            register_inflight(http, root, headers)
             try:
-                insights_payload = _run_insights_legs(
-                    http, root, question, insights_body, headers, ontology,
-                    call_cap=cap,
-                )
-            except _BudgetStop as stop:
-                timed_out = stop.reason.startswith(INSIGHTS_FAIL_TIMEOUT)
-                if dms_query and timed_out:
+                try:
+                    insights_payload = _run_insights_legs(
+                        http, root, question, insights_body, headers, ontology,
+                        call_cap=cap,
+                    )
+                except _BudgetStop as stop:
+                    timed_out = stop.reason.startswith(INSIGHTS_FAIL_TIMEOUT)
+                    if dms_query and timed_out:
+                        return None
+                    if timed_out and not insights_timeout_env_set():
+                        # Unset env: the bare pre-budget payload, byte for byte.
+                        return insights_fail_payload(INSIGHTS_FAIL_TIMEOUT, None)
+                    # Legs only: a partial ranking/SQL must not reach the ask path.
+                    legs = {"count": len(stop.legs), "legs": stop.legs}
+                    return insights_fail_payload(stop.reason, {"generate_legs": legs})
+                except httpx.TimeoutException:
+                    give_up("timeout")
+                    timed_out = True
+                    if not dms_query:
+                        return insights_fail_payload(INSIGHTS_FAIL_TIMEOUT, insights_payload)
                     return None
-                if timed_out and not insights_timeout_env_set():
-                    # Unset env: the bare pre-budget payload, byte for byte.
-                    return insights_fail_payload(INSIGHTS_FAIL_TIMEOUT, None)
-                # Legs only: a partial ranking/SQL must not reach the ask path.
-                legs = {"count": len(stop.legs), "legs": stop.legs}
-                return insights_fail_payload(stop.reason, {"generate_legs": legs})
-            except httpx.TimeoutException:
-                timed_out = True
-                if not dms_query:
-                    return insights_fail_payload(INSIGHTS_FAIL_TIMEOUT, insights_payload)
-                return None
-            if isinstance(insights_payload, dict) and insights_payload.get("pin_stop"):
-                return insights_payload
-            ranked_plan = typed_ranked_retry_plan(
-                insights_payload, ontology=ontology, question=question
-            )
-            if isinstance(insights_payload, dict):
-                if ranked_plan:
-                    dms_body.setdefault(
-                        "query_plan",
-                        {k: v for k, v in ranked_plan.items() if k != "ranked_id"},
+                if isinstance(insights_payload, dict) and insights_payload.get("pin_stop"):
+                    return insights_payload
+                if (
+                    not dms_query
+                    and isinstance(insights_payload, dict)
+                    and not gen01_rules_enabled()
+                    and (
+                        insights_fail_reason(insights_payload) == INSIGHTS_FAIL_AI_ERROR
+                        or int(insights_payload.get(_HTTP_STATUS_KEY) or 0) in {401, 403}
                     )
-                    dms_body["ranked_metric"] = (
-                        ranked_plan.get("ranked_id") or ranked_plan["measure"]
-                    )
-                else:
-                    rid = first_ranked_metric_id(insights_payload)
-                    if rid:
+                ):
+                    # Ask lane: drop any ontology ranking merged after the error.
+                    # That ranking is the GEN-01 rule builder. Legacy compute_query
+                    # still posts /dms/query. 401/403 keep insights_unauthorized.
+                    out = {
+                        k: v for k, v in insights_payload.items() if k != "ontology"
+                    }
+                    if int(out.get(_HTTP_STATUS_KEY) or 0) in {401, 403}:
+                        return insights_fail_payload(INSIGHTS_FAIL_UNAUTHORIZED, out)
+                    out["insights_fail"] = INSIGHTS_FAIL_AI_ERROR
+                    return out
+                ranked_plan = typed_ranked_retry_plan(
+                    insights_payload, ontology=ontology, question=question
+                )
+                if isinstance(insights_payload, dict):
+                    if ranked_plan:
                         dms_body.setdefault(
                             "query_plan",
-                            {"measure": rid, "group_by": [], "filters": []},
+                            {k: v for k, v in ranked_plan.items() if k != "ranked_id"},
                         )
-                        dms_body["ranked_metric"] = rid
-                normalized = normalize_insights_compute(insights_payload)
-                if normalized is not None:
-                    return normalized
-                if not dms_query:
-                    fail = classify_insights_fail(
-                        insights_payload, timed_out=timed_out
-                    )
+                        dms_body["ranked_metric"] = (
+                            ranked_plan.get("ranked_id") or ranked_plan["measure"]
+                        )
+                    else:
+                        rid = first_ranked_metric_id(insights_payload)
+                        if rid:
+                            dms_body.setdefault(
+                                "query_plan",
+                                {"measure": rid, "group_by": [], "filters": []},
+                            )
+                            dms_body["ranked_metric"] = rid
+                    normalized = normalize_insights_compute(insights_payload)
+                    if normalized is not None:
+                        return normalized
+                    if not dms_query:
+                        fail = classify_insights_fail(
+                            insights_payload, timed_out=timed_out
+                        )
+                        if fail:
+                            return insights_fail_payload(fail, insights_payload)
+                        return insights_miss_payload(insights_payload)
+                elif not dms_query:
+                    fail = classify_insights_fail(insights_payload, timed_out=timed_out)
                     if fail:
                         return insights_fail_payload(fail, insights_payload)
-                    return insights_miss_payload(insights_payload)
-            elif not dms_query:
-                fail = classify_insights_fail(insights_payload, timed_out=timed_out)
-                if fail:
-                    return insights_fail_payload(fail, insights_payload)
-                return None
-            try:
-                dms_res = http.post(
-                    f"{root}{COMPUTE_PATH}",
-                    json=dms_body,
-                    headers=headers,
-                )
-            except httpx.TimeoutException:
-                if insights_payload is not None:
-                    return insights_miss_payload(insights_payload)
-                return None
-            except httpx.HTTPError:
-                if insights_payload is not None:
-                    return insights_miss_payload(insights_payload)
-                return None
+                    return None
+                try:
+                    dms_res = http.post(
+                        f"{root}{COMPUTE_PATH}",
+                        json=dms_body,
+                        headers=headers,
+                    )
+                except httpx.TimeoutException:
+                    if insights_payload is not None:
+                        return insights_miss_payload(insights_payload)
+                    return None
+                except httpx.HTTPError:
+                    if insights_payload is not None:
+                        return insights_miss_payload(insights_payload)
+                    return None
+            finally:
+                unregister_inflight(http)
     except httpx.TimeoutException:
+        give_up("timeout")
         if not dms_query:
             return insights_fail_payload(INSIGHTS_FAIL_TIMEOUT, insights_payload)
         return None
@@ -1411,6 +1702,13 @@ def compute_query(
     # Insights answered (unarmed REFUSE / 401 / no SQL). Do not look like a
     # transport miss — isolated gen must not bind_plan over that.
     if insights_payload is not None:
+        # A 4xx/5xx with no ranking used to look like a transport miss (None)
+        # on the legacy /dms/query path. Keep that. Ranked 401 stays attached.
+        if (
+            insights_fail_reason(insights_payload) == INSIGHTS_FAIL_AI_ERROR
+            and not _has_ranked_metrics(insights_payload)
+        ):
+            return None
         return insights_miss_payload(insights_payload)
     return None
 
@@ -1425,6 +1723,7 @@ def compute_insights(
     api_key: str | None = None,
     timeout: float | None = None,
     sql_feedback: dict[str, Any] | None = None,
+    route_hint: str | None = None,
 ) -> dict[str, Any] | None:
     """Ask-lane Insights planner: generate + ranking + one retry. No /dms/query.
 
@@ -1444,6 +1743,7 @@ def compute_insights(
         timeout=insights_timeout_s() if timeout is None else timeout,
         dms_query=False,
         sql_feedback=sql_feedback,
+        route_hint=route_hint,
     )
 
 
@@ -1457,7 +1757,12 @@ __all__ = [
     "INSIGHTS_CALL_CAP_ENV",
     "CLOOP_B_ENV",
     "LANE_ONTOLOGY_RANKED_ENV",
+    "ai_call_error_payload",
+    "SCHEMA_RETRY_ENV",
     "cloop_b_enabled",
+    "schema_retry_enabled",
+    "gen01_rules_enabled",
+    "INSIGHTS_FAIL_AI_ERROR",
     "INSIGHTS_FAIL_BEARER_INSECURE_TRANSPORT",
     "INSIGHTS_FAIL_BEARER_MISSING",
     "INSIGHTS_FAIL_CALL_CAP",
@@ -1488,6 +1793,7 @@ __all__ = [
     "insights_query_sql",
     "insights_timeout_env_set",
     "insights_timeout_s",
+    "log_effective_insights_timeout",
     "insights_was_reached",
     "ontology_ranked_lane_enabled",
     "normalize_insights_compute",

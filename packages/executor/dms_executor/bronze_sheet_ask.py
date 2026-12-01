@@ -59,15 +59,25 @@ def sheet_lane() -> str:
     return name
 
 
+def _rules_off() -> bool:
+    """Digit 1 only. The sheet lane stays when the flag is off."""
+    from dms_executor.rules_legacy import rules_off_lane
+
+    return rules_off_lane()
+
+
 def bronze_sheet_lane_enabled() -> bool:
     """Hand-coded workbook lane. Off unless ``DMS_LANE_BRONZE_SHEET`` is set.
 
     Only ``1``, ``true``, ``yes``, and ``on`` (any case) turn it on. Swap: a
     host that still wants this lane sets the env. Default off, so the ask
-    continues down the generative path. Read per call.
+    continues down the generative path. Read per call. ``DMS_RULES_OFF``
+    turns the lane off even when the host flag is on.
     """
     import os
 
+    if _rules_off():
+        return False
     raw = os.environ.get("DMS_LANE_BRONZE_SHEET", "")
     return raw.strip().lower() in {"1", "true", "yes", "on"}
 
@@ -78,7 +88,10 @@ def bronze_lane_table(question: str) -> str | None:
     Same scope as ``maybe_bronze_sheet_ask`` before any DuckDB open. The
     phrase match only names that table. It does not grant, and it does not
     build SQL. The grant decision is ``relation_gap`` on this name.
+    ``DMS_RULES_OFF`` names no table, so the ask does not enter this lane.
     """
+    if _rules_off():
+        return None
     if _NO_SQL.search(question or ""):
         return None
     scoped = _SCOPED.search(question or "")
@@ -141,7 +154,15 @@ def maybe_bronze_sheet_ask(
     session_id: str | None = None,
     warehouse: Path | None = None,
 ) -> dict[str, Any] | None:
+    if _rules_off():
+        return None
     if not bronze_sheet_lane_enabled():
+        return None
+    from dms_executor.demo_grants import is_demo_space
+
+    # Hand-coded sheet phrases stay a demo-Space regression. A customer Space
+    # keeps the grant refusal above this call and does not get this answer.
+    if not is_demo_space(space_id):
         return None
     if bronze_lane_table(question) is None:
         return None
@@ -213,6 +234,30 @@ def _bronze_origin(env: dict[str, Any] | None) -> dict[str, Any] | None:
     return env
 
 
+def _qualifier_hold(
+    question: str,
+    gap: str | None,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any] | None:
+    """The lexical named-filter gap. Flag on reconfirms. Flag off abstains."""
+    if not gap:
+        return None
+    import os
+
+    if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+        from dms_executor.qualifier_ai import is_candidate_note, note_reconfirm
+
+        if is_candidate_note(gap):
+            return note_reconfirm(
+                question, space_id=space_id, session_id=session_id, notes=(gap,)
+            )
+    return bronze_grant_abstain(
+        question, reason=gap, space_id=space_id, session_id=session_id
+    )
+
+
 def _dropped_value(
     question: str, *, workbook: str, sheet: str, sql: str, db: Path, table: str
 ) -> str | None:
@@ -249,10 +294,9 @@ def _grouped_top_n(
         db=db,
         table=table,
     )
-    if gap:
-        return bronze_grant_abstain(
-            question, reason=gap, space_id=space_id, session_id=session_id
-        )
+    held = _qualifier_hold(question, gap, space_id=space_id, session_id=session_id)
+    if held is not None:
+        return held
     con = connect_serving(db)
     try:
         cols = _cols(con, ident)
@@ -330,10 +374,9 @@ def _eq_filter_total(
         db=db,
         table=table,
     )
-    if gap:
-        return bronze_grant_abstain(
-            question, reason=gap, space_id=space_id, session_id=session_id
-        )
+    held = _qualifier_hold(question, gap, space_id=space_id, session_id=session_id)
+    if held is not None:
+        return held
     con = connect_serving(db)
     try:
         cols = _cols(con, ident)
