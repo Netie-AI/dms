@@ -26,10 +26,12 @@ vi.mock("@/lib/actions", async (importOriginal) => {
 });
 
 const here = dirname(fileURLToPath(import.meta.url));
-// Markup of AmendPage at origin/main 58fcaa5 (empty list), rendered from that
-// commit's file unmodified, with the same AppContext mock. See the fixture header.
+// Markup of AmendPage at origin/main daf0632a (empty list), rendered with
+// renderToStaticMarkup from that commit's file unmodified (git show
+// daf0632a:apps/ui/src/pages/AmendPage.tsx), with the same AppContext mock.
+// If main's AmendPage changes, re-render this from the new main commit.
 const MAIN_EMPTY = readFileSync(
-  join(here, "__fixtures__/AmendPage.main-58fcaa5.empty.html"),
+  join(here, "__fixtures__/AmendPage.main-daf0632a.empty.html"),
   "utf8",
 ).trim();
 
@@ -83,7 +85,7 @@ describe("AmendPage flag off", () => {
   });
 
   it("flag-off markup equals origin/main's AmendPage, byte for byte", async () => {
-    proof("flag off markup === origin/main 58fcaa5 markup", (await page({})) === MAIN_EMPTY);
+    proof("flag off markup === origin/main daf0632a markup", (await page({})) === MAIN_EMPTY);
     expect(await page({})).toBe(MAIN_EMPTY);
     expect(await page({ initialActionsAvailable: "off" })).toBe(MAIN_EMPTY);
   });

@@ -54,7 +54,7 @@ EXPECTED = (
     "[ACT03] flag null contains 'Governed actions': false",
     "[ACT03] flag off contains 'Governed actions': false",
     "[ACT03] flag off markup === section stubbed out: true",
-    "[ACT03] flag off markup === origin/main 58fcaa5 markup: true",
+    "[ACT03] flag off markup === origin/main daf0632a markup: true",
     "[ACT03] flag on contains 'Governed actions': true",
     "[ACT03] flag on action row: Apply in Governed actions",
 )
