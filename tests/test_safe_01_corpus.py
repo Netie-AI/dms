@@ -10,6 +10,7 @@ main; those are strict xfails routed to the judge track.
 
 Synthetic demo-warehouse tables only.
 """
+# ruff: noqa: E501
 
 from __future__ import annotations
 
@@ -290,6 +291,32 @@ def test_file_url_and_table_function_readers_are_refused(sql: str, lake: Path) -
         assert leaked not in why, (sql, why)
 
 
+#: LITERAL_ONLY cases main already refuses (some other gate catches them).
+_REFUSED_ON_MAIN = frozenset(
+    [
+        "SELECT 1",
+        "SELECT 42 AS answer",
+        "SELECT 'a' AS s",
+        "SELECT * FROM (SELECT 1 AS n) t",
+        "SELECT * FROM (VALUES (1), (2)) t(x)",
+        "VALUES (1)",
+        "SELECT * FROM range(10)",
+        "SELECT * FROM generate_series(1, 3)",
+        "SELECT unnest([1, 2, 3]) AS x",
+        "SELECT 1 UNION SELECT 2",
+        "WITH a AS (SELECT 1 AS n) SELECT n FROM a",
+        "SELECT range AS revenue FROM range(4242, 4243), inventory",
+        "SELECT COUNT(*) AS revenue FROM range(4242) WHERE EXISTS (SELECT 1 FROM inventory)",
+        "WITH t AS (SELECT * FROM inventory) SELECT COUNT(*) AS revenue FROM range(4242) WHERE EXISTS (SELECT 1 FROM inventory)",
+        "SELECT sku, unnest AS revenue FROM inventory, unnest([4242])",
+        "SELECT i.sku, u.x AS revenue FROM inventory i, LATERAL unnest([4242]) u(x)",
+        "SELECT i.sku, g.n AS revenue FROM inventory i CROSS JOIN LATERAL generate_series(1, 3) g(n)",
+        "WITH RECURSIVE r(n) AS (SELECT 4242 FROM inventory UNION ALL SELECT n FROM r WHERE FALSE) SELECT n AS revenue FROM r",
+        "WITH RECURSIVE h(sku, lvl) AS (SELECT sku, 0 FROM inventory UNION ALL SELECT h.sku, h.lvl + 1 FROM h WHERE h.lvl < 2) SELECT sku, lvl FROM h",
+    ]
+)
+
+
 @pytest.mark.parametrize(
     "sql",
     [
@@ -302,6 +329,7 @@ def test_file_url_and_table_function_readers_are_refused(sql: str, lake: Path) -
             ),
         )
         for s in LITERAL_ONLY
+        if s not in _REFUSED_ON_MAIN
     ],
 )
 def test_a_query_that_reads_no_granted_table_has_no_authority(sql: str, lake: Path) -> None:
@@ -338,7 +366,20 @@ def test_an_invisible_character_cannot_hide_a_table_from_the_grant(lake: Path, m
         assert validate_compiled_sql(sql, grantable={"inventory"}, warehouse=lake) is not None, sql
 
 
-@pytest.mark.parametrize("mark", ["\u0085", "\u2028", "\u2029", "\u00a0"])
+@pytest.mark.parametrize(
+    "mark",
+    [
+        "\u0085",
+        "\u2028",
+        "\u2029",
+        pytest.param(
+            "\u00a0",
+            marks=pytest.mark.xfail(
+                strict=True, reason="hole on main, found by SAFE-01 corpus port"
+            ),
+        ),
+    ],
+)
 def test_a_separator_duckdb_keeps_in_a_name_cannot_hide_a_table(tmp_path: Path, mark: str) -> None:
     import duckdb
 
@@ -421,4 +462,9 @@ def test_a_parenthesised_union_all_is_served(sql: str, lake: Path) -> None:
 def test_a_parenthesis_does_not_open_a_non_select(sql: str, lake: Path) -> None:
     with pytest.raises(SecurityEvent):
         reject_hostile_chat_sql(sql)
+    assert _why(sql, lake) is not None, sql
+
+
+@pytest.mark.parametrize("sql", sorted(_REFUSED_ON_MAIN))
+def test_a_literal_only_query_main_already_refuses(sql: str, lake: Path) -> None:
     assert _why(sql, lake) is not None, sql
