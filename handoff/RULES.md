@@ -4,6 +4,8 @@ Founder rules that bind Netie Lead and Claude Code alike. The law is CLAUDE.md. 
 
 ## Product
 
+Frame (founder 2026-11-30, DR-0012): DMS is a governed harness. The provider model reasons, writes the SQL and writes the answer. DMS builds only context, prompts (docs/PROMPT_GUIDE.md), tools, limits, the judge and the surfaces. Before you write anything, ask: is this context, a tool, a limit or a check, or does it write the answer? Do not merge solution logic, whatever it scores.
+
 1. WRONG=0. When unsure, reconfirm with Yes. Do not abstain where a reconfirm would work. Never declare PASS.
 2. No hand-coded word or phrase rules. The AI writes the SQL. Confirmed SQL is only a retrieved example for the AI, never a stored answer.
 3. Flags default off. Flag off must be byte-identical to before.

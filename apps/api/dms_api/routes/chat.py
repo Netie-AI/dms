@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from dms_api.ask_audit import record_ask, take_executed
 from dms_api.deps import AskAuditDep, AskServiceDep, CortexDep, SettingsDep, SpaceStoreDep
 from dms_api.gatekeeping import enforce
+from dms_api.gov_guard import guard_feature, guard_text
 from dms_api.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ _MANIFEST_TABLE_RE = re.compile(r"table '([^']+)' is not named by this manifest"
 def _missing_table(detail: str | None) -> str | None:
     m = _MANIFEST_TABLE_RE.search(detail or "")
     return m.group(1) if m else None
+
 
 _POLICY_CODES = frozenset(
     {
@@ -135,6 +137,9 @@ class AskBody(BaseModel):
     #: sets DMS_HARNESS_ASK_PATHS (GEN-03). A body field, not an x-dms header
     #: (DR-0004), and the switch that allows it is server config, not the request.
     ask_path: Literal["product", "exact", "generative"] | None = None
+    #: Steward text for this ask only. Passed to the model when
+    #: DMS_SPACE_KNOWLEDGE is on. Qualifier and PII gates keep ``question``.
+    context: str | None = Field(default=None, max_length=4000)
 
 
 #: The ask_path values only a measurement origin may run (GEN-03).
@@ -344,6 +349,14 @@ def chat_ask(
                 },
                 client=cortex,
             )
+        guard_feature(settings, "ask")
+        cleaned = guard_text(settings, body.question, source="ask")
+        if cleaned != body.question:
+            body.question = cleaned
+        if body.context:
+            cleaned_context = guard_text(settings, body.context, source="ask")
+            if cleaned_context != body.context:
+                body.context = cleaned_context
 
         # BANK-02 (dms#269): one audit row per ask, written once the outcome is known.
         # Asks that never reach the gate (the lane refusal, an unknown Space) are
@@ -486,16 +499,18 @@ def _map_live_exception(
         # Never mask policy refusals with demo numbers (0 confidently wrong).
         if settings.dms_demo_fallback and exc.code not in _POLICY_CODES:
             logger.warning("live ask failed (%s); demo fallback", exc.code)
-            env = ask.demo_ask(question, space_id=space_id)
-            return _stamp_demo_fallback(env, f"fallback after live error: {exc.code}")
+            env = ask.demo_ask(question, space_id=space_id, allow_live=False)
+            if isinstance(env, dict) and env.get("ask_mode") == "demo":
+                return _stamp_demo_fallback(env, f"fallback after live error: {exc.code}")
         raise HTTPException(
             status_code=_status_for(exc.code, exc.detail),
             detail={"code": exc.code, "message": exc.detail or exc.code},
         ) from exc
     if settings.dms_demo_fallback:
         logger.warning("live ask failed: %s; demo fallback", exc)
-        env = ask.demo_ask(question, space_id=space_id)
-        return _stamp_demo_fallback(env, "fallback — live ask failed")
+        env = ask.demo_ask(question, space_id=space_id, allow_live=False)
+        if isinstance(env, dict) and env.get("ask_mode") == "demo":
+            return _stamp_demo_fallback(env, "fallback — live ask failed")
     # A slow engine and a broken one are different answers. 504 tells the
     # caller to try again; 503 says the dependency is out. The launcher
     # prints "Cortex ok" the moment /health responds, which is before the
@@ -529,16 +544,26 @@ def _answer_ask(
         if not decision.allowed and decision.reason not in _SOFT_GATE:
             raise HTTPException(status_code=403, detail=decision.reason)
         env = ask.demo_ask(body.question, space_id=body.space_id)
-        env["ask_mode"] = "demo"
-        return _release(env)
+        # None: a customer Space that still needs the live path. A live
+        # envelope keeps its own ask_mode, including the rules_off ask-back
+        # when no model client is configured. Only a demo-router envelope
+        # is labelled demo.
+        if isinstance(env, dict):
+            # live_ask already scrubbed with this turn's grants. _release
+            # grants nothing, so it must not run over that envelope.
+            if env.get("ask_mode") == "live":
+                return env
+            env["ask_mode"] = "demo"
+            return _release(env)
 
     if not decision.allowed and decision.reason not in _SOFT_GATE:
         raise HTTPException(status_code=403, detail=decision.reason)
 
     if cortex is None:
         if settings.dms_demo_fallback:
-            env = ask.demo_ask(body.question, space_id=body.space_id)
-            return _release(_stamp_demo_fallback(env, "fallback — Cortex client missing"))
+            env = ask.demo_ask(body.question, space_id=body.space_id, allow_live=False)
+            if isinstance(env, dict) and env.get("ask_mode") == "demo":
+                return _release(_stamp_demo_fallback(env, "fallback — Cortex client missing"))
         raise HTTPException(
             status_code=503,
             detail={"code": "cortex_unavailable", "message": "Cortex client not configured"},
@@ -556,6 +581,7 @@ def _answer_ask(
                 session_id=body.session_id,
                 tables=body.grounded_tables,
                 ask_path=body.ask_path,
+                ask_context=body.context,
             )
         except Exception as exc:  # noqa: BLE001
             return _release(
@@ -594,6 +620,9 @@ def chat_clarify_pick(
     )
     if not decision.allowed and decision.reason not in _SOFT_GATE:
         raise HTTPException(status_code=403, detail=decision.reason)
+    from dms_api.settings import get_settings
+
+    guard_feature(get_settings(), "ask")
     pick = getattr(ask, "clarify_pick", None)
     if not callable(pick):
         raise HTTPException(
@@ -639,6 +668,7 @@ def chat_ask_confirm(
     )
     if not decision.allowed and decision.reason not in _SOFT_GATE:
         raise HTTPException(status_code=403, detail=decision.reason)
+    guard_feature(settings, "ask")
     confirm = getattr(ask, "confirm_reconfirm", None)
     if not callable(confirm):
         raise HTTPException(
@@ -787,9 +817,7 @@ def chat_export_xlsx(
         ) from exc
     return Response(
         content=data,
-        media_type=(
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        ),
+        media_type=("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
 

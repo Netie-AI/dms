@@ -144,7 +144,7 @@ export function SourcePanel() {
           aria-label="Collapse sources"
         >
           <span className="lg:hidden" aria-hidden>✕</span>
-          <span className="max-lg:hidden" aria-hidden>⟩</span>
+          <span className="max-lg:hidden">Hide</span>
         </button>
       </div>
 

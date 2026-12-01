@@ -71,6 +71,8 @@ async function stubOntology(page: Page, available: boolean) {
       metrics: { ok: true, metrics: [] },
       graph: { ok: true, nodes: NODES, edges: EDGES },
     };
+    // main reads one GET /v1/ontology body: the counts and every list travel together.
+    if (section === "ontology") return route.fulfill({ json: Object.assign({}, ...Object.values(bodies)) });
     return route.fulfill({ json: bodies[section] });
   });
 }
@@ -179,7 +181,7 @@ test.describe("Ontology page at 390px", () => {
   test("an unreachable engine is one honest empty state", async ({ page }) => {
     await stubOntology(page, false);
     await openClientSide(page, "/ontology");
-    const box = page.getByTestId("ontology-unavailable");
+    const box = page.getByTestId("ontology-honest-card");
     // main's honest card (ontologyHonestCard): an ok:false store is named for what it is.
     await expect(box).toHaveAttribute("data-reason", "store_unreadable");
     await expect(box).toContainText("Ontology store could not be read");

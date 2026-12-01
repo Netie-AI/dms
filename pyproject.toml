@@ -25,10 +25,17 @@ dependencies = [
   "sqlalchemy>=2.0",
   "alembic>=1.13",
   "cryptography>=42",
-  "duckdb>=1.0",
+  "duckdb>=1.0,<2",
   "python-multipart>=0.0.9",
   "PyYAML>=6.0",
   "openpyxl>=3.1",
+  # DMS_SIGN (default off). PAdES signatures via pyHanko. Swap: another PAdES
+  # library with the same sign/verify result. reportlab draws the unsigned
+  # page. pypdf stamps a disclosure copy. pillow reads a drawn signature.
+  "pyhanko>=0.25,<0.40",
+  "reportlab>=4,<5",
+  "pypdf>=5,<7",
+  "pillow>=10,<12",
   # pandas.DataFrame.to_parquet in scripts/load_adventureworks.py --extract
   "pyarrow>=14",
 ]
@@ -44,6 +51,15 @@ sources = [
   "pyodbc>=5.1",
   "PyMySQL>=1.1",
 ]
+# FEAT-CONNECT-GAUSS-01. psycopg is already a core dependency. The extra is the
+# install name for a GaussDB / openGauss host. Stock libpq is tried first.
+gauss = [
+  "psycopg[binary]>=3.1",
+]
+# python-oracledb thin mode. No Oracle client.
+oracle = [
+  "oracledb>=2.0",
+]
 # CCA-LLM: the ask-path recogniser (packages/executor/dms_executor/cca/proposer.py)
 # when DMS_CCA_PROPOSER=anthropic. Optional because the shipped default is the
 # word list, which needs no credential and no network. The swap scenario is the
@@ -54,8 +70,18 @@ sources = [
 llm = [
   "anthropic>=1.0",
 ]
+# FEAT-MCP-SERVER-01. Official MCP Python SDK (MIT), pin 2.3.0.
+# https://github.com/modelcontextprotocol/python-sdk
+# Optional: a deploy that leaves DMS_MCP_V2 off does not import it.
+# CI installs the dev extra, which repeats this pin so the MCP tests run.
+mcp = [
+  "mcp==2.3.0",
+]
 dev = [
   "pytest>=8.0",
+  # Same pin as the mcp extra. The suite imports it; a deploy without the
+  # extra still boots with DMS_MCP_V2 off.
+  "mcp==2.3.0",
   "mypy>=1.8",
   "ruff>=0.3",
   "import-linter>=2.0",
@@ -68,6 +94,8 @@ dev = [
   # asserts the artifact the customer receives (R-0001), and a skipped test is a failing
   # test (R-0002). If the dependency is absent the suite must go red, not quiet.
   "python-pptx>=0.6.23",
+  # Chart PNGs in the confirmed pdf and html. Swap: another PNG renderer.
+  "matplotlib>=3.8",
 ]
 
 [tool.setuptools.packages.find]
@@ -76,6 +104,7 @@ include = ["dms_api*", "dms_core*", "cortex_client*", "dms_executor*", "dms_ledg
 
 [tool.setuptools.package-data]
 dms_executor = ["ontology_spine.yaml"]
+dms_core = ["governance/gitleaks_rules.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -86,6 +115,7 @@ pythonpath = [
   "packages/executor",
   "packages/ledger",
   "packages/ao_vendor",
+  "packages/create_docs",
 ]
 
 [tool.mypy]

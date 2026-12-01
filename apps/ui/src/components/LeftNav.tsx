@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { NavLink } from "react-router-dom";
 import { useApp, useNavCollapsed } from "@/context/AppContext";
+import { featureForPath, useFeatures } from "@/lib/features";
 import { navIdsForMode } from "@/lib/productMode";
 import { MORE_BUTTON, phoneNavTarget, useFocusHandoff } from "@/lib/useFocusHandoff";
 import { useModalFocus } from "@/lib/useModalFocus";
@@ -99,14 +100,18 @@ const SHELL =
 export function LeftNav() {
   const { role, setRole, productMode, closeNavDrawer } = useApp();
   const navCollapsed = useNavCollapsed();
+  const features = useFeatures();
   const allowed = navIdsForMode(productMode);
   const visible = NAV_GROUPS.map((g) => ({
     ...g,
-    items: g.items.filter(
-      (i) =>
+    items: g.items.filter((i) => {
+      const feature = featureForPath(i.to);
+      if (feature && features?.[feature] !== true) return false;
+      return (
         (!ADMIN_ONLY.includes(i.id) || role === "admin") &&
-        (allowed == null || allowed.has(i.id)),
-    ),
+        (allowed == null || allowed.has(i.id))
+      );
+    }),
   })).filter((g) => g.items.length);
 
   // Below lg the open nav is a modal drawer.
