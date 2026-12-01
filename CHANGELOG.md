@@ -9,6 +9,20 @@ Append-only. Never edited, only added to. Newest first.
 - **FDE.** `docs/fde/README.md` and the Claude Code project skills `.claude/skills/fde-deploy` and `.claude/skills/fde-ontologise`. They drive the existing kit and routes and stop at every human gate.
 - **Code.** None. No flag, no default, no route changed. Stub 52 not run (docs only). Not PASS.
 
+## 2026-11-30 - PII-DECIMAL-01: a decimal figure in the answer is never masked as an account
+
+- **Bug.** Live on the laptop stack, "What share of all transactions were outbound?" was served as `outbound_share_pct=40.DMSMASK_account_01`. The free-text digit-run rule (`_DIGIT_RUN`, 10 to 16 digits, Luhn) read the 13 digits after the decimal point of `40.1119776044791` as a card number. About one long decimal in ten passes Luhn, so served figures were corrupted at random.
+- **Fix.** `_DIGIT_RUN` skips digits that sit on either side of a decimal point (`(?<!\d\.)`, `(?!\.\d)`). A card number in prose, including one that ends a sentence, is still masked.
+- **Tests.** `tests/test_pii_decimal_01.py` on the served envelope (`build_answer_envelope`): the live figure and a Luhn-valid 10-digit integer part stay visible (both fail on the old pattern); card numbers in prose stay masked. The five existing PII suites pass (80).
+
+## 2026-11-30 - QUALIFIER-AI-RANGE-01: the stored-value check reads equality filters from the SQL
+
+- **Bug 1.** With `DMS_QUALIFIER_AI=1`, every filter value the verifier cited had to be a stored value of its column. A date range has none, so correct "June 2026" SQL (`timestamp >= '2026-06-01' AND timestamp < '2026-07-01'`, or `EXTRACT(MONTH FROM timestamp) = 6`) was refused as "a cited filter value is not in the granted column", after Claude had judged it honored. Seen live on the laptop stack.
+- **Bug 2 (rule 12).** The check looked up the value the verifier cited, not the value in the SQL. A verifier that cited `KL` let `site = 'Kuala Lumpur'`, which matches nothing, be served with a green badge.
+- **Fix.** The values looked up are the ones the SQL compares the cited column to with `=` or `IN` (sqlglot). A range, LIKE, or function filter is not looked up. If the SQL does not parse, the cited value is looked up as before. The verifier prompt now asks the user only about business meaning, never how values are stored.
+- **Tests.** `tests/test_qualifier_ai_literals_01.py` through `_submit_validated`, asserted on the envelope (badge, rows, text): a range and an EXTRACT filter serve; a stored equality value serves; an unstored `=` or `IN` value is not served even when the verifier cites a stored one. On the old code 4 of 5 fail. `test_qualifier_ai_01` still passes.
+- **Live (laptop, Claude Opus as verifier, in-process on this branch plus OV-ROLES-01):** "total outbound quantity in June 2026" now serves; "SKUs moved through WH-A" no longer serves 0 (the SQL filtered `location_id = 'WH-A'`; the check sent it back, the repair joined `locations.location_code`, then the verifier asked one business question).
+
 ## 2026-11-30 - OV-ROLES-01: every role DMS sends is one OpenVault routes
 
 - **Bug.** OpenVault answers 422 `openvault_unknown_role` for any role outside `sql`, `tool`, `reason`, `summarize`, `grain`, `ontology`, before a model runs. Three DMS callers sent roles it never had. `qualifier_ai` (BIRD-QUALIFIER-AI-01, `DMS_QUALIFIER_AI=1`) sent `sql_verify`, so the verifier never reached a model and every candidate became a reconfirm. `space_knowledge` sent `rank`, so model ranking never ran. The Create app harness defaulted to `create`. Probed on the laptop OpenVault: `sql_verify` 422, `reason` 200 served by Claude.
