@@ -152,7 +152,11 @@ def begin(
     turn.space_id = space_id
     turn.session_id = session_id
     _TURN.set(turn)
-    if vague_question(question):
+    from dms_executor.askback_diff import is_vague, turn_verdict
+
+    # ASKBACK-DIFF-01: a model verdict decides vagueness; no verdict keeps the rule.
+    verdict = turn_verdict(question, warehouse=warehouse, grantable=grantable)
+    if is_vague(verdict) if verdict is not None else vague_question(question):
         turn.steps.append("askback")
         note_stage("reconfirm", "done")
         return _askback(

@@ -472,3 +472,30 @@ def test_a_judge_reading_becomes_a_button_and_its_pick_runs(
     assert served["text"] == _PICKED_TEXT
     assert served["rows"] == [{"sku": "c", "qty": 5}, {"sku": "d", "qty": 7}]
     assert spy.ran == ["SELECT sku, qty FROM lots WHERE qty > 3"]
+
+
+def test_a_pick_works_with_the_id_the_client_was_shown(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """live_ask masks the whole envelope last; the client posts what it was shown."""
+    from dms_core.pii import mask_unknown_keys
+    from dms_executor.envelope import assert_envelope_valid
+
+    _flags(monkeypatch, pick=True)
+    db = _db(tmp_path)
+    executor, spy = _executor(db, monkeypatch)
+    client = _client(executor, monkeypatch, tmp_path)
+    for _ in range(20):
+        shown = mask_unknown_keys(_card(db))["clarify"]["clarify_id"]
+        assert not any(ch.isdigit() for ch in shown)
+        resp = client.post(
+            "/v1/chat/clarify/pick",
+            json={"clarify_id": shown, "reading_id": "r2"},
+        )
+        assert resp.status_code == 200, resp.text
+        env = resp.json()
+        assert_envelope_valid(env)
+        assert env["text"] == _PICKED_TEXT
+        assert env["sql_used"] == _QTY
+        assert env["rows"][0] == {"sku": "a", "qty": 1}
+    assert spy.ran.count(_QTY) >= 20, "each pick ran its reading"

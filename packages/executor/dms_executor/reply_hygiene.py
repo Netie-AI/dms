@@ -442,13 +442,13 @@ def _ask_back(
     session_id: str | None,
     tables: list[str] | None,
 ) -> dict[str, Any]:
-    import uuid
+    from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
     from dms_executor.clarify import save_question_readings
     from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
 
-    clarify_id = "clr_" + uuid.uuid4().hex[:16]
+    clarify_id = mint_id("clr")
     lines = ["Which reading should I answer?"]
     lines.extend(f"{index}. {item['text']}" for index, item in enumerate(readings, 1))
     sid = space_id if space_id is not None else source.get("space_id")

@@ -1457,12 +1457,15 @@ def _definition(onto: Ontology, m: Measure, source: str) -> dict[str, Any]:
     }
 
 
-def _revoked(m: Measure) -> bool:
-    """Fail closed: a store that cannot answer is treated as revoking."""
+def _revoked(m: Measure, space_id: str | None = None) -> bool:
+    """Fail closed: a store that cannot answer is treated as revoking.
+
+    Only the proving Space's revokes count (F-TBD-55).
+    """
     try:
         from dms_executor.def_validate import _norm_text, _revoked_measures
 
-        revoked = _revoked_measures()
+        revoked = _revoked_measures(space_id)
         key = _norm_text(m.expression)
     except Exception:  # noqa: BLE001
         return True
@@ -1663,7 +1666,7 @@ def prove_insights(
 def _prove_measure(ctx: _Ctx, m: Measure, dims_of: Callable[[str], _Dims]) -> bool:
     """Prove every candidate of one measure. True when the run budget is spent."""
     onto = ctx.onto
-    if _revoked(m):
+    if _revoked(m, ctx.space_id):
         _refuse(ctx, m.name, "measure_revoked")
         return False
     if not m.additive:

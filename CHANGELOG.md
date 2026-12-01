@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - CLARIFY-ID-MASK-01: the PII masker no longer eats clarify ids or proposal pointers
+
+- **Bug.** `live_ask` runs `mask_unknown_keys` over the whole envelope last. `_scan_text` reads digit runs in a hex id as an account, phone or NRIC number. About 1.5% of `clr_` + 16-hex clarify ids came back rewritten (`clr_cae8cDMSMASK_phone_01b3`), so the pick returned 404 `clarify_unknown`. About 3% of grant-askback `proposal_version:<uuid>` pointers came back garbled.
+- **Fix.** All seven clarify-id sites (clarify, askback_specific, value_match, tie_projection, reply_hygiene, cube/offer, scenario_plan) mint with `dms_core.ids.mint_id("clr")`, which has no digits. The grant-askback proposal pointer is stamped after the envelope's PII scan.
+- **Tests (local, Windows).** New: a clarify id survives the last scan (200 cards); no module mints a hex clarify id; a pick posted with the id the client was shown runs (20 cards, through `/v1/chat/clarify/pick`); the proposal pointer survives a forced account-shaped uuid. `test_askback_pick_01`, `test_clarify_01`, `test_grant_askback_01`, `test_scenario_plan_01`: 73 passed. ruff clean.
+
 ## 2026-12-02 - STAGE-DEADLINE-01 (part a): the ask deadline, not a call count, stops model calls
 
 - **Change.** `DMS_STAGE_BUDGET=1` (digit 1 only, default off), while the ask has a live deadline from `DMS_SCALE_BUDGET=1`, makes `insights_call_cap()` return its ceiling (4) and lets the deadline decide. A model leg does not start with less than `STAGE_MIN_LEG_S` (1 s) left; it is recorded as `budget_spent`. Off, without SCALE_BUDGET, or with `DMS_DEADLINE_ADAPTIVE`: the count cap, unchanged.
@@ -15,6 +21,16 @@ Append-only. Never edited, only added to. Newest first.
 - **What.** Scripts and tests only. `ablate.py --packs fde` reads the 90 questions from every `tests/fde_scenarios/*/questions.yaml` (a repeated id refuses), checks them against the eval exclusion file like the 52, and runs each arm through `foreign_armed.py --pack fde` instead of grade52. The `ai-first` arm is a grade52 profile and is refused for `fde` before any run.
 - **Why.** Lets one driver run the curated 52 and the FDE 90 with the same arms, repeats and budget.
 - **Tests (local, Windows).** `test_ablate.py` (4 new) and `test_foreign_armed.py`: 32 passed. ruff clean. No live run here.
+
+## 2026-12-02 - ASKBACK-DIFF-01: ask back only when the readings disagree (dms#654, F-TBD-66)
+
+- **Flag.** `DMS_ASKBACK_DIFF=1` (digit 1 only, default off), with `DMS_ASKBACK_SPECIFIC=1` for probed readings and `DMS_AI_INTENT=1` for the model verdict. Flag off is unchanged.
+- **Execution contrast.** `askback_diff.agreement` hashes each probed reading's result set (order- and alias-blind). Two or more readings with values and one hash are one answer: it is served through `validated_sql_reason` with the first reading's rows, badge L2_VALIDATED, assumption `askback_diff:agree`. Different hashes keep the pick card and say so. Empty or all-null probes are never agreement (CLAUDE.md rule 12) and keep the ask-back.
+- **Verdict over word rules.** With a verdict for the turn, its `kind` decides vague in `scale_miss.begin` and `generative_ask`; `vague_question`, `_phrase_hold`, the predictive word rule and the keyword routes are bypassed, not deleted (deletion waits on AMEND-F-TBD-19 Q2, EPIC-006). No verdict (flag off, model call failed): today's gates.
+- **Clarify context.** Under the flag the clarify schema slice is 24 tables / 12 columns / 8000 chars, with the tables the verdict names first. Flag off keeps 6/6/2000 in name order.
+- **AI_CLARIFY / SCALE_MISS.** Under the flag the probed ask-back is the one ask-back; `clarify_before_sql` stays off while SCALE-MISS generates first.
+- **Tests (local, Windows).** `tests/test_askback_diff_01.py` (10). Neighbours (askback pick/gate, bird askback specific, clarify, scale_miss, forecast intent): 87 passed. `test_deadline_askback_01::test_flag_off_deadline_envelope_matches_the_parent_exit` fails locally on this branch and on its base 2deffab3 alike (3 s deadline on this laptop); CI decides it. ruff clean, rule_inventory 165.
+- **Not verified.** No live run. Readings come from the model only; the union with clarify and sql_vote readings and a model-written "what differs" sentence are follow-ups.
 
 ## 2026-12-02 - MEASURE-ARMED-01 (part b): FDE pack on the armed path (#638, #647)
 
