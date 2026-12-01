@@ -56,7 +56,10 @@ _SYSTEM = (
     "When a requirement is a filter value, set column to table.column "
     "and literal to the value the SQL filters on. "
     "If you are not sure, verdict is unsure and suggested_question is "
-    "a concrete question the user can confirm. "
+    "one short question the user can confirm. "
+    "Ask the user only what the question means for the business. "
+    "Never ask how values are stored: the schema and the sample show that, "
+    "and every cited value is checked against its column. "
     "Reply with one JSON object and nothing else. "
     "Keys are requirements and suggested_question. "
     "Do not name a model or a provider."
@@ -288,6 +291,7 @@ def review_candidate(
         parsed = _unsure("verifier_unavailable")
     parsed["requirements"] = _probe_literals(
         list(parsed.get("requirements") or []),
+        sql=sql,
         schema=_schema(sql, warehouse, grantable),
         warehouse=warehouse,
         grantable=grantable,
@@ -684,11 +688,21 @@ def _probe_literals(
     schema: Sequence[Mapping[str, Any]],
     warehouse: Path | None,
     grantable: set[str] | None,
+    sql: str | None = None,
 ) -> list[dict[str, Any]]:
+    """Each honored filter value the SQL tests with ``=`` or ``IN`` must be stored.
+
+    The values come from the SQL itself, so a range, LIKE, or function filter
+    (``timestamp >= '2026-06-01'``, ``EXTRACT(MONTH FROM ts) = 6``) has no
+    single stored value and is not looked up. When the SQL does not parse,
+    the value the verifier cited is looked up, as before.
+    """
     if warehouse is None or not Path(warehouse).is_file():
         out: list[dict[str, Any]] = []
         for item in requirements:
-            if item.get("literal") is not None and item.get("verdict") == "honored":
+            literal = item.get("literal")
+            stored = _equality_literals(sql, str(item.get("column") or ""))
+            if literal is not None and item.get("verdict") == "honored" and stored != []:
                 out.append(_missing_literal(item))
             else:
                 out.append(item)
@@ -703,13 +717,49 @@ def _probe_literals(
             if item.get("verdict") != "honored" or not isinstance(literal, str):
                 checked.append(item)
                 continue
-            if _literal_in_column(con, schema, str(item.get("column") or ""), literal, grantable):
+            column = str(item.get("column") or "")
+            stored = _equality_literals(sql, column)
+            if stored == []:
+                checked.append(item)
+                continue
+            wanted = [literal] if stored is None else stored
+            if all(_literal_in_column(con, schema, column, value, grantable) for value in wanted):
                 checked.append(item)
             else:
                 checked.append(_missing_literal(item))
         return checked
     finally:
         con.close()
+
+
+def _equality_literals(sql: str | None, column: str) -> list[str] | None:
+    """Values the SQL compares ``column`` to with ``=`` or ``IN``.
+
+    None when there is no SQL or it does not parse. An empty list means the
+    SQL filters that column some other way, or not at all.
+    """
+    name = column.strip().rsplit(".", 1)[-1].strip('"').lower()
+    if not isinstance(sql, str) or not sql.strip() or not name:
+        return None
+    try:
+        tree = parse_one(sql, read=SERVING_DIALECT)
+    except Exception:
+        return None
+
+    def _is_column(node: Any) -> bool:
+        return isinstance(node, exp.Column) and node.name.lower() == name
+
+    found: list[str] = []
+    for node in tree.find_all(exp.EQ):
+        left, right = node.this, node.expression
+        if _is_column(left) and isinstance(right, exp.Literal):
+            found.append(str(right.this))
+        elif _is_column(right) and isinstance(left, exp.Literal):
+            found.append(str(left.this))
+    for member in tree.find_all(exp.In):
+        if _is_column(member.this):
+            found.extend(str(v.this) for v in member.expressions if isinstance(v, exp.Literal))
+    return found
 
 
 def _missing_literal(item: Mapping[str, Any]) -> dict[str, Any]:
