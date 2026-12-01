@@ -101,15 +101,20 @@ values removed.
 The operator does these steps. The kit does not run them. Prove-host
 redeploy needs a founder GO.
 
-1. Image pin. Compose builds the API from `apps/api/Dockerfile` in the
-   checkout. Check out the previous sha and recreate the api container from
-   that checkout. `deploy/helm` and `deploy/presets` are not in this
+Order matters. The previous sha does not contain the newer migration files,
+so Alembic run from that checkout cannot find the current revision and will
+not downgrade. Downgrade first, then move the code back.
+
+1. Alembic downgrade, from the current (upgraded) checkout. On the customer
+   database, during the founder window, run
+   `alembic downgrade <previous_revision>` before you check anything else
+   out. The precheck scratch round-trip is the evidence that this downgrade
+   returns to the previous revision. Take a fresh `pg_dump` first when the
+   backup named in the engagement is older than N hours.
+2. Image pin. Compose builds the API from `apps/api/Dockerfile` in the
+   checkout. Now check out the previous sha and recreate the api container
+   from that checkout. `deploy/helm` and `deploy/presets` are not in this
    repository. Do not point a rollback at those paths. See `docs/DEPLOY.md`.
-2. Alembic downgrade. On the customer database, during the founder window,
-   run `alembic downgrade <previous_revision>` from that previous sha. The
-   precheck scratch round-trip is the evidence that this downgrade returns
-   to the previous revision. Take a fresh `pg_dump` first when the backup
-   named in the engagement is older than N hours.
 3. Warehouse restore. Stop writers. Replace the DuckDB warehouse file with
    the copy named by `upgrade.warehouse_copy`. Use the copy the precheck
    marked PASS.
