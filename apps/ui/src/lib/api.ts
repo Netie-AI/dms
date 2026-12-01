@@ -349,9 +349,49 @@ export function nextAccessRequestState(result: AccessRequestResult): {
  * Pages that read reference data render their own error state, so a failed
  * fetch throws with a message worth printing rather than resolving to null.
  */
-async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+/**
+ * A failed read. The message keeps the old `${path} → ${status}` shape; the status and the
+ * server's structured refusal ({code, message, scope}, bare or under `detail`) ride along so a
+ * page can say something in words instead of printing the path.
+ */
+export class ApiHttpError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+  readonly serverMessage: string | null;
+  readonly scope: string | null;
+  constructor(
+    path: string,
+    status: number,
+    body: { code?: string; message?: string; scope?: string } | null,
+  ) {
+    super(`${path} → ${status}`);
+    this.name = "ApiHttpError";
+    this.status = status;
+    this.code = body?.code ?? null;
+    this.serverMessage = body?.message ?? null;
+    this.scope = body?.scope ?? null;
+  }
+}
+
+async function readRefusal(
+  res: Response,
+): Promise<{ code?: string; message?: string; scope?: string } | null> {
+  try {
+    const raw = (await res.json()) as unknown;
+    if (!raw || typeof raw !== "object") return null;
+    const top = raw as Record<string, unknown>;
+    const inner =
+      top.detail && typeof top.detail === "object" ? (top.detail as Record<string, unknown>) : top;
+    const pick = (k: string) => (typeof inner[k] === "string" ? (inner[k] as string) : undefined);
+    return { code: pick("code"), message: pick("message"), scope: pick("scope") };
+  } catch {
+    return null;
+  }
+}
+
+export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   const res = await fetch(`/api${path}`, { signal });
-  if (!res.ok) throw new Error(`${path} → ${res.status}`);
+  if (!res.ok) throw new ApiHttpError(path, res.status, await readRefusal(res));
   return (await res.json()) as T;
 }
 
