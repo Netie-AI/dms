@@ -855,7 +855,8 @@ def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
 
 def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
     """True when a predict/forecast ask was answered with executed history SQL."""
-    if not _FORECAST_ASK.search(question or ""):
+    forward = __import__("dms_executor.ask_intent", fromlist=["x"]).cached_forward(question)
+    if not (_FORECAST_ASK.search(question or "") if forward is None else forward):
         return False
     return _executed_query(sql)
 

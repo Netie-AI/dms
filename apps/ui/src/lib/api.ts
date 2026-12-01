@@ -7,6 +7,7 @@ import type {
   LibrarySource,
   OntologyBundle,
   RunsBody,
+  SpaceOntologyBody,
   SpaceSummary,
   TrustRunDetailItem,
   TrustSummary,
@@ -294,6 +295,39 @@ export async function postAccessRequest(
   return { ok: true };
 }
 
+/**
+ * POST /v1/chat/grant-askback (UX-GRANT-DATA-01). 404 means the flag is off.
+ * allow is sent true only for a steward's grant click. A pick names a granted
+ * candidate. The server re-asks; nothing on the card is run here.
+ */
+export async function postGrantAskback(body: {
+  token: string;
+  action: "grant" | "define_measure" | "pick_measure";
+  allow?: boolean;
+  candidate?: string;
+  formula?: string;
+}): Promise<{ note: string; envelope: AnswerEnvelope | null }> {
+  const res = await fetch("/api/v1/chat/grant-askback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: body.token,
+      action: body.action,
+      allow: body.action === "grant" && body.allow === true,
+      candidate: body.candidate,
+      formula: body.formula,
+    }),
+  });
+  if (res.status === 404) return { note: "This card has expired or the grant ask-back is off.", envelope: null };
+  if (res.status === 403) return { note: "Only a steward can allow this grant.", envelope: null };
+  if (!res.ok) return { note: "The request was refused.", envelope: null };
+  const payload = (await res.json()) as AnswerEnvelope;
+  if (!payload || typeof payload.badge !== "string") {
+    return { note: "Sent.", envelope: null };
+  }
+  return { note: "Sent.", envelope: payload };
+}
+
 /** What the access card does after the POST. A missing route hides the button. */
 export function nextAccessRequestState(result: AccessRequestResult): {
   routeMissing: boolean;
@@ -323,6 +357,14 @@ export async function fetchOntology(
 ): Promise<OntologyBundle> {
   const body = await getJson<OntologyReadBody>(ontologyReadPath("", spaceId), signal);
   return ontologyBundle(body);
+}
+
+/** Read-only. The derive route is a mutation and is never called from the UI. */
+export function fetchSpaceOntology(
+  spaceId: string,
+  signal?: AbortSignal,
+): Promise<SpaceOntologyBody> {
+  return getJson<SpaceOntologyBody>(`/v1/spaces/${encodeURIComponent(spaceId)}/ontology`, signal);
 }
 
 /* ── Trust ──────────────────────────────────────────────────────────────── */

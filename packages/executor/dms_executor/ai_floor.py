@@ -309,8 +309,14 @@ def _context(
     grantable: set[str],
     dialect: str,
     space_id: str | None,
+    asker: str | None = None,
 ) -> tuple[str, str, str, list[str]]:
-    """Schema, ontology, and verified examples. A lookup miss is an empty block."""
+    """Schema, ontology, and verified examples. A lookup miss is an empty block.
+
+    ``DMS_VALUE_LINK`` adds a ``<values>`` block to the schema and
+    ``DMS_LEARNED_MEMORY`` adds the asker's confirmed SQL to the examples.
+    Both off, the three blocks are main's.
+    """
     from dms_core.ask_stream import note_fetch, note_stage
 
     schema = ""
@@ -389,7 +395,99 @@ def _context(
 
         if isinstance(exc, SERVING_ERRORS):
             raise
+    values, learned = _levers(
+        question,
+        warehouse=warehouse,
+        grantable=grantable,
+        dialect=dialect,
+        space_id=space_id,
+        asker=asker,
+    )
+    if values:
+        schema = f"{schema}\n\n{values}" if schema else values
+    if learned:
+        examples = f"{examples}\n\n{learned}" if examples else learned
     return schema, ontology, examples, tables
+
+
+def _levers(
+    question: str,
+    *,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str,
+    space_id: str | None,
+    asker: str | None,
+) -> tuple[str, str]:
+    """``(values, learned)`` blocks. A flag that is off, or a lookup miss, is ""."""
+    from dms_executor.lake_registry import SERVING_ERRORS
+
+    values = ""
+    learned = ""
+    try:
+        from dms_executor.value_link import values_context
+
+        values = values_context(
+            question,
+            warehouse=warehouse,
+            grantable=set(grantable),
+            dialect=dialect,
+        )
+    except SERVING_ERRORS:
+        raise
+    except Exception:
+        values = ""
+    try:
+        from dms_executor.learned_memory import examples_context
+
+        learned = examples_context(question, space_id=space_id, asker=asker)
+    except SERVING_ERRORS:
+        raise
+    except Exception:
+        learned = ""
+    return values, learned
+
+
+def _vote_context(schema: str, ontology: str, examples: str) -> str:
+    """The floor's own blocks, for the self-consistency prompts."""
+    return "\n".join(
+        [
+            "<schema>",
+            _xml(schema),
+            "</schema>",
+            "",
+            "<ontology>",
+            _xml(ontology),
+            "</ontology>",
+            "",
+            "<examples>",
+            _xml(examples),
+            "</examples>",
+        ]
+    )
+
+
+def _remember(
+    env: dict[str, Any],
+    *,
+    question: str,
+    sql: str,
+    asker: str,
+    space_id: str | None,
+    dialect: str,
+) -> dict[str, Any]:
+    """Learned memory may bind a later Yes to this answer. Off, nothing is written."""
+    from dms_executor.learned_memory import note_served
+
+    note_served(
+        env,
+        question=question,
+        sql=sql,
+        asker=asker,
+        space_id=space_id,
+        dialect=dialect,
+    )
+    return env
 
 
 def _catalog(
@@ -613,8 +711,13 @@ def run_floor(
     dialect: str | None,
     space_id: str | None,
     session_id: str | None,
+    asker: str | None = None,
 ) -> dict[str, Any]:
-    """The model calls run_sql. The harness executes, caps, governs, and judges."""
+    """The model calls run_sql. The harness executes, caps, governs, and judges.
+
+    Self-consistency, value link, and learned memory run only when their own
+    flag is the digit 1. Off, this is main's harness.
+    """
     from dms_core.ask_stream import note_stage
     from dms_core.ov_chat import OvBusy, busy_reason
 
@@ -630,6 +733,7 @@ def run_floor(
     stage = "generate"
     stages_ms: dict[str, int] = {}
     first_reason: str | None = None
+    who = (asker or session_id or "").strip()
 
     def _lap(name: str, began: float) -> None:
         ms = int((time.perf_counter() - began) * 1000)
@@ -662,12 +766,172 @@ def run_floor(
             grantable=set(grantable),
             dialect=spoken,
             space_id=space_id,
+            asker=who,
         )
     except SERVING_ERRORS as exc:
         code = str(getattr(exc, "code", "") or "serving_deadline_reserve")
         _lap("context", tick)
         return _stop(_public_reason(code))
     _lap("context", tick)
+
+    from dms_executor.learned_memory import exact_action
+    from dms_executor.self_consistency import flagged_ambiguous
+    from dms_executor.value_link import take_tie
+
+    tied = take_tie()
+    action, remembered = exact_action(question, space_id=space_id, asker=who)
+    if action == "run" and remembered:
+        # One confirmed intent for this exact question: re-run it live. The
+        # stored SQL is gated again; stored rows do not exist.
+        why = validate_compiled_sql(
+            remembered,
+            grantable=set(grantable),
+            warehouse=warehouse,
+            dialect=spoken,
+        )
+        rerun: Any = None
+        if not why:
+            note_stage("run", "started")
+            try:
+                rerun = submit(remembered)
+            except SERVING_ERRORS as exc:
+                code = str(getattr(exc, "code", "") or "serving_deadline_reserve")
+                return _stop(_public_reason(code))
+            except OpenVaultTokenError:
+                raise
+            except Exception:
+                rerun = None
+        if rerun is not None and getattr(rerun, "ok", None) is not False:
+            executes += 1
+            note_stage("run", "done")
+            if _shape(rows_from_submit_result(rerun)) is None:
+                kept = _publish(
+                    remembered,
+                    rerun,
+                    None,
+                    question=question,
+                    space_id=space_id,
+                    session_id=session_id,
+                    ledger_append=ledger_append,
+                )
+                if isinstance(kept, dict):
+                    _remember(
+                        kept,
+                        question=question,
+                        sql=remembered,
+                        asker=who,
+                        space_id=space_id,
+                        dialect=spoken,
+                    )
+                    kept["learned_memory_rerun"] = True
+                    return _stamp(
+                        kept,
+                        started=started,
+                        calls=0,
+                        executes=executes,
+                        stage="memory",
+                        checks=_CHECKS,
+                        stages_ms=stages_ms,
+                    )
+
+    voted = False
+
+    def _capped(body: dict[str, Any] | None) -> str | None:
+        lifted = _tool_sql(body)
+        if lifted and _big_on():
+            from dms_executor.big_schema import prepare_sql
+
+            bounded, _refused = prepare_sql(lifted, dialect=spoken)
+            if bounded:
+                lifted = bounded
+        return lifted
+
+    def _vote() -> dict[str, Any] | None:
+        """Three diverse prompts, once. None keeps the floor's own next step."""
+        nonlocal calls, executes, voted
+        from dms_executor.self_consistency import enabled as vote_on
+        from dms_executor.self_consistency import run_vote
+
+        if voted or not vote_on():
+            return None
+        voted = True
+        try:
+            outcome = run_vote(
+                question,
+                _vote_context(schema, ontology, examples),
+                compute=compute,
+                submit=submit,
+                validate=lambda statement: validate_compiled_sql(
+                    statement,
+                    grantable=set(grantable),
+                    warehouse=warehouse,
+                    dialect=spoken,
+                ),
+                rows_of=rows_from_submit_result,
+                dialect=spoken,
+                grantable=set(grantable),
+                direct=_direct,
+                sql_of=_capped,
+                timeout_for=_generate_slice,
+                fatal=(OpenVaultTokenError, *SERVING_ERRORS),
+            )
+        except SERVING_ERRORS as exc:
+            code = str(getattr(exc, "code", "") or "serving_deadline_reserve")
+            return _stop(_public_reason(code))
+        calls += outcome.calls
+        executes += outcome.executes
+        stamp = {
+            "n": outcome.calls,
+            "ran": outcome.ran,
+            "agreed": outcome.status == "serve",
+        }
+        if outcome.status == "serve":
+            picked = _publish(
+                outcome.sql,
+                outcome.result,
+                outcome.payload,
+                question=question,
+                space_id=space_id,
+                session_id=session_id,
+                ledger_append=ledger_append,
+            )
+            if isinstance(picked, dict):
+                _remember(
+                    picked,
+                    question=question,
+                    sql=outcome.sql,
+                    asker=who,
+                    space_id=space_id,
+                    dialect=spoken,
+                )
+                picked["self_consistency"] = stamp
+                return _stamp(
+                    picked,
+                    started=started,
+                    calls=calls,
+                    executes=executes,
+                    stage="self_consistency",
+                    checks=_CHECKS,
+                    stages_ms=stages_ms,
+                )
+            if _direct(picked):
+                return _stop(picked)
+            return None
+        if outcome.status == "abstain":
+            env = _abstain(
+                question,
+                outcome.reason,
+                space_id=space_id,
+                session_id=session_id,
+                started=started,
+                calls=calls,
+                executes=executes,
+                stage="self_consistency",
+                stages_ms=stages_ms,
+            )
+            env["self_consistency"] = stamp
+            return env
+        return None
 
     def _note(reason: str) -> None:
         nonlocal first_reason
@@ -677,6 +941,11 @@ def run_floor(
     tool_result = ""
     misses = 0
     for index in range(_MAX_CALLS):
+        if index == 1 and misses:
+            # The first checked answer failed. Flag off, _vote is None at once.
+            sampled = _vote()
+            if sampled is not None:
+                return sampled
         timeout = _generate_slice(index)
         if timeout == 0.0:
             _note("serving_deadline_reserve")
@@ -801,6 +1070,10 @@ def run_floor(
             note_stage("check", "failed")
             continue
         note_stage("check", "done")
+        if index == 0 and (tied or flagged_ambiguous(body)):
+            sampled = _vote()
+            if sampled is not None:
+                return sampled
         published = _publish(
             sql,
             result,
@@ -811,6 +1084,14 @@ def run_floor(
             ledger_append=ledger_append,
         )
         if isinstance(published, dict):
+            _remember(
+                published,
+                question=question,
+                sql=sql,
+                asker=who,
+                space_id=space_id,
+                dialect=spoken,
+            )
             return _stamp(
                 published,
                 started=started,
