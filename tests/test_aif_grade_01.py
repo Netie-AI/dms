@@ -54,7 +54,10 @@ _FEATURES = {
 # The cases this file pins. Each id is a pack question; the fake model below
 # behaves for it as named.
 _AI_CORRECT = "cq_chemicals_list"  # model writes gold, no example shown
-_COPY = "cq_sku_count"  # model writes the example SQL it was shown
+# model writes the example SQL it was shown. GOLD-LEAK-01: was cq_sku_count,
+# whose example was the scoring fixture's oracle SQL; the ask path no longer
+# reads that file, so the copy case uses an in-code base metric.
+_COPY = "cq_capacity_above_90"  # single column: _values compares cells by position
 _YES_GOLD = "cq_capacity_utilisation"  # no SQL first; the Yes question gets gold
 _YES_WRONG = "cq_stock_value_by_category"  # no SQL first; the Yes question gets one row
 _EMPTY = "cq_cold_storage"  # no SQL first; the closest question comes back empty

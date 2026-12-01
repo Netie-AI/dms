@@ -65,9 +65,12 @@ async function install(
   await page.route("**/api/**", async (route: Route) => {
     const url = route.request().url();
     const method = route.request().method();
-    if (method === "POST" && url.includes("/v1/chat/ask") && !url.includes("/confirm")) {
+    const isAsk = url.includes("/v1/chat/ask") && !url.includes("/confirm");
+    const isPick = url.includes("/v1/chat/clarify/pick");
+    if (method === "POST" && (isAsk || isPick)) {
       const body = JSON.parse(route.request().postData() || "{}") as Record<string, unknown>;
-      seen.push(body);
+      // _route records which endpoint the UI called: a pick sent to /ask is dropped by the server.
+      seen.push({ ...body, _route: isPick ? "pick" : "ask" });
       const handler = asks[Math.min(n, asks.length - 1)];
       n += 1;
       await route.fulfill({
@@ -167,13 +170,11 @@ test.describe("R1-UI-CLARIFY-01", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByText("Reading served").first()).toBeVisible();
     await expect(page.getByTestId("clarify-card")).toHaveCount(0);
+    expect(seen[0]).toMatchObject({ _route: "ask" });
     expect(seen[0]).not.toHaveProperty("clarify_id");
     expect(seen[0]).not.toHaveProperty("reading_id");
-    expect(seen[1]).toMatchObject({
-      question: "How are sales",
-      clarify_id: "c1",
-      reading_id: "r_month",
-    });
+    // The pick goes to /clarify/pick with the ids only; the server holds the question.
+    expect(seen[1]).toEqual({ _route: "pick", clarify_id: "c1", reading_id: "r_month" });
   });
 
   test("ungranted table switches Space and re-asks", async ({ page }) => {
@@ -295,7 +296,7 @@ test.describe("R1-UI-CLARIFY-01", () => {
     await expect(page.getByTestId("clarify-card")).toBeVisible();
     await page.getByRole("button", { name: "Revenue by country" }).click();
     await expect(page.getByTestId("studio-chat-result").getByText("Reading served")).toBeVisible();
-    expect(seen[1]).toMatchObject({ clarify_id: "c1", reading_id: "r_country" });
+    expect(seen[1]).toEqual({ _route: "pick", clarify_id: "c1", reading_id: "r_country" });
   });
 });
 

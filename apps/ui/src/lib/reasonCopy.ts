@@ -48,6 +48,8 @@ export const REASON_COPY: Record<string, string> = {
   function_missing: "The query uses a function this database does not have, so no figure was given.",
   generate: "The query was not written, so no figure was given.",
   grant_unreadable: "This Space's table list could not be read, so no figure was given.",
+  held_sql_not_served:
+    "The confirmed query did not run through the governed path, so no figure was given.",
   hostile_sql: "That is not a read of the data, so it was not run.",
   insights_ai_error: "The analysis service returned an error, so no figure was given.",
   insights_bearer_insecure_transport:
@@ -159,6 +161,11 @@ export const REASON_COPY: Record<string, string> = {
   value_not_found: "That filter is not a stored value, so no figure was given.",
   warehouse_missing: "The data file for this Space is missing, so no figure was given.",
   year_not_certified: "That year is not in the certified data, so no figure was given.",
+  missing_data: "You said data was missing from this answer. It was logged for review.",
+  report_problem: "You reported a problem. It was logged for review.",
+  too_slow: "You said this answer was too slow. It was logged for review.",
+  wrong_grain: "You said this answer was at the wrong level of detail. It was logged for review.",
+  wrong_number: "You said this figure was wrong. It was logged for review.",
 };
 
 /** Sentence used when a badge token would otherwise be shown. The chip stays short. */

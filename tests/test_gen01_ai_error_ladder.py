@@ -512,7 +512,9 @@ def test_curated_52_ai_error_has_no_wrong_l2(
             assert env.get("abstained") is True, case_id
     assert counts["wrong"] == 0, counts
     assert named_bad == []
-    assert counts == {"correct": 23, "wrong": 0, "abstain": 29}
+    # GOLD-LEAK-01: was correct=23 abstain=29. The seven pack-gold ids served
+    # L1 from the scoring fixture's oracle SQL; with generate down they abstain.
+    assert counts == {"correct": 16, "wrong": 0, "abstain": 36}
 
 
 # ---------------------------------------------------------------------------
@@ -522,7 +524,10 @@ def test_curated_52_ai_error_has_no_wrong_l2(
 # the cheaper inner check; they are necessary and not sufficient.
 # ---------------------------------------------------------------------------
 
-_ABSTAIN_TEXT = "exact-match miss"
+# GOLD-LEAK-01: this was "exact-match miss", the text curated_pack_metric_miss
+# put over a generative abstain for graded l0 questions only (it read the
+# scoring fixture). The generative abstain now stands and names its gap.
+_ABSTAIN_TEXT = "I cannot certify"
 
 
 @pytest.fixture
@@ -575,6 +580,7 @@ def _assert_no_wrong_figure(body: dict[str, Any], gold: list[dict[str, Any]]) ->
     assert not body.get("rows")
     text = str(body.get("text") or "")
     assert _ABSTAIN_TEXT in text, text
+    assert "pack-metric miss" not in text, text
     assert "Found " not in text, text
     assert "row(s)" not in text, text
     assert "sku-" not in text.casefold(), text
