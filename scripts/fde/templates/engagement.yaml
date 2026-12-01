@@ -19,3 +19,16 @@ sources:
     database: ""
     user: ""
     password_env: FDE_SOURCE_PASSWORD
+# K8 inspect and K5 accuracy read DMS at the URL in this env var.
+inspect:
+  dms_url_env: DMS_API_BASE
+  token_env: DMS_API_TOKEN
+# Held-out pack for K5 accuracy. Keep the files out of git. Answers are
+# {question id: {"rows": [...]}}; question files use the fde_scenarios format.
+accuracy:
+  questions: ""
+  answers: ""
+  space_id: ""
+  dms_url_env: DMS_API_BASE
+  token_env: DMS_API_TOKEN
+  max_wrong: 0

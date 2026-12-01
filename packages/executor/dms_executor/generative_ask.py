@@ -87,6 +87,7 @@ from dms_executor.envelope import (
     asked_calendar_years,
     assert_envelope_valid,
     build_answer_envelope,
+    cell_text,
     chart_from_rows,
     reserved_as_of_abstain,
 )
@@ -483,6 +484,24 @@ def ontology_catalog(onto: Ontology) -> dict[str, Any]:
         "columns": {str(k): sorted(v) for k, v in cols.items() if isinstance(v, set)},
         "grains": onto.supply_chain_catalog(),
     }
+
+
+def join_check_unavailable(exc: Exception) -> str:
+    """CONNECT-ASK-05: the join check raised in a Space that has an ontology.
+
+    A check that cannot finish proves no join, so the reason is
+    ``unverified_join:check_unavailable``, never "no refusal". A serving-lease
+    error, an ask deadline or a stop is not a join verdict and is raised again
+    for the ask boundary. The log names the exception class, not its text.
+    """
+    import logging
+
+    from dms_executor.lake_registry import SERVING_ERRORS
+
+    if isinstance(exc, SERVING_ERRORS):
+        raise exc
+    logging.getLogger(__name__).warning("join check raised %s", type(exc).__name__)
+    return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
 
 
 def load_verified_ontology(
@@ -1110,7 +1129,8 @@ def _l2_envelope(
     text += f"Found {len(out_rows)} row(s)."
     if out_rows:
         text += "\n" + "\n".join(
-            "  - " + ", ".join(f"{k}={v}" for k, v in row.items()) for row in out_rows[:12]
+            "  - " + ", ".join(f"{k}={cell_text(v)}" for k, v in row.items())
+            for row in out_rows[:12]
         )
     # Same row-based builder as the Cortex contract path when Cortex omits chart.
     chart = chart_from_rows(out_rows)
@@ -1135,6 +1155,7 @@ def _l2_envelope(
         question=question,
         audit_id=audit_id,
         grounded_tables=sorted(cited_relations(sql)),
+        run_id=str(getattr(result, "run_id", None) or ""),
     )
     if env.get("abstained"):
         assert_envelope_valid(env)
@@ -1232,13 +1253,16 @@ def validated_sql_reason(
         return numeric
     if space_onto is None or columns_of is None:
         return None
-    join_why = unverified_join_reason(
-        sql,
-        space_onto,
-        list(declared_violations or ()),
-        columns_of=columns_of,
-        root=root,
-    )
+    try:
+        join_why = unverified_join_reason(
+            sql,
+            space_onto,
+            list(declared_violations or ()),
+            columns_of=columns_of,
+            root=root,
+        )
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+        join_why = join_check_unavailable(exc)
     if join_why:
         return join_why
     if grantable is None:
@@ -1272,6 +1296,17 @@ def _submit_validated(
 ) -> dict[str, Any]:
     def _sql_checks(statement: str) -> dict[str, Any] | None:
         """Qualifier, currency, and numeric checks. None means the SQL may be served."""
+        from dms_executor.value_match import value_match_enabled, value_not_found_reconfirm
+
+        if value_match_enabled():
+            missed = value_not_found_reconfirm(
+                statement,
+                asked=question,
+                space_id=space_id,
+                session_id=session_id,
+            )
+            if missed is not None:
+                return missed
         if not coverage_valid(coverage):
             return _abstain(
                 question,
@@ -2461,9 +2496,12 @@ def ai_lane_sql_check(
             cols = relation_columns(space_onto, warehouse, sorted(grantable))
         except Exception:  # noqa: BLE001 - a lake we cannot read proves no join
             return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
-        join_why = unverified_join_reason(
-            sql, space_onto, declared_violations, columns_of=cols
-        )
+        try:
+            join_why = unverified_join_reason(
+                sql, space_onto, declared_violations, columns_of=cols
+            )
+        except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+            return join_check_unavailable(exc)
         if join_why:
             return join_why
     why = validate_compiled_sql(
@@ -3438,6 +3476,10 @@ def _maybe_generative_ask_impl(
     note_stage("retrieve_context", "done")
     envelope_prompt = ""
     index_stamp = ""
+    from dms_executor.value_match import publish_match, value_match_enabled
+
+    if value_match_enabled():
+        publish_match(None, ())
     if schema_context_enabled():
         note_stage("schema_context", "started")
         with span("schema_context"):
@@ -3458,6 +3500,13 @@ def _maybe_generative_ask_impl(
         held_stamp = ctx.pop(SCHEMA_INDEX_STAMP_KEY, "")
         if isinstance(held_stamp, str):
             index_stamp = held_stamp
+        from dms_executor.value_match import take_clarify_envelope
+
+        if value_match_enabled():
+            card = take_clarify_envelope(q, space_id=space_id, session_id=session_id)
+            if card is not None:
+                note_stage("schema_context", "done")
+                return card
         note_stage("schema_context", "done")
     # ONTO-DERIVE-01: a Space's own ontology (never the demo one) whose joins
     # generated SQL must follow. Measured against the lake as it is.
@@ -4210,9 +4259,12 @@ def _maybe_generative_ask_impl(
             except Exception:  # noqa: BLE001 - a lake we cannot read proves no join
                 join_why = f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
             else:
-                join_why = unverified_join_reason(
-                    sql, space_onto, declared_violations, columns_of=cols
-                )
+                try:
+                    join_why = unverified_join_reason(
+                        sql, space_onto, declared_violations, columns_of=cols
+                    )
+                except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+                    join_why = join_check_unavailable(exc)
         elif (
             not why
             and schema_context_enabled()

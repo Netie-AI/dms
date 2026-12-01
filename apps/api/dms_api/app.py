@@ -58,6 +58,7 @@ from dms_api.routes import (
     studio_sql_bind,
     trust,
     web_insight,
+    webhooks,
 )
 from dms_api.settings import get_settings
 from dms_api.store.binding import StoreBinding
@@ -163,6 +164,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         from dms_api.tenant_scope import scope_stores
 
         scope_stores(app, settings.dms_tenant_id)
+    if webhooks.enabled():
+        # Flag on only. Flag off does not open the webhook tables.
+        if binding.persistent and settings.database_url:
+            from dms_core.control_plane.webhook_store import PostgresWebhookStore
+
+            app.state.webhook_store = PostgresWebhookStore(
+                settings.database_url, tenant_id=settings.dms_tenant_id
+            )
+        else:
+            from dms_core.control_plane.webhook_store import InMemoryWebhookStore
+
+            app.state.webhook_store = InMemoryWebhookStore()
     cortex = CortexClient(
         settings.cortex_url,
         timeout=settings.cortex_timeout_seconds,
@@ -298,6 +311,8 @@ def create_app() -> FastAPI:
 
         bind_store(settings)
         app.include_router(gov.router)
+    if webhooks.enabled():
+        app.include_router(webhooks.router)
     return app
 
 

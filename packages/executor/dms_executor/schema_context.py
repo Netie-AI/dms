@@ -69,6 +69,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Collection, Iterator, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -101,7 +102,23 @@ from dms_executor.ontology import Ontology, relation_tables
 # ponytail: 4 characters per token. Ceiling: a model tokenizer disagrees.
 # Upgrade: count with the tokenizer of the model that writes the SQL.
 CHARS_PER_TOKEN = 4
+# Old ranker cap. A fitted schema plus table descriptions overflowed this and
+# the prompt was replaced with a header-only SCHEMA. Callers that pass it
+# still get a schema: names, then key columns, never that header.
 MAX_PROMPT_TOKENS = 480
+# Schema uses one eighth of the model window. The rest is the question,
+# the SQL, and the rows. Cap matches the big-schema slice.
+# Swap: another vault that stamps the same integer under one of these keys.
+_CONTEXT_KEYS = ("context_tokens", "max_context_tokens", "context_window")
+CONTEXT_HEADER = "X-OpenVault-Context-Tokens"
+_SCHEMA_SHARE = 8
+_SCHEMA_CAP = 8000
+# Measured on a 50-table catalog: descriptions survive at 4000.
+_SCHEMA_WHEN_UNKNOWN = 4000
+_FLOOR_TABLES = 6
+_noted_context: ContextVar[int | None] = ContextVar(
+    "dms_schema_context_tokens", default=None
+)
 _SAMPLE_LIMIT = 3
 _SAMPLE_CHARS = 80
 # Partial hints on a tagged text column. Untagged columns never use this.
@@ -196,10 +213,78 @@ _WORKERS: list[threading.Thread] = []
 
 
 def estimate_tokens(text: str) -> int:
-    """Upper bound used to keep the schema prompt inside ``MAX_PROMPT_TOKENS``."""
+    """Upper bound used to keep the schema prompt inside its token budget."""
     if not text:
         return 0
     return (len(text) + CHARS_PER_TOKEN - 1) // CHARS_PER_TOKEN
+
+
+def _as_context_tokens(value: Any) -> int | None:
+    if isinstance(value, bool) or isinstance(value, float):
+        return None
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, str) and value.strip().isdigit():
+        number = int(value.strip())
+        return number if number > 0 else None
+    return None
+
+
+def read_context_tokens(
+    metadata: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> int | None:
+    """Context window from OpenVault metadata. No model id."""
+    if isinstance(metadata, Mapping):
+        for key in _CONTEXT_KEYS:
+            found = _as_context_tokens(metadata.get(key))
+            if found is not None:
+                return found
+        nested = metadata.get("metadata")
+        if isinstance(nested, Mapping):
+            for key in _CONTEXT_KEYS:
+                found = _as_context_tokens(nested.get(key))
+                if found is not None:
+                    return found
+    if headers:
+        want = CONTEXT_HEADER.lower()
+        for key, value in headers.items():
+            if str(key).lower() == want:
+                return _as_context_tokens(value)
+    return None
+
+
+def note_openvault_context(
+    metadata: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> None:
+    """Remember a window OpenVault already returned, for the next schema pack."""
+    found = read_context_tokens(metadata, headers)
+    if found is not None:
+        _noted_context.set(found)
+
+
+def reset_openvault_context() -> None:
+    """Drop a remembered window. Tests use this so cases do not leak."""
+    _noted_context.set(None)
+
+
+def schema_token_budget(
+    metadata: Mapping[str, Any] | None = None,
+    headers: Mapping[str, str] | None = None,
+) -> int:
+    """Tokens of schema the model can hold.
+
+    OpenVault metadata wins. A missing window uses the size that keeps
+    table descriptions. It is not the old 480 cap.
+    """
+    window = read_context_tokens(metadata, headers)
+    if window is None:
+        window = _noted_context.get()
+    if window is not None:
+        share = max(window // _SCHEMA_SHARE, 1)
+        return min(_SCHEMA_CAP, share)
+    return _SCHEMA_WHEN_UNKNOWN
 
 
 def cached_value_index(space_id: str) -> dict[str, tuple[str, ...]]:
@@ -313,6 +398,11 @@ class SchemaContext:
     envelope_prompt: str
     # Evidence for the one masker. Not a prompt and not a wire field.
     name_mask: dict[str, list[str]] | None = None
+    # FEAT-VALUE-MATCH-01. Empty unless DMS_VALUE_MATCH is the digit 1.
+    value_match_stamp: str = ""
+    value_match_readings: tuple[tuple[str, str, str, str], ...] = ()
+    value_match_columns: tuple[str, ...] = ()
+    value_match_granted: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 # Popped off the compute catalog before Insights sees it. Not a wire field.
@@ -1750,6 +1840,158 @@ def _fallback_prompt(dialect: str) -> str:
     return "SCHEMA"
 
 
+def _bare_column(col: ColumnFact) -> ColumnFact:
+    """Name, type, and keys. Descriptions and samples are gone."""
+    return replace(col, description="", samples=(), distinct=None, reason="")
+
+
+def _key_columns(columns: Sequence[ColumnFact]) -> list[ColumnFact]:
+    """Key columns of the top tables. A table with no key keeps its best column."""
+    by_table: dict[str, list[ColumnFact]] = {}
+    for col in columns:
+        by_table.setdefault(col.table, []).append(col)
+    ranked = sorted(
+        by_table,
+        key=lambda name: (-max(item.score for item in by_table[name]), name),
+    )
+    out: list[ColumnFact] = []
+    for name in ranked[:_FLOOR_TABLES]:
+        cols = by_table[name]
+        keys = [item for item in cols if item.primary_key or item.foreign_key]
+        if not keys:
+            keys = [max(cols, key=lambda item: (item.score, item.name))]
+        out.extend(_bare_column(item) for item in keys)
+    return out
+
+
+def _pack_prompt(
+    dialect: str,
+    chosen: Sequence[ColumnFact],
+    facts: Sequence[ColumnFact],
+    joins: Sequence[JoinFact],
+    hints: Sequence[HintFact],
+    measures: Sequence[MeasureFact],
+    table_notes: Mapping[str, str],
+    max_tokens: int,
+) -> tuple[
+    str,
+    list[ColumnFact],
+    list[JoinFact],
+    list[HintFact],
+    list[MeasureFact],
+    dict[str, str],
+]:
+    """Full schema, then names only, then key columns.
+
+    A budget smaller than the key-column floor still sends those columns.
+    A catalog with no column still sends its measures when they fit.
+    The header-only SCHEMA is only when there is nothing left to send.
+    """
+    columns = list(chosen) if chosen else _key_columns(facts)
+
+    def _emit(
+        cols: Sequence[ColumnFact],
+        use_notes: Mapping[str, str],
+        use_hints: Sequence[HintFact],
+        use_measures: Sequence[MeasureFact],
+    ) -> tuple[str, list[JoinFact]]:
+        kept = _joins_for(cols, joins)
+        text = _render(dialect, cols, kept, use_hints, use_measures, use_notes)
+        return text, kept
+
+    if columns:
+        prompt, kept_joins = _emit(columns, table_notes, hints, measures)
+        if estimate_tokens(prompt) <= max_tokens:
+            return prompt, columns, kept_joins, list(hints), list(measures), dict(table_notes)
+        prompt, kept_joins = _emit(columns, {}, hints, measures)
+        if estimate_tokens(prompt) <= max_tokens:
+            return prompt, columns, kept_joins, list(hints), list(measures), {}
+        bare = [_bare_column(col) for col in columns]
+        prompt, kept_joins = _emit(bare, {}, [], [])
+        if estimate_tokens(prompt) <= max_tokens:
+            return prompt, bare, kept_joins, [], [], {}
+        keys = _key_columns(bare or list(facts))
+        if keys:
+            prompt, kept_joins = _emit(keys, {}, [], [])
+            return prompt, keys, kept_joins, [], [], {}
+    if measures or hints:
+        prompt, kept_joins = _emit([], {}, hints, measures)
+        if estimate_tokens(prompt) <= max_tokens:
+            return prompt, [], kept_joins, list(hints), list(measures), {}
+    return _fallback_prompt(dialect), [], [], [], [], {}
+
+
+def _has_row_filter(value: Any) -> bool:
+    """True when a row filter is set on a table or a column. An absent key is not one."""
+    if value is None or value is False:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple, dict)):
+        return len(value) > 0
+    return True
+
+
+def _attach_value_match(
+    prompt: str,
+    envelope: str,
+    *,
+    asked: str,
+    prepared: Sequence[Mapping[str, Any]],
+    index: Mapping[str, Sequence[str]],
+    embedder: Any,
+) -> tuple[
+    str,
+    str,
+    str,
+    tuple[tuple[str, str, str, str], ...],
+    tuple[str, ...],
+    tuple[tuple[str, tuple[str, ...]], ...],
+]:
+    """Append the candidate block when ``DMS_VALUE_MATCH`` is on. Off returns the same strings."""
+    from dms_executor.value_match import (
+        ColumnInput,
+        match_prompt,
+        publish_match,
+        value_match_enabled,
+    )
+
+    none_readings: tuple[tuple[str, str, str, str], ...] = ()
+    blank: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    if not value_match_enabled():
+        publish_match(None, ())
+        return prompt, envelope, "", none_readings, (), blank
+    try:
+        columns = [
+            ColumnInput(
+                table=str(item["table"]),
+                column=str(item["name"]),
+                values=tuple(index.get(f"{item['table']}.{item['name']}", ())),
+                tagged=bool(item.get("tagged")),
+                description=str(item.get("description") or ""),
+                masked=bool(item.get("masked")),
+                row_filtered=bool(item.get("row_filtered")),
+            )
+            for item in prepared
+        ]
+        result = match_prompt(columns, asked, embedder=embedder)
+    except Exception:  # noqa: BLE001 -- doubt: no candidates, the ask continues
+        publish_match(None, ())
+        return prompt, envelope, "", none_readings, (), blank
+    granted = tuple(sorted((key, tuple(vals)) for key, vals in result.granted.items()))
+    publish_match(result.granted, result.readings)
+    if not result.block:
+        return prompt, envelope, result.stamp, result.readings, result.columns, granted
+    return (
+        f"{prompt}\n{result.block}",
+        f"{envelope}\n{result.block}",
+        result.stamp,
+        result.readings,
+        result.columns,
+        granted,
+    )
+
+
 def build_schema_context(
     question: str,
     schema: Mapping[str, Any],
@@ -1757,15 +1999,26 @@ def build_schema_context(
     ontology: Ontology | Mapping[str, Any] | None = None,
     grantable: set[str] | None = None,
     space_id: str | None = None,
-    max_tokens: int = MAX_PROMPT_TOKENS,
+    max_tokens: int | None = None,
     entity_spans: Any = None,
+    embedder: Any = None,
 ) -> SchemaContext:
-    """Rank the connector description and render a prompt inside ``max_tokens``.
+    """Rank the connector description and render a prompt inside the budget.
+
+    ``max_tokens`` omitted starts at ``MAX_PROMPT_TOKENS``. When that render
+    has no table, or the table descriptions push it over, the budget becomes
+    :func:`schema_token_budget` (OpenVault context, otherwise the size that
+    keeps descriptions) and the ranker runs again. A caller that passes
+    ``max_tokens`` is honored. Either way a catalog that has tables is not
+    sent as a header-only SCHEMA: descriptions drop, then key columns stay.
 
     ``entity_spans`` is not read. Hints come from the value index only, so a
     stub that returns a span cannot create one.
     """
     del entity_spans
+    caller_set = max_tokens is not None
+    if max_tokens is None:
+        max_tokens = MAX_PROMPT_TOKENS
     described = schema if isinstance(schema, Mapping) else {}
     dialect = _dialect(described.get("dialect"))
     question_vec = _trigrams(question or "")
@@ -1839,6 +2092,9 @@ def build_schema_context(
                     "table_desc": table_desc,
                     "tagged": tagged,
                     "cleared": cleared,
+                    "masked": column.get("masked") is True,
+                    "row_filtered": _has_row_filter(dataset.get("row_filter"))
+                    or _has_row_filter(column.get("row_filter")),
                     "source_name": (
                         _text(column.get("source_name")) if unicode_ident_enabled() else ""
                     ),
@@ -1982,20 +2238,31 @@ def build_schema_context(
     chosen, kept_joins, kept_hints, kept_measures = _select(
         dialect, facts, joins, hint_out, measures, max_tokens
     )
+    if not caller_set:
+        described_prompt = _render(
+            dialect, chosen, kept_joins, kept_hints, kept_measures, table_desc_out
+        )
+        wider = schema_token_budget()
+        if wider > max_tokens and (
+            not chosen or estimate_tokens(described_prompt) > max_tokens
+        ):
+            max_tokens = wider
+            chosen, kept_joins, kept_hints, kept_measures = _select(
+                dialect, facts, joins, hint_out, measures, max_tokens
+            )
     chosen_ids = {(col.table, col.name) for col in chosen}
     chosen = [_fk_if_present(col, chosen_ids) for col in chosen]
-    prompt = _render(
+    prompt, chosen, kept_joins, kept_hints, kept_measures, sent_notes = _pack_prompt(
         dialect,
         chosen,
-        kept_joins,
+        facts,
+        joins,
         kept_hints,
         kept_measures,
         table_desc_out,
+        max_tokens,
     )
-    if estimate_tokens(prompt) > max_tokens:
-        prompt = _fallback_prompt(dialect)
-        envelope_prompt = prompt
-    else:
+    if kept_hints:
         token_hints = [
             HintFact(hint.table, hint.column, _envelope_hint(i), hint.fuzzy, hint.span_id)
             for i, hint in enumerate(kept_hints, start=1)
@@ -2006,17 +2273,33 @@ def build_schema_context(
             kept_joins,
             token_hints,
             kept_measures,
-            table_desc_out,
+            sent_notes,
         )
+    else:
+        envelope_prompt = prompt
     if grantable is not None and sqlglot_dialect(dialect or "") is None:
         prompt = f"sql_dialect_unknown\n{prompt}"
         envelope_prompt = f"sql_dialect_unknown\n{envelope_prompt}"
+    prompt, envelope_prompt, vm_stamp, vm_readings, vm_columns, vm_granted = (
+        _attach_value_match(
+            prompt,
+            envelope_prompt,
+            asked="" if mask_failed else model_text,
+            prepared=prepared,
+            index=index,
+            embedder=embedder,
+        )
+    )
     return SchemaContext(
         prompt=prompt,
         samples_included=any(col.samples for col in chosen),
         dialect=dialect,
         envelope_prompt=envelope_prompt,
         name_mask=evidence,
+        value_match_stamp=vm_stamp,
+        value_match_readings=vm_readings,
+        value_match_columns=vm_columns,
+        value_match_granted=vm_granted,
     )
 
 
@@ -2087,6 +2370,10 @@ def _open_index_read(serving: Path) -> Any:
 
     Not the ingest lease. The build scans whole columns, and an exclusive
     lease held over those scans made every serving read wait behind it.
+    Not a raw ``duckdb.connect`` either: the lake registry would not see it,
+    and DuckDB refuses an ingest's read-write open beside it instead of
+    letting the ingest wait. Closed between columns, so an ingest waits at
+    most ``INDEX_LEASE_HOLD_S`` plus one column.
     """
     from dms_executor.demo_warehouse import connect_serving
 
@@ -3014,7 +3301,8 @@ def prepare_generate_context(
     ontology: Ontology | Mapping[str, Any] | None = None,
     dialect: str | None = None,
     space_id: str | None = None,
-    max_tokens: int = MAX_PROMPT_TOKENS,
+    max_tokens: int | None = None,
+    embedder: Any = None,
 ) -> dict[str, Any]:
     """Attach the prompt when the flag is on. Do nothing when it is off.
 
@@ -3040,6 +3328,7 @@ def prepare_generate_context(
             grantable=grantable,
             space_id=space_id,
             max_tokens=max_tokens,
+            embedder=embedder,
         )
     except Exception:  # noqa: BLE001 -- schema context must not sink the ask
         return ctx
@@ -3052,6 +3341,10 @@ def prepare_generate_context(
     out[SCHEMA_CONTEXT_ENVELOPE_KEY] = built.envelope_prompt
     if built.name_mask is not None:
         out[NAME_MASK_KEY] = built.name_mask
+    if built.value_match_stamp:
+        stamp = (
+            f"{stamp},{built.value_match_stamp}" if stamp else built.value_match_stamp
+        )
     if stamp:
         out[SCHEMA_INDEX_STAMP_KEY] = stamp
     return out

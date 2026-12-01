@@ -18,6 +18,7 @@ Model routing stays in OpenVault. This launcher does not name a model.
 from __future__ import annotations
 
 import argparse
+import importlib
 import json
 import os
 import re
@@ -68,6 +69,16 @@ VERB_STAGE = {
     "accept": "K10",
     "pitch": "K11",
 }
+
+
+# Verbs whose module runs once per engagement through its own ``main``. Each
+# writes its own ``runs/<stamp>-<verb>/`` folder; kit.py hands the verb over and
+# returns that exit code. ``run`` stays the per-tenant pipeline.
+ENGAGEMENT_VERBS = ("survey", "connect", "scan", "budget", "inspect", "accuracy", "upgrade")
+# Module file per verb when it differs. ``inspect.py`` would shadow the stdlib.
+_VERB_MODULE = {"inspect": "inspection"}
+# Extra launcher options each module's own parser accepts.
+_PASS_ONLY = {"survey", "connect"}
 
 
 @dataclass
@@ -415,7 +426,17 @@ def cmd_list() -> int:
     for verb in VERBS:
         if verb in seen:
             continue
-        print(f"{VERB_STAGE[verb]:<6} {verb:<12} {'':<10} {'':<8} not registered")
+        stage = VERB_STAGE[verb]
+        module = _engagement_module(verb)
+        if module is None:
+            print(f"{stage:<6} {verb:<12} {'':<10} {'':<8} not registered")
+            continue
+        catalogue = getattr(module, "CATALOGUE", ())
+        if not catalogue:
+            print(f"{stage:<6} {verb:<12} {'':<10} {'':<8} engagement kit (checks in its report)")
+            continue
+        for check_id, title, severity in catalogue:
+            print(f"{stage:<6} {verb:<12} {severity:<10} {check_id:<8} {title}")
     return EXIT_PASS
 
 
@@ -554,12 +575,48 @@ def cmd_run(folder: Path, args: argparse.Namespace) -> int:
     return exit_for(statuses)
 
 
+def _engagement_module(verb: str) -> Any | None:
+    """The kit module for an engagement verb, or None when it is not in the tree."""
+    name = _VERB_MODULE.get(verb, verb)
+    if verb not in ENGAGEMENT_VERBS or not (_FDE / "kits" / f"{name}.py").is_file():
+        return None
+    module = importlib.import_module(f"kits.{name}")
+    return module if callable(getattr(module, "main", None)) else None
+
+
+def _engagement_argv(verb: str, folder: Path, args: argparse.Namespace) -> list[str] | None:
+    """argv for the module's own parser. None means an option it cannot take."""
+    argv = ["--engagement", str(folder)]
+    only = str(getattr(args, "only", "") or "").strip()
+    if only:
+        if verb not in _PASS_ONLY:
+            return None
+        argv += ["--only", only]
+    if verb == "upgrade":
+        if not getattr(args, "phase", None):
+            return None
+        argv += ["--phase", args.phase]
+        if getattr(args, "target", ""):
+            argv += ["--target", args.target]
+    if verb == "accuracy" and getattr(args, "split", ""):
+        argv += ["--split", args.split]
+    return argv
+
+
 def cmd_verb(verb: str, folder: Path, args: argparse.Namespace) -> int:
     spec = get(verb)
     started = report.utc_now()
     if verb == "govern" and getattr(args, "apply", False):
         if not str(getattr(args, "approval_ref", "") or "").strip():
             return _blocked_apply(folder, started)
+    module = _engagement_module(verb)
+    if spec is None and module is not None:
+        argv = _engagement_argv(verb, folder, args)
+        if argv is None:
+            need = "--phase" if verb == "upgrade" else "no --only"
+            print(f"[CONFIG] {verb} needs {need}", file=sys.stderr)
+            return EXIT_CONFIG
+        return int(module.main(argv))
     if spec is None:
         engagement = load_engagement(folder / "engagement.yaml")
         secrets = report.secret_values(_password_env_names(engagement, None))
