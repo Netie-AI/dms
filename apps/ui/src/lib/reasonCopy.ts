@@ -44,6 +44,8 @@ export const REASON_COPY: Record<string, string> = {
   function_missing: "The query uses a function this database does not have, so no figure was given.",
   generate: "The query was not written, so no figure was given.",
   grant_unreadable: "This Space's table list could not be read, so no figure was given.",
+  held_sql_not_served:
+    "The confirmed query did not run through the governed path, so no figure was given.",
   hostile_sql: "That is not a read of the data, so it was not run.",
   insights_ai_error: "The analysis service returned an error, so no figure was given.",
   insights_bearer_insecure_transport:
