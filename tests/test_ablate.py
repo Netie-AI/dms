@@ -376,3 +376,12 @@ def test_a_pack_path_slugs_to_its_folder_name_with_either_separator() -> None:
     assert ablate._slug("C:/tmp/scratch/probe5") == "probe5"
     assert ablate._slug(r"C:\tmp\scratch\probe5" + "\\") == "probe5"
     assert ablate._slug("DMS_A+DMS_B") == "DMS_A_DMS_B" and ablate._slug("c52") == "c52"
+
+
+def test_price_events_reads_openvault_est_cost_usd() -> None:
+    events = [
+        {"created_at": 5, "status": 200, "est_cost_usd": 0.0125},
+        {"created_at": 5, "status": 200},
+    ]
+    got = ablate.price_events(events, since=2, usd_per_call=0.1)
+    assert got["usd"] == 0.1125 and got["estimated_calls"] == 1

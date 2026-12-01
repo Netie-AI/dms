@@ -251,7 +251,8 @@ def price_events(events: Sequence[Any], since: float, usd_per_call: float) -> di
             continue
         calls += 1
         tokens += int(event.get("total_tokens") or 0)
-        for key in ("cost_usd", "usd", "usage_usd"):
+        # est_cost_usd is OpenVault's priced-policy figure (VM, 2026-12-02 on).
+        for key in ("cost_usd", "est_cost_usd", "usd", "usage_usd"):
             value = event.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
                 usd += float(value)
