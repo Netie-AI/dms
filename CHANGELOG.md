@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ASKBACK-PICK-01 (part 2): a judge's readings become the same pick card (dms#654)
+
+- **Change.** `askback_specific.offer_readings(env, *, question, readings, warehouse, grantable, dialect, space_id, session_id)` takes a judge's model-written readings (`{text, sql}`, as agreed with lane A1 for the QUALIFIER_AI ask-back). Each reading is probed read-only, and any that fails the compiled-SQL check or errors is dropped. With `DMS_ASKBACK_PICK=1` and at least one runnable reading, it returns a copy of `env` carrying the pick card; the caller's text and reason code are kept. With the flag off, or no runnable reading, it returns `env` itself unchanged. No caller is wired in this PR; A1 adds the one judge call site.
+- **Tests.** `tests/test_askback_pick_01.py`: flag off is a no-op; nothing runnable returns env; a judge reading becomes a button, the write reading is dropped, and picking reading 2 over the route serves its rows.
+
 ## 2026-12-02 - ASKBACK-PICK-01: every ask-back reading is a button, and only the picked reading's stored SQL runs (dms#654 P8)
 
 - **Change.** `DMS_ASKBACK_PICK=1` (digit 1 only, default off; needs `DMS_ASKBACK_SPECIFIC=1`) turns the specific ask-back into one clarify card: up to 3 probed readings, each with `reading_id`, `label`, `row_count` and up to 3 `preview_rows`. Each reading's SQL is kept server side under the clarify id with a sha256. `POST /v1/chat/clarify/pick` with `{clarify_id, reading_id}` runs that SQL through `validated_sql_reason` and the compiled-SQL check (the same path a reconfirm Yes takes); `{clarify_id, text}` re-enters the ask path as one new question. The client never sends SQL: extra fields are ignored. The pick card is the only confirm (no reconfirm Yes/No on top). Flag off: unchanged, reading 0 is still the only reading Yes can run.
