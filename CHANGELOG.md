@@ -9,6 +9,14 @@ Append-only. Never edited, only added to. Newest first.
 - **Value link.** Distinct values and ranges come only from positively cleared columns; a dob or salary range is not read. The profile cache is keyed by file, grants, and dialect, so a narrower Space never sees another Space's values. The tie flag is per ask.
 - **Learned memory.** A Yes binds the exact question, the intent, and the asker. One intent re-runs live. Two intents pick no SQL: both reach the model as examples. A Fix must come from the answer's Space and its rows go through the fail-closed mask. The Yes and Fix routes call `compliance_gate` in the route body; the helper failed the boundary invariant. In-process store only.
 - **Measured.** Scripted delta only (`scripts/verify/accuracy_levers_delta.py`), not a live model. Stub 52 not remeasured on the merge. Not PASS.
+## 2026-11-28 - GENERALITY-HARNESS-01: one scoreboard, recorded slice in CI
+
+- **Harness.** `scripts/verify/generality.py` grades by executing gold SQL through `scripts/fde/eval_pack.py`. The control row is one shot from `scripts/bench/bird/baseline.py` (role `sql`, same schema, no DMS). No second grader. Stored answer numbers are not read.
+- **Rows.** DMS under each digit-1 flag profile, plus `control`. Live cannot flip a remote server's flags, so those profile rows are `not_run` and the one real DMS row is `dms:server`.
+- **Columns.** correct, wrong, abstain, unsafe, rule-served (a failure), p50, p95, cost. `correct_alt` is stored and is not a pass.
+- **CI.** Every PR runs the recorded offline slice and uploads `generality.json` and `generality.md`. The full packs are a `workflow_dispatch` job with a hard budget cap. `DMS_GENERALITY` defaults off. The slice is not a DMS measurement. Not PASS.
+
+
 
 ## 2026-12-01 - ANSWER-NUMBER-TEXT-01: a served answer reads 166061, not 166061.0
 
