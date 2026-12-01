@@ -42,6 +42,8 @@ import sqlglot
 from pydantic import BaseModel, ConfigDict, Field
 from sqlglot import exp
 
+from dms_executor.demo_warehouse import SERVING_DIALECT
+
 FLAG = "DMS_ONTO_PROPOSE_AI"
 SAMPLES_FLAG = "DMS_ONTO_PROPOSE_SAMPLES"
 SOURCE = "onto-propose-ai"
@@ -442,7 +444,7 @@ def _check_measure(
     if measure.table not in objects:
         return "grain_not_an_object", {}
     try:
-        tree = sqlglot.parse_one(measure.expression, read="duckdb")
+        tree = sqlglot.parse_one(measure.expression, read=SERVING_DIALECT)
     except Exception:
         return "expression_unparsed", {}
     if tree is None or not isinstance(tree, exp.Expression):
@@ -457,7 +459,7 @@ def _check_measure(
     for col in tree.find_all(exp.Column):
         if col.table or col.name.casefold() not in known:
             return "column_unknown", {}
-    expression = tree.sql(dialect="duckdb")
+    expression = tree.sql(dialect=SERVING_DIALECT)
     try:
         got = con.execute(f"SELECT {expression} AS v FROM {_relation(measure.table)}").fetchall()
     except Exception:
