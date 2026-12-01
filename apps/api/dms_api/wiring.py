@@ -2549,6 +2549,27 @@ def skills_embedder(client: Any) -> Any:
     return dms_executor.openvault_embedder(client)
 
 
+class MlStudioBusy(RuntimeError):
+    """Every modelling slot is working. The route answers 429."""
+
+
+def ml_start(**kwargs: Any) -> dict[str, Any]:
+    """Start a modelling run. The flag, the grant check, and the fit live in the executor."""
+    import dms_executor
+
+    try:
+        return dms_executor.ml_start_run(**kwargs)
+    except dms_executor.MlRunBusy:
+        raise MlStudioBusy("ml_studio_busy") from None
+
+
+def ml_read(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
+    """The run, only for the actor and Space that started it."""
+    import dms_executor
+
+    return dms_executor.ml_read_run(run_id, actor=actor, space_id=space_id)
+
+
 def confirm_learned(
     *,
     answer_id: str,

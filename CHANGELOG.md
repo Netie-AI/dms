@@ -24,6 +24,24 @@ Append-only. Never edited, only added to. Newest first.
 - **Value link.** Distinct values and ranges come only from positively cleared columns; a dob or salary range is not read. The profile cache is keyed by file, grants, and dialect, so a narrower Space never sees another Space's values. The tie flag is per ask.
 - **Learned memory.** A Yes binds the exact question, the intent, and the asker. One intent re-runs live. Two intents pick no SQL: both reach the model as examples. A Fix must come from the answer's Space and its rows go through the fail-closed mask. The Yes and Fix routes call `compliance_gate` in the route body; the helper failed the boundary invariant. In-process store only.
 - **Measured.** Scripted delta only (`scripts/verify/accuracy_levers_delta.py`), not a live model. Stub 52 not remeasured on the merge. Not PASS.
+
+
+## 2026-12-01 - DMS-ML-01: review fix round (Claude)
+
+- **Grants.** A run takes `space_id`. Granted tables come from `Executor.grantable_tables`, the ask path's resolver. The planner sees only those tables, without PII columns. `check_sql` gets only those tables. A column the PII classifier (`dms_core.pii.column_is_pii`) names is refused in the SQL and in the result. An unknown Space grants nothing.
+- **Grain.** "Aggregated" meant any aggregate anywhere: a GROUP BY over employee, email, salary and tenure returned 200 rows. Now the outermost SELECT runs with `COUNT(*)` added, and every result row must cover at least 5 source rows (`row_level_grain`). A top-level UNION or a bare `*` is refused. Cards keep error counts and quantiles, not per-row residuals or class labels.
+- **Runs.** A run is read back only by the actor and Space that started it. At most two run at once (a third POST is 429). A run past 120s reads as failed `time_budget` and its late result is dropped. The thread is not killed.
+- **Wiring.** `dms_executor` exports the run functions, so import-linter sees the edge. `numpy` is declared on the executor.
+- **Not in this round.** No Studio UI. The run reads `DMS_WAREHOUSE_DB`, not a Space's lake or SQL source. Planner and insights were not run against OpenVault. The Harborline proof was not rerun: its three per-order jobs group by `order_id`, which the grain rule would now refuse. Not PASS.
+
+## 2026-11-28 - DMS-ML-01: modelling studio
+
+- **Flag.** `DMS_ML_STUDIO` defaults off. Only the digit 1 turns it on. Off, `/v1/studio/ml` is not mounted and the ask path is unchanged.
+- **Runs.** `POST /v1/studio/ml/runs` queues a job. `GET` reads it later. SQL must be one aggregated read. The provider sees a schema map, then metric JSON. Rows stay in the warehouse. A result is proven only when the selected model beats its baseline on held-out data. Training scores are not reported.
+- **Scope.** Forecast, classification, regression, clustering. Reinforcement learning is a stored note, not a runner.
+- **Deps.** `scikit-learn` and `pillow` on the executor. ETS is numpy. No statsmodels. No migration.
+- **Proof.** Harborline small, four fits finished. Planner and insights were not run. Not PASS.
+
 ## 2026-11-28 - GENERALITY-HARNESS-01: one scoreboard, recorded slice in CI
 
 - **Harness.** `scripts/verify/generality.py` grades by executing gold SQL through `scripts/fde/eval_pack.py`. The control row is one shot from `scripts/bench/bird/baseline.py` (role `sql`, same schema, no DMS). No second grader. Stored answer numbers are not read.
