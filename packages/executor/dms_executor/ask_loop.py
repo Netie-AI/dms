@@ -204,7 +204,7 @@ def loop_answer(
                 ),
                 question,
             )
-    if is_forward(verdict) and not _forecast_runs(verdict):
+    if verdict is not None and is_forward(verdict) and not _forecast_runs(verdict):
         return stamp_loop(
             forecast_off_envelope(question, verdict, space_id=space_id, session_id=session_id),
             question,
