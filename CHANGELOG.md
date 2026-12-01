@@ -2,11 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-## 2026-12-01 - ACT-03: governed actions on AmendPage, rebuilt on main daf0632a (#489)
+## 2026-12-01 - ACT-03: governed actions on AmendPage, rebuilt on main 22066571 (#489)
 
 - **What.** UI only, on top of ACT-01 (#484) and ACT-02 (#488) as merged. AmendPage probes `GET /v1/amend/actions/types`; only a 200 (server `DMS_ACTIONS=1`) renders `Governed actions`: a typed propose form, an `ActionCard` per pending action (field diff, required approval reference, Decline), receipt panels, recent decisions with Propose revert (a new proposal, never an apply), current overrides. Probing and off render main's AmendPage byte for byte; an action-kind row keeps the legacy Confirm while off.
 - **Proof.** `ActionReceiptPanel` says "Applied" only when status is applied, verified, one row changed, the write executed, a ledger entry id exists, the hashes differ and `chain.ok` is true; otherwise it names the defect. An apply answered 5xx with no route code, a dropped connection or an unreadable body is `outcome_unknown` and locks the card. Every ACT-01/02 refusal code has one sentence, pinned to `tests/fixtures/actions/act02_refusal_codes.json`, which `tests/test_act_03_refusal_fixture.py` pins to the route source on main (including `ledger_entry_reused` and the PII-withheld rule 12 body).
-- **Rebuild.** The October branch carried ACT-01/02 through merge commits. Rebuilt from `origin/main` by cherry-picking the ten ACT-03-only commits; no route or core file changes (main's `actions.py` already has every ACT-02 fix). The flag-off fixture is re-rendered from main `daf0632a`'s AmendPage (main changed the page copy since `58fcaa5`). The eight ACT-03 vitest files join the CI vitest step.
+- **Rebuild.** The October branch carried ACT-01/02 through merge commits. Rebuilt from `origin/main` by cherry-picking the ten ACT-03-only commits; no route or core file changes (main's `actions.py` already has every ACT-02 fix). The flag-off fixture is re-rendered from main `daf0632a`'s AmendPage (main changed the page copy since `58fcaa5`; the file is unchanged through `22066571`). The eight ACT-03 vitest files join the CI vitest step.
+- **Tests (local, Windows).** The eight ACT-03 vitest files 82 passed; `tsc --noEmit` clean; the six ACT pytest files 109 passed against a throwaway Postgres 16 (the CI pytest shards skip `tests/control_plane`); ruff, lint-imports clean.
 - **Not verified.** Live visual check in a browser. DR-0008 is still Proposed. Not PASS.
 ## 2026-11-28 - GENERALITY-HARNESS-01: one scoreboard, recorded slice in CI
 
