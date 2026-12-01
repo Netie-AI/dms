@@ -186,9 +186,14 @@ def parse_understand(payload: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def peek_clarify(clarify_id: str) -> dict[str, Any] | None:
+    """The card, or None when it is unknown or belongs to another owner."""
+    from dms_core.request_owner import owner_matches
+
     with _LOCK:
         found = _PENDING.get(str(clarify_id or ""))
-    return dict(found) if isinstance(found, dict) else None
+    if not isinstance(found, dict) or not owner_matches(found.get("owner")):
+        return None
+    return dict(found)
 
 
 def resolve_pick(
@@ -204,9 +209,12 @@ def resolve_pick(
     A refusal keeps the card so another reading can be picked. A question
     consumes the card. The preview SQL is not returned as the thing to run.
     """
+    from dms_core.request_owner import owner_matches
+
     with _LOCK:
         pending = _PENDING.get(str(clarify_id or ""))
-        if pending is None:
+        # Another owner's card is unknown to this caller, and stays pickable.
+        if pending is None or not owner_matches(pending.get("owner")):
             raise KeyError(clarify_id)
         snapshot = dict(pending)
         readings = list(pending.get("readings") or [])
@@ -733,6 +741,10 @@ def save_sql_readings(
 
 
 def _save(clarify_id: str, pending: dict[str, Any]) -> None:
+    """The one place a card is stored. It is bound to the request owner."""
+    from dms_core.request_owner import current_owner
+
+    pending["owner"] = current_owner()
     with _LOCK:
         _PENDING[clarify_id] = pending
         _ORDER.append(clarify_id)
