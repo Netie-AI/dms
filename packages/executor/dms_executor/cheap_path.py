@@ -83,9 +83,7 @@ def _chosen(plan: dict[str, Any] | None) -> tuple[str | None, float | None]:
     return (chosen if isinstance(chosen, str) else None), None
 
 
-def choose_start(
-    *, osr: dict[str, Any] | None, plan: dict[str, Any] | None
-) -> dict[str, Any]:
+def choose_start(*, osr: dict[str, Any] | None, plan: dict[str, Any] | None) -> dict[str, Any]:
     """Where the ladder starts: ``cheap`` (rungs 1-2), ``ai_sql`` (rung 3) or ``product``."""
     if osr is not None:
         if osr["band"] == "known" and osr.get("winner"):
