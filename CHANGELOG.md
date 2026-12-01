@@ -10,6 +10,13 @@ Append-only. Never edited, only added to. Newest first.
 - **Quarantine.** A stored example whose SQL no longer passes EXPLAIN on the Space's DuckDB lake is recorded in `main._verified_quarantine` (asset, reason `explain_failed`, the error line) and never used. Other dialects are kept as today.
 - **Not yet.** "Fix it" as a definition proposal waits on the feedback buttons (UX-FEEDBACK-01, dms#604). The model-scored on/off run needs the live stack. Style memory is DECK-STYLE-01.
 
+## 2026-12-01 - FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules (dms#639)
+
+- **Bug.** `_PREDICTIVE` (demo_ask) and `_FORECAST_ASK` (envelope) are word rules. "Shipments per expected arrival month" read as a forecast because of "expected", so sp087, sp089 and sp090 abstained (172 pack at 77fcad37).
+- **Change.** `DMS_AI_INTENT=1` (digit 1 only, default off): one OpenVault call, role `reason`, reads the question with the granted tables' column names (no cells) and returns a typed verdict `{kind: history|forecast|what_if|diagnose|vague, measure, grain, horizon, tables, history_question}`. Only forecast and what_if are forward. A forward verdict gets an honest reply that names the closest history question as a reconfirm, and no figure, until the forecast tool lands. A verdict naming an ungranted table refuses. A missing or invalid verdict falls through to the word rules unchanged. The verdict is cached for the turn, so the envelope's history-pad check reads it without a second call.
+- **Hook.** New modules `loop_call.py` (one typed OpenVault call, shared by the loop steps), `ask_intent.py`, `ask_loop.py` (`loop_turn`, the single call site in `Executor.live_ask`, wraps the live ask). `_is_predictive` and `_forecast_history_pad` consult the verdict first; no new word-rule site.
+- **Tests.** `tests/test_forecast_intent_01.py` with a fake OpenVault: the regexes are replaced by raising stubs and never run when a verdict exists; the forecast reply, the ungranted refusal and the history path (rows served from AI SQL) are asserted on the envelope text and rows, including through `POST /v1/chat/ask`. Flag off sends nothing.
+
 ## 2026-12-01 - ACT-03: governed actions on AmendPage, rebuilt on main 22066571 (#489)
 
 - **What.** UI only, on top of ACT-01 (#484) and ACT-02 (#488) as merged. AmendPage probes `GET /v1/amend/actions/types`; only a 200 (server `DMS_ACTIONS=1`) renders `Governed actions`: a typed propose form, an `ActionCard` per pending action (field diff, required approval reference, Decline), receipt panels, recent decisions with Propose revert (a new proposal, never an apply), current overrides. Probing and off render main's AmendPage byte for byte; an action-kind row keeps the legacy Confirm while off.

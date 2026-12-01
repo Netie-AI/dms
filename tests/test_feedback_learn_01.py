@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.feedback_learn import (
     EVAL_HASHES_ENV,
@@ -83,7 +84,7 @@ OTHER_SQL = "SELECT name, capacity_kg FROM locations ORDER BY name"
 
 def _register(path: Path, question: str = QUESTION, sql: str = SQL) -> None:
     register_verified_query(
-        space_id=FINANCE, question=question, sql=sql, path=path, dialect="duckdb"
+        space_id=FINANCE, question=question, sql=sql, path=path, dialect=SERVING_DIALECT
     )
 
 
@@ -98,7 +99,9 @@ def _break_capacity_column(path: Path) -> None:
 
 
 def _examples(path: Path, question: str) -> list[str]:
-    rows = retrieve_verified_examples(question, space_id=FINANCE, warehouse=path, force=True)
+    rows = retrieve_verified_examples(
+        question, space_id=FINANCE, warehouse=path, force=True, dialect=SERVING_DIALECT
+    )
     return [row["question"] for row in rows]
 
 
@@ -169,7 +172,9 @@ def test_flag_off_keeps_today_s_store(warehouse: Path, monkeypatch: pytest.Monke
     monkeypatch.delenv(LEARN_ENV, raising=False)
     _register(warehouse)
     _break_capacity_column(warehouse)
-    assert lookup_verified_query(QUESTION, space_id=FINANCE, warehouse=warehouse) is not None
+    assert lookup_verified_query(
+        QUESTION, space_id=FINANCE, warehouse=warehouse, dialect=SERVING_DIALECT
+    ) is not None
     assert list_quarantine(warehouse, FINANCE) == []
 
 
@@ -181,10 +186,14 @@ def test_an_eval_question_s_own_example_is_excluded(
     _register(warehouse, OTHER_Q, OTHER_SQL)
     with eval_exclusion(()):
         assert sorted(_examples(warehouse, QUESTION)) == sorted([QUESTION, OTHER_Q])
-        assert lookup_verified_query(QUESTION, space_id=FINANCE, warehouse=warehouse)
+        assert lookup_verified_query(
+        QUESTION, space_id=FINANCE, warehouse=warehouse, dialect=SERVING_DIALECT
+    )
     with eval_exclusion({question_hash(QUESTION)}):
         assert _examples(warehouse, QUESTION) == [OTHER_Q]
-        assert lookup_verified_query(QUESTION, space_id=FINANCE, warehouse=warehouse) is None
+        assert lookup_verified_query(
+        QUESTION, space_id=FINANCE, warehouse=warehouse, dialect=SERVING_DIALECT
+    ) is None
 
 
 def test_the_hashes_file_drives_the_scored_run(
@@ -216,7 +225,9 @@ def test_an_unusable_hashes_file_fails_closed(
         path.write_text(content, encoding="utf-8")
     monkeypatch.setenv(EVAL_HASHES_ENV, str(path))
     assert _examples(warehouse, QUESTION) == []
-    assert lookup_verified_query(OTHER_Q, space_id=FINANCE, warehouse=warehouse) is None
+    assert lookup_verified_query(
+        OTHER_Q, space_id=FINANCE, warehouse=warehouse, dialect=SERVING_DIALECT
+    ) is None
 
 
 def test_the_leakage_report_compares_on_and_off(

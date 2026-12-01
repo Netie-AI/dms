@@ -55,16 +55,24 @@ def pack_questions(path: Path) -> list[dict[str, str | None]]:
 
 
 def _seen(item: dict[str, str | None], warehouse: Path, pack: frozenset[str]) -> dict[str, Any]:
+    from dms_executor.demo_warehouse import SERVING_DIALECT
     from dms_executor.feedback_learn import question_hash
     from dms_executor.verified_queries import lookup_verified_query, retrieve_verified_examples
 
     question = str(item["question"])
     space_id = item.get("space_id")
     examples = retrieve_verified_examples(
-        question, space_id=space_id, warehouse=warehouse, force=True, seed=False
+        question,
+        space_id=space_id,
+        warehouse=warehouse,
+        force=True,
+        seed=False,
+        dialect=SERVING_DIALECT,
     )
     leaked = [ex["question"] for ex in examples if question_hash(ex["question"]) in pack]
-    replay = lookup_verified_query(question, space_id=space_id, warehouse=warehouse)
+    replay = lookup_verified_query(
+        question, space_id=space_id, warehouse=warehouse, dialect=SERVING_DIALECT
+    )
     return {
         "examples": len(examples),
         "leaked_examples": leaked,

@@ -36,12 +36,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from dms_executor.demo_warehouse import SERVING_DIALECT
+
 LEARN_ENV = "DMS_FEEDBACK_LEARN"
 EVAL_HASHES_ENV = "DMS_EVAL_QUESTION_HASHES_FILE"
 QUARANTINE_TABLE = "main._verified_quarantine"
 EXPLAIN_FAILED = "explain_failed"
 EVAL_EXCLUDED = "eval_question"
-_DUCKDB = frozenset({"", "duckdb"})
+_DUCKDB = frozenset({"", SERVING_DIALECT})
 _CACHE_CAP = 512
 
 logger = logging.getLogger(__name__)
