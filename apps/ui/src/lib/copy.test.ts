@@ -19,7 +19,7 @@ import { LibraryPage } from "@/pages/LibraryPage";
 import { OntologyPage } from "@/pages/OntologyPage";
 import { RunsPage } from "@/pages/RunsPage";
 import { SpacesPage } from "@/pages/SpacesPage";
-import { StudioPage } from "@/pages/StudioPage";
+import { StarterQuestions, StudioPage } from "@/pages/StudioPage";
 import { TrustPage } from "@/pages/TrustPage";
 
 /**
@@ -145,13 +145,15 @@ describe("product copy", () => {
     assertClean(`${name} page`, textOf(html));
   });
 
-  it("keeps the five starter questions and does not advertise a refusal", () => {
+  it("keeps the five starter questions on demo data and does not advertise a refusal", () => {
+    // The fixed questions are about the demo warehouse, so they show only on demo data.
+    const demo = textOf(render(createElement(StarterQuestions, { demo: true })));
+    expect(demo).toContain("What is our total spend by supplier country?");
+    expect(demo).toContain("What is total stock value by category?");
+    expect(demo).toContain("Which SKUs are below reorder level in warehouse A?");
+    expect(demo).toContain("Show warehouse capacity utilisation");
+    expect(demo).toContain("Which locations are cold storage?");
     const html = textOf(render(createElement(StudioPage)));
-    expect(html).toContain("What is our total spend by supplier country?");
-    expect(html).toContain("What is total stock value by category?");
-    expect(html).toContain("Which SKUs are below reorder level in warehouse A?");
-    expect(html).toContain("Show warehouse capacity utilisation");
-    expect(html).toContain("Which locations are cold storage?");
     expect(html).not.toContain("Just give me last month's number");
     expect(html).not.toContain("Refuse");
   });

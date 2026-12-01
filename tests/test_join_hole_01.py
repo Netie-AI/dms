@@ -28,10 +28,28 @@ from cortex_client.models import AskResponse
 from dms_core.control_plane.onto_store import OntologyStore
 from dms_executor.envelope import assert_envelope_valid, cell_text
 from dms_executor.space_ontology import set_ontology_store
+from dms_executor.total_guard import repeated_input_reason
 
 # No named filter. VERIFIED_Q says "North", and a one-table read that does not
 # filter North abstains unhonored_qualifier before it can answer.
 _Q = "How many schools are there?"
+
+#: TOTAL-GUARD-01 (dms#531) coverage cost, named. Correct one-table statements
+#: the join rule passes and the guard's proof of single reads does not: a CTE
+#: read twice (a filter or divisor over its own aggregate), a CROSS JOIN to a
+#: one-row constant, and WITH RECURSIVE. They served the right figure before
+#: the guard and abstain ``repeated_input:unproven_single_read`` now.
+_PROOF_ABSTAINS = frozenset(
+    {
+        "cte_filtered_against_its_own_average",
+        "cte_divided_by_its_own_total",
+        "one_row_constant_cross_join",
+        "recursive_keyword_without_recursion",
+        "cte_scalar_count_reread",
+    }
+)
+_ONE_READ = {**od.JOIN_HOLE_STILL, **od.JOIN_HOLE_KEEP}
+_STILL_SERVES = {n: s for n, s in _ONE_READ.items() if n not in _PROOF_ABSTAINS}
 
 
 def _open(
@@ -174,7 +192,7 @@ def test_one_read_of_one_table_still_answers(
     """Same outcome as the parent, on each door."""
     rig, prev = _open(tmp_path, monkeypatch)
     try:
-        for name, sql in {**od.JOIN_HOLE_STILL, **od.JOIN_HOLE_KEEP}.items():
+        for name, sql in _STILL_SERVES.items():
             env = rig.ask(_Q, {"query_sql": sql, "plan_source": "ontology_plan"})
             _assert_serves(env, rig, sql)
             assert sql in rig.cortex.executed, name
@@ -201,7 +219,7 @@ def test_one_read_of_one_table_still_answers(
             )
 
         monkeypatch.setattr(rig.cortex, "ask", _ask)
-        for name, sql in {**od.JOIN_HOLE_STILL, **od.JOIN_HOLE_KEEP}.items():
+        for name, sql in _STILL_SERVES.items():
             held["sql"] = sql
             env = rig.ask(_Q, {})
             _assert_serves(env, rig, sql)
@@ -215,10 +233,38 @@ def test_one_read_of_one_table_still_answers(
     loop.mkdir()
     rig, prev = _open(loop, monkeypatch)
     try:
-        for name, sql in {**od.JOIN_HOLE_STILL, **od.JOIN_HOLE_KEEP}.items():
+        for name, sql in _STILL_SERVES.items():
             env = rig.ask(_Q, {"query_sql": sql, "plan_source": "ontology_plan"})
             _assert_serves(env, rig, sql)
             assert sql in rig.cortex.executed, name
+    finally:
+        set_ontology_store(prev)
+
+
+def test_total_guard_proof_abstains_are_exactly_the_named_one_reads() -> None:
+    """TOTAL-GUARD-01's cost here, by name: no other one-read shape is refused."""
+    refused = {n for n, sql in _ONE_READ.items() if repeated_input_reason(sql)}
+    assert refused == set(_PROOF_ABSTAINS), sorted(refused)
+
+
+def test_total_guard_proof_abstains_name_the_reason_on_generate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Correct on the table, abstained now: no row, no figure, the reason named."""
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        for name in sorted(_PROOF_ABSTAINS):
+            sql = _ONE_READ[name]
+            assert od._oracle(rig.lake, sql), name  # the statement runs and is right
+            env = rig.ask(_Q, {"query_sql": sql, "plan_source": "ontology_plan"})
+            assert_envelope_valid(env)
+            assert env["badge"] == "ABSTAIN" and env["abstained"] is True, (name, env["rows"])
+            assert env["rows"] == [] and env["values"] == [], name
+            assert "repeated_input:unproven_single_read" in str(env.get("text") or ""), (
+                name,
+                env.get("text"),
+            )
+            assert sql not in rig.cortex.executed, name
     finally:
         set_ontology_store(prev)
 

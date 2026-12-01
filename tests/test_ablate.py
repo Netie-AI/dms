@@ -385,3 +385,51 @@ def test_price_events_reads_openvault_est_cost_usd() -> None:
     ]
     got = ablate.price_events(events, since=2, usd_per_call=0.1)
     assert got["usd"] == 0.1125 and got["estimated_calls"] == 1
+
+
+def test_fde_pack_questions_cover_every_company_once() -> None:
+    qs = ablate.pack_questions(ROOT, ablate.PACK_FDE)
+    companies = sorted(p.parent.name for p in (ROOT / ablate.FDE_DIR).glob("*/questions.yaml"))
+    assert len(companies) == 5
+    assert len(qs) == 90
+    assert all(text.strip() for text in qs.values())
+    assert "rt01_active_skus_by_category" in qs
+
+
+def test_fde_pack_refuses_a_repeated_id(tmp_path: Path) -> None:
+    for company in ("a", "b"):
+        d = tmp_path / ablate.FDE_DIR / company
+        d.mkdir(parents=True)
+        (d / "questions.yaml").write_text(
+            "questions:\n  - id: same\n    question: How many?\n", encoding="utf-8"
+        )
+    with pytest.raises(SystemExit, match="repeats: same"):
+        ablate.pack_questions(tmp_path, ablate.PACK_FDE)
+
+
+def test_fde_pack_runs_foreign_armed_not_grade52() -> None:
+    argv = ablate.grade_argv("py", ROOT, "DMS_QUALIFIER_AI", ablate.PACK_FDE)
+    assert argv[1].endswith("foreign_armed.py")
+    assert argv[2:] == ["--pack", "fde"]
+    assert ablate.grade_argv("py", ROOT, "off", ablate.PACK_C52)[1].endswith("grade52.py")
+
+
+def test_ai_first_on_fde_is_refused_before_any_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENVAULT_URL", "http://127.0.0.1:1")
+    with pytest.raises(SystemExit, match="ai-first"):
+        ablate.grade_argv("py", ROOT, ablate.ARM_AI_FIRST, ablate.PACK_FDE)
+    with pytest.raises(SystemExit, match="ai-first"):
+        ablate.main(
+            [
+                "--flags",
+                "off,ai-first",
+                "--packs",
+                "fde",
+                "--budget-usd",
+                "1",
+                "--out",
+                str(tmp_path),
+            ]
+        )

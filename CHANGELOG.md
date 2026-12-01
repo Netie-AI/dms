@@ -2,6 +2,29 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - STAGE-DEADLINE-01 (part a): the ask deadline, not a call count, stops model calls
+
+- **Change.** `DMS_STAGE_BUDGET=1` (digit 1 only, default off), while the ask has a live deadline from `DMS_SCALE_BUDGET=1`, makes `insights_call_cap()` return its ceiling (4) and lets the deadline decide. A model leg does not start with less than `STAGE_MIN_LEG_S` (1 s) left; it is recorded as `budget_spent`. Off, without SCALE_BUDGET, or with `DMS_DEADLINE_ADAPTIVE`: the count cap, unchanged.
+- **Why.** Generate, the ranked retry, extract-loop retries, the reconfirm suggestion and `client.complete` all share one count (2 by default). Once it was used, a reconfirm offer shipped with an empty suggestion and a ranked retry was refused with `insights_call_cap`, even when most of the 24.55 s ask deadline was left. The per-item call budget is listed at `compute.STAGE_BUDGET_ENV`.
+- **Found while reading.** `DMS_SCALE_BUDGET=1` already gives each generate POST the time left on the ask deadline instead of the fixed 8 s, so per-leg slicing exists. A generate cut at about 8 s means SCALE_BUDGET was off for that run.
+- **Only `compute.py` changes**, because the cap readers in client.py, reconfirm.py and sql_loop.py are held by open PRs.
+- **Tests.** `tests/test_stage_deadline_01.py`. Through POST /v1/chat/ask with `DMS_INSIGHTS_CALL_CAP=1`: off, the customer reads the `insights_call_cap:1` gap after one POST; on, the ranked retry goes out (two POSTs, each waiting more than 8 s), and the cap is not the stated reason. Unit: the reconfirm suggestion runs on the flag after two calls and stays empty off. 34 passed with `test_insights_budget_01.py`.
+- **Not yet.** No cost budget: DMS has no per-call USD until the COST-STAMP baseline. Optional think leg and repair-only rungs are later STAGE-DEADLINE-01 parts. Not measured on the live stack.
+## 2026-12-02 - MEASURE-ARMED-01 (part c): ablate dispatches the FDE pack (#638, #647)
+
+- **What.** Scripts and tests only. `ablate.py --packs fde` reads the 90 questions from every `tests/fde_scenarios/*/questions.yaml` (a repeated id refuses), checks them against the eval exclusion file like the 52, and runs each arm through `foreign_armed.py --pack fde` instead of grade52. The `ai-first` arm is a grade52 profile and is refused for `fde` before any run.
+- **Why.** Lets one driver run the curated 52 and the FDE 90 with the same arms, repeats and budget.
+- **Tests (local, Windows).** `test_ablate.py` (4 new) and `test_foreign_armed.py`: 32 passed. ruff clean. No live run here.
+
+## 2026-12-02 - MEASURE-ARMED-01 (part b): FDE pack on the armed path (#638, #647)
+
+- **What.** Scripts and tests only. `scripts/verify/foreign_armed.py --pack fde` runs the in-repo `fde_scenarios` 90 (80 answerable / 5 clarify / 5 refuse) through the real in-process ask path, the same way `grade52 --armed` does. It writes grade52's own artifacts (`grade52.armed.jsonl` with `{id, env, served, timings}`, and `grade52.json` with `cases[{id, bucket, abstain_code}]`), so `gate_cost join` and `ablate` read them unchanged.
+- **How.** Each company lands as a SQLite source through the product `ingest_source_database` (kind sqlite) into one scratch warehouse, one Space per company. No live postgres is needed. `fde_scenarios.armed` gains an optional `on_ask` callback; its CLI and existing behaviour are unchanged.
+- **Buckets.** `judge_live` supplies the verdict, mapped in grade52's order: WRONG (REFUSAL_WRONG on clarify/refuse items), RECONFIRM, CLARIFY, CORRECT, then ABSTAIN or REFUSAL_OK. A question with no envelope blocks the run (exit 3, failed capture kept).
+- **Why.** The plan's "FDE 42" pack is not in git (#647). The 90 is the reproducible FDE pack and is labelled as such.
+- **Tests (local, Windows).** `test_foreign_armed.py` (11), with `test_fde_scenarios_01`, `test_gate_cost` and `test_ablate`: 38 passed. ruff clean.
+- **Not verified.** No live run against Cortex/OpenVault. SQLite landing fidelity against the real engines is what `fde_scenarios --fidelity` measures; that was not run here. ablate dispatch for this pack follows after dms#720.
+
 ## 2026-12-01 - MEASURE-ARMED-01 (part a): ablate and gate_cost ready for the armed run (#638, #647)
 
 - **What.** Scripts and tests only; no product code. `ablate.py` adds profile arms (`DMS_A+DMS_B`; the live launcher is `DMS_AI_FIRST+DMS_ASK_ENGINE_LAKE+DMS_QUALIFIER_AI`), `--runs N` repeats with a noise band (min-max correct per arm), and a budget estimate sized to each pack.
@@ -43,6 +66,12 @@ Append-only. Never edited, only added to. Newest first.
 - **Hook.** New modules `loop_call.py` (one typed OpenVault call, shared by the loop steps), `ask_intent.py`, `ask_loop.py` (`loop_turn`, the single call site in `Executor.live_ask`, wraps the live ask). `_is_predictive` and `_forecast_history_pad` consult the verdict first; no new word-rule site.
 - **Tests.** `tests/test_forecast_intent_01.py` with a fake OpenVault: the regexes are replaced by raising stubs and never run when a verdict exists; the forecast reply, the ungranted refusal and the history path (rows served from AI SQL) are asserted on the envelope text and rows, including through `POST /v1/chat/ask`. Flag off sends nothing.
 
+## 2026-12-02 - JUDGE-REASON-01: a QUALIFIER_AI ask-back always names why
+
+- **Bug.** A2's live 52 on the VM (dms 7731396, dms#638) had 14 ask-backs on answerable questions, all reading `unspecified`. Some were the generic "Confirm whether this SQL answers the question." on one-word rephrasings. The judge call had failed (transport error, OpenVault 429 or 401, or an unreadable reply), and `review_candidate` turned the failure into a question about the SQL. Its code was dropped, so the envelope's `abstain_reason` fell through to `unspecified`.
+- **Fix.** A failed call is `judge_unavailable:<code>` (for example `judge_unavailable:ov_http_429`). An unreadable or empty reply is `judge_unparseable`. In both cases the text says the check could not run. A real verdict is `qualifier_ai:not_honored`, `qualifier_ai:unsure`, `qualifier_ai:fix_refused` or `qualifier_ai:note`. `_reconfirm` writes the code to `abstain_reason`. `reasonCopy.ts` has plain copy for `judge_unavailable`, `judge_unparseable` and `qualifier_ai`. Flag off (`DMS_QUALIFIER_AI` not the digit 1) never reaches this code.
+- **Tests.** `tests/test_judge_reason_01.py` goes through `POST /v1/chat/ask` and asserts on the envelope: a 429 judge, an unreadable reply and an unsure verdict each give their own `abstain_reason`, no rows, no values and no SQL, and the text never contains the generic confirm. All three fail on the old code.
+
 ## 2026-12-02 - ASKBACK-PICK-01 (part 2): a judge's readings become the same pick card (dms#654)
 
 - **Change.** `askback_specific.offer_readings(env, *, question, readings, warehouse, grantable, dialect, space_id, session_id)` takes a judge's model-written readings (`{text, sql}`, as agreed with lane A1 for the QUALIFIER_AI ask-back). Each reading is probed read-only, and any that fails the compiled-SQL check or errors is dropped. With `DMS_ASKBACK_PICK=1` and at least one runnable reading, it returns a copy of `env` carrying the pick card; the caller's text and reason code are kept. With the flag off, or no runnable reading, it returns `env` itself unchanged. No caller is wired in this PR; A1 adds the one judge call site.
@@ -71,6 +100,14 @@ Append-only. Never edited, only added to. Newest first.
 - **Safety.** A plan that fails the schema, or a failed call, falls through to today's path; it never blocks an answer. A plan naming an ungranted table refuses. Scenarios carry drivers, never figures; the forecast tool computes them.
 - **Envelope.** The plan rides on the served answer as `plan_v1` (and on the forecast reply and the ask-back card). Hook: inside `ask_loop.loop_turn`; no shared file changed.
 - **Tests.** `tests/test_scenario_plan_01.py`: served rows and text with `plan_v1`; seven malformed plans still serve the rows; ungranted refusal text; the ask-back card text and a pick through `POST /v1/chat/clarify/pick` that serves rows without a second card; generic readings are not offered; forecast scenarios. Flag off sends nothing.
+
+## 2026-12-01 - CHEAP-PATH-01: the cheapest rung that is sufficient and proven (dms#649)
+
+- **Change.** `DMS_CHEAP_PATH=1` (digit 1 only, default off) picks where the ask starts on the ladder: rungs 1-2 (the `exact` lane: a user-confirmed verified query or a governed metric, re-executed live through Cortex submit, no model), rung 3 (the `generative` lane: live AI SQL with its repair loop), or today's product path.
+- **Choice.** The Cortex OSR band, read over HTTP (`CortexClient.engine_osr`, `POST /api/engine/osr`): `known` with a proven winner starts at rungs 1-2, `open` starts at rung 3. Without a band, the SCENARIO-PLAN-01 `chosen` path decides when its confidence is at least 0.6. Otherwise today's path. A lane the caller named (`ask_path`) is never overridden.
+- **Checks.** A rung serves only when it is not abstained, ran a query, returned rows and did not ask back. A failed governed rung climbs to AI SQL and records why.
+- **cost_v1.** Every turn with the flag on carries `cost_v1`: start and why, OSR band, rung served, `counts_as` (rungs 1-2 are `rule`, so grade52 can show the split did not move toward rule), each climb, and each loop call's OpenVault stamps (`tokens_in`, `tokens_out`, `est_cost_usd`; never the model or provider), with the plan's estimate beside it. The action-value table (V(s,a,g)) is not read yet: Cortex serves it per goal, not per question family.
+- **Tests.** `tests/test_cheap_path_01.py`: a proven-winner family serves governed rows with no model call; an open-set ask serves AI SQL rows; a failed governed rung climbs once with its reason; the plan decides without a band and `cost_v1` equals the OpenVault stamps; a caller's lane is kept; flag off reads no band.
 
 ## 2026-11-30 - Accuracy levers on the AI floor, flags off
 

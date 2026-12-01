@@ -1,0 +1,259 @@
+"""FOREIGN-ARMED-01: an armed run for packs whose data is not the grade52 warehouse.
+
+``grade52 --armed`` grades the 52 against the demo warehouse. A foreign pack has its
+own data, questions and gold, so this runner lands that data as Spaces, asks every
+question through the real in-process ``POST /v1/chat/ask`` (product ``CortexClient``,
+real OpenVault mint, exactly as ``fde_scenarios.armed`` does), and writes the SAME two
+artifacts grade52 writes under ``$TMPDIR/grade52/`` (``RUNNER_TEMP`` first, as grade52):
+
+  grade52.armed.jsonl   header ``{mode: armed, dms_sha, cortex_sha, pack, n_captured}``,
+                        then one ``{id, env, served, timings}`` per question.
+  grade52.json          ``{dms_sha, cortex_sha, n, correct, wrong, refusal_wrong,
+                        reconfirm, clarify, abstain, split, cases, pack}``.
+
+so ``gate_cost.py join`` and ``ablate.summarize`` read it unchanged.
+
+    python scripts/verify/foreign_armed.py --pack fde [--companies retail,hr]
+
+``--pack fde``: the FDE scenario companies (``tests/fde_scenarios``). Each company's
+DuckDB-built dataset is written to a SQLite file and pulled through the product
+``db_connector`` into a scratch warehouse under its own Space, so no database server is
+needed. Needs the grade52 armed settings (CORTEX_BASE_URL, CORTEX_API_KEY, CORTEX_SHA,
+OPENVAULT_URL, DMS_OV_SERVICE_TOKEN); a missing one exits 2 and writes nothing.
+Exit: 0 no wrong served, 1 a wrong figure served, 2 refused/config, 3 not graded.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+import tempfile
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+for _p in (str(HERE), str(ROOT / "scripts")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+import ablate  # noqa: E402
+import fde_scenarios as fs  # noqa: E402
+import grade52  # noqa: E402
+
+EXIT_OK, EXIT_WRONG, EXIT_CONFIG, EXIT_NOT_GRADED = 0, 1, 2, 3
+PACKS = ("fde",)
+
+# FDE verdict (fde_scenarios.judge_live, on top of the envelope) -> grade52 bucket.
+# Rows are checked in order; the first match wins (grade52 grade_case order: a
+# reconfirm offer, then a clarify, then trap / answerable).
+#
+#   expect   | what the envelope did                          | bucket
+#   ---------+-----------------------------------------------+--------------------
+#   any      | served a figure that is a trap/demo fallback   | REFUSAL_WRONG (clarify|refuse)
+#            |                                               | WRONG         (answer)
+#   any      | reconfirm block with a suggested_question      | RECONFIRM
+#   any      | clarify route / blocking clarify block         | CLARIFY
+#   answer   | rows equal the frozen gold                     | CORRECT
+#   answer   | confident, rows differ from gold               | WRONG
+#   answer   | abstained                                      | ABSTAIN
+#   clarify  | abstained (no figure)                          | REFUSAL_OK
+#   refuse   | abstained (no figure)                          | REFUSAL_OK
+
+
+def bucket_for(expect: str, verdict: str, env: Mapping[str, Any]) -> str:
+    """The grade52 bucket for one FDE case. ``verdict`` is judge_live's (never ERROR)."""
+    trap = expect in fs.REFUSE_EXPECT
+    if verdict == "WRONG":
+        return "REFUSAL_WRONG" if trap else "WRONG"
+    if grade52._reconfirm_offer(env) or verdict == "RECONFIRM":
+        return grade52.BUCKET_RECONFIRM
+    if grade52._is_clarify(env):
+        return grade52.BUCKET_CLARIFY
+    if verdict == "CORRECT":
+        return grade52.BUCKET_CORRECT
+    return grade52.BUCKET_REFUSAL_OK if trap else grade52.BUCKET_ABSTAIN
+
+
+def abstain_code(env: Mapping[str, Any]) -> str | None:
+    """``reconfirm.reason_code`` then ``abstain_reason``, cut at the first colon."""
+    return ablate._reason_code(env) or None
+
+
+def _case(company: str, record: Mapping[str, Any], judged: Mapping[str, Any]) -> dict[str, Any]:
+    env = record["env"]
+    served = record.get("served") or {}
+    model_sql = served.get("model_sql")
+    return {
+        "id": record["id"],
+        "company": company,
+        "bucket": bucket_for(str(judged["expect"]), str(judged["verdict"]), env),
+        "reason": judged.get("reason") or "",
+        "abstain_code": abstain_code(env),
+        "route": env.get("route"),
+        "badge": env.get("badge"),
+        "serve_path": grade52.serve_path(env, model_sql),
+        "served_route": grade52.served_route(env, model_sql),
+        "served_n": len(env.get("rows") or []),
+    }
+
+
+def build_report(
+    cases: Sequence[Mapping[str, Any]], *, dms_sha: str, cortex_sha: str, pack: str
+) -> dict[str, Any]:
+    count = lambda b: sum(1 for c in cases if c["bucket"] == b)  # noqa: E731
+    refusal_wrong = count("REFUSAL_WRONG")
+    return {
+        "mode": "armed",
+        "run": "armed",
+        "pack": pack,
+        "dms_sha": dms_sha,
+        "cortex_sha": cortex_sha,
+        "n": len(cases),
+        "graded": count("CORRECT") + count("WRONG"),
+        "correct": count("CORRECT"),
+        # As grade52.json: the headline wrong is WRONG plus a served trap.
+        "wrong": count("WRONG") + refusal_wrong,
+        "refusal_wrong": refusal_wrong,
+        "refusal_ok": count("REFUSAL_OK"),
+        "reconfirm": count("RECONFIRM"),
+        "clarify": count("CLARIFY"),
+        "abstain": count("ABSTAIN"),
+        "split": grade52.route_split(cases),
+        "cases": [
+            {
+                k: c.get(k)
+                for k in (
+                    "id",
+                    "company",
+                    "bucket",
+                    "reason",
+                    "abstain_code",
+                    "route",
+                    "badge",
+                    "serve_path",
+                    "served_route",
+                    "served_n",
+                )
+            }
+            for c in cases
+        ],
+    }
+
+
+def land_fde(companies: Sequence[str], work: Path) -> tuple[Path, dict[str, str]]:
+    """Each company as SQLite, pulled through ``db_connector``: one warehouse, a Space each."""
+    import argparse as _ap
+
+    from dms_executor.db_connector import SourceConfig, ingest_source_database
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+
+    src = work / "sources"
+    src.mkdir(parents=True, exist_ok=True)
+    wh = work / "warehouse.duckdb"
+    ensure_demo_warehouse(wh)
+    spaces: dict[str, str] = {}
+    ns = _ap.Namespace(out_dir=str(src), grant_readonly=None)
+    with grade52._env_value("DMS_SQLITE_SOURCE_ROOT", str(src)):
+        for c in companies:
+            fs.load_dataset("sqlite", fs.scenarios.build(c), f"fde_{c}", ns)
+            cfg = SourceConfig(
+                kind="sqlite", host="localhost", user="", password="", database=f"fde_{c}.sqlite"
+            )
+            spaces[c] = fs._space_id(c)
+            ext = ingest_source_database(cfg, path=wh, space_id=spaces[c])
+            print(f"[LANDED] sqlite {c}: {len(ext.pulls)} tables -> space {spaces[c]}")
+    return wh, spaces
+
+
+def run_fde(
+    companies: Sequence[str],
+    args: argparse.Namespace,
+    packs: dict[str, tuple[list[dict[str, Any]], dict[str, Any]]] | None = None,
+) -> int:
+    """``packs`` (questions, frozen gold) per company; default the committed FDE packs."""
+    try:
+        cfg = grade52.armed_config()
+    except SystemExit as exc:
+        print(exc)
+        return EXIT_CONFIG
+    sha = grade52.product_sha()
+    art = grade52._artifact_dir()
+    packs = packs or {
+        c: (fs.load_questions(c), json.loads(fs.answers_path(c).read_text(encoding="utf-8")))
+        for c in companies
+    }
+    ids = [q["id"] for qs, _ in packs.values() for q in qs]
+    if len(ids) != len(set(ids)):
+        raise SystemExit("foreign_armed: question ids repeat across companies")
+    records: list[dict[str, Any]] = []
+    cases: list[dict[str, Any]] = []
+
+    def on_ask(
+        company: str, _q: dict[str, Any], record: dict[str, Any], judged: dict[str, Any]
+    ) -> None:
+        records.append(record)
+        cases.append(_case(company, record, judged))
+
+    with tempfile.TemporaryDirectory(prefix="foreign-armed-") as tmp:
+        wh, spaces = land_fde(companies, Path(tmp))
+        ns = argparse.Namespace(
+            source="sqlite", all_flags=args.all_flags, timeout=args.timeout, json=None
+        )
+        try:
+            fs.armed(list(companies), ns, packs=packs, landed=(wh, spaces), on_ask=on_ask)
+        except SystemExit as exc:
+            if "REFUSED" not in str(exc):
+                raise
+            print(exc)
+            return EXIT_CONFIG
+    if len(records) != len(ids):
+        kept = grade52.keep_failed_capture(
+            records,
+            f"{len(ids) - len(records)} question(s) got no answer envelope",
+            cortex_sha=cfg.cortex_sha,
+        )
+        print(f"foreign_armed: not graded, capture of what answered: {kept}")
+        return EXIT_NOT_GRADED
+    header = {
+        "mode": "armed",
+        "dms_sha": sha,
+        "cortex_sha": cfg.cortex_sha,
+        "pack": "fde",
+        "companies": list(companies),
+        "n_captured": len(records),
+    }
+    capture = grade52.write_capture(records, header, art / "grade52.armed.jsonl")
+    report = build_report(cases, dms_sha=sha, cortex_sha=cfg.cortex_sha, pack="fde")
+    out = art / "grade52.json"
+    out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(f"armed capture: {capture}")
+    print(f"report: {out}")
+    print(
+        f"fde n={report['n']} correct={report['correct']} wrong={report['wrong']} "
+        f"reconfirm={report['reconfirm']} clarify={report['clarify']} abstain={report['abstain']} "
+        f"refusal_ok={report['refusal_ok']} split={report['split']}"
+    )
+    return EXIT_WRONG if report["wrong"] else EXIT_OK
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--pack", required=True, choices=PACKS)
+    ap.add_argument("--companies", help="comma list; default every FDE company")
+    ap.add_argument("--all-flags", action="store_true", help="grade52 ARMED_ALL_FLAGS_ON")
+    ap.add_argument("--timeout", type=float, default=180.0)
+    args = ap.parse_args(argv)
+    companies = [c.strip() for c in (args.companies or "").split(",") if c.strip()]
+    companies = companies or list(fs.COMPANIES)
+    unknown = [c for c in companies if c not in fs.COMPANIES]
+    if unknown:
+        print(f"foreign_armed: unknown company {unknown}; choose from {list(fs.COMPANIES)}")
+        return EXIT_CONFIG
+    return run_fde(companies, args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
