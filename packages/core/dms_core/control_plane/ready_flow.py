@@ -850,7 +850,10 @@ def default_questions_transport(body: dict[str, Any]) -> Any:
         CODE_BUSY,
         CODE_UNAUTHORIZED,
         CODE_UNREADABLE,
+        Egress,
         OvCallError,
+        Sends,
+        is_egress_denied,
         load_api_key,
         post_chat,
         reply_content,
@@ -868,6 +871,10 @@ def default_questions_transport(body: dict[str, Any]) -> Any:
     try:
         data = post_chat(
             body,
+            # Table and column names and types only. No cell values.
+            egress=Egress(
+                role=str(body.get("role") or ROLE_QUESTIONS), sends=frozenset({Sends.SCHEMA})
+            ),
             upstream_s=_QUESTIONS_UPSTREAM_S,
             default_wait_s=_QUESTIONS_WAIT_S,
             api_key=key,
@@ -880,6 +887,8 @@ def default_questions_transport(body: dict[str, Any]) -> Any:
             raise ReadyError("ov_busy", 503, retry_after_s=exc.retry_after_s) from None
         if exc.code == CODE_UNREADABLE:
             raise ReadyError("model_output_invalid") from None
+        if is_egress_denied(exc.code):
+            raise ReadyError(exc.code, 503) from None
         raise ReadyError("ov_unreachable", 503) from None
     return reply_content(data)
 

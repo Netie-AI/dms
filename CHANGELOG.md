@@ -8,6 +8,12 @@ Append-only. Never edited, only added to. Newest first.
 - **Fix.** All seven clarify-id sites (clarify, askback_specific, value_match, tie_projection, reply_hygiene, cube/offer, scenario_plan) mint with `dms_core.ids.mint_id("clr")`, which has no digits. The grant-askback proposal pointer is stamped after the envelope's PII scan.
 - **Tests (local, Windows).** New: a clarify id survives the last scan (200 cards); no module mints a hex clarify id; a pick posted with the id the client was shown runs (20 cards, through `/v1/chat/clarify/pick`); the proposal pointer survives a forced account-shaped uuid. `test_askback_pick_01`, `test_clarify_01`, `test_grant_askback_01`, `test_scenario_plan_01`: 73 passed. ruff clean.
 
+## 2026-12-02 - test(generality): the HEAD sha no longer trips the 999 decoy check
+
+- **Flake.** `test_offline_slice_scoreboard` asserted that "999" (the decoy stored answer) is absent from generality.md and generality.json. Both outputs stamp the full 40-hex HEAD sha, which holds "999" in about 1 run in 115 (CI run 46686503472, merge commit 7500ce4d...). That failed pytest shard 3 and the generality-offline job.
+- **Fix.** Test only. The sha is read from the json and removed from both texts before the decoy check, so a real decoy leak still fails it. The sha stamp itself stays checked.
+- **Tests (local, Windows).** `tests/test_generality.py`: 11 passed.
+
 ## 2026-12-02 - STAGE-DEADLINE-01 (part a): the ask deadline, not a call count, stops model calls
 
 - **Change.** `DMS_STAGE_BUDGET=1` (digit 1 only, default off), while the ask has a live deadline from `DMS_SCALE_BUDGET=1`, makes `insights_call_cap()` return its ceiling (4) and lets the deadline decide. A model leg does not start with less than `STAGE_MIN_LEG_S` (1 s) left; it is recorded as `budget_spent`. Off, without SCALE_BUDGET, or with `DMS_DEADLINE_ADAPTIVE`: the count cap, unchanged.
@@ -16,6 +22,15 @@ Append-only. Never edited, only added to. Newest first.
 - **Only `compute.py` changes**, because the cap readers in client.py, reconfirm.py and sql_loop.py are held by open PRs.
 - **Tests.** `tests/test_stage_deadline_01.py`. Through POST /v1/chat/ask with `DMS_INSIGHTS_CALL_CAP=1`: off, the customer reads the `insights_call_cap:1` gap after one POST; on, the ranked retry goes out (two POSTs, each waiting more than 8 s), and the cap is not the stated reason. Unit: the reconfirm suggestion runs on the flag after two calls and stays empty off. 34 passed with `test_insights_budget_01.py`.
 - **Not yet.** No cost budget: DMS has no per-call USD until the COST-STAMP baseline. Optional think leg and repair-only rungs are later STAGE-DEADLINE-01 parts. Not measured on the live stack.
+
+## 2026-12-02 - CLARIFY-OWNER-01: a clarify card and a reconfirm token answer only their principal (#654)
+
+- **Defect.** A `clarify_id` (`/v1/chat/clarify/pick`) and a reconfirm token (`/v1/chat/ask/confirm`) were bearer ids. The stores are process-global and keyed by id alone, so anyone holding one could pick or confirm, whoever they were. P2; P1 on a multi-company SSO install.
+- **Fix.** The SSO middleware binds `tenant_id:user_id` (`dms_core.request_owner`) next to the principal. `clarify._save` and `reconfirm._save_pending`, the only writers, stamp it. `peek_clarify`, `resolve_pick`, `peek_pending` and `take_pending` treat another owner's entry as unknown: the existing 404 `clarify_unknown` / `reconfirm_unknown`, and the card or token is not consumed. With SSO off nothing is bound, the owner is None, and nothing changes. The executor still does not import `dms_api`.
+- **Routing.** prd-agent intake: BUILD_NOW under dms#654; the reconfirm half also touches dms#369. The principal comes from #267/#634. The ledger row goes to D to number.
+- **Tests (local, Windows).** `tests/test_clarify_owner_01.py` (5): another user and another tenant get 404 while the owner's pick still returns 200 with its rows; an anonymous caller cannot see an owned card; a reconfirm token answers only its owner and is consumed only by the owner; SSO off keeps both bearer ids. Neighbours (askback pick, clarify, SSO auth, gov console, reconfirm): 58 passed. ruff clean.
+- **Not covered.** The grant-askback token store (`grant_askback._PENDING`) has the same shape and is not bound here.
+
 ## 2026-12-02 - MEASURE-ARMED-01 (part c): ablate dispatches the FDE pack (#638, #647)
 
 - **What.** Scripts and tests only. `ablate.py --packs fde` reads the 90 questions from every `tests/fde_scenarios/*/questions.yaml` (a repeated id refuses), checks them against the eval exclusion file like the 52, and runs each arm through `foreign_armed.py --pack fde` instead of grade52. The `ai-first` arm is a grade52 profile and is refused for `fde` before any run.
@@ -31,6 +46,16 @@ Append-only. Never edited, only added to. Newest first.
 - **AI_CLARIFY / SCALE_MISS.** Under the flag the probed ask-back is the one ask-back; `clarify_before_sql` stays off while SCALE-MISS generates first.
 - **Tests (local, Windows).** `tests/test_askback_diff_01.py` (10). Neighbours (askback pick/gate, bird askback specific, clarify, scale_miss, forecast intent): 87 passed. `test_deadline_askback_01::test_flag_off_deadline_envelope_matches_the_parent_exit` fails locally on this branch and on its base 2deffab3 alike (3 s deadline on this laptop); CI decides it. ruff clean, rule_inventory 165.
 - **Not verified.** No live run. Readings come from the model only; the union with clarify and sql_vote readings and a model-written "what differs" sentence are follow-ups.
+
+## 2026-12-02 - LEARN-PICKS-01: a confirmed pick becomes Space context, never an answer on its own (#652, F-TBD-67)
+
+- **Flags.** `DMS_PICK_MEMORY` and `DMS_VQ_SKELETON`, digit 1 only, default off. Flag off is unchanged.
+- **Keep the pick (`DMS_PICK_MEMORY`).** A reading the user picked on `/v1/chat/clarify/pick` that ran is kept for that Space only (no Space, no memory). It is stored in two places. (1) The verified-question store, provenance `pick_confirmed`, stored like a proposal so a steward's row is kept. It is never replayed, and it is a few-shot example only while the flag is on. (2) An ontology proposal through the real proposal store (`onto_data.store_proposal`, status `proposed`, never served) when the reading is one aggregate over one table. It is a measure carrying the chosen meaning, the filter and a literal-masked SQL skeleton, for a steward to confirm (dms#283). Other readings are not filed, and the stamp says `pick_memory:definition_not_filed`.
+- **Use the pick.** On a later ask of the same question in the same Space, the probed reading whose SQL matches the remembered pick is served instead of asking again. The model wrote it this turn, it ran this turn, it passes `validated_sql_reason`, and it must return values (rule 12). It is L2_VALIDATED, never certified, and the text names the pick. Any other Space, or no match, still asks.
+- **Both exclusions.** `skills_quarantine` filters every store read and write. The #716 eval-question exclusion applies to pick rows on write and read whether or not `DMS_FEEDBACK_LEARN` is on. A named hash file that cannot be used drops every pick row and refuses every pick write.
+- **Skeleton ranking (`DMS_VQ_SKELETON`).** Few-shot ranking masks each stored question's own table names, column names and literals, so an example is chosen for its shape. Only the stored side is masked: masking the asked question would add a question-text rule site.
+- **Tests (local, Windows).** `tests/test_learn_picks_01.py` (11), including the end-to-end pick through the route followed by the repeat ask served from memory. ruff clean, rule_inventory 165.
+- **Not verified.** No live run. The held-out score (120 learn / 52 held-out, DMS_EVAL_QUESTION_HASHES_FILE = the 52) runs through `ablate.py`, which already refuses without the hash file; it was not run here. A model-written definition (role reason) is a follow-up; v1 stores the reading text the model already wrote.
 
 ## 2026-12-02 - MEASURE-ARMED-01 (part b): FDE pack on the armed path (#638, #647)
 

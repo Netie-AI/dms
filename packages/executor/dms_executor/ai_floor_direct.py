@@ -33,10 +33,13 @@ from dms_core.ov_chat import (
     CODE_KEY_MISSING,
     CODE_UNAUTHORIZED,
     CODE_URL_MISSING,
+    Egress,
     OvBusy,
     OvCallError,
+    Sends,
     busy_reason,
     is_busy_reason,
+    is_egress_denied,
     retry_after_seconds,
 )
 
@@ -58,6 +61,9 @@ _OV_STOP = frozenset(
 )
 SAMPLE_VALUES = 3
 MAX_OUT_TOKENS = 1500
+#: EGRESS-GATE-01: what the floor sends. The question, the schema with a few
+#: sample values per column, and the rows of earlier attempts. Raw today (#272).
+SENDS = frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS})
 
 
 def enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -337,7 +343,12 @@ def ov_chat(role: str, messages: list[dict[str, str]], *, timeout: float) -> dic
     from dms_core.ov_chat import post_chat
 
     body = {"role": role, "messages": messages, "max_tokens": MAX_OUT_TOKENS, "temperature": 0}
-    reply = post_chat(body, upstream_s=timeout, default_base=DEFAULT_OV_URL)
+    reply = post_chat(
+        body,
+        egress=Egress(role=role, sends=SENDS),
+        upstream_s=timeout,
+        default_base=DEFAULT_OV_URL,
+    )
     if not isinstance(reply, dict):
         raise ValueError("model_reply_not_an_object")
     return reply
@@ -480,7 +491,11 @@ def run_direct(
         except OvCallError as exc:
             rec["call_ms"] = round((time.perf_counter() - t) * 1000, 1)
             rec["error"] = f"model_http_{exc.status}" if exc.status else exc.code
-            if exc.status in (400, 401, 402, 403, 422) or exc.code in _OV_STOP:
+            if (
+                exc.status in (400, 401, 402, 403, 422)
+                or exc.code in _OV_STOP
+                or is_egress_denied(exc.code)
+            ):
                 rec["stop"] = True
                 break
             continue

@@ -514,14 +514,24 @@ def default_transport(body: dict[str, Any]) -> Any:
     The bearer is an ov_ key. The code never carries the key. A busy
     OpenVault is ``ov_busy``, never ``ov_unreachable``.
     """
-    from dms_core.ov_chat import OvCallError, post_chat
+    from dms_core.ov_chat import Egress, OvCallError, Sends, post_chat
 
     url = endpoint_url()
     key = load_api_key()
     if not key:
         raise LinkCallError("ov_api_key_missing")
     try:
-        data = post_chat(body, upstream_s=60.0, api_key=key, url=url)
+        data = post_chat(
+            body,
+            # EGRESS-GATE-01: table and column names, and masked sample values.
+            egress=Egress(
+                role=str(body.get("role") or ROLE),
+                sends=frozenset({Sends.SCHEMA, Sends.SAMPLES}),
+            ),
+            upstream_s=60.0,
+            api_key=key,
+            url=url,
+        )
     except OvCallError as exc:
         raise LinkCallError(exc.code) from None
     if isinstance(data, dict) and isinstance(data.get("choices"), list) and data["choices"]:

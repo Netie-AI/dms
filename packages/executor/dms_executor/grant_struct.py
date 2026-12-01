@@ -38,6 +38,7 @@ String literals are values and stay untouched (rule 12).
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import string
@@ -308,7 +309,7 @@ def relation_gap(name: str, *, grantable: set[str], dialect: str | None) -> str 
     key = _grant_relation_key(name, dialect=dialect)
     if not key:
         return "sql_relation_unresolved"
-    if key in _grant_keys(set(grantable), dialect):
+    if key in _grant_keys(grantable, dialect):
         return None
     return "sql_relation_not_granted"
 
@@ -596,12 +597,24 @@ def _grant_relation_key(name: str, *, dialect: str | None) -> str | None:
     return _relation_key(names)
 
 
-def _grant_keys(grantable: set[str], dialect: str | None) -> set[str]:
-    """Exact keys. A dotted token is also the one-identifier table name."""
+def _grant_keys(grantable: set[str] | frozenset[str], dialect: str | None) -> frozenset[str]:
+    """Exact keys. A dotted token is also the one-identifier table name.
+
+    SCHEMA-SCALE-01 (#755): computed once per exact grant set and dialect.
+    ``relation_gap`` runs once per table in a schema context, and re-parsing
+    every grant for every table made one ask O(tables x grants): 746 s at
+    301 tables. The memo key is the whole grant set, so no Space reads keys
+    another grant set built.
+    """
+    return _grant_keys_for(frozenset(str(g) for g in grantable), dialect)
+
+
+@functools.lru_cache(maxsize=64)
+def _grant_keys_for(grantable: frozenset[str], dialect: str | None) -> frozenset[str]:
     keys: set[str] = set()
     found = _engine(dialect)
     if found is None:
-        return keys
+        return frozenset()
     _dialect_name, engine = found
     quote = str(engine.IDENTIFIER_START or '"')
     end = str(engine.IDENTIFIER_END or quote)
@@ -620,7 +633,7 @@ def _grant_keys(grantable: set[str], dialect: str | None) -> set[str]:
             quoted = _grant_relation_key(f"{quote}{one}{end}", dialect=dialect)
             if quoted:
                 keys.add(quoted)
-    return keys
+    return frozenset(keys)
 
 
 def _file_reader_types() -> tuple[type, ...]:
