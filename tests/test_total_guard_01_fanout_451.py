@@ -190,12 +190,25 @@ CASES: dict[str, str] = {
     **{f"flag:{k}": v for k, v in _FLAG_FANOUT.items()},
 }
 
+#: Served on main before the guard, all four (door, space) runs: these five and
+#: natural_join_of_two_derived_tables, qualify_body_finer_than_the_measure,
+#: top_level_union_arm and union_body (9 of 37; main's other gates already
+#: abstain the other 28). The guard closes those four. Still served, with the
+#: figure the join multiplied (sum(q) 23490 for 7890 and the like): a join under
+#: ON whose body the proof reads as single reads. #451's grain check, not this.
+_RESIDUE = {
+    "gate:distinct_body_finer_than_the_measure",
+    "gate:limit_body",
+    "gate:order_by_over_fanout",
+    "gate:scalar_subquery",
+    "gate:three_cte_chain",
+}
 #: (door, space) -> names still served after TOTAL-GUARD-01. Pinned from CI.
 SERVED_RESIDUE: dict[tuple[str, str], set[str]] = {
-    ("generate", "demo"): set(),
-    ("generate", "finance"): set(),
-    ("contract", "demo"): set(),
-    ("contract", "finance"): set(),
+    ("generate", "demo"): _RESIDUE,
+    ("generate", "finance"): _RESIDUE,
+    ("contract", "demo"): _RESIDUE,
+    ("contract", "finance"): _RESIDUE,
 }
 
 

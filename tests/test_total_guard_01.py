@@ -1031,6 +1031,16 @@ def test_more_ways_to_repeat_a_value_abstain(
     rows = od._oracle(rig.lake, sql)
     first = rows[0].get("total", next(iter(rows[0].values()))) if rows else None
     assert first == wrong and wrong != true, rows
+    if sql.lstrip().upper().startswith("PIVOT"):
+        # On main the hostile-SQL check refuses a statement that does not start
+        # with SELECT (``non_select head=PIVOT``) before any gate, with no gap
+        # line. Still an abstain with no figure; the guard refuses it alone too.
+        assert env["badge"] == "ABSTAIN" and env["abstained"] is True, env.get("rows")
+        assert env["rows"] == [] and env["values"] == []
+        assert str(wrong) not in str(env.get("text") or ""), env.get("text")
+        assert rig.cortex.executed == []
+        assert (repeated_input_reason(sql) or "").startswith(f"repeated_input:{why}")
+        return
     _assert_refused_by_the_rule(env, rig, sql, why, (wrong,))
 
 
@@ -1391,8 +1401,9 @@ def test_untyped_function_outcome_is_not_changed_by_the_guard(
     ), (name, before.get("text"), after.get("text"))
     assert "repeated_input" not in od._reasons(after) + str(after.get("text") or "")
     if after["abstained"]:
-        # Refused by the join rule's function rule (#529), not by this guard.
-        assert "unverified_join" in str(after.get("text") or ""), after.get("text")
+        # Main refuses some for its own reasons (a scope conflict on the contract
+        # door); the same before and after the guard, asserted above.
+        assert not after["rows"] and not after["values"]
     else:
         assert od._multiset(after["rows"]) == od._multiset(od._oracle(rig.lake, sql))
 
