@@ -17,6 +17,7 @@ from dms_api.app import create_app
 from dms_api.settings import get_settings
 from dms_core.create_generator import (
     GeneratorError,
+    allowed_from,
     bind_secret_store,
     default_cursor,
     default_transport,
@@ -2261,6 +2262,73 @@ def test_list_marker_is_not_a_figure() -> None:
     assert "unsupported_claim" not in issues("2. Revenue is $9.9M.", {"9876543"})
     assert "unsupported_claim" in issues("2. Revenue is $1.2M.", {"9900000"})
     assert "unsupported_claim" in issues("Total is 1.", {"1606773"})
+
+
+def test_figures_glued_to_chinese_text_trace() -> None:
+    def issues(body: str, allowed: set[str]) -> list[str]:
+        artifact = {
+            "kind": "app",
+            "title": "收入",
+            "parts": [{"id": "a", "title": "收入", "body": body}],
+        }
+        return judge_artifact(artifact, kind="app", brand={}, allowed_numbers=allowed)
+
+    assert "unsupported_claim" in issues("收入9999万元", {"1234"})
+    assert "unsupported_claim" not in issues("收入1234万元", {"1234"})
+    assert "unsupported_claim" not in issues("收入9999万元", {"99990000"})
+    assert "unsupported_claim" not in issues("营收约1.2亿元", {"123456789"})
+    assert "unsupported_claim" in issues("营收约1.2亿元", {"99990000"})
+    assert "unsupported_claim" not in issues("增长12.5%", {"0.125"})
+    assert "unsupported_claim" not in issues("增长12.5％", {"0.125"})
+    assert "unsupported_claim" in issues("增长13.5％", {"0.125"})
+    assert "unsupported_claim" not in issues("收入1,234万元，增长12.5％。", {"1234", "12.5"})
+    assert "unsupported_claim" in issues("收入1,234万元，增长99％。", {"1234", "12.5"})
+    # ASCII glue is unchanged: Q3, v2, and abc123 are names, not figures.
+    assert "unsupported_claim" not in issues("第Q3季度，v2版本，abc123。", set())
+    assert "unsupported_claim" not in issues("Q3 v2 abc123 12abc H1", set())
+    assert "unsupported_claim" in issues("Q3 is 7.", set())
+
+
+def test_rows_and_chart_labels_in_chinese_trace() -> None:
+    assert "1234" in allowed_from([{"note": "华东1234万元"}], {})
+    rows = [{"region": "华东", "amount": 1234}, {"region": "华南", "amount": 766}]
+
+    def art(label: str) -> dict[str, Any]:
+        chart = {"label": label, "rows": rows}
+        part = {"id": "s1", "title": "地区", "body": "地区分布。", "charts": [chart]}
+        return {"kind": "slides", "title": "地区", "parts": [part]}
+
+    real = judge_artifact(
+        art("华东1234万元"), kind="slides", brand={}, allowed_numbers={"1234", "766"}
+    )
+    assert "unsupported_claim" not in real
+    # 9999 is allowed for the prose, but the chart's own rows do not hold it.
+    invented = judge_artifact(
+        art("华东9999万元"), kind="slides", brand={}, allowed_numbers={"1234", "766", "9999"}
+    )
+    assert "unsupported_claim" in invented
+
+
+def test_chinese_share_claim_is_checked_per_sentence() -> None:
+    regions = [{"region": "华东区", "amount": 450}, {"region": "华南区", "amount": 550}]
+    channels = [{"channel": "线上渠道", "amount": 775}, {"channel": "门店渠道", "amount": 225}]
+
+    def art(body: str) -> dict[str, Any]:
+        charts = [{"label": "地区", "rows": regions}, {"label": "渠道", "rows": channels}]
+        part = {"id": "s1", "title": "结构", "body": body, "charts": charts}
+        return {"kind": "slides", "title": "结构", "parts": [part]}
+
+    allowed = {"450", "550", "775", "225", "12.5", "10"}
+    # The growth sentence names no chart, so 12.5% is not held to the region shares.
+    honest = judge_artifact(
+        art("华东区占比45%。整体增长12.5%。"), kind="slides", brand={}, allowed_numbers=allowed
+    )
+    assert "share_mismatch" not in honest
+    assert "unsupported_claim" not in honest
+    wrong = judge_artifact(
+        art("华东区占比10%。整体增长12.5%。"), kind="slides", brand={}, allowed_numbers=allowed
+    )
+    assert "share_mismatch" in wrong
 
 
 def test_difference_and_even_share_are_computed() -> None:
