@@ -308,12 +308,13 @@ def _schema_block(
     grantable: set[str],
     dialect: str,
 ) -> tuple[str, list[tuple[str, list[str]]], set[str]]:
+    from dms_executor.demo_warehouse import SERVING_DIALECT
     from dms_executor.schema_retry import _catalog_column_rows, _column_granted
 
     rows: list[tuple[str, str, str]] = []
     names: set[str] = set()
     for table, column, typ, _flag in _catalog_column_rows(warehouse):
-        if not _column_granted(table, column, grantable, dialect or "duckdb"):
+        if not _column_granted(table, column, grantable, dialect or SERVING_DIALECT):
             continue
         rows.append((table, column, typ))
         names.add(table)
