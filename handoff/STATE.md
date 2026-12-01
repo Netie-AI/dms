@@ -124,89 +124,80 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-01 19:03 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-01 20:02 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `98cbbc4c` feat(bench): Lane 1 model-in-isolation bench on the curated 52, with the product's own prompt (#501)
+main: `5bb59a8a` READY-07: AI sell profile for Studio ask (#660)
 
-open PRs: 34 (cap 60)
+open PRs: 31 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #704 | n | `322f0087` | tier:full | 2 ok, 5 running | FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules |
-| #703 | n | `0b8b3476` | - | 6 ok, 5 running | feat(verify): gate_cost raw control + per-flag ablation driver (AI-FLOOR-01, MEA |
-| #702 | n | `736cd518` | - | 8 ok, 3 running | fix(qualifier-ai): run the verifier's corrected SQL, skip the second generate |
+| #705 | n | `9f9db0ca` | - | 5 ok, 6 running | feat(onto): model drafts the ontology, steward confirms, model advises (ONTO-PRO |
+| #704 | n | `898ecf84` | tier:full | 2 ok, 5 running | FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules |
+| #703 | n | `72111cf7` | - | 8 ok, 3 running | feat(verify): gate_cost raw control + per-flag ablation driver (AI-FLOOR-01, MEA |
+| #702 | n | `736cd518` | - | 12 ok | fix(qualifier-ai): run the verifier's corrected SQL, skip the second generate |
 | #701 | n | `d37b4dfc` | - | 12 ok | fix(windows): Start-DMSStack runs on a machine without D:\Cortex or Docker |
-| #700 | n | `272b61cb` | - | 8 ok, 3 running | fix(ask): a served answer reads 166061, not 166061.0 |
+| #700 | n | `ea78587a` | - | 12 ok | fix(ask): a served answer reads 166061, not 166061.0 |
 | #691 | y | `68194f8e` | tier:full | 12 ok | DMS-CREATE-01: the draft judge traces figures in Chinese text |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
-| #688 | y | `7396a43e` | - | 12 ok | DMS-ML-01: flag-gated modelling studio |
-| #686 | n | `3d5d68ec` | - | 13 ok | DMS-CONNECT-03: Oracle, S3, Azure, and Salesforce connectors |
+| #688 | y | `404be085` | - | 10 ok, 2 FAIL | DMS-ML-01: flag-gated modelling studio |
+| #686 | n | `aa12441b` | - | 12 ok, 1 running | DMS-CONNECT-03: Oracle, S3, Azure, and Salesforce connectors |
 | #672 | y | `0c177d5b` | - | 12 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
-| #668 | y | `568d0ee9` | - | 12 ok | Generality harness: one scoreboard, recorded slice in CI |
+| #668 | y | `c58001d1` | - | 13 ok | Generality harness: one scoreboard, recorded slice in CI |
 | #665 | y | `58e9fcfc` | - | no checks | Accuracy levers on the AI floor, flags off |
-| #662 | n | `2c8aa1c2` | - | 4 ok, 7 running | BIG-SCHEMA-01: never send an empty schema |
-| #660 | y | `fd516fc0` | - | no checks | READY-07: AI sell profile for Studio ask |
-| #621 | y | `fec45062` | - | no checks | NL19-EXPLAIN-REPAIR: trace binder failures and repair within the call budget |
-| #613 | y | `579dbb7a` | - | 1 ok, 10 running | FDE-ONTO-LINKS-01: propose undeclared join links for steward confirmation |
-| #612 | y | `260a127d` | - | 14 ok, 1 running | FDE-EVAL-PACK-01: steward definitions, tie-aware gold, raw-LLM control |
-| #607 | n | `beea8590` | - | 9 ok, 1 FAIL, 1 running | FEAT-METRIC-CUBE-01: Governed metric cubes the model plans against |
-| #606 | y | `408d33e8` | - | no checks | UX-GRANT-DATA-01: ask back when a measure is outside the Space grant |
-| #604 | y | `b9c36920` | - | no checks | UX-FEEDBACK-01: Yes, Fix it, and Request review |
-| #603 | y | `a4c02ce9` | - | 11 ok | FEAT-PIPELINE-STEP-01: Python SDK, CLI, Airflow operators, dbt recipe, signed we |
+| #621 | y | `73673ad1` | - | 3 ok, 4 running | NL19-EXPLAIN-REPAIR: trace binder failures and repair within the call budget |
+| #613 | n | `ce9f3fa7` | - | 13 ok, 2 running | FDE-ONTO-LINKS-01: propose undeclared join links for steward confirmation |
+| #607 | n | `283402d9` | - | 11 ok, 1 running | FEAT-METRIC-CUBE-01: Governed metric cubes the model plans against |
+| #606 | y | `5149eff7` | - | no checks | UX-GRANT-DATA-01: ask back when a measure is outside the Space grant |
+| #604 | y | `a08c200e` | - | 7 ok, 4 running | UX-FEEDBACK-01: Yes, Fix it, and Request review |
+| #603 | y | `4164932c` | - | 10 ok, 1 running | FEAT-PIPELINE-STEP-01: Python SDK, CLI, Airflow operators, dbt recipe, signed we |
 | #601 | y | `f737c265` | - | no checks | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
-| #581 | n | `19c20366` | tier:fast | 11 ok, 1 FAIL | handoff: state refresh |
-| #542 | y | `6195feb3` | - | 11 ok | T5 install hardening: #388 env sentinel, #387 IPv4 + numeric-host guard, #377 at |
+| #581 | n | `6426ff24` | tier:fast | 12 ok | handoff: state refresh |
+| #542 | y | `8b9859c5` | - | 7 ok, 4 running | T5 install hardening: #388 env sentinel, #387 IPv4 + numeric-host guard, #377 at |
 | #539 | y | `0b292401` | - | no checks | Answer fidelity: FIG-FIDELITY-01 (#508) E14, BIRD-ALLOWLIST-01 (#304) preflight, |
 | #532 | y | `1fdc548b` | - | 5 ok, 2 FAIL | T1 track, do not merge: epic #178 answer-path P0s (#531, #527, #524, #528, #523, |
-| #510 | y | `10f9761a` | - | 10 ok | IPHONE-PWA-01 to 05: installable iPhone app, one-handed use, one-row composer, p |
-| #489 | y | `e7cc7cd2` | - | no checks | feat(ui): ACT-03 governed actions on AmendPage - receipt never says Applied with |
+| #510 | y | `2242f8fd` | - | 9 ok, 2 running | IPHONE-PWA-01 to 05: installable iPhone app, one-handed use, one-row composer, p |
+| #489 | y | `49022885` | - | 11 ok, 1 FAIL | feat(ui): ACT-03 governed actions on AmendPage - receipt never says Applied with |
 | #454 | y | `e63cd84f` | tier:full | 3 ok | fix(executor): one grant function, one parser: one read-only SELECT, every table |
 | #451 | n | `e0b425dd` | tier:full | no checks | fix(executor): hold L2 until the grant and lake-read grain checks pass on every  |
-| #444 | y | `e246cbba` | tier:full | 3 ok | INTENT-SPEC-01: check writer SQL against a second-route spec (supersedes #409) |
 | #435 | y | `3902002a` | tier:full | 3 ok | GOLD-LEAK-01: stop serving answers from the scoring fixture |
 | #422 | y | `af271892` | tier:full | 3 ok | GRANT-KEY-01: key grants by source + table |
-| #397 | y | `d1ae1b6d` | tier:full | 9 ok, 3 FAIL | RUNID-SURFACE-01: surface SQL submit run_id on ask envelopes |
+| #397 | y | `b7ff0fd2` | tier:full | 8 ok, 3 running | RUNID-SURFACE-01: surface SQL submit run_id on ask envelopes |
 
 ### Netie-AI/Cortex
 
-main: `7d6945b4` FDE-CORTEX-SPACE-CATALOG-01: chooser reads the Space catalog (#494)
+main: `4206db90` chore(deps-dev): bump @babel/runtime from 8.0.8 to 8.1.3 in /demo/dms-ui (#487)
 
-open PRs: 9 (cap 60)
+open PRs: 5 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #488 | n | `4327dcc5` | - | 5 ok, 1 FAIL | chore(deps): bump duckdb from 1.5.5 to 2.0.1 |
-| #487 | n | `71a645bc` | - | 6 ok | chore(deps-dev): bump @babel/runtime from 8.0.8 to 8.1.3 in /demo/dms-ui |
-| #486 | n | `f365a522` | - | 6 ok | chore(deps-dev): bump @babel/core from 8.0.9 to 8.1.3 in /demo/dms-ui |
-| #480 | y | `c465d835` | - | 5 ok, 1 FAIL | T2 Cortex security: gate ungated routes (#263), workflow reads (#368), redact ro |
-| #476 | n | `06a86599` | - | 5 ok, 1 FAIL | chore(deps-dev): bump @playwright/test from 1.64.1 to 1.65.1 in /demo/dms-ui |
-| #475 | n | `9e8e0475` | - | 5 ok, 1 FAIL | chore(deps): bump next from 16.4.3 to 16.4.6 in /demo/dms-ui |
-| #472 | y | `b9f1f939` | - | 5 ok, 1 FAIL | docs(findings): DMS iPhone PWA, fixed phone button covered the demo banner |
-| #471 | n | `741b408c` | - | 6 ok | chore(deps): bump setuptools from 83.0.0 to 84.2.1 |
-| #393 | y | `8163389f` | - | 5 ok, 1 FAIL | chore(deps): bump multidict from 6.9.1 to 7.1.0 |
+| #486 | n | `22f9f9e3` | - | 6 ok | chore(deps-dev): bump @babel/core from 8.0.9 to 8.1.4 in /demo/dms-ui |
+| #480 | y | `c465d835` | - | 6 ok | T2 Cortex security: gate ungated routes (#263), workflow reads (#368), redact ro |
+| #476 | n | `e82b3fb3` | - | 6 ok | chore(deps-dev): bump @playwright/test from 1.64.1 to 1.65.1 in /demo/dms-ui |
+| #475 | n | `08871811` | - | 6 ok | chore(deps): bump next from 16.4.3 to 16.4.6 in /demo/dms-ui |
+| #472 | n | `01cb6804` | - | 6 ok | docs(findings): DMS iPhone PWA, fixed phone button covered the demo banner |
 
 ### Netie-AI/OpenVault
 
-main: `e0eb858b` fix(vault): refuse an app grant whose label cannot be issued (#174)
+main: `8b746fd8` fix(web): let the localhost console save keys and issue the Cortex key (#200)
 
-open PRs: 13 (cap 60)
+open PRs: 11 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #207 | y | `a45302c6` | tier:full | 12 ok | feat(web): phone layout, six page groups, tighter pages (Refs #123) |
+| #207 | y | `ec35cdad` | tier:full | 12 ok | feat(web): phone layout, six page groups, tighter pages (Refs #123) |
 | #206 | y | `482ff6d9` | tier:full | 12 ok | feat(web): plain words and sound button logic on every console page (Refs #114) |
 | #205 | y | `986c3627` | tier:full | 12 ok | fix(web): one-time console sign-in in a same-origin header (Refs #123) |
-| #204 | y | `0368e37f` | - | 12 ok | OV: localhost console reads, precheck, seed and lock without the admin token (st |
+| #204 | y | `668ae450` | - | 12 ok | OV: localhost console reads, precheck, seed and lock without the admin token (st |
 | #203 | y | `a53c4d4a` | tier:full | 12 ok | OV: plain-language console, every page checked against a live test stack (Refs # |
 | #202 | n | `04f4a956` | tier:fast | 12 ok | OV: redesign the Free keys tab around status and two steps (Refs #60) |
-| #200 | y | `f61158d0` | tier:full | 12 ok | OV: localhost console saves keys and issues the Cortex key without pasting the a |
 | #199 | y | `e85cd980` | - | no checks | feat(vault): tenant seats behind OV_SEAT_PLANE |
 | #196 | y | `952ecc3d` | tier:full | 12 ok | feat(guard): require credential on every GET outside an allowlist (READY-02) |
-| #173 | y | `69511480` | - | 12 ok | feat(freeroute): wire the Anthropic adapter as an opt-in tier (F110) |
+| #173 | y | `eebb3396` | - | 6 ok, 6 running | feat(freeroute): wire the Anthropic adapter as an opt-in tier (F110) |
 | #171 | y | `c5619981` | - | 3 ok, 1 FAIL | DRAFT (founder decision): superapp planner |
-| #170 | y | `db204768` | tier:full | 0 ok, 6 running | OV: site passwords and TOTP seeds are secrets, not LLM hops (F38, F39) |
 | #99 | y | `20edcf1d` | tier:full | 12 ok | Fork OmniRoute and Openship into OpenVault as FreeRoute and FreeBuild (DR-0018) |
 
 <!-- MACHINE:END -->
