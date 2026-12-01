@@ -294,19 +294,49 @@ def specific_askback(
         env["askback_specific"] = "closed"
         env["generate_legs"] = legs
         return env
-    from dms_executor import askback_diff
+    from dms_executor import askback_diff, pick_memory
 
-    contrast = askback_diff.agreement(runnable) if askback_diff.diff_enabled() else None
-    if contrast == askback_diff.AGREE:
-        served = _serve_agreed(
+    warehouse_now = getattr(turn, "warehouse", None)
+    remembered = pick_memory.remembered_reading(
+        question,
+        runnable,
+        space_id=space_id,
+        warehouse=warehouse_now if isinstance(warehouse_now, Path) else None,
+    )
+    if remembered is not None:
+        served = _serve_reading(
             question,
-            runnable,
+            remembered,
             turn=turn,
             space_id=space_id,
             session_id=session_id,
             as_of=as_of,
+            answer_id="ans_askback_remembered",
+            text=pick_memory.remembered_text(str(remembered["text"])),
+            assumptions=["pick_memory:remembered", f"reading: {remembered['text']}"],
         )
         if served is not None:
+            served["pick_memory"] = "remembered"
+            served["generate_legs"] = legs
+            return served
+    contrast = askback_diff.agreement(runnable) if askback_diff.diff_enabled() else None
+    if contrast == askback_diff.AGREE:
+        served = _serve_reading(
+            question,
+            runnable[0],
+            turn=turn,
+            space_id=space_id,
+            session_id=session_id,
+            as_of=as_of,
+            answer_id="ans_askback_agreed",
+            text=_AGREED_TEXT,
+            assumptions=[
+                "askback_diff:agree",
+                *[f"reading: {item['text']}" for item in runnable],
+            ],
+        )
+        if served is not None:
+            served["askback_diff"] = askback_diff.AGREE
             served["generate_legs"] = legs
             return served
     texts = [str(item["text"]) for item in runnable]
@@ -373,26 +403,29 @@ _DIFFER_TEXT = "These readings give different results. "
 _AGREED_TEXT = "The readings I considered all return this same result."
 
 
-def _serve_agreed(
+def _serve_reading(
     question: str,
-    runnable: list[dict[str, Any]],
+    first: dict[str, Any],
     *,
     turn: Any,
     space_id: str | None,
     session_id: str | None,
     as_of: str,
+    answer_id: str,
+    text: str,
+    assumptions: list[str],
 ) -> dict[str, Any] | None:
-    """ASKBACK-DIFF-01: readings that agree are one answer, served through the gate.
+    """One probed reading served through the gate, never certified.
 
-    None (the caller shows the card) when the pre-execute gate refuses it.
+    ASKBACK-DIFF-01 (readings agree) and LEARN-PICKS-01 (the Space's
+    remembered pick). None, so the caller shows the card, when the
+    pre-execute gate refuses it.
     """
-    from dms_executor import askback_diff
     from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
     from dms_executor.generative_ask import validated_sql_reason
 
     warehouse = getattr(turn, "warehouse", None)
     grantable = {str(name) for name in (getattr(turn, "grantable", None) or ()) if str(name)}
-    first = runnable[0]
     sql = str(first["sql"])
     try:
         refused = validated_sql_reason(
@@ -405,13 +438,13 @@ def _serve_agreed(
     if refused:
         return None
     env = build_answer_envelope(
-        answer_id="ans_askback_agreed",
-        text=_AGREED_TEXT,
+        answer_id=answer_id,
+        text=text,
         badge="L2_VALIDATED",
         abstained=False,
         rows=list(first.get("rows") or []),
         sql_used=sql,
-        assumptions=["askback_diff:agree", *[f"reading: {item['text']}" for item in runnable]],
+        assumptions=assumptions,
         as_of=as_of,
         space_id=space_id,
         session_id=session_id,
@@ -420,7 +453,6 @@ def _serve_agreed(
         question=question,
     )
     assert_envelope_valid(env)
-    env["askback_diff"] = askback_diff.AGREE
     return env
 
 

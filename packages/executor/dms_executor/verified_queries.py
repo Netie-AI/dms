@@ -78,8 +78,15 @@ _FEEDBACK_PROVENANCE = frozenset(
 )
 # Filed from a grant ask-back. A proposal, never an answer to replay.
 PROVENANCE_GRANT_PROPOSAL = "grant_askback_proposed"
+# LEARN-PICKS-01: a reading the user picked. Context only, never replayed.
+PROVENANCE_PICK = "pick_confirmed"
 _NOT_REPLAYED = frozenset(
-    {PROVENANCE_STEWARD_ADJUSTED, PROVENANCE_CREATE_ACCEPT, PROVENANCE_GRANT_PROPOSAL}
+    {
+        PROVENANCE_STEWARD_ADJUSTED,
+        PROVENANCE_CREATE_ACCEPT,
+        PROVENANCE_GRANT_PROPOSAL,
+        PROVENANCE_PICK,
+    }
     | _FEEDBACK_PROVENANCE
 )
 # ponytail: fixed preview size. Upgrade: the ask page size, still read-only.
@@ -537,9 +544,14 @@ def _rank_examples(
 ) -> list[dict[str, Any]]:
     if not rows:
         return []
+    from dms_executor.pick_memory import masked_stored_text, skeleton_enabled
+
+    docs = [str(row.get("question") or "") for row in rows]
+    if skeleton_enabled():
+        docs = [masked_stored_text(doc, str(row.get("sql") or "")) for doc, row in zip(docs, rows)]
     ranked = rank_texts(
         question,
-        [str(row.get("question") or "") for row in rows],
+        docs,
         embedder,
         limit=_EXAMPLE_LIMIT,
         floor=0.0,
@@ -560,6 +572,11 @@ def _example_ok(row: dict[str, Any], allowed: set[str], dialect: str | None) -> 
     # A grant proposal is not a few-shot. Steward edits stay examples.
     if row.get("provenance") == PROVENANCE_GRANT_PROPOSAL:
         return False
+    if row.get("provenance") == PROVENANCE_PICK:
+        from dms_executor.pick_memory import pick_memory_enabled
+
+        if not pick_memory_enabled():
+            return False
     sql_text = str(row.get("sql") or "")
     if _sql_outside_space(sql_text, allowed):
         return False
@@ -635,6 +652,7 @@ def retrieve_verified_examples(
         )
         if feedback_only:
             rows = [row for row in rows if row.get("provenance") in _FEEDBACK_PROVENANCE]
+        rows = _pick_rows_kept(rows)
     except Exception as exc:
         from dms_executor.lake_registry import SERVING_ERRORS
 
@@ -886,6 +904,62 @@ def save_proposed_example(
         actor=actor,
         proposal=True,
     )
+
+
+def _pick_rows_kept(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pick rows pass the #716 eval exclusion even with DMS_FEEDBACK_LEARN off."""
+    picks = [row for row in rows if row.get("provenance") == PROVENANCE_PICK]
+    if not picks:
+        return rows
+    from dms_executor.pick_memory import eval_kept
+
+    kept = {id(row) for row in eval_kept(picks)}
+    return [row for row in rows if row.get("provenance") != PROVENANCE_PICK or id(row) in kept]
+
+
+def save_pick_example(
+    *,
+    question: str,
+    sql: str,
+    space_id: str,
+    warehouse: Path | None,
+    dialect: str | None,
+) -> dict[str, Any] | None:
+    """Store a picked reading that ran. The pick's SQL already passed the gate.
+
+    Stored like a proposal, so a steward's row for the same question is kept.
+    """
+    if any(
+        row.get("sql") == (sql or "").strip()
+        for row in pick_rows(question, space_id=space_id, warehouse=warehouse)
+    ):
+        return None
+    return _save_example(
+        question=question,
+        sql=sql,
+        space_id=space_id,
+        warehouse=warehouse,
+        grantable=set(),
+        dialect=dialect,
+        provenance=PROVENANCE_PICK,
+        actor="pick-memory",
+        proposal=True,
+    )
+
+
+def pick_rows(question: str, *, space_id: str, warehouse: Path | None) -> list[dict[str, Any]]:
+    """The Space's live pick rows for this question, after both exclusions."""
+    db = warehouse or warehouse_path()
+    rows = [
+        row
+        for row in _rows_for_space(db, scope_key(space_id))
+        if row.get("provenance") == PROVENANCE_PICK
+        and not row.get("revoked_at")
+        and _hit(question, row)
+    ]
+    from dms_executor.pick_memory import eval_kept
+
+    return eval_kept(rows)
 
 
 def _hit(question: str, row: dict[str, Any]) -> bool:
