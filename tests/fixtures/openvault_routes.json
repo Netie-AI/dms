@@ -1,0 +1,22 @@
+{
+  "source": "Netie-AI/OpenVault",
+  "commit": "1139743e4ee4fe6685158414972a26c6520ae0c8",
+  "read_on": "2026-12-02",
+  "how": "git grep of @app.<method>(\"...\") and @router.<method>(\"...\") under OpenMW/openmw/openvault at the commit above. No router has a prefix. Only routes DMS calls are vendored, plus the only budget routes OpenVault has.",
+  "routes": [
+    "GET /api/freeroute/onboard",
+    "GET /api/freeroute/status",
+    "GET /api/keys",
+    "GET /api/keys/{key_id}/secret",
+    "GET /api/ship/budget",
+    "PUT /api/ship/budget",
+    "GET /api/tool/register",
+    "POST /keys/intermediate",
+    "POST /keys/services",
+    "POST /v1/chat/completions"
+  ],
+  "absent": {
+    "/v1/tenants/{tenant}/budget": "No route at 1139743e or ceab7c77. DMS budget probe (cortex_client/harness_budget.py) calls it. F-TBD-73, founder F23.",
+    "/v1/web-insight": "No route at 1139743e or ceab7c77. DMS web insight skill (dms_core/skills/web_insight.py) calls it. Unrouted finding."
+  }
+}
