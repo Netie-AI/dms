@@ -89,6 +89,59 @@ describe("Chat reconfirm card", () => {
     expect(html).not.toContain("Ask the steward for access");
   });
 
+  it("shows a grant ask-back on the one access card and no result figure", () => {
+    const text = "Sales by month needs sales.amount from erp, which this Space can't see yet.";
+    const html = markup({
+      ...envelope(null),
+      text,
+      rows: [],
+      access_needed: {
+        table: "sales",
+        granted_in_spaces: [],
+        can_request: false,
+        kind: "grant",
+        column: "amount",
+        source: "erp",
+        measure: "Sales by month",
+        formula: "SUM(sales.amount)",
+        sql_preview: "SELECT SUM(sales.amount) AS value FROM sales",
+        candidates: [
+          {
+            id: "sales.amount",
+            kind: "column",
+            name: "amount",
+            table: "sales",
+            column: "amount",
+            source: "erp",
+            granted: false,
+            can_grant: true,
+          },
+          {
+            id: "ledger.net_total",
+            kind: "column",
+            name: "net_total",
+            table: "ledger",
+            column: "net_total",
+            source: "this Space",
+            granted: true,
+            can_grant: false,
+          },
+        ],
+        token: "gakexample",
+      },
+    });
+    expect(html.match(/data-testid="access-card"/g)).toHaveLength(1);
+    expect(html).not.toContain("grant-askback-card");
+    expect(html).toContain("sales.amount from erp is not shared with this Space.");
+    expect(html).toContain('data-testid="access-allow-sales.amount"');
+    expect(html).toContain('data-testid="access-pick-ledger.net_total"');
+    expect(html).not.toContain('data-testid="access-pick-sales.amount"');
+    expect(html).not.toContain('data-testid="access-allow-ledger.net_total"');
+    expect(html).toContain("SUM(sales.amount)");
+    expect(html).not.toContain("Ask the steward for access");
+    expect(html).not.toContain("12345");
+  });
+
   it("hides the card when the offer has no suggestion and no definition", () => {
     const html = markup(
       envelope({
