@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { SqlSourcePanel } from "@/components/SqlSourcePanel";
 import { CreateDocsPanel, seedsFromMessages } from "@/components/studio/CreateDocsPanel";
+import { CatalogPanel } from "@/components/studio/CatalogPanel";
 import { GovConsole } from "@/components/studio/GovConsole";
 import { ReadyGuide } from "@/components/studio/ReadyGuide";
 import { ChatTurn } from "@/components/studio/ChatTurn";
@@ -360,6 +361,7 @@ export function StudioPage() {
       <CreateAppPanel spaceId={activeSpaceId} />
       <SkillsGate />
       <GovConsole />
+      <CatalogPanel />
 
       <button
         type="button"

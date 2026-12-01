@@ -31,6 +31,7 @@ from dms_api.routes import (
     amend,
     audit,
     auth_sso,
+    catalog,
     chat,
     connect,
     features,
@@ -292,6 +293,8 @@ def create_app() -> FastAPI:
         app.include_router(studio_knowledge.router)
     if space_bench.enabled():
         app.include_router(space_bench.router)
+    if catalog.enabled():
+        app.include_router(catalog.router)
     if sign_enabled():
         from dms_api.routes import sign as sign_routes
 
