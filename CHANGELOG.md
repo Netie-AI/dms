@@ -9,6 +9,41 @@ Append-only. Never edited, only added to. Newest first.
 - **Tests.** `tests/test_judge_fixed_sql_01.py` through `_submit_validated`, asserted on the envelope: the fix is served with every tied row and no generate call; a fix that reads an ungranted table never runs; a fix the second verdict rejects is not served; no fix falls back to the generator. The first fails on the old code. The 33 existing qualifier tests pass.
 - **Live (laptop, Claude Opus via OpenVault role `reason`).** On the tie-dropping SQL the verifier wrote the fix in 9.5 s and approved it in 6.1 s; the served SQL returns every tied SKU and excludes empty SKUs.
 
+## 2026-12-01 - ANSWER-NUMBER-TEXT-01: a served answer reads 166061, not 166061.0
+
+- **Bug.** Generated-SQL answers printed raw floats in the text: `sales_volume_kg=166061.0` and `700638.4700000001`. In the chat UI the figure link split at the decimal point (`166061` / `.0`). Seen live on the laptop stack.
+- **Fix.** `_l2_envelope` formats each row value for the text only: a whole number drops `.0`, a value of 1 or more keeps 2 decimals, a smaller one keeps 4 significant digits. Rounding moves a figure by at most 0.005, inside the E4 cite tolerance (0.011), so the text still matches the rows. The rows keep the raw values.
+- **Tests.** `tests/test_answer_number_text_01.py` on the served envelope: the text reads clean figures and is served, not abstained; the rows keep raw values. 2 of 3 fail on the old code.
+## 2026-11-28 - READY-07: provider tool call, not stub query_sql
+
+- **Fix round 2026-11-30.** Merged onto main's `run_floor`: the profile is now that harness with OpenVault as the compute, and the copied fallback loop and the `schema_for_ask` hook are gone (`DMS_BIG_SCHEMA` picks tables inside the floor). The OpenVault body declares the `execute_sql` tool with `tool_choice` auto, so a live model can call it; a bare SELECT in the content still reaches the floor. Each call keeps inside the floor's time slice. An ask-back that states a figure no query backs is not served (E9). Pre-execution prose is not put in front of the executed answer. The Playwright config moved to `playwright.sell-profile.config.ts` because main's Studio walk owns `playwright.sell.config.ts`.
+- **Root cause.** Flag-on `/ask` called `_insights_compute_seam` (`packages/executor/dms_executor/__init__.py`, the sell-profile compute lambda) and read only `payload["query_sql"]` (`generative_ask.query_sql_from_payload`, used from `sell_profile._harness`). `grade52` `_Stub.compute_insights` (`scripts/verify/grade52.py`) returns recorded insights with no `query_sql`, so all 52 reconfirmed.
+- **Path.** `DMS_SELL_PROFILE=1` now asks OpenVault `POST /v1/chat/completions` and runs the `execute_sql` tool argument through `run_floor` when that module imports, else the same floor loop. A bare insights `query_sql` is ignored. No `ov_` key and no fixture is a miss, not a figure.
+- **Fixture.** `tests/fixtures/sell_profile/provider_demo.json` is a recorded provider response. `tests/test_sell_profile_provider_01.py` answers the 3 demo-warehouse questions from SQL executed on the warehouse. No live key. Stub 52 at `f7f3dac`: off correct=43 wrong=0 reconfirm=5 ai=0 rule=43; on correct=0 wrong=0 reconfirm=52 ai=0 rule=0. WRONG stays 0.
+
+## 2026-11-28 - READY-07: Studio sell profile
+
+- **Flag.** `DMS_SELL_PROFILE` default off, digit 1 only. On, Studio `/ask` skips the rule lanes and asks the model to plan, pick tables, write read-only SQL, check, and answer. Self-repair and OpenVault escalation use the existing route hint. A clarify block is a question plus options.
+- **UI.** The card leads with the answer, then a chart from the result shape, with See SQL, See rows, and How I checked. Steps stream on the ask SSE with a breathing dot, elapsed time, and a short land animation. `prefers-reduced-motion` turns the motion off.
+- **Stub 52.** `grade52 --main` at `0294d87`. Off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. On: correct=0 wrong=0 reconfirm=52 ai=0 rule=0. The stub insights have no `query_sql`, so nothing is served. WRONG stays 0. Not PASS.
+- **Rebase.** Calls `run_floor` when that module is present, and `big_schema.schema_for_ask` when that module is present. Neither file is edited here.
+## 2026-11-30 - BIG-SCHEMA-01: index reads on its own connection
+
+- **Index.** The schema index reads on a serving lease from the lake registry, as before. A raw read-only connection beside the lake made DuckDB refuse an ingest's read-write open (`different configuration`) instead of letting it wait. The CI `No open result set` came from test teardown: `close_lakes` zeroed the lease count while an index thread from the last test still held a lease, so the parent closed under the next test's cursor. The fixture now stops index builds around `close_lakes`.
+- **Lease.** A serving `fetchone`, and an `EXPLAIN` that is not fetched, do not hold a lock across the next cursor. Tests stop the index before they drop the parent.
+- **Check.** `test_second_serving_cursor_returns_after_fetchone`, `test_index_read_lets_a_waiting_ingest_through`.
+
+## 2026-11-30 - BIG-SCHEMA-01: dialect name and measure-only prompts
+
+- **Dialect.** `prepare_sql` and `pushes_aggregation` default to `SERVING_DIALECT`. The package no longer carries a second `"duckdb"` literal.
+- **Measures.** A catalog with no column still sends its measures when they fit. The header-only SCHEMA is only when nothing is left to send. Space-scope asks keep `alpha_margin` and `beta_margin`.
+
+## 2026-11-28 - BIG-SCHEMA-01: schema budget follows the model window
+
+- **Flag.** `DMS_BIG_SCHEMA` is off unless the value is the digit 1. Off, the rule lane is unchanged. On, the model gets a retrieved schema slice, SQL runs in the database, and at most 200 rows come back.
+- **Empty schema.** The ranker's 480-token cap turned a fitted Harborline prompt into a header-only SCHEMA once table descriptions were appended (`schema_context.py` pack). The default ask now reruns at one eighth of the OpenVault context window, or 4000 when OpenVault has not named one, capped at 8000. Names, then key columns, are kept before a prompt can go to zero tables.
+- **Measured.** Harborline late/stock/region before: 6 tokens, recall 0. After: 1934/2230/2037 tokens, recall 1/1, 1/1, 2/2. 300-table ranker before: 2 tokens, recall 0/3. After: 1259 tokens, recall 3/3. Slice vs full catalog: 277 vs 15611. Stub 52 `--main` at `9ca11fe`, flag off and on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. Not PASS.
+- **Not behind the flag.** The no-empty pack runs with `DMS_BIG_SCHEMA` off. It changes only a prompt that used to be a header-only SCHEMA. On the 50-table Harborline lake (`seed_company.py --scale small`, connector descriptions added) main sent 6 tokens; the merge names tables at the default, 480, and 40 tokens. The AI floor keeps its 4000 budget. The direct floor sends its top table when one table is wider than the budget.
 ## 2026-12-01 - FDE-KIT-FIX-01: inspect and accuracy kits, kit.py runs the engagement kits
 
 - **Bug.** `kit.py survey|connect|scan|budget|upgrade` wrote "not registered" SKIPPED reports although each module was in the tree, and `kit.py list` said the same. `upgrade --phase verify` could never PASS because K9.10 (inspect) and K9.11 (held-out re-run) had no module to call.

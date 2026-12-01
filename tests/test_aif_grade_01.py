@@ -34,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from dms_executor.envelope import cell_text
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts" / "verify"))
@@ -453,7 +454,8 @@ def _text_names(rows: list[dict[str, Any]], text: str) -> None:
     assert text.startswith(f"Found {len(rows)} row(s).")
     for row in rows:
         for value in row.values():
-            assert str(_cell(value)) in text, (value, text)
+            # ANSWER-NUMBER-TEXT-01: the text shows 72, not 72.0.
+            assert cell_text(_cell(value)) in text, (value, text)
 
 
 def _line(out: str, head: str) -> str:
