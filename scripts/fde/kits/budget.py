@@ -887,7 +887,8 @@ def _projection(ctx: Ctx, view: dict[str, Any] | None) -> dict[str, Any]:
             SOURCE_USAGE,
         )
     cost = report.get("cost") if isinstance(report.get("cost"), dict) else {}
-    usd = _number(cost.get("usd"))
+    # The accuracy kit does not meter OpenVault. Its 0.0 is a placeholder, not a cost.
+    usd = None if cost.get("source") == "unmeasured" else _number(cost.get("usd"))
     metrics = report.get("metrics") if isinstance(report.get("metrics"), dict) else {}
     questions = _question_count(metrics)
     if usd is None or questions is None or questions <= 0:
