@@ -1006,6 +1006,77 @@ def envelope_from_verified_submit(
     return env
 
 
+def replay_join_reason(
+    sql_text: str,
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str] | None,
+) -> str | None:
+    """Rule 16 on a replayed statement: the generate door's ontology and join rule.
+
+    The Space ontology resolves as ``live_ask`` resolves it for the generate
+    door (the stored Space ontology, or ``Ontology.from_store`` under
+    ``use_ask_space`` with ``DMS_ONTO_FROM_DATA``, one view laid over the
+    derived base with ``DMS_ONTO_ONE_VIEW``), is measured on the lake now by
+    ``load_verified_ontology``, and ``space_ontology.unverified_join_reason``
+    decides. No ontology is zero verified links: one table passes, a join
+    refuses ``unverified_join:no_ontology``. A demo Space with no data ontology
+    is not gated, as on the generate door (F2). A store or lake that cannot be
+    read proves no join: ``unverified_join:check_unavailable``.
+    """
+    from dms_core.control_plane.onto_data import use_ask_space
+
+    from dms_executor.demo_grants import is_demo_space
+    from dms_executor.generative_ask import (
+        cached_verify_violations,
+        join_check_unavailable,
+        load_verified_ontology,
+    )
+    from dms_executor.ontology import (
+        Ontology,
+        onto_from_data_enabled,
+        onto_one_view_enabled,
+    )
+    from dms_executor.space_ontology import (
+        REASON_UNVERIFIED_JOIN,
+        load_space_ontology,
+        relation_columns,
+        unverified_join_reason,
+    )
+
+    lake = Path(warehouse) if warehouse is not None else warehouse_path()
+    unavailable = f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
+    try:
+        allowed = sorted(grantable if grantable is not None else _grantable(space_id, lake))
+        with use_ask_space(space_id):
+            one_view = onto_from_data_enabled() and onto_one_view_enabled()
+            data_onto = Ontology.from_store() if onto_from_data_enabled() and not one_view else None
+            space_onto = None
+            if data_onto is None and not is_demo_space(space_id):
+                space_onto = load_space_ontology(space_id)
+            if one_view:
+                data_onto = Ontology.from_store(base=space_onto)
+        onto = data_onto if data_onto is not None else space_onto
+        if onto is None:
+            if is_demo_space(space_id):
+                return None
+            empty = Ontology()
+            cols = relation_columns(empty, lake, allowed)
+            refused = unverified_join_reason(sql_text, empty, [], columns_of=cols)
+            return f"{REASON_UNVERIFIED_JOIN}:no_ontology" if refused else None
+        measured = load_verified_ontology(lake, onto)
+        if measured is None:
+            return unavailable
+        violations = cached_verify_violations(measured)
+        if violations is None:
+            return unavailable
+        cols = relation_columns(measured, lake, allowed)
+        return unverified_join_reason(sql_text, measured, violations, columns_of=cols)
+    except Exception as exc:  # noqa: BLE001 - a check that cannot finish proves no join
+        return join_check_unavailable(exc)
+
+
 def maybe_verified_ask(
     question: str,
     *,
@@ -1044,6 +1115,16 @@ def maybe_verified_ask(
         return None
     if submit is None or ledger_append is None:
         return None
+    # Rule 16 (salvage 2026-12-02 row 2b): a stored statement is not a verified
+    # link either. The join rule the generate door runs decides again at every
+    # replay, so a link revoked or never declared cannot serve L0.
+    join_why = replay_join_reason(
+        hit["sql"], space_id=space_id, warehouse=warehouse, grantable=grantable
+    )
+    if join_why:
+        from dms_executor.generative_ask import path_miss_envelope
+
+        return path_miss_envelope(question, join_why, space_id=space_id, session_id=session_id)
     result = submit(hit["sql"])
     ok = getattr(result, "ok", None)
     if ok is False:
