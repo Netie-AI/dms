@@ -1412,12 +1412,15 @@ class Executor:
         if allow_gen and granted:
             from dms_executor.ai_floor import enabled as floor_enabled
             from dms_executor.ai_floor import run_floor
+            from dms_executor.sell_profile import enabled as sell_enabled
+            from dms_executor.sell_profile import run_sell
 
-            if floor_enabled():
+            sell = sell_enabled()
+            if floor_enabled() or sell:
                 from dms_executor import ai_floor_direct
 
                 floor_lake = ask_lake(self._warehouse)
-                if ai_floor_direct.enabled() and floor_lake is not None:
+                if not sell and ai_floor_direct.enabled() and floor_lake is not None:
                     # DMS_AI_FLOOR_DIRECT=1: one OV role=sql call per attempt,
                     # no Cortex think step (10-20 s of Opus per ask), and every
                     # failed attempt's SQL and exact DB error fed forward.
@@ -1427,6 +1430,14 @@ class Executor:
                         grantable=set(granted),
                         dialect=self.dialect or SERVING_DIALECT,
                     )
+                elif sell:
+                    # DMS_SELL_PROFILE=1: the SQL is the OpenVault execute_sql
+                    # tool call. A stub insights query_sql is not a source.
+                    from dms_executor.sell_profile import provider_turn
+
+                    def floor_compute(catalog: Any) -> Any:
+                        return _seen(seen, provider_turn(catalog))
+
                 else:
 
                     def floor_compute(catalog: Any) -> Any:
@@ -1442,7 +1453,8 @@ class Executor:
                         )
 
                 # Fixed lanes stay off this path. The harness is the ask.
-                env = run_floor(
+                runner = run_sell if sell else run_floor
+                env = runner(
                     question,
                     compute=floor_compute,
                     submit=lambda sql: self._submit_verified_sql(
