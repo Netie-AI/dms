@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse
 
 from dms_api.auth_sso import AuthRequiredMiddleware, load_bootstrap, set_secret_loader
 from dms_api.auth_sso import enabled as sso_enabled
+from dms_api.build_info import build_info
 from dms_api.middleware_actor import RejectIdentityHeadersMiddleware
 from dms_api.migrate import run_migrations
 from dms_api.routes import (
@@ -124,6 +125,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from cortex_client.harness_budget import install_ov_budget
 
     install_ov_budget()
+    # HEALTH-SHA-01: resolve the running commit once, here, not on a request.
+    build_info()
     settings = get_settings()
     # R1-RUNTIME-01. Always log the effective insights timeout. The self-check
     # warning runs only when DMS_RUNTIME_SELFCHECK is on. Neither prints a key.
