@@ -1,6 +1,19 @@
 # PARKING_LOT.md — DMS
 
 **Deferred until condition is met.**
+
+## DMS-GOV-01: OpenVault has no per-user cap write
+
+`GET /api/usage` and `GET /api/keys/quota` are read-only. `PUT /api/ship/budget` is one install cap, not a person. DMS stores the assignment and reads usage back. A USD-only budget stops the request when those events have no `est_cost_usd`.
+
+**Unlock:** OpenVault ships a per-user or per-key cap write API. Call that, and stop keeping a second cap in DMS.
+
+## READY-02 leftover: SAML 2.0 and SCIM (#634)
+
+`DMS_SSO` (default off, digit 1 only) covers password login, roles, and OIDC for Google, Microsoft Entra, and a generic Okta issuer. SAML 2.0 and SCIM group sync, including IdP deprovision, are not in that change.
+
+**Unlock:** a buyer names the SAML identity provider or asks for SCIM deprovision, and the founder GO for auth is still in force. Do not store an IdP secret in the repo. Use an OpenVault `cred_ref`.
+
 **Ledger updated:** 2026-08-05 afternoon — F29 NEEDS-YOU closed **A** (thin EPIC-023 deferred SURFACE; B/H6 rejected; P-DMS-30 stays parked). Accuracy RUN NOW = residual EPIC-017/018 completeness (#33/#35), then EPIC-019. EPIC-023 not ticketed.
 
 ## WORD-RULES-OUT-01 - keyword measure locks behind DMS_NO_WORD_RULES
@@ -14,6 +27,20 @@ The keyword branches live in `keyword_routes.py`. `DMS_NO_WORD_RULES` defaults t
 `DMS_RULES_OFF` (default off) makes the demo regex router, the predictive regex, the exact-match trap list, and the bronze sheet lane return None or False. It implies `DMS_NO_WORD_RULES`. The code stays until the armed run.
 
 **Unlock to delete those lanes:** two clean armed A/B runs, `DMS_RULES_OFF` on vs off, same SHA, the 52 and pack H, with `DMS_AI_ARBITER`, `DMS_SHAPE_CHECK`, and `DMS_AI_CLARIFY` on. WRONG stays 0 and correct does not drop by more than 1. Then archive the lanes. Do not add a phrase list in their place.
+
+## HARNESS-SEC-01 leftovers (#663)
+
+Demo bearers: with `DMS_HARNESS_SEC` off, `dms-demo-` bearers still authenticate. Founder decision 2026-11-30: no friction for local dev until a customer deploy. With the flag on they always fail closed, and no second variable reopens them.
+
+**Unlock:** the first customer deploy. That deploy sets `DMS_HARNESS_SEC=1`. Then decide whether demo refusal becomes the flag-off default.
+
+Direct Cursor: `DMS_CREATE_GENERATOR=cursor_api` reads `CURSOR_API_KEY` and calls Cursor from DMS. That is model routing outside OpenVault. It stays an explicit opt-in, and `DMS_HARNESS_SEC=1` refuses it with `cursor_direct_refused` before the key is read.
+
+**Unlock:** OpenVault serves a Cursor agents route. Then Create calls that route and the direct path and its key are deleted.
+
+Artifact helpers: `seal_artifact`, `artifact_headers`, `wrap_data`, `accept_tool`, and `note_secret` in `dms_core/harness_sec.py` are not called by Create. Generated apps are not sealed by them yet.
+
+**Unlock:** Create's served app HTML goes through `seal_artifact` with `artifact_headers`, and a test asserts on the served bytes.
 
 ---
 

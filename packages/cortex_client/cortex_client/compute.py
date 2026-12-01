@@ -32,13 +32,15 @@ import httpx
 from dms_core.pii import NAME_MASK_KEY, fail_closed_mask_payload
 
 from cortex_client.ask_clock import (
+    deadline_adaptive_enabled,
     deadline_already_passed,
-    generate_budget_left_s,
     give_up,
     http_timeout,
+    model_leg_budget_s,
     model_slot,
     note_generate_leg,
     note_prompt_body,
+    note_rate_limit_retry,
     register_inflight,
     unregister_inflight,
 )
@@ -918,7 +920,7 @@ def _insights_ontology_get(
             "params": {"q": question},
             "headers": headers,
         }
-        left = generate_budget_left_s()
+        left = model_leg_budget_s()
         if left is not None:
             get_kwargs["timeout"] = left
         res = get(f"{root}{INSIGHTS_PATH}/ontology", **get_kwargs)
@@ -931,6 +933,33 @@ def _insights_ontology_get(
     return _insights_envelope(res)
 
 
+#: Extra posts after HTTP 429 when ``DMS_DEADLINE_ADAPTIVE`` is on.
+#: Two failures then a success fit under this cap. Not a clock.
+RATE_LIMIT_RETRIES = 4
+
+
+def rate_limit_delay_s(attempt: int) -> float:
+    """Seconds after a 429. ``attempt`` is 1-based.
+
+    Doubles from 0.2s and stops at 2s, then adds jitter in ``[0, 0.05)``.
+    The transport body is not an input.
+    """
+    import random
+
+    base = min(2.0, 0.2 * (2 ** max(0, attempt - 1)))
+    return base + random.uniform(0.0, 0.05)
+
+
+def _stamp_rate_limits(
+    payload: dict[str, Any] | None, retries: int
+) -> dict[str, Any] | None:
+    """Record how many 429s were backed off. Never copies a response body."""
+    if not retries or not deadline_adaptive_enabled() or not isinstance(payload, dict):
+        return payload
+    payload["rate_limit_retries"] = retries
+    return payload
+
+
 def _insights_generate_post(
     http: httpx.Client,
     root: str,
@@ -939,8 +968,10 @@ def _insights_generate_post(
 ) -> dict[str, Any] | None:
     """POST /v1/insights generate. None on transport miss.
 
-    One post. A caller-error pin does not go out. A 503 ``pin_unavailable``
-    returns a named abstain and does not retry.
+    One post when ``DMS_DEADLINE_ADAPTIVE`` is off. A caller-error pin does
+    not go out. A 503 ``pin_unavailable`` returns a named abstain and does
+    not retry. On, HTTP 429 backs off and posts again. The response text
+    is not stored.
     """
     from cortex_client.strict_pin import (
         abstain_payload,
@@ -959,13 +990,28 @@ def _insights_generate_post(
     note_model_call()
     note_prompt_body("insights_generate", body)
     started = time.perf_counter()
+    retries = 0
+    res: httpx.Response | None = None
     try:
         with model_slot(voting=cloop_b_enabled()):
-            post_kwargs: dict[str, Any] = {"json": body, "headers": hdr}
-            left = generate_budget_left_s()
-            if left is not None:
-                post_kwargs["timeout"] = left
-            res = http.post(f"{root}{INSIGHTS_PATH}", **post_kwargs)
+            while True:
+                post_kwargs: dict[str, Any] = {"json": body, "headers": hdr}
+                left = model_leg_budget_s()
+                if left is not None:
+                    post_kwargs["timeout"] = left
+                res = http.post(f"{root}{INSIGHTS_PATH}", **post_kwargs)
+                status_now = int(getattr(res, "status_code", 0) or 0)
+                if (
+                    status_now == 429
+                    and deadline_adaptive_enabled()
+                    and retries < RATE_LIMIT_RETRIES
+                ):
+                    # Do not read the body. A 429 is not a deadline miss.
+                    retries += 1
+                    note_rate_limit_retry()
+                    time.sleep(rate_limit_delay_s(retries))
+                    continue
+                break
     except httpx.HTTPError as exc:
         if isinstance(exc, httpx.TimeoutException):
             give_up("timeout")
@@ -973,6 +1019,8 @@ def _insights_generate_post(
         return None
     finally:
         note_generate_leg((time.perf_counter() - started) * 1000.0)
+    if res is None:
+        return None
     try:
         payload = res.json()
     except ValueError:
@@ -984,15 +1032,15 @@ def _insights_generate_post(
         getattr(res, "headers", None),
     )
     if shot.kind == "unavailable":
-        return abstain_payload(shot)
+        return _stamp_rate_limits(abstain_payload(shot), retries)
     # 401/403 stay the named unauthorized envelope. Other 4xx/5xx, including
     # a validation 422, are an AI-call error. A quiet miss is what the
     # ontology GET used to compile.
     if status in {401, 403}:
-        return _insights_envelope(res)
+        return _stamp_rate_limits(_insights_envelope(res), retries)
     if status >= 400:
-        return ai_call_error_payload(status)
-    return _insights_envelope(res)
+        return _stamp_rate_limits(ai_call_error_payload(status), retries)
+    return _stamp_rate_limits(_insights_envelope(res), retries)
 
 
 def insights_fail_reason(payload: dict[str, Any] | None) -> str | None:
@@ -1195,6 +1243,49 @@ def _repair_question_suffix(sql_feedback: Mapping[str, Any]) -> str:
     return "\n" + "\n".join(parts)
 
 
+def _split_knowledge(text: str) -> tuple[str, str]:
+    """Question text, then the steward block including its mark.
+
+    A prompt with no mark comes back whole. The tail is not masked and is
+    not a gate input.
+    """
+    from cortex_client.insights import SPACE_KNOWLEDGE_MARK
+
+    parts = text.split(SPACE_KNOWLEDGE_MARK, 1)
+    if len(parts) == 1:
+        return text, ""
+    return parts[0], SPACE_KNOWLEDGE_MARK + parts[1]
+
+
+# BIRD-TIES-PROJECTION-01. The SQL writer also names columns and readings.
+# Ranking still sees the original question argument, not this suffix.
+TIE_PROJECTION_ENV = "DMS_TIE_PROJECTION"
+_TIE_WRITER_SUFFIX = (
+    "\n\nReply with one JSON object and nothing else. "
+    "Keys are sql, asked_columns, and readings. "
+    "sql is one SELECT. "
+    "asked_columns is a list of result column names the question asks to see. "
+    "readings is a list of objects with keys id, text, and sql. "
+    "Include two readings only when two different answers both fit the schema. "
+    "Otherwise readings is empty. "
+    "Do not pick one reading when two are real."
+)
+
+
+def tie_projection_enabled() -> bool:
+    """True only when ``DMS_TIE_PROJECTION`` is the digit 1."""
+    return os.environ.get(TIE_PROJECTION_ENV, "0").strip() == "1"
+
+
+def question_for_sql_writer(question: str) -> str:
+    """The generate question. Flag off returns the same string."""
+    if not tie_projection_enabled():
+        return question
+    if question.endswith(_TIE_WRITER_SUFFIX):
+        return question
+    return f"{question}{_TIE_WRITER_SUFFIX}"
+
+
 def _insights_body(
     question: str,
     *,
@@ -1204,12 +1295,13 @@ def _insights_body(
     sql_feedback: dict[str, Any] | None = None,
     route_hint: str | None = None,
 ) -> dict[str, Any]:
-    asked = question
+    head, tail = _split_knowledge(question)
+    asked = head
     if isinstance(sql_feedback, dict):
         reason = str(sql_feedback.get("reason") or "")
         prev = str(sql_feedback.get("previous_sql") or "")
         if reason:
-            asked = f"{question}\n\nprevious_sql:\n{prev}\n\nfeedback:\n{reason}"
+            asked = f"{head}\n\nprevious_sql:\n{prev}\n\nfeedback:\n{reason}"
             asked += _repair_question_suffix(sql_feedback)
     preference = (
         route_hint if route_hint in {"escalate", "reason"} else FREEROUTE_PREFERENCE
@@ -1223,6 +1315,9 @@ def _insights_body(
     asked = _masked_model_question(asked, evidence if isinstance(evidence, Mapping) else None)
     if examples:
         asked = question_with_examples(asked, examples)
+    if tail:
+        asked = f"{asked.rstrip()}{tail}"
+    asked = question_for_sql_writer(asked)
     body: dict[str, Any] = {
         "intent": asked,
         "question": asked,
@@ -1240,11 +1335,9 @@ def _insights_body(
             slots = onto.get("intent_slots")
             if isinstance(slots, dict) and slots:
                 body["intent_slots"] = slots
-    if isinstance(sql_feedback, dict) and str(sql_feedback.get("reason") or ""):
-        body["sql_feedback"] = {
-            "previous_sql": str(sql_feedback.get("previous_sql") or ""),
-            "reason": str(sql_feedback.get("reason") or ""),
-        }
+    # The repair feedback rides in the question text above. POST /v1/insights
+    # does not model a ``sql_feedback`` field and answers 422 when it is sent,
+    # which killed every repair and escalate call.
     apply_schema_context(body, schema_context)
     return without_route_fields(body)
 
@@ -1345,9 +1438,9 @@ def _run_insights_legs(
     def _generate(body: dict[str, Any], leg: str) -> dict[str, Any] | None:
         if recorded_model_calls() - calls_before >= cap:
             raise _BudgetStop(f"{INSIGHTS_FAIL_CALL_CAP}:{cap}", legs)
-        left = generate_budget_left_s()
+        left = model_leg_budget_s()
         if left is not None and left <= 0:
-            # The reserve is for the ask-back. Do not start another leg.
+            # The ask budget is spent. Do not start another leg.
             legs.append({"returned": "timeout"})
             raise _BudgetStop(f"{INSIGHTS_FAIL_TIMEOUT}:{leg}", legs)
         try:
@@ -1364,7 +1457,7 @@ def _run_insights_legs(
         out["generate_legs"] = {"count": len(legs), "legs": legs}
         return out
     if not _has_ranked_metrics(insights_payload):
-        onto_left = generate_budget_left_s()
+        onto_left = model_leg_budget_s()
         if onto_left is not None and onto_left <= 0:
             legs.append({"returned": "timeout"})
             raise _BudgetStop(f"{INSIGHTS_FAIL_TIMEOUT}:ontology", legs)
@@ -1486,7 +1579,7 @@ def compute_query(
         give_up("deadline")
         return insights_fail_payload(INSIGHTS_FAIL_TIMEOUT, None)
     timeout = http_timeout(float(timeout))
-    left = generate_budget_left_s()
+    left = model_leg_budget_s()
     if left is not None:
         if left <= 0:
             give_up("deadline")

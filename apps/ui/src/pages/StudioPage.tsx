@@ -2,7 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { SqlSourcePanel } from "@/components/SqlSourcePanel";
+import { CreateDocsPanel, seedsFromMessages } from "@/components/studio/CreateDocsPanel";
+import { GovConsole } from "@/components/studio/GovConsole";
+import { ReadyGuide } from "@/components/studio/ReadyGuide";
 import { ChatTurn } from "@/components/studio/ChatTurn";
+import { CreateSurface } from "@/components/studio/CreateSurface";
+import { CreateAppPanel } from "@/components/studio/CreateAppPanel";
+import { SkillsGate } from "@/pages/SkillsPanel";
 import { useApp } from "@/context/AppContext";
 import {
   describeApiError,
@@ -60,7 +66,7 @@ function askableLeaves(nodes: TreeNode[], out: TreeNode[] = []): TreeNode[] {
 }
 
 export function StudioPage() {
-  const { setActivity, activeSpaceId } = useApp();
+  const { setActivity, activeSpaceId, messages } = useApp();
   const navigate = useNavigate();
 
   const [receipt, setReceipt] = useState<Receipt | null>(null);
@@ -342,12 +348,18 @@ export function StudioPage() {
             title="Add CSV or Excel files"
             disabled={busy}
             onClick={() => fileInput.current?.click()}
-            className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--color-accent)] text-xl font-semibold leading-none text-white hover:opacity-90 disabled:opacity-50"
+            className="flex h-10 items-center justify-center rounded-full bg-[var(--color-accent)] px-3 text-xs font-semibold leading-none text-white hover:opacity-90 disabled:opacity-50"
           >
-            {busy ? "…" : "+"}
+            {busy ? "…" : "Add"}
           </button>
         </div>
       </div>
+
+      <CreateSurface spaceId={activeSpaceId} />
+      <CreateDocsPanel seeds={seedsFromMessages(messages)} spaceId={activeSpaceId} startOpen />
+      <CreateAppPanel spaceId={activeSpaceId} />
+      <SkillsGate />
+      <GovConsole />
 
       <button
         type="button"
@@ -435,6 +447,8 @@ export function StudioPage() {
         </div>
       )}
 
+      <ReadyGuide />
+
       <div className="mt-6 grid gap-6 lg:grid-cols-[22rem_1fr]">
         <div className={sourcesDrawerClass}>
           {studioSourcesOpen ? (
@@ -486,6 +500,7 @@ export function StudioPage() {
             )}
           </div>
           <div
+            id="connector"
             data-testid="studio-sql-source"
             className="max-lg:mt-4 lg:col-span-2 lg:row-start-2"
           >

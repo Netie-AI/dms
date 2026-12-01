@@ -2,6 +2,8 @@
 
 Audience: the Netie forward-deployed team. Goal: take a company from "here is our database" to measured, governed answers, and hand over a monitored tenant. Every step names the route or script it uses on main and what "done" means. Where main has no route yet, this page says so instead of inventing one.
 
+Start with [README.md](README.md): what the engagement builds, the agent you open (Claude Code with `/fde-deploy` and `/fde-ontologise`), and who may do what. This page is the step reference those skills follow.
+
 Companion pieces:
 - `scripts/verify/fde_scenarios.py` and `tests/fde_scenarios/` (FDE-SCENARIOS-01): five practice companies on four engines. Rehearse here before touching a customer.
 - `scripts/verify/fde_land.py` (FDE-LAND-01, #506): walks connect, ontology and ask with receipts against one warehouse.
@@ -9,7 +11,8 @@ Companion pieces:
 
 House rules that apply on every engagement:
 - **WRONG = 0.** A confident wrong number is the only unrecoverable failure. Abstain, or reconfirm-by-Yes, is fine.
-- **No hand-written word or phrase rules** to make a question pass. Tune with data: verified examples, ontology, and the model choice in OpenVault.
+- **Build context, never answers** (DR-0012). No hand-written word or phrase rules, SQL templates or special cases to make a question pass. Tune with data: verified examples, ontology descriptions, steward definitions, and the model choice in OpenVault.
+- **What the customer gets today.** Main still serves from rule lanes by default (`DMS_RULES_LEGACY` on, AI floor off; DR-0012). Measure the tenant pack on the flag set you actually ship, and record it.
 - **Never claim a PASS you did not measure.** Every number in a handover comes from a run artifact.
 - **Flags default off.** Turn on per tenant and write down which flags you turned on.
 - **Model routing lives only in OpenVault.**
@@ -27,24 +30,48 @@ House rules that apply on every engagement:
    Done when fidelity prints `gold 17 ok / 0 mismatch / 0 error` and the PK/FK counts match.
 2. Confirm their engine is supported (see the table below). If it is not, stop and raise it now, not on site.
 3. Send the access request in the security section (read-only login, network path, PII list).
+4. Provision this company's tenant row before anyone creates a Space. See "Provision the tenant" below. A second company that skips this step and keeps the default `DMS_TENANT_ID` lands in the live Studio list of that default tenant.
+
+### Provision the tenant
+
+A process whose `DMS_TENANT_ID` is not a row in `dms.tenants` answers every tenant-scoped write, including `POST /v1/spaces`, with HTTP 409 `tenant_not_provisioned`. The body is that code only. The route does not create the tenant, and it does not echo the database error.
+
+Provisioning is an operator command. It is never automatic. It does not create a key, a grant, a user, a membership, or a credential. Auth, grant, and key changes stay on the founder 1-hour objection window and are not this step.
+
+```bash
+DMS_TENANT_PROVISION=1 DATABASE_URL=postgresql://... \
+  python scripts/ops/provision_tenant.py --tenant-id <uuid> --name "<company>"
+```
+
+`DMS_TENANT_PROVISION` defaults off. Off, the command refuses and writes nothing. On, it inserts the tenant row and a default compute pool. The pool write uses the steward role. It never sets the admin role. Run the same command again and it is a no-op.
+
+Then start DMS with `DMS_TENANT_ID` set to that uuid, and create the Space in section 1.
 
 ### Engine support on main
 
-| Engine | `kind` | Notes |
-|---|---|---|
-| PostgreSQL | `postgresql` | SELECT-only login. Key discovery for a SELECT-only login needs FDE-PG-KEYS-01 (#545); without it, check the ontology for missing links. |
-| MySQL / MariaDB | `mysql` | MariaDB uses the same `kind`. Measured on MariaDB 11.8. |
-| SQL Server / Azure SQL | `sqlserver` | ODBC Driver 18 on the DMS host. Encrypt is on by default; leave it on for Azure. |
-| CSV / Excel | Studio upload | `POST /v1/studio/ingest`, `/ingest-batch`. Keys are proposed by profiling (#521/#533). |
-| SQLite, Oracle, Snowflake, BigQuery, Databricks, Redshift | none yet | Export to CSV/Parquet, or wait for the connector. Do not promise these live. |
+Generated from the driver modules by `scripts/fde/kits/matrix.py`. A kind that is not in this table has no connector. PostgreSQL key discovery for a SELECT-only login reads `pg_catalog` (FDE-PG-KEYS-01). MariaDB uses the MySQL driver. Do not promise a kind this table marks as not a connector.
+
+<!-- fde-engine-matrix:start -->
+| Engine | `kind` | Flag | Port | Accepted when |
+|---|---|---|---|---|
+| `sqlserver` | `sqlserver` | (none) | 1433 | built in; encrypt defaults on (ODBC Driver 18 for SQL Server) |
+| `mysql` | `mysql` | (none) | 3306 | built in; connect book kind `mariadb` uses this driver |
+| `postgresql` | `postgresql` | (none) | 5432 | built in |
+| `sqlite` | `sqlite` | `DMS_SQLITE_SOURCE_ROOT` | file | the env names the directory that holds the file |
+| `gauss` | `gauss` | `DMS_CONNECT_GAUSS` | 5432 | digit 1 only |
+| `oracle` | `oracle` | `DMS_CONNECT_ORACLE` | 1521 | digit 1 only |
+| not a connector | `snowflake`, `bigquery`, `databricks`, `redshift` | (none) |  | no driver module and not in the connect book |
+<!-- fde-engine-matrix:end -->
+
+CSV and Excel stay a Studio upload (`POST /v1/studio/ingest`, `/ingest-batch`), not a SQL kind.
 
 All engines land in DuckDB bronze and every answer runs there (extract-only, DR-0005). The model writes one dialect, DuckDB, whatever the source.
 
 ## 1. Connect (day 1, morning)
 
-1. **Create the tenant Space**: `POST /v1/spaces` with the company name. Record the `space_id` in the tenant sheet.
+1. **Create the tenant Space** only after the tenant row from section 0 exists. `POST /v1/spaces` with the company name. A missing tenant is HTTP 409 `tenant_not_provisioned`, not a 500, and nothing is written. Record the `space_id` in the tenant sheet.
 2. **Credential custody**:
-   - Preferred: the customer's DBA puts the read-only password into the tenant's OpenVault. DMS receives an OpenVault credential reference through `POST /v1/connect/sources` (flag `DMS_CONNECT_API`; the connect book is process memory today, so re-connect after a restart). A raw secret in that body is rejected.
+   - Preferred: the customer's DBA puts the read-only password into the tenant's OpenVault. DMS receives an OpenVault credential reference through `POST /v1/connect/sources` (flag `DMS_CONNECT_API`; with `DMS_CONNECT_V2` on, the connection and its grants persist in Postgres; without it they are process memory and you re-connect after a restart). A raw secret in that body is rejected.
    - Fallback: `POST /v1/studio/sources/sql` with `{kind, host, port, database, user, password, tables?, max_rows?, space_id}`. The password is used once and is not stored. Type it through a secure prompt or `FDE_SOURCE_PASSWORD`, never in chat, a ticket or a shell history.
 3. **Pull**: name the tables the steward wants (`tables`). Leave `max_rows` at the default (500k) unless you have sized it. Read the receipt:
    - `truncated: true`: the lake is not the source. Raise `max_rows` for that table, or agree a filtered extract, before any accuracy claim.
@@ -61,6 +88,8 @@ Done when the receipt has 0 truncated tables and 0 skipped tables, and the untyp
    - Objects come from tables and keys. Links come from declared FKs. Each link starts `unverified` and is measured against the landed rows; only verified links are used to join.
    - Check that the link count matches what the DBA says they declared. If it is zero on PostgreSQL with a read-only login, you are hitting the INFORMATION_SCHEMA blind spot that #545 fixes.
 2. AI-assisted compile (flag `DMS_AO_COMPILE`, needs an OpenVault-issued key for DMS): `POST /v1/ontology/data/compile?space_id=...`, then `GET /v1/ontology/data/diff`. This proposes grains, measures and descriptions. See the PII note in the security section before turning it on.
+   - FDE setting: `DMS_AO_RESPONSE_FORMAT=1`. That sends a JSON schema on the ontology role. The product default stays off. Do not flip it in a tenant sheet unless you meant to. Record it with the other flags.
+   - `DMS_AO_COMPILE_RESILIENT=1` (default off) keeps one bad table call from failing the POST. The route returns 200 with `status` `partial` or `refused` and a `gaps` list, or a typed 4xx/503. It compiles only that Space's granted tables. `DMS_AO_COMPILE_DEADLINE_S` is the caller budget in seconds. Unset means no fixed client timeout. A timeout is `ao_ov_timeout`.
 
 ## 3. Steward review (day 1, afternoon, with the customer)
 
@@ -84,6 +113,8 @@ The levers, in the order to try them. Measure after each one (step 5); keep a ch
 4. **Flags**: turn on only what you measured helps. Record the exact flag set in the tenant sheet:
    - `DMS_AI_FIRST`
    - `DMS_GRAIN_AI`
+   - `DMS_AO_RESPONSE_FORMAT` (FDE compile: send a JSON schema)
+   - `DMS_AO_COMPILE_RESILIENT`
    - `DMS_ONTO_FROM_DATA`
    - `DMS_DEF_VALIDATE`
    - `DMS_VQ_RAG`
@@ -143,6 +174,7 @@ At fleet scale, `factory` makes seeded tenants (8 domains x 4 naming styles, any
 
 ## Per-tenant onboarding checklist
 
+- [ ] Tenant provisioned with the operator CLI (`DMS_TENANT_PROVISION=1`), `tenant_id` recorded, rerun was a no-op
 - [ ] Engine and version confirmed supported (table in section 0)
 - [ ] Practice-pack rehearsal on the same engine passed fidelity (80/80 style, keys counted)
 - [ ] Read-only login created by the customer's DBA (not by us), SELECT on the agreed tables only
@@ -182,6 +214,6 @@ At fleet scale, `factory` makes seeded tenants (8 domains x 4 naming styles, any
   - AO-MASK-01 (#505, still open) makes AI compile prompts carry only masked or non-personal sample values. Until it lands, keep PII columns out of the grant for any Space where `DMS_AO_COMPILE` is on.
   - Where a question does not need a PII column, leave it out of the grant.
   - The practice HR pack has `full_name` and `email` on purpose, so the team rehearses this.
-- **Tenant isolation.** One Space per company, with grants scoped to that Space. Never reuse a Space or a bronze lake across customers.
+- **Tenant isolation.** One tenant per company, then one Space per company, with grants scoped to that Space. Never point a second company at the default tenant, and never reuse a Space or a bronze lake across customers.
 - **Data residency.** The bronze copy lives where the tenant's DMS runs. Agree the region before the first pull.
 - **Exit.** On contract end, the customer revokes the login. The tenant lake is removed only with the customer's written request and the founder's approval (no silent deletes).
