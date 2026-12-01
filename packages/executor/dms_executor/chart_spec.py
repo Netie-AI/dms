@@ -264,14 +264,30 @@ def default_transport(body: dict[str, Any]) -> Any:
     A busy OpenVault is ``ov_busy`` with its retry seconds: the chart is
     dropped and the reason is logged, not swallowed.
     """
-    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, post_chat, reply_content
+    from dms_core.ov_chat import (
+        CODE_UNREADABLE,
+        Egress,
+        OvCallError,
+        Sends,
+        post_chat,
+        reply_content,
+    )
 
     url = endpoint_url()
     key = load_api_key()
     if not key:
         raise ChartSpecError(REFUSE_KEY_MISSING)
     try:
-        data = post_chat(body, upstream_s=UPSTREAM_S, api_key=key, url=url)
+        data = post_chat(
+            body,
+            # EGRESS-GATE-01: column names, types and the row count. No cells.
+            egress=Egress(
+                role=str(body.get("role") or ROLE_ALIAS), sends=frozenset({Sends.SCHEMA})
+            ),
+            upstream_s=UPSTREAM_S,
+            api_key=key,
+            url=url,
+        )
     except OvCallError as exc:
         code = "chart_spec_unreadable" if exc.code == CODE_UNREADABLE else exc.code
         raise ChartSpecError(code, retry_after_s=exc.retry_after_s) from None

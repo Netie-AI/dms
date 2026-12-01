@@ -28,6 +28,18 @@ Optional per-ask headers (OpenVault COST-ROUTER-01, behind its
 Credential: the ``ov_`` key from ``OPENVAULT_API_KEY``, else
 ``CORTEX_API_KEY``, unless the caller passes its own. The error code never
 carries the key, the body or the reply. Nothing is read at import time.
+
+EGRESS-GATE-01 (F-TBD-69 under dms#272): every call carries a typed
+:class:`Egress` declaration, the role and the content classes it sends
+(:class:`Sends`). A call without one is a ``TypeError`` before anything is
+sent. With ``DMS_EGRESS_GATE`` set to the digit 1, an off-box call first asks
+OpenVault's leave-machine gate (``POST /api/gate/check``, action ``leave``,
+the same gate Cortex's ``freeroute.leave_gate`` asks). Anything but an allow
+refuses the leg as :class:`EgressDenied`, code ``egress_denied:<why>``. A
+declared local hop is not a leave (founder decision F20 pending), but it is
+still declared. Any other flag value sends as before, without asking.
+Swap scenario (CLAUDE.md rule 6): the flag goes away, and the gate always
+runs, once a live stack has shown the gate answers allow while unsealed.
 """
 
 from __future__ import annotations
@@ -39,7 +51,9 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
+from enum import StrEnum
 from typing import Any
 
 CHAT_PATH = "/v1/chat/completions"
@@ -76,6 +90,13 @@ CODE_DEADLINE = "ov_deadline_spent"
 CODE_UNREADABLE = "ov_reply_unreadable"
 BUDGET_ERROR_TYPE = "openvault_ask_budget_exceeded"
 
+#: ``1`` refuses a leg OpenVault's leave gate does not allow. Anything else is off.
+EGRESS_FLAG = "DMS_EGRESS_GATE"
+GATE_PATH = "/api/gate/check"
+CODE_EGRESS_DENIED = "egress_denied"
+#: The gate is a local OpenVault call. Cortex's gate client uses the same cap.
+GATE_TIMEOUT_S = 5.0
+
 _DEADLINE: ContextVar[float | None] = ContextVar("dms_ov_chat_deadline", default=None)
 #: The wait between busy retries. A module name so a test can record it
 #: without patching ``time.sleep`` for the whole process.
@@ -83,6 +104,44 @@ _sleep = time.sleep
 
 Sleep = Callable[[float], None]
 Post = Callable[..., Any]
+#: The leave-gate POST. None means ``httpx.post``. A module name so a test can
+#: stand in for OpenVault's gate without patching ``httpx.post`` for the chat.
+_gate_post: Post | None = None
+
+
+class Sends(StrEnum):
+    """A content class a model call carries off the machine."""
+
+    QUESTION = "question"
+    SCHEMA = "schema"
+    SAMPLES = "samples"
+    ROWS = "rows"
+    DOCS = "docs"
+
+
+@dataclass(frozen=True)
+class Egress:
+    """What one model call sends, and for which role. Required on every call.
+
+    ``sends`` may be empty only for a fixed text that carries no customer
+    content (the strict-pin probe). ``local`` is a hop to a model on this
+    machine; it is declared but is not a leave (F20 pending). Every call that
+    OpenVault routes is not local: DMS cannot see which hop OpenVault picks.
+    """
+
+    role: str
+    sends: frozenset[Sends]
+    local: bool = False
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.role, str) or not self.role.strip():
+            raise TypeError("egress_role_missing")
+        if not isinstance(self.sends, frozenset) or not all(
+            isinstance(item, Sends) for item in self.sends
+        ):
+            raise TypeError("egress_sends_not_typed")
+        if not isinstance(self.local, bool):
+            raise TypeError("egress_local_not_bool")
 
 
 class OvCallError(RuntimeError):
@@ -134,6 +193,22 @@ class OvBudgetStop(OvCallError):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(CODE_BUDGET, **kwargs)
+
+
+class EgressDenied(OvCallError):
+    """OpenVault's leave gate did not allow this leg. Nothing was sent.
+
+    ``code`` is ``egress_denied:<why>``. ``why`` is a short slug, never the
+    gate's own text, a key or a body. ``status`` stays None: the chat itself
+    never answered, so no caller reads a gate status as a model status.
+    """
+
+    def __init__(self, why: str, **kwargs: Any) -> None:
+        super().__init__(f"{CODE_EGRESS_DENIED}:{why}", **kwargs)
+
+
+def is_egress_denied(code: str) -> bool:
+    return str(code or "").split(":", 1)[0].strip() == CODE_EGRESS_DENIED
 
 
 def busy_text(retry_after_s: float | None) -> str:
@@ -226,10 +301,77 @@ def ask_headers(
     return out
 
 
+# ------------------------------------------------------------------ leave gate
+def leave_check_enabled() -> bool:
+    """True only when ``DMS_EGRESS_GATE`` is the digit 1."""
+    return os.environ.get(EGRESS_FLAG, "").strip() == "1"
+
+
+def _leave_why(reasons: Any) -> str:
+    text = " ".join(str(r) for r in reasons) if isinstance(reasons, list) else ""
+    lowered = text.lower()
+    if "sealed" in lowered:
+        return "vault_sealed"
+    if "no enabled keys" in lowered:
+        return "no_keys"
+    if "need one of providers" in lowered:
+        return "no_provider_key"
+    if "unreachable" in lowered:
+        return "gate_unreachable"
+    return "denied"
+
+
+def require_leave(
+    egress: Egress, *, api_key: str | None = None, default_base: str = ""
+) -> None:
+    """Raise :class:`EgressDenied` unless this call may leave the machine.
+
+    Off (the flag is not the digit 1), or a declared local hop: returns at
+    once, nothing is asked. On: ``POST {OPENVAULT_URL}/api/gate/check`` with
+    action ``leave``. Only ``allowed: true`` allows. No URL, no answer, a
+    refusal, or any other body is a denial, as in Cortex's gate client.
+    """
+    if not isinstance(egress, Egress):
+        raise TypeError("egress_declaration_required")
+    if egress.local or not leave_check_enabled():
+        return
+    base = base_url(default_base)
+    if not base:
+        raise EgressDenied("gate_unconfigured")
+    headers = {"Content-Type": "application/json"}
+    key = api_key if api_key and api_key.startswith(API_KEY_PREFIX) else load_api_key()
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    payload = {"action": "leave", "destination": f"dms:{egress.role}", "required_providers": []}
+    import httpx
+
+    sender = _gate_post or httpx.post
+    try:
+        response = sender(
+            base + GATE_PATH, headers=headers, json=payload, timeout=GATE_TIMEOUT_S
+        )
+    except httpx.HTTPError:
+        raise EgressDenied("gate_unreachable") from None
+    status = int(getattr(response, "status_code", 0) or 0)
+    if status in (401, 403):
+        raise EgressDenied("gate_unauthorized")
+    if status >= 300 or not status:
+        raise EgressDenied(f"gate_http_{status}")
+    try:
+        data = response.json()
+    except ValueError:
+        raise EgressDenied("gate_unreadable") from None
+    if isinstance(data, dict) and data.get("allowed") is True:
+        return
+    reasons = data.get("reasons") if isinstance(data, dict) else None
+    raise EgressDenied(_leave_why(reasons))
+
+
 # ------------------------------------------------------------------ the call
 def post_chat(
     body: Mapping[str, Any],
     *,
+    egress: Egress,
     upstream_s: float = DEFAULT_UPSTREAM_S,
     deadline: float | None = None,
     default_wait_s: float = DEFAULT_MAX_WAIT_S,
@@ -252,7 +394,17 @@ def post_chat(
     ``sleep`` are test seams; the default is ``httpx.post`` and
     ``time.sleep``. ``auth=False`` sends the caller's ``extra_headers`` as
     the whole credential (``ao_vendor`` builds its own bearer).
+
+    ``egress`` is required: the role and the content classes this call sends.
+    When ``body`` names a role, it must be the declared one. With the leave
+    gate on, :func:`require_leave` runs after the credential and URL checks
+    and before the first byte goes out.
     """
+    if not isinstance(egress, Egress):
+        raise TypeError("egress_declaration_required")
+    named = body.get("role") if isinstance(body, Mapping) else None
+    if named is not None and named != egress.role:
+        raise ValueError("egress_role_mismatch")
     fixed: dict[str, str] = {"Content-Type": "application/json"}
     if auth:
         key = api_key if api_key is not None else load_api_key()
@@ -268,6 +420,7 @@ def post_chat(
     if extra_headers:
         fixed.update(extra_headers)
     fixed.update(ask_headers(ask_id=ask_id, ask_budget_usd=ask_budget_usd, escalate=escalate))
+    require_leave(egress, api_key=api_key if auth else None, default_base=default_base)
     end = deadline if deadline is not None else _DEADLINE.get()
     if end is None:
         end = time.monotonic() + max(0.0, float(default_wait_s))
@@ -417,10 +570,19 @@ __all__ = [
     "CHAT_PATH",
     "CODE_BUDGET",
     "CODE_BUSY",
+    "CODE_EGRESS_DENIED",
+    "EGRESS_FLAG",
     "ESCALATE_HEADER",
+    "Egress",
+    "EgressDenied",
+    "GATE_PATH",
     "MAX_RETRIES",
     "MAX_WAIT_HEADER",
     "OvBudgetStop",
+    "Sends",
+    "leave_check_enabled",
+    "is_egress_denied",
+    "require_leave",
     "OvBusy",
     "OvCallError",
     "ask_headers",

@@ -158,12 +158,12 @@ def test_an_unknown_proposer_is_an_error_not_a_quiet_default(
         get_proposer()
 
 
-def test_anthropic_without_a_key_refuses_rather_than_becoming_the_lexicon(
+def test_the_anthropic_recogniser_is_removed_not_a_quiet_lexicon(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """EGRESS-GATE-01: it called a provider SDK outside OpenVault. Asking for it is loud."""
     monkeypatch.setenv("DMS_CCA_PROPOSER", "anthropic")
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    with pytest.raises(ProposerUnavailable, match="ANTHROPIC_API_KEY"):
+    with pytest.raises(ProposerUnavailable, match="removed"):
         get_proposer()
 
 
@@ -207,79 +207,15 @@ def test_lexicon_proposer_reports_what_the_word_list_finds() -> None:
     assert p.propose("how many units sold last month").kinds == ()
 
 
-def test_anthropic_proposer_is_not_constructed_during_import() -> None:
-    """No module-level client, so importing the cascade never needs a credential."""
-    import dms_executor.cca.proposer as mod
-
-    assert isinstance(mod.AnthropicProposer, type)
-    assert mod.DEFAULT_MODEL == "claude-opus-5"
-
-
 # ---------------------------------------------------------------------------
-# The request shape. mypy cannot check dict literals against the SDK overloads,
-# and there is no key here to make a real call, so this is the only thing that
-# would catch a typo in the request before it reached production.
+# Parsing a model's proposal. The shape any model recogniser returns.
 # ---------------------------------------------------------------------------
 
 
-class _FakeMessages:
-    def __init__(self, payload: Any, *, usage: Any = None) -> None:
-        self._payload = payload
-        self._usage = usage
-        self.calls: list[dict[str, Any]] = []
+def _parsed(payload: Any) -> Proposal:
+    from dms_executor.cca.proposer import _proposal_from_payload
 
-    def create(self, **kwargs: Any) -> Any:
-        self.calls.append(kwargs)
-        import json as _json
-
-        raw = self._payload
-        body = raw if isinstance(raw, str) else _json.dumps(raw)
-
-        class _Block:
-            type = "text"
-            text = body
-
-        class _Resp:
-            content = [_Block()]
-            stop_reason = "end_turn"
-            usage = self._usage
-
-        return _Resp()
-
-
-class _FakeClient:
-    def __init__(self, payload: Any, *, usage: Any = None) -> None:
-        self.messages = _FakeMessages(payload, usage=usage)
-
-
-def _proposer(payload: Any, **kw: Any):
-    from dms_executor.cca.proposer import AnthropicProposer
-
-    client = _FakeClient(payload, usage=kw.pop("usage", None))
-    return AnthropicProposer(client=client, **kw), client
-
-
-def test_request_pins_model_caching_effort_and_schema() -> None:
-    from dms_executor.cca.proposer import SYSTEM
-
-    p, client = _proposer({"constraints": [], "polarity": "none", "why": "x"})
-    p.propose("how many units sold last month")
-    sent = client.messages.calls[0]
-
-    assert sent["model"] == "claude-opus-5"
-    # The system prompt is the cache prefix: identical on every ask, so a
-    # proposal costs one short question rather than the whole instruction.
-    assert sent["system"][0]["cache_control"] == {"type": "ephemeral"}
-    assert sent["system"][0]["text"] == SYSTEM
-    assert sent["messages"] == [
-        {"role": "user", "content": "how many units sold last month"}
-    ]
-    # Structured output, not prose to be regexed back out.
-    fmt = sent["output_config"]["format"]
-    assert fmt["type"] == "json_schema"
-    assert fmt["schema"]["required"] == ["constraints", "polarity", "why"]
-    assert fmt["schema"]["additionalProperties"] is False
-    assert sent["output_config"]["effort"] == "low"
+    return _proposal_from_payload(payload, source="test")
 
 
 def test_the_prompt_never_hands_the_model_the_answer_key() -> None:
@@ -297,14 +233,13 @@ def test_the_prompt_never_hands_the_model_the_answer_key() -> None:
 
 def test_a_hallucinated_span_survives_parsing_and_dies_at_the_pack(lake: Path) -> None:
     """End to end on the safety claim, with the model saying something false."""
-    p, _ = _proposer(
+    out = _parsed(
         {
             "constraints": [{"kind": "geo", "span": "Atlantis"}],
             "polarity": "include",
             "why": "the question names Atlantis",
         }
     )
-    out = p.propose("revenue in Atlantis")
     assert out.kinds == ("geo",)  # the model proposed it
     res = certify_span("geo", out.spans["geo"], warehouse=lake, tables=["deals"])
     assert res.status == "ABSTAIN"  # and the pack refused it
@@ -312,7 +247,7 @@ def test_a_hallucinated_span_survives_parsing_and_dies_at_the_pack(lake: Path) -
 
 
 def test_unknown_kinds_and_blank_spans_are_dropped_not_trusted() -> None:
-    p, _ = _proposer(
+    out = _parsed(
         {
             "constraints": [
                 {"kind": "vibes", "span": "something"},
@@ -323,36 +258,8 @@ def test_unknown_kinds_and_blank_spans_are_dropped_not_trusted() -> None:
             "why": "mixed bag",
         }
     )
-    out = p.propose("q")
     assert out.kinds == ("segment",)
     assert "geo" not in out.spans
-
-
-def test_unparseable_output_is_degraded_not_empty() -> None:
-    p, _ = _proposer("this is not json")
-    out = p.propose("q")
-    assert out.degraded is True
-    assert out.engages is False
-    assert "unparseable" in out.degraded_reason
-
-
-def test_usage_is_recorded_so_a_run_can_price_itself() -> None:
-    class _Usage:
-        input_tokens = 40
-        output_tokens = 120
-        cache_read_input_tokens = 1600
-        cache_creation_input_tokens = 0
-
-    p, _ = _proposer(
-        {"constraints": [], "polarity": "none", "why": "x"}, usage=_Usage()
-    )
-    p.propose("q")
-    assert p.last_usage == {
-        "input": 40,
-        "output": 120,
-        "cache_read": 1600,
-        "cache_write": 0,
-    }
 
 
 # ---------------------------------------------------------------------------

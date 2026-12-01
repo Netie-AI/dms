@@ -326,14 +326,25 @@ def default_transport(body: dict[str, Any]) -> Any:
     The code never carries the key or a cell value. A busy OpenVault is
     ``ov_busy`` with its retry seconds.
     """
-    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, post_chat
+    from dms_core.ov_chat import CODE_UNREADABLE, Egress, OvCallError, Sends, post_chat
 
     key = load_api_key()
     if not key:
         raise ShapeCallError("ov_api_key_missing")
     url = endpoint_url()
     try:
-        return post_chat(body, upstream_s=UPSTREAM_S, api_key=key, url=url)
+        return post_chat(
+            body,
+            # EGRESS-GATE-01: the question, the SQL, columns, masked samples and
+            # rows; compile_honour sends through this transport too.
+            egress=Egress(
+                role=str(body.get("role") or ROLE_ALIAS),
+                sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}),
+            ),
+            upstream_s=UPSTREAM_S,
+            api_key=key,
+            url=url,
+        )
     except OvCallError as exc:
         code = "shape_unreadable" if exc.code == CODE_UNREADABLE else exc.code
         raise ShapeCallError(code, retry_after_s=exc.retry_after_s) from None
