@@ -402,7 +402,14 @@ def _default_transport(body: dict[str, Any]) -> Any:
     ask deadline in OpenVault's queue plus ``UPSTREAM_S`` for the model. A
     busy OpenVault is ``ov_busy``; the caller reconfirms as on any miss.
     """
-    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, load_api_key, post_chat
+    from dms_core.ov_chat import (
+        CODE_UNREADABLE,
+        Egress,
+        OvCallError,
+        Sends,
+        load_api_key,
+        post_chat,
+    )
 
     key = load_api_key()
     if not key:
@@ -412,7 +419,16 @@ def _default_transport(body: dict[str, Any]) -> Any:
         raise RuntimeError("openvault_url_missing")
     try:
         return post_chat(
-            body, upstream_s=UPSTREAM_S, api_key=key, url=base + "/v1/chat/completions"
+            body,
+            # EGRESS-GATE-01: the refused SQL (its filter values come from the
+            # question) and the refusal reason.
+            egress=Egress(
+                role=str(body.get("role") or ROLE),
+                sends=frozenset({Sends.QUESTION, Sends.SCHEMA}),
+            ),
+            upstream_s=UPSTREAM_S,
+            api_key=key,
+            url=base + "/v1/chat/completions",
         )
     except OvCallError as exc:
         code = "repair_unreadable" if exc.code == CODE_UNREADABLE else exc.code

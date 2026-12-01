@@ -42,7 +42,6 @@ cascade does not engage, and the reason reaches the trace.
 
 from __future__ import annotations
 
-import json
 import os
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -55,14 +54,12 @@ from dms_executor.cca.binder import BinderResult, TermPack, certify_pack
 #: proposal, and nothing here turns the cascade on: DMS_CCA_CASCADE still gates
 #: that, and still defaults to 0.
 PROPOSER_ENV = "DMS_CCA_PROPOSER"
-MODEL_ENV = "DMS_CCA_PROPOSER_MODEL"
-
-#: Default model. Not chosen for cost: this call decides whether a customer's
-#: filter is noticed at all, and the cheaper tiers are the ones most likely to
-#: over-trigger, which is the failure that currently costs nothing (0.08 pct).
-#: scripts/cca_proposer_bench.py measures the alternatives against the labelled
-#: corpus so the choice can be a number.
-DEFAULT_MODEL = "claude-opus-5"
+#: EGRESS-GATE-01 (F-TBD-69 under dms#272): the ``anthropic`` recogniser is
+#: gone. It called the Anthropic SDK directly with ANTHROPIC_API_KEY, outside
+#: OpenVault, so no leave decision and no role could ever apply to it. A model
+#: recogniser comes back as an OpenVault-routed proposer through
+#: ``dms_core.ov_chat.post_chat``; SYSTEM and _SCHEMA below are kept for it.
+REMOVED = frozenset({"anthropic"})
 
 KINDS = ("sense", "asset_class", "geo", "segment")
 
@@ -246,114 +243,6 @@ class LexiconProposer:
         )
 
 
-class AnthropicProposer:
-    """Reads the question with a Claude model, still proposes nothing binding.
-
-    The system prompt is stable and cached, so the marginal cost of a proposal
-    is one short user turn plus a short structured reply.
-    """
-
-    name = "anthropic"
-
-    def __init__(
-        self,
-        *,
-        model: str | None = None,
-        api_key: str | None = None,
-        max_tokens: int = 1024,
-        effort: str = "low",
-        timeout: float = 20.0,
-        client: Any = None,
-    ) -> None:
-        if client is not None:
-            # Injected for tests. The request shape is the part that cannot be
-            # checked any other way without a credential, and a typo in it would
-            # otherwise only surface in production.
-            self._client = client
-        else:
-            try:
-                import anthropic
-            except ModuleNotFoundError as exc:  # pragma: no cover - import guard
-                raise ProposerUnavailable(
-                    "the anthropic SDK is not installed; pip install 'anthropic' or set "
-                    f"{PROPOSER_ENV}=lexicon"
-                ) from exc
-            key = api_key or os.environ.get("ANTHROPIC_API_KEY")
-            if not key:
-                raise ProposerUnavailable(
-                    "ANTHROPIC_API_KEY is not set. The proposer will not run without a "
-                    "credential, and it will not quietly become the word list instead."
-                )
-            self._client = anthropic.Anthropic(api_key=key, timeout=timeout)
-        self.model = model or os.environ.get(MODEL_ENV) or DEFAULT_MODEL
-        self._max_tokens = max_tokens
-        self._effort = effort
-        #: Set by the last call. The bench reads it to price a run.
-        self.last_usage: dict[str, int] = {}
-
-    def request_params(self, question: str) -> dict[str, Any]:
-        """The exact request. Split out so a test can assert it without a key.
-
-        Built as a plain dict because the SDK's overloads do not accept dict
-        literals under mypy's inference; the shape is pinned by
-        tests/test_cca_proposer.py instead, which is the check that would
-        actually catch a typo here.
-        """
-        return {
-            "model": self.model,
-            "max_tokens": self._max_tokens,
-            "system": [
-                {
-                    "type": "text",
-                    "text": SYSTEM,
-                    # Identical on every ask, so it is the cache prefix and the
-                    # marginal cost of a proposal is one short question.
-                    "cache_control": {"type": "ephemeral"},
-                }
-            ],
-            "messages": [{"role": "user", "content": question}],
-            "output_config": {
-                # Classification, not reasoning: low effort is the right tier
-                # and keeps this off the ask path's latency budget.
-                "effort": self._effort,
-                "format": {"type": "json_schema", "schema": _SCHEMA},
-            },
-        }
-
-    def propose(self, question: str) -> Proposal:
-        try:
-            response = self._client.messages.create(**self.request_params(question))
-        except Exception as exc:  # noqa: BLE001 - every failure is degraded, not empty
-            return Proposal(
-                degraded=True,
-                degraded_reason=f"{type(exc).__name__}: {exc}"[:300],
-                source=f"anthropic:{self.model}",
-            )
-        usage = getattr(response, "usage", None)
-        self.last_usage = {
-            "input": getattr(usage, "input_tokens", 0) or 0,
-            "output": getattr(usage, "output_tokens", 0) or 0,
-            "cache_read": getattr(usage, "cache_read_input_tokens", 0) or 0,
-            "cache_write": getattr(usage, "cache_creation_input_tokens", 0) or 0,
-        }
-        if getattr(response, "stop_reason", None) == "refusal":
-            return Proposal(
-                degraded=True,
-                degraded_reason="model declined to classify this question",
-                source=f"anthropic:{self.model}",
-            )
-        try:
-            text = next(b.text for b in response.content if b.type == "text")
-            payload = json.loads(text)
-        except (StopIteration, AttributeError, json.JSONDecodeError) as exc:
-            return Proposal(
-                degraded=True,
-                degraded_reason=f"unparseable proposal: {type(exc).__name__}",
-                source=f"anthropic:{self.model}",
-            )
-        return _proposal_from_payload(payload, source=f"anthropic:{self.model}")
-
-
 class CortexProposer:
     """One engine, one key. Inert until Cortex serves a classify route.
 
@@ -406,12 +295,15 @@ def get_proposer(*, cortex: Any = None) -> AskProposer:
     choice = (os.environ.get(PROPOSER_ENV) or "lexicon").strip().lower()
     if choice == "lexicon":
         return LexiconProposer()
-    if choice == "anthropic":
-        return AnthropicProposer()
+    if choice in REMOVED:
+        raise ProposerUnavailable(
+            f"{PROPOSER_ENV}={choice!r} was removed: it sent the question straight to a "
+            "provider SDK, outside OpenVault (EGRESS-GATE-01). Use lexicon or cortex."
+        )
     if choice == "cortex":
         return CortexProposer(cortex=cortex)
     raise ProposerUnavailable(
-        f"{PROPOSER_ENV}={choice!r} is not a recogniser. Use lexicon, anthropic or cortex."
+        f"{PROPOSER_ENV}={choice!r} is not a recogniser. Use lexicon or cortex."
     )
 
 
@@ -526,12 +418,10 @@ def certify_span(
 
 
 __all__ = [
-    "DEFAULT_MODEL",
     "KINDS",
-    "MODEL_ENV",
+    "REMOVED",
     "PROPOSER_ENV",
     "SYSTEM",
-    "AnthropicProposer",
     "AskProposer",
     "CortexProposer",
     "LexiconProposer",

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
@@ -198,32 +199,53 @@ def fetch_url() -> str:
     return override
 
 
+#: EGRESS-GATE-01: the declared role of the overview fetch. Not a chat route.
+EGRESS_ROLE = "web_insight"
+#: The whole fetch, queue and read, stays inside the old 8 s cap.
+_FETCH_WAIT_S = 7.0
+
+
+def _capped_post(url: str, **kwargs: Any) -> Any:
+    """The fetch ``post_chat`` sends for this skill. An oversize body is a failure."""
+    import httpx
+
+    response = httpx.post(url, **kwargs)
+    if len(response.content) > _BODY_CAP:
+        raise httpx.HTTPError("web_insight_body_cap")
+    return response
+
+
 def default_transport(query: str) -> dict[str, Any]:
-    """POST the question to OpenVault. The browser stays behind that host."""
+    """POST the question to OpenVault. The browser stays behind that host.
+
+    It goes through ``dms_core.ov_chat.post_chat`` with its declaration (the
+    question, nothing else), so the leave gate sees it (EGRESS-GATE-01).
+    """
     url = fetch_url()
+    from dms_core.ov_chat import (
+        Egress,
+        OvCallError,
+        Sends,
+        is_egress_denied,
+        load_api_key,
+        post_chat,
+    )
+
+    key = load_api_key()
     try:
-        import httpx
-    except ImportError as exc:
-        raise SkillError("web_insight_fetch_failed") from exc
-    headers = {"Content-Type": "application/json"}
-    key = ""
-    for name in ("OPENVAULT_API_KEY", "CORTEX_API_KEY"):
-        raw = os.environ.get(name, "").strip()
-        if raw.startswith("ov_"):
-            key = raw
-            break
-    if key:
-        headers["Authorization"] = f"Bearer {key}"
-    try:
-        response = httpx.post(url, json=fetch_payload(query), headers=headers, timeout=8.0)
-    except httpx.HTTPError as exc:
-        raise SkillError("web_insight_fetch_failed") from exc
-    if response.status_code >= 400 or len(response.content) > _BODY_CAP:
-        raise SkillError("web_insight_fetch_failed")
-    try:
-        body = response.json()
-    except ValueError as exc:
-        raise SkillError("web_insight_fetch_failed") from exc
+        body = post_chat(
+            fetch_payload(query),
+            egress=Egress(role=EGRESS_ROLE, sends=frozenset({Sends.QUESTION})),
+            upstream_s=1.0,
+            deadline=time.monotonic() + _FETCH_WAIT_S,
+            api_key=key or None,
+            url=url,
+            auth=bool(key),
+            post=_capped_post,
+        )
+    except OvCallError as exc:
+        code = exc.code if is_egress_denied(exc.code) else "web_insight_fetch_failed"
+        raise SkillError(code) from None
     if not isinstance(body, dict):
         return {"overview": ""}
     overview = body.get("overview")

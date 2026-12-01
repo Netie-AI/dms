@@ -606,6 +606,7 @@ def default_transport(body: dict[str, Any], api_key: str) -> Any:
     try:
         return post_chat(
             body,
+            egress=_create_egress(str(body.get("role") or ov_role())),
             upstream_s=transport_timeout(),
             api_key=api_key,
             url=base + "/v1/chat/completions",
@@ -623,6 +624,64 @@ _CURSOR_ACTIVE = frozenset({"CREATING", "RUNNING", "WAITING_FOR_BACKGROUND_WORK"
 _CURSOR_DONE = frozenset({"FINISHED", "ERROR", "CANCELLED", "EXPIRED"})
 _CURSOR_RETRY = frozenset({429, 502, 503, 504})
 _CURSOR_TRIES = 3
+
+
+def _create_egress(role: str) -> Any:
+    """EGRESS-GATE-01: a create call sends the ask, the schema, the shown
+    numbers and rows, and any cited sources. Raw today (#272)."""
+    from dms_core.ov_chat import Egress, Sends
+
+    return Egress(
+        role=role,
+        sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.ROWS, Sends.DOCS}),
+    )
+
+
+#: The declared role of a Cursor Cloud Agent launch. Not an OpenVault route.
+CURSOR_EGRESS_ROLE = "create_cursor"
+
+
+class _Sent:
+    """The Cursor reply, shaped as the 200 answer ``post_chat`` reads."""
+
+    status_code = 200
+
+    def __init__(self, payload: dict[str, Any]) -> None:
+        self._payload = payload
+
+    def json(self) -> dict[str, Any]:
+        return self._payload
+
+
+def _cursor_launch(
+    httpx: Any, url: str, auth: tuple[str, str], timeout: float, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """POST a launch or follow-up to Cursor through ``post_chat`` (EGRESS-GATE-01).
+
+    ``post_chat`` checks the declaration and, with ``DMS_EGRESS_GATE=1``, asks
+    OpenVault's leave gate before ``_send`` runs. ``_send`` is the Cursor HTTP
+    call as before: Basic auth, the provider timeout, its own retries and its
+    own error names. Only the launch carries the prompt; the polls are reads.
+    """
+    from dms_core.ov_chat import OvCallError, post_chat
+
+    def _send(target: str, **_ignored: Any) -> _Sent:
+        return _Sent(_cursor_json(httpx, "post", target, auth, timeout, json=payload))
+
+    try:
+        out = post_chat(
+            payload,
+            egress=_create_egress(CURSOR_EGRESS_ROLE),
+            url=url,
+            auth=False,
+            deadline=time.monotonic() + timeout + 1.0,
+            post=_send,
+        )
+    except OvCallError as exc:
+        raise GeneratorError(exc.code) from None
+    if not isinstance(out, dict):
+        raise GeneratorError("model_unreadable")
+    return out
 
 
 def default_cursor(body: dict[str, Any], api_key: str) -> Any:
@@ -644,15 +703,13 @@ def default_cursor(body: dict[str, Any], api_key: str) -> Any:
     if isinstance(follow, str) and follow:
         if _AGENT_ID.fullmatch(follow) is None:
             raise GeneratorError("cursor_failed")
-        started = _cursor_json(
-            httpx, "post", f"{base}/v1/agents/{follow}/runs", auth, timeout, json=payload
-        )
+        started = _cursor_launch(httpx, f"{base}/v1/agents/{follow}/runs", auth, timeout, payload)
         agent_id = follow
         run_raw = started.get("run")
         run = run_raw if isinstance(run_raw, dict) else {}
         run_id = run.get("id")
     else:
-        started = _cursor_json(httpx, "post", base + "/v1/agents", auth, timeout, json=payload)
+        started = _cursor_launch(httpx, base + "/v1/agents", auth, timeout, payload)
         agent_raw = started.get("agent")
         agent = agent_raw if isinstance(agent_raw, dict) else {}
         run_raw = started.get("run")

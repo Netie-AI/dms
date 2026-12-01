@@ -145,11 +145,16 @@ def _post_openvault(catalog: dict[str, Any]) -> Any:
         # A floor slice bounds the whole call: no queue wait in OpenVault
         # (X-OpenVault-Max-Wait-S: 0) and the slice is the model's read time.
         deadline = time.monotonic() + 1.0
-    from dms_core.ov_chat import OvCallError, post_chat
+    from dms_core.ov_chat import Egress, OvCallError, Sends, post_chat
 
     try:
         return post_chat(
             body,
+            # EGRESS-GATE-01: the vote prompt carries the question, the schema
+            # and sample values. Any refusal, a denied leave included, is None.
+            egress=Egress(
+                role="sql", sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES})
+            ),
             upstream_s=timeout,
             deadline=deadline,
             api_key=key,

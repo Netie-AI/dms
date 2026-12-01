@@ -455,14 +455,25 @@ def default_transport(body: dict[str, Any]) -> Any:
     the helper has already waited out any Retry-After that fit the ask.
     A busy OpenVault is ``ov_busy`` with its retry seconds.
     """
-    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, post_chat
+    from dms_core.ov_chat import CODE_UNREADABLE, Egress, OvCallError, Sends, post_chat
 
     key = _api_key()
     if not key:
         raise QualifierCallError("ov_api_key_missing")
     url = endpoint_url()
     try:
-        return post_chat(body, upstream_s=UPSTREAM_S, api_key=key, url=url)
+        return post_chat(
+            body,
+            # EGRESS-GATE-01: the question, the SQL and schema, and masked sample
+            # rows; fde_advisor and loop_call send through this transport too.
+            egress=Egress(
+                role=str(body.get("role") or ROLE_ALIAS),
+                sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.ROWS}),
+            ),
+            upstream_s=UPSTREAM_S,
+            api_key=key,
+            url=url,
+        )
     except OvCallError as exc:
         code = "qualifier_unreadable" if exc.code == CODE_UNREADABLE else exc.code
         raise QualifierCallError(code, retry_after_s=exc.retry_after_s) from None

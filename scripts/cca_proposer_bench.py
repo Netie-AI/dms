@@ -6,9 +6,9 @@ the same labels, and the same two definitions, so the comparison is a number
 rather than an argument.
 
     python scripts/cca_proposer_bench.py                       # the word list, free
-    python scripts/cca_proposer_bench.py --proposer anthropic  # needs ANTHROPIC_API_KEY
-    python scripts/cca_proposer_bench.py --proposer anthropic \\
-        --model claude-sonnet-5 --limit 200 --out bench.json
+
+    The ``anthropic`` proposer was removed (EGRESS-GATE-01): it called a provider
+    SDK outside OpenVault. A model recogniser comes back routed through OpenVault.
 
 Every model run costs real money, so ``--limit`` samples deterministically and
 the script prints the estimated spend BEFORE it calls anything and the measured
@@ -85,16 +85,10 @@ def _sample(cases: Sequence[Mapping[str, Any]], limit: int | None) -> list[Mappi
 
 
 def build_proposer(kind: str, model: str | None) -> Any:
-    from dms_executor.cca.proposer import (
-        AnthropicProposer,
-        LexiconProposer,
-        ProposerUnavailable,
-    )
+    from dms_executor.cca.proposer import LexiconProposer, ProposerUnavailable
 
     if kind == "lexicon":
         return LexiconProposer()
-    if kind == "anthropic":
-        return AnthropicProposer(model=model)
     raise ProposerUnavailable(f"--proposer {kind!r} is not benchable here")
 
 
@@ -160,8 +154,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--proposer", default="lexicon", choices=["lexicon", "anthropic"])
-    ap.add_argument("--model", default=None, help="model id for --proposer anthropic")
+    ap.add_argument("--proposer", default="lexicon", choices=["lexicon"])
+    ap.add_argument("--model", default=None, help="model id label for the report")
     ap.add_argument("--limit", type=int, default=None, help="sample size; keeps all positives")
     ap.add_argument(
         "--independent-only",
@@ -188,11 +182,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     chosen = _sample(cases, args.limit)
-    model = args.model or (
-        __import__("dms_executor.cca.proposer", fromlist=["DEFAULT_MODEL"]).DEFAULT_MODEL
-        if args.proposer == "anthropic"
-        else "n/a"
-    )
+    model = args.model or "n/a"
 
     if args.proposer != "lexicon" and not args.yes:
         # ~1.5k cached system + ~40 question tokens in, ~120 out. Deliberately
