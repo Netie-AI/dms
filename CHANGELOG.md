@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - test(generality): the HEAD sha no longer trips the 999 decoy check
+
+- **Flake.** `test_offline_slice_scoreboard` asserted that "999" (the decoy stored answer) is absent from generality.md and generality.json. Both outputs stamp the full 40-hex HEAD sha, which holds "999" in about 1 run in 115 (CI run 46686503472, merge commit 7500ce4d...). That failed pytest shard 3 and the generality-offline job.
+- **Fix.** Test only. The sha is read from the json and removed from both texts before the decoy check, so a real decoy leak still fails it. The sha stamp itself stays checked.
+- **Tests (local, Windows).** `tests/test_generality.py`: 11 passed.
+
 ## 2026-12-02 - STAGE-DEADLINE-01 (part a): the ask deadline, not a call count, stops model calls
 
 - **Change.** `DMS_STAGE_BUDGET=1` (digit 1 only, default off), while the ask has a live deadline from `DMS_SCALE_BUDGET=1`, makes `insights_call_cap()` return its ceiling (4) and lets the deadline decide. A model leg does not start with less than `STAGE_MIN_LEG_S` (1 s) left; it is recorded as `budget_spent`. Off, without SCALE_BUDGET, or with `DMS_DEADLINE_ADAPTIVE`: the count cap, unchanged.
