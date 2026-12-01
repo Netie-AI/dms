@@ -38,6 +38,7 @@ from dms_api.routes import (
     health,
     insight_proof,
     insights,
+    learned_memory,
     library,
     mcp,
     ontology,
@@ -311,6 +312,8 @@ def create_app() -> FastAPI:
 
         bind_store(settings)
         app.include_router(gov.router)
+    if learned_memory.enabled():
+        app.include_router(learned_memory.router)
     if webhooks.enabled():
         app.include_router(webhooks.router)
     return app

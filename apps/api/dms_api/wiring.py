@@ -27,6 +27,7 @@ def build_ask_service(
     settings = get_settings()
     ov_url = openvault_url or settings.openvault_url
     exe = dms_executor.Executor(cortex=cortex, openvault_url=ov_url)
+    exe.learned_asker = str(settings.dms_actor_user_id or "").strip()
     exe.startup()
     return exe
 
@@ -2472,3 +2473,51 @@ def skills_embedder(client: Any) -> Any:
     import dms_executor
 
     return dms_executor.openvault_embedder(client)
+
+
+def confirm_learned(
+    *,
+    answer_id: str,
+    question: str,
+    intent: str,
+    confirmer: str,
+) -> dict[str, Any]:
+    """Yes. The library refuses a generic reading and a foreign asker."""
+    try:
+        return dms_executor.learned_confirm(
+            answer_id=answer_id,
+            question=question,
+            intent=intent,
+            confirmer=confirmer,
+        )
+    except dms_executor.LearnedMemoryDisabled:
+        raise HTTPException(status_code=404, detail="learned_memory_off") from None
+    except dms_executor.LearnedMemoryRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+def fix_learned(
+    *,
+    answer_id: str,
+    question: str,
+    intent: str,
+    confirmer: str,
+    sql: str,
+    space_id: str | None,
+    interpretation: str = "",
+) -> dict[str, Any]:
+    """Fix. Re-gates the edited SQL in the answer's Space and returns masked rows."""
+    try:
+        return dms_executor.learned_fix(
+            answer_id=answer_id,
+            question=question,
+            intent=intent,
+            confirmer=confirmer,
+            sql=sql,
+            space_id=space_id,
+            interpretation=interpretation,
+        )
+    except dms_executor.LearnedMemoryDisabled:
+        raise HTTPException(status_code=404, detail="learned_memory_off") from None
+    except dms_executor.LearnedMemoryRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
