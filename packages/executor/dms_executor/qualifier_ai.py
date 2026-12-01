@@ -59,13 +59,16 @@ _SYSTEM = (
     "and sql_fragment is the fix. That covers ties, sort order, NULLs, "
     "duplicates, units, and a wrong column or join. When rows tie, the fix "
     "returns every tied row. "
+    "When any requirement is not_honored, set fixed_sql to the complete "
+    "corrected SQL: one read-only SELECT that honors every requirement and "
+    "reads only tables in the schema you received. Otherwise fixed_sql is null. "
     "Use unsure only when the business meaning of the question is unclear. "
     "Then suggested_question is one short question the user can confirm. "
     "Ask the user only what the question means for the business. "
     "Never ask how values are stored: the schema and the sample show that, "
     "and every cited value is checked against its column. "
     "Reply with one JSON object and nothing else. "
-    "Keys are requirements and suggested_question. "
+    "Keys are requirements, suggested_question, and fixed_sql. "
     "Do not name a model or a provider."
 )
 _MODEL_KEYS = frozenset(
@@ -116,6 +119,7 @@ class QualifierVerifyReply(BaseModel):
     model_config = ConfigDict(extra="ignore")
     requirements: list[RequirementVerdict] = []
     suggested_question: str | None = None
+    fixed_sql: str | None = None
 
 
 def qualifier_ai_enabled() -> bool:
@@ -360,9 +364,13 @@ def parse_qualifier_reply(payload: Any) -> dict[str, Any]:
     suggested = data.get("suggested_question")
     if suggested is not None and not isinstance(suggested, str):
         return _unsure("unparseable")
+    fixed = data.get("fixed_sql")
     return {
         "requirements": requirements,
         "suggested_question": suggested.strip() if isinstance(suggested, str) else "",
+        # JUDGE-FIXED-SQL-01: the verifier's own corrected SQL. Not trusted:
+        # it passes the structural checks and a second verdict before it runs.
+        "fixed_sql": fixed.strip() if isinstance(fixed, str) else "",
     }
 
 
@@ -470,36 +478,52 @@ def _decide(
     requirements = list(parsed.get("requirements") or [])
     suggested = str(parsed.get("suggested_question") or "")
     kinds = {str(item.get("verdict") or "") for item in requirements}
-    if "not_honored" in kinds and allow_repair and repair is not None:
-        feedback = _feedback(requirements)
-        try:
-            rewritten = repair(sql, feedback)
-        except Exception:
-            rewritten = None
-        if isinstance(rewritten, str) and rewritten.strip() and rewritten.strip() != sql.strip():
+    fixed = str(parsed.get("fixed_sql") or "").strip()
+    if "not_honored" in kinds and allow_repair and (repair is not None or fixed):
+        # JUDGE-FIXED-SQL-01: the verifier's corrected SQL first. It costs no
+        # second generate call. The generator repair runs only when the
+        # verifier gave none, or when its SQL fails the structural checks.
+        rewritten = ""
+        structural: str | None = None
+        for source in ("verifier", "generator"):
+            if source == "verifier":
+                candidate: str | None = fixed
+            elif repair is not None:
+                try:
+                    candidate = repair(sql, _feedback(requirements))
+                except Exception:
+                    candidate = None
+            else:
+                candidate = None
+            if not isinstance(candidate, str) or candidate.strip() in {"", sql.strip()}:
+                continue
             structural = _structural_reason(
-                rewritten, asked=asked, warehouse=warehouse, grantable=grantable
+                candidate, asked=asked, warehouse=warehouse, grantable=grantable
             )
-            if structural:
-                if _direct(structural):
-                    return _result("abstain", sql, notes=notes, repaired=False, reason=structural)
-                return _result(
-                    "reconfirm",
-                    sql,
+            if not structural:
+                rewritten = candidate.strip()
+                break
+        if structural and not rewritten:
+            if _direct(structural):
+                return _result("abstain", sql, notes=notes, repaired=False, reason=structural)
+            return _result(
+                "reconfirm",
+                sql,
+                notes=notes,
+                repaired=False,
+                envelope=_reconfirm(
+                    asked,
+                    requirement=_plain(requirements, suggested),
+                    suggested=suggested or asked,
+                    space_id=space_id,
+                    session_id=session_id,
                     notes=notes,
-                    repaired=False,
-                    envelope=_reconfirm(
-                        asked,
-                        requirement=_plain(requirements, suggested),
-                        suggested=suggested or asked,
-                        space_id=space_id,
-                        session_id=session_id,
-                        notes=notes,
-                    ),
-                )
+                ),
+            )
+        if rewritten:
             return review_candidate(
                 asked,
-                rewritten.strip(),
+                rewritten,
                 hint=hint,
                 warehouse=warehouse,
                 grantable=grantable,
