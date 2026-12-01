@@ -3,13 +3,21 @@
 Routing stays in OpenVault, inside DMS. This client only calls DMS HTTP.
 POST is one shot, so a retried ask cannot append the ledger twice. GET
 retries transport errors and 502/503/504 with backoff.
+
+The bench and the semantic import are main's own routes
+(``/v1/spaces/{id}/benchmarks`` behind ``DMS_SPACE_BENCH``, and
+``/v1/spaces/{id}/semantic-import`` behind ``DMS_SEMANTIC_IMPORT``). The
+client does not answer for the server: a dry run is still a POST, and the
+server decides what the document would change.
 """
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -17,6 +25,8 @@ from dms_sdk.outcome import route_stamp, typed_outcome
 
 _RETRY_STATUS = frozenset({502, 503, 504})
 _FORBIDDEN = frozenset({"model", "provider", "model_id", "provider_id", "strict"})
+# Bench run states that end the poll. Anything else is still running.
+_BENCH_FINAL = frozenset({"done", "cancelled", "failed"})
 
 
 class DmsClient:
@@ -72,26 +82,97 @@ class DmsClient:
             payload["text"] = text
         return self._stamp(self._json("POST", "/v1/chat/clarify/pick", payload, retry=False))
 
-    def benchmark_run(self, *, space_id: str) -> dict[str, Any]:
-        body = self._json("POST", "/v1/pipeline/bench", {"space_id": space_id}, retry=False)
-        return self._stamp(body)
+    def benchmark_run(
+        self,
+        *,
+        space_id: str,
+        poll_s: float = 2.0,
+        wait_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Start the Space's saved benchmark and wait for its tally.
+
+        ``wrong`` is the server's WRONG count, or None when nothing was graded
+        or the run did not finish. None is not a pass. ``wait_s`` is the
+        caller's own deadline; unset waits for the run, which can be cancelled
+        on the server.
+        """
+        base = f"/v1/spaces/{quote(space_id, safe='')}/benchmarks/runs"
+        started = self._json("POST", base, None, retry=False)
+        run_id = started.get("run_id")
+        if started.get("outcome") == "error" or not isinstance(run_id, str) or not run_id:
+            return self._bench_report(space_id, started, None)
+        waited = 0.0
+        run: dict[str, Any] = started
+        while True:
+            run = self._json("GET", f"{base}/{quote(run_id, safe='')}", None, retry=True)
+            if run.get("outcome") == "error" or str(run.get("status")) in _BENCH_FINAL:
+                break
+            if wait_s is not None and waited >= wait_s:
+                run = {**run, "status": "waiting", "code": "benchmark_still_running"}
+                break
+            self._sleeper(poll_s)
+            waited += poll_s
+        return self._bench_report(space_id, run, run_id)
+
+    def _bench_report(
+        self, space_id: str, run: dict[str, Any], run_id: str | None
+    ) -> dict[str, Any]:
+        raw_tally = run.get("tally")
+        tally: dict[str, Any] = raw_tally if isinstance(raw_tally, dict) else {}
+        status = str(run.get("status") or "")
+        graded = tally.get("graded")
+        done = status == "done" and isinstance(graded, int) and graded > 0
+        wrong = tally.get("WRONG") if done else None
+        report: dict[str, Any] = {
+            "space_id": space_id,
+            "run_id": run_id,
+            "route": "space_bench",
+            "status": status or None,
+            "outcome": "served" if done else "error",
+            "wrong": wrong if isinstance(wrong, int) and not isinstance(wrong, bool) else None,
+            "correct": tally.get("correct") if done else None,
+            "cases": tally.get("n"),
+            "tally": tally,
+        }
+        if not done:
+            if run.get("code"):
+                report["code"] = run["code"]
+            elif status == "done":
+                report["code"] = "benchmark_not_configured"
+            else:
+                report["code"] = "benchmark_" + (status or "unavailable")
+        return report
 
     def semantic_import(
         self,
         *,
         space_id: str,
-        document: dict[str, Any] | None = None,
+        document: dict[str, Any] | bytes,
+        filename: str = "semantic_model.json",
         dry_run: bool = True,
     ) -> dict[str, Any]:
-        if dry_run:
-            return {
-                "outcome": "served",
-                "route": "pipeline.semantic_import",
-                "dry_run": True,
-                "space_id": space_id,
-            }
-        payload = {"space_id": space_id, "dry_run": False, "document": document or {}}
-        return self._stamp(self._json("POST", "/v1/pipeline/semantic/import", payload, retry=False))
+        """Send one model file to the Space. ``dry_run`` defaults true and writes nothing.
+
+        A dry run still reaches the server, which parses the file and says what
+        it would change. The client does not report a plan it did not get.
+        """
+        raw = document if isinstance(document, bytes) else json.dumps(document).encode("utf-8")
+        path = f"/v1/spaces/{quote(space_id, safe='')}/semantic-import"
+        try:
+            response = self._client.request(
+                "POST",
+                path,
+                files={"file": (filename, raw, "application/octet-stream")},
+                data={"dry_run": "true" if dry_run else "false"},
+            )
+        except httpx.HTTPError:
+            return {"outcome": "error", "route": None, "code": "transport"}
+        body = _read(response)
+        if body.get("outcome") != "error":
+            body.setdefault("outcome", "served")
+            body.setdefault("route", "semantic_import")
+            body.setdefault("dry_run", dry_run)
+        return self._stamp(body)
 
     def proof_fetch(self, *, space_id: str) -> dict[str, Any]:
         return self._stamp(

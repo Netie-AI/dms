@@ -4,7 +4,7 @@ One row per registered URL. ``secret_ref`` is an OpenVault reference. This
 table has no secret column and no row-value column. Events are append-only
 ids and outcomes. No cross-schema foreign key. No hash chain.
 
-Chain: ``0011_webhooks`` on ``0010_connections``.
+Chain: ``0014_webhooks`` on ``0013_gov_console``.
 """
 
 from __future__ import annotations
@@ -13,8 +13,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0011_webhooks"
-down_revision: str | None = "0010_connections"
+revision: str = "0014_webhooks"
+down_revision: str | None = "0013_gov_console"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -76,7 +76,7 @@ def upgrade() -> None:
           tenant_id UUID NOT NULL REFERENCES dms.tenants(id) ON DELETE CASCADE,
           space_id TEXT NOT NULL,
           event TEXT NOT NULL CHECK (
-            event IN ('answer.served', 'clarify.needed', 'benchmark.finished')
+            event IN ('answer.served', 'clarify.needed')
           ),
           outcome TEXT NOT NULL CHECK (
             outcome IN ('served', 'clarify', 'reconfirm', 'refused', 'error')

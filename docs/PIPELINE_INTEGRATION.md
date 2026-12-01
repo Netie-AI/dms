@@ -1,9 +1,11 @@
 # Pipeline integration
 
 DMS can sit as one step in a pipeline that already exists. The Python client
-and the CLI do nothing until a process calls them. The server routes below
-exist only when `DMS_PIPELINE_HOOKS=1`. Unset, or `0`, those routes are 404
-and the ask path is unchanged.
+and the CLI do nothing until a process calls them. They call DMS's own
+routes: the ask, the Space bench (`DMS_SPACE_BENCH=1`), and the semantic
+import (`DMS_SEMANTIC_IMPORT=1`). The webhook routes below exist only when
+`DMS_PIPELINE_HOOKS=1`. Unset, or `0`, those routes are 404 and the ask path
+is unchanged.
 
 The client never sends a model id or a provider id. Model routing stays in
 OpenVault. DMS sends a role string on its own model calls. This package does
@@ -27,7 +29,8 @@ does not print it.
 ```bash
 dms ask --space S --question Q --json
 dms bench run --space S --json
-dms import --space S --file target/osi_document.json --dry-run
+dms import --space S --file target/osi_document.json            # dry run
+dms import --space S --file target/osi_document.json --apply    # writes
 ```
 
 Exit codes are the typed outcome only. A WRONG count does not change the
@@ -47,13 +50,19 @@ envelope = client.ask(space_id="S", question="Q")
 proof = client.proof_fetch(space_id="S")
 ```
 
-`semantic_import(..., dry_run=True)` is the default and does not POST.
-`dry_run=False` posts to `/v1/pipeline/semantic/import`, which returns 501
-`semantic_import_not_implemented` until FEAT-SEMANTIC-IMPORT-01 is merged.
+`semantic_import(..., dry_run=True)` is the default. It still posts the file
+to `POST /v1/spaces/{id}/semantic-import` with `dry_run=true`, and the server
+says what the file would change. `dry_run=False` writes. Both need the
+steward grant and `DMS_SEMANTIC_IMPORT=1`; otherwise the outcome is `error`
+with the HTTP status.
 
-`benchmark_run` posts to `/v1/pipeline/bench`. With no declared cases the
-outcome is `error` and `code` is `benchmark_not_configured`. `wrong` is null.
-The route does not report WRONG=0 for a bench that did not run.
+`benchmark_run` starts the Space's saved benchmark
+(`POST /v1/spaces/{id}/benchmarks/runs`) and polls the run until it is
+`done`, `cancelled` or `failed`. `wrong` is the run's WRONG count. With no
+graded case the outcome is `error`, `code` is `benchmark_not_configured`,
+and `wrong` is null. The client does not report WRONG=0 for a bench that
+did not run. `wait_s` is an optional caller deadline; the run itself is
+cancelled on the server.
 
 ## Airflow
 
@@ -82,14 +91,14 @@ ask >> bench
 count fails too (`benchmark_wrong_untyped`), so an unconfigured bench does
 not pass as a clean score.
 
-`DmsSemanticSyncOperator` raises `NotImplementedError` until
-FEAT-SEMANTIC-IMPORT-01 is merged. Wire `conn_id` now. Do not call it in a
-production DAG yet.
+`DmsSemanticSyncOperator` sends `osi_path` to the Space's semantic import as
+a dry run. Set `apply=True` to write. An error outcome fails the task with
+the server's code.
 
 ## dbt
 
-dbt 1.12 writes `target/osi_document.json` on parse. The post-step is dry-run
-by default. It does not import definitions while the server returns 501.
+dbt 1.12 writes `target/osi_document.json` on parse. The post-step is a dry
+run by default: the server parses the file and writes nothing.
 
 `dbt_project.yml`:
 
@@ -102,18 +111,17 @@ on-run-end:
 
 ```sql
 {% macro dms_semantic_sync() %}
-  {{ log("dms import is dry-run by default; the server import is not implemented", info=True) }}
+  {{ log("dms import runs after dbt as a dry run; pass --apply to write", info=True) }}
 {% endmacro %}
 ```
 
 Shell step, dry-run (the default recipe):
 
 ```bash
-dms import --space "$DMS_SPACE" --file target/osi_document.json --dry-run
+dms import --space "$DMS_SPACE" --file target/osi_document.json
 ```
 
-Drop `--dry-run` only after FEAT-SEMANTIC-IMPORT-01 is serving
-`POST /v1/pipeline/semantic/import`. Until then that POST is HTTP 501.
+Add `--apply` once a steward has read the dry run.
 
 ## Webhooks
 
@@ -122,11 +130,14 @@ Drop `--dry-run` only after FEAT-SEMANTIC-IMPORT-01 is serving
 secret field is rejected. The secret is resolved at delivery with
 `GET /api/keys/{key_id}/secret` and is not stored, logged, or returned.
 
-Events: `answer.served`, `clarify.needed`, `benchmark.finished`.
+Events: `answer.served`, `clarify.needed`. A bench result is read from the
+run (`dms bench run`), not pushed.
 
 The body is canonical JSON (sorted keys, no extra space). Header
 `X-Dms-Signature` is `sha256=` plus HMAC-SHA256 of those bytes. Delivery is
-one POST, with no retry.
+one POST, with no retry, on a worker thread after the ask has answered, so a
+slow receiver does not hold the ask. The URL must be https and not this host
+(`localhost`, loopback, link-local such as the cloud metadata address).
 
 The payload has ids and the outcome (`space_id`, `event`, `outcome`,
 `route`, `audit_id`, `run_id`). It has no row values unless the registration

@@ -15,7 +15,7 @@ from typing import Any
 
 from dms_core.control_plane.connect_secrets import key_id_for_ref
 
-EVENTS = frozenset({"answer.served", "clarify.needed", "benchmark.finished"})
+EVENTS = frozenset({"answer.served", "clarify.needed"})
 HEADER = "X-Dms-Signature"
 
 

@@ -1,4 +1,4 @@
-"""FEAT-PIPELINE-STEP-01. Flag off is a 404. HMAC, registration, and import.
+"""FEAT-PIPELINE-STEP-01. Flag off is a 404. HMAC, registration, SDK, CLI, Airflow.
 
 The ask envelope, prompt bytes, and served route stay the same with the flag
 unset, set to 0, or set to 1. Synthetic question text only. No held-out pack.
@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import ast
 import json
+import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -18,8 +20,9 @@ from dms_airflow.hook import DmsHook
 from dms_airflow.operators import DmsBenchmarkOperator, DmsSemanticSyncOperator
 from dms_airflow.run import run_ask_then_benchmark
 from dms_api.app import create_app
-from dms_api.routes.webhooks import enabled
+from dms_api.routes.webhooks import enabled, wait_deliveries
 from dms_api.settings import get_settings
+from dms_core.control_plane.bench_store import reset_memory_bench
 from dms_core.control_plane.webhook_sign import (
     build_payload,
     canonical_json,
@@ -54,8 +57,6 @@ _VOLATILE = frozenset(
 _ROUTES = (
     ("post", "/v1/pipeline/webhooks"),
     ("get", "/v1/pipeline/webhooks"),
-    ("post", "/v1/pipeline/bench"),
-    ("post", "/v1/pipeline/semantic/import"),
     ("get", "/v1/pipeline/proof"),
 )
 
@@ -175,7 +176,8 @@ def test_hmac_verifies_and_a_changed_body_fails() -> None:
 def test_register_stores_the_reference_and_signs_delivery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client = _client(monkeypatch, on=True)
+    """A served ask posts one signed body. The secret never leaves the resolver."""
+    client = _client(monkeypatch, on=True, demo=True)
     captured: dict[str, object] = {}
 
     def poster(url: str, body: bytes, headers: dict[str, str]) -> None:
@@ -191,7 +193,7 @@ def test_register_stores_the_reference_and_signs_delivery(
             "space_id": SPACE,
             "url": _URL,
             "secret_ref": _REF,
-            "events": ["benchmark.finished"],
+            "events": ["answer.served"],
             "include_values": False,
         },
     )
@@ -201,22 +203,70 @@ def test_register_stores_the_reference_and_signs_delivery(
     assert "secret" not in body
     assert _SECRET.decode() not in created.text
 
-    bench = client.post("/v1/pipeline/bench", json={"space_id": SPACE})
-    assert bench.status_code == 200
-    report = bench.json()
-    assert report["code"] == "benchmark_not_configured"
-    assert report["wrong"] is None
-    assert report["cases"] == 0
+    env = _ask(client)
+    assert typed_outcome(env) == "served"
+    assert wait_deliveries(5.0)
+    assert captured["url"] == _URL
     raw = captured["body"]
     assert isinstance(raw, bytes)
     signed = json.loads(raw)
     assert "values" not in signed
-    assert signed["outcome"] == "error"
-    assert signed["event"] == "benchmark.finished"
+    assert signed["outcome"] == "served"
+    assert signed["event"] == "answer.served"
+    assert signed["audit_id"] == env.get("audit_id")
     assert verify_body(_SECRET, raw, str(captured["signature"])) is True
     mutated = bytearray(raw)
     mutated[0] ^= 0x01
     assert verify_body(_SECRET, bytes(mutated), str(captured["signature"])) is False
+
+
+def test_slow_receiver_does_not_hold_the_ask(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, on=True, demo=True)
+    release = threading.Event()
+    entered = threading.Event()
+
+    def poster(_url: str, _body: bytes, _headers: dict[str, str]) -> None:
+        entered.set()
+        release.wait(10.0)
+
+    client.app.state.webhook_resolver = lambda _ref: _SECRET
+    client.app.state.webhook_poster = poster
+    registered = client.post(
+        "/v1/pipeline/webhooks",
+        json={"space_id": SPACE, "url": _URL, "secret_ref": _REF, "events": ["answer.served"]},
+    )
+    assert registered.status_code == 201
+    env = _ask(client)
+    assert entered.wait(5.0)
+    # The ask returned while the receiver is still blocked.
+    assert not release.is_set()
+    assert env.get("badge")
+    release.set()
+    assert wait_deliveries(5.0)
+
+
+@pytest.mark.parametrize(
+    ("url", "events"),
+    [
+        ("https://127.0.0.1/hook", ["answer.served"]),
+        ("https://localhost/hook", ["answer.served"]),
+        ("https://169.254.169.254/latest", ["answer.served"]),
+        ("https://[::1]/hook", ["answer.served"]),
+        ("http://hooks.example.test/dms", ["answer.served"]),
+        (_URL, ["benchmark.finished"]),
+    ],
+)
+def test_registration_refuses_this_host_and_unknown_events(
+    monkeypatch: pytest.MonkeyPatch, url: str, events: list[str]
+) -> None:
+    client = _client(monkeypatch, on=True)
+    res = client.post(
+        "/v1/pipeline/webhooks",
+        json={"space_id": SPACE, "url": url, "secret_ref": _REF, "events": events},
+    )
+    assert res.status_code in {400, 422}
+    listed = client.get("/v1/pipeline/webhooks", params={"space_id": SPACE}).json()
+    assert listed["subscriptions"] == []
 
 
 def test_include_values_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -245,6 +295,7 @@ def test_include_values_is_opt_in(monkeypatch: pytest.MonkeyPatch) -> None:
         route="l1_governed_metric",
         values=[{"n": 1}],
     )
+    assert wait_deliveries(5.0)
     assert captured
     signed = json.loads(captured[-1])
     assert signed["values"] == [{"n": 1}]
@@ -298,27 +349,105 @@ def test_gate_unavailable_does_not_register(monkeypatch: pytest.MonkeyPatch) -> 
     assert res.json()["detail"] == "gate_unavailable"
 
 
-def test_semantic_import_is_not_implemented(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_pipeline_has_no_bench_or_import_of_its_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Main owns both. The pipeline router does not answer for them."""
     client = _client(monkeypatch, on=True)
-    dry = client.post(
-        "/v1/pipeline/semantic/import",
-        json={"space_id": SPACE, "dry_run": True},
+    paths = set(client.app.openapi()["paths"])
+    assert "/v1/pipeline/bench" not in paths
+    assert "/v1/pipeline/semantic/import" not in paths
+
+
+def test_sdk_import_posts_the_file_to_the_space_route() -> None:
+    """A dry run still reaches the server. The client does not invent a plan."""
+    seen: list[httpx.Request] = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={"format": "osi", "dry_run": True, "served": False, "counts": {"metric": 1}},
+        )
+
+    http = httpx.Client(transport=httpx.MockTransport(handle), base_url="http://dms.test")
+    sdk = DmsClient(base_url="http://dms.test", client=http)
+    body = sdk.semantic_import(space_id=SPACE, document={"models": []})
+    assert len(seen) == 1
+    assert seen[0].method == "POST"
+    assert seen[0].url.path == f"/v1/spaces/{SPACE}/semantic-import"
+    sent = seen[0].read()
+    assert b'name="dry_run"' in sent
+    assert b"\r\n\r\ntrue\r\n" in sent
+    assert b'{"models": []}' in sent
+    assert body["outcome"] == "served"
+    assert body["dry_run"] is True
+    assert body["counts"] == {"metric": 1}
+    sdk.semantic_import(space_id=SPACE, document=b"{}", dry_run=False)
+    assert b"\r\n\r\nfalse\r\n" in seen[1].read()
+
+
+def test_sdk_import_with_the_route_off_is_an_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DMS_SEMANTIC_IMPORT", raising=False)
+    http = _client(monkeypatch, on=True)
+    sdk = DmsClient(base_url="http://testserver", client=http)
+    body = sdk.semantic_import(space_id=SPACE, document={"models": []})
+    assert body["outcome"] == "error"
+    assert body["status"] == 404
+
+
+def _bench_transport(runs: list[dict], seen: list[str]) -> httpx.Client:
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(f"{request.method} {request.url.path}")
+        if request.method == "POST":
+            return httpx.Response(200, json={"run_id": "run-1", "status": "queued"})
+        return httpx.Response(200, json=runs.pop(0))
+
+    return httpx.Client(transport=httpx.MockTransport(handle), base_url="http://dms.test")
+
+
+def test_sdk_bench_waits_for_the_tally() -> None:
+    seen: list[str] = []
+    runs = [
+        {"id": "run-1", "status": "running", "tally": {}},
+        {
+            "id": "run-1",
+            "status": "done",
+            "tally": {"n": 3, "graded": 3, "WRONG": 1, "correct": 2},
+        },
+    ]
+    sdk = DmsClient(
+        base_url="http://dms.test",
+        client=_bench_transport(runs, seen),
+        sleeper=lambda _delay: None,
     )
-    assert dry.status_code == 200
-    assert dry.json()["dry_run"] is True
-    assert dry.json()["outcome"] == "served"
-    live = client.post(
-        "/v1/pipeline/semantic/import",
-        json={"space_id": SPACE, "dry_run": False, "document": {"models": []}},
-    )
-    assert live.status_code == 501
-    assert live.json()["detail"]["code"] == "semantic_import_not_implemented"
+    report = sdk.benchmark_run(space_id=SPACE)
+    assert seen == [
+        f"POST /v1/spaces/{SPACE}/benchmarks/runs",
+        f"GET /v1/spaces/{SPACE}/benchmarks/runs/run-1",
+        f"GET /v1/spaces/{SPACE}/benchmarks/runs/run-1",
+    ]
+    assert report["wrong"] == 1
+    assert report["correct"] == 2
+    assert report["outcome"] == "served"
+    assert report["run_id"] == "run-1"
+
+
+def test_sdk_bench_with_nothing_graded_is_not_a_pass() -> None:
+    from dms_airflow.bench import fail_if_wrong
+
+    seen: list[str] = []
+    runs = [{"id": "run-1", "status": "done", "tally": {"n": 0, "graded": 0, "WRONG": 0}}]
+    sdk = DmsClient(base_url="http://dms.test", client=_bench_transport(runs, seen))
+    report = sdk.benchmark_run(space_id=SPACE)
+    assert report["wrong"] is None
+    assert report["code"] == "benchmark_not_configured"
+    with pytest.raises(DmsBenchmarkError):
+        fail_if_wrong(report)
 
 
 def test_migration_stores_a_reference_and_not_a_secret() -> None:
-    text = (ROOT / "alembic" / "versions" / "0011_webhooks.py").read_text(encoding="utf-8")
-    assert 'revision: str = "0011_webhooks"' in text
-    assert 'down_revision: str | None = "0010_connections"' in text
+    text = (ROOT / "alembic" / "versions" / "0014_webhooks.py").read_text(encoding="utf-8")
+    assert 'revision: str = "0014_webhooks"' in text
+    assert 'down_revision: str | None = "0013_gov_console"' in text
     assert "secret_ref" in text
     assert "include_values" in text
     folded = text.lower()
@@ -418,21 +547,6 @@ def test_sdk_post_is_not_retried_and_get_is() -> None:
     assert proof["route"] == "pipeline.proof"
 
 
-def test_sdk_dry_run_does_not_post() -> None:
-    def handle(_request: httpx.Request) -> httpx.Response:
-        raise AssertionError("dry run posted")
-
-    http = httpx.Client(transport=httpx.MockTransport(handle), base_url="http://dms.test")
-    sdk = DmsClient(base_url="http://dms.test", client=http)
-    body = sdk.semantic_import(space_id=SPACE, document={"models": []}, dry_run=True)
-    assert body == {
-        "outcome": "served",
-        "route": "pipeline.semantic_import",
-        "dry_run": True,
-        "space_id": SPACE,
-    }
-
-
 class _Scripted:
     def __init__(self, body: dict) -> None:
         self.body = body
@@ -449,10 +563,11 @@ class _Scripted:
         self,
         *,
         space_id: str,
-        document: dict | None = None,
+        document: dict | bytes | None = None,
+        filename: str = "",
         dry_run: bool = True,
     ) -> dict:
-        del space_id, document
+        del space_id, document, filename
         out = dict(self.body)
         out["dry_run"] = dry_run
         return out
@@ -517,28 +632,37 @@ def test_cli_import_dry_run(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
                 self,
                 *,
                 space_id: str,
-                document: dict | None = None,
+                document: dict | bytes | None = None,
+                filename: str = "",
                 dry_run: bool = True,
             ) -> dict:
-                del space_id, document
+                del space_id
                 seen["dry_run"] = dry_run
+                seen["bytes"] = document == b'{"models":[]}'
+                seen["name"] = filename == "osi_document.json"
                 return {
                     "outcome": "served",
-                    "route": "pipeline.semantic_import",
+                    "route": "semantic_import",
                     "dry_run": dry_run,
                 }
 
         return _Import({})
 
     status = cli_main(
-        ["import", "--space", SPACE, "--file", str(path), "--dry-run", "--json"],
+        ["import", "--space", SPACE, "--file", str(path), "--json"],
         client_factory=factory,
     )
     printed = json.loads(capsys.readouterr().out)
     assert status == 0
-    assert seen["dry_run"] is True
-    assert printed["route"] == "pipeline.semantic_import"
+    assert seen == {"dry_run": True, "bytes": True, "name": True}
+    assert printed["route"] == "semantic_import"
     assert "models" not in printed
+    cli_main(
+        ["import", "--space", SPACE, "--file", str(path), "--apply", "--json"],
+        client_factory=factory,
+    )
+    capsys.readouterr()
+    assert seen["dry_run"] is False
 
 
 def test_benchmark_operator_wrong_count(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -546,7 +670,7 @@ def test_benchmark_operator_wrong_count(monkeypatch: pytest.MonkeyPatch) -> None
         class _Client:
             def benchmark_run(self, *, space_id: str) -> dict:
                 del space_id
-                return {"wrong": wrong, "outcome": "served", "route": "pipeline.bench"}
+                return {"wrong": wrong, "outcome": "served", "route": "space_bench"}
 
             def close(self) -> None:
                 return None
@@ -565,10 +689,37 @@ def test_benchmark_operator_wrong_count(monkeypatch: pytest.MonkeyPatch) -> None
     assert op.execute({})["wrong"] == 0
 
 
-def test_semantic_sync_operator_is_not_implemented() -> None:
-    op = DmsSemanticSyncOperator(task_id="sync", conn_id="dms_default", space_id=SPACE)
-    with pytest.raises(NotImplementedError, match="FEAT-SEMANTIC-IMPORT-01"):
+def test_semantic_sync_operator_sends_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dms_airflow.operators import DmsSyncError
+
+    path = tmp_path / "osi_document.json"
+    path.write_bytes(b'{"models":[]}')
+    calls: list[tuple[bytes, str, bool]] = []
+    answer: dict = {"outcome": "served", "route": "semantic_import", "dry_run": True}
+
+    class _Client:
+        def semantic_import(
+            self, *, space_id: str, document: bytes, filename: str, dry_run: bool
+        ) -> dict:
+            del space_id
+            calls.append((document, filename, dry_run))
+            return dict(answer)
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr("dms_airflow.operators.DmsHook.get_client", lambda self: _Client())
+    op = DmsSemanticSyncOperator(
+        task_id="sync", conn_id="dms_default", space_id=SPACE, osi_path=str(path)
+    )
+    assert op.execute({})["route"] == "semantic_import"
+    assert calls == [(b'{"models":[]}', "osi_document.json", True)]
+    answer = {"outcome": "error", "route": None, "code": "steward_grant_required"}
+    with pytest.raises(DmsSyncError) as raised:
         op.execute({})
+    assert raised.value.code == "steward_grant_required"
 
 
 def test_hook_reads_the_connection_password(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -593,8 +744,14 @@ def test_hook_reads_the_connection_password(monkeypatch: pytest.MonkeyPatch) -> 
 def test_synthetic_dag_seconds(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Ask, then the Space's real bench route. No saved case is not a pass."""
+    monkeypatch.setenv("DMS_SPACE_BENCH", "1")
+    reset_memory_bench()
+    monkeypatch.setattr("dms_api.routes.space_bench.compliance_gate", _allow)
     http = _client(monkeypatch, on=True, demo=True)
-    sdk = DmsClient(base_url="http://testserver", client=http)
+    sdk = DmsClient(
+        base_url="http://testserver", client=http, sleeper=lambda _delay: time.sleep(0.02)
+    )
     result = run_ask_then_benchmark(sdk, space_id=SPACE, question=QUESTION)
     assert result["ask_outcome"] == "served"
     assert "ask_route" in result

@@ -29,19 +29,16 @@ def _print(body: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(body, sort_keys=True, default=str) + "\n")
 
 
-def _read_document(path: str) -> dict[str, Any] | None:
-    """JSON object from ``path``. None on any read or parse failure.
+def _read_document(path: str) -> bytes | None:
+    """The model file's bytes. None on a read failure.
 
+    The server parses the file (dbt, OSI, and the other formats it knows).
     The exception text is dropped so a file path or a fragment is not printed.
     """
     try:
-        raw = Path(path).read_text(encoding="utf-8")
-        body = json.loads(raw)
-    except (OSError, UnicodeError, json.JSONDecodeError):
+        return Path(path).read_bytes()
+    except OSError:
         return None
-    if not isinstance(body, dict):
-        return None
-    return body
 
 
 def main(argv: list[str] | None = None, *, client_factory: ClientFactory | None = None) -> int:
@@ -66,7 +63,9 @@ def main(argv: list[str] | None = None, *, client_factory: ClientFactory | None 
     imp = sub.add_parser("import")
     imp.add_argument("--space", required=True)
     imp.add_argument("--file", required=True)
-    imp.add_argument("--dry-run", action="store_true")
+    # A dry run is the default. Writing needs --apply.
+    imp.add_argument("--dry-run", action="store_true", default=True)
+    imp.add_argument("--apply", action="store_true")
     imp.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
@@ -85,16 +84,12 @@ def main(argv: list[str] | None = None, *, client_factory: ClientFactory | None 
                 body = client.semantic_import(
                     space_id=args.space,
                     document=document,
-                    dry_run=bool(args.dry_run),
+                    filename=Path(args.file).name,
+                    dry_run=not args.apply,
                 )
     finally:
         close = getattr(client, "close", None)
         if callable(close):
             close()
-    if args.json or args.cmd == "import":
-        _print(body)
-    elif args.cmd == "bench":
-        _print(body)
-    else:
-        _print(body)
+    _print(body)
     return exit_code(body)

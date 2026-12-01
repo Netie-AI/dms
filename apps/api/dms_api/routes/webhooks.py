@@ -1,4 +1,4 @@
-"""Pipeline webhooks, bench, and semantic import (FEAT-PIPELINE-STEP-01).
+"""Pipeline webhooks and proof (FEAT-PIPELINE-STEP-01).
 
 ``DMS_PIPELINE_HOOKS`` defaults to off. While it is not the digit 1, ``app.py``
 does not mount this router, so every path here is a 404.
@@ -8,15 +8,19 @@ delivery and is not written to the row, the log, or the response. Payloads
 carry ids and outcomes. ``include_values`` is the Space owner's opt-in for
 the envelope ``values`` list.
 
-Semantic import returns 501 until FEAT-SEMANTIC-IMPORT-01 is merged. A
-dry_run body does not import. The bench route does not grade the 52 and does
-not invent WRONG=0 when no cases are declared.
+Delivery runs on a small worker pool after the ask has its envelope, so a
+slow receiver never holds an ask. The bench and the semantic import are
+main's own routes (``space_bench``, ``semantic_import``); the SDK calls them.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import logging
 import os
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from typing import Any
 from urllib.parse import urlparse
 from uuid import uuid4
@@ -49,7 +53,10 @@ logger = logging.getLogger(__name__)
 FLAG = "DMS_PIPELINE_HOOKS"
 router = APIRouter(prefix="/v1/pipeline", tags=["pipeline"])
 
-_EVENTS = frozenset({"answer.served", "clarify.needed", "benchmark.finished"})
+_EVENTS = frozenset({"answer.served", "clarify.needed"})
+_POOL = ThreadPoolExecutor(max_workers=4, thread_name_prefix="dms-webhook")
+_pending: set[Future[None]] = set()
+_pending_lock = threading.Lock()
 
 
 def enabled() -> bool:
@@ -63,29 +70,23 @@ class RegisterIn(BaseModel):
     space_id: str = Field(min_length=1, max_length=128)
     url: str = Field(min_length=12, max_length=500)
     secret_ref: str = Field(min_length=1, max_length=128)
-    events: list[str] = Field(min_length=1, max_length=3)
+    events: list[str] = Field(min_length=1, max_length=2)
     include_values: bool = False
-
-
-class BenchIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    space_id: str = Field(min_length=1, max_length=128)
-
-
-class ImportIn(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    space_id: str = Field(min_length=1, max_length=128)
-    dry_run: bool = True
-    document: dict[str, Any] | None = None
 
 
 def _https_url(url: str) -> bool:
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.username or parsed.password:
         return False
-    return bool(parsed.hostname)
+    host = (parsed.hostname or "").strip(".").lower()
+    if not host or host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return True
+    # A receiver is another service, not this host or the cloud metadata range.
+    return not (addr.is_loopback or addr.is_link_local or addr.is_unspecified)
 
 
 def _events(names: list[str]) -> tuple[str, ...]:
@@ -174,10 +175,10 @@ def dispatch(
     run_id: str | None = None,
     values: list[Any] | None = None,
 ) -> None:
-    """Record the proof and POST a signed body to each matching subscription.
+    """Record the proof, then queue a signed POST to each matching subscription.
 
-    A resolver or poster failure is logged as a static code. It does not
-    change the caller's envelope.
+    The caller does not wait for delivery. A resolver or poster failure is
+    logged as a static code. It does not change the caller's envelope.
     """
     book = _store(app)
     book.note_proof(
@@ -203,18 +204,43 @@ def dispatch(
             include_values=sub.include_values,
             values=values if sub.include_values else None,
         )
-        raw = canonical_json(payload)
-        try:
-            secret = resolve(sub.secret_ref)
-            header = signature_header(secret, raw)
-        except WebhookSecretError:
-            logger.warning("webhook_secret_unresolved")
-            continue
-        headers = {HEADER: header, "Content-Type": "application/json"}
-        try:
-            post(sub.url, raw, headers)
-        except Exception:
-            logger.warning("webhook_delivery_failed")
+        future = _POOL.submit(_deliver, resolve, post, sub, canonical_json(payload))
+        with _pending_lock:
+            _pending.add(future)
+        future.add_done_callback(_forget)
+
+
+def _forget(future: Future[None]) -> None:
+    with _pending_lock:
+        _pending.discard(future)
+
+
+def _deliver(resolve: Any, post: Any, sub: WebhookSubscription, raw: bytes) -> None:
+    """Resolve the key, sign, POST once. Failures log a static code only."""
+    try:
+        secret = resolve(sub.secret_ref)
+        header = signature_header(secret, raw)
+    except WebhookSecretError:
+        logger.warning("webhook_secret_unresolved")
+        return
+    except Exception:
+        logger.warning("webhook_secret_unresolved")
+        return
+    headers = {HEADER: header, "Content-Type": "application/json"}
+    try:
+        post(sub.url, raw, headers)
+    except Exception:
+        logger.warning("webhook_delivery_failed")
+
+
+def wait_deliveries(timeout: float = 5.0) -> bool:
+    """Join queued deliveries. Tests and shutdown use this. True when none is left."""
+    with _pending_lock:
+        pending = set(_pending)
+    if not pending:
+        return True
+    _done, not_done = wait_futures(pending, timeout=timeout)
+    return not not_done
 
 
 def notify_envelope(app: Any, env: dict[str, Any], *, space_id: str | None) -> None:
@@ -285,73 +311,6 @@ def list_webhooks(
     enforce(decision, mutation=False)
     rows = _store(request.app).list_for_space(space_id)
     return {"space_id": space_id, "subscriptions": [row.public() for row in rows]}
-
-
-@router.post("/bench")
-def run_bench(
-    body: BenchIn,
-    request: Request,
-    spaces: SpaceStoreDep,
-    cortex: CortexDep,
-) -> dict[str, Any]:
-    """No declared cases. Does not report WRONG=0 for a bench that did not run."""
-    _known_space(spaces, body.space_id)
-    decision = compliance_gate(
-        action="pipeline.bench.run",
-        metadata={"task_id": "pipeline.bench.run", "space_id": body.space_id},
-        client=cortex,
-    )
-    enforce(decision)
-    run_id = str(uuid4())
-    report: dict[str, Any] = {
-        "space_id": body.space_id,
-        "run_id": run_id,
-        "outcome": "error",
-        "code": "benchmark_not_configured",
-        "wrong": None,
-        "correct": 0,
-        "cases": 0,
-        "route": "pipeline.bench",
-    }
-    dispatch(
-        request.app,
-        event="benchmark.finished",
-        space_id=body.space_id,
-        outcome="error",
-        route="pipeline.bench",
-        run_id=run_id,
-    )
-    return report
-
-
-@router.post("/semantic/import")
-def semantic_import(
-    body: ImportIn,
-    spaces: SpaceStoreDep,
-    cortex: CortexDep,
-) -> dict[str, Any]:
-    """dbt sync target. Dry run plans. A real import waits on FEAT-SEMANTIC-IMPORT-01."""
-    _known_space(spaces, body.space_id)
-    decision = compliance_gate(
-        action="pipeline.semantic.import",
-        metadata={"task_id": "pipeline.semantic.import", "space_id": body.space_id},
-        client=cortex,
-    )
-    enforce(decision)
-    if body.dry_run:
-        return {
-            "outcome": "served",
-            "route": "pipeline.semantic_import",
-            "dry_run": True,
-            "space_id": body.space_id,
-        }
-    raise HTTPException(
-        status_code=501,
-        detail={
-            "code": "semantic_import_not_implemented",
-            "message": "FEAT-SEMANTIC-IMPORT-01 is not merged",
-        },
-    )
 
 
 @router.get("/proof")
