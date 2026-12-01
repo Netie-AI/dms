@@ -1,15 +1,11 @@
 # DEPLOY
 
-## Day-1: local appliance (Compose)
+## Day-1: which install
 
-```powershell
-cd D:\DMS
-.\scripts\bootstrap.ps1
-# API :8090  Web :3000  (SQLite control plane if Docker/Postgres unavailable)
-.\scripts\verify.ps1
-```
+- **Customer install:** the Compose appliance in the next section. An FDE runs it with the `/fde-deploy` skill ([fde/README.md](fde/README.md)).
+- **Developer laptop (Windows) only:** `scripts\windows\Start-DMS.bat`, which runs `scripts/windows/Start-DMSStack.ps1` (API `127.0.0.1:8090`, UI `127.0.0.1:3000`). Port 8090 is used on Windows because 8080 is often reserved. It needs `DMS_DB_PASSWORD` (see the developer overlays bullet below). Not for a customer.
 
-Does **not** require Kubernetes or Slurm. Port **8090** is used for the API on Windows (8080 is often reserved).
+There is no `bootstrap.ps1` or `verify.ps1`. The proof is `GET /health`: `"backend":"postgres"` means the database is in use, `"backend":"memory"` means it is not and nothing persists. Neither path needs Kubernetes or Slurm.
 
 ## Appliance (Compose): TLS only, install-time secrets
 

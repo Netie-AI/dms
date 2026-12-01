@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - DR-0012: DMS is a governed harness; prompt guide; FDE agent kit
+
+- **Frame.** Founder direction recorded in `docs/decisions/0012-dms-is-a-governed-harness.md`: the model reasons and writes the SQL and the answer; DMS builds context, prompts, tools, limits, the judge and the surfaces. CLAUDE.md gains a "Product frame" section and rule 15 is reworded to match. `handoff/RULES.md`, `.cursorrules` and `.cursor/agents/` carry the same frame. Appendix A inventories the hand-built mechanisms still on by default at `d7fcee1`. Q1 to Q4 are open for the founder. PRD ledger row F-TBD-19 is proposed.
+- **Prompt guide.** `docs/PROMPT_GUIDE.md`: the shape, wording, request settings, tools, judge, skills and measurement for every DMS prompt, with a review checklist, sourced from Anthropic's official docs.
+- **FDE.** `docs/fde/README.md` and the Claude Code project skills `.claude/skills/fde-deploy` and `.claude/skills/fde-ontologise`. They drive the existing kit and routes and stop at every human gate.
+- **Code.** None. No flag, no default, no route changed. Stub 52 not run (docs only). Not PASS.
+
 ## 2026-12-01 - JUDGE-ASK-01: the judge fixes what it can and asks only about meaning
 
 - **Seen live** (laptop, main 960ee67a, `DMS_QUALIFIER_AI=1`): for "Which location has the fewest transactions?" the verifier asked the user how ties should be handled, a fix DMS can make itself. A filter value that matched nothing told the user "a cited filter value is not in the granted column".
