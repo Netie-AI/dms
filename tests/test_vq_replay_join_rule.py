@@ -40,11 +40,15 @@ UNVERIFIED: dict[str, str] = {
     "join_over_the_link_verify_rejects": od.BROKEN_SQL,
     # Columns no link declares: counts schools against the wrong district.
     "join_on_columns_no_link_declares": od.WRONG_JOIN_SQL,
-    # No link at all: a cross product.
-    "schools_crossed_with_districts": (
-        f"SELECT COUNT(*) AS total FROM {od.SCHOOLS} s, {od.DISTRICTS} d"
+    # The verified link, but the one side is summed after the join: fanned out
+    # (each district id counted once per school, 5 for the true 3).
+    "fan_trap_over_the_verified_link": (
+        f"SELECT SUM(CAST(d.district_id AS INTEGER)) AS total FROM {od.SCHOOLS} s "
+        f"JOIN {od.DISTRICTS} d ON s.district_id = d.district_id"
     ),
 }
+# A comma cross product is not here: lookup_verified_query already declines it
+# on main, so it never replays (the ladder answers) and is not this hole.
 
 SINGLE_Q = "VQ replay: how many schools are there?"
 SINGLE_SQL = f"SELECT COUNT(*) AS school_count FROM {od.SCHOOLS}"
