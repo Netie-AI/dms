@@ -30,6 +30,7 @@ import json
 import sys
 import tempfile
 import time
+from contextlib import nullcontext as _nullcontext
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -298,19 +299,23 @@ def run_fde(
             timeout=args.timeout,
             json=None,
         )
+        # Onboarding: the propose route and any warehouse_path() read must see this
+        # scratch lake, not the demo one, for the whole run.
+        lake = grade52._env_value("DMS_WAREHOUSE_DB", str(wh)) if onboard else _nullcontext()
         try:
-            fs.armed(
-                list(companies),
-                ns,
-                packs=packs,
-                landed=(wh, spaces),
-                on_ask=on_ask,
-                before_asks=(
-                    (lambda client, sp: onboarded.update(onboard_spaces(client, sp, wh)))
-                    if onboard
-                    else None
-                ),
-            )
+            with lake:
+                fs.armed(
+                    list(companies),
+                    ns,
+                    packs=packs,
+                    landed=(wh, spaces),
+                    on_ask=on_ask,
+                    before_asks=(
+                        (lambda client, sp: onboarded.update(onboard_spaces(client, sp, wh)))
+                        if onboard
+                        else None
+                    ),
+                )
         except SystemExit as exc:
             if "REFUSED" not in str(exc):
                 raise
