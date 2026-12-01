@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - CLARIFY-ID-MASK-01: the PII masker no longer eats clarify ids or proposal pointers
+
+- **Bug.** `live_ask` runs `mask_unknown_keys` over the whole envelope last. `_scan_text` reads digit runs in a hex id as an account, phone or NRIC number. About 1.5% of `clr_` + 16-hex clarify ids came back rewritten (`clr_cae8cDMSMASK_phone_01b3`), so the pick returned 404 `clarify_unknown`. About 3% of grant-askback `proposal_version:<uuid>` pointers came back garbled.
+- **Fix.** All seven clarify-id sites (clarify, askback_specific, value_match, tie_projection, reply_hygiene, cube/offer, scenario_plan) mint with `dms_core.ids.mint_id("clr")`, which has no digits. The grant-askback proposal pointer is stamped after the envelope's PII scan.
+- **Tests (local, Windows).** New: a clarify id survives the last scan (200 cards); no module mints a hex clarify id; a pick posted with the id the client was shown runs (20 cards, through `/v1/chat/clarify/pick`); the proposal pointer survives a forced account-shaped uuid. `test_askback_pick_01`, `test_clarify_01`, `test_grant_askback_01`, `test_scenario_plan_01`: 73 passed. ruff clean.
+
 ## 2026-12-02 - STAGE-DEADLINE-01 (part a): the ask deadline, not a call count, stops model calls
 
 - **Change.** `DMS_STAGE_BUDGET=1` (digit 1 only, default off), while the ask has a live deadline from `DMS_SCALE_BUDGET=1`, makes `insights_call_cap()` return its ceiling (4) and lets the deadline decide. A model leg does not start with less than `STAGE_MIN_LEG_S` (1 s) left; it is recorded as `budget_spent`. Off, without SCALE_BUDGET, or with `DMS_DEADLINE_ADAPTIVE`: the count cap, unchanged.

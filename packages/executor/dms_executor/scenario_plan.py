@@ -22,13 +22,13 @@ from __future__ import annotations
 
 import os
 import threading
-import uuid
 from collections import deque
 from collections.abc import Iterable
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Literal
 
+from dms_core.ids import mint_id
 from pydantic import BaseModel, ConfigDict, Field
 
 from dms_executor.loop_call import (
@@ -237,7 +237,7 @@ def askback_envelope(
     from dms_executor.clarify import save_question_readings
     from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
 
-    clarify_id = "clr_" + uuid.uuid4().hex[:16]
+    clarify_id = mint_id("clr")
     shown = [
         {"id": f"r{index}", "text": " ".join(str(item.get("text") or "").split())}
         for index, item in enumerate(readings, 1)

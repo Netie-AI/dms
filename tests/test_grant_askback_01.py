@@ -1009,3 +1009,57 @@ def test_a_landed_bronze_table_is_a_candidate(
     )
     _no_figures(out)
     assert granted_tables(SPACE) == ("bronze.sales",)
+
+
+def test_the_proposal_pointer_survives_the_envelope_pii_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """About 1 uuid in 32 has digit runs the scan reads as an account or phone.
+
+    The pointer is the store's own uuid. It must come back whole, or the test
+    above fails on that one run in 32 and a customer sees a broken pointer.
+    """
+    import secrets
+    import uuid
+
+    from dms_core.control_plane import onto_data
+
+    def account_shaped() -> uuid.UUID:
+        # "935-4870-9734" across groups 2-4 is _ACCOUNT_FIND's shape.
+        return uuid.UUID(f"{secrets.token_hex(4)}-e935-4870-9734-{secrets.token_hex(6)}")
+
+    monkeypatch.setattr(onto_data, "uuid4", account_shaped)
+    monkeypatch.setenv("DMS_GRANT_ASKBACK", "1")
+    lake = tmp_path / "lake.duckdb"
+    _stack(lake)
+    env = consider(
+        _abstain(),
+        question=QUESTION,
+        space_id=SPACE,
+        session_id="sess",
+        ontology=_EMPTY,
+        warehouse=lake,
+        grantable={"orders"},
+        embedder=_embed,
+        propose=_propose,
+    )
+    store = OntologyDataStore()
+    filed = apply_action(
+        token=env["access_needed"]["token"],
+        action="define_measure",
+        allow=False,
+        role="viewer",
+        actor=ACTOR,
+        token_id=ACTOR,
+        store=store,
+        warehouse=lake,
+        dialect="duckdb",
+    )
+    _no_figures(filed)
+    version_id = next(
+        item.split(":", 1)[1]
+        for item in filed["assumptions"]
+        if item.startswith("proposal_version:")
+    )
+    assert "DMSMASK" not in version_id
+    assert store._versions[version_id].source == "grant-askback"

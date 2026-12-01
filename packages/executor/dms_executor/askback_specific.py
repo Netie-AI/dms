@@ -406,12 +406,12 @@ def _attach_picks(
     The SQL stays server side under the clarify id. A pick runs that SQL
     through the same gate a Yes does; there is no second Yes/No card.
     """
-    from uuid import uuid4
+    from dms_core.ids import mint_id
 
     from dms_executor.clarify import save_sql_readings
     from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
 
-    clarify_id = f"clr_{uuid4().hex[:16]}"
+    clarify_id = mint_id("clr")
     readings = [
         {"id": f"r{n}", "text": str(item["text"]), "sql": str(item["sql"])}
         for n, item in enumerate(runnable, start=1)

@@ -23,11 +23,12 @@ from __future__ import annotations
 
 import math
 import os
-import uuid
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
+
+from dms_core.ids import mint_id
 
 VALUE_MATCH_ENV = "DMS_VALUE_MATCH"
 PER_COLUMN_ENV = "DMS_VALUE_MATCH_PER_COLUMN"
@@ -306,7 +307,7 @@ def take_clarify_envelope(
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
 
-    clarify_id = "clr_" + uuid.uuid4().hex[:16]
+    clarify_id = mint_id("clr")
     shown: list[dict[str, Any]] = []
     lines = ["Which reading should I answer?"]
     for item in readings[:_READING_CAP]:
