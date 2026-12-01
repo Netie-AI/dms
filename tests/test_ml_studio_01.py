@@ -388,16 +388,19 @@ def test_planner_does_not_read_the_question_or_cells(ml_on: None) -> None:
 def test_saved_run_finishes_in_the_background(
     ml_on: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import duckdb
     from cortex_client.gate import ComplianceDecision
     from dms_api.app import create_app
     from dms_api.settings import get_settings
+    from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse
     from fastapi.testclient import TestClient
 
     # Five source rows per month: the monthly SUM is coarser than the rows.
-    # ``transactions`` is granted to the Finance Space.
+    # ``transactions`` is granted to the Finance Space. The grant lookup seeds
+    # the demo tables once per file, so seed first and then replace the table.
     db = tmp_path / "sales.duckdb"
-    con = duckdb.connect(str(db))
+    ensure_demo_warehouse(db)
+    con = connect_file(db, write=True)
+    con.execute("DROP TABLE IF EXISTS transactions")
     con.execute("CREATE TABLE transactions (month INTEGER, revenue DOUBLE, secret DOUBLE)")
     for i in range(40):
         revenue = 1.5 * i + 4.0 * math.sin(2 * math.pi * i / 4)
@@ -483,11 +486,18 @@ def test_saved_run_finishes_in_the_background(
 
 
 def _grant_warehouse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Finance grants transactions and suppliers. No Space grants payroll."""
-    import duckdb
+    """Finance grants transactions and suppliers. No Space grants payroll.
+
+    The grant lookup seeds the demo tables once per file, so seed first and
+    then replace the tables this test reads.
+    """
+    from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse
 
     db = tmp_path / "grants.duckdb"
-    con = duckdb.connect(str(db))
+    ensure_demo_warehouse(db)
+    con = connect_file(db, write=True)
+    for name in ("payroll", "transactions", "suppliers"):
+        con.execute(f"DROP TABLE IF EXISTS {name}")
     con.execute(
         "CREATE TABLE payroll (employee VARCHAR, email VARCHAR, salary DOUBLE, tenure INTEGER)"
     )
@@ -620,11 +630,11 @@ def test_row_level_group_by_is_refused(
 def test_grouped_read_fits_and_keeps_aggregates_only(
     ml_on: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    import duckdb
+    from dms_executor.demo_warehouse import connect_file
     from dms_executor.ml_studio import execute_run
 
     db = _grant_warehouse(tmp_path, monkeypatch)
-    con = duckdb.connect(str(db))
+    con = connect_file(db, write=True)
     con.execute("DELETE FROM transactions")
     for month in range(60):
         for k in range(5):
