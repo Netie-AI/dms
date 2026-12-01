@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules (dms#639)
+
+- **Bug.** `_PREDICTIVE` (demo_ask) and `_FORECAST_ASK` (envelope) are word rules. "Shipments per expected arrival month" read as a forecast because of "expected", so sp087, sp089 and sp090 abstained (172 pack at 77fcad37).
+- **Change.** `DMS_AI_INTENT=1` (digit 1 only, default off): one OpenVault call, role `reason`, reads the question with the granted tables' column names (no cells) and returns a typed verdict `{kind: history|forecast|what_if|diagnose|vague, measure, grain, horizon, tables, history_question}`. Only forecast and what_if are forward. A forward verdict gets an honest reply that names the closest history question as a reconfirm, and no figure, until the forecast tool lands. A verdict naming an ungranted table refuses. A missing or invalid verdict falls through to the word rules unchanged. The verdict is cached for the turn, so the envelope's history-pad check reads it without a second call.
+- **Hook.** New modules `loop_call.py` (one typed OpenVault call, shared by the loop steps), `ask_intent.py`, `ask_loop.py` (`loop_turn`, the single call site in `Executor.live_ask`, wraps the live ask). `_is_predictive` and `_forecast_history_pad` consult the verdict first; no new word-rule site.
+- **Tests.** `tests/test_forecast_intent_01.py` with a fake OpenVault: the regexes are replaced by raising stubs and never run when a verdict exists; the forecast reply, the ungranted refusal and the history path (rows served from AI SQL) are asserted on the envelope text and rows, including through `POST /v1/chat/ask`. Flag off sends nothing.
+
 ## 2026-12-01 - ACT-03: governed actions on AmendPage, rebuilt on main 22066571 (#489)
 
 - **What.** UI only, on top of ACT-01 (#484) and ACT-02 (#488) as merged. AmendPage probes `GET /v1/amend/actions/types`; only a 200 (server `DMS_ACTIONS=1`) renders `Governed actions`: a typed propose form, an `ActionCard` per pending action (field diff, required approval reference, Decline), receipt panels, recent decisions with Propose revert (a new proposal, never an apply), current overrides. Probing and off render main's AmendPage byte for byte; an action-kind row keeps the legacy Confirm while off.
@@ -10,6 +17,14 @@ Append-only. Never edited, only added to. Newest first.
 - **Flag read (CI fix).** On the first rebuilt head the flag-off sell walk failed: AmendPage probed `GET /v1/amend/actions/types` on every load (a 404 while off; the walk's catch-all answered 200 `{}` and GovernedActions threw `proposals.filter is not a function`). `GET /v1/features` now carries `actions` (`DMS_ACTIONS`, digit 1 only) and AmendPage probes the registry only when it is true, so flag off sends nothing under `/v1/amend/actions` (the sell walk asserts it). The four list reads refuse a non-list 2xx as `server_error`. `/v1/features` gains the `actions: false` key while off; AmendPage markup is unchanged.
 - **Tests (local, Windows).** The eight ACT-03 vitest files 84 passed; `tsc --noEmit` clean; the six ACT pytest files 109 passed against a throwaway Postgres 16 (the CI pytest shards skip `tests/control_plane`); ruff, lint-imports clean; `tests/test_features_read_01.py` 3 passed.
 - **Not verified.** Live visual check in a browser. DR-0008 is still Proposed. Not PASS.
+## 2026-11-30 - Accuracy levers on the AI floor, flags off
+
+- **Flags.** `DMS_SELF_CONSISTENCY`, `DMS_VALUE_LINK`, and `DMS_LEARNED_MEMORY` are off unless the value is the digit 1. They hook main's `run_floor` (the run_sql harness). Off, the prompt, the calls, and the envelope are main's.
+- **Self-consistency.** After a first miss, or when the model sets `ambiguous`, three diverse prompts run once. A majority that meets the SQL-vote bar is served from its executed rows. Results that ran and disagree abstain with no figure. When nothing ran, the floor keeps its repair and escalate steps. No temperature is sent or claimed: Insights rejects the field and the direct floor pins 0.
+- **Value link.** Distinct values and ranges come only from positively cleared columns; a dob or salary range is not read. The profile cache is keyed by file, grants, and dialect, so a narrower Space never sees another Space's values. The tie flag is per ask.
+- **Learned memory.** A Yes binds the exact question, the intent, and the asker. One intent re-runs live. Two intents pick no SQL: both reach the model as examples. A Fix must come from the answer's Space and its rows go through the fail-closed mask. The Yes and Fix routes call `compliance_gate` in the route body; the helper failed the boundary invariant. In-process store only.
+- **Measured.** Scripted delta only (`scripts/verify/accuracy_levers_delta.py`), not a live model. Stub 52 not remeasured on the merge. Not PASS.
+
 
 ## 2026-12-01 - DMS-ML-01: review fix round (Claude)
 

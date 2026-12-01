@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -21,6 +22,7 @@ from dms_core.ports import ServingEnginePort
 
 from dms_executor import action_keys as action_keys
 from dms_executor import executed_trace
+from dms_executor import feedback_loop as feedback_loop
 from dms_executor.abstain import (
     backstop_missing_ticket,
     build_abstain,
@@ -221,6 +223,9 @@ from dms_executor.lake_registry import (
     serving_deadline_missed,
     serving_deadline_s,
 )
+from dms_executor.learned_memory import MemoryDisabled as LearnedMemoryDisabled
+from dms_executor.learned_memory import MemoryRefused as LearnedMemoryRefused
+from dms_executor.learned_memory import confirm as learned_confirm
 from dms_executor.library_tree import build_library_tree
 from dms_executor.manifest import (
     ManifestMinter,
@@ -371,6 +376,10 @@ def default_readable_tables(granted: list[str], *, space_id: str | None) -> list
     return list(granted)
 
 
+# CONNECT-ASK-04: the statement a Yes confirmed, for the one ask that re-runs it.
+_HELD_STATEMENT: ContextVar[str | None] = ContextVar("dms_held_statement", default=None)
+
+
 def _insights_compute_seam(
     cortex: Any,
     question: str,
@@ -387,6 +396,12 @@ def _insights_compute_seam(
     run because this stays a callable — ``maybe_generative_ask`` returns
     early on ``compute is None`` before paraphrase and _UNSURE_ASK.
     """
+    held = _HELD_STATEMENT.get()
+    if held is not None:
+        # CONNECT-ASK-04: a Yes on held SQL. No model writes anything; the
+        # confirmed statement stands where generated SQL stands, so every
+        # check after generation reads it exactly as it reads model SQL.
+        return {"query_sql": held, "plan_source": "ontology_plan"}
     fn = getattr(cortex, "compute_insights", None)
     if not callable(fn):
         return None
@@ -568,6 +583,8 @@ class Executor:
         self.dialect = dialect
         self._bound_sessions: set[str] = set()
         self._turns: dict[tuple[str, str], dict[str, Any]] = {}
+        # The asker id for learned-memory confirms. Empty until wiring sets it.
+        self.learned_asker = ""
         # The Space boundary reads its facts from here. Defaults to the DR-0002
         # seed so the boundary holds without Postgres; swap for a Postgres-backed
         # store when P-DMS-2 lands, without touching the serving path.
@@ -1073,15 +1090,21 @@ class Executor:
                 example_token = begin_example_turn()
             try:
                 try:
-                    env = self._live_ask(
-                        question,
-                        space_id=space_id,
-                        session_id=session_id,
-                        tables=tables,
-                        ask_path=ask_path,
-                        seen=seen,
-                        plan_sql_confirm=plan_sql_confirm,
-                        ask_context=ask_context,
+                    from dms_executor.ask_loop import loop_turn
+
+                    env = loop_turn(
+                        self, question, space_id=space_id, session_id=session_id,
+                        confirm=plan_sql_confirm,
+                        live=lambda: self._live_ask(
+                            question,
+                            space_id=space_id,
+                            session_id=session_id,
+                            tables=tables,
+                            ask_path=ask_path,
+                            seen=seen,
+                            plan_sql_confirm=plan_sql_confirm,
+                            ask_context=ask_context,
+                        ),
                     )
                     if serving_deadline_missed():
                         raise ServingDeadlineExceeded()
@@ -1501,6 +1524,7 @@ class Executor:
                     dialect=self.dialect or SERVING_DIALECT,
                     space_id=space_id,
                     session_id=session_id,
+                    asker=getattr(self, "learned_asker", None) or session_id,
                 )
                 self._store_turn(session_id, space_id, env)
                 return env
@@ -2529,7 +2553,132 @@ class Executor:
         )
 
     def _run_held_sql(self, pending: dict[str, Any]) -> dict[str, Any]:
-        """Execute SQL the user confirmed. Grant and read-only checks run again."""
+        """A Yes on held SQL re-enters the ask door where generated SQL enters it.
+
+        CONNECT-ASK-04. There is no list of checks here. In a non-demo Space the
+        confirmed statement is handed to ``live_ask`` in place of the generate
+        leg, so it meets every gate generated SQL meets, with the grants and the
+        Space ontology read now, and is served only from a Cortex submit with a
+        ledger entry. The one gate the Yes answers is the ``def_validate``
+        reconfirm that parked it. The parked grant list is not read. Nothing
+        runs on a local cursor. A join-confirm Yes keeps its own path below:
+        the generate door would only raise the same card again.
+        """
+        space_id = pending.get("space_id") if isinstance(pending.get("space_id"), str) else None
+        if is_demo_space(space_id) or pending.get("join_confirm") is True:
+            return self._run_held_sql_local(pending)
+        return self._run_held_sql_door(pending, space_id=space_id)
+
+    def _run_held_sql_door(
+        self, pending: dict[str, Any], *, space_id: str | None
+    ) -> dict[str, Any]:
+        from dms_executor.abstain import _envelope_reason
+        from dms_executor.def_validate import answered_reconfirm
+        from dms_executor.envelope import assert_envelope_valid
+
+        sql = str(pending.get("sql") or "").strip()
+        code = str(pending.get("reason_code") or "").strip()
+        question = str(
+            pending.get("suggested_question") or pending.get("question") or ""
+        ).strip()
+        session_id = (
+            pending.get("session_id") if isinstance(pending.get("session_id"), str) else None
+        )
+        raw_tables = pending.get("tables")
+        provenance = f"yes:definition:{code}"
+
+        def abstain(reason: str) -> dict[str, Any]:
+            env = build_abstain(
+                reason=reason,
+                question=question,
+                stage="reconfirm_yes",
+                answer_id="ans_reconfirm_yes",
+                text=(
+                    "I cannot run that query against the granted tables, "
+                    "so I am not answering it."
+                ),
+                abstain_reason=reason,
+                values=[],
+                rows=[],
+                sql_used=None,
+                assumptions=[reason],
+                space_id=space_id,
+                session_id=session_id,
+                ask_mode="live",
+                route="abstain",
+            )
+            assert_envelope_valid(env)
+            return env
+
+        try:
+            # A store that cannot say whether this Space has an ontology proves
+            # no join. The door reads it again.
+            load_space_ontology(space_id)
+        except Exception:  # noqa: BLE001 - a store we cannot read proves no join
+            return abstain("unverified_join:check_unavailable")
+        held = _HELD_STATEMENT.set(sql)
+        try:
+            with answered_reconfirm(
+                sql=sql, code=code, definition=str(pending.get("definition") or "")
+            ):
+                env = self.live_ask(
+                    question,
+                    space_id=space_id,
+                    session_id=session_id,
+                    tables=list(raw_tables) if isinstance(raw_tables, list) else None,
+                    # The generate door only: no certified lane, no contract ask.
+                    ask_path="generative",
+                )
+        finally:
+            _HELD_STATEMENT.reset(held)
+        if env.get("abstained") is True or str(env.get("badge") or "") == "ABSTAIN":
+            # The door's own reason, under the Yes wording. Some abstains carry
+            # it only as their first assumption.
+            reason = _envelope_reason(env)
+            if reason == "unspecified":
+                noted = [str(a).strip() for a in env.get("assumptions") or [] if str(a).strip()]
+                reason = noted[0] if noted else "not_answered"
+            return abstain(reason)
+        # The door may serve only the statement the user confirmed, and only
+        # from Cortex. The trace goes back as it was for the caller's audit row.
+        trace = executed_trace.take()
+        executed_trace.begin()
+        for statement, count in trace.statements:
+            executed_trace.record(statement, count)
+        for entry_id, seq in trace.ledger:
+            executed_trace.record_ledger(entry_id, seq)
+        ran = {statement.strip() for statement, _count in trace.statements}
+        if ran != {sql} or not trace.ledger:
+            return abstain("held_sql_not_served")
+        env["assumptions"] = [*(env.get("assumptions") or []), provenance]
+        env["reconfirm_accepted"] = True
+        env["provenance"] = provenance
+        route = env.get("served_route")
+        try:
+            grants: set[str] | None = set(self.grantable_tables(space_id=space_id))
+        except Exception:  # noqa: BLE001 - the answer stands; the example is not stored
+            grants = None
+        if grants is not None:
+            maybe_save_checked_sql(
+                question=question,
+                sql=sql,
+                space_id=space_id,
+                warehouse=self._warehouse,
+                grantable=grants,
+                dialect=self.dialect,
+                provenance=provenance,
+                served_route=route.strip() if isinstance(route, str) else "",
+                abstained=False,
+            )
+        return env
+
+    def _run_held_sql_local(self, pending: dict[str, Any]) -> dict[str, Any]:
+        """Demo Space Yes, and a join-confirm Yes. Unchanged by CONNECT-ASK-04.
+
+        Grant and read-only checks run again, then the statement runs on the
+        local warehouse. A def_validate hold in a non-demo Space never reaches
+        this.
+        """
         from datetime import UTC, datetime
 
         from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
@@ -2949,6 +3098,40 @@ def get_serving_engine() -> ServingEnginePort:
     return Executor()
 
 
+def learned_fix(
+    *,
+    answer_id: str,
+    question: str,
+    intent: str,
+    confirmer: str,
+    sql: str,
+    space_id: str | None,
+    interpretation: str = "",
+) -> dict[str, Any]:
+    """Learned-memory Fix on the serving warehouse, gated by that Space's grants."""
+    from dms_executor.demo_warehouse import SERVING_DIALECT, warehouse_path
+    from dms_executor.learned_memory import apply_fix
+
+    path = warehouse_path()
+    exe = Executor(cortex=None, warehouse_path=path)
+    try:
+        allowed = set(exe.grantable_tables(space_id=space_id))
+    finally:
+        exe.close()
+    return apply_fix(
+        answer_id=answer_id,
+        question=question,
+        intent=intent,
+        confirmer=confirmer,
+        sql=sql,
+        warehouse=path,
+        grantable=allowed,
+        dialect=SERVING_DIALECT,
+        interpretation=interpretation,
+        space_id=space_id,
+    )
+
+
 def grant_askback_action(**kwargs: Any) -> dict[str, Any]:
     """UX-GRANT-DATA-01 card action. The api reaches it here, not by module.
 
@@ -3028,6 +3211,10 @@ __all__ = [
     "create_restore_version",
     "create_save_guide",
     "create_start_session",
+    "LearnedMemoryDisabled",
+    "LearnedMemoryRefused",
+    "learned_confirm",
+    "learned_fix",
     "create_app_preview_html",
     "create_app_chain_answer_run",
     "create_app_chain_run",
