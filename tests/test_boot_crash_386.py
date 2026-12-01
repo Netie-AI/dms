@@ -5,8 +5,8 @@
 load_score_pack_metrics()`` at import, so the process died with
 ``FileNotFoundError``.
 
-A missing fixture is an empty pack (no file-backed phrases), the same as
-``curated_l0_question_norms``. ``/health`` says the pack is absent. An
+Since GOLD-LEAK-01 the ask path never reads the fixture at all, so a
+missing fixture changes no answer. ``/health`` says the pack is absent. An
 ungrounded ``POST /v1/chat/ask`` returns a normal envelope, never 503.
 
 Flag-off live envelopes for every question already in
@@ -45,6 +45,37 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "curated_ceo" / "questions.yaml"
 GOLDEN = ROOT / "tests" / "fixtures" / "boot_crash_386" / "ask_envelopes_f9ffc3e1.json"
 BASE = "f9ffc3e15ac81574ee5d21d326a3b46aa559f960"
+
+# GOLD-LEAK-01: score-pack ids whose L1 serve came from the scoring fixture.
+_SCORE_IDS = (
+    "cq_sku_count",
+    "cq_sales_top3_volume",
+    "cq_sku_count_by_category",
+    "cq_supplier_ranking",
+    "trap_categoty",
+)
+
+
+def _fixture_keyed(body: Any) -> bool:
+    """True when the captured envelope came from reading the scoring fixture.
+
+    Either an L1 serve of a score-pack id (its oracle SQL), or the
+    ``curated_pack_metric_miss`` text put over a graded l0 abstain. Both are
+    gone, so these captures are not byte-pinned any more.
+    """
+    if not isinstance(body, dict):
+        return False
+    if "pack-metric miss" in str(body.get("text") or ""):
+        return True
+    marks = {f"governed metric {qid}" for qid in _SCORE_IDS}
+    return any(str(item) in marks for item in body.get("assumptions") or [])
+
+
+def _assert_not_fixture_served(question: str, body: Any) -> None:
+    assert isinstance(body, dict), question
+    assert "pack-metric miss" not in str(body.get("text") or ""), question
+    assert not _fixture_keyed(body), question
+
 
 # Off by default. The pin is the product path with none of these set.
 _FLAGS_OFF = (
@@ -210,12 +241,8 @@ def flag_off_envelopes(warehouse: Path) -> dict[str, Any]:
 def pack_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from dms_executor import demo_pack
 
-    demo_pack.score_pack_exact_metrics.cache_clear()
-    demo_pack.curated_l0_question_norms.cache_clear()
     monkeypatch.setattr(demo_pack, "_score_fixture_dir", lambda: tmp_path / "absent")
     yield
-    demo_pack.score_pack_exact_metrics.cache_clear()
-    demo_pack.curated_l0_question_norms.cache_clear()
 
 
 def _image_layout(dst: Path) -> None:
@@ -412,15 +439,16 @@ def test_pack_is_not_read_at_import() -> None:
     assert not re.search(r"^\w[\w: .,\[\]]*=\s*load_score_pack_metrics\(", src, re.M)
     from dms_executor import demo_pack
 
-    assert demo_pack.SCORE_PACK_EXACT_METRICS == demo_pack.score_pack_exact_metrics()
+    # GOLD-LEAK-01: the loader is gone, not just deferred.
+    assert not hasattr(demo_pack, "load_score_pack_metrics")
+    assert not hasattr(demo_pack, "SCORE_PACK_EXACT_METRICS")
 
 
 def test_missing_pack_is_empty_and_ask_is_not_503(
     pack_missing: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from dms_executor.demo_pack import maybe_pack_ask, score_pack_exact_metrics
+    from dms_executor.demo_pack import maybe_pack_ask
 
-    assert score_pack_exact_metrics() == ()
     assert (
         maybe_pack_ask(
             "How many SKUs do we have in inventory?",
@@ -480,8 +508,16 @@ def test_flag_off_fixture_envelopes_match_f9ffc3e1(
             return [_drop(val) for val in body]
         return body
 
+    keyed = [qid for qid in ids if _fixture_keyed(golden["cases"][qid].get("body"))]
+    # 27 of the 52 captures read the scoring fixture (GOLD-LEAK-01).
+    assert len(keyed) == 27, keyed
     for qid in ids:
         live = _drop(got["cases"][qid])
+        if qid in keyed:
+            assert live["status"] == 200, qid
+            assert_envelope_valid(live["body"])
+            _assert_not_fixture_served(qid, live["body"])
+            continue
         if isinstance(live.get("body"), dict):
             body = dict(live["body"])
             if qid in _direct:

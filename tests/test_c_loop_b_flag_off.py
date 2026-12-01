@@ -111,6 +111,37 @@ def _freeze(env: dict[str, Any]) -> dict[str, Any]:
     return frozen
 
 
+# GOLD-LEAK-01: score-pack ids whose L1 serve came from the scoring fixture.
+_SCORE_IDS = (
+    "cq_sku_count",
+    "cq_sales_top3_volume",
+    "cq_sku_count_by_category",
+    "cq_supplier_ranking",
+    "trap_categoty",
+)
+
+
+def _fixture_keyed(body: Any) -> bool:
+    """True when the captured envelope came from reading the scoring fixture.
+
+    Either an L1 serve of a score-pack id (its oracle SQL), or the
+    ``curated_pack_metric_miss`` text put over a graded l0 abstain. Both are
+    gone, so these captures are not byte-pinned any more.
+    """
+    if not isinstance(body, dict):
+        return False
+    if "pack-metric miss" in str(body.get("text") or ""):
+        return True
+    marks = {f"governed metric {qid}" for qid in _SCORE_IDS}
+    return any(str(item) in marks for item in body.get("assumptions") or [])
+
+
+def _assert_not_fixture_served(question: str, body: Any) -> None:
+    assert isinstance(body, dict), question
+    assert "pack-metric miss" not in str(body.get("text") or ""), question
+    assert not _fixture_keyed(body), question
+
+
 # New in ROUTE-STAMP-01. Main never sends them. Nothing else is masked.
 # Route stamps are ROUTE-STAMP-01. run_id is RUNID-SURFACE-01: the SQL submit's
 # Cortex run id, added after this capture.
@@ -283,10 +314,16 @@ def test_flag_off_envelopes_match_main(tmp_path: Path, monkeypatch: pytest.Monke
     canned = 0
     version_diffs = 0
     extras_all: list[tuple[str, list[str]]] = []
+    keyed = {i for i, row in enumerate(expected) if _fixture_keyed(row["envelope"])}
+    # 22 of the 73 captures read the scoring fixture (GOLD-LEAK-01).
+    assert len(keyed) == 22, sorted(keyed)
     for index, question in enumerate(_questions()):
         env = _drop_new_route_keys(got[index]["envelope"])
         main = expected[index]["envelope"]
         assert expected[index]["question"] == question
+        if index in keyed:
+            _assert_not_fixture_served(question, env)
+            continue
         extras = _extra_keys(main, env)
         if extras:
             extras_all.append((question, extras))
@@ -294,6 +331,8 @@ def test_flag_off_envelopes_match_main(tmp_path: Path, monkeypatch: pytest.Monke
     for index, question in enumerate(_questions()):
         env = _drop_new_route_keys(got[index]["envelope"])
         main = expected[index]["envelope"]
+        if index in keyed:
+            continue
         assert env == main, question
         shadow = env.get("served_check_shadow")
         if isinstance(shadow, dict) and "checker_version" in shadow:
