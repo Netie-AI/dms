@@ -140,6 +140,7 @@ from dms_executor.ontology import (
     try_compile_multi_grain,
 )
 from dms_executor.route_stamp import (
+    ROUTE_AI_CUBE,
     ROUTE_COMPILE,
     ROUTE_LADDER,
     ROUTE_MODEL,
@@ -484,6 +485,24 @@ def ontology_catalog(onto: Ontology) -> dict[str, Any]:
         "columns": {str(k): sorted(v) for k, v in cols.items() if isinstance(v, set)},
         "grains": onto.supply_chain_catalog(),
     }
+
+
+def join_check_unavailable(exc: Exception) -> str:
+    """CONNECT-ASK-05: the join check raised in a Space that has an ontology.
+
+    A check that cannot finish proves no join, so the reason is
+    ``unverified_join:check_unavailable``, never "no refusal". A serving-lease
+    error, an ask deadline or a stop is not a join verdict and is raised again
+    for the ask boundary. The log names the exception class, not its text.
+    """
+    import logging
+
+    from dms_executor.lake_registry import SERVING_ERRORS
+
+    if isinstance(exc, SERVING_ERRORS):
+        raise exc
+    logging.getLogger(__name__).warning("join check raised %s", type(exc).__name__)
+    return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
 
 
 def load_verified_ontology(
@@ -1235,13 +1254,16 @@ def validated_sql_reason(
         return numeric
     if space_onto is None or columns_of is None:
         return None
-    join_why = unverified_join_reason(
-        sql,
-        space_onto,
-        list(declared_violations or ()),
-        columns_of=columns_of,
-        root=root,
-    )
+    try:
+        join_why = unverified_join_reason(
+            sql,
+            space_onto,
+            list(declared_violations or ()),
+            columns_of=columns_of,
+            root=root,
+        )
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+        join_why = join_check_unavailable(exc)
     if join_why:
         return join_why
     if grantable is None:
@@ -2475,9 +2497,12 @@ def ai_lane_sql_check(
             cols = relation_columns(space_onto, warehouse, sorted(grantable))
         except Exception:  # noqa: BLE001 - a lake we cannot read proves no join
             return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
-        join_why = unverified_join_reason(
-            sql, space_onto, declared_violations, columns_of=cols
-        )
+        try:
+            join_why = unverified_join_reason(
+                sql, space_onto, declared_violations, columns_of=cols
+            )
+        except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+            return join_check_unavailable(exc)
         if join_why:
             return join_why
     why = validate_compiled_sql(
@@ -3245,6 +3270,10 @@ def _maybe_generative_ask_impl(
     ``validate:ungranted:...``). bind_plan is not that confident path.
     File-grounded asks skip.
     """
+    if os.environ.get("DMS_EXPLAIN_REPAIR_TRACE", "0").strip() == "1":
+        from dms_executor.explain_repair import clear_trace
+
+        clear_trace()
     if tables or compute is None or submit is None or ledger_append is None:
         return None
     q = normalize_ask_question(question)
@@ -3347,6 +3376,16 @@ def _maybe_generative_ask_impl(
                 declared = onto
                 onto = None
     allowed = grantable if grantable is not None else set(_KNOWN)
+    if os.environ.get("DMS_EXPLAIN_REPAIR_TRACE", "0").strip() == "1":
+        from dms_executor.explain_repair import bind_facts
+
+        bind_facts(
+            grantable=set(allowed),
+            warehouse=lake,
+            dialect=dialect,
+            space_id=space_id,
+            session_id=session_id,
+        )
     if (
         os.environ.get("DMS_ONTO_GAP_PROPOSE", "0").strip() == "1"
         and os.environ.get("DMS_ONTO_PG", "0").strip() == "1"
@@ -3649,6 +3688,12 @@ def _maybe_generative_ask_impl(
             insights_ctx["sql_vote_prompt"] = reading_prompt(q, reading=1)
             insights_ctx["sql_vote_kind"] = "direct"
         vote_budget = AskCallBudget()
+    # Flag off: this stays None and the prompt dict is not copied.
+    cube_pack: list[Any] | None = None
+    if os.environ.get("DMS_METRIC_CUBE", "0").strip() == "1":
+        from dms_executor.cube.offer import arm_metric_cubes
+
+        insights_ctx, cube_pack = arm_metric_cubes(insights_ctx, space_id=space_id)
     try:
         if held_preview is not None:
             payload = None
@@ -3767,6 +3812,10 @@ def _maybe_generative_ask_impl(
         prov = gate_state.get("provenance")
         if isinstance(prov, dict) and isinstance(stamped, dict):
             stamped["ontology_provenance"] = dict(prov)
+        if os.environ.get("DMS_EXPLAIN_REPAIR_TRACE", "0").strip() == "1":
+            from dms_executor.explain_repair import stamp_envelope
+
+            stamped = stamp_envelope(stamped)
         return freeze_route(stamped)
 
     def _after_miss() -> dict[str, Any] | None:
@@ -3778,6 +3827,49 @@ def _maybe_generative_ask_impl(
             if isinstance(served, dict) and served.get("abstained") is not True:
                 return _stamp(served)
         return _stamp(None)
+
+    if cube_pack is not None and isinstance(payload, dict):
+        from dms_executor.cube.offer import accept_metric_cube
+
+        def _serve_cube(sql: str) -> dict[str, Any]:
+            if submit is None or ledger_append is None:
+                return _abstain(
+                    q,
+                    "cube_serve_rejected",
+                    space_id=space_id,
+                    session_id=session_id,
+                    plan_source=PLAN_SOURCE_OTHER,
+                )
+            return _submit_validated(
+                sql,
+                question=q,
+                space_id=space_id,
+                session_id=session_id,
+                submit=submit,
+                ledger_append=ledger_append,
+                notes=("metric_cube",),
+                plan_source=PLAN_SOURCE_OTHER,
+                coverage=coverage_from_sql_path(sql=sql),
+                warehouse=lake,
+                plan_origin="",
+                served_route=ROUTE_AI_CUBE,
+                grantable=set(allowed),
+            )
+
+        cube_decided = accept_metric_cube(
+            payload,
+            cubes=cube_pack,
+            serve_sql=_serve_cube,
+            asked=q,
+            space_id=space_id,
+            session_id=session_id,
+            dialect=dialect or "",
+            grantable=set(allowed),
+            warehouse=lake,
+        )
+        if cube_decided is not None:
+            cube_decided["plan_origin"] = "ai_cube_plan"
+            return _stamp(cube_decided)
 
     if held_preview is not None:
         return _stamp(with_plan_origin(held_preview, PLAN_ORIGIN_ONTOLOGY_COMPILE))
@@ -4235,9 +4327,12 @@ def _maybe_generative_ask_impl(
             except Exception:  # noqa: BLE001 - a lake we cannot read proves no join
                 join_why = f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
             else:
-                join_why = unverified_join_reason(
-                    sql, space_onto, declared_violations, columns_of=cols
-                )
+                try:
+                    join_why = unverified_join_reason(
+                        sql, space_onto, declared_violations, columns_of=cols
+                    )
+                except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+                    join_why = join_check_unavailable(exc)
         elif (
             not why
             and schema_context_enabled()
@@ -4296,6 +4391,61 @@ def _maybe_generative_ask_impl(
                     )
                 )
         if why:
+            if (
+                str(why).startswith("explain:")
+                and os.environ.get("DMS_EXPLAIN_REPAIR_TRACE", "0").strip() == "1"
+            ):
+                from dms_executor.explain_repair import repair_explain
+
+                def _submit_ok(statement: str, got: dict[str, Any] | None) -> dict[str, Any]:
+                    return _submit_validated(
+                        statement,
+                        question=q,
+                        space_id=space_id,
+                        session_id=session_id,
+                        submit=submit,
+                        ledger_append=ledger_append,
+                        notes=("GEN-01 Cortex ontology_plan SQL",),
+                        plan_source=source,
+                        coverage=coverage_from_sql_path(sql=statement),
+                        warehouse=lake,
+                        grantable=allowed,
+                        plan_origin=PLAN_ORIGIN_GENERATE_SQL,
+                        served_route=_sql_route(got),
+                    )
+
+                def _direct(reason: str, failed: str) -> dict[str, Any]:
+                    return _abstain(
+                        q,
+                        reason,
+                        space_id=space_id,
+                        session_id=session_id,
+                        plan_source=source,
+                        sql=failed,
+                    )
+
+                repaired = repair_explain(
+                    asked=q,
+                    sql=sql,
+                    why=why,
+                    compute=compute,
+                    ctx=insights_ctx,
+                    check=lambda statement: validate_compiled_sql(
+                        statement,
+                        grantable=set(allowed),
+                        warehouse=lake,
+                        dialect=dialect,
+                    ),
+                    submit_ok=_submit_ok,
+                    abstain_direct=_direct,
+                    warehouse=lake,
+                    grantable=set(allowed),
+                    dialect=dialect,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+                if isinstance(repaired, dict):
+                    return _stamp(repaired)
             shown = customer_grant_reason(why)
             cited = (
                 _cited_ungranted(sql, allowed, dialect)

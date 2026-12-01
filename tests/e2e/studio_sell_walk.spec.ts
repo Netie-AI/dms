@@ -172,6 +172,12 @@ test.describe("Studio sell walk", () => {
 
   test("flag-off walk has no console error, 4xx, or insights entry", async ({ page }) => {
     const problems = watchClean(page);
+    // ACT-03: with `actions` absent from /v1/features, /amend asks nothing of
+    // the governed-action routes (they 404 while DMS_ACTIONS is off).
+    const actionCalls: string[] = [];
+    page.on("request", (req) => {
+      if (req.url().includes("/v1/amend/actions")) actionCalls.push(req.url());
+    });
     await install(page, { ...LIVE_DOWN, ask_mode: "demo" });
     await page.goto("/");
     await expect(page.locator('a[href="/insights"]')).toHaveCount(0);
@@ -195,6 +201,7 @@ test.describe("Studio sell walk", () => {
     await expect(page).toHaveURL(/\/$/);
     await expect(page.getByRole("heading", { name: "Proven insights" })).toHaveCount(0);
     expect(problems).toEqual([]);
+    expect(actionCalls).toEqual([]);
   });
 
   test("a closed plan is a sentence, not a transport dump", async ({ page }) => {

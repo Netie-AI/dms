@@ -27,6 +27,7 @@ def build_ask_service(
     settings = get_settings()
     ov_url = openvault_url or settings.openvault_url
     exe = dms_executor.Executor(cortex=cortex, openvault_url=ov_url)
+    exe.learned_asker = str(settings.dms_actor_user_id or "").strip()
     exe.startup()
     return exe
 
@@ -281,6 +282,74 @@ def save_steward_adjusted(
     )
 
 
+def _feedback_on() -> bool:
+    return os.environ.get("DMS_FEEDBACK_LOOP", "0").strip() == "1"
+
+
+def feedback_enabled() -> bool:
+    return dms_executor.feedback_loop.enabled()
+
+
+def note_ask_outcome(
+    *,
+    question: str,
+    space_id: str | None,
+    envelope: dict[str, Any] | None,
+    error: BaseException | None,
+    executed: Any = None,
+) -> None:
+    if not _feedback_on():
+        return
+    statements = getattr(executed, "statements", None)
+    dms_executor.feedback_loop.note_ask_outcome(
+        question=question,
+        space_id=space_id,
+        envelope=envelope,
+        error=error,
+        executed=statements if isinstance(statements, tuple) else None,
+    )
+
+
+def attach_feedback_runs(body: dict[str, Any]) -> dict[str, Any]:
+    if not _feedback_on():
+        return body
+    return dms_executor.feedback_loop.attach_runs(body)
+
+
+def feedback_thumb(**kwargs: Any) -> dict[str, Any]:
+    return dms_executor.feedback_loop.record_thumb(
+        **kwargs, dialect=dms_executor.SERVING_DIALECT
+    )
+
+
+def feedback_fix(**kwargs: Any) -> dict[str, Any]:
+    return dms_executor.feedback_loop.run_fix(**kwargs, dialect=dms_executor.SERVING_DIALECT)
+
+
+def feedback_queue(**kwargs: Any) -> dict[str, Any]:
+    return dms_executor.feedback_loop.queue_review(
+        **kwargs, dialect=dms_executor.SERVING_DIALECT
+    )
+
+
+def feedback_approve(**kwargs: Any) -> dict[str, Any]:
+    return dms_executor.feedback_loop.approve_review(
+        **kwargs, dialect=dms_executor.SERVING_DIALECT
+    )
+
+
+def feedback_report(**kwargs: Any) -> dict[str, Any]:
+    return dms_executor.feedback_loop.report_problem(**kwargs)
+
+
+def feedback_audits() -> list[dict[str, Any]]:
+    return dms_executor.feedback_loop.audit_rows()
+
+
+def feedback_reviews() -> list[dict[str, Any]]:
+    return dms_executor.feedback_loop.review_rows()
+
+
 def sql_source_describe(
     *,
     kind: str,
@@ -502,6 +571,38 @@ def connect_audit_rows() -> list[dict[str, Any]]:
     from dms_core.control_plane.connect_grants import audit_rows
 
     return audit_rows()
+
+
+def apply_grant_askback(
+    *,
+    token: str,
+    action: str,
+    allow: bool,
+    role: str,
+    actor: str,
+    rerun: Any,
+    warehouse: Any = None,
+    dialect: str | None = None,
+    formula: str | None = None,
+    candidate: str | None = None,
+) -> dict[str, Any]:
+    """Steward grant, a filed measure, or a pick. The ask service re-runs the question."""
+    from dms_core.control_plane.onto_data import ontology_data_store
+
+    return dms_executor.grant_askback_action(
+        token=token,
+        action=action,
+        allow=allow,
+        role=role,
+        actor=actor,
+        token_id=actor,
+        store=ontology_data_store(),
+        rerun=rerun,
+        warehouse=warehouse,
+        dialect=dialect,
+        formula=formula,
+        candidate=candidate,
+    )
 
 
 def sql_source_ingest(
@@ -1439,6 +1540,56 @@ def _compile_deadline() -> float | None:
     return time.monotonic() + seconds
 
 
+def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[str, Any]:
+    """ONTO-PROPOSE-02 (dms#282). The model drafts; DMS checks and stores ``proposed``.
+
+    Context is the Space's granted tables only. The caller checks the flag,
+    the steward grant and ``compliance_gate`` first. Never served.
+    """
+    path = dms_executor.warehouse_path()
+    tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
+        space_id=space_id
+    )
+    return dms_executor.propose_space_ontology(
+        path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id
+    )
+
+
+def fde_advice(*, space_id: str, audit_store: Any) -> dict[str, Any]:
+    """FDE-ADVISOR-01 (dms#651). Measured facts, then ranked next steps. No writes.
+
+    The caller checks the flag and ``compliance_gate``. Ask history is read as
+    reason codes and counts only; question text never reaches the prompt.
+    """
+    from dms_core.control_plane.onto_data import ontology_data_store
+
+    path = dms_executor.warehouse_path()
+    tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
+        space_id=space_id
+    )
+    store = ontology_data_store()
+    approved = store.approved_items(space_id)
+    pending = store.diff(None, space_id=space_id)
+    proposed = len(pending.get("proposed_only") or []) + len(pending.get("changed") or [])
+    from datetime import UTC, datetime, timedelta
+
+    try:
+        window = audit_store.list_between(
+            since=datetime.now(UTC) - timedelta(days=30), until=None, limit=20000
+        )
+        recs = [r for r in window if str(r.space_id) == space_id][-500:]
+    except Exception:
+        recs = []
+    facts = dms_executor.fde_measure_facts(
+        tables=tables,
+        approved=approved,
+        proposed=proposed,
+        abstain_reasons=[r.abstain_reason for r in recs if r.abstain_reason],
+        asks=len(recs),
+    )
+    return dms_executor.fde_advise(facts)
+
+
 def compile_ontology_proposal(
     *,
     actor: str,
@@ -2109,10 +2260,16 @@ def bench_warehouse() -> Any:
 
 
 def bench_example_rows(space_id: str) -> list[dict[str, Any]]:
-    """Verified examples only. Benchmarks are a different table."""
+    """Verified examples only. Benchmarks are a different table.
+
+    A feedback Yes or a steward-approved fix is a writer example, never gold
+    (CONFIRM-YES-01, #645), so those rows are not offered to the bench.
+    """
     import dms_executor
 
-    return dms_executor.list_verified_queries(space_id=space_id, path=bench_warehouse())
+    return dms_executor.verified_queries.list_gold_candidates(
+        space_id=space_id, path=bench_warehouse()
+    )
 
 
 def classify_benchmark_sql(space_id: str, gold_sql: str) -> tuple[str, str]:
@@ -2227,12 +2384,11 @@ def sign_ledger_callback(client: Any) -> Any:
         return None
 
     def record(event_type: str, payload: dict[str, Any], actor: str) -> str:
-        response = append_event(
-            client, event_type=event_type, payload=payload, actor=actor
-        )
+        response = append_event(client, event_type=event_type, payload=payload, actor=actor)
         return response.entry_id
 
     return record
+
 
 def create_caller_key(header: str | None) -> str:
     """The customer OpenVault key from the request. No install-key fallback."""
@@ -2391,6 +2547,54 @@ def skills_embedder(client: Any) -> Any:
     import dms_executor
 
     return dms_executor.openvault_embedder(client)
+
+
+def confirm_learned(
+    *,
+    answer_id: str,
+    question: str,
+    intent: str,
+    confirmer: str,
+) -> dict[str, Any]:
+    """Yes. The library refuses a generic reading and a foreign asker."""
+    try:
+        return dms_executor.learned_confirm(
+            answer_id=answer_id,
+            question=question,
+            intent=intent,
+            confirmer=confirmer,
+        )
+    except dms_executor.LearnedMemoryDisabled:
+        raise HTTPException(status_code=404, detail="learned_memory_off") from None
+    except dms_executor.LearnedMemoryRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+def fix_learned(
+    *,
+    answer_id: str,
+    question: str,
+    intent: str,
+    confirmer: str,
+    sql: str,
+    space_id: str | None,
+    interpretation: str = "",
+) -> dict[str, Any]:
+    """Fix. Re-gates the edited SQL in the answer's Space and returns masked rows."""
+    try:
+        return dms_executor.learned_fix(
+            answer_id=answer_id,
+            question=question,
+            intent=intent,
+            confirmer=confirmer,
+            sql=sql,
+            space_id=space_id,
+            interpretation=interpretation,
+        )
+    except dms_executor.LearnedMemoryDisabled:
+        raise HTTPException(status_code=404, detail="learned_memory_off") from None
+    except dms_executor.LearnedMemoryRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 # --- ESTATE-CATALOG-01 (dms#632): one catalog, model-proposed clusters --------
