@@ -237,6 +237,22 @@ def test_bound_ask_deadline_is_the_wait(monkeypatch: pytest.MonkeyPatch) -> None
     assert ov.calls[0]["headers"][MAX_WAIT_HEADER] in {"9", "10"}
 
 
+def test_a_long_deadline_still_caps_the_wait_at_openvaults_120_s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # AO compile binds 300 s. OpenVault clamps the queue wait at 120 s, so DMS
+    # says 120 and never lets one send run past the caller's own deadline.
+    _env(monkeypatch)
+    ov = _OV([(200, _reply(), {})])
+    token = ov_chat.bind_deadline(time.monotonic() + 300.0)
+    try:
+        post_chat({"role": "sql"}, upstream_s=60.0, post=ov)
+    finally:
+        ov_chat.reset_deadline(token)
+    assert ov.calls[0]["headers"][MAX_WAIT_HEADER] == "120"
+    assert ov.calls[0]["timeout"].read == pytest.approx(180.0)
+
+
 def test_spent_deadline_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     _env(monkeypatch)
     ov = _OV([(200, _reply(), {})])

@@ -279,11 +279,13 @@ def post_chat(
         left = end - time.monotonic()
         if left <= 0:
             raise OvCallError(CODE_DEADLINE, attempts=attempt - 1)
-        wait_s = max(0, int(left))
+        # OpenVault clamps the queue wait at 120 s itself (OV#201). Say so here
+        # too, and never let one send run past the caller's deadline.
+        wait_s = max(0, min(int(left), int(DEFAULT_MAX_WAIT_S)))
         headers = dict(fixed)
         headers[MAX_WAIT_HEADER] = str(wait_s)
         try:
-            return _send(target, headers, dict(body), wait_s + upstream, post)
+            return _send(target, headers, dict(body), min(wait_s + upstream, left + upstream), post)
         except OvBusy as busy:
             busy.attempts = attempt
             pause = _retry_pause(busy.retry_after_s, end, attempt)
