@@ -14,6 +14,8 @@ ontology call and the Cortex insights call). No live stack, no network.
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 from collections.abc import Iterator
 from pathlib import Path
@@ -525,6 +527,27 @@ def test_without_samples_flag_no_value_leaves_at_all(
     path = tmp_path / "counts.duckdb"
     app, space_id = _app(path, monkeypatch, [])
     monkeypatch.delenv("DMS_ONTO_PROPOSE_SAMPLES")
+    # CSV-HEADER-01 (dms#541): canary cells, and a headerless export whose first
+    # row would otherwise land, and leave, as column names.
+    canaries = json.loads(
+        (Path(__file__).parent / "fixtures" / "fde_onboard_canaries.json").read_text("utf-8")
+    )
+    sheet = io.StringIO()
+    writer = csv.writer(sheet, lineterminator="\n")
+    writer.writerow(["ref", *(f"c{i}" for i in range(len(canaries)))])
+    writer.writerow(["1", *canaries])
+    headed = sheet.getvalue()
+    headerless = f"{canaries[1]},{canaries[2]},{canaries[0]}\nb@example.test,+60123456789,X1\n"
+    landed = TestClient(app).post(
+        "/v1/studio/ingest-batch",
+        data={"space_id": space_id},
+        files=[
+            ("files", ("canary_cells.csv", headed.encode(), "text/csv")),
+            ("files", ("canary_export.csv", headerless.encode(), "text/csv")),
+        ],
+    )
+    assert landed.status_code == 200, landed.text
+    assert landed.json()["ingested"] == 2
     sent: list[dict[str, Any]] = []
 
     def fake_ov(url: str, headers: dict[str, str], body: dict[str, Any]) -> Any:
@@ -535,11 +558,15 @@ def test_without_samples_flag_no_value_leaves_at_all(
     res = TestClient(app).post("/v1/ontology/data/propose", params={"space_id": space_id})
     assert res.status_code == 200, res.text
     wire = json.dumps(sent)
-    for raw in (CANARY_EMAIL, CANARY_NAME, "North", "South", "DMSMASK_"):
+    for raw in (CANARY_EMAIL, CANARY_NAME, "North", "South", "DMSMASK_", *canaries):
+        assert raw not in wire, raw
+    for raw in ("CANARYJSON4417", "zeta@example", "60198877665", "QX7CANARY"):
         assert raw not in wire, raw
     context = json.loads(sent[0]["messages"][1]["content"])
     columns = [c for t in context["tables"] for c in t["columns"]]
     assert columns
+    names = {c["name"] for c in columns}
+    assert {"column0", "column1", "column2"} <= names, names
     assert all("samples" not in c for c in columns)
     assert all(set(c) == {"name", "type", "nulls", "distinct"} for c in columns)
 

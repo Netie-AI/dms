@@ -381,6 +381,24 @@ class CortexClient:
                 return val.strip().splitlines()[0].strip()
         return ""
 
+    def engine_osr(self, text: str) -> dict[str, Any]:
+        """CHEAP-PATH-01: the OSR band (known / near / open) for a request.
+
+        ``POST /api/engine/osr`` is a pure read on the Cortex scoreboard. A
+        Cortex without the agentic profile answers an error, which the caller
+        treats as no band.
+        """
+        from cortex_client.insights import _request
+
+        return _request(
+            "POST",
+            self.base_url,
+            "/api/engine/osr",
+            api_key=self.api_key,
+            json_body={"text": text},
+            timeout=min(4.0, self.timeout),
+        )
+
     def insights_law(self) -> dict[str, Any]:
         return insights_get(self.base_url, api_key=self.api_key, timeout=min(8.0, self.timeout))
 
