@@ -20,6 +20,8 @@ from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.semantic_import.normalize import rows, text
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+#: A table as granted: ``name`` or ``schema.name`` (Studio uploads land in ``bronze``).
+_RELATION = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)?$")
 _READS = {
     "snowflake": ("snowflake", SERVING_DIALECT, "ansi"),
     "genie": ("databricks", "spark", SERVING_DIALECT, "ansi"),
@@ -159,7 +161,11 @@ def _entities(
             {
                 "kind": "object",
                 "payload": {
-                    "name": name,
+                    # The ask path names an object by its relation (links and
+                    # measures point at it, and the join rule reads it). The
+                    # model's own name is the label.
+                    "name": table,
+                    "label": name,
                     "relation": table,
                     "key": payload_key,
                     "description": text(raw.get("description")),
@@ -359,6 +365,11 @@ def _scalar(
             "payload": {
                 "name": name,
                 "expr": expr,
+                # ``expression``/``grain``/``additive`` are what
+                # ``Ontology.from_store`` reads; ``expr``/``table`` stay for export.
+                "expression": expr,
+                "grain": table or "",
+                "additive": _additive(expr),
                 "description": text(raw.get("description")),
                 "synonyms": [item for item in rows(raw.get("synonyms")) if isinstance(item, str)],
                 "table": table or "",
@@ -561,15 +572,21 @@ def _catalog(warehouse: Path, tables: set[str]) -> dict[str, set[str] | None]:
     try:
         fetched = con.execute(
             """
-            SELECT table_name, column_name
+            SELECT table_schema, table_name, column_name
             FROM information_schema.columns
             """
         ).fetchall()
     finally:
         con.close()
+    # Keyed the way grants name tables: ``schema.table``, and the bare name for
+    # the default ``main`` schema. Keyed on the bare name alone, a granted
+    # ``bronze.orders`` (every Studio upload) was never found: ``table_absent``.
     found: dict[str, set[str]] = {}
-    for table_name, column_name in fetched:
-        found.setdefault(str(table_name).lower(), set()).add(str(column_name).lower())
+    for table_schema, table_name, column_name in fetched:
+        col = str(column_name).lower()
+        found.setdefault(f"{table_schema}.{table_name}".lower(), set()).add(col)
+        if str(table_schema).lower() == "main":
+            found.setdefault(str(table_name).lower(), set()).add(col)
     out: dict[str, set[str] | None] = {}
     for table in tables:
         out[table] = found.get(table.lower())
@@ -587,8 +604,17 @@ def _wrap(expr: str, table: str, dialect: str, wrap: str) -> str | None:
         return expr
     if tree is not None and tree.find(exp.Window) is not None:
         return None
-    if not table or not _IDENT.fullmatch(table):
+    if not table or not _RELATION.fullmatch(table):
         return None
     if wrap == "where":
         return f"SELECT 1 AS hit FROM {table} WHERE ({expr})"
     return f"SELECT ({expr}) AS metric_value FROM {table}"
+
+
+def _additive(expr: str) -> bool:
+    """A plain SUM or COUNT adds across groups; COUNT(DISTINCT), AVG, ratios do not."""
+    try:
+        tree = sqlglot.parse_one(expr)
+    except Exception:  # noqa: BLE001 - unparsed is not additive
+        return False
+    return isinstance(tree, (exp.Sum, exp.Count)) and tree.find(exp.Distinct) is None
