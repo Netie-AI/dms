@@ -443,13 +443,22 @@ def _check_measure(
         return "table_not_granted", {}
     if measure.table not in objects:
         return "grain_not_an_object", {}
+    raw = measure.expression
+    # A comment or a second statement can carry text the parsed tree never shows
+    # (``COUNT(*) -- */ FROM other ...``). Refuse the text before parsing it.
+    if any(mark in raw for mark in ("--", "/*", "*/", ";")):
+        return "expression_has_comment_or_statement", {}
     try:
-        tree = sqlglot.parse_one(measure.expression, read=SERVING_DIALECT)
+        tree = sqlglot.parse_one(raw, read=SERVING_DIALECT)
     except Exception:
         return "expression_unparsed", {}
     if tree is None or not isinstance(tree, exp.Expression):
         return "expression_unparsed", {}
-    if tree.find(exp.Select, exp.Subquery, exp.Insert, exp.Update, exp.Delete, exp.Drop):
+    if any(node.comments for node in tree.walk()):
+        return "expression_has_comment_or_statement", {}
+    if tree.find(
+        exp.Select, exp.Subquery, exp.Insert, exp.Update, exp.Delete, exp.Drop, exp.Window
+    ):
         return "expression_not_a_column_aggregate", {}
     if not isinstance(tree, _AGGS) and not tree.find(*_AGGS):
         return "expression_not_an_aggregate", {}
@@ -459,7 +468,7 @@ def _check_measure(
     for col in tree.find_all(exp.Column):
         if col.table or col.name.casefold() not in known:
             return "column_unknown", {}
-    expression = tree.sql(dialect=SERVING_DIALECT)
+    expression = tree.sql(dialect=SERVING_DIALECT, comments=False)
     try:
         got = con.execute(f"SELECT {expression} AS v FROM {_relation(measure.table)}").fetchall()
     except Exception:
@@ -472,8 +481,7 @@ def _check_measure(
         "expression": expression,
         "description": measure.description.strip(),
         "unit": measure.unit.strip(),
-        "additive": isinstance(tree, exp.Sum)
-        or (isinstance(tree, exp.Count) and tree.find(exp.Distinct) is None),
+        "additive": isinstance(tree, (exp.Sum, exp.Count)) and tree.find(exp.Distinct) is None,
         "evidence": {"executes": True},
     }
 

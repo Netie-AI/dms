@@ -164,13 +164,20 @@ def ontology_advice(
 ) -> dict[str, Any]:
     """FDE-ADVISOR-01 (dms#651): up to three next steps, each citing measured facts.
 
-    ``DMS_FDE_ADVISOR`` off is 404. Read-only: nothing is applied.
+    ``DMS_FDE_ADVISOR`` off is 404. ``DMS_ONTO_SPACE_SCOPE`` off is 409, so no
+    other Space's items are counted. Steward only. Read-only: nothing is applied.
     """
     if os.environ.get("DMS_FDE_ADVISOR", "").strip() != "1":
         raise HTTPException(status_code=404, detail="fde_advisor_off")
+    from dms_core.control_plane.onto_data import onto_space_scope_enabled
+
+    # Off, the store ignores space_id and the facts would count other Spaces.
+    if not onto_space_scope_enabled():
+        raise HTTPException(status_code=409, detail="onto_space_scope_required")
     space = (space_id or "").strip()
     if not space:
         raise HTTPException(status_code=400, detail="space_id_required")
+    _require_steward(settings)
     decision = compliance_gate(
         action="ontology.advice",
         actor=settings.dms_actor_user_id,

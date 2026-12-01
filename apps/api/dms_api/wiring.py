@@ -1451,9 +1451,7 @@ def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[st
     tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
         space_id=space_id
     )
-    return propose_space_ontology(
-        path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id
-    )
+    return propose_space_ontology(path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id)
 
 
 def fde_advice(*, space_id: str, audit_store: Any) -> dict[str, Any]:
@@ -1473,12 +1471,13 @@ def fde_advice(*, space_id: str, audit_store: Any) -> dict[str, Any]:
     approved = store.approved_items(space_id)
     pending = store.diff(None, space_id=space_id)
     proposed = len(pending.get("proposed_only") or []) + len(pending.get("changed") or [])
+    from datetime import UTC, datetime, timedelta
+
     try:
-        recs = [
-            r
-            for r in audit_store.list_between(since=None, until=None, limit=500)
-            if str(r.space_id) == space_id
-        ]
+        window = audit_store.list_between(
+            since=datetime.now(UTC) - timedelta(days=30), until=None, limit=20000
+        )
+        recs = [r for r in window if str(r.space_id) == space_id][-500:]
     except Exception:
         recs = []
     facts = measure_facts(
@@ -2217,12 +2216,11 @@ def sign_ledger_callback(client: Any) -> Any:
         return None
 
     def record(event_type: str, payload: dict[str, Any], actor: str) -> str:
-        response = append_event(
-            client, event_type=event_type, payload=payload, actor=actor
-        )
+        response = append_event(client, event_type=event_type, payload=payload, actor=actor)
         return response.entry_id
 
     return record
+
 
 def create_caller_key(header: str | None) -> str:
     """The customer OpenVault key from the request. No install-key fallback."""

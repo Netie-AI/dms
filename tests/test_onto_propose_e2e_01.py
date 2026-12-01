@@ -482,6 +482,13 @@ def test_flags_off_mount_nothing_and_call_no_model(
     assert res.status_code == 404
     res = client.post("/v1/ontology/data/versions/whatever/approve")
     assert res.status_code == 404
+    res = client.get("/v1/ontology/advice", params={"space_id": space_id})
+    assert res.status_code == 404  # DMS_FDE_ADVISOR unset
+    monkeypatch.setenv("DMS_FDE_ADVISOR", "1")
+    monkeypatch.delenv("DMS_ONTO_SPACE_SCOPE")
+    res = client.get("/v1/ontology/advice", params={"space_id": space_id})
+    assert res.status_code == 409  # unscoped facts would count other Spaces
+    assert res.json()["detail"] == "onto_space_scope_required"
     from dms_executor.onto_propose import propose_space_ontology
 
     out = propose_space_ontology(path, ["bronze.orders"], space_id=space_id, actor="a")
