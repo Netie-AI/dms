@@ -50,6 +50,51 @@ from dms_executor.bronze_sheet_ask import (
 )
 from dms_executor.connectors import connector_tables
 from dms_executor.contract_infer import infer_contract
+from dms_executor.create_app_run import (
+    app_preview as create_app_preview_html,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    chain_answer as create_app_chain_answer_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    chain_app as create_app_chain_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    confirm_app as create_app_confirm_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    contract_body as create_app_contract_body,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    dry_run_app as create_app_dry_run_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    generate_app as create_app_generate_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    publish_app as create_app_publish_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    query_app as create_app_query_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_app_run import (
+    read_app as create_app_read_run,  # noqa: F401 - re-exported
+)
+from dms_executor.create_context import (
+    context_enabled as create_context_enabled,
+)
+from dms_executor.create_context import (
+    list_visible as create_context_list,
+)
+from dms_executor.create_context import (
+    save_chat as create_context_save_chat,
+)
+from dms_executor.create_context import (
+    save_project as create_context_save_project,
+)
+from dms_executor.create_context import (
+    share as create_context_share,
+)
 from dms_executor.create_surface import (
     confirm_final as create_confirm_final,
 )
@@ -341,6 +386,7 @@ def _insights_compute_seam(
     examples = ""
     defs = ""
     knowledge = ""
+    skill = ""
     ai_rows: list[dict[str, Any]] = []
     # vq_examples is a writer prompt, not an Insights field. Pin 279cbd85
     # stays quiet because the key is removed before the POST.
@@ -354,6 +400,7 @@ def _insights_compute_seam(
         "vq_examples",
         "governed_definitions",
         "space_knowledge",
+        "skill_context",
         "route_hint",
         "floor_timeout_s",
         "floor_cache",
@@ -388,6 +435,9 @@ def _insights_compute_seam(
             raw_knowledge = lifted.get("space_knowledge")
             if isinstance(raw_knowledge, str) and raw_knowledge.strip():
                 knowledge = raw_knowledge
+            raw_skill = lifted.get("skill_context")
+            if isinstance(raw_skill, str) and raw_skill.strip():
+                skill = raw_skill
             onto = {k: v for k, v in lifted.items() if k not in _hidden}
         else:
             onto = lifted
@@ -409,6 +459,8 @@ def _insights_compute_seam(
         # After the question, the examples, and any AI-first rewrite. The
         # posted ontology does not carry this key.
         asked = f"{asked.rstrip()}{knowledge}"
+    if skill:
+        asked = f"{asked.rstrip()}{skill}"
     try:
         kwargs: dict[str, Any] = {
             "session_id": session_id,
@@ -426,9 +478,9 @@ def _insights_compute_seam(
                 return {"insights_fail": "serving_deadline_reserve"}
             kwargs["timeout"] = floor_timeout
         else:
-            from cortex_client.ask_clock import generate_budget_left_s
+            from cortex_client.ask_clock import model_leg_budget_s
 
-            left = generate_budget_left_s()
+            left = model_leg_budget_s()
             if left is not None and left <= 0:
                 # Do not spend the ask-back reserve on another generate. The
                 # existing unsure abstain is what offer_reconfirm turns into a card.
@@ -519,6 +571,9 @@ class Executor:
 
     def startup(self) -> None:
         """Fetch OpenVault intermediate signing key into memory only."""
+        from dms_executor.sql_parse import warm_serving_dialect
+
+        warm_serving_dialect(SERVING_DIALECT)
         ensure_demo_warehouse(self._warehouse)
         resolved, start_cmd = probe_openvault(preferred_url=self._preferred_openvault_url)
         if resolved:
@@ -578,6 +633,8 @@ class Executor:
     ) -> list[dict[str, Any]]:
         if sql_has_reserved_as_of(sql):
             raise ReservedParamError(RESERVED_PARAM_AS_OF)
+        # HARNESS-SEC-01 does not replace this gate. serve_gap is the rule 16
+        # allow-list, and it refuses table functions guard_sql cannot name.
         gap = serve_gap(
             sql,
             grantable=set(grantable or ()),
@@ -993,6 +1050,9 @@ class Executor:
         from dms_executor.route_stamp import freeze_route
 
         space_token = bind_ask_space(space_id) if onto_space_scope_enabled() else None
+        from dms_executor.sql_parse import bind_ask_parse, reset_ask_parse
+
+        parse_token = bind_ask_parse()
         try:
             from dms_executor.ai_first import ai_first_enabled, begin_example_turn
             from dms_executor.arbiter import arbiter_enabled
@@ -1196,6 +1256,7 @@ class Executor:
             end_grant_turn(grant_turn)
             if own_control and control_token is not None:
                 reset_ask_control(control_token)
+            reset_ask_parse(parse_token)
             reset_ask_deadline(deadline_tokens)
             release_clock(clock_token)
 
@@ -2237,7 +2298,14 @@ class Executor:
             return abstain(gate or compiled or "reading_rejected")
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")
-        rows, err = run_readonly(sql, Path(warehouse))
+        from dms_core.harness_sec import enabled as harness_enabled
+
+        if harness_enabled():
+            rows, err = run_readonly(
+                sql, Path(warehouse), grants=grantable, prompt=question
+            )
+        else:
+            rows, err = run_readonly(sql, Path(warehouse))
         if err or rows is None:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
@@ -2478,7 +2546,14 @@ class Executor:
         warehouse = self._warehouse
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")
-        rows, err = run_readonly(sql, Path(warehouse))
+        from dms_core.harness_sec import enabled as harness_enabled
+
+        if harness_enabled():
+            rows, err = run_readonly(
+                sql, Path(warehouse), grants=grantable, prompt=question
+            )
+        else:
+            rows, err = run_readonly(sql, Path(warehouse))
         if err or rows is None:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
@@ -2896,6 +2971,21 @@ __all__ = [
     "create_restore_version",
     "create_save_guide",
     "create_start_session",
+    "create_app_preview_html",
+    "create_app_chain_answer_run",
+    "create_app_chain_run",
+    "create_app_confirm_run",
+    "create_app_contract_body",
+    "create_app_dry_run_run",
+    "create_app_generate_run",
+    "create_app_publish_run",
+    "create_app_query_run",
+    "create_app_read_run",
+    "create_context_enabled",
+    "create_context_list",
+    "create_context_save_chat",
+    "create_context_save_project",
+    "create_context_share",
     "check_gold_sql",
     "execute_gold",
     "guard_benchmark_write",

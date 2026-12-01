@@ -10,7 +10,7 @@ that Space only. The model sees the top notes and an optional per-ask
 context string. Qualifier gates and PII extraction keep the question.
 
 Ranking is an embedding when the caller has one, else an OpenVault call
-with role ``rank`` when that host is configured, else Okapi BM25. No word
+with role ``summarize`` when that host is configured, else Okapi BM25. No word
 list. The SQL fragment is an example for the writer, never a stored answer.
 A listed scored statement is refused on write and dropped on read, including
 when the same statement arrives as per-ask context. Both use
@@ -36,7 +36,8 @@ from dms_executor.demo_warehouse import warehouse_path
 from dms_executor.verified_queries import rank_texts, scope_key
 
 FLAG = "DMS_SPACE_KNOWLEDGE"
-ROLE = "rank"
+#: OV-ROLES-01: one of OpenVault's ROUTE_ROLES. ``rank`` was refused with 422.
+ROLE = "summarize"
 HEADER = "space knowledge; not a filter"
 _TABLE = "main._space_knowledge"
 _LOCK = threading.Lock()
