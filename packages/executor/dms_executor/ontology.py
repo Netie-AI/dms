@@ -65,6 +65,7 @@ that only inside ``packages/executor`` - and because a semantic layer that
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -91,6 +92,17 @@ NO_SILENT_PAD = "missing groups not zero-padded"
 def onto_from_data_enabled() -> bool:
     """True only when ``DMS_ONTO_FROM_DATA`` is the digit 1. Unset is off."""
     return os.environ.get("DMS_ONTO_FROM_DATA", "0").strip() == "1"
+
+
+def onto_one_view_enabled() -> bool:
+    """ONTO-STORE-01: one ontology view on the ask path. Digit 1 only; unset is off.
+
+    Off, ``DMS_ONTO_FROM_DATA=1`` reads approved items only and the Space's
+    derived source ontology is never loaded (the two stores are exclusive). On
+    (with ``DMS_ONTO_FROM_DATA=1``), the derived ontology is the base and the
+    approved items are laid over it.
+    """
+    return os.environ.get("DMS_ONTO_ONE_VIEW", "0").strip() == "1"
 
 
 def _grain_ai_on() -> bool:
@@ -611,8 +623,18 @@ class Ontology:
         )
 
     @classmethod
-    def from_store(cls, items: Sequence[Mapping[str, Any]] | None = None) -> Ontology:
+    def from_store(
+        cls,
+        items: Sequence[Mapping[str, Any]] | None = None,
+        *,
+        base: Ontology | None = None,
+    ) -> Ontology:
         """Ontology of approved items only. Proposed and revoked are absent.
+
+        ``base`` (ONTO-STORE-01, ``DMS_ONTO_ONE_VIEW``): start from a copy of the
+        Space's derived source ontology and lay the approved items over it, so
+        one view holds both. An approved item with the same name replaces the
+        derived one. The result is unverified; the ask path measures it.
 
         Does not call ``demo_ontology`` and does not read ``SUPPLY_CHAIN_GRAINS``.
         ``DMS_ONTO_SPACE_SCOPE`` off reads every approved item. On, the items
@@ -631,7 +653,8 @@ class Ontology:
                 items = store.approved_items(ask_space_id())
             else:
                 items = store.approved_items()
-        onto = cls()
+        onto = copy.deepcopy(base) if base is not None else cls()
+        onto.verified = False
         served: list[str] = []
         approved = [row for row in items if str(row.get("status") or "") == "approved"]
         for kind in ("object", "grain", "link", "measure", "pii"):

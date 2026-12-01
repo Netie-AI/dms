@@ -1735,9 +1735,16 @@ class Executor:
                 env = attach_cascade(bronze_env, cascade)
                 self._store_turn(session_id, space_id, env)
                 return env
-        from dms_executor.ontology import Ontology, onto_from_data_enabled
+        from dms_executor.ontology import (
+            Ontology,
+            onto_from_data_enabled,
+            onto_one_view_enabled,
+        )
 
-        data_onto = Ontology.from_store() if onto_from_data_enabled() else None
+        # ONTO-STORE-01: with one view on, the derived source ontology loads
+        # first and the approved items are laid over it below.
+        one_view = onto_from_data_enabled() and onto_one_view_enabled()
+        data_onto = Ontology.from_store() if onto_from_data_enabled() and not one_view else None
         space_onto = None
         if data_onto is None and allow_gen and not is_demo_space(space_id):
             # ONTO-DERIVE-01: the Space's own stored ontology, never the demo
@@ -1757,6 +1764,12 @@ class Executor:
                 )
                 self._store_turn(session_id, space_id, env)
                 return env
+        if one_view:
+            # Approved items for the Space bound on this ask, over the derived
+            # base. A Space with no derived ontology reads as before.
+            data_onto = Ontology.from_store(base=space_onto)
+            if space_onto is not None:
+                space_onto = data_onto
         # The chooser runs inside the generative call, which is before the
         # contract bind. Flag on binds first so that call sees this Space's
         # catalog. A mint failure does not block SQL generation; the later
