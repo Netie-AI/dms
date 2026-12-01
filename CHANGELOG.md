@@ -50,6 +50,15 @@ Append-only. Never edited, only added to. Newest first.
 - **Flag read (CI fix).** On the first rebuilt head the flag-off sell walk failed: AmendPage probed `GET /v1/amend/actions/types` on every load (a 404 while off; the walk's catch-all answered 200 `{}` and GovernedActions threw `proposals.filter is not a function`). `GET /v1/features` now carries `actions` (`DMS_ACTIONS`, digit 1 only) and AmendPage probes the registry only when it is true, so flag off sends nothing under `/v1/amend/actions` (the sell walk asserts it). The four list reads refuse a non-list 2xx as `server_error`. `/v1/features` gains the `actions: false` key while off; AmendPage markup is unchanged.
 - **Tests (local, Windows).** The eight ACT-03 vitest files 84 passed; `tsc --noEmit` clean; the six ACT pytest files 109 passed against a throwaway Postgres 16 (the CI pytest shards skip `tests/control_plane`); ruff, lint-imports clean; `tests/test_features_read_01.py` 3 passed.
 - **Not verified.** Live visual check in a browser. DR-0008 is still Proposed. Not PASS.
+
+## 2026-12-01 - SCENARIO-PLAN-01: a typed plan of readings, scenarios and alternatives before any tool runs (dms#648)
+
+- **Change.** `DMS_SCENARIO_PLAN=1` (digit 1 only, default off): one OpenVault call, role `reason`, returns `PlanV1 {readings[{text, measure, filters, grain, why}], readings_differ, intent, scenarios[{base|upside|downside, driver, change}], alternatives[{path, tools, est_tokens, est_usd, expected_confidence}], chosen, ask_back_if, tables}` before any SQL. Paths are an enum (verified_example, semantic_metric, ai_sql, forecast_tool, external_data, codegen); confidence is 0 to 1.
+- **Ask-back.** When the readings differ and two or more name a measure, the user gets one card that lists them, on the existing clarify block (`save_question_readings`, `/v1/chat/clarify/pick`). A reading with no measure is never offered (dms#620). A picked reading is re-asked and is not asked back again.
+- **Safety.** A plan that fails the schema, or a failed call, falls through to today's path; it never blocks an answer. A plan naming an ungranted table refuses. Scenarios carry drivers, never figures; the forecast tool computes them.
+- **Envelope.** The plan rides on the served answer as `plan_v1` (and on the forecast reply and the ask-back card). Hook: inside `ask_loop.loop_turn`; no shared file changed.
+- **Tests.** `tests/test_scenario_plan_01.py`: served rows and text with `plan_v1`; seven malformed plans still serve the rows; ungranted refusal text; the ask-back card text and a pick through `POST /v1/chat/clarify/pick` that serves rows without a second card; generic readings are not offered; forecast scenarios. Flag off sends nothing.
+
 ## 2026-11-30 - Accuracy levers on the AI floor, flags off
 
 - **Flags.** `DMS_SELF_CONSISTENCY`, `DMS_VALUE_LINK`, and `DMS_LEARNED_MEMORY` are off unless the value is the digit 1. They hook main's `run_floor` (the run_sql harness). Off, the prompt, the calls, and the envelope are main's.
