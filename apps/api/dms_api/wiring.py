@@ -1439,6 +1439,58 @@ def _compile_deadline() -> float | None:
     return time.monotonic() + seconds
 
 
+def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[str, Any]:
+    """ONTO-PROPOSE-02 (dms#282). The model drafts; DMS checks and stores ``proposed``.
+
+    Context is the Space's granted tables only. The caller checks the flag,
+    the steward grant and ``compliance_gate`` first. Never served.
+    """
+    from dms_executor.onto_propose import propose_space_ontology
+
+    path = dms_executor.warehouse_path()
+    tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
+        space_id=space_id
+    )
+    return propose_space_ontology(
+        path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id
+    )
+
+
+def fde_advice(*, space_id: str, audit_store: Any) -> dict[str, Any]:
+    """FDE-ADVISOR-01 (dms#651). Measured facts, then ranked next steps. No writes.
+
+    The caller checks the flag and ``compliance_gate``. Ask history is read as
+    reason codes and counts only; question text never reaches the prompt.
+    """
+    from dms_core.control_plane.onto_data import ontology_data_store
+    from dms_executor.fde_advisor import advise, measure_facts
+
+    path = dms_executor.warehouse_path()
+    tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
+        space_id=space_id
+    )
+    store = ontology_data_store()
+    approved = store.approved_items(space_id)
+    pending = store.diff(None, space_id=space_id)
+    proposed = len(pending.get("proposed_only") or []) + len(pending.get("changed") or [])
+    try:
+        recs = [
+            r
+            for r in audit_store.list_between(since=None, until=None, limit=500)
+            if str(r.space_id) == space_id
+        ]
+    except Exception:
+        recs = []
+    facts = measure_facts(
+        tables=tables,
+        approved=approved,
+        proposed=proposed,
+        abstain_reasons=[r.abstain_reason for r in recs if r.abstain_reason],
+        asks=len(recs),
+    )
+    return advise(facts)
+
+
 def compile_ontology_proposal(
     *,
     actor: str,

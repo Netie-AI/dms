@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - ONTO-PROPOSE-02, ONTO-CONFIRM-01, FDE-ADVISOR-01: the model drafts the ontology, a steward confirms it, the model advises next steps
+
+- **Propose (dms#282).** `DMS_ONTO_PROPOSE_AI` (default off, digit 1 only). `POST /v1/ontology/data/propose?space_id=` (steward, `compliance_gate`) sends the Space's granted tables to OpenVault role `ontology`: names, types, row, null and distinct counts. The model drafts objects with a key and a readable label, links, and measures. DMS measures every drafted item on the lake (key present and unique; link target is the parent key and child coverage at least 0.95; measure is one aggregate over its own table that executes to one number). Failures are dropped with a named reason; survivors are stored `proposed` with their evidence. A refused or failed model call stores nothing and names the reason. Sample values go only with `DMS_ONTO_PROPOSE_SAMPLES=1` and only through the PII-01 masker (`ao_compile.model_samples`).
+- **Confirm (dms#283, API).** `DMS_ONTO_CONFIRM` (default off). `POST /v1/ontology/data/versions/{id}/approve` confirms every still-proposed item of a version under one `approval_ref`. Reject is the existing item revoke; a revoked item stays out of the confirmed version. Listing is the existing `/data/diff`. The Studio screen is not in this change (dms#516).
+- **Advise (dms#651).** `DMS_FDE_ADVISOR` (default off). `GET /v1/ontology/advice?space_id=` measures the Space (tables, unkeyed tables, link coverage, confirmed measures, drafts awaiting a steward, recent abstain reason codes and counts, never question text) and asks OpenVault role `reason` for at most 3 next steps. A step that cites no measured fact id is dropped. Nothing is applied.
+- **Proof.** `tests/test_onto_propose_e2e_01.py`: a fresh CSV Space goes from ingest to drafted ontology to steward reject and confirm to `/v1/chat/ask`. Before the confirm, the two-table ask abstains `unverified_join`; after it, the rendered answer and rows are North 150, South 100, and the confirmed measure definition reaches the model while the rejected one does not. Flags off: the routes are 404 and no model is called. Stub 52 not run (all flags default off). Not PASS.
+
 ## 2026-12-01 - FDE-KIT-FIX-01: inspect and accuracy kits, kit.py runs the engagement kits
 
 - **Bug.** `kit.py survey|connect|scan|budget|upgrade` wrote "not registered" SKIPPED reports although each module was in the tree, and `kit.py list` said the same. `upgrade --phase verify` could never PASS because K9.10 (inspect) and K9.11 (held-out re-run) had no module to call.
