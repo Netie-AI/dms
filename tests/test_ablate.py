@@ -132,6 +132,38 @@ def test_an_arm_that_grades_nothing_stops_the_run(tmp_path: Path) -> None:
     assert "NOT GRADED exit=2" in (tmp_path / "ablation.md").read_text()
 
 
+def test_a_refused_preflight_is_retried(tmp_path: Path) -> None:
+    calls: list[int] = []
+    seen: list[tuple[list[str], dict[str, str]]] = []
+    graded = _fake_runner(seen)
+
+    def flaky(argv: Sequence[str], env: Mapping[str, str], cwd: Path) -> int:
+        calls.append(1)
+        log = Path(env["TMPDIR"]) / "grade52.log"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        if len(calls) < 3:
+            log.write_text("grade52 armed: REFUSED freeroute_unarmed: x")
+            return 1
+        log.write_text("ok")
+        return graded(argv, env, cwd)
+
+    waits: list[float] = []
+    body = ablate.run(
+        ["off"],
+        ["c52"],
+        tmp_path,
+        budget_usd=100,
+        checkout=ROOT,
+        python="py",
+        usage=lambda since: {"usd": 0.0},
+        runner=flaky,
+        base_env={},
+        sleep=waits.append,
+    )
+    assert len(calls) == 3 and waits == [60.0, 60.0]
+    assert body["rows"][0]["graded"] and body["stopped"] is None
+
+
 def test_non_flag_name_refused() -> None:
     with pytest.raises(SystemExit):
         ablate.arm_env({}, "DMS_DEMO_FALLBACK=0")

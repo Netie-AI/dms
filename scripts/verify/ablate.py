@@ -171,6 +171,14 @@ open(dest, "w", encoding="utf-8").write(json.dumps(out, indent=2, sort_keys=True
 """
 
 
+def preflight_refused(arm_dir: Path) -> bool:
+    """grade52 refused before the first question (Cortex down, FreeRoute unarmed)."""
+    log = arm_dir / "grade52.log"
+    if not log.is_file():
+        return False
+    return "grade52 armed: REFUSED" in log.read_text(encoding="utf-8", errors="replace")
+
+
 def failed_header(art: Path) -> dict[str, Any] | None:
     path = art / FAILED_CAPTURE
     if not path.is_file():
@@ -300,6 +308,9 @@ def run(
     asks_per_arm: int = 52,
     usd_per_ask: float = DEFAULT_USD_PER_ASK,
     base_env: Mapping[str, str] | None = None,
+    preflight_retries: int = 2,
+    retry_wait_s: float = 60.0,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     started = time.time()
     base = dict(os.environ if base_env is None else base_env)
@@ -327,6 +338,12 @@ def run(
                 code = 0  # resume: this arm already ran; its artifact is reused
             else:
                 code = runner(grade_argv(python, checkout, arm, pack), env, checkout)
+                for _ in range(preflight_retries):
+                    # A refused preflight asked nothing. A flapping stack gets two more tries.
+                    if not preflight_refused(arm_dir):
+                        break
+                    sleep(retry_wait_s)
+                    code = runner(grade_argv(python, checkout, arm, pack), env, checkout)
                 if not (art / "grade52.json").is_file():
                     regrade_ai_refusal(art, checkout, python, asks_per_arm)
             after = usage(t0)
