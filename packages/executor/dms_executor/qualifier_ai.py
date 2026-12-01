@@ -307,7 +307,7 @@ def request_body(
     facts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """OpenVault body. Role ``reason``. No model id and no ``strict``."""
-    user = {
+    user: dict[str, Any] = {
         "question": asked if isinstance(asked, str) else "",
         "hint": hint if isinstance(hint, str) else "",
         "sql": sql if isinstance(sql, str) else "",
