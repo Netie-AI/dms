@@ -163,4 +163,5 @@ def test_an_unstored_equality_value_is_not_served_even_if_the_verifier_cites_a_s
     assert env["rows"] == []
     assert env["values"] == []
     assert "4321" not in str(env.get("text") or "")
+    assert "a filter value is not stored in shipments.site" in str(env.get("text") or "")
     assert submitted == []
