@@ -381,6 +381,11 @@ def _distinct(con: Any, table: str, column: str) -> list[str] | None:
         values.append(text)
     if not values:
         return None
+    from dms_core.pii import column_is_pii
+
+    # A personal-data column sends no values to the model or the ask-back.
+    if column_is_pii(column, values, table=table):
+        return None
     return sorted(set(values))
 
 

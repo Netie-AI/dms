@@ -4295,9 +4295,7 @@ def _maybe_generative_ask_impl(
             ):
                 from dms_executor.explain_repair import repair_explain
 
-                def _submit_ok(
-                    statement: str, got: dict[str, Any] | None
-                ) -> dict[str, Any]:
+                def _submit_ok(statement: str, got: dict[str, Any] | None) -> dict[str, Any]:
                     return _submit_validated(
                         statement,
                         question=q,

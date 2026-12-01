@@ -171,6 +171,9 @@ def test_one_repair_serves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     assert env["abstained"] is False
     assert "status" in str(env.get("sql_used") or "")
     assert "DELAYED" in str(env.get("sql_used") or "")
+    # Rule 10: the rows and the rendered text come from the model's fixed SQL.
+    assert env["rows"] == [{"n": 2}]
+    assert "2" in str(env["text"])
     assert len(seen) == 2
     prompt = _repair_prompt(seen)
     assert "enum_values:" in prompt
@@ -212,6 +215,10 @@ def test_repeated_sql_asks_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     assert str(offer.get("suggested_question") or "").strip()
     assert str(offer.get("missing_fact") or "").strip()
     assert "shipments.status" in offer["suggested_question"]
+    assert env["rows"] == []
+    assert "shipments.status stores DELAYED, ON_TIME." in env["text"]
+    assert _SENTINEL not in env["text"]
+    assert _BAD not in env["text"]
     debug = env["debug"]["explain_repair"]
     assert debug["error_class"] == "BinderException"
     assert debug["repair_attempts"] == 1
@@ -238,6 +245,35 @@ def test_steward_audit_keeps_sql_off_the_envelope(
     assert _BAD not in json.dumps(env["debug"])
     recorded = audit_records()
     assert recorded[-1].get("sql_text") == _BAD
+
+
+def test_personal_column_sends_no_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A low-cardinality personal-data column is not an enum hint."""
+    _env(monkeypatch, "1")
+    db = tmp_path / "contacts.duckdb"
+    con = connect_file(db)
+    try:
+        con.execute("CREATE TABLE shipments (status VARCHAR, contact VARCHAR)")
+        con.executemany(
+            "INSERT INTO shipments VALUES (?, ?)",
+            [("DELAYED", "0123456789"), ("ON_TIME", "0198765432")],
+        )
+    finally:
+        con.close()
+
+    def compute(_ctx: dict[str, Any], _nth: int) -> dict[str, Any]:
+        return _names(query_sql=_BAD)
+
+    seen, env = _ask(db, compute)
+    assert env is not None
+    assert_envelope_valid(env)
+    assert env["badge"] == "ABSTAIN"
+    assert env["rows"] == []
+    prompt = _repair_prompt(seen)
+    assert "shipments.status: DELAYED | ON_TIME" in prompt
+    assert "shipments.contact VARCHAR" in prompt
+    assert "0123456789" not in json.dumps(seen)
+    assert "0123456789" not in json.dumps(env)
 
 
 def test_no_word_rules() -> None:
