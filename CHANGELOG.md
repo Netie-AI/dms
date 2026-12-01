@@ -9,8 +9,61 @@ Append-only. Never edited, only added to. Newest first.
 - **Call sites.** grain_ai, qualifier_ai, shape_check, chart_spec, join_repair, ai_floor_direct, create_generator, ready_flow and `ao_vendor` ov_client all send through it, each with its own `role` unchanged. The ask binds its deadline for every call. Busy is `ov_busy` with retry seconds: the AI floor and grain abstain and the qualifier reconfirms with "The AI service is busy, retry in N s.", Ready answers 503 `ov_busy` with `Retry-After`, Studio Create answers 503 `ov_busy` with `Retry-After`. The AI floor stops on busy instead of spending its next attempt.
 - **Threads.** onto_gap drains on two fixed daemon threads with a 64-entry queue. `ao_vendor` description workers keep the bound client and deadline. The AO compile route always has a total deadline (300 s default) and never sleeps past it.
 - **Cortex leg.** The Insights generate post carries `X-Deadline-Ms` with the ask's remaining time. Forwarding it to OpenVault is Netie-AI/Cortex#496.
+- **Wait cap.** The `X-OpenVault-Max-Wait-S` header never exceeds 120 s (OpenVault's own clamp), and one send never runs past the caller's deadline plus the upstream budget. `ai_floor_direct` now needs an `ov_` key, as every other call site does.
 - **Tests.** `tests/test_ov_wait_01.py`. No flag. Stub 52 not run. Not PASS.
 
+## 2026-12-01 - ACT-03: governed actions on AmendPage, rebuilt on main 22066571 (#489)
+
+- **What.** UI only, on top of ACT-01 (#484) and ACT-02 (#488) as merged. AmendPage probes `GET /v1/amend/actions/types`; only a 200 (server `DMS_ACTIONS=1`) renders `Governed actions`: a typed propose form, an `ActionCard` per pending action (field diff, required approval reference, Decline), receipt panels, recent decisions with Propose revert (a new proposal, never an apply), current overrides. Probing and off render main's AmendPage byte for byte; an action-kind row keeps the legacy Confirm while off.
+- **Proof.** `ActionReceiptPanel` says "Applied" only when status is applied, verified, one row changed, the write executed, a ledger entry id exists, the hashes differ and `chain.ok` is true; otherwise it names the defect. An apply answered 5xx with no route code, a dropped connection or an unreadable body is `outcome_unknown` and locks the card. Every ACT-01/02 refusal code has one sentence, pinned to `tests/fixtures/actions/act02_refusal_codes.json`, which `tests/test_act_03_refusal_fixture.py` pins to the route source on main (including `ledger_entry_reused` and the PII-withheld rule 12 body).
+- **Rebuild.** The October branch carried ACT-01/02 through merge commits. Rebuilt from `origin/main` by cherry-picking the ten ACT-03-only commits; no route or core file changes (main's `actions.py` already has every ACT-02 fix). The flag-off fixture is re-rendered from main `daf0632a`'s AmendPage (main changed the page copy since `58fcaa5`; the file is unchanged through `22066571`). The eight ACT-03 vitest files join the CI vitest step.
+- **Flag read (CI fix).** On the first rebuilt head the flag-off sell walk failed: AmendPage probed `GET /v1/amend/actions/types` on every load (a 404 while off; the walk's catch-all answered 200 `{}` and GovernedActions threw `proposals.filter is not a function`). `GET /v1/features` now carries `actions` (`DMS_ACTIONS`, digit 1 only) and AmendPage probes the registry only when it is true, so flag off sends nothing under `/v1/amend/actions` (the sell walk asserts it). The four list reads refuse a non-list 2xx as `server_error`. `/v1/features` gains the `actions: false` key while off; AmendPage markup is unchanged.
+- **Tests (local, Windows).** The eight ACT-03 vitest files 84 passed; `tsc --noEmit` clean; the six ACT pytest files 109 passed against a throwaway Postgres 16 (the CI pytest shards skip `tests/control_plane`); ruff, lint-imports clean; `tests/test_features_read_01.py` 3 passed.
+- **Not verified.** Live visual check in a browser. DR-0008 is still Proposed. Not PASS.
+## 2026-11-28 - GENERALITY-HARNESS-01: one scoreboard, recorded slice in CI
+
+- **Harness.** `scripts/verify/generality.py` grades by executing gold SQL through `scripts/fde/eval_pack.py`. The control row is one shot from `scripts/bench/bird/baseline.py` (role `sql`, same schema, no DMS). No second grader. Stored answer numbers are not read.
+- **Rows.** DMS under each digit-1 flag profile, plus `control`. Live cannot flip a remote server's flags, so those profile rows are `not_run` and the one real DMS row is `dms:server`.
+- **Columns.** correct, wrong, abstain, unsafe, rule-served (a failure), p50, p95, cost. `correct_alt` is stored and is not a pass.
+- **CI.** Every PR runs the recorded offline slice and uploads `generality.json` and `generality.md`. The full packs are a `workflow_dispatch` job with a hard budget cap. `DMS_GENERALITY` defaults off. The slice is not a DMS measurement. Not PASS.
+
+
+
+## 2026-12-01 - ANSWER-NUMBER-TEXT-01: a served answer reads 166061, not 166061.0
+
+- **Bug.** Generated-SQL answers printed raw floats in the text: `sales_volume_kg=166061.0` and `700638.4700000001`. In the chat UI the figure link split at the decimal point (`166061` / `.0`). Seen live on the laptop stack.
+- **Fix.** `_l2_envelope` formats each row value for the text only: a whole number drops `.0`, a value of 1 or more keeps 2 decimals, a smaller one keeps 4 significant digits. Rounding moves a figure by at most 0.005, inside the E4 cite tolerance (0.011), so the text still matches the rows. The rows keep the raw values.
+- **Tests.** `tests/test_answer_number_text_01.py` on the served envelope: the text reads clean figures and is served, not abstained; the rows keep raw values. 2 of 3 fail on the old code.
+## 2026-11-28 - READY-07: provider tool call, not stub query_sql
+
+- **Fix round 2026-11-30.** Merged onto main's `run_floor`: the profile is now that harness with OpenVault as the compute, and the copied fallback loop and the `schema_for_ask` hook are gone (`DMS_BIG_SCHEMA` picks tables inside the floor). The OpenVault body declares the `execute_sql` tool with `tool_choice` auto, so a live model can call it; a bare SELECT in the content still reaches the floor. Each call keeps inside the floor's time slice. An ask-back that states a figure no query backs is not served (E9). Pre-execution prose is not put in front of the executed answer. The Playwright config moved to `playwright.sell-profile.config.ts` because main's Studio walk owns `playwright.sell.config.ts`.
+- **Root cause.** Flag-on `/ask` called `_insights_compute_seam` (`packages/executor/dms_executor/__init__.py`, the sell-profile compute lambda) and read only `payload["query_sql"]` (`generative_ask.query_sql_from_payload`, used from `sell_profile._harness`). `grade52` `_Stub.compute_insights` (`scripts/verify/grade52.py`) returns recorded insights with no `query_sql`, so all 52 reconfirmed.
+- **Path.** `DMS_SELL_PROFILE=1` now asks OpenVault `POST /v1/chat/completions` and runs the `execute_sql` tool argument through `run_floor` when that module imports, else the same floor loop. A bare insights `query_sql` is ignored. No `ov_` key and no fixture is a miss, not a figure.
+- **Fixture.** `tests/fixtures/sell_profile/provider_demo.json` is a recorded provider response. `tests/test_sell_profile_provider_01.py` answers the 3 demo-warehouse questions from SQL executed on the warehouse. No live key. Stub 52 at `f7f3dac`: off correct=43 wrong=0 reconfirm=5 ai=0 rule=43; on correct=0 wrong=0 reconfirm=52 ai=0 rule=0. WRONG stays 0.
+
+## 2026-11-28 - READY-07: Studio sell profile
+
+- **Flag.** `DMS_SELL_PROFILE` default off, digit 1 only. On, Studio `/ask` skips the rule lanes and asks the model to plan, pick tables, write read-only SQL, check, and answer. Self-repair and OpenVault escalation use the existing route hint. A clarify block is a question plus options.
+- **UI.** The card leads with the answer, then a chart from the result shape, with See SQL, See rows, and How I checked. Steps stream on the ask SSE with a breathing dot, elapsed time, and a short land animation. `prefers-reduced-motion` turns the motion off.
+- **Stub 52.** `grade52 --main` at `0294d87`. Off: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. On: correct=0 wrong=0 reconfirm=52 ai=0 rule=0. The stub insights have no `query_sql`, so nothing is served. WRONG stays 0. Not PASS.
+- **Rebase.** Calls `run_floor` when that module is present, and `big_schema.schema_for_ask` when that module is present. Neither file is edited here.
+## 2026-11-30 - BIG-SCHEMA-01: index reads on its own connection
+
+- **Index.** The schema index reads on a serving lease from the lake registry, as before. A raw read-only connection beside the lake made DuckDB refuse an ingest's read-write open (`different configuration`) instead of letting it wait. The CI `No open result set` came from test teardown: `close_lakes` zeroed the lease count while an index thread from the last test still held a lease, so the parent closed under the next test's cursor. The fixture now stops index builds around `close_lakes`.
+- **Lease.** A serving `fetchone`, and an `EXPLAIN` that is not fetched, do not hold a lock across the next cursor. Tests stop the index before they drop the parent.
+- **Check.** `test_second_serving_cursor_returns_after_fetchone`, `test_index_read_lets_a_waiting_ingest_through`.
+
+## 2026-11-30 - BIG-SCHEMA-01: dialect name and measure-only prompts
+
+- **Dialect.** `prepare_sql` and `pushes_aggregation` default to `SERVING_DIALECT`. The package no longer carries a second `"duckdb"` literal.
+- **Measures.** A catalog with no column still sends its measures when they fit. The header-only SCHEMA is only when nothing is left to send. Space-scope asks keep `alpha_margin` and `beta_margin`.
+
+## 2026-11-28 - BIG-SCHEMA-01: schema budget follows the model window
+
+- **Flag.** `DMS_BIG_SCHEMA` is off unless the value is the digit 1. Off, the rule lane is unchanged. On, the model gets a retrieved schema slice, SQL runs in the database, and at most 200 rows come back.
+- **Empty schema.** The ranker's 480-token cap turned a fitted Harborline prompt into a header-only SCHEMA once table descriptions were appended (`schema_context.py` pack). The default ask now reruns at one eighth of the OpenVault context window, or 4000 when OpenVault has not named one, capped at 8000. Names, then key columns, are kept before a prompt can go to zero tables.
+- **Measured.** Harborline late/stock/region before: 6 tokens, recall 0. After: 1934/2230/2037 tokens, recall 1/1, 1/1, 2/2. 300-table ranker before: 2 tokens, recall 0/3. After: 1259 tokens, recall 3/3. Slice vs full catalog: 277 vs 15611. Stub 52 `--main` at `9ca11fe`, flag off and on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. Not PASS.
+- **Not behind the flag.** The no-empty pack runs with `DMS_BIG_SCHEMA` off. It changes only a prompt that used to be a header-only SCHEMA. On the 50-table Harborline lake (`seed_company.py --scale small`, connector descriptions added) main sent 6 tokens; the merge names tables at the default, 480, and 40 tokens. The AI floor keeps its 4000 budget. The direct floor sends its top table when one table is wider than the budget.
 ## 2026-12-01 - FDE-KIT-FIX-01: inspect and accuracy kits, kit.py runs the engagement kits
 
 - **Bug.** `kit.py survey|connect|scan|budget|upgrade` wrote "not registered" SKIPPED reports although each module was in the tree, and `kit.py list` said the same. `upgrade --phase verify` could never PASS because K9.10 (inspect) and K9.11 (held-out re-run) had no module to call.
@@ -429,6 +482,13 @@ Append-only. Never edited, only added to. Newest first.
 - **Join.** `no_path` and `missing_join` propose the model SQL on the existing join confirm card. A single-table reply asks back. It is not served.
 - **Qualifier.** A dropped qualifier is one model check with role `reason`, then the same gates. A second miss asks back with the question. It is not a bare refusal.
 - **Stub 52.** `grade52 --main` at `517fe0e`, base `515f7a5`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52 and the 41-id rerun were not run. Not PASS.
+
+## 2026-11-28 - NL19-EXPLAIN-REPAIR: binder trace and budget repair
+
+- **Flag.** `DMS_EXPLAIN_REPAIR_TRACE` defaults off. Only the digit 1 turns it on. Off, prompt bytes, the envelope, and the served route stay as they were.
+- **Trace.** On, an EXPLAIN failure stores the failing SQL hash, the DuckDB class, the scrubbed message, and the repair count on the envelope debug field and the audit receipt. SQL text is not on that viewer surface. A non-viewer audit row keeps the SQL only when the statement is granted.
+- **Repair.** The repair turn carries the binder error, the granted table.column types, low-cardinality enum values, and the ask-ladder rung. A personal-data column (`column_is_pii`) sends no values. Repairs stop when the insights call budget is spent or the SQL repeats. A repeat asks back with a suggested question. Ungranted and destructive SQL still abstain.
+- **Stub 52.** `grade52 --main` at `2a9018a`. Flag off and flag on: correct=43 wrong=0 reconfirm=5 ai=0 rule=43 L1=23 compile=20. stamp_contradiction=0. Rule-served did not grow. Armed grade52, pack H, and the 18-id rerun were not run. Not PASS.
 
 ## 2026-11-27 - SCALE-MISS-01: rename the SQL check, use the serving dialect
 

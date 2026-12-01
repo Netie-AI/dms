@@ -272,6 +272,10 @@ def describe(
                     continue
                 chosen.append(cand)
                 used += len(blocks[cand])
+        if not chosen and ranked:
+            # One table wider than the budget. Over budget beats an empty
+            # schema: the model gets the best-ranked table, not nothing.
+            chosen = [ranked[0]]
     return "\n\n".join(blocks[t] for t in chosen), chosen, len(names)
 
 

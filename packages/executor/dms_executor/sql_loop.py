@@ -116,6 +116,19 @@ def dialect_for_connector(kind: str | None) -> str:
 
         if enabled():
             found = "oracle"
+    if found is None and key in {"s3", "azure_blob", "salesforce"}:
+        from dms_executor.drivers.azure_blob import enabled as azure_on
+        from dms_executor.drivers.s3 import enabled as s3_on
+        from dms_executor.drivers.salesforce import enabled as sf_on
+
+        flags = {"s3": s3_on, "azure_blob": azure_on, "salesforce": sf_on}
+        if flags[key]():
+            found = "postgres"
+    if found is None and key == "azure_sql":
+        from dms_executor.drivers.azure_sql import enabled as azure_sql_on
+
+        if azure_sql_on():
+            found = "tsql"
     if found is None:
         from dms_executor.grant_struct import sql_refusal_envelope
 
@@ -1170,6 +1183,26 @@ def _run_model_loop_inner(
             _tag_rung(attempts, schema_ladder)
             if why in no_retry_reasons:
                 return abstain(why, attempts, sql=sql, retries=retries)
+            if (
+                str(why).startswith("explain:")
+                and os.environ.get("DMS_EXPLAIN_REPAIR_TRACE", "0").strip() == "1"
+            ):
+                from dms_executor.explain_repair import facts_bound, repair_explain
+
+                if facts_bound():
+                    return repair_explain(
+                        asked=question,
+                        sql=sql,
+                        why=why,
+                        compute=compute,
+                        ctx=ctx,
+                        budget=budget,
+                        check=check,
+                        submit_ok=lambda statement, _got: submit_sql(statement, attempts),
+                        abstain_direct=lambda reason, failed: abstain(
+                            reason, attempts, sql=failed, retries=retries
+                        ),
+                    )
             schema_step = _schema_dispatch(
                 schema_ladder=schema_ladder,
                 outcome=outcome,

@@ -58,6 +58,47 @@ describe("AskStages", () => {
     expect(stageLabel({ stage: "fetch", t_ms: 1, status: "done", table: "a b" })).toBe("Fetching");
   });
 
+  it("shows one row per sell-profile step and breathes without motion when reduced", () => {
+    const live: AskStageEvent[] = [
+      { stage: "understand", t_ms: 10, status: "started" },
+      { stage: "understand", t_ms: 20, status: "done" },
+      { stage: "fetch", t_ms: 30, status: "done", table: "inventory" },
+      { stage: "fetch", t_ms: 35, status: "done", table: "orders" },
+      { stage: "write", t_ms: 80, status: "started" },
+    ];
+    const markup = renderToStaticMarkup(createElement(AskStages, { stages: live }));
+    expect(markup.split('data-testid="ask-stage"').length - 1).toBe(4);
+    expect(markup).toContain('data-stage="understand" data-status="done"');
+    expect(markup).toContain("Fetching inventory");
+    expect(markup).toContain("Fetching orders");
+    expect(markup).toContain("ask-breath");
+    expect(markup).toContain("motion-reduce:transition-none");
+    expect(stageLabel({ stage: "answer", t_ms: 1, status: "done" })).toBe("Answer");
+  });
+
+  it("shows the big schema step when the event carries that phrase", () => {
+    expect(
+      stageLabel({
+        stage: "find",
+        t_ms: 1,
+        status: "done",
+        detail: "finding tables (picked: fact_revenue, dim_account)",
+      }),
+    ).toBe("finding tables (picked: fact_revenue, dim_account)");
+    expect(stageLabel({ stage: "write", t_ms: 1, status: "started", detail: "writing SQL" })).toBe(
+      "writing SQL",
+    );
+    expect(
+      stageLabel({ stage: "run", t_ms: 1, status: "started", detail: "running on database" }),
+    ).toBe("running on database");
+    expect(
+      stageLabel({ stage: "check", t_ms: 1, status: "started", detail: "checking result" }),
+    ).toBe("checking result");
+    expect(stageLabel({ stage: "write", t_ms: 1, status: "started", detail: "DROP TABLE t" })).toBe(
+      "Writing SQL",
+    );
+  });
+
   it("treats a flag-off end event as disabled, not a stage", () => {
     expect(isDisabledStreamEvent({ enabled: false })).toBe(true);
     expect(isDisabledStreamEvent({ stage: "plan", t_ms: 1, status: "done" })).toBe(false);

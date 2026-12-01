@@ -95,6 +95,13 @@ def enabled(env: Mapping[str, str] | None = None) -> bool:
     return str(source.get(AI_FLOOR_ENV) or "").strip() == "1"
 
 
+def _big_on() -> bool:
+    """DMS_BIG_SCHEMA, digit 1 only. Off, this harness does not retrieve a slice."""
+    from dms_executor.big_schema import enabled as big_enabled
+
+    return big_enabled()
+
+
 def _head(reason: str) -> str:
     return str(reason or "").strip().lower().split(":", 1)[0].strip()
 
@@ -313,6 +320,13 @@ def _context(
     note_stage("understand", "done")
     ontology = _ontology_text(onto)
     note_stage("find", "started")
+    big = _big_on()
+    if big:
+        from dms_executor.big_schema import reset as big_reset
+
+        # A pooled thread keeps its context. The last ask's repair block and
+        # meta came from another catalog and must not reach this prompt.
+        big_reset()
     try:
         from cortex_client.insights import schema_context_is_empty
 
@@ -320,15 +334,31 @@ def _context(
 
         _fingerprint, described = read_catalog(warehouse, grantable, dialect)
         tables = _granted_tables(described, grantable)
-        built = build_schema_context(
-            question,
-            described,
-            ontology=onto,
-            grantable=grantable,
-            space_id=space_id,
-            max_tokens=_SCHEMA_TOKENS,
-        )
-        prompt = built.prompt
+        prompt = ""
+        if big:
+            from dms_executor.big_schema import slice_for_ask
+
+            sliced = slice_for_ask(
+                question,
+                described,
+                ontology=onto,
+                warehouse=warehouse,
+                grantable=set(grantable),
+            )
+            if sliced is not None and sliced.prompt.strip():
+                prompt = sliced.prompt
+                if sliced.picked:
+                    tables = list(sliced.picked)
+        if not prompt:
+            built = build_schema_context(
+                question,
+                described,
+                ontology=onto,
+                grantable=grantable,
+                space_id=space_id,
+                max_tokens=_SCHEMA_TOKENS,
+            )
+            prompt = built.prompt
         if isinstance(prompt, str) and prompt.strip() and not schema_context_is_empty(prompt):
             schema = prompt.strip()
         note_stage("find", "done")
@@ -400,6 +430,12 @@ def _catalog(
     asked = static + "\n\n<question>\n" + _xml(question.strip()) + "\n</question>"
     if tool_result:
         asked = f"{asked}\n\n{tool_result}"
+        if _big_on():
+            from dms_executor.big_schema import repair_schema
+
+            extra = repair_schema().strip()
+            if extra:
+                asked = f"{asked}\n\n<repair_schema>\n{_xml(extra)}\n</repair_schema>"
     catalog: dict[str, Any] = {
         "sql_vote_prompt": asked,
         "sql_vote_kind": "escalate" if escalate else "direct",
@@ -448,6 +484,12 @@ def _stamp(
     if checks:
         assumptions.append("ai_floor: checks=" + ",".join(checks))
     env["assumptions"] = assumptions
+    if _big_on():
+        from dms_executor.big_schema import last_meta
+
+        meta = last_meta()
+        if meta:
+            env["big_schema"] = meta
     return env
 
 
@@ -678,6 +720,10 @@ def run_floor(
             payload = None
         _lap("generate", tick)
         body = payload if isinstance(payload, dict) else None
+        if body is not None:
+            from dms_executor.schema_context import note_openvault_context
+
+            note_openvault_context(body)
         sql = _tool_sql(body)
         if not sql:
             _note(_fail_name(body))
@@ -686,6 +732,12 @@ def run_floor(
             note_stage("write", "failed")
             continue
         note_stage("write", "done")
+        if _big_on():
+            from dms_executor.big_schema import prepare_sql
+
+            capped, _refused = prepare_sql(sql, dialect=spoken)
+            if capped:
+                sql = capped
         tick = time.perf_counter()
         why = validate_compiled_sql(
             sql,
@@ -730,8 +782,18 @@ def run_floor(
             continue
         note_stage("run", "done")
         rows = rows_from_submit_result(result)
+        if _big_on():
+            from dms_executor.big_schema import cap_result, note_executed
+
+            rows, result = cap_result(result, rows)
+            output = getattr(result, "output", None)
+            count = len(rows)
+            if isinstance(output, dict) and isinstance(output.get("row_count"), int):
+                count = output["row_count"]
+            note_executed(sql, returned=len(rows), row_count=count)
         shape = _shape(rows)
         _lap("run", tick)
+        note_stage("check", "started")
         if shape:
             _note(shape)
             misses += 1
