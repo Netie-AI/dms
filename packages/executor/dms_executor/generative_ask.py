@@ -87,6 +87,7 @@ from dms_executor.envelope import (
     asked_calendar_years,
     assert_envelope_valid,
     build_answer_envelope,
+    cell_text,
     chart_from_rows,
     reserved_as_of_abstain,
 )
@@ -1110,7 +1111,8 @@ def _l2_envelope(
     text += f"Found {len(out_rows)} row(s)."
     if out_rows:
         text += "\n" + "\n".join(
-            "  - " + ", ".join(f"{k}={v}" for k, v in row.items()) for row in out_rows[:12]
+            "  - " + ", ".join(f"{k}={cell_text(v)}" for k, v in row.items())
+            for row in out_rows[:12]
         )
     # Same row-based builder as the Cortex contract path when Cortex omits chart.
     chart = chart_from_rows(out_rows)
