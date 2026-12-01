@@ -124,17 +124,19 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-01 14:08 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-01 15:03 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
 main: `960ee67a` fix(pii): never mask a decimal figure as an account number (PII-DECIMAL-01) (#698)
 
-open PRs: 51 (cap 60)
+open PRs: 53 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #696 | y | `636d919f` | tier:full | 15 ok, 1 running | FDE-KIT-FIX-01: inspect and accuracy kits; kit.py runs the engagement kits |
+| #700 | n | `982ea85c` | - | 8 ok, 4 FAIL | fix(ask): a served answer reads 166061, not 166061.0 |
+| #699 | n | `1f5a4f0d` | - | 12 ok | JUDGE-ASK-01: the judge fixes what it can and asks only about meaning |
+| #696 | y | `636d919f` | tier:full | 16 ok | FDE-KIT-FIX-01: inspect and accuracy kits; kit.py runs the engagement kits |
 | #693 | y | `40c64c38` | tier:full | 12 ok | DR-0012: DMS is a governed harness; prompt guide; FDE agent kit (docs only) |
 | #691 | y | `68194f8e` | tier:full | 12 ok | DMS-CREATE-01: the draft judge traces figures in Chinese text |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
@@ -159,7 +161,7 @@ open PRs: 51 (cap 60)
 | #603 | y | `a4c02ce9` | - | 11 ok | FEAT-PIPELINE-STEP-01: Python SDK, CLI, Airflow operators, dbt recipe, signed we |
 | #601 | y | `f737c265` | - | no checks | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
 | #596 | y | `8e548ab6` | - | 11 ok | FEAT-VALUE-MATCH-01: entity and value matching for misspelled filter values |
-| #581 | n | `9e897dfd` | tier:fast | 12 ok | handoff: state refresh |
+| #581 | n | `a3351906` | tier:fast | 12 ok | handoff: state refresh |
 | #563 | y | `05539dbc` | - | no checks | WORD-RULES-OUT-01: rank ontology measures when DMS_NO_WORD_RULES is on |
 | #543 | y | `b7059751` | - | 5 ok, 2 FAIL | FDE-ONBOARD-01: one command onboards a customer's files into a Space and drafts  |
 | #542 | y | `6195feb3` | - | 11 ok | T5 install hardening: #388 env sentinel, #387 IPv4 + numeric-host guard, #377 at |
@@ -208,10 +210,11 @@ open PRs: 9 (cap 60)
 
 main: `ceab7c77` fix(freeroute): fail closed on uncapped paid hops and stamp downgrades (#198)
 
-open PRs: 12 (cap 60)
+open PRs: 13 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
+| #206 | y | `482ff6d9` | tier:full | 12 ok | feat(web): plain words and sound button logic on every console page (Refs #114) |
 | #205 | y | `986c3627` | tier:full | 12 ok | fix(web): one-time console sign-in in a same-origin header (Refs #123) |
 | #204 | y | `0368e37f` | - | 12 ok | OV: localhost console reads, precheck, seed and lock without the admin token (st |
 | #203 | y | `a53c4d4a` | tier:full | 12 ok | OV: plain-language console, every page checked against a live test stack (Refs # |
