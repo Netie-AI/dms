@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - GRANT-ASKBACK-OWNER-01: a grant ask-back token answers only its principal (#654)
+
+- **Defect.** Same shape as CLARIFY-OWNER-01: the grant-askback token (`/v1/chat/grant-askback`) was a bearer id in a process-global store.
+- **Fix.** `grant_askback._remember` stamps the request owner (`dms_core.request_owner`, bound by the SSO middleware). `_peek` treats another owner's token as unknown: 404 `grant_askback_unknown`, and the card is not consumed. SSO off: owner None, unchanged.
+- **Tests (local, Windows).** `test_grant_askback_01::test_route_token_answers_only_the_principal_it_was_minted_for`: another user and another tenant get 404, then the owner's steward allow returns 200, grants and re-asks. `test_grant_askback_01`: 27 passed. ruff clean.
+
 ## 2026-12-02 - CLARIFY-ID-MASK-01: the PII masker no longer eats clarify ids or proposal pointers
 
 - **Bug.** `live_ask` runs `mask_unknown_keys` over the whole envelope last. `_scan_text` reads digit runs in a hex id as an account, phone or NRIC number. About 1.5% of `clr_` + 16-hex clarify ids came back rewritten (`clr_cae8cDMSMASK_phone_01b3`), so the pick returned 404 `clarify_unknown`. About 3% of grant-askback `proposal_version:<uuid>` pointers came back garbled.

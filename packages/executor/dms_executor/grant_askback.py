@@ -819,8 +819,12 @@ def _chosen(pending: Mapping[str, Any], candidate: str | None) -> Mapping[str, A
 def _remember(row: dict[str, Any]) -> str:
     # Letters only: a digit run in a hex token is what the PII scan rewrites.
     from dms_core.ids import mint_id
+    from dms_core.request_owner import current_owner
 
     token = mint_id("gak")
+    # Bound to the request owner (dms#654): with SSO on, a token answers only
+    # the principal it was minted for. SSO off: owner None, a bearer token.
+    row["owner"] = current_owner()
     with _LOCK:
         if len(_PENDING) >= _CAP:
             _PENDING.pop(next(iter(_PENDING)), None)
@@ -829,9 +833,12 @@ def _remember(row: dict[str, Any]) -> str:
 
 
 def _peek(token: str) -> dict[str, Any]:
+    """The card. Another owner's card is unknown here and is not consumed."""
+    from dms_core.request_owner import owner_matches
+
     with _LOCK:
         found = _PENDING.get(str(token or ""))
-    if found is None:
+    if found is None or not owner_matches(found.get("owner")):
         raise KeyError(token)
     return found
 
