@@ -2937,7 +2937,18 @@ def get_serving_engine() -> ServingEnginePort:
     return Executor()
 
 
+def grant_askback_action(**kwargs: Any) -> dict[str, Any]:
+    """UX-GRANT-DATA-01 card action. The api reaches it here, not by module.
+
+    Imported on call, so a flag-off process never loads the card module.
+    """
+    from dms_executor.grant_askback import apply_action
+
+    return apply_action(**kwargs)
+
+
 __all__ = [
+    "grant_askback_action",
     "run_crosscheck",
     "run_extract",
     "run_golden",

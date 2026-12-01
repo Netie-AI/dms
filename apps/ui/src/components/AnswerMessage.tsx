@@ -5,7 +5,6 @@ import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
 import { SimpleChart } from "@/components/SimpleChart";
 import { AccessCard } from "@/components/AccessCard";
-import { GrantAskbackCard, readGrantAskback } from "@/components/GrantAskbackCard";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
 import { readAccess, readClarify, serverSpaceIds, switchableSpaces } from "@/components/studio/abstainReason";
 import { CreateDocsPanel, seedFromEnvelope, type CreateDocsSeed } from "@/components/studio/CreateDocsPanel";
@@ -380,7 +379,6 @@ export function AnswerMessage({
   const offer = reconfirmCard(envelope);
   const clarify = readClarify(envelope);
   const access = readAccess(envelope);
-  const grant = readGrantAskback(envelope);
 
   async function pickReading(reading: ClarifyReading) {
     if (!clarify || cardBusy) return;
@@ -633,10 +631,8 @@ export function AnswerMessage({
           busy={cardBusy}
           serverSpaceIds={memberIds}
           onSwitch={switchSpace}
+          onFollow={setFollow}
         />
-      ) : null}
-      {grant ? (
-        <GrantAskbackCard card={grant} productMode={productMode} onResult={setFollow} />
       ) : null}
       {showLayer && (
         <div className="mb-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5">

@@ -76,12 +76,7 @@ describe("Chat reconfirm card", () => {
   it("stays byte-identical when clarify and access_needed are absent", () => {
     const base = envelope(null);
     const html = markup(base);
-    const withNulls = markup({
-      ...base,
-      clarify: null,
-      access_needed: null,
-      grant_askback: null,
-    });
+    const withNulls = markup({ ...base, clarify: null, access_needed: null });
     const junk = markup({
       ...base,
       clarify: { question: "Which one?" } as AnswerEnvelope["clarify"],
@@ -91,34 +86,59 @@ describe("Chat reconfirm card", () => {
     expect(junk).toBe(html);
     expect(html).not.toContain("clarify-card");
     expect(html).not.toContain("access-card");
-    expect(html).not.toContain("grant-askback-card");
     expect(html).not.toContain("Ask the steward for access");
   });
 
-  it("shows the grant card and no result figure", () => {
+  it("shows a grant ask-back on the one access card and no result figure", () => {
+    const text = "Sales by month needs sales.amount from erp, which this Space can't see yet.";
     const html = markup({
       ...envelope(null),
-      text: "Sales by month needs sales.amount from erp, which this Space can't see yet. Ask steward to grant / Define the measure / Pick a different measure",
+      text,
       rows: [],
-      grant_askback: {
+      access_needed: {
+        table: "sales",
+        granted_in_spaces: [],
+        can_request: false,
         kind: "grant",
-        text: "Sales by month needs sales.amount from erp, which this Space can't see yet. Ask steward to grant / Define the measure / Pick a different measure",
+        column: "amount",
+        source: "erp",
+        measure: "Sales by month",
         formula: "SUM(sales.amount)",
         sql_preview: "SELECT SUM(sales.amount) AS value FROM sales",
-        actions: [
-          { id: "grant", label: "Ask steward to grant" },
-          { id: "define_measure", label: "Define the measure" },
-          { id: "pick_measure", label: "Pick a different measure" },
+        candidates: [
+          {
+            id: "sales.amount",
+            kind: "column",
+            name: "amount",
+            table: "sales",
+            column: "amount",
+            source: "erp",
+            granted: false,
+            can_grant: true,
+          },
+          {
+            id: "ledger.net_total",
+            kind: "column",
+            name: "net_total",
+            table: "ledger",
+            column: "net_total",
+            source: "this Space",
+            granted: true,
+            can_grant: false,
+          },
         ],
-        token: "gak_example",
-        can_grant: true,
-        served: false,
+        token: "gakexample",
       },
     });
-    expect(html).toContain('data-testid="grant-askback-card"');
-    expect(html).toContain("sales.amount from erp");
-    expect(html).toContain("Ask steward to grant");
+    expect(html.match(/data-testid="access-card"/g)).toHaveLength(1);
+    expect(html).not.toContain("grant-askback-card");
+    expect(html).toContain("sales.amount from erp is not shared with this Space.");
+    expect(html).toContain('data-testid="access-allow-sales.amount"');
+    expect(html).toContain('data-testid="access-pick-ledger.net_total"');
+    expect(html).not.toContain('data-testid="access-pick-sales.amount"');
+    expect(html).not.toContain('data-testid="access-allow-ledger.net_total"');
     expect(html).toContain("SUM(sales.amount)");
+    expect(html).not.toContain("Ask the steward for access");
     expect(html).not.toContain("12345");
   });
 

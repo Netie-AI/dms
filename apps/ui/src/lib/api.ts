@@ -294,12 +294,16 @@ export async function postAccessRequest(
   return { ok: true };
 }
 
-/** POST /v1/chat/grant-askback. 404 means the flag is off. Allow is only sent for grant. */
+/**
+ * POST /v1/chat/grant-askback (UX-GRANT-DATA-01). 404 means the flag is off.
+ * allow is sent true only for a steward's grant click. A pick names a granted
+ * candidate. The server re-asks; nothing on the card is run here.
+ */
 export async function postGrantAskback(body: {
   token: string;
-  action: string;
+  action: "grant" | "define_measure" | "pick_measure";
   allow?: boolean;
-  measure?: string;
+  candidate?: string;
   formula?: string;
 }): Promise<{ note: string; envelope: AnswerEnvelope | null }> {
   const res = await fetch("/api/v1/chat/grant-askback", {
@@ -308,13 +312,13 @@ export async function postGrantAskback(body: {
     body: JSON.stringify({
       token: body.token,
       action: body.action,
-      allow: body.allow === true,
-      measure: body.measure,
+      allow: body.action === "grant" && body.allow === true,
+      candidate: body.candidate,
       formula: body.formula,
     }),
   });
-  if (res.status === 404) return { note: "Grant ask-back is off.", envelope: null };
-  if (res.status === 403) return { note: "A steward has to allow this grant.", envelope: null };
+  if (res.status === 404) return { note: "This card has expired or the grant ask-back is off.", envelope: null };
+  if (res.status === 403) return { note: "Only a steward can allow this grant.", envelope: null };
   if (!res.ok) return { note: "The request was refused.", envelope: null };
   const payload = (await res.json()) as AnswerEnvelope;
   if (!payload || typeof payload.badge !== "string") {

@@ -2,15 +2,20 @@
 
 On, an abstain that names a missing measure or an ungranted table ranks
 connected-but-ungranted columns and ontology candidates with the existing
-embedder, or Okapi BM25 when that embedder is absent. The ask returns a
-card and no rows. Nothing is granted until a steward sends allow=true.
-That call writes the existing grant book (and its audit) and re-runs the
-original question through the ask path. A user-confirmed measure is stored
-as a proposed ontology metric and a verified example that lookup will not
-replay.
+embedder, or Okapi BM25 when that embedder is absent. The ask stays an
+abstain with no rows. It carries main's ``access_needed`` block (the one
+AccessCard renders), extended with the ranked candidates, the proposed
+formula, an unrun SQL preview, and a token for the card's actions.
 
-Off, ``consider`` returns the same envelope object and does not read the
-catalog. No keyword table and no regex on the question.
+Nothing is granted until a steward sends allow=true. That call writes the
+existing grant book (and its audit) and re-runs the original question
+through the ask path. A pick re-asks the original question narrowed to the
+picked, already granted table. A user-confirmed measure is stored as a
+proposed ontology metric and a verified example that lookup will not replay.
+
+PII columns are never candidates, never in a preview, and never in a filed
+formula. Off, ``consider`` returns the same envelope object and does not read
+the catalog. No keyword table and no regex on the question.
 """
 
 from __future__ import annotations
@@ -18,7 +23,6 @@ from __future__ import annotations
 import logging
 import os
 import re
-import uuid
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from threading import Lock
@@ -29,9 +33,13 @@ logger = logging.getLogger(__name__)
 ENV = "DMS_GRANT_ASKBACK"
 # ponytail: process dict, oldest dropped at 64. Upgrade: a row keyed by token.
 _CAP = 64
+# Winner plus two, the same 1 to 3 a clarify card offers.
+_SHOWN = 3
 _LOCK = Lock()
 _PENDING: dict[str, dict[str, Any]] = {}
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# A table is ``name`` or ``schema.name``: a landed SQL source sits in ``bronze``.
+_TABLE = re.compile(r"^(?:[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*$")
 _MEASURE_NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _HEADS = frozenset(
     {
@@ -46,13 +54,6 @@ _HEADS = frozenset(
     }
 )
 _REASON_WORDS = frozenset({"no", "measure", "named", "a", "the", "table", "column", "gap"})
-_ACTIONS = (
-    {"id": "grant", "label": "Ask steward to grant"},
-    {"id": "define_measure", "label": "Define the measure"},
-    {"id": "pick_measure", "label": "Pick a different measure"},
-)
-_ACTION_LINE = " / ".join(str(row["label"]) for row in _ACTIONS)
-_CONNECT = ({"id": "connect_source", "label": "Connect a source"},)
 _DIGIT = re.compile(r"\d")
 
 Propose = Callable[[Mapping[str, Any]], Mapping[str, Any]]
@@ -99,16 +100,19 @@ def consider(
     ontology: Any = None,
     catalog: Sequence[tuple[str, str, str]] | None = None,
 ) -> dict[str, Any]:
-    """Attach a grant card onto a scope-miss abstain. Flag off is a no-op."""
+    """Attach ``access_needed`` onto a scope-miss abstain. Flag off is a no-op."""
     if not enabled() or not isinstance(env, dict):
         return env
-    if env.get("abstained") is not True or "grant_askback" in env:
+    if env.get("abstained") is not True:
+        return env
+    # One ask-back per turn: an access or clarify card already there wins.
+    if env.get("access_needed") or env.get("clarify"):
         return env
     blob = _scope_blob(env)
     if blob is None:
         return env
     try:
-        card, text = _card(
+        block, text = _card(
             question=question,
             space_id=space_id,
             session_id=session_id,
@@ -123,10 +127,7 @@ def consider(
     except Exception:
         logger.warning("grant_askback_unavailable")
         return env
-    shown = card.get("text") if isinstance(card, dict) else None
-    if isinstance(shown, str) and shown.strip():
-        text = shown
-    if card is None or not text or _DIGIT.search(text):
+    if not text or _DIGIT.search(text):
         return env
     trial = dict(env)
     trial["text"] = text
@@ -137,9 +138,11 @@ def consider(
     trial["contributing_sources"] = []
     trial["badge"] = "ABSTAIN"
     trial["abstained"] = True
-    trial["grant_askback"] = card
+    kind = block.get("kind") if block is not None else "missing"
+    if block is not None:
+        trial["access_needed"] = block
     assumptions = list(trial.get("assumptions") or [])
-    assumptions.append(f"grant_askback:{card.get('kind')}")
+    assumptions.append(f"grant_askback:{kind}")
     trial["assumptions"] = assumptions
     from dms_executor.envelope import assert_envelope_valid
 
@@ -165,28 +168,28 @@ def apply_action(
     warehouse: Path | None = None,
     dialect: str | None = None,
     formula: str | None = None,
-    measure: str | None = None,
+    candidate: str | None = None,
 ) -> dict[str, Any]:
-    """Steward grant, a filed measure, a pick, or a connect note.
+    """Steward grant, a filed measure, or a pick of a granted candidate.
 
     Grant is the only action that writes the grant book, and only when
     ``steward_may_grant`` is true. The question is then re-run. The preview
-    SQL is not executed here.
+    SQL is not executed here. A refused or invalid action keeps the token.
     """
     kind = str(action or "").strip()
     if kind == "grant":
         if not steward_may_grant(role=role, actor=actor, allow=allow, store=store):
             code = "steward_allow_required" if allow is not True else "steward_grant_required"
             raise PermissionError(code)
-        pending = _take(token)
-        if pending is None:
-            raise KeyError(token)
-        source_id = str(pending.get("source_id") or "")
-        table = str(pending.get("table") or "")
-        if not source_id or not table:
+        pending = _peek(token)
+        chosen = _chosen(pending, candidate)
+        source_id = str(chosen.get("source_id") or "")
+        table = str(chosen.get("table") or "")
+        if chosen.get("granted") or not source_id or not table:
             raise ValueError("nothing_to_grant")
         from dms_core.control_plane.connect_grants import grant_tables
 
+        _drop(token)
         grant_tables(
             source_id=source_id,
             tables=[table],
@@ -194,11 +197,9 @@ def apply_action(
             token_id=token_id or actor,
         )
         return _call_rerun(rerun, pending)
-    pending = _take(token)
-    if pending is None:
-        raise KeyError(token)
     if kind == "define_measure":
-        return _file_measure(
+        pending = _peek(token)
+        out = _file_measure(
             pending,
             store=store,
             actor=actor,
@@ -206,17 +207,23 @@ def apply_action(
             dialect=dialect,
             formula=formula,
         )
+        _drop(token)
+        return out
     if kind == "pick_measure":
-        name = str(measure or "").strip()
-        picks = {str(row.get("name") or "") for row in pending.get("picks") or []}
-        if not name or name not in picks:
+        pending = _peek(token)
+        if not str(candidate or "").strip():
             raise ValueError("measure_not_offered")
-        return _call_rerun(rerun, pending)
-    if kind == "connect_source":
-        return _note(
+        chosen = _chosen(pending, candidate)
+        if chosen.get("granted") is not True:
+            raise ValueError("measure_not_offered")
+        if rerun is None:
+            raise RuntimeError("ask_rerun_required")
+        _drop(token)
+        return _call_rerun(
+            rerun,
             pending,
-            text=_missing_text(str(pending.get("measure") or "")),
-            reason="grant_askback_connect",
+            tables=[str(chosen["table"])],
+            ask_context=_pick_context(chosen),
         )
     raise ValueError("grant_askback_action")
 
@@ -234,6 +241,11 @@ def _card(
     catalog: Sequence[tuple[str, str, str]] | None,
     blob: str,
 ) -> tuple[dict[str, Any] | None, str]:
+    """The ``access_needed`` block and the abstain sentence.
+
+    Nothing ranked is no block: the sentence names the gap and a source to
+    connect. There is no candidate to list, so there is no card.
+    """
     measure = _measure_token(blob)
     candidates = _candidates(
         space_id=space_id,
@@ -243,29 +255,10 @@ def _card(
         catalog=catalog,
     )
     query = question if not measure else f"{question}\n{measure}"
-    winner, picks = _rank(query, candidates, embedder)
-    if winner is None:
-        text = _missing_text(measure)
-        token = _remember(
-            _pending(
-                question=question,
-                space_id=space_id,
-                session_id=session_id,
-                measure=measure,
-                kind="missing",
-            )
-        )
-        card = _mask_card(
-            {
-                "kind": "missing",
-                "text": text,
-                "actions": [dict(row) for row in _CONNECT],
-                "picks": [],
-                "token": token,
-                "served": False,
-            }
-        )
-        return card, text
+    ranked = _rank(query, candidates, embedder)
+    if not ranked:
+        return None, _missing_text(measure)
+    winner = ranked[0]
     table = str(winner["table"])
     column = str(winner["column"])
     source = str(winner["source"] or "source")
@@ -273,59 +266,62 @@ def _card(
     if winner["granted"]:
         text = (
             f"{need} can use {table}.{column}, which this Space can see, "
-            f"but no measure is declared. {_ACTION_LINE}"
+            "but no measure is declared."
         )
         kind = "define"
     else:
-        target = f"{table}.{column}" if column else table
-        text = (
-            f"{need} needs {target} from {source}, which this Space can't see yet. {_ACTION_LINE}"
-        )
+        text = f"{need} needs {table}.{column} from {source}, which this Space can't see yet."
         kind = "grant"
     if _DIGIT.search(text):
         return None, ""
     token = _remember(
-        _pending(
-            question=question,
-            space_id=space_id,
-            session_id=session_id,
-            measure=measure,
-            kind=kind,
-            source_id=str(winner.get("source_id") or ""),
-            table=table,
-            column=column,
-            formula=formula,
-            sql_preview=preview,
-            picks=picks,
-        )
-    )
-    card = _mask_card(
         {
+            "question": question,
+            "space_id": space_id,
+            "session_id": session_id,
+            "measure": measure,
             "kind": kind,
-            "text": text,
-            "formula": formula,
-            "sql_preview": preview,
-            "actions": [dict(row) for row in _ACTIONS],
-            "picks": [{"name": name} for name in picks],
-            "token": token,
             "table": table,
             "column": column,
+            "formula": formula,
+            "sql_preview": preview,
+            "candidates": [dict(row) for row in ranked],
+        }
+    )
+    block = _mask_block(
+        {
+            "table": table,
+            "granted_in_spaces": [],
+            "can_request": False,
+            "kind": kind,
+            "column": column,
             "source": source,
-            "can_grant": kind == "grant" and bool(winner.get("source_id")),
+            "measure": need,
+            "formula": formula,
+            "sql_preview": preview,
+            "candidates": [_public(row) for row in ranked],
             "served": False,
         }
     )
-    return card, text
+    block["token"] = token
+    return block, text
 
 
-def _pending(**row: Any) -> dict[str, Any]:
-    row.setdefault("picks", [])
-    row.setdefault("source_id", "")
-    row.setdefault("table", "")
-    row.setdefault("column", "")
-    row.setdefault("formula", "")
-    row.setdefault("sql_preview", "")
-    return row
+def _public(row: Mapping[str, Any]) -> dict[str, Any]:
+    """One listed reading. ``can_grant`` needs a connected source to grant from."""
+    table = str(row["table"])
+    column = str(row["column"])
+    name = str(row.get("name") or column)
+    return {
+        "id": f"{table}.{column}" if row["kind"] == "column" else f"{table}.{column}:{name}",
+        "kind": str(row["kind"]),
+        "name": name,
+        "table": table,
+        "column": column,
+        "source": str(row.get("source") or ""),
+        "granted": bool(row["granted"]),
+        "can_grant": not row["granted"] and bool(row.get("source_id")),
+    }
 
 
 def _candidates(
@@ -336,6 +332,8 @@ def _candidates(
     ontology: Any,
     catalog: Sequence[tuple[str, str, str]] | None,
 ) -> list[dict[str, Any]]:
+    from dms_core.pii import column_is_pii
+
     connected: dict[str, dict[str, str]] = {}
     if space_id:
         from dms_core.control_plane.connect_grants import exposed_ungranted
@@ -343,8 +341,11 @@ def _candidates(
         for row in exposed_ungranted(space_id):
             connected[row["table"].lower()] = row
     out: list[dict[str, Any]] = []
-    for table, column, typ in _columns(warehouse, catalog):
-        if not _IDENT.fullmatch(table) or not _IDENT.fullmatch(column):
+    for table, column, typ in _columns(warehouse, catalog, qualified=list(connected)):
+        if not _TABLE.fullmatch(table) or not _IDENT.fullmatch(column):
+            continue
+        # Name-flagged PII is never ranked, so it is never shown or filed.
+        if column_is_pii(column, (), table=_bare(table)):
             continue
         src = connected.get(table.lower())
         granted = _is_granted(table, grantable)
@@ -384,6 +385,8 @@ def _ontology_candidates(
     grantable: set[str],
     connected: Mapping[str, Mapping[str, str]],
 ) -> list[dict[str, Any]]:
+    from dms_core.pii import column_is_pii
+
     measures = getattr(ontology, "measures", None)
     if not isinstance(measures, dict):
         return []
@@ -394,12 +397,16 @@ def _ontology_candidates(
         description = str(getattr(measure, "description", "") or "")
         synonyms = getattr(measure, "synonyms", ()) or ()
         grain = str(getattr(measure, "grain", "") or "")
-        table = grain if _IDENT.fullmatch(grain) else ""
+        table = grain if _TABLE.fullmatch(grain) else ""
         column = _expr_column(expression)
-        if not table or not column:
+        if not table or not column or not _IDENT.fullmatch(name):
+            continue
+        if any(column_is_pii(col, (), table=_bare(table)) for col in _expr_columns(expression)):
             continue
         src = connected.get(table.lower())
         granted = _is_granted(table, grantable)
+        if src is None and not granted:
+            continue
         source = "ontology"
         source_id = ""
         if src is not None and not granted:
@@ -430,16 +437,48 @@ def _ontology_candidates(
 def _columns(
     warehouse: Path | None,
     catalog: Sequence[tuple[str, str, str]] | None,
+    *,
+    qualified: Sequence[str] = (),
 ) -> list[tuple[str, str, str]]:
+    """``main`` columns, plus the columns of each connected ``schema.table``.
+
+    A studio SQL land registers ``bronze.<table>``; the ``main`` catalog alone
+    would never list it, so its card could never appear.
+    """
     if catalog is not None:
         return [(str(t), str(c), str(typ)) for t, c, typ in catalog]
     from dms_executor.schema_retry import _catalog_columns
 
     try:
-        return list(_catalog_columns(warehouse))
+        out = list(_catalog_columns(warehouse))
     except Exception:
         logger.warning("grant_askback_catalog_unavailable")
         return []
+    wanted = [name for name in qualified if "." in name and _TABLE.fullmatch(name)]
+    if not wanted or warehouse is None or not Path(warehouse).is_file():
+        return out
+    from dms_executor.demo_warehouse import connect_serving
+
+    try:
+        con = connect_serving(Path(warehouse))
+    except Exception:
+        logger.warning("grant_askback_catalog_unavailable")
+        return out
+    try:
+        for name in wanted:
+            schema, table = name.split(".", 1)
+            rows = con.execute(
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE lower(table_schema) = ? AND lower(table_name) = ? "
+                "ORDER BY ordinal_position",
+                [schema.lower(), table.lower()],
+            ).fetchall()
+            out.extend((name, str(row[0]), str(row[1] or "")) for row in rows)
+    except Exception:
+        logger.warning("grant_askback_catalog_unavailable")
+    finally:
+        con.close()
+    return out
 
 
 def _load_ontology(space_id: str | None) -> Any:
@@ -458,32 +497,31 @@ def _rank(
     question: str,
     candidates: list[dict[str, Any]],
     embedder: Callable[[list[str]], Any] | None,
-) -> tuple[dict[str, Any] | None, list[str]]:
+) -> list[dict[str, Any]]:
+    """Best first, one row per table.column and measure, at most ``_SHOWN``."""
     if not question.strip() or not candidates:
-        return None, []
+        return []
     from dms_executor.verified_queries import rank_texts
 
     ranked = rank_texts(
         question,
         [str(row["doc"]) for row in candidates],
         embedder,
-        limit=8,
+        limit=max(8, _SHOWN * 3),
         floor=0.0,
     )
-    winner: dict[str, Any] | None = None
-    picks: list[str] = []
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
     for _score, index in ranked:
         row = candidates[index]
-        if winner is None:
-            winner = row
+        key = (str(row["kind"]), f"{row['table']}.{row['column']}".lower(), str(row["name"]))
+        if key in seen or _DIGIT.search(f"{row['table']}{row['column']}{row['name']}"):
             continue
-        if row["kind"] == "measure":
-            name = str(row["name"] or "")
-            if name and name not in picks and name != winner.get("name"):
-                picks.append(name)
-        if len(picks) >= 3:
+        seen.add(key)
+        out.append(row)
+        if len(out) >= _SHOWN:
             break
-    return winner, picks
+    return out
 
 
 def _draft(
@@ -494,8 +532,8 @@ def _draft(
 ) -> tuple[str, str, str]:
     """Need label, formula, and one unread SELECT. The model may write them.
 
-    A reply that names a different column, or a numeric literal, is dropped.
-    The structural formula is the fallback. Nothing here is executed.
+    A reply that reads another table, a PII column, or a numeric literal is
+    dropped. The structural formula is the fallback. Nothing here is executed.
     """
     table = str(winner["table"])
     column = str(winner["column"])
@@ -525,7 +563,8 @@ def _draft(
     got_formula = str(raw.get("formula") or "").strip()
     got_sql = str(raw.get("sql_preview") or "").strip()
     checked = _one_read(got_sql, table, column) if got_sql else None
-    if checked and got_formula and column in got_formula and not _DIGIT.search(got_formula):
+    formula_ok = bool(got_formula) and _formula_read(got_formula, table, column) is not None
+    if checked and formula_ok:
         return need, got_formula, checked
     if checked:
         return need, formula, checked
@@ -537,7 +576,7 @@ def _structural(winner: Mapping[str, Any]) -> tuple[str, str]:
     column = str(winner["column"])
     expression = str(winner.get("expression") or "").strip()
     formula = ""
-    if expression and column in expression and not _has_number(expression):
+    if expression and _formula_read(expression, table, column) is not None:
         formula = expression
     if not formula:
         from dms_executor.schema_context import _type_family
@@ -546,11 +585,20 @@ def _structural(winner: Mapping[str, Any]) -> tuple[str, str]:
             formula = f"SUM({table}.{column})"
         else:
             formula = f"{table}.{column}"
-    preview = _one_read(f"SELECT {formula} AS value FROM {table}", table, column) or formula
+    preview = _formula_read(formula, table, column) or formula
     return formula, preview
 
 
+def _formula_read(formula: str, table: str, column: str) -> str | None:
+    """``SELECT <formula> AS value FROM <table>`` when that is one safe read."""
+    if not formula.strip():
+        return None
+    return _one_read(f"SELECT {formula} AS value FROM {table}", table, column)
+
+
 def _one_read(sql: str, table: str, column: str) -> str | None:
+    """One SELECT over ``table`` only, naming ``column``, no PII, no number."""
+    from dms_core.pii import column_is_pii
     from sqlglot import exp, parse
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -564,11 +612,17 @@ def _one_read(sql: str, table: str, column: str) -> str | None:
     tree = trees[0]
     if any(isinstance(node, exp.Literal) and node.is_number for node in tree.walk()):
         return None
-    columns = {node.name.lower() for node in tree.find_all(exp.Column) if node.name}
-    if column.lower() not in columns:
+    names = {node.name for node in tree.find_all(exp.Column) if node.name}
+    if column.lower() not in {name.lower() for name in names}:
         return None
-    tables = {node.name.lower() for node in tree.find_all(exp.Table) if node.name}
-    if tables and table.lower() not in tables:
+    if any(column_is_pii(name, (), table=_bare(table)) for name in names):
+        return None
+    tables = {
+        ".".join(part for part in (node.db, node.name) if part).lower()
+        for node in tree.find_all(exp.Table)
+        if node.name
+    }
+    if tables != {table.lower()}:
         return None
     return tree.sql(dialect=SERVING_DIALECT)
 
@@ -587,7 +641,7 @@ def _has_number(sql: str) -> bool:
     return any(isinstance(node, exp.Literal) and node.is_number for node in tree.walk())
 
 
-def _expr_column(expression: str) -> str:
+def _expr_columns(expression: str) -> list[str]:
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -595,13 +649,17 @@ def _expr_column(expression: str) -> str:
     try:
         tree = parse_one(expression, read=SERVING_DIALECT)
     except Exception:
-        return ""
+        return []
     if tree is None:
-        return ""
-    for node in tree.find_all(exp.Column):
-        if node.name and _IDENT.fullmatch(node.name):
-            return node.name
-    return ""
+        return []
+    return [
+        node.name for node in tree.find_all(exp.Column) if node.name and _IDENT.fullmatch(node.name)
+    ]
+
+
+def _expr_column(expression: str) -> str:
+    found = _expr_columns(expression)
+    return found[0] if found else ""
 
 
 def _file_measure(
@@ -613,18 +671,23 @@ def _file_measure(
     dialect: str | None,
     formula: str | None,
 ) -> dict[str, Any]:
+    """File the measure as a proposal. Every check runs before anything is stored."""
     table = str(pending.get("table") or "")
     column = str(pending.get("column") or "")
-    chosen = str(formula or pending.get("formula") or "").strip()
-    if not _IDENT.fullmatch(table) or not _IDENT.fullmatch(column):
+    offered = str(pending.get("formula") or "").strip()
+    chosen = str(formula or offered).strip()
+    if not _TABLE.fullmatch(table) or not _IDENT.fullmatch(column):
         raise ValueError("measure_formula_rejected")
     if not chosen or column not in chosen or _has_number(chosen):
         raise ValueError("measure_formula_rejected")
-    preview = str(pending.get("sql_preview") or "")
-    checked = _one_read(preview, table, column) if preview else None
-    sql_text = checked or _one_read(f"SELECT {chosen} AS value FROM {table}", table, column)
-    if not sql_text:
+    # The formula itself is one expression over this table, whatever preview
+    # the card showed. A typed formula is never checked against the old preview.
+    built = _formula_read(chosen, table, column)
+    if not built:
         raise ValueError("measure_formula_rejected")
+    preview = str(pending.get("sql_preview") or "")
+    checked = _one_read(preview, table, column) if preview and chosen == offered else None
+    sql_text = checked or built
     name = _proposal_name(str(pending.get("measure") or ""), column)
     body = {
         "status": "proposed",
@@ -668,11 +731,12 @@ def _file_measure(
         dialect=dialect,
         actor=actor,
     )
+    version = stored.get("version_id")
     return _note(
         pending,
         text="The measure was filed as a proposal. It is not an answer.",
         reason="measure_proposed",
-        extra={"kind": "filed", "served": False, "version_id": stored.get("version_id")},
+        extra=[f"proposal_version:{version}"] if version else [],
     )
 
 
@@ -681,7 +745,7 @@ def _note(
     *,
     text: str,
     reason: str,
-    extra: Mapping[str, Any] | None = None,
+    extra: Sequence[str] = (),
 ) -> dict[str, Any]:
     from datetime import UTC, datetime
 
@@ -697,7 +761,7 @@ def _note(
         values=[],
         rows=[],
         sql_used=None,
-        assumptions=[f"grant_askback:{reason}", "served:false"],
+        assumptions=[f"grant_askback:{reason}", "served:false", *extra],
         as_of=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         space_id=pending.get("space_id") if isinstance(pending.get("space_id"), str) else None,
         session_id=(
@@ -707,29 +771,51 @@ def _note(
         route="abstain",
         abstain_reason=reason,
     )
-    block = {"kind": "missing", "text": text, "served": False}
-    if extra:
-        block.update(dict(extra))
-    env["grant_askback"] = block
     assert_envelope_valid(env)
     return env
 
 
-def _call_rerun(rerun: Rerun | None, pending: Mapping[str, Any]) -> dict[str, Any]:
+def _pick_context(chosen: Mapping[str, Any]) -> str:
+    """Per-ask context for the SQL writer. The table narrowing is the binding."""
+    target = f"{chosen['table']}.{chosen['column']}"
+    if chosen.get("kind") == "measure":
+        return f"Use the declared measure {chosen.get('name')} over {target}."
+    return f"Use {target} for this question."
+
+
+def _call_rerun(rerun: Rerun | None, pending: Mapping[str, Any], **extra: Any) -> dict[str, Any]:
     if rerun is None:
         raise RuntimeError("ask_rerun_required")
     env = rerun(
         str(pending.get("question") or ""),
         space_id=pending.get("space_id"),
         session_id=pending.get("session_id"),
+        **extra,
     )
     if not isinstance(env, dict):
         raise RuntimeError("ask_rerun_empty")
     return env
 
 
+def _chosen(pending: Mapping[str, Any], candidate: str | None) -> Mapping[str, Any]:
+    """The listed candidate by public id. No id is the card's first reading."""
+    rows = [row for row in pending.get("candidates") or [] if isinstance(row, Mapping)]
+    if not rows:
+        raise ValueError("measure_not_offered")
+    wanted = str(candidate or "").strip()
+    if not wanted:
+        return rows[0]
+    for row in rows:
+        if _public(row)["id"] == wanted:
+            return row
+    raise ValueError("measure_not_offered")
+
+
 def _remember(row: dict[str, Any]) -> str:
-    token = "gak_" + uuid.uuid4().hex
+    # Letters only: a digit run in a hex token is what the PII scan rewrites.
+    from dms_core.ids import mint_id
+
+    token = mint_id("gak")
     with _LOCK:
         if len(_PENDING) >= _CAP:
             _PENDING.pop(next(iter(_PENDING)), None)
@@ -737,17 +823,25 @@ def _remember(row: dict[str, Any]) -> str:
     return token
 
 
-def _take(token: str) -> dict[str, Any] | None:
+def _peek(token: str) -> dict[str, Any]:
     with _LOCK:
-        return _PENDING.pop(str(token or ""), None)
+        found = _PENDING.get(str(token or ""))
+    if found is None:
+        raise KeyError(token)
+    return found
 
 
-def _mask_card(card: dict[str, Any]) -> dict[str, Any]:
+def _drop(token: str) -> None:
+    with _LOCK:
+        _PENDING.pop(str(token or ""), None)
+
+
+def _mask_block(block: dict[str, Any]) -> dict[str, Any]:
     from dms_core.pii import mask_unknown_keys
 
-    scanned = mask_unknown_keys({"grant_askback": card})
-    got = scanned.get("grant_askback")
-    return got if isinstance(got, dict) else card
+    scanned = mask_unknown_keys({"access_needed": block})
+    got = scanned.get("access_needed")
+    return got if isinstance(got, dict) else block
 
 
 def _missing_text(measure: str) -> str:
@@ -766,6 +860,10 @@ def _proposal_name(measure: str, column: str) -> str:
     if _MEASURE_NAME.fullmatch(col):
         return f"proposed_{col}"[:64]
     return "proposed_measure"
+
+
+def _bare(table: str) -> str:
+    return table.rsplit(".", 1)[-1]
 
 
 def _is_granted(table: str, grantable: set[str]) -> bool:

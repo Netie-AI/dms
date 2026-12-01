@@ -173,10 +173,14 @@ class ExportXlsxBody(BaseModel):
 
 
 class GrantAskbackBody(BaseModel):
+    """UX-GRANT-DATA-01. Actions on an ``access_needed`` card that carries a token."""
+
     token: str = Field(min_length=8, max_length=80)
-    action: Literal["grant", "define_measure", "pick_measure", "connect_source"]
+    action: Literal["grant", "define_measure", "pick_measure"]
     allow: bool = False
-    measure: str | None = None
+    #: A listed candidate id from ``access_needed.candidates``. Grant defaults
+    #: to the first one. Pick requires one that is already granted.
+    candidate: str | None = Field(default=None, max_length=200)
     formula: str | None = Field(default=None, max_length=500)
 
 
@@ -909,7 +913,7 @@ def chat_grant_askback(
             warehouse=getattr(ask, "_warehouse", None),
             dialect=getattr(ask, "dialect", None),
             formula=body.formula,
-            measure=body.measure,
+            candidate=body.candidate,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from None
