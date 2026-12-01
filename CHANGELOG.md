@@ -35,6 +35,11 @@ Append-only. Never edited, only added to. Newest first.
 - **Hook.** New modules `loop_call.py` (one typed OpenVault call, shared by the loop steps), `ask_intent.py`, `ask_loop.py` (`loop_turn`, the single call site in `Executor.live_ask`, wraps the live ask). `_is_predictive` and `_forecast_history_pad` consult the verdict first; no new word-rule site.
 - **Tests.** `tests/test_forecast_intent_01.py` with a fake OpenVault: the regexes are replaced by raising stubs and never run when a verdict exists; the forecast reply, the ungranted refusal and the history path (rows served from AI SQL) are asserted on the envelope text and rows, including through `POST /v1/chat/ask`. Flag off sends nothing.
 
+## 2026-12-02 - ASKBACK-PICK-01 (part 2): a judge's readings become the same pick card (dms#654)
+
+- **Change.** `askback_specific.offer_readings(env, *, question, readings, warehouse, grantable, dialect, space_id, session_id)` takes a judge's model-written readings (`{text, sql}`, as agreed with lane A1 for the QUALIFIER_AI ask-back). Each reading is probed read-only, and any that fails the compiled-SQL check or errors is dropped. With `DMS_ASKBACK_PICK=1` and at least one runnable reading, it returns a copy of `env` carrying the pick card; the caller's text and reason code are kept. With the flag off, or no runnable reading, it returns `env` itself unchanged. No caller is wired in this PR; A1 adds the one judge call site.
+- **Tests.** `tests/test_askback_pick_01.py`: flag off is a no-op; nothing runnable returns env; a judge reading becomes a button, the write reading is dropped, and picking reading 2 over the route serves its rows.
+
 ## 2026-12-01 - JUDGE-FIXED-SQL-01: the verifier's corrected SQL runs without a second generate call
 
 - **Bug.** Live on the laptop stack, "Which SKU had the highest outbound cost?" took 90 s and was not served. Claude, as verifier, found the SQL dropped tied SKUs and wrote the fix, but DMS ignored it and asked the generator for new SQL: a second 30 to 60 s call that ran past the deadline. The buyer got their own question back as the "closest answerable question".

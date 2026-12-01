@@ -353,3 +353,122 @@ def test_a_value_match_card_can_be_picked(monkeypatch: pytest.MonkeyPatch) -> No
     )
     assert picked.question == "accounts.region is Georgia"
     assert picked.tables is None
+
+
+def _judge_env() -> dict[str, Any]:
+    from dms_executor.abstain import build_abstain
+    from dms_executor.envelope import assert_envelope_valid
+
+    env = build_abstain(
+        reason="qualifier_period_unstated",
+        question=_Q,
+        stage="generative",
+        answer_id="ans_judge_askback",
+        text="Which period do you mean?",
+        abstain_reason="qualifier_period_unstated",
+        rows=[],
+        sql_used=None,
+        values=[],
+        assumptions=["qualifier_period_unstated"],
+        space_id=None,
+        session_id="s-judge",
+        ask_mode="live",
+        route="abstain",
+    )
+    assert_envelope_valid(env)
+    return env
+
+
+_JUDGE = [
+    {"text": "Lots with any stock", "sql": "SELECT sku FROM lots WHERE qty > 0 ORDER BY sku"},
+    {"text": "Lots holding more than 3", "sql": "SELECT sku, qty FROM lots WHERE qty > 3"},
+    {"text": "Add a lot", "sql": "INSERT INTO lots VALUES ('z', 9)"},
+]
+
+
+def test_offer_readings_is_a_no_op_with_the_flag_off(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.askback_specific import offer_readings
+
+    monkeypatch.delenv("DMS_ASKBACK_PICK", raising=False)
+    env = _judge_env()
+    out = offer_readings(
+        env,
+        question=_Q,
+        readings=_JUDGE,
+        warehouse=_db(tmp_path),
+        grantable={"lots"},
+        dialect="duckdb",
+        space_id=None,
+        session_id="s-judge",
+    )
+    assert out is env
+    assert "clarify" not in out
+
+
+def test_offer_readings_returns_env_when_nothing_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.askback_specific import offer_readings
+
+    _flags(monkeypatch, pick=True)
+    env = _judge_env()
+    out = offer_readings(
+        env,
+        question=_Q,
+        readings=[_JUDGE[2], {"text": "Ungranted", "sql": "SELECT * FROM secrets"}],
+        warehouse=_db(tmp_path),
+        grantable={"lots"},
+        dialect="duckdb",
+        space_id=None,
+        session_id="s-judge",
+    )
+    assert out is env
+    assert "clarify" not in out
+
+
+def test_a_judge_reading_becomes_a_button_and_its_pick_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.askback_specific import offer_readings
+    from dms_executor.envelope import assert_envelope_valid
+
+    _flags(monkeypatch, pick=True)
+    db = _db(tmp_path)
+    env = _judge_env()
+    out = offer_readings(
+        env,
+        question=_Q,
+        readings=_JUDGE,
+        warehouse=db,
+        grantable={"lots"},
+        dialect="duckdb",
+        space_id=None,
+        session_id="s-judge",
+    )
+    assert_envelope_valid(out)
+    assert out is not env and "clarify" not in env
+    assert out["abstain_reason"] == "qualifier_period_unstated"
+    assert out["text"] == "Which period do you mean?"
+    card = out["clarify"]
+    assert [r["label"] for r in card["readings"]] == [
+        "Lots with any stock",
+        "Lots holding more than 3",
+    ], "the write reading is dropped"
+    assert card["readings"][1]["preview_rows"] == [
+        {"sku": "c", "qty": 5},
+        {"sku": "d", "qty": 7},
+    ]
+    executor, spy = _executor(db, monkeypatch)
+    client = _client(executor, monkeypatch, tmp_path)
+    resp = client.post(
+        "/v1/chat/clarify/pick",
+        json={"clarify_id": card["clarify_id"], "reading_id": "r2"},
+    )
+    assert resp.status_code == 200, resp.text
+    served = resp.json()
+    assert_envelope_valid(served)
+    assert served["text"] == _PICKED_TEXT
+    assert served["rows"] == [{"sku": "c", "qty": 5}, {"sku": "d", "qty": 7}]
+    assert spy.ran == ["SELECT sku, qty FROM lots WHERE qty > 3"]
