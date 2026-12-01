@@ -242,3 +242,131 @@ def test_other_refusals_are_not_regraded(tmp_path: Path) -> None:
     head["n_captured"] = 30
     (art / ablate.FAILED_CAPTURE).write_text(json.dumps(head) + "\n")
     assert ablate.regrade_ai_refusal(art, ROOT, "py", 52) is False
+
+
+# MEASURE-ARMED-01: profile arms, the dms#716 exclusion (fail closed), repeats.
+
+HEX = "a" * 64
+
+
+def test_profile_arm_sets_every_named_flag_and_nothing_else() -> None:
+    env = ablate.arm_env(BASE, "DMS_AI_FIRST+DMS_ASK_ENGINE_LAKE+DMS_QUALIFIER_AI")
+    flags = {k: v for k, v in env.items() if k.startswith("DMS_") and v in ("0", "1")}
+    assert flags == {"DMS_AI_FIRST": "1", "DMS_ASK_ENGINE_LAKE": "1", "DMS_QUALIFIER_AI": "1"}
+    assert ablate.arm_kind("DMS_A+DMS_B") == "profile" and ablate.arm_kind("DMS_A") == "flag"
+    for bad in ("DMS_A+rm", "DMS_A+DMS_A", "DMS_A+"):
+        with pytest.raises(SystemExit):
+            ablate.arm_flags(bad)
+
+
+def _hasher(reads: bool = True, hashes: dict[str, str] | None = None):
+    def run(questions):
+        if not reads:
+            return {"reads_exclusion": False, "error": "No module named feedback_learn"}
+        return {"reads_exclusion": True, "hashes": hashes or {q: HEX for q in questions}}
+
+    return run
+
+
+def test_exclusion_refuses_unset_unreadable_or_malformed(tmp_path: Path) -> None:
+    qs = {"q1": "How many SKUs?"}
+    with pytest.raises(SystemExit, match="not set"):
+        ablate.exclusion_check({}, qs, checkout=ROOT, python="py", hasher=_hasher())
+    missing = {ablate.EXCLUSION_ENV: str(tmp_path / "nope.txt")}
+    with pytest.raises(SystemExit, match="unreadable"):
+        ablate.exclusion_check(missing, qs, checkout=ROOT, python="py", hasher=_hasher())
+    for body in ("", "not-a-hash\n"):
+        f = tmp_path / "h.txt"
+        f.write_text(body)
+        with pytest.raises(SystemExit, match="sha256 lines"):
+            ablate.exclusion_check(
+                {ablate.EXCLUSION_ENV: str(f)}, qs, checkout=ROOT, python="py", hasher=_hasher()
+            )
+
+
+def test_exclusion_refuses_a_checkout_that_does_not_read_it(tmp_path: Path) -> None:
+    f = tmp_path / "h.txt"
+    f.write_text(HEX + "\n")
+    with pytest.raises(SystemExit, match="does not read"):
+        ablate.exclusion_check(
+            {ablate.EXCLUSION_ENV: str(f)},
+            {"q1": "x"},
+            checkout=ROOT,
+            python="py",
+            hasher=_hasher(reads=False),
+        )
+
+
+def test_exclusion_refuses_an_uncovered_question_and_stamps_a_covered_run(tmp_path: Path) -> None:
+    f = tmp_path / "h.txt"
+    f.write_text(HEX + "\n")
+    env = {ablate.EXCLUSION_ENV: str(f)}
+    with pytest.raises(SystemExit, match="1 pack questions are not in"):
+        ablate.exclusion_check(
+            env,
+            {"q1": "x", "q2": "y"},
+            checkout=ROOT,
+            python="py",
+            hasher=_hasher(hashes={"q1": HEX, "q2": "b" * 64}),
+        )
+    stamp = ablate.exclusion_check(env, {"q1": "x"}, checkout=ROOT, python="py", hasher=_hasher())
+    assert stamp["n_hashes"] == 1 and stamp["covered"] == 1 and len(stamp["file_sha256"]) == 64
+
+
+def test_the_real_checkout_hasher_reports_whether_main_reads_the_exclusion() -> None:
+    got = ablate._checkout_hasher(ROOT, sys.executable)({"q1": "How many SKUs?"})
+    # Before dms#716 lands this is False and the run refuses; after, every id is hashed.
+    assert got["reads_exclusion"] in (True, False)
+    if got["reads_exclusion"]:
+        assert len(got["hashes"]["q1"]) == 64
+
+
+def test_repeats_write_a_noise_band_and_a_dry_run_is_unquotable(tmp_path: Path) -> None:
+    seen: list[tuple[list[str], dict[str, str]]] = []
+    body = ablate.run(
+        ["off"],
+        ["c52"],
+        tmp_path,
+        budget_usd=100,
+        checkout=ROOT,
+        python="py",
+        usage=lambda since: {"usd": 0.0},
+        runner=_fake_runner(seen),
+        base_env={},
+        runs=3,
+        exclusion=None,
+    )
+    assert len(seen) == 3
+    assert [Path(env["TMPDIR"]).name for _a, env in seen] == ["r1", "r2", "r3"]
+    assert body["noise"] == [
+        {
+            "pack": "c52",
+            "arm": "off",
+            "repeats": 3,
+            "correct": [40, 40, 40],
+            "min": 40,
+            "max": 40,
+            "band": 0,
+        }
+    ]
+    assert all(row["quotable"] is False for row in body["rows"])
+    md = (tmp_path / "ablation.md").read_text()
+    assert "unquotable" in md and "Eval exclusion: NONE" in md and "| c52 | off | 3 |" in md
+
+
+def test_budget_uses_the_pack_size(tmp_path: Path) -> None:
+    body = ablate.run(
+        ["off"],
+        ["big"],
+        tmp_path,
+        budget_usd=5.0,
+        checkout=ROOT,
+        python="py",
+        usage=lambda since: {"usd": 0.0},
+        runner=_fake_runner([]),
+        base_env={},
+        asks_by_pack={"big": 172},
+        usd_per_ask=0.05,
+        exclusion={"file_sha256": HEX, "n_hashes": 172, "covered": 172},
+    )
+    assert body["rows"] == [] and "est 8.60" in body["stopped"]

@@ -13,6 +13,18 @@ Arms:
                      profile, which presses Yes on every offer. It sets
                      ``AI_FIRST_FLAGS`` (DMS_RECONFIRM_RUN_HELD among them), so
                      it is a profile row, not a single-flag row, and is labelled so.
+  ``DMS_A+DMS_B``    a profile: every named flag set to 1 together. The live
+                     launcher is ``DMS_AI_FIRST+DMS_ASK_ENGINE_LAKE+DMS_QUALIFIER_AI``.
+
+Eval exclusion (MEASURE-ARMED-01, dms#716): a scored run must not see its own
+questions as saved examples. ``DMS_EVAL_QUESTION_HASHES_FILE`` must name a
+readable file of sha256 lines, the checkout must read it
+(``dms_executor.feedback_learn.question_hash`` exists), and every pack question
+must be in it. Anything else refuses before the first ask. ``--dry-run-no-exclusion``
+runs anyway and marks every row ``unquotable``.
+
+Repeats: ``--runs N`` runs each arm N times (``DIR/<pack>/<arm>/rK``) and the
+table adds a noise band (min-max of correct over the repeats).
 
 Spend: before each arm the OpenVault usage ledger (``GET /api/usage``) is read
 for events since this run started. When the next arm's estimate would cross
@@ -44,6 +56,9 @@ ROOT = Path(__file__).resolve().parents[2]
 FLAG_VALUE = re.compile(r"^[01]$")
 ARM_OFF = "off"
 ARM_AI_FIRST = "ai-first"
+EXCLUSION_ENV = "DMS_EVAL_QUESTION_HASHES_FILE"
+_FLAG_NAME = re.compile(r"DMS_[A-Z0-9_]+")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
 DEFAULT_USD_PER_CALL = 0.02
 DEFAULT_USD_PER_ASK = 0.065  # hp3 ledger, issue dms#638
 PACK_C52 = "c52"
@@ -60,11 +75,118 @@ def arm_env(base: Mapping[str, str], arm: str) -> dict[str, str]:
         for name, value in base.items()
         if not (name.upper().startswith("DMS_") and FLAG_VALUE.match(value.strip()))
     }
-    if arm not in (ARM_OFF, ARM_AI_FIRST):
-        if not re.fullmatch(r"DMS_[A-Z0-9_]+", arm):
-            raise SystemExit(f"ablate: not a flag name: {arm}")
-        env[arm] = "1"
+    for name in arm_flags(arm):
+        env[name] = "1"
     return env
+
+
+def arm_flags(arm: str) -> list[str]:
+    """The flags an arm sets. ``off`` and ``ai-first`` set none here."""
+    if arm in (ARM_OFF, ARM_AI_FIRST):
+        return []
+    names = arm.split("+")
+    for name in names:
+        if not _FLAG_NAME.fullmatch(name):
+            raise SystemExit(f"ablate: not a flag name: {name}")
+    if len(set(names)) != len(names):
+        raise SystemExit(f"ablate: a flag is named twice: {arm}")
+    return names
+
+
+def arm_kind(arm: str) -> str:
+    return "profile" if arm == ARM_AI_FIRST or "+" in arm else "flag"
+
+
+_COVERAGE = """
+import json, sys
+from pathlib import Path
+sys.path[:0] = [str(Path.cwd() / p) for p in
+                ("packages/executor", "packages/core", "packages/cortex_client")]
+try:
+    from dms_executor.feedback_learn import question_hash
+except ImportError as exc:
+    print(json.dumps({"reads_exclusion": False, "error": str(exc)})); raise SystemExit(0)
+questions = json.loads(sys.argv[1])
+print(json.dumps({"reads_exclusion": True,
+                  "hashes": {qid: question_hash(text) for qid, text in questions.items()}}))
+"""
+
+
+def exclusion_check(
+    env: Mapping[str, str],
+    questions: Mapping[str, str],
+    *,
+    checkout: Path,
+    python: str,
+    hasher: Callable[[Mapping[str, str]], dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Fail closed unless the eval exclusion is set, read by the product and complete."""
+    raw = (env.get(EXCLUSION_ENV) or "").strip()
+    if not raw:
+        raise SystemExit(f"ablate: REFUSED {EXCLUSION_ENV} is not set (dms#716)")
+    path = Path(raw)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise SystemExit(f"ablate: REFUSED {EXCLUSION_ENV} unreadable: {exc}") from exc
+    lines = [line.strip().lower() for line in text.splitlines() if line.strip()]
+    if not lines or not all(_HEX64.match(line) for line in lines):
+        raise SystemExit(f"ablate: REFUSED {EXCLUSION_ENV} is empty or not sha256 lines")
+    got = (hasher or _checkout_hasher(checkout, python))(questions)
+    if not got.get("reads_exclusion"):
+        raise SystemExit(
+            "ablate: REFUSED the checkout does not read the eval exclusion "
+            f"(dms#716 not in it): {got.get('error')}"
+        )
+    have = set(lines)
+    missing = sorted(qid for qid, h in (got.get("hashes") or {}).items() if h not in have)
+    if missing:
+        raise SystemExit(
+            f"ablate: REFUSED {len(missing)} pack questions are not in {EXCLUSION_ENV}: "
+            + ", ".join(missing[:8])
+        )
+    import hashlib
+
+    return {
+        "file_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+        "n_hashes": len(have),
+        "covered": len(questions),
+    }
+
+
+def _checkout_hasher(checkout: Path, python: str) -> Callable[[Mapping[str, str]], dict[str, Any]]:
+    def run(questions: Mapping[str, str]) -> dict[str, Any]:
+        proc = subprocess.run(  # noqa: S603 - argv built here, no shell
+            [python, "-c", _COVERAGE, json.dumps(dict(questions))],
+            cwd=str(checkout),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
+        try:
+            return json.loads(proc.stdout.strip().splitlines()[-1])
+        except (IndexError, ValueError):
+            return {"reads_exclusion": False, "error": (proc.stderr or "no output")[-300:]}
+
+    return run
+
+
+def pack_questions(checkout: Path, pack: str) -> dict[str, str]:
+    """id -> question text for a grade52 pack (c52 or an external dir with questions.yaml)."""
+    import yaml
+
+    path = (
+        checkout / "tests" / "fixtures" / "curated_ceo" / "questions.yaml"
+        if pack == PACK_C52
+        else Path(pack) / "questions.yaml"
+    )
+    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return {
+        str(q["id"]): str(q["question"])
+        for q in data.get("questions") or []
+        if isinstance(q, Mapping) and q.get("id") and q.get("question")
+    }
 
 
 def config_names(env: Mapping[str, str]) -> list[str]:
@@ -311,62 +433,72 @@ def run(
     preflight_retries: int = 2,
     retry_wait_s: float = 60.0,
     sleep: Callable[[float], None] = time.sleep,
+    runs: int = 1,
+    exclusion: Mapping[str, Any] | None = None,
+    asks_by_pack: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
+    """``exclusion`` is ``exclusion_check``'s stamp. None means a dry run: unquotable."""
     started = time.time()
     base = dict(os.environ if base_env is None else base_env)
     rows: list[dict[str, Any]] = []
     stopped: str | None = None
-    for pack in packs:
-        for arm in arms:
-            spent = usage(started)
-            so_far = float(spent.get("usd") or 0.0)
-            estimate = asks_per_arm * usd_per_ask
-            if so_far + estimate > budget_usd:
-                stopped = (
-                    f"budget: spent {so_far:.2f} + next arm est {estimate:.2f} "
-                    f"> {budget_usd:.2f} USD before {pack}/{arm}"
-                )
-                break
-            arm_dir = out / _slug(pack) / _slug(arm)
-            env = arm_env(base, arm)
-            env["TMPDIR"] = str(arm_dir)
-            env.pop("RUNNER_TEMP", None)
-            t0 = time.time()
-            art = arm_dir / "grade52"
-            done = (art / "grade52.json").is_file() or (art / REGRADED).is_file()
-            if done:
-                code = 0  # resume: this arm already ran; its artifact is reused
-            else:
+    plan = [(pack, arm, k) for pack in packs for arm in arms for k in range(1, runs + 1)]
+    for pack, arm, k in plan:
+        spent = usage(started)
+        so_far = float(spent.get("usd") or 0.0)
+        n_asks = (asks_by_pack or {}).get(pack, asks_per_arm)
+        estimate = n_asks * usd_per_ask
+        if so_far + estimate > budget_usd:
+            stopped = (
+                f"budget: spent {so_far:.2f} + next arm est {estimate:.2f} "
+                f"> {budget_usd:.2f} USD before {pack}/{arm}" + (f" r{k}" if runs > 1 else "")
+            )
+            break
+        arm_dir = out / _slug(pack) / _slug(arm)
+        if runs > 1:
+            arm_dir = arm_dir / f"r{k}"
+        env = arm_env(base, arm)
+        env["TMPDIR"] = str(arm_dir)
+        env.pop("RUNNER_TEMP", None)
+        t0 = time.time()
+        art = arm_dir / "grade52"
+        done = (art / "grade52.json").is_file() or (art / REGRADED).is_file()
+        if done:
+            code = 0  # resume: this arm already ran; its artifact is reused
+        else:
+            code = runner(grade_argv(python, checkout, arm, pack), env, checkout)
+            for _ in range(preflight_retries):
+                # A refused preflight asked nothing. A flapping stack gets two more tries.
+                if not preflight_refused(arm_dir):
+                    break
+                sleep(retry_wait_s)
                 code = runner(grade_argv(python, checkout, arm, pack), env, checkout)
-                for _ in range(preflight_retries):
-                    # A refused preflight asked nothing. A flapping stack gets two more tries.
-                    if not preflight_refused(arm_dir):
-                        break
-                    sleep(retry_wait_s)
-                    code = runner(grade_argv(python, checkout, arm, pack), env, checkout)
-                if not (art / "grade52.json").is_file():
-                    regrade_ai_refusal(art, checkout, python, asks_per_arm)
-            after = usage(t0)
-            row = {
-                "pack": PACK_C52 if pack == PACK_C52 else Path(pack).name,
-                "arm": arm,
-                "kind": "profile" if arm == ARM_AI_FIRST else "flag",
-                "exit": code,
-                "seconds": round(time.time() - t0, 1),
-                "usd": after.get("usd"),
-                "ov_calls": after.get("calls"),
-                "usd_estimated_calls": after.get("estimated_calls"),
-                **summarize(arm_dir),
-            }
-            rows.append(row)
-            print(json.dumps({k: row.get(k) for k in _MD_KEYS}, default=str), flush=True)
-            if not row.get("graded"):
-                # A refused preflight (Cortex down, key refused) refuses every arm after it.
-                stopped = f"not graded: {pack}/{arm} exit={code}; see its grade52.log"
-                break
-        if stopped:
+            if not (art / "grade52.json").is_file():
+                regrade_ai_refusal(art, checkout, python, n_asks)
+        after = usage(t0)
+        row = {
+            "pack": PACK_C52 if pack == PACK_C52 else Path(pack).name,
+            "arm": arm,
+            "kind": arm_kind(arm),
+            "repeat": k,
+            "quotable": exclusion is not None,
+            "exit": code,
+            "seconds": round(time.time() - t0, 1),
+            "usd": after.get("usd"),
+            "ov_calls": after.get("calls"),
+            "usd_estimated_calls": after.get("estimated_calls"),
+            **summarize(arm_dir),
+        }
+        rows.append(row)
+        print(json.dumps({k: row.get(k) for k in _MD_KEYS}, default=str), flush=True)
+        if not row.get("graded"):
+            # A refused preflight (Cortex down, key refused) refuses every arm after it.
+            stopped = f"not graded: {pack}/{arm} exit={code}; see its grade52.log"
             break
     body = {
+        "exclusion": dict(exclusion) if exclusion is not None else None,
+        "runs": runs,
+        "noise": noise_band(rows),
         "budget_usd": budget_usd,
         "spent": usage(started),
         "stopped": stopped,
@@ -396,6 +528,26 @@ _MD_KEYS = (
 )
 
 
+def noise_band(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Per pack and arm: correct over the graded repeats, and its min-max band."""
+    groups: dict[tuple[str, str], list[int]] = {}
+    for row in rows:
+        if row.get("graded") and isinstance(row.get("correct"), int):
+            groups.setdefault((str(row["pack"]), str(row["arm"])), []).append(row["correct"])
+    return [
+        {
+            "pack": pack,
+            "arm": arm,
+            "repeats": len(vals),
+            "correct": vals,
+            "min": min(vals),
+            "max": max(vals),
+            "band": max(vals) - min(vals),
+        }
+        for (pack, arm), vals in groups.items()
+    ]
+
+
 def _slug(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", Path(text).name if os.sep in text else text)
 
@@ -412,6 +564,10 @@ def render_md(body: Mapping[str, Any]) -> str:
             str(split.get(key, "-")) for key in ("ai", "rule", "unattributed", "abstain")
         )
         label = f"{row['arm']} (profile)" if row.get("kind") == "profile" else row["arm"]
+        if (body.get("runs") or 1) > 1:
+            label += f" r{row.get('repeat')}"
+        if not row.get("quotable", True):
+            label += " [dry run: no eval exclusion, unquotable]"
         if row.get("refused_by_grade52"):
             label += " [ai=0, grade52 refused; graded from capture]"
         if not row.get("graded"):
@@ -423,6 +579,28 @@ def render_md(body: Mapping[str, Any]) -> str:
             f"| {row.get('timeouts', '-')} | {row.get('usd', '-')} "
             f"| {str(row.get('dms_sha') or '')[:8]} |"
         )
+    noise = [n for n in body.get("noise") or [] if n.get("repeats", 0) > 1]
+    if noise:
+        lines += [
+            "",
+            "| pack | arm | repeats | correct per run | band (max-min) |",
+            "|---|---|---|---|---|",
+        ]
+        for n in noise:
+            lines.append(
+                f"| {n['pack']} | {n['arm']} | {n['repeats']} "
+                f"| {', '.join(map(str, n['correct']))} | {n['band']} |"
+            )
+    exc = body.get("exclusion")
+    lines += [
+        "",
+        (
+            f"Eval exclusion: {EXCLUSION_ENV} sha256 {str(exc.get('file_sha256'))[:12]}, "
+            f"{exc.get('n_hashes')} hashes, {exc.get('covered')} pack questions covered."
+            if isinstance(exc, Mapping)
+            else "Eval exclusion: NONE. Dry run; no figure here is quotable."
+        ),
+    ]
     if body.get("stopped"):
         lines += ["", f"Stopped: {body['stopped']}"]
     return "\n".join(lines) + "\n"
@@ -432,7 +610,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--flags", required=True, help="comma list: off, DMS_NAME, ai-first")
     parser.add_argument("--packs", default=PACK_C52, help="c52 and/or external pack dirs")
-    parser.add_argument("--runs", type=int, default=1)
+    parser.add_argument("--runs", type=int, default=1, help="repeats per arm (noise band)")
+    parser.add_argument(
+        "--dry-run-no-exclusion",
+        action="store_true",
+        help=f"run without {EXCLUSION_ENV}; every row is marked unquotable",
+    )
     parser.add_argument("--budget-usd", type=float, required=True)
     parser.add_argument("--usd-per-call", type=float, default=DEFAULT_USD_PER_CALL)
     parser.add_argument("--usd-per-ask", type=float, default=DEFAULT_USD_PER_ASK)
@@ -440,8 +623,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--checkout", type=Path, default=ROOT)
     parser.add_argument("--python", default=sys.executable)
     args = parser.parse_args(argv)
-    if args.runs != 1:
-        raise SystemExit("ablate: --runs 1 only; repeat the command for more runs")
+    if not 1 <= args.runs <= 5:
+        raise SystemExit("ablate: --runs must be 1..5")
     if args.budget_usd <= 0:
         raise SystemExit("ablate: --budget-usd must be above 0")
     ov = (os.environ.get("OPENVAULT_URL") or "").strip()
@@ -452,15 +635,24 @@ def main(argv: list[str] | None = None) -> int:
     for arm in arms:
         arm_env({}, arm)  # refuses a non-flag name before any run
     packs = [item.strip() for item in args.packs.split(",") if item.strip()]
+    checkout = args.checkout.resolve()
+    exclusion: dict[str, Any] | None = None
+    by_pack = {pack: pack_questions(checkout, pack) for pack in packs}
+    if not args.dry_run_no_exclusion:
+        questions = {qid: text for qs in by_pack.values() for qid, text in qs.items()}
+        exclusion = exclusion_check(os.environ, questions, checkout=checkout, python=args.python)
     body = run(
         arms,
         packs,
         args.out,
         budget_usd=args.budget_usd,
-        checkout=args.checkout.resolve(),
+        checkout=checkout,
         python=args.python,
         usage=ledger_usage(ov, args.usd_per_call),
         usd_per_ask=args.usd_per_ask,
+        runs=args.runs,
+        exclusion=exclusion,
+        asks_by_pack={pack: len(qs) for pack, qs in by_pack.items()},
     )
     print(render_md(body))
     return 0 if not body.get("stopped") else 3
