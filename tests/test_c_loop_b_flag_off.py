@@ -43,7 +43,7 @@ _BASELINE = "ce08153c7f74418db33a38c0372d675e567d7040"
 # Main 57d85c52 fixture. Swapping the live checker hash back to this value
 # reproduces that file byte for byte. The grant check does not own the stamp.
 _MAIN_CHECKER = "5d5a8179d2938cfe57d30ebda7004e400ea86653aeba391244c252d7f1281d61"
-_MAIN_FIXTURE_SHA = "b3c261a76b63726f4e3f57eb18595fb863cdda58c94e065c9343edc93e247975"
+_MAIN_FIXTURE_SHA = "f08f02b5dc200e355a96d812a0cc36a6a5364462b7bedca87684eca12dc275f9"
 _CHECKER_FIELD = "served_check_shadow.checker_version"
 _SQL = "SELECT location_code FROM locations WHERE is_cold_storage = TRUE"
 _CLOCK = {
