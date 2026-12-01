@@ -34,6 +34,14 @@ from dms_executor.ask_intent import (
     reset_intent_cache,
     reset_intent_scope,
 )
+from dms_executor.cheap_path import (
+    cheap_path_enabled,
+    choose_start,
+    cost_record,
+    osr_band,
+    run_ladder,
+)
+from dms_executor.loop_call import begin_loop_ledger, loop_ledger
 from dms_executor.scenario_plan import (
     askback_envelope,
     clear_current_plan,
@@ -50,8 +58,8 @@ PLAN_UNGRANTED_CODE = "plan_ungranted"
 
 
 def loop_enabled() -> bool:
-    """True when any loop step that can answer at the gate is on."""
-    return intent_ai_enabled() or scenario_plan_enabled()
+    """True when any loop step is on."""
+    return intent_ai_enabled() or scenario_plan_enabled() or cheap_path_enabled()
 
 
 def stamp_loop(env: Any, question: str) -> Any:
@@ -71,23 +79,55 @@ def loop_turn(
     service: Any,
     question: str,
     *,
-    live: Callable[[], dict[str, Any]],
+    live: Callable[..., dict[str, Any]],
     space_id: str | None = None,
     session_id: str | None = None,
     confirm: str | None = None,
+    caller_path: str | None = None,
 ) -> dict[str, Any]:
     """The one ask-path call site. Gate, else the live ask, then the loop stamps.
 
-    With every loop flag off this is ``live()`` and nothing else.
+    ``live()`` runs today's ask; ``live(lane)`` runs one lane of it
+    (CHEAP-PATH-01). A lane the caller named (``caller_path``) is never
+    overridden. With every loop flag off this is ``live()`` and nothing else.
     """
     if not loop_enabled():
         return live()
+    begin_loop_ledger()
     env = loop_answer(
         service, question, space_id=space_id, session_id=session_id, confirm=confirm
     )
+    lane_free = (caller_path or "product").strip().lower() == "product"
+    cheap = cheap_path_enabled() and confirm is None and lane_free
     if env is not None:
+        if cheap:
+            env["cost_v1"] = cost_record(
+                decision={"start": "loop", "why": str(env.get("reason_code") or "")},
+                ladder={"rung": None, "climbed": []},
+                osr=None,
+                plan=current_plan(question),
+                steps=loop_ledger(),
+            )
         return env
-    return stamp_loop(live(), question)
+    if not cheap:
+        return stamp_loop(live(), question)
+    from cortex_client.compute import recorded_model_calls
+
+    osr = osr_band(getattr(service, "_cortex", None), question)
+    plan = current_plan(question)
+    decision = choose_start(osr=osr, plan=plan)
+    env, ladder = run_ladder(live, decision)
+    stamp_loop(env, question)
+    if isinstance(env, dict):
+        env["cost_v1"] = cost_record(
+            decision=decision,
+            ladder=ladder,
+            osr=osr,
+            plan=plan,
+            steps=loop_ledger(),
+            answer_model_calls=recorded_model_calls(),
+        )
+    return env
 
 
 def loop_answer(
