@@ -17,14 +17,15 @@ script does neither.
 * Gold SQL runs on the source database through a read-only login. A DMS lake
   file is refused. The password stays in the env var the file names.
 * The raw-LLM arm sends one OpenVault request per question. The body carries
-  the role string ``fde_eval``, the schema, and the steward definitions.
+  the role string ``sql`` (an OpenVault route role), the schema, and the steward definitions.
   It does not name a provider or a model. One shot: a bad reply or a SQL
   error is ``reconfirm``, not a guessed number.
 * The DMS arm is graded by the same function. ``serve_path`` is grouped with
   ``grade52.path_group`` into AI vs rule.
-* Building a pack appends a hash of every gold SQL and question to
-  ``DMS_SCORED_ITEM_HASHES``. ``reject_scored_write`` and
-  ``filter_retrieved_rows`` already refuse that list. No second registry.
+* ``build`` appends a hash of every gold and alt SQL to the file named by
+  ``DMS_SCORED_ITEM_HASHES_FILE``, the list the serving process reads, so
+  ``reject_scored_write`` and ``filter_retrieved_rows`` refuse it after a
+  restart. Unset, ``build`` exits 2 and writes no pack. No second registry.
 
     eval_pack.py build --definitions D.yaml --templates Q.yaml --out pack.json
     eval_pack.py grade --definitions D.yaml --pack pack.json --arm raw --out R.json
@@ -54,7 +55,9 @@ import yaml
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
-RAW_ROLE = "fde_eval"
+# OpenVault 422s a role outside ROUTE_ROLES (sql, tool, reason, summarize, grain, ontology).
+RAW_ROLE = "sql"
+SCORED_ITEM_HASHES_FILE_ENV = "DMS_SCORED_ITEM_HASHES_FILE"
 CHAT_PATH = "/v1/chat/completions"
 BUCKETS = ("correct", "correct_alt", "WRONG", "reconfirm", "abstain")
 KINDS = ("sqlite", "postgresql", "mysql", "sqlserver")
@@ -550,15 +553,14 @@ def build_pack(
             }
         )
     pack = {"definitions": [dict(d) for d in definitions], "questions": questions}
-    pack["scored_item_hashes"] = register_scored_items(pack)
+    pack["scored_item_hashes"] = scored_item_hashes(pack)
     return pack
 
 
-def _scored_texts(pack: Mapping[str, Any]) -> list[str]:
-    """Gold SQL, alt SQL, and the question. Same strings a later write would store."""
+def _scored_sql(pack: Mapping[str, Any]) -> list[str]:
+    """Gold SQL and alt SQL. The write path hashes SQL (``_row_sql``), not questions."""
     texts: list[str] = []
     for item in pack.get("questions") or []:
-        texts.append(str(item.get("question") or ""))
         texts.append(str(item.get("sql") or ""))
         for alt in item.get("alt") or []:
             if isinstance(alt, Mapping):
@@ -566,31 +568,34 @@ def _scored_texts(pack: Mapping[str, Any]) -> list[str]:
     return [text for text in texts if text.strip()]
 
 
-def register_scored_items(pack: Mapping[str, Any]) -> list[str]:
-    """Append this pack's item hashes to the scored-hash list.
-
-    ``DMS_SCORED_ITEM_HASHES`` is the list ``reject_scored_write`` and
-    ``filter_retrieved_rows`` already read. A hash already there stays.
-    When ``DMS_SCORED_ITEM_HASHES_FILE`` names a file, the same hashes are
-    appended there. That file is the other reader of this list, not a new one.
-    """
-    from dms_executor.skills_quarantine import SCORED_ITEM_HASHES_ENV, item_content_hash
+def scored_item_hashes(pack: Mapping[str, Any]) -> list[str]:
+    """``item_content_hash`` of every gold and alt SQL, in pack order, once each."""
+    from dms_executor.skills_quarantine import item_content_hash
 
     fresh: list[str] = []
-    for text in _scored_texts(pack):
+    for text in _scored_sql(pack):
         digest = item_content_hash(text)
         if digest not in fresh:
             fresh.append(digest)
-    raw = os.environ.get(SCORED_ITEM_HASHES_ENV, "")
-    parts = [part for part in raw.replace(",", " ").split() if part]
-    for digest in fresh:
-        if digest not in parts:
-            parts.append(digest)
-    os.environ[SCORED_ITEM_HASHES_ENV] = ",".join(parts)
-    file_env = os.environ.get("DMS_SCORED_ITEM_HASHES_FILE", "").strip()
-    if file_env:
-        _append_scored_hash_file(file_env, fresh)
     return fresh
+
+
+def register_scored_items(pack: Mapping[str, Any], hash_file: str | None = None) -> list[str]:
+    """Append this pack's SQL hashes to ``DMS_SCORED_ITEM_HASHES_FILE``.
+
+    That file is what the serving process reads (``skills_quarantine._file_hashes``),
+    so a restart keeps the block. The CLI env and the pack JSON are not the gate.
+    No file named means no registration: raise, never a silent skip.
+    """
+    path = (hash_file or os.environ.get(SCORED_ITEM_HASHES_FILE_ENV, "")).strip()
+    if not path:
+        raise EvalPackError(
+            f"{SCORED_ITEM_HASHES_FILE_ENV} is not set: the pack would not be blocked "
+            "from verified-example writes in the serving process"
+        )
+    hashes = scored_item_hashes(pack)
+    _append_scored_hash_file(path, hashes)
+    return hashes
 
 
 def _append_scored_hash_file(path: str, hashes: Sequence[str]) -> None:
@@ -965,8 +970,16 @@ def main(argv: list[str] | None = None) -> int:
         pack = build_on_source(
             load_definitions(args.definitions), load_templates(args.templates), spec
         )
+        try:
+            register_scored_items(pack)
+        except EvalPackError as exc:
+            print(f"eval_pack: {exc}", file=sys.stderr)
+            return 2
         _write(args.out, pack)
-        print(f"pack questions={len(pack['questions'])} source={pack['source']}")
+        print(
+            f"pack questions={len(pack['questions'])} source={pack['source']} "
+            f"scored_hashes={len(pack['scored_item_hashes'])} -> {SCORED_ITEM_HASHES_FILE_ENV}"
+        )
         return 0
     pack = json.loads(args.pack.read_text(encoding="utf-8"))
     if args.arm == "dms":
