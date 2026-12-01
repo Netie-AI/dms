@@ -2,7 +2,7 @@
 
 There is no per-run dollar stop. Live cost is the sum of provider
 ``est_cost_usd`` values. OpenVault 402 stops the run as ``budget_exceeded``.
-The OpenVault role on this path is ``create`` unless
+The OpenVault role on this path is ``reason`` unless
 ``DMS_CREATE_APP_OV_ROLE`` sets another role string. DMS does not name a model.
 """
 
@@ -87,8 +87,8 @@ def resolve_grants(requested: list[str] | None, ceiling: set[str]) -> set[str]:
 
 
 def _role() -> str:
-    raw = os.environ.get("DMS_CREATE_APP_OV_ROLE", "create").strip()
-    return raw or "create"
+    raw = os.environ.get("DMS_CREATE_APP_OV_ROLE", "reason").strip()
+    return raw or "reason"
 
 
 def _prompt(

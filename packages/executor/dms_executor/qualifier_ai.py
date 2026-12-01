@@ -2,7 +2,7 @@
 
 On, named_filter, time_filter, time_grain, ungrounded_qualifier, and
 rank_window checks only produce notes. Every candidate is sent to OpenVault
-role ``sql_verify``, notes or not. The call judges the SQL against the
+role ``reason``, notes or not. The call judges the SQL against the
 question, the steward hint, the schema, EXPLAIN, and a LIMITed probe.
 Not honored repairs once. Unsure reconfirms. No key, an error, an empty
 reply, or 402/429 after OpenVault's own ladder is unsure, then a typed
@@ -27,7 +27,8 @@ from sqlglot import exp, parse_one
 from dms_executor.demo_warehouse import SERVING_DIALECT
 
 QUALIFIER_AI_ENV = "DMS_QUALIFIER_AI"
-ROLE_ALIAS = "sql_verify"
+#: OV-ROLES-01: one of OpenVault's ROUTE_ROLES. ``sql_verify`` was refused with 422.
+ROLE_ALIAS = "reason"
 SCHEMA_NAME = "QualifierVerifyReply"
 NOTE_KINDS = frozenset({"named_filter", "time_filter", "time_grain", "rank_window"})
 _PROBE_LIMIT = 5
@@ -208,7 +209,7 @@ def request_body(
     sample_rows: Sequence[Mapping[str, Any]],
     notes: Sequence[str],
 ) -> dict[str, Any]:
-    """OpenVault body. Role ``sql_verify``. No model id and no ``strict``."""
+    """OpenVault body. Role ``reason``. No model id and no ``strict``."""
     user = {
         "question": asked if isinstance(asked, str) else "",
         "hint": hint if isinstance(hint, str) else "",
@@ -265,7 +266,7 @@ def review_candidate(
             notes.append(note)
     fn = transport if transport is not None else _TRANSPORT.get()
     fixer = repair if repair is not None else _REPAIR.get()
-    # Flag on: sql_verify runs on every candidate. Missing key, transport
+    # Flag on: the verifier runs on every candidate. Missing key, transport
     # error, empty reply, and 402/429 are unsure. They do not serve.
     try:
         probed = _probe(sql, warehouse)
