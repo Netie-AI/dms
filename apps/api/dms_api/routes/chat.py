@@ -486,7 +486,7 @@ def _text_or_none(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _clarify_gate_context(
+def _clarify_event_context(
     ask: AskServicePort, clarify_id: str, reading_id: str | None
 ) -> dict[str, Any]:
     """What a pick is about, for the F5 event: the card's question, its Space and,
@@ -507,7 +507,7 @@ def _clarify_gate_context(
     return out
 
 
-def _confirm_gate_context(pending: dict[str, Any], yes: bool | str) -> dict[str, Any]:
+def _confirm_event_context(pending: dict[str, Any], yes: bool | str) -> dict[str, Any]:
     """What a confirm is about, for the F5 event: the question Yes would run, the
     question it came from, the Space, and the choice."""
     if not pending:
@@ -732,7 +732,7 @@ def chat_clarify_pick(
         meta["question"] = typed
     else:
         meta["reading_id"] = str(body.reading_id or "")[:32]
-    meta.update(_clarify_gate_context(ask, body.clarify_id, None if typed else body.reading_id))
+    meta.update(_clarify_event_context(ask, body.clarify_id, None if typed else body.reading_id))
     decision = compliance_gate(action="chat.ask", metadata=meta, client=cortex)
     if not decision.allowed and decision.reason not in _SOFT_GATE:
         raise HTTPException(status_code=403, detail=decision.reason)
@@ -786,7 +786,7 @@ def chat_ask_confirm(
     pending = pending if isinstance(pending, dict) else {}
     decision = compliance_gate(
         action="chat.ask",
-        metadata={"task_id": "chat.ask", **_confirm_gate_context(pending, body.yes)},
+        metadata={"task_id": "chat.ask", **_confirm_event_context(pending, body.yes)},
         client=cortex,
     )
     if not decision.allowed and decision.reason not in _SOFT_GATE:
