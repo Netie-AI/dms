@@ -221,6 +221,8 @@ def _backups(eng: Path) -> None:
 
 def _run(monkeypatch, eng: Path, repo: Path, *args: str, executor=None) -> int:
     monkeypatch.setenv("DMS_FDE_KIT", "1")
+    # verify re-runs inspect and accuracy; a developer's DMS URL must not be called.
+    monkeypatch.delenv("DMS_API_BASE", raising=False)
     ctx_repo = repo
     argv = ["--engagement", str(eng), "--repo", str(ctx_repo), *args]
     if executor is None:
@@ -656,9 +658,76 @@ def test_verify_fails_when_heldout_wrong_rises(
     wrong = _by_id(doc, "K9.12")
     assert wrong["status"] == "FAIL"
     assert wrong["evidence"] == {"accepted_wrong": 0, "heldout_wrong": 1}
+    # inspect and accuracy are in the tree; with no DMS URL and no pack they skip,
+    # and a skipped re-run never stands in for the supplied held-out count.
     assert _by_id(doc, "K9.10")["status"] == "SKIPPED"
     assert _by_id(doc, "K9.11")["status"] == "SKIPPED"
-    assert "inspect.py is not in this tree" in _by_id(doc, "K9.10")["evidence"]["reason"]
+    assert _by_id(doc, "K9.10")["evidence"] == {"child_status": "SKIPPED"}
+    assert _by_id(doc, "K9.11")["evidence"] == {"child_status": "SKIPPED"}
+
+
+def test_verify_reruns_inspect_and_accuracy_and_compares_the_new_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    repo = tmp_path / "repo"
+    sha = _init(repo, {"alembic/versions/0001_base.py": GOOD})
+    eng = tmp_path / "acme"
+    _engagement(
+        eng,
+        "tenant_id: acme\nflags_on: []\nupgrade:\n"
+        "  accepted_report: accepted.json\n"
+        "  heldout_report: heldout.json\n"
+        "accuracy:\n"
+        "  questions: q.yaml\n"
+        "  answers: a.json\n"
+        "  space_id: s1\n",
+    )
+    (eng / "accepted.json").write_text(json.dumps({"metrics": {"wrong": 0}}), encoding="utf-8")
+    # A stale supplied report says 5 WRONG. The fresh re-run below has 0 and wins.
+    (eng / "heldout.json").write_text(json.dumps({"metrics": {"wrong": 5}}), encoding="utf-8")
+    (eng / "q.yaml").write_text(
+        "questions:\n  - id: q1\n    question: total\n", encoding="utf-8"
+    )
+    (eng / "a.json").write_text(json.dumps({"q1": {"rows": [[3]]}}), encoding="utf-8")
+    health = {
+        "status": "ok",
+        "contract": "1.12.0",
+        "demo_fallback": False,
+        "backend": "postgres",
+        "database_configured": True,
+        "dependencies": {
+            "cortex": {"ok": True},
+            "openvault": {"ok": True, "trust": {"jwks_ok": True, "key_count": 1}},
+        },
+    }
+
+    class _Resp:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+
+        def __init__(self, body: dict) -> None:
+            self._body = body
+
+        def json(self) -> dict:
+            return self._body
+
+    monkeypatch.setattr(httpx, "get", lambda url, **_k: _Resp(health))
+    monkeypatch.setattr(
+        httpx, "post", lambda url, **_k: _Resp({"badge": "L2_VALIDATED", "rows": [[3]]})
+    )
+    upgrade_main = upgrade.main
+    monkeypatch.setenv("DMS_FDE_KIT", "1")
+    monkeypatch.setenv("DMS_API_BASE", "http://dms.test")
+    upgrade_main(
+        ["--engagement", str(eng), "--repo", str(repo), "--phase", "verify", "--target", sha]
+    )
+    _, doc = _report(eng)
+    assert _by_id(doc, "K9.10")["status"] == "PASS"
+    assert _by_id(doc, "K9.11")["status"] == "PASS"
+    assert _by_id(doc, "K9.12")["status"] == "PASS"
+    assert _by_id(doc, "K9.12")["evidence"] == {"accepted_wrong": 0, "heldout_wrong": 0}
 
 
 def test_verify_does_not_pass_when_wrong_holds_but_the_rerun_is_missing(
