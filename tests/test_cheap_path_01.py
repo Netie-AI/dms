@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from dms_executor.ask_intent import reset_intent_cache
 from dms_executor.cheap_path import CHEAP_ENV, cheap_path_enabled, choose_start
+from dms_executor.demo_pack import TOTAL_SPEND_Q
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.loop_call import bind_loop_transport, reset_loop_transport
 from dms_executor.scenario_plan import reset_plan
@@ -21,7 +22,9 @@ from test_forecast_intent_01 import _Cortex, _executor
 
 ROOT = Path(__file__).resolve().parents[1]
 FINANCE = "cccccccc-cccc-cccc-cccc-cccccccccccc"
-SKU_Q = "How many SKUs do we have in inventory?"
+# An in-code pack metric (demo_pack.PACK_METRICS). Graded ids are not served
+# from the scoring fixture since GOLD-LEAK-01 (#710).
+PACK_Q = TOTAL_SPEND_Q
 STATUS_Q = "How many shipments are there by status?"
 AI_ROWS = [{"status": "delivered", "shipments": 7}]
 
@@ -102,7 +105,7 @@ def test_flag_off_reads_no_band_and_carries_no_cost(
 ) -> None:
     monkeypatch.delenv(CHEAP_ENV, raising=False)
     cortex = _OsrCortex({"band": "known", "winner": "preset_a"})
-    env = _ask(tmp_path, SKU_Q, cortex, space_id=FINANCE)
+    env = _ask(tmp_path, PACK_Q, cortex, space_id=FINANCE)
     assert_envelope_valid(env)
     assert cortex.osr_asked == []
     assert "cost_v1" not in env
@@ -113,7 +116,7 @@ def test_a_family_with_a_proven_winner_takes_a_governed_rung_and_no_model(
 ) -> None:
     monkeypatch.setenv(CHEAP_ENV, "1")
     cortex = _OsrCortex({"band": "known", "winner": "preset_a", "similarity": 0.97})
-    env = _ask(tmp_path, SKU_Q, cortex, space_id=FINANCE)
+    env = _ask(tmp_path, PACK_Q, cortex, space_id=FINANCE)
     assert_envelope_valid(env)
     assert env["abstained"] is False
     assert env["rows"] == [{"status": "delivered", "shipments": 7}]
@@ -195,7 +198,7 @@ def test_without_a_band_the_plan_choice_decides_and_cost_matches_openvault(
     }
     ov = _OV({"ScenarioPlanV1": plan}, stamps)
     cortex = _OsrCortex(RuntimeError("agentic profile not installed"))
-    env = _ask(tmp_path, SKU_Q, cortex, space_id=FINANCE, ov=ov)
+    env = _ask(tmp_path, PACK_Q, cortex, space_id=FINANCE, ov=ov)
     assert_envelope_valid(env)
     assert env["rows"] == [{"status": "delivered", "shipments": 7}]
     cost = env["cost_v1"]
