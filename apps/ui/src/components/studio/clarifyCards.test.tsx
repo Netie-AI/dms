@@ -152,6 +152,88 @@ describe("AccessCard", () => {
   });
 });
 
+describe("AccessCard grant ask-back (UX-GRANT-DATA-01)", () => {
+  const candidate = {
+    id: "sales.amount",
+    kind: "column",
+    name: "amount",
+    table: "sales",
+    column: "amount",
+    source: "erp",
+    granted: false,
+    can_grant: true,
+  };
+  const grant = {
+    table: "sales",
+    granted_in_spaces: [],
+    can_request: false,
+    kind: "grant",
+    column: "amount",
+    source: "erp",
+    formula: "SUM(sales.amount)",
+    sql_preview: "SELECT SUM(sales.amount) AS value FROM sales",
+    candidates: [candidate],
+    token: "gakexample",
+  };
+
+  it("reads an empty Space list only when the block carries a token and candidates", () => {
+    expect(readAccess({ access_needed: { ...grant, token: undefined } })).toBeNull();
+    expect(readAccess({ access_needed: { ...grant, candidates: [] } })).toBeNull();
+    expect(
+      readAccess({ access_needed: { ...grant, candidates: [candidate, candidate] } }),
+    ).toBeNull();
+    const four = ["a", "b", "c", "d"].map((id) => ({ ...candidate, id }));
+    expect(readAccess({ access_needed: { ...grant, candidates: four } })).toBeNull();
+    const read = readAccess({ access_needed: grant });
+    expect(read?.token).toBe("gakexample");
+    expect(read?.candidates?.[0]).toEqual(candidate);
+    expect(read?.granted_in_spaces).toEqual([]);
+  });
+
+  it("never offers a grant on a shared candidate", () => {
+    const read = readAccess({
+      access_needed: { ...grant, candidates: [{ ...candidate, granted: true, can_grant: true }] },
+    });
+    expect(read?.candidates?.[0]?.can_grant).toBe(false);
+  });
+
+  it("lists the candidate with steward allow, the unrun formula, and no figure", () => {
+    const read = readAccess({ access_needed: grant });
+    expect(read).not.toBeNull();
+    const html = renderToStaticMarkup(
+      createElement(AccessCard, { access: read!, onSwitch: () => undefined }),
+    );
+    expect(html).toContain('data-testid="access-card"');
+    expect(html).toContain("sales.amount from erp is not shared with this Space.");
+    expect(html).toContain('data-testid="access-allow-sales.amount"');
+    expect(html).toContain(">Steward: allow access<");
+    expect(html).toContain("Proposed formula, not run");
+    expect(html).toContain('data-testid="access-define"');
+    expect(html).not.toContain("access-switch-");
+    expect(html).not.toContain("Ask the steward for access");
+    const visible = html.replace(/<[^>]*>/g, " ");
+    expect(visible).not.toMatch(/[0-9]/);
+  });
+
+  it("keeps the plain access card byte-identical when the grant fields are absent", () => {
+    const access = {
+      table: "orders",
+      granted_in_spaces: [{ id: "sp_ops", name: "Warehouse Ops" }],
+      can_request: true,
+    };
+    const plain = renderToStaticMarkup(
+      createElement(AccessCard, { access, serverSpaceIds: ["sp_ops"], onSwitch: () => undefined }),
+    );
+    const read = readAccess({ access_needed: { ...access, candidates: [candidate] } });
+    expect(read?.token).toBeUndefined();
+    const again = renderToStaticMarkup(
+      createElement(AccessCard, { access: read!, serverSpaceIds: ["sp_ops"], onSwitch: () => undefined }),
+    );
+    expect(again).toBe(plain);
+    expect(plain).not.toContain("access-grant-askback");
+  });
+});
+
 describe("Chat and Studio flag off", () => {
   it("AnswerMessage markup matches when the fields are absent", () => {
     const plain = message(base());
