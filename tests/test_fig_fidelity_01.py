@@ -26,7 +26,7 @@ from cortex_client.models import AskRequest, AskResponse
 from cortex_contract.execution import QueryResult
 from dms_core.pii import mask_payload
 from dms_executor.demo_pack import SHIPMENT_COST_Q, SHIPMENT_COST_SQL, SPEND_BY_COUNTRY_SQL
-from dms_executor.envelope import assert_envelope_valid, figure_fidelity_violations
+from dms_executor.envelope import assert_envelope_valid
 from dms_executor.manifest import ManifestMinter
 from test_demo_pack_followup import (  # noqa: F401  (warehouse and minter are fixtures)
     FINANCE,
@@ -45,6 +45,13 @@ COSTS = [*NOISY, *(1000.5 + i for i in range(17))]
 ROWS = [{"location_code": f"WH-{i:02d}", "total_cost_myr": c} for i, c in enumerate(COSTS)]
 
 LISTED = re.compile(r"^\s+- (.+)$", re.M)
+
+
+def figure_fidelity_violations(text: str, rows: list[dict[str, Any]] | None) -> list[str]:
+    """E14, imported per call so the rest of this file still runs where E14 is absent."""
+    from dms_executor.envelope import figure_fidelity_violations as e14
+
+    return e14(text, rows)
 
 
 def _close(a: float, b: float) -> bool:

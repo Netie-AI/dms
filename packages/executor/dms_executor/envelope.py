@@ -1052,7 +1052,7 @@ def figure_fidelity_violations(text: str, rows: list[dict[str, Any]] | None) -> 
     # A listing line states one row, and each row is listed once: a line that
     # repeats a row while another is left out is not the result.
     used: set[int] = set()
-    for listing, record in records if numeric else []:
+    for listing, record in records:
         figures = [(col, shown) for col, shown, _ in record if col in numeric]
         # A line of a Found listing states a whole row, so it is checked even
         # with no numeric cell. A label-only bullet elsewhere is commentary.
