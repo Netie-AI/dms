@@ -53,7 +53,7 @@ describe("ask body flag off", () => {
 });
 
 describe("clarify pick", () => {
-  it("calls the ask route with clarify_id and reading_id", async () => {
+  it("posts only the ids to /v1/chat/clarify/pick, never to the ask route", async () => {
     const calls: { url: string; body: string }[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), body: String(init?.body ?? "") });
@@ -69,14 +69,19 @@ describe("clarify pick", () => {
     );
     expect(env.text).toBe("Reading served");
     expect(calls).toHaveLength(1);
-    expect(calls[0].url).toContain("/api/v1/chat/ask");
-    expect(JSON.parse(calls[0].body)).toEqual({
-      question: "How are sales",
-      space_id: "sp",
-      session_id: "ses_1",
-      clarify_id: "c1",
-      reading_id: "r_month",
-    });
+    expect(calls[0].url).toBe("/api/v1/chat/clarify/pick");
+    expect(JSON.parse(calls[0].body)).toEqual({ clarify_id: "c1", reading_id: "r_month" });
+  });
+
+  it("throws on a refused pick instead of returning an answer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      async () =>
+        new Response(JSON.stringify({ detail: { code: "clarify_unknown" } }), { status: 404 }),
+    );
+    await expect(
+      postClarifyPick(clarifyPickBody(BLOCK, BLOCK.readings[1], { question: "q" })),
+    ).rejects.toThrow(/clarify pick 404/);
   });
 });
 

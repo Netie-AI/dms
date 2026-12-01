@@ -7,7 +7,13 @@
  * the question sentence.
  */
 
-import type { AccessNeeded, ClarifyBlock, ClarifyReading, GrantedSpace } from "@/lib/types";
+import type {
+  AccessCandidate,
+  AccessNeeded,
+  ClarifyBlock,
+  ClarifyReading,
+  GrantedSpace,
+} from "@/lib/types";
 
 const DEMOTION =
   /\((?:E\d|hard rule|ONTOLOGY-AUDIT|F32|E9-0|FF-0|ANS-0)|withheld|mismatch|\bpad\b|scope conflict|polarity/i;
@@ -75,19 +81,63 @@ function asSpace(value: unknown): GrantedSpace | null {
   return { id, name };
 }
 
-/** The access card. can_request is true only for a boolean true. */
+function asCandidate(value: unknown): AccessCandidate | null {
+  if (!value || typeof value !== "object") return null;
+  const row = value as Record<string, unknown>;
+  const id = fieldText(row.id);
+  const table = fieldText(row.table);
+  const column = fieldText(row.column);
+  if (!id || !table || !column) return null;
+  return {
+    id,
+    kind: row.kind === "measure" ? "measure" : "column",
+    name: fieldText(row.name) || column,
+    table,
+    column,
+    source: fieldText(row.source),
+    granted: row.granted === true,
+    can_grant: row.granted !== true && row.can_grant === true,
+  };
+}
+
+/** UX-GRANT-DATA-01 fields: a token and 1 to 3 distinct candidates, else none. */
+function readGrantFields(block: Record<string, unknown>): Partial<AccessNeeded> | null {
+  const token = fieldText(block.token);
+  if (!token || !Array.isArray(block.candidates)) return null;
+  if (block.candidates.length < 1 || block.candidates.length > 3) return null;
+  const candidates: AccessCandidate[] = [];
+  const seen = new Set<string>();
+  for (const item of block.candidates) {
+    const row = asCandidate(item);
+    if (!row || seen.has(row.id)) return null;
+    seen.add(row.id);
+    candidates.push(row);
+  }
+  const out: Partial<AccessNeeded> = {
+    token,
+    candidates,
+    kind: block.kind === "define" ? "define" : "grant",
+  };
+  for (const key of ["column", "source", "measure", "formula", "sql_preview"] as const) {
+    const text = fieldText(block[key]);
+    if (text) out[key] = text;
+  }
+  return out;
+}
+
+/**
+ * The access card. can_request is true only for a boolean true. Another
+ * Space that holds the table is required, unless the block is a grant
+ * ask-back (a token and its ranked candidates).
+ */
 export function readAccess(env: AbstainFields): AccessNeeded | null {
   const raw = env.access_needed;
   if (!raw || typeof raw !== "object") return null;
-  const block = raw as {
-    table?: unknown;
-    granted_in_spaces?: unknown;
-    can_request?: unknown;
-  };
+  const block = raw as Record<string, unknown>;
   const table = fieldText(block.table);
-  if (!table || !Array.isArray(block.granted_in_spaces) || block.granted_in_spaces.length < 1) {
-    return null;
-  }
+  if (!table || !Array.isArray(block.granted_in_spaces)) return null;
+  const grant = readGrantFields(block);
+  if (block.granted_in_spaces.length < 1 && !grant) return null;
   const granted_in_spaces: GrantedSpace[] = [];
   const seen = new Set<string>();
   for (const item of block.granted_in_spaces) {
@@ -96,7 +146,7 @@ export function readAccess(env: AbstainFields): AccessNeeded | null {
     seen.add(row.id);
     granted_in_spaces.push(row);
   }
-  return { table, granted_in_spaces, can_request: block.can_request === true };
+  return { table, granted_in_spaces, can_request: block.can_request === true, ...(grant ?? {}) };
 }
 
 /** The request button exists only when the route is allowed and still present. */

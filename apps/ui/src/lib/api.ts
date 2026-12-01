@@ -7,6 +7,7 @@ import type {
   LibrarySource,
   OntologyBundle,
   RunsBody,
+  SpaceOntologyBody,
   SpaceSummary,
   TrustRunDetailItem,
   TrustSummary,
@@ -245,8 +246,13 @@ export async function postAskConfirm(
   return (await res.json()) as AnswerEnvelope;
 }
 
-/** One tap on a clarify reading. The server runs that reading_id. */
-export function postClarifyPick(
+/**
+ * One tap on a clarify reading: POST /v1/chat/clarify/pick with the ids only.
+ * The server holds the question, Space and the reading's SQL with the clarify
+ * id and runs that reading. /v1/chat/ask has no clarify fields, so sending the
+ * pick there dropped it and re-asked the original question.
+ */
+export async function postClarifyPick(
   body: {
     question: string;
     space_id?: string | null;
@@ -257,17 +263,19 @@ export function postClarifyPick(
   signal?: AbortSignal,
   askId?: string,
 ): Promise<AnswerEnvelope> {
-  return postAsk(
-    {
-      question: body.question,
-      space_id: body.space_id,
-      session_id: body.session_id,
-      clarify_id: body.clarify_id,
-      reading_id: body.reading_id,
-    },
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (askId) headers["X-Dms-Ask-Id"] = askId;
+  const res = await fetch("/api/v1/chat/clarify/pick", {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ clarify_id: body.clarify_id, reading_id: body.reading_id }),
     signal,
-    askId,
-  );
+  });
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(`clarify pick ${res.status}: ${detail}`);
+  }
+  return (await res.json()) as AnswerEnvelope;
 }
 
 export type AccessRequestResult = { ok: true } | { ok: false; missing: boolean };
@@ -292,6 +300,39 @@ export async function postAccessRequest(
   }
   if (!res.ok) return { ok: false, missing: false };
   return { ok: true };
+}
+
+/**
+ * POST /v1/chat/grant-askback (UX-GRANT-DATA-01). 404 means the flag is off.
+ * allow is sent true only for a steward's grant click. A pick names a granted
+ * candidate. The server re-asks; nothing on the card is run here.
+ */
+export async function postGrantAskback(body: {
+  token: string;
+  action: "grant" | "define_measure" | "pick_measure";
+  allow?: boolean;
+  candidate?: string;
+  formula?: string;
+}): Promise<{ note: string; envelope: AnswerEnvelope | null }> {
+  const res = await fetch("/api/v1/chat/grant-askback", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      token: body.token,
+      action: body.action,
+      allow: body.action === "grant" && body.allow === true,
+      candidate: body.candidate,
+      formula: body.formula,
+    }),
+  });
+  if (res.status === 404) return { note: "This card has expired or the grant ask-back is off.", envelope: null };
+  if (res.status === 403) return { note: "Only a steward can allow this grant.", envelope: null };
+  if (!res.ok) return { note: "The request was refused.", envelope: null };
+  const payload = (await res.json()) as AnswerEnvelope;
+  if (!payload || typeof payload.badge !== "string") {
+    return { note: "Sent.", envelope: null };
+  }
+  return { note: "Sent.", envelope: payload };
 }
 
 /** What the access card does after the POST. A missing route hides the button. */
@@ -323,6 +364,14 @@ export async function fetchOntology(
 ): Promise<OntologyBundle> {
   const body = await getJson<OntologyReadBody>(ontologyReadPath("", spaceId), signal);
   return ontologyBundle(body);
+}
+
+/** Read-only. The derive route is a mutation and is never called from the UI. */
+export function fetchSpaceOntology(
+  spaceId: string,
+  signal?: AbortSignal,
+): Promise<SpaceOntologyBody> {
+  return getJson<SpaceOntologyBody>(`/v1/spaces/${encodeURIComponent(spaceId)}/ontology`, signal);
 }
 
 /* ── Trust ──────────────────────────────────────────────────────────────── */

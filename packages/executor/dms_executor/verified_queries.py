@@ -61,9 +61,20 @@ _FLAG = "DMS_VQ_RAG"
 _FLAG_ON = frozenset({"1", "true", "yes", "on"})
 _SAVE_PROVENANCE = frozenset({"yes:reconfirm", "yes:vote"})
 _ADJUST_FLAG = "DMS_STUDIO_ADJUST"
+_FEEDBACK_FLAG = "DMS_FEEDBACK_LOOP"
 PROVENANCE_STEWARD_ADJUSTED = "steward_adjusted"
 PROVENANCE_CREATE_ACCEPT = "create_accept"
-_NOT_REPLAYED = frozenset({PROVENANCE_STEWARD_ADJUSTED, PROVENANCE_CREATE_ACCEPT})
+PROVENANCE_FEEDBACK_YES = "feedback_yes"
+PROVENANCE_FEEDBACK_APPROVED = "feedback_approved"
+_FEEDBACK_PROVENANCE = frozenset(
+    {PROVENANCE_FEEDBACK_YES, PROVENANCE_FEEDBACK_APPROVED}
+)
+# Filed from a grant ask-back. A proposal, never an answer to replay.
+PROVENANCE_GRANT_PROPOSAL = "grant_askback_proposed"
+_NOT_REPLAYED = frozenset(
+    {PROVENANCE_STEWARD_ADJUSTED, PROVENANCE_CREATE_ACCEPT, PROVENANCE_GRANT_PROPOSAL}
+    | _FEEDBACK_PROVENANCE
+)
 # ponytail: fixed preview size. Upgrade: the ask page size, still read-only.
 _ADJUST_PREVIEW_CAP = 200
 _SKIP_ROUTES = frozenset({"verified_query", "l1_governed_metric"})
@@ -94,6 +105,11 @@ def vq_rag_enabled() -> bool:
 def studio_adjust_enabled() -> bool:
     """``DMS_STUDIO_ADJUST`` is off unless it is the digit 1."""
     return os.environ.get(_ADJUST_FLAG, "0").strip() == "1"
+
+
+def feedback_examples_enabled() -> bool:
+    """``DMS_FEEDBACK_LOOP`` is off unless it is the digit 1."""
+    return os.environ.get(_FEEDBACK_FLAG, "0").strip() == "1"
 
 
 class AdjustDisabled(RuntimeError):
@@ -365,6 +381,21 @@ def list_verified_queries(*, space_id: str, path: Path | None = None) -> list[di
     return [_public_row(row) for row in _rows_for_space(db, sid)]
 
 
+def list_gold_candidates(*, space_id: str, path: Path | None = None) -> list[dict[str, Any]]:
+    """Rows the Space bench may copy as gold.
+
+    Feedback rows are examples only. A grant proposal is a formula nobody ran.
+    """
+    sid = scope_key(space_id)
+    db = path or warehouse_path()
+    return [
+        _public_row(row)
+        for row in _rows_for_space(db, sid)
+        if row.get("provenance") not in _FEEDBACK_PROVENANCE
+        and row.get("provenance") != PROVENANCE_GRANT_PROPOSAL
+    ]
+
+
 def openvault_embedder(client: Any) -> Callable[[list[str]], Any] | None:
     """The client's embed callable, or None.
 
@@ -512,6 +543,9 @@ def _rank_examples(
 def _example_ok(row: dict[str, Any], allowed: set[str], dialect: str | None) -> bool:
     if row.get("revoked_at"):
         return False
+    # A grant proposal is not a few-shot. Steward edits stay examples.
+    if row.get("provenance") == PROVENANCE_GRANT_PROPOSAL:
+        return False
     sql_text = str(row.get("sql") or "")
     if _sql_outside_space(sql_text, allowed):
         return False
@@ -559,10 +593,16 @@ def retrieve_verified_examples(
     """Similar Space examples for the SQL writer. Never an answer to execute.
 
     Off when ``DMS_VQ_RAG`` is off, unless ``force`` (the ask ladder's context
-    rung). Revoked rows and scored-pack rows are absent.
+    rung) or ``DMS_FEEDBACK_LOOP`` is on. The feedback flag, with retrieval
+    otherwise off, returns only ``feedback_yes`` and ``feedback_approved``.
+    Revoked rows and scored-pack rows are absent.
     """
-    if not force and not vq_rag_enabled():
-        return []
+    rag = vq_rag_enabled()
+    feedback_only = False
+    if not force and not rag:
+        if not feedback_examples_enabled():
+            return []
+        feedback_only = True
     q = (question or "").strip()
     if not q:
         return []
@@ -575,6 +615,8 @@ def retrieve_verified_examples(
             for row in _rows_for_space(db, sid, seed=seed)
             if _example_ok(row, allowed, dialect)
         ]
+        if feedback_only:
+            rows = [row for row in rows if row.get("provenance") in _FEEDBACK_PROVENANCE]
     except Exception as exc:
         from dms_executor.lake_registry import SERVING_ERRORS
 
@@ -694,6 +736,7 @@ def _save_example(
     dialect: str | None,
     provenance: str,
     actor: str | None = None,
+    proposal: bool = False,
 ) -> dict[str, Any] | None:
     sid = scope_key(space_id)
     q = (question or "").strip()
@@ -702,11 +745,14 @@ def _save_example(
         return None
     db = warehouse or warehouse_path()
     allowed = grantable if grantable is not None else _grantable(space_id, db)
-    gap = serve_gap(sql_text, grantable=allowed, dialect=dialect)
-    if gap:
-        return None
-    if _sql_outside_space(sql_text, allowed):
-        return None
+    # A proposal is not served, so an ungranted table in the preview is not a
+    # grant. Lookup and few-shot both skip this provenance.
+    if not proposal:
+        gap = serve_gap(sql_text, grantable=allowed, dialect=dialect)
+        if gap:
+            return None
+        if _sql_outside_space(sql_text, allowed):
+            return None
     try:
         reject_hostile_chat_sql(sql_text)
     except SecurityEvent:
@@ -721,10 +767,11 @@ def _save_example(
         con = _connect(db, write=True)
         try:
             _ensure(con)
-            con.execute(
-                f"DELETE FROM {_TABLE} WHERE space_id = ? AND question_norm = ?",
-                [sid, qn],
-            )
+            if not proposal:
+                con.execute(
+                    f"DELETE FROM {_TABLE} WHERE space_id = ? AND question_norm = ?",
+                    [sid, qn],
+                )
             con.execute(
                 f"""
                 INSERT INTO {_TABLE}
@@ -794,10 +841,33 @@ def revoke_verified_example(
 
 
 def _replayable(row: dict[str, Any]) -> bool:
-    """Exact-match replay. Example rows are for the writer, never an answer."""
+    """Exact-match replay. Example rows and grant proposals are never answers."""
     if row.get("revoked_at"):
         return False
     return row.get("provenance") not in _NOT_REPLAYED
+
+
+def save_proposed_example(
+    *,
+    question: str,
+    sql: str,
+    space_id: str | None,
+    warehouse: Path | None,
+    dialect: str | None,
+    actor: str | None = None,
+) -> dict[str, Any] | None:
+    """Store one grant-askback proposal. Lookup will not replay it."""
+    return _save_example(
+        question=question,
+        sql=sql,
+        space_id=space_id,
+        warehouse=warehouse,
+        grantable=set(),
+        dialect=dialect,
+        provenance=PROVENANCE_GRANT_PROPOSAL,
+        actor=actor,
+        proposal=True,
+    )
 
 
 def _hit(question: str, row: dict[str, Any]) -> bool:
@@ -822,7 +892,8 @@ def lookup_verified_query(
     """Return ``{asset_id, sql}`` for a Space hit. Does not run SQL as the answer.
 
     ``DMS_VQ_RAG`` on: always None. The row is a few-shot example, not a replay.
-    ``steward_adjusted`` and ``create_accept`` are never a hit, even when that flag is off.
+    ``steward_adjusted``, ``create_accept``, ``feedback_yes``, and
+    ``feedback_approved`` are never a hit, even when those flags are off.
     """
     if vq_rag_enabled() or tables:
         return None
@@ -1013,22 +1084,19 @@ def _mask_adjust_rows(sql: str, rows: list[dict[str, Any]]) -> list[dict[str, An
     return [row for row in out if isinstance(row, dict)]
 
 
-def preview_adjusted_sql(
+def run_gated_sql(
     *,
     sql: str,
     space_id: str | None,
     path: Path | None = None,
     dialect: str | None = None,
 ) -> dict[str, Any]:
-    """Run steward SQL through the model SQL gates and return masked rows.
+    """Model SQL gates, then one read-only run. No feature flag of its own.
 
     ``validate_compiled_sql`` is the grant, hostile, statement-count, and
     EXPLAIN check. ``run_readonly`` is the read-only execute. A refusal is
-    ``ValueError`` whose text is that checker code. The flag off raises
-    ``AdjustDisabled`` before any read.
+    ``ValueError`` whose text is that checker code. Rows are masked.
     """
-    if not studio_adjust_enabled():
-        raise AdjustDisabled()
     sql_text = (sql or "").strip()
     if not sql_text:
         raise ValueError("sql_required")
@@ -1056,6 +1124,22 @@ def preview_adjusted_sql(
         "row_count": len(masked),
         "truncated": len(masked) > _ADJUST_PREVIEW_CAP,
     }
+
+
+def preview_adjusted_sql(
+    *,
+    sql: str,
+    space_id: str | None,
+    path: Path | None = None,
+    dialect: str | None = None,
+) -> dict[str, Any]:
+    """Run steward SQL through the model SQL gates and return masked rows.
+
+    The flag off raises ``AdjustDisabled`` before any read.
+    """
+    if not studio_adjust_enabled():
+        raise AdjustDisabled()
+    return run_gated_sql(sql=sql, space_id=space_id, path=path, dialect=dialect)
 
 
 def save_steward_adjusted(

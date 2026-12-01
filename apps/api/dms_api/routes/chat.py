@@ -30,6 +30,35 @@ from dms_api.settings import Settings
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/chat", tags=["chat"])
 
+
+def _note_feedback(
+    *,
+    question: str,
+    space_id: str | None,
+    envelope: dict[str, Any] | None,
+    error: BaseException | None,
+    executed: Any = None,
+) -> None:
+    """UX-FEEDBACK-01. Flag off returns before any import. The envelope is not written.
+
+    ``executed`` is the trace the audit row just read, so a later Yes is bound to
+    the statement that ran (CONFIRM-YES-01).
+    """
+    if os.environ.get("DMS_FEEDBACK_LOOP", "0").strip() != "1":
+        return
+    try:
+        from dms_api.wiring import note_ask_outcome
+
+        note_ask_outcome(
+            question=question,
+            space_id=space_id,
+            envelope=envelope,
+            error=error,
+            executed=executed,
+        )
+    except Exception:
+        logger.warning("feedback_note_failed")
+
 _SOFT_GATE = frozenset({"gate_unavailable", "gate_task_unknown"})
 
 #: Cortex names the offending table in the refusal; lift it so the message can
@@ -170,6 +199,18 @@ class ExportXlsxBody(BaseModel):
     """INSIGHTS-EXPORT-01 — serialize an existing ask envelope. No re-ask."""
 
     envelope: dict[str, Any]
+
+
+class GrantAskbackBody(BaseModel):
+    """UX-GRANT-DATA-01. Actions on an ``access_needed`` card that carries a token."""
+
+    token: str = Field(min_length=8, max_length=80)
+    action: Literal["grant", "define_measure", "pick_measure"]
+    allow: bool = False
+    #: A listed candidate id from ``access_needed.candidates``. Grant defaults
+    #: to the first one. Pick requires one that is already granted.
+    candidate: str | None = Field(default=None, max_length=200)
+    formula: str | None = Field(default=None, max_length=500)
 
 
 class ExportBiBody(BaseModel):
@@ -388,9 +429,16 @@ def chat_ask(
                 error=exc,
                 executed=take_executed(ask),
             )
+            _note_feedback(
+                question=body.question,
+                space_id=body.space_id,
+                envelope=None,
+                error=exc,
+            )
             raise
         if isinstance(env, dict):
             attach_timings(env)
+        executed = take_executed(ask)
         record_ask(
             audit,
             settings,
@@ -398,9 +446,16 @@ def chat_ask(
             space_id=body.space_id,
             asked_at=asked_at,
             envelope=env,
-            executed=take_executed(ask),
+            executed=executed,
         )
         _pipeline_notify(request, env if isinstance(env, dict) else None, body.space_id)
+        _note_feedback(
+            question=body.question,
+            space_id=body.space_id,
+            envelope=env if isinstance(env, dict) else None,
+            error=None,
+            executed=executed,
+        )
         return env
     finally:
         finish_ask(stream_token)
@@ -762,7 +817,16 @@ def chat_ask_confirm(
                 error=exc,
                 executed=take_executed(ask),
             )
+            _note_feedback(
+                question=str(pending.get("question") or ""),
+                space_id=pending.get("space_id")
+                if isinstance(pending.get("space_id"), str)
+                else None,
+                envelope=None,
+                error=exc,
+            )
             raise
+        executed = take_executed(ask)
         record_ask(
             audit,
             settings,
@@ -770,7 +834,16 @@ def chat_ask_confirm(
             space_id=env.get("space_id"),
             asked_at=asked_at,
             envelope=env,
-            executed=take_executed(ask),
+            executed=executed,
+        )
+        # A reconfirm or clarify Yes is never recorded for a feedback Yes; the
+        # executor refuses that envelope (CONFIRM-YES-01).
+        _note_feedback(
+            question=str(env.get("question") or ""),
+            space_id=env.get("space_id") if isinstance(env.get("space_id"), str) else None,
+            envelope=env if isinstance(env, dict) else None,
+            error=None,
+            executed=executed,
         )
         return env
     finally:
@@ -866,3 +939,46 @@ def chat_export_bi(
             status_code=400,
             detail={"code": exc.code, "message": str(exc)},
         ) from exc
+
+
+@router.post("/grant-askback")
+def chat_grant_askback(
+    body: GrantAskbackBody,
+    settings: SettingsDep,
+    cortex: CortexDep,
+    ask: AskServiceDep,
+) -> dict[str, Any]:
+    """Steward allow grants, then the original question is asked again.
+
+    Flag off is a missing route. The ask itself never grants.
+    """
+    if os.environ.get("DMS_GRANT_ASKBACK", "0").strip() != "1":
+        raise HTTPException(status_code=404, detail="Not Found")
+    decision = compliance_gate(
+        action="chat.grant_askback",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "chat.grant_askback", "action": body.action},
+        client=cortex,
+    )
+    enforce(decision)
+    from dms_api.wiring import apply_grant_askback
+
+    try:
+        return apply_grant_askback(
+            token=body.token,
+            action=body.action,
+            allow=body.allow,
+            role=settings.dms_actor_role,
+            actor=settings.dms_actor_user_id,
+            rerun=ask.live_ask,
+            warehouse=getattr(ask, "_warehouse", None),
+            dialect=getattr(ask, "dialect", None),
+            formula=body.formula,
+            candidate=body.candidate,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from None
+    except KeyError:
+        raise HTTPException(status_code=404, detail="grant_askback_unknown") from None
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
