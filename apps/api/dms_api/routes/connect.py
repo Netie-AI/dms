@@ -19,10 +19,11 @@ from dms_core.control_plane.connect_secrets import (
     body_violation,
     key_id_for_ref,
 )
-from dms_core.control_plane.connect_store import ConnectStoreError
+from dms_core.control_plane.connect_store import ConnectStoreError, allowed_kinds
 from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
+from dms_api.auth_sso import bound_tenant_id
 from dms_api.deps import (
     AskServiceDep,
     CortexDep,
@@ -31,6 +32,7 @@ from dms_api.deps import (
     StoreBindingDep,
 )
 from dms_api.gatekeeping import enforce
+from dms_api.gov_guard import guard_feature
 from dms_api.settings import Settings
 from dms_api.wiring import (
     connect_audit_rows,
@@ -56,7 +58,6 @@ _DISABLED = "connect_api_disabled"
 _RAW_SECRET = "connect_raw_secret_rejected"
 _V2_OFF = "connect_v2_disabled"
 _SAFE_CODE = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
-_KINDS = frozenset({"postgresql", "mysql", "mariadb", "sqlserver", "sqlite"})
 _MODES = frozenset({"live", "extract"})
 
 
@@ -181,7 +182,7 @@ async def connect_source(
         port = raw_port if isinstance(raw_port, int) and not isinstance(raw_port, bool) else -1
         tls = payload.get("tls") is True
         if (
-            kind not in _KINDS
+            kind not in allowed_kinds()
             or mode not in _MODES
             or not host.strip()
             or not database.strip()
@@ -200,13 +201,14 @@ async def connect_source(
         client=cortex,
     )
     enforce(decision)
+    guard_feature(settings, "connectors")
     try:
         if settings.dms_connect_v2:
             registered = connect_v2_register(
                 store=store,
                 ask=ask,
                 database_url=settings.database_url,
-                tenant_id=settings.dms_tenant_id,
+                tenant_id=bound_tenant_id(settings.dms_tenant_id),
                 connector_id=connector_id.strip(),
                 space_name=space_name.strip(),
                 credential_ref=credential_ref.strip(),
@@ -261,11 +263,12 @@ async def grant_source(
         client=cortex,
     )
     enforce(decision)
+    guard_feature(settings, "connectors")
     try:
         if settings.dms_connect_v2:
             return connect_v2_set_granted(
                 database_url=settings.database_url or "",
-                tenant_id=settings.dms_tenant_id,
+                tenant_id=bound_tenant_id(settings.dms_tenant_id),
                 source_id=source_id,
                 tables=tables,
                 granted=True,
@@ -302,11 +305,12 @@ async def revoke_source(
         client=cortex,
     )
     enforce(decision)
+    guard_feature(settings, "connectors")
     try:
         if settings.dms_connect_v2:
             return connect_v2_set_granted(
                 database_url=settings.database_url or "",
-                tenant_id=settings.dms_tenant_id,
+                tenant_id=bound_tenant_id(settings.dms_tenant_id),
                 source_id=source_id,
                 tables=tables,
                 granted=False,
@@ -370,7 +374,7 @@ def list_sources(
     try:
         return connect_v2_list(
             database_url=_store_url(settings),
-            tenant_id=settings.dms_tenant_id,
+            tenant_id=bound_tenant_id(settings.dms_tenant_id),
             actor=settings.dms_actor_user_id,
             token_id=token_id,
         )
@@ -394,7 +398,7 @@ async def test_source(
     port = payload.get("port")
     database = payload.get("db")
     cred_ref = payload.get("cred_ref")
-    if not isinstance(kind, str) or kind not in _KINDS:
+    if not isinstance(kind, str) or kind not in allowed_kinds():
         raise HTTPException(status_code=400, detail="bad_request")
     if not isinstance(host, str) or not host.strip():
         raise HTTPException(status_code=400, detail="bad_request")
@@ -411,6 +415,7 @@ async def test_source(
         client=cortex,
     )
     enforce(decision)
+    guard_feature(settings, "connectors")
     return connect_v2_probe(
         ask,
         kind=kind,
@@ -422,7 +427,7 @@ async def test_source(
         actor=settings.dms_actor_user_id,
         token_id=token_id,
         database_url=settings.database_url,
-        tenant_id=settings.dms_tenant_id,
+        tenant_id=bound_tenant_id(settings.dms_tenant_id),
     )
 
 
@@ -447,7 +452,7 @@ def source_schema(
         return connect_v2_schema(
             ask,
             database_url=_store_url(settings),
-            tenant_id=settings.dms_tenant_id,
+            tenant_id=bound_tenant_id(settings.dms_tenant_id),
             source_id=source_id,
         )
     except (KeyError, ValueError, ConnectCredentialError, ConnectStoreError) as exc:
@@ -487,13 +492,14 @@ async def query_source(
         client=cortex,
     )
     enforce(decision)
+    guard_feature(settings, "connectors")
     database_url = _store_url(settings)
     if payload.get("export") is True:
         try:
             query_id, iterator = connect_v2_export(
                 ask,
                 database_url=database_url,
-                tenant_id=settings.dms_tenant_id,
+                tenant_id=bound_tenant_id(settings.dms_tenant_id),
                 source_id=source_id,
                 sql=sql,
                 confirm_runaway=confirm,
@@ -515,7 +521,7 @@ async def query_source(
         return connect_v2_query(
             ask,
             database_url=database_url,
-            tenant_id=settings.dms_tenant_id,
+            tenant_id=bound_tenant_id(settings.dms_tenant_id),
             source_id=source_id,
             sql=sql,
             offset=offset,
@@ -551,6 +557,7 @@ async def cancel_query(
         client=cortex,
     )
     enforce(decision)
+    guard_feature(settings, "connectors")
     try:
         return connect_v2_cancel(query_id.strip())
     except (KeyError, ValueError, ConnectStoreError) as exc:
