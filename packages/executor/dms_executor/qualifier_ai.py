@@ -83,6 +83,11 @@ _MODEL_KEYS = frozenset(
     }
 )
 _CONFIRM = "Confirm whether this SQL answers the question."
+# JUDGE-REASON-01: a judge call that failed is named as a failure, never as
+# a question about the SQL. The code reaches the envelope's abstain_reason.
+JUDGE_UNAVAILABLE = "judge_unavailable"
+JUDGE_UNPARSEABLE = "judge_unparseable"
+_UNAVAILABLE = "I could not run the answer check, so I am not stating a figure."
 API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
 API_KEY_PREFIX = "ov_"
 URL_ENV = "OPENVAULT_URL"
@@ -307,9 +312,9 @@ def review_candidate(
                 space_id=space_id,
                 session_id=session_id,
             )
-        parsed = _unsure("verifier_unavailable")
+        parsed = _unsure(f"{JUDGE_UNAVAILABLE}:{exc.code}")
     except Exception:
-        parsed = _unsure("verifier_unavailable")
+        parsed = _unsure(f"{JUDGE_UNAVAILABLE}:error")
     parsed["requirements"] = _probe_literals(
         list(parsed.get("requirements") or []),
         sql=sql,
@@ -340,29 +345,29 @@ def parse_qualifier_reply(payload: Any) -> dict[str, Any]:
     try:
         data = _unwrap(payload)
     except (json.JSONDecodeError, TypeError, ValueError):
-        return _unsure("unparseable")
+        return _unsure(JUDGE_UNPARSEABLE)
     if not isinstance(data, dict):
-        return _unsure("unparseable")
+        return _unsure(JUDGE_UNPARSEABLE)
     raw = data.get("requirements")
     if not isinstance(raw, list):
-        return _unsure("unparseable")
+        return _unsure(JUDGE_UNPARSEABLE)
     requirements: list[dict[str, Any]] = []
     for item in raw:
         if not isinstance(item, dict):
-            return _unsure("unparseable")
+            return _unsure(JUDGE_UNPARSEABLE)
         verdict = _normalize_verdict(item.get("verdict"))
         requirement = item.get("requirement")
         if verdict is None or not isinstance(requirement, str) or not requirement.strip():
-            return _unsure("unparseable")
+            return _unsure(JUDGE_UNPARSEABLE)
         fragment = item.get("sql_fragment")
         column = item.get("column")
         literal = item.get("literal")
         if fragment is not None and not isinstance(fragment, str):
-            return _unsure("unparseable")
+            return _unsure(JUDGE_UNPARSEABLE)
         if column is not None and not isinstance(column, str):
-            return _unsure("unparseable")
+            return _unsure(JUDGE_UNPARSEABLE)
         if literal is not None and not isinstance(literal, str):
-            return _unsure("unparseable")
+            return _unsure(JUDGE_UNPARSEABLE)
         requirements.append(
             {
                 "requirement": requirement.strip(),
@@ -373,10 +378,10 @@ def parse_qualifier_reply(payload: Any) -> dict[str, Any]:
             }
         )
     if not requirements:
-        return _unsure("no_requirements")
+        return _unsure(JUDGE_UNPARSEABLE)
     suggested = data.get("suggested_question")
     if suggested is not None and not isinstance(suggested, str):
-        return _unsure("unparseable")
+        return _unsure(JUDGE_UNPARSEABLE)
     fixed = data.get("fixed_sql")
     return {
         "requirements": requirements,
@@ -427,6 +432,7 @@ def note_reconfirm(
         space_id=space_id,
         session_id=session_id,
         notes=notes,
+        code="qualifier_ai:note",
     )
 
 
@@ -522,6 +528,7 @@ def _decide(
                     space_id=space_id,
                     session_id=session_id,
                     notes=notes,
+                    code="qualifier_ai:fix_refused",
                 ),
             )
         if rewritten:
@@ -552,6 +559,7 @@ def _decide(
                 space_id=space_id,
                 session_id=session_id,
                 notes=notes,
+                code=_judge_code(parsed, kinds),
             ),
         )
     if "not_honored" in kinds or "unsure" in kinds or not requirements:
@@ -567,6 +575,7 @@ def _decide(
                 space_id=space_id,
                 session_id=session_id,
                 notes=notes,
+                code=_judge_code(parsed, kinds),
             ),
         )
     if notes and served_route in _RULE_ROUTES and not repaired:
@@ -582,9 +591,22 @@ def _decide(
                 space_id=space_id,
                 session_id=session_id,
                 notes=notes,
+                code="qualifier_ai:note",
             ),
         )
     return _result("serve", sql, notes=notes, repaired=repaired)
+
+
+def _judge_code(parsed: Mapping[str, Any], kinds: set[str]) -> str:
+    """The judge's named reason. A failed call keeps its own code."""
+    raw = str(parsed.get("code") or "").strip()
+    if raw.startswith((JUDGE_UNAVAILABLE, JUDGE_UNPARSEABLE)):
+        return raw
+    if "not_honored" in kinds:
+        return "qualifier_ai:not_honored"
+    if "unsure" in kinds:
+        return "qualifier_ai:unsure"
+    return JUDGE_UNPARSEABLE
 
 
 def _structural_reason(
@@ -648,6 +670,7 @@ def _reconfirm(
     space_id: str | None,
     session_id: str | None,
     notes: Sequence[str],
+    code: str,
 ) -> dict[str, Any]:
     from dms_executor.envelope import assert_envelope_valid
     from dms_executor.sql_vote import reconfirm_envelope
@@ -666,6 +689,8 @@ def _reconfirm(
         block["suggested_question"] = closest
         block["reason_code"] = "qualifier_ai"
         block["requirement"] = why
+    # The customer's named reason. Without it the envelope reads unspecified.
+    env["abstain_reason"] = code
     assumptions = [item for item in (env.get("assumptions") or []) if isinstance(item, str)]
     for note in notes:
         line = f"qualifier_note: {note}"
@@ -722,6 +747,7 @@ def _busy(
             space_id=space_id,
             session_id=session_id,
             notes=notes,
+            code=busy_reason(retry_after_s),
         ),
         reason=busy_reason(retry_after_s),
     )
@@ -733,7 +759,7 @@ def _unsure(code: str) -> dict[str, Any]:
     return {
         "requirements": [
             {
-                "requirement": _CONFIRM,
+                "requirement": _UNAVAILABLE,
                 "verdict": "unsure",
                 "sql_fragment": None,
                 "column": None,
