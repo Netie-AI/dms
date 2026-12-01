@@ -100,9 +100,8 @@ _VERDICT_ALIASES = {
     "partially_honoured": "not_honored",
     "partial": "not_honored",
 }
-#: How much of an unreadable reply the failure record keeps, head and tail.
-_RAW_HEAD = 600
-_RAW_TAIL = 200
+#: A verdict word the failure record may name. Anything else is ``<other>``.
+_VERDICT_WORD = frozenset("abcdefghijklmnopqrstuvwxyz_- ")
 API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
 API_KEY_PREFIX = "ov_"
 URL_ENV = "OPENVAULT_URL"
@@ -804,11 +803,13 @@ def _unsure(code: str, *, why: str | None = None) -> dict[str, Any]:
 
 
 def _record_unparseable(payload: Any, why: str) -> None:
-    """JUDGE-PARSE-01: keep what the judge sent when it could not be read.
+    """JUDGE-PARSE-01: keep the shape of a judge reply that could not be read.
 
     One line in the pipeline failure JSONL: which check failed, the finish
     reason (``length`` is a reply cut off at its token cap), and the reply's
-    head and tail. Never raises: a record that cannot be written changes nothing.
+    shape with no text from it. A reply can echo sample rows or cited literals,
+    so no value is written: only lengths, the first and last character, brace
+    and fence counts, key names, value types and verdict words. Never raises.
     """
     from dms_executor.reconfirm import pipeline_failure_jsonl_path
 
@@ -819,21 +820,74 @@ def _record_unparseable(payload: Any, why: str) -> None:
         if isinstance(choices, list) and choices and isinstance(choices[0], dict):
             finish = str(choices[0].get("finish_reason") or "")
             content = (choices[0].get("message") or {}).get("content")
-        text = content if isinstance(content, str) else json.dumps(content, default=str)
-        record = {
+        record: dict[str, Any] = {
             "stage": "judge_unparseable",
             "why": why,
             "finish_reason": finish,
-            "chars": len(text),
-            "head": text[:_RAW_HEAD],
-            "tail": text[-_RAW_TAIL:] if len(text) > _RAW_HEAD else "",
         }
+        record.update(_reply_shape(content))
         path = pipeline_failure_jsonl_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, sort_keys=True) + "\n")
     except Exception:
         return
+
+
+def _reply_shape(content: Any) -> dict[str, Any]:
+    """What a reply looked like, without one value from it."""
+    shape: dict[str, Any] = {"content_type": type(content).__name__}
+    text = content if isinstance(content, str) else ""
+    if isinstance(content, list):
+        text = "".join(
+            str(part.get("text") or "") for part in content if isinstance(part, dict)
+        )
+    if text or isinstance(content, str):
+        body = text.strip()
+        shape.update(
+            {
+                "chars": len(text),
+                "first_char": body[:1],
+                "last_char": body[-1:],
+                "fences": text.count(_FENCE),
+                "open_braces": text.count("{"),
+                "close_braces": text.count("}"),
+            }
+        )
+    data: Any = content if isinstance(content, dict) else None
+    if data is None and text:
+        try:
+            data = _loads_reply(text)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            data = None
+    if isinstance(data, list):
+        shape["top"] = "list"
+        items: list[Any] = data
+    elif isinstance(data, dict):
+        shape["top"] = "object"
+        shape["keys"] = sorted(str(k)[:40] for k in data)[:20]
+        raw = data.get("requirements")
+        shape["requirements_type"] = type(raw).__name__
+        items = raw if isinstance(raw, list) else []
+    else:
+        return shape
+    types: dict[str, set[str]] = {}
+    verdicts: list[str] = []
+    for item in items[:20]:
+        if not isinstance(item, dict):
+            types.setdefault("<item>", set()).add(type(item).__name__)
+            continue
+        for key, value in item.items():
+            types.setdefault(str(key)[:40], set()).add(type(value).__name__)
+        word = item.get("verdict")
+        if isinstance(word, str) and len(word) <= 24 and set(word.lower()) <= _VERDICT_WORD:
+            verdicts.append(word)
+        else:
+            verdicts.append("<missing>" if word is None else "<other>")
+    shape["items"] = len(items)
+    shape["item_types"] = {k: sorted(v) for k, v in sorted(types.items())}
+    shape["verdicts"] = verdicts
+    return shape
 
 
 def _probe_literals(

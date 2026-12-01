@@ -300,6 +300,7 @@ def test_a_missing_verdict_or_a_cut_reply_never_serves(
     if reason == "judge_unparseable":
         assert "could not run the answer check" in str(env.get("text") or "")
         assert records and records[0]["why"], (name, records)
+        assert "SKUs in stock" not in json.dumps(records), (name, records)
     else:
         assert not records, (name, records)
 
@@ -312,4 +313,23 @@ def test_a_cut_off_reply_is_recorded_with_its_finish_reason(
     (record,) = [r for r in _records(tmp_path) if r.get("stage") == "judge_unparseable"]
     assert record["finish_reason"] == "length"
     assert record["why"] == "not_json"
-    assert record["head"] == _OBJ[: len(_OBJ) // 2]
+    # The shape of the cut, and no text from the reply: it can echo customer values.
+    cut = _OBJ[: len(_OBJ) // 2]
+    assert record["chars"] == len(cut)
+    assert record["first_char"] == "{"
+    assert record["open_braces"] > record["close_braces"]
+    assert "count each SKU once" not in json.dumps(record)
+
+
+def test_a_readable_object_with_a_missing_verdict_is_recorded_by_shape_only(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    reply, _reason = UNREADABLE["verdict_missing"]
+    _ask(monkeypatch, tmp_path, lambda: json.loads(json.dumps(reply)))
+    (record,) = [r for r in _records(tmp_path) if r.get("stage") == "judge_unparseable"]
+    assert record["why"] == "verdict_missing_or_unknown"
+    assert record["top"] == "object" and record["items"] == 2
+    assert record["verdicts"] == ["honored", "<missing>"]
+    assert record["item_types"]["requirement"] == ["str"]
+    blob = json.dumps(record)
+    assert "only SKUs in stock" not in blob and "count each SKU once" not in blob
