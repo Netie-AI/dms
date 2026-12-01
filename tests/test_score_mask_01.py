@@ -1110,7 +1110,9 @@ def test_ab_offline_counts_unchanged(
     keys = ("ok", "layer", "abstain", "wrong", "oracle_error")
     exact_counts = [exact[key] for key in keys]
     gen_counts = [gen[key] for key in keys]
-    assert exact_counts == [0, 23, 29, 0, 0]
+    # GOLD-LEAK-01: was [0, 23, 29, 0, 0] while seven graded ids served from the
+    # scoring fixture's oracle SQL.
+    assert exact_counts == [0, 16, 36, 0, 0]
     assert gen_counts == [0, 26, 11, 15, 0]
     assert exact["n"] == 52
     assert gen["n"] == 52

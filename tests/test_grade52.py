@@ -440,9 +440,12 @@ def test_grade52_stub_exec_main() -> None:
         "refusal_wrong=0 empty_gold=0 gold_broken=0 mode=stub-exec"
     )
     assert "not a score" not in line
+    # GOLD-LEAK-01: the seven pack-gold ids no longer serve L1 from the
+    # scoring fixture's oracle SQL. On this stub they compile from the in-code
+    # ontology instead (was L1=23 compile=20). Rule-served stays 43.
     assert paths_line(path_counts(report["cases"])) == (
-        "paths correct ai=0 rule=43 L1=23 compile=20 unattributed=0 "
-        "served ai=0 rule=43 L1=23 compile=20 unattributed=0 "
+        "paths correct ai=0 rule=43 L1=16 compile=27 unattributed=0 "
+        "served ai=0 rule=43 L1=16 compile=27 unattributed=0 "
         "stamp_contradiction=0"
     )
     without = report["without_pack_gold_served"]
@@ -463,15 +466,14 @@ def test_grade52_copy_only_main() -> None:
 
     The fixture is a POST /v1/chat/ask capture with the pack directory
     hidden, which is what the image contains. The seven ids that abstain
-    here are SCORE_PACK_EXACT_IDS plus the two ops mirrors. A full-tree
+    here are grade52.SCORE_PACK_EXACT_IDS plus the two ops mirrors. A full-tree
     tally is not this score.
     """
     import grade52
 
     grade52._bootstrap()
-    from dms_executor.demo_pack import SCORE_PACK_EXACT_IDS
-
-    dropped = set(SCORE_PACK_EXACT_IDS) | {
+    # GOLD-LEAK-01: the score ids live next to the scorer, not in demo_pack.
+    dropped = set(grade52.SCORE_PACK_EXACT_IDS) | {
         "ops_sku_count",
         "ops_sku_count_by_category",
     }

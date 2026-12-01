@@ -1,9 +1,10 @@
-"""PROVE-CURATED-DIAG-01: score-pack exact ids are an allowlist.
+"""PROVE-CURATED-DIAG-01, rewritten for GOLD-LEAK-01.
 
-On main the lookup set is the ten base metrics and cq_sku_count misses.
-Climb rise and synonym rows stay off the allowlist. The product-lane
-contract phrases stay off it too. Not a grant change. Not a verified-query
-seed. Not COMPLETE.
+The pack lookup set is the ten in-code base metrics and nothing else. The
+five ids the score-pack allowlist used to serve from the fixture's oracle
+SQL now miss the lookup like every other non-base phrase. Climb rise,
+synonym, refuse and abstain rows miss too. Not a grant change. Not a
+verified-query seed. Not COMPLETE.
 """
 
 from __future__ import annotations
@@ -15,10 +16,7 @@ import yaml
 from dms_executor.demo_grants import DEMO_SPACE_GRANTS
 from dms_executor.demo_pack import (
     PACK_METRICS,
-    SCORE_PACK_EXACT_IDS,
-    load_score_pack_metrics,
     lookup_pack_metric,
-    score_pack_exact_metrics,
 )
 
 _FIXTURE = (
@@ -40,7 +38,15 @@ _BASE_IDS = {
     "cq_expired_items",
     "cq_cctv_wh_a",
 }
-# Climb rise / synonym ids. Not score-pack exact match.
+# Served from the fixture's oracle SQL until GOLD-LEAK-01.
+_FORMER_SCORE_IDS = {
+    "cq_sku_count",
+    "cq_sales_top3_volume",
+    "cq_sku_count_by_category",
+    "cq_supplier_ranking",
+    "trap_categoty",
+}
+# Climb rise / synonym ids. Not exact match.
 _NOT_EXACT = {
     "cq_sku_count_syn_short",
     "cq_sku_count_syn_label",
@@ -76,37 +82,30 @@ def _grants(space: str) -> set[str]:
     return set(entry[1])
 
 
-def test_cq_sku_count_exact_match_on_finance_grants() -> None:
-    case = next(row for row in _pack() if row["id"] == "cq_sku_count")
-    hit = lookup_pack_metric(str(case["question"]), grantable=_grants("finance"), dialect="duckdb")
-    assert hit is not None
-    assert hit.metric_id == "cq_sku_count"
-    assert hit.tables == ("inventory",)
-    assert "FROM inventory" in hit.sql
-
-
-def test_allowlist_is_required_for_the_hit() -> None:
-    """Empty allowlist is the main registry: cq_sku_count misses."""
-    assert "cq_sku_count" in SCORE_PACK_EXACT_IDS
-    assert load_score_pack_metrics(ids=frozenset()) == ()
-    base_only = {m.metric_id for m in PACK_METRICS}
-    assert "cq_sku_count" not in base_only
-    assert {m.metric_id for m in score_pack_exact_metrics()} == set(SCORE_PACK_EXACT_IDS)
-
-
-def test_allowlist_hits_and_rise_ids_miss() -> None:
+def test_former_score_ids_miss_the_lookup() -> None:
+    """GOLD-LEAK-01: no phrase from the scoring fixture is a pack metric."""
     by_id = {str(row["id"]): row for row in _pack()}
-    for qid in SCORE_PACK_EXACT_IDS:
+    for qid in sorted(_FORMER_SCORE_IDS | _NOT_EXACT):
         case = by_id[qid]
-        hit = lookup_pack_metric(str(case["question"]), grantable=_grants(str(case["space"])),
-            dialect="duckdb")
-        assert hit is not None, qid
-        assert hit.metric_id == qid
-    for qid in _NOT_EXACT:
-        case = by_id[qid]
-        hit = lookup_pack_metric(str(case["question"]), grantable=_grants(str(case["space"])),
-            dialect="duckdb")
+        hit = lookup_pack_metric(
+            str(case["question"]), grantable=_grants(str(case["space"])), dialect="duckdb"
+        )
         assert hit is None, qid
+
+
+def test_demo_pack_names_no_score_ids() -> None:
+    import dms_executor.demo_pack as demo_pack
+
+    for name in (
+        "SCORE_PACK_EXACT_IDS",
+        "SCORE_PACK_EXACT_METRICS",
+        "load_score_pack_metrics",
+        "score_pack_exact_metrics",
+        "curated_l0_question_norms",
+        "is_curated_l0_without_pack_metric",
+        "curated_pack_metric_miss",
+    ):
+        assert not hasattr(demo_pack, name), name
 
 
 def test_refuse_and_abstain_stay_misses() -> None:
@@ -124,4 +123,4 @@ def test_refuse_and_abstain_stay_misses() -> None:
 
 def test_pack_metrics_stay_the_climb_snapshot() -> None:
     assert {m.metric_id for m in PACK_METRICS} == _BASE_IDS
-    assert "cq_sku_count_syn_short" not in {m.metric_id for m in score_pack_exact_metrics()}
+    assert not _FORMER_SCORE_IDS & {m.metric_id for m in PACK_METRICS}

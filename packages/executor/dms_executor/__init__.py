@@ -14,7 +14,6 @@ from typing import Any, Literal
 from uuid import uuid4
 
 from cortex_client import CortexClient
-from cortex_client.compute import insights_budget_stop
 from cortex_client.models import AskRequest, AskResponse, LedgerAppendRequest
 from cortex_contract.execution import PoolSpec, SubmitRequest
 from dms_core.ask import AskServiceError, ExecutedTrace, GroundingRefused
@@ -36,6 +35,9 @@ from dms_executor.acl import (
     resolve_session_acl,
 )
 from dms_executor.ao_compile import ao_compile_resilient, compile_source, space_compile_tables
+from dms_executor.auto_onto import after_landing as auto_onto_after_landing
+from dms_executor.auto_onto import job as auto_onto_job
+from dms_executor.auto_onto import latest_job as auto_onto_latest_job
 from dms_executor.batch_ingest import ingest_batch
 from dms_executor.bronze import (
     IngestReceipt,
@@ -146,10 +148,8 @@ from dms_executor.demo_grants import (
     is_demo_space,
 )
 from dms_executor.demo_pack import (
-    curated_pack_metric_miss,
     curated_pack_present,  # noqa: F401 - re-exported; files-on-disk check
     curated_pack_status,  # noqa: F401 - re-exported; wiring health reads it
-    is_curated_l0_without_pack_metric,
     is_uncertified_paraphrase,
     maybe_pack_ask,
     maybe_uncertified_refuse_ask,
@@ -236,6 +236,15 @@ from dms_executor.manifest import (
     classify_submit_error,
     match_service_bearer,
     should_rement,
+)
+from dms_executor.ml_studio import (  # noqa: F401 - re-exported
+    RunBusy as MlRunBusy,
+)
+from dms_executor.ml_studio import (
+    read_run as ml_read_run,  # noqa: F401 - re-exported
+)
+from dms_executor.ml_studio import (
+    start_run as ml_start_run,  # noqa: F401 - re-exported
 )
 from dms_executor.name_echo import (
     begin_grant_turn,
@@ -1048,6 +1057,11 @@ class Executor:
         deadline = time.monotonic() + ask_budget_s
         note_deadline(deadline)
         deadline_tokens = bind_ask_deadline(deadline)
+        # DMS-OV-WAIT-01: every OpenVault call in this ask waits inside it.
+        from dms_core.ov_chat import bind_deadline as bind_ov_deadline
+        from dms_core.ov_chat import reset_deadline as reset_ov_deadline
+
+        ov_deadline_token = bind_ov_deadline(deadline)
         own_control = current_ask_control() is None
         control_token: Any = None
         ctrl = current_ask_control()
@@ -1298,6 +1312,7 @@ class Executor:
                 reset_ask_control(control_token)
             reset_ask_parse(parse_token)
             reset_ask_deadline(deadline_tokens)
+            reset_ov_deadline(ov_deadline_token)
             release_clock(clock_token)
 
     def _live_ask(
@@ -1636,19 +1651,13 @@ class Executor:
                 return refuse_env
 
         if ladder == "exact":
-            # Curated l0 phrase missing from PACK_METRICS is step 1, not a
-            # later-lane abstain. Other exact misses stay a plain path miss.
-            if is_demo_space(space_id) and is_curated_l0_without_pack_metric(question):
-                env = curated_pack_metric_miss(
-                    question, space_id=space_id, session_id=session_id
-                )
-            else:
-                env = path_miss_envelope(
-                    question,
-                    "exact-match miss: not a certified VQ/pack hit",
-                    space_id=space_id,
-                    session_id=session_id,
-                )
+            # GOLD-LEAK-01: no branch keyed on the scoring fixture's questions.
+            env = path_miss_envelope(
+                question,
+                "exact-match miss: not a certified VQ/pack hit",
+                space_id=space_id,
+                session_id=session_id,
+            )
             self._store_turn(session_id, space_id, env)
             return env
 
@@ -1685,7 +1694,6 @@ class Executor:
                 grounded_tables=requested,
             )
 
-        asked = question
         question = with_grounded_scope(question, tables)
         # dms#284: an ungranted sheet refuses before any model call. The
         # phrase lane only names the sheet server's table. The grant is
@@ -1837,22 +1845,8 @@ class Executor:
                 ),
             )
             if gen_env is not None:
-                # cq_sku_count is not in PACK_METRICS. A generic GEN-01 abstain
-                # hides that exact-match / pack-metric miss. A confident
-                # generative answer is left as-is. None still reaches Cortex ask.
-                # A budget stop keeps its named reason (insights_timeout:<leg>).
-                if (
-                    gen_env.get("abstained")
-                    and not insights_budget_stop(gen_env)
-                    and is_demo_space(space_id)
-                    and is_curated_l0_without_pack_metric(asked)
-                ):
-                    kept_loop = gen_env.get("loop")
-                    gen_env = curated_pack_metric_miss(
-                        asked, space_id=space_id, session_id=session_id
-                    )
-                    if kept_loop:
-                        gen_env["loop"] = kept_loop
+                # GOLD-LEAK-01: the generative envelope stands as returned. No
+                # rewrite keyed on the scoring fixture's questions.
                 env = attach_cascade(gen_env, cascade)
                 self._store_turn(session_id, space_id, env)
                 return env
@@ -2054,6 +2048,29 @@ class Executor:
                     env = attach_cascade(repaired, cascade)
                     self._store_turn(session_id, space_id, env)
                     return env
+            if join_why:
+                env = path_miss_envelope(
+                    question,
+                    join_why,
+                    space_id=space_id,
+                    session_id=session_id,
+                    sql=sql_used,
+                )
+                self._store_turn(session_id, space_id, env)
+                return env
+        elif sql_used and not getattr(resp, "abstained", False):
+            # CONNECT-ASK-03: no ontology is zero verified links, not no rule.
+            # With DMS_ONTO_FROM_DATA=1 this guard has no Space ontology
+            # either, so a non-demo Space fails closed here.
+            from dms_executor.generative_ask import no_ontology_join_reason
+
+            join_why = no_ontology_join_reason(
+                sql_used,
+                space_id=space_id,
+                warehouse=self._warehouse or warehouse_path(),
+                grantable=readable,
+                dialect=SERVING_DIALECT,
+            )
             if join_why:
                 env = path_miss_envelope(
                     question,
@@ -3179,6 +3196,9 @@ __all__ = [
     "fde_advise",
     "fde_measure_facts",
     "propose_space_ontology",
+    "auto_onto_after_landing",
+    "auto_onto_job",
+    "auto_onto_latest_job",
     "space_compile_tables",
     "connect_serving",
     "warehouse_path",
@@ -3216,6 +3236,9 @@ __all__ = [
     "create_app_publish_run",
     "create_app_query_run",
     "create_app_read_run",
+    "MlRunBusy",
+    "ml_read_run",
+    "ml_start_run",
     "create_context_enabled",
     "create_context_list",
     "create_context_save_chat",
