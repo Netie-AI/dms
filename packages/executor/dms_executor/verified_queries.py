@@ -541,6 +541,13 @@ def _rank_examples(
     return [rows[index] for _score, index in ranked]
 
 
+def _learn(rows: list[dict[str, Any]], db: Path, dialect: str | None) -> list[dict[str, Any]]:
+    """FEEDBACK-LEARN-01 eval exclusion and EXPLAIN quarantine. Flag off: rows."""
+    from dms_executor.feedback_learn import learn_filter
+
+    return learn_filter(rows, warehouse=db, dialect=dialect)
+
+
 def _example_ok(row: dict[str, Any], allowed: set[str], dialect: str | None) -> bool:
     if row.get("revoked_at"):
         return False
@@ -611,11 +618,15 @@ def retrieve_verified_examples(
         sid = scope_key(space_id)
         db = warehouse or warehouse_path()
         allowed = grantable if grantable is not None else _grantable(space_id, db)
-        rows = [
-            row
-            for row in _rows_for_space(db, sid, seed=seed)
-            if _example_ok(row, allowed, dialect)
-        ]
+        rows = _learn(
+            [
+                row
+                for row in _rows_for_space(db, sid, seed=seed)
+                if _example_ok(row, allowed, dialect)
+            ],
+            db,
+            dialect,
+        )
         if feedback_only:
             rows = [row for row in rows if row.get("provenance") in _FEEDBACK_PROVENANCE]
     except Exception as exc:
@@ -903,7 +914,7 @@ def lookup_verified_query(
     match = next(
         (
             row
-            for row in _rows_for_space(db, sid)
+            for row in _learn(_rows_for_space(db, sid), db, dialect)
             if _replayable(row) and _hit(question, row)
         ),
         None,

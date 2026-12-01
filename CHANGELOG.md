@@ -21,6 +21,14 @@ Append-only. Never edited, only added to. Newest first.
 - **Wait cap.** The `X-OpenVault-Max-Wait-S` header never exceeds 120 s (OpenVault's own clamp), and one send never runs past the caller's deadline plus the upstream budget. `ai_floor_direct` now needs an `ov_` key, as every other call site does.
 - **Tests.** `tests/test_ov_wait_01.py`. No flag. Stub 52 not run. Not PASS.
 
+## 2026-12-01 - FEEDBACK-LEARN-01: eval questions never see their own saved example; a broken example is quarantined (dms#652)
+
+- **Change.** `DMS_FEEDBACK_LEARN=1` (digit 1 only, default off) adds two guards where the verified-question store hands rows to an ask (few-shot retrieval and exact replay, `verified_queries._learn`). The store already keeps SQL, never a result, and every replay is executed live; a test now pins that the served rows are the fresh submit rows.
+- **Eval exclusion.** `DMS_EVAL_QUESTION_HASHES_FILE` names a file of sha256 hashes of eval-pack questions (normalized as the store normalizes). A stored example whose own question is in the pack is neither replayed nor shown as an example. Named but unreadable, empty or malformed fails closed: no stored example is used. The match is on the stored question, not the asked one, so it is not a word rule.
+- **Report.** `scripts/feedback_leakage_report.py --pack <yaml> --warehouse <lake> --write-hashes <file> --out <json>` lists, per pack question, what the store would hand the ask with leakage on and off, and writes the hashes file the scored run uses. Calls no model.
+- **Quarantine.** A stored example whose SQL no longer passes EXPLAIN on the Space's DuckDB lake is recorded in `main._verified_quarantine` (asset, reason `explain_failed`, the error line) and never used. Other dialects are kept as today.
+- **Not yet.** "Fix it" as a definition proposal waits on the feedback buttons (UX-FEEDBACK-01, dms#604). The model-scored on/off run needs the live stack. Style memory is DECK-STYLE-01.
+
 ## 2026-12-02 - ASKBACK-PICK-01: every ask-back reading is a button, and only the picked reading's stored SQL runs (dms#654 P8)
 
 - **Change.** `DMS_ASKBACK_PICK=1` (digit 1 only, default off; needs `DMS_ASKBACK_SPECIFIC=1`) turns the specific ask-back into one clarify card: up to 3 probed readings, each with `reading_id`, `label`, `row_count` and up to 3 `preview_rows`. Each reading's SQL is kept server side under the clarify id with a sha256. `POST /v1/chat/clarify/pick` with `{clarify_id, reading_id}` runs that SQL through `validated_sql_reason` and the compiled-SQL check (the same path a reconfirm Yes takes); `{clarify_id, text}` re-enters the ask path as one new question. The client never sends SQL: extra fields are ignored. The pick card is the only confirm (no reconfirm Yes/No on top). Flag off: unchanged, reading 0 is still the only reading Yes can run.
