@@ -5,8 +5,11 @@ DMS users. Okta and Google Workspace can use the same URL and the same bearer.
 They are ordinary SCIM clients. There is no per-company rule in the product.
 
 `DMS_SCIM` must be the digit `1` on the DMS API. Any other value, including
-`true` or a padded ` 1 `, leaves `/scim/v2` unmounted. The Studio panel also
-needs `DMS_GOV_CONSOLE=1`, because it sits inside the governance console.
+`true` or a padded ` 1 `, leaves `/scim/v2` unmounted. `DMS_SCIM=1` also needs
+`DMS_SSO=1`: without it the API refuses to start with `scim_requires_sso`. The
+admin routes (token, maps, audit) answer only a signed-in manager. The service
+bearer gets 403 `scim_admin_requires_signin`. The Studio panel also needs
+`DMS_GOV_CONSOLE=1`, because it sits inside the governance console.
 
 ## 1. Enterprise application
 

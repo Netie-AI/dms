@@ -4,7 +4,14 @@ from dms_api.app import create_app
 from dms_api.settings import get_settings
 from fastapi.testclient import TestClient
 
-_FLAGS = ("DMS_READY_GUIDE", "DMS_SIGN", "DMS_INSIGHT_PROOF", "DMS_GOV_CONSOLE", "DMS_ACTIONS")
+_FLAGS = (
+    "DMS_READY_GUIDE",
+    "DMS_SIGN",
+    "DMS_INSIGHT_PROOF",
+    "DMS_GOV_CONSOLE",
+    "DMS_ACTIONS",
+    "DMS_SCIM",
+)
 
 
 def _body(monkeypatch, **env: str) -> dict[str, bool]:
@@ -30,6 +37,7 @@ def test_features_default_off(monkeypatch) -> None:
         "insight_proof": False,
         "gov_console": False,
         "actions": False,
+        "scim": False,
     }
 
 
@@ -47,6 +55,7 @@ def test_features_reject_words(monkeypatch) -> None:
         "insight_proof": False,
         "gov_console": False,
         "actions": False,
+        "scim": False,
     }
 
 
@@ -64,4 +73,15 @@ def test_features_digit_one(monkeypatch) -> None:
         "insight_proof": True,
         "gov_console": True,
         "actions": True,
+        "scim": False,
     }
+
+
+def test_features_scim_is_the_digit_one(monkeypatch) -> None:
+    # DMS_SCIM=1 needs DMS_SSO=1 to start, and with SSO on /v1/features needs
+    # a session, so the flag read is checked on the handler itself.
+    from dms_api.routes.features import read_features
+
+    for raw, expected in (("1", True), ("true", False), (" 1 ", False), ("0", False)):
+        monkeypatch.setenv("DMS_SCIM", raw)
+        assert read_features()["scim"] is expected

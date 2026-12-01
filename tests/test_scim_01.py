@@ -17,6 +17,7 @@ from dms_api.scim_vault import OpenVaultScim, set_vault
 from dms_api.settings import get_settings
 from dms_core.governance.store import get_store as gov_store
 from dms_core.governance.store import reset_store as reset_gov
+from dms_core.scim import ScimRequiresSso
 from dms_core.scim.store import get_store, reset_store, set_rate_limit_for_tests
 from fastapi.testclient import TestClient
 
@@ -26,6 +27,8 @@ USER = "urn:ietf:params:scim:schemas:core:2.0:User"
 ENTERPRISE = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User"
 PATCH = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 PASSWORD = "correct-horse-12"
+MANAGER = "scim-manager@example.com"
+SERVICE = "scim-01-service-bearer"
 SECRET = "super-secret-value"
 
 
@@ -73,15 +76,23 @@ def _allow_gate(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _client(
-    monkeypatch: pytest.MonkeyPatch, *, scim: str = "1", sso: str | None = None
+    monkeypatch: pytest.MonkeyPatch, *, scim: str = "1", sso: str = "1", signed_in: bool = True
 ) -> TestClient:
+    """SCIM on needs SSO on. By default a provisioned admin is signed in and its
+    session bearer is the client's default Authorization header. An explicit
+    header on a request (the SCIM bearer in ``_scim``) replaces it."""
     monkeypatch.setenv("DMS_SCIM", scim)
-    if sso is None:
-        monkeypatch.delenv("DMS_SSO", raising=False)
-    else:
-        monkeypatch.setenv("DMS_SSO", sso)
+    monkeypatch.setenv("DMS_SSO", sso)
     _allow_gate(monkeypatch)
-    return TestClient(create_app())
+    client = TestClient(create_app())
+    if signed_in:
+        tenant = get_settings().dms_tenant_id
+        provision_tenant(tenant, "company")
+        provision_user(email=MANAGER, password=PASSWORD, role="admin", tenant_id=tenant)
+        res = client.post("/v1/auth/login", json={"email": MANAGER, "password": PASSWORD})
+        assert res.status_code == 200, res.text
+        client.headers["Authorization"] = f"Bearer {res.json()['token']}"
+    return client
 
 
 def _issue(client: TestClient, headers: dict[str, str] | None = None) -> str:
@@ -727,3 +738,52 @@ def test_audit_redacts_a_bearer_shaped_detail(monkeypatch: pytest.MonkeyPatch) -
     details = [row.detail for row in get_store().audits(tenant)]
     assert "redacted" in details
     assert token not in "".join(details)
+
+
+def test_scim_without_sso_refuses_to_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DMS_SCIM", "1")
+    for raw in (None, "0", "true"):
+        if raw is None:
+            monkeypatch.delenv("DMS_SSO", raising=False)
+        else:
+            monkeypatch.setenv("DMS_SSO", raw)
+        with pytest.raises(ScimRequiresSso) as caught:
+            create_app()
+        message = str(caught.value)
+        assert message.startswith("scim_requires_sso")
+        assert "DMS_SCIM" in message
+        assert "DMS_SSO" in message
+        assert caught.value.code == "scim_requires_sso"
+    assert get_store()._tokens == {}
+
+
+def test_admin_routes_need_a_signed_in_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _client(monkeypatch, signed_in=False)
+    tenant = get_settings().dms_tenant_id
+    no_session = client.post("/v1/scim/admin/token")
+    assert no_session.status_code == 401
+    assert no_session.json()["detail"]["code"] == "auth_required"
+    # The service bearer is the deployment actor, not a person. It reaches the
+    # route, which refuses before any token is made or any map is saved.
+    monkeypatch.setenv("DMS_OV_SERVICE_TOKEN", SERVICE)
+    service = _auth(SERVICE)
+    body = {
+        "kind": "department",
+        "source": "Finance",
+        "directory_role": "analyst",
+        "gov_role": "member",
+        "priority": 10,
+        "spaces": [FINANCE],
+        "daily_tokens": 1000,
+    }
+    for res in (
+        client.post("/v1/scim/admin/token", headers=service),
+        client.get("/v1/scim/admin/token", headers=service),
+        client.put("/v1/scim/admin/maps", headers=service, json=body),
+    ):
+        assert res.status_code == 403, res.text
+        assert res.json()["detail"]["code"] == "scim_admin_requires_signin"
+        assert SERVICE not in res.text
+    assert get_store()._tokens == {}
+    assert get_store().token_status(tenant) is None
+    assert client.get("/v1/scim/admin/maps", headers=service).status_code == 403

@@ -42,4 +42,10 @@ describe("directory sync panel", () => {
     const src = readFileSync(new URL("./GovConsole.tsx", import.meta.url), "utf8");
     expect(src).toContain("<DirectorySync />");
   });
+
+  it("does not probe the admin route while the scim feature is off", () => {
+    const src = readFileSync(new URL("./DirectorySync.tsx", import.meta.url), "utf8");
+    expect(src).toContain('useFeature("scim")');
+    expect(src).toMatch(/if \(!scimOn\) return;\s*load\(\);/);
+  });
 });

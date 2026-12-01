@@ -18,6 +18,12 @@ Append-only. Never edited, only added to. Newest first.
 - **CI.** Every PR runs the recorded offline slice and uploads `generality.json` and `generality.md`. The full packs are a `workflow_dispatch` job with a hard budget cap. `DMS_GENERALITY` defaults off. The slice is not a DMS measurement. Not PASS.
 
 
+## 2026-12-01 - SCIM-01: SCIM needs SSO, and only a signed-in manager holds the bearer
+
+- **Start.** `DMS_SCIM=1` with `DMS_SSO` not the digit 1 refuses to start with `scim_requires_sso`, naming both variables. SCIM provisions SSO users and has no meaning without SSO.
+- **Admin.** `/v1/scim/admin/*` (token issue and status, maps, audit, users) refuses any caller that is not a signed-in person with 403 `scim_admin_requires_signin`. Before this, with SSO off every caller was the deployment actor (role steward, a manager), and with SSO on the service bearer was too, so either could rotate and read the directory bearer.
+- **Features.** `GET /v1/features` has `scim`. The Directory sync panel does not call `/v1/scim/admin/maps` while it is false.
+- **Tests.** `tests/test_scim_01.py` signs in an admin by default. New: SCIM without SSO refuses to start; no session is 401; the service bearer gets 403 on token issue, token status, and map save, and no token is stored. Flag-off routes are unchanged.
 
 ## 2026-12-01 - ANSWER-NUMBER-TEXT-01: a served answer reads 166061, not 166061.0
 

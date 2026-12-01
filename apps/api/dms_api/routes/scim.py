@@ -649,6 +649,17 @@ def _manager(settings: Settings) -> tuple[Any, str]:
     from dms_api.auth_sso import bound_tenant_id
     from dms_api.gov_guard import current_subject, is_manager
 
+    subject = current_subject(settings)
+    if subject.kind != "user":
+        # The deployment actor (service bearer, no session) never issues,
+        # reads, or maps the directory bearer. A person must sign in.
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "scim_admin_requires_signin",
+                "message": "Sign in as a manager to manage directory sync.",
+            },
+        )
     if not is_manager(settings):
         raise HTTPException(
             status_code=403,
@@ -657,7 +668,7 @@ def _manager(settings: Settings) -> tuple[Any, str]:
                 "message": "Directory sync is for managers.",
             },
         )
-    return current_subject(settings), bound_tenant_id(settings.dms_tenant_id)
+    return subject, bound_tenant_id(settings.dms_tenant_id)
 
 
 def _map_out(row: MapRule) -> dict[str, Any]:

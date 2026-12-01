@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useFeature } from "@/lib/features";
 
 export type DirectoryMap = {
   id: string;
@@ -174,9 +175,13 @@ export function DirectorySync() {
       .catch(() => setMaps(null));
   };
 
+  // Flag off, /v1/scim/admin is not mounted. GET /v1/features is the only read.
+  const scimOn = useFeature("scim");
+
   useEffect(() => {
+    if (!scimOn) return;
     load();
-  }, []);
+  }, [scimOn]);
 
   if (!maps) return null;
 

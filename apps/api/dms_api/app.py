@@ -14,6 +14,7 @@ from dms_core.control_plane.ask_audit import (
     PostgresAskAuditStore,
 )
 from dms_core.governance import enabled as gov_enabled
+from dms_core.scim import ScimRequiresSso
 from dms_core.scim import enabled as scim_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from dms_core.skills.flag import enabled as skills_enabled
@@ -201,6 +202,10 @@ def create_app() -> FastAPI:
     from dms_core.harness_sec import install_redaction
 
     install_redaction()
+    # SCIM-01. SCIM provisions SSO users. On without SSO, refuse to start
+    # rather than serve a directory API that no signed-in manager controls.
+    if scim_enabled() and not sso_enabled():
+        raise ScimRequiresSso()
     settings = get_settings()
     app = FastAPI(
         title="DMS API",
