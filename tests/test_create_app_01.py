@@ -526,7 +526,7 @@ def test_generate_judges_repairs_and_shows_live_cost(
     assert "max_usd" not in body
     assert "hard_stop" not in body
     assert "studio.create_app" in seen
-    assert stub.bodies[0]["role"] == "create"
+    assert stub.bodies[0]["role"] == "reason"
     sent = json.dumps(stub.bodies)
     assert CANARY not in sent
     assert "payroll" not in sent or "dropped" in sent

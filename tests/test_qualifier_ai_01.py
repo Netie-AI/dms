@@ -232,7 +232,7 @@ def test_request_sends_role_hint_and_schema_and_no_model_id(tmp_path: Path) -> N
         sample_rows=[{"maximum_points": 30}],
         notes=["unhonored_qualifier:named_filter=Max"],
     )
-    assert body["role"] == "sql_verify"
+    assert body["role"] == "reason"
     blob = json.dumps(body)
     for banned in _BANNED:
         assert f'"{banned}"' not in blob
@@ -269,7 +269,7 @@ def test_maximum_hint_serves_when_the_verifier_says_honored(
     assert out["action"] == "serve"
     assert out["sql"] == _MAX_SQL
     assert "MAX(points)" in out["sql"]
-    assert seen[0]["role"] == "sql_verify"
+    assert seen[0]["role"] == "reason"
     user = json.loads(seen[0]["messages"][1]["content"])
     assert user["hint"] == _HINT
     assert "constructors" in json.dumps(user["schema"])
@@ -481,7 +481,7 @@ def test_flag_on_no_key_and_no_notes_reconfirms(monkeypatch: pytest.MonkeyPatch)
     assert candidate_notes(asked, sql, warehouse=None, grantable=set()) == []
     seen = _no_key(monkeypatch)
     out = review_candidate(asked, sql, warehouse=None, grantable=set(), served_route="model")
-    assert seen == ["sql_verify"]
+    assert seen == ["reason"]
     _assert_typed_reconfirm(out)
 
 
@@ -496,7 +496,7 @@ def test_flag_on_no_key_with_notes_reconfirms(
     assert candidate_notes(asked, sql, warehouse=db, grantable=_grants())
     seen = _no_key(monkeypatch)
     out = review_candidate(asked, sql, warehouse=db, grantable=_grants(), served_route="model")
-    assert seen == ["sql_verify"]
+    assert seen == ["reason"]
     _assert_typed_reconfirm(out)
 
 
