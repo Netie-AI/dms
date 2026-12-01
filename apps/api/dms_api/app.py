@@ -47,6 +47,7 @@ from dms_api.routes import (
     ontology,
     ping,
     pipelines,
+    profile,
     ready,
     runs,
     semantic_import,
@@ -298,6 +299,8 @@ def create_app() -> FastAPI:
         app.include_router(space_bench.router)
     if catalog.enabled():
         app.include_router(catalog.router)
+    if profile.enabled():
+        app.include_router(profile.router)
     if sign_enabled():
         from dms_api.routes import sign as sign_routes
 
