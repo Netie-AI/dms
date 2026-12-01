@@ -19,6 +19,13 @@ Append-only. Never edited, only added to. Newest first.
 - **Hook.** New modules `loop_call.py` (one typed OpenVault call, shared by the loop steps), `ask_intent.py`, `ask_loop.py` (`loop_turn`, the single call site in `Executor.live_ask`, wraps the live ask). `_is_predictive` and `_forecast_history_pad` consult the verdict first; no new word-rule site.
 - **Tests.** `tests/test_forecast_intent_01.py` with a fake OpenVault: the regexes are replaced by raising stubs and never run when a verdict exists; the forecast reply, the ungranted refusal and the history path (rows served from AI SQL) are asserted on the envelope text and rows, including through `POST /v1/chat/ask`. Flag off sends nothing.
 
+## 2026-12-01 - JUDGE-FIXED-SQL-01: the verifier's corrected SQL runs without a second generate call
+
+- **Bug.** Live on the laptop stack, "Which SKU had the highest outbound cost?" took 90 s and was not served. Claude, as verifier, found the SQL dropped tied SKUs and wrote the fix, but DMS ignored it and asked the generator for new SQL: a second 30 to 60 s call that ran past the deadline. The buyer got their own question back as the "closest answerable question".
+- **Fix.** The verifier returns `fixed_sql`, the complete corrected SELECT. DMS tries it first. It passes the same structural and grant checks as any candidate, then a second verdict, before it runs. The generator repair runs only when the verifier gave no fix, or when its fix fails those checks.
+- **Tests.** `tests/test_judge_fixed_sql_01.py` through `_submit_validated`, asserted on the envelope: the fix is served with every tied row and no generate call; a fix that reads an ungranted table never runs; a fix the second verdict rejects is not served; no fix falls back to the generator. The first fails on the old code. The 33 existing qualifier tests pass.
+- **Live (laptop, Claude Opus via OpenVault role `reason`).** On the tie-dropping SQL the verifier wrote the fix in 9.5 s and approved it in 6.1 s; the served SQL returns every tied SKU and excludes empty SKUs.
+
 ## 2026-12-01 - ACT-03: governed actions on AmendPage, rebuilt on main 22066571 (#489)
 
 - **What.** UI only, on top of ACT-01 (#484) and ACT-02 (#488) as merged. AmendPage probes `GET /v1/amend/actions/types`; only a 200 (server `DMS_ACTIONS=1`) renders `Governed actions`: a typed propose form, an `ActionCard` per pending action (field diff, required approval reference, Decline), receipt panels, recent decisions with Propose revert (a new proposal, never an apply), current overrides. Probing and off render main's AmendPage byte for byte; an action-kind row keeps the legacy Confirm while off.
