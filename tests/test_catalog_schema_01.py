@@ -211,6 +211,43 @@ def test_index_reads_the_granted_schema_and_drops_personal_values(tmp_path: Path
         _forget_index(SPACE)
 
 
+def test_an_ingest_prewarm_does_not_displace_the_index_the_ask_built(tmp_path: Path) -> None:
+    """Ingest's ``note_serving_source`` builds with no grants; the ask builds with
+    the Space's grants. Both write the Space's one slot. When the prewarm finished
+    last, the ask's next lookup found a fingerprint it did not build, went back to
+    ``index_pending`` and sent the bare catalog with no value hints."""
+    path = _lake(tmp_path)
+    _exec(
+        path,
+        """
+        CREATE TABLE main.customers (city VARCHAR);
+        INSERT INTO main.customers VALUES ('MAINONLY');
+        CREATE TABLE bronze.customers (city VARCHAR);
+        INSERT INTO bronze.customers VALUES ('BRONZECITY');
+        """,
+    )
+    grants = {"bronze.customers"}
+    _forget_index(SPACE)
+    try:
+        assert build_space_index(path, SPACE, grants, "duckdb") == ""
+        assert read_catalog(path, None, None)[0] != read_catalog(path, grants, "duckdb")[0]
+        # The prewarm: no grants, the default catalog.
+        assert build_space_index(path, SPACE, None, None) == ""
+        schema, stamp = lookup_schema(path, grants, "duckdb", SPACE)
+        assert stamp == "", stamp
+        built = build_schema_context("customers by city", schema, grantable=grants, space_id=SPACE)
+        # The ask's own index reached the prompt: the bare catalog has no hints.
+        assert "distinct=" in built.prompt, built.prompt
+        assert "MAINONLY" not in built.prompt + str(schema)
+        # Forgetting the Space clears the slot: a prewarm may fill it again.
+        _forget_index(SPACE)
+        assert build_space_index(path, SPACE, None, None) == ""
+        _schema, stamp = lookup_schema(path, grants, "duckdb", SPACE)
+        assert stamp == "index_pending"
+    finally:
+        _forget_index(SPACE)
+
+
 def test_distinct_cap_still_holds(tmp_path: Path) -> None:
     assert INDEX_COLUMN_CAP == 500
     path = _lake(tmp_path)
