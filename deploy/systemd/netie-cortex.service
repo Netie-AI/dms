@@ -1,0 +1,21 @@
+# deploy/systemd/netie-cortex.service
+# Template. Render with deploy/systemd/render.sh; @NETIE_PREFIX@ and @NETIE_USER@ are the only placeholders.
+[Unit]
+Description=Netie Cortex engine
+After=network.target netie-openvault.service
+Wants=netie-openvault.service
+
+[Service]
+User=@NETIE_USER@
+Group=@NETIE_USER@
+ExecStart=@NETIE_PREFIX@/bin/start-cortex.sh
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/netie /var/log/netie
+
+[Install]
+WantedBy=multi-user.target
