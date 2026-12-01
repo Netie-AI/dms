@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ASKBACK-PICK-01: every ask-back reading is a button, and only the picked reading's stored SQL runs (dms#654 P8)
+
+- **Change.** `DMS_ASKBACK_PICK=1` (digit 1 only, default off; needs `DMS_ASKBACK_SPECIFIC=1`) turns the specific ask-back into one clarify card: up to 3 probed readings, each with `reading_id`, `label`, `row_count` and up to 3 `preview_rows`. Each reading's SQL is kept server side under the clarify id with a sha256. `POST /v1/chat/clarify/pick` with `{clarify_id, reading_id}` runs that SQL through `validated_sql_reason` and the compiled-SQL check (the same path a reconfirm Yes takes); `{clarify_id, text}` re-enters the ask path as one new question. The client never sends SQL: extra fields are ignored. The pick card is the only confirm (no reconfirm Yes/No on top). Flag off: unchanged, reading 0 is still the only reading Yes can run.
+- **Fixes (flag-independent).** Every clarify reading now also carries `reading_id` and `label` (the names the UI parser reads), next to `id` and `text`. A value-match clarify card is now stored, so a pick on it re-asks the picked reading instead of a 404 `clarify_unknown`.
+- **Tests.** `tests/test_askback_pick_01.py`: pick reading 2 over the route and assert the rendered text and rows; forged SQL in the body is ignored; a tampered stored reading does not run; a card picks once; free text re-asks; flag off keeps the reconfirm card; value-match pick resolves.
+
 ## 2026-12-01 - FORECAST-INTENT-01: a model intent verdict replaces the forecast word rules (dms#639)
 
 - **Bug.** `_PREDICTIVE` (demo_ask) and `_FORECAST_ASK` (envelope) are word rules. "Shipments per expected arrival month" read as a forecast because of "expected", so sp087, sp089 and sp090 abstained (172 pack at 77fcad37).

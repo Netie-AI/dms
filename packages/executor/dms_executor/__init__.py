@@ -2184,6 +2184,11 @@ class Executor:
             dialect=self.dialect or SERVING_DIALECT,
             ask=_ask,
         )
+        if picked.reading is not None:
+            return self._run_specific_reading(
+                picked.reading,
+                answer_text="The reading you picked ran.",
+            )
         if picked.ran is not None:
             return picked.ran
         if picked.envelope is not None:
@@ -2275,8 +2280,10 @@ class Executor:
             )
         return offered
 
-    def _run_specific_reading(self, pending: dict[str, Any]) -> dict[str, Any]:
-        """Yes runs the reading SQL. The asked question is what gets stored."""
+    def _run_specific_reading(
+        self, pending: dict[str, Any], *, answer_text: str | None = None
+    ) -> dict[str, Any]:
+        """Yes, or a pick, runs the reading SQL. The asked question is what gets stored."""
         from datetime import UTC, datetime
 
         from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
@@ -2350,7 +2357,7 @@ class Executor:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
             answer_id="ans_askback_specific_yes",
-            text="The confirmed reading ran.",
+            text=answer_text or "The confirmed reading ran.",
             badge="L2_VALIDATED",
             abstained=False,
             rows=rows,
