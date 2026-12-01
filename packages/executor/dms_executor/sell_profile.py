@@ -138,27 +138,24 @@ def _post_openvault(catalog: dict[str, Any]) -> Any:
     if hint in {"escalate", "reason"}:
         body["route_hint"] = hint
     timeout = _TIMEOUT_S
+    deadline: float | None = None
     slice_s = catalog.get("floor_timeout_s")
     if isinstance(slice_s, (int, float)) and not isinstance(slice_s, bool) and slice_s > 0:
         timeout = min(_TIMEOUT_S, float(slice_s))
-    import httpx
+        # A floor slice bounds the whole call: no queue wait in OpenVault
+        # (X-OpenVault-Max-Wait-S: 0) and the slice is the model's read time.
+        deadline = time.monotonic() + 1.0
+    from dms_core.ov_chat import OvCallError, post_chat
 
     try:
-        response = httpx.post(
-            url + "/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {key}",
-                "Content-Type": "application/json",
-            },
-            json=body,
-            timeout=timeout,
+        return post_chat(
+            body,
+            upstream_s=timeout,
+            deadline=deadline,
+            api_key=key,
+            url=url + "/v1/chat/completions",
         )
-        response.raise_for_status()
-    except Exception:
-        return None
-    try:
-        return response.json()
-    except Exception:
+    except OvCallError:
         return None
 
 
