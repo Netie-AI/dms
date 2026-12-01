@@ -338,6 +338,29 @@ def test_projected_cost_over_cap_fails(tmp_path: Path) -> None:
     assert report["status"] == "FAIL"
 
 
+def test_unmeasured_accuracy_cost_is_not_projected(tmp_path: Path) -> None:
+    policy = tmp_path / "route_policy.json"
+    _write_policy(policy, {"sql": 1, "ontology": 1}, {KEY: {"daily_usd": 0.1}})
+    _sheet(tmp_path / "acme", policy, per_day="10")
+    accuracy = tmp_path / "acme" / "runs" / "t-accuracy"
+    accuracy.mkdir(parents=True)
+    (accuracy / "report.json").write_text(
+        json.dumps(
+            {
+                "kit": "accuracy",
+                "finished_at": "2026-11-28T00:00:00Z",
+                "cost": {"ov_calls": 0, "usd": 0.0, "source": "unmeasured"},
+                "metrics": {"questions": 10},
+            }
+        ),
+        encoding="utf-8",
+    )
+    _calls, send = _scripted(_responses())
+    row = _by_id(budget.run(_ctx(tmp_path / "acme", send)))["K7.04"]
+    assert row["status"] == "SKIPPED"
+    assert row["evidence"]["reason"] == "accuracy_cost_unread"
+
+
 def test_no_accuracy_report_skips_projection(tmp_path: Path) -> None:
     policy = tmp_path / "route_policy.json"
     _write_policy(policy, {"sql": 1, "ontology": 1}, {KEY: {"monthly_usd": 10}})
