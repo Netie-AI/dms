@@ -188,6 +188,10 @@ Append-only. Never edited, only added to. Newest first.
 - **Budget tail.** With `DMS_SCALE_BUDGET` on, a model leg stops 2s plus the serving-lease reserve (0.55s) before the ask deadline. The suggestion call can still use the time that remains. `DMS_DEADLINE_ADAPTIVE` leaves the leg timeout alone.
 - **Index.** A text column's distinct count is `approx_count_distinct`. A column that might still fit the cap is confirmed by an exact read of at most 501 values. A wide column is not hashed in full.
 - **Smoke.** `scripts/verify/scale_smoke.py` times governed asks on a scratch DuckDB. CI runs it at 2000 rows. It does not open the demo warehouse.
+## 2026-11-28 - SCIM-01: Alembic head is 0016_scim
+
+- **Chain.** `0016_scim` revises `0015_cubes`. The single-head check stays. Renumbered on the 2026-12-01 rebases after FEAT-PIPELINE-STEP-01 landed `0014_webhooks` and FEAT-METRIC-CUBE-01 landed `0015_cubes`.
+
 ## 2026-11-28 - SCIM-01: directory provisioning behind DMS_SCIM
 
 - **Flag.** `DMS_SCIM` defaults off. Only the exact digit 1 turns it on. `true`, `yes`, `on`, and a padded ` 1 ` stay off. Off, `/scim/v2` is not mounted and the space list is unchanged.
