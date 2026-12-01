@@ -683,14 +683,13 @@ def _reconfirm(
         closest_question=closest,
         space_id=space_id,
         session_id=session_id,
+        named_reason=code,
     )
     block = env.get("reconfirm")
     if isinstance(block, dict):
         block["suggested_question"] = closest
         block["reason_code"] = "qualifier_ai"
         block["requirement"] = why
-    # The customer's named reason. Without it the envelope reads unspecified.
-    env["abstain_reason"] = code
     assumptions = [item for item in (env.get("assumptions") or []) if isinstance(item, str)]
     for note in notes:
         line = f"qualifier_note: {note}"
