@@ -2,6 +2,15 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - STAGE-DEADLINE-01 (part a): the ask deadline, not a call count, stops model calls
+
+- **Change.** `DMS_STAGE_BUDGET=1` (digit 1 only, default off), while the ask has a live deadline from `DMS_SCALE_BUDGET=1`, makes `insights_call_cap()` return its ceiling (4) and lets the deadline decide. A model leg does not start with less than `STAGE_MIN_LEG_S` (1 s) left; it is recorded as `budget_spent`. Off, without SCALE_BUDGET, or with `DMS_DEADLINE_ADAPTIVE`: the count cap, unchanged.
+- **Why.** Generate, the ranked retry, extract-loop retries, the reconfirm suggestion and `client.complete` all share one count (2 by default). Once it was used, a reconfirm offer shipped with an empty suggestion and a ranked retry was refused with `insights_call_cap`, even when most of the 24.55 s ask deadline was left. The per-item call budget is listed at `compute.STAGE_BUDGET_ENV`.
+- **Found while reading.** `DMS_SCALE_BUDGET=1` already gives each generate POST the time left on the ask deadline instead of the fixed 8 s, so per-leg slicing exists. A generate cut at about 8 s means SCALE_BUDGET was off for that run.
+- **Only `compute.py` changes**, because the cap readers in client.py, reconfirm.py and sql_loop.py are held by open PRs.
+- **Tests.** `tests/test_stage_deadline_01.py`. Through POST /v1/chat/ask with `DMS_INSIGHTS_CALL_CAP=1`: off, the customer reads the `insights_call_cap:1` gap after one POST; on, the ranked retry goes out (two POSTs, each waiting more than 8 s), and the cap is not the stated reason. Unit: the reconfirm suggestion runs on the flag after two calls and stays empty off. 34 passed with `test_insights_budget_01.py`.
+- **Not yet.** No cost budget: DMS has no per-call USD until the COST-STAMP baseline. Optional think leg and repair-only rungs are later STAGE-DEADLINE-01 parts. Not measured on the live stack.
+
 ## 2026-12-01 - MEASURE-ARMED-01 (part a): ablate and gate_cost ready for the armed run (#638, #647)
 
 - **What.** Scripts and tests only; no product code. `ablate.py` adds profile arms (`DMS_A+DMS_B`; the live launcher is `DMS_AI_FIRST+DMS_ASK_ENGINE_LAKE+DMS_QUALIFIER_AI`), `--runs N` repeats with a noise band (min-max correct per arm), and a budget estimate sized to each pack.

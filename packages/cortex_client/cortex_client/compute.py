@@ -43,6 +43,7 @@ from cortex_client.ask_clock import (
     note_prompt_body,
     note_rate_limit_retry,
     register_inflight,
+    scale_budget_left_s,
     unregister_inflight,
 )
 from cortex_client.insights import (
@@ -103,6 +104,20 @@ INSIGHTS_ASK_TIMEOUT_CEILING_SECONDS = 60.0
 INSIGHTS_CALL_CAP_ENV = "DMS_INSIGHTS_CALL_CAP"
 INSIGHTS_CALL_CAP_DEFAULT = 2
 INSIGHTS_CALL_CAP_CEILING = 4
+#: STAGE-DEADLINE-01. Off unless the digit 1. On, while the ask has a live
+#: deadline to stop on (``DMS_SCALE_BUDGET=1``), the deadline is the stop
+#: instead of a call count: ``insights_call_cap`` is its ceiling and a model
+#: leg starts only with ``STAGE_MIN_LEG_S`` left. Call budget per item, all
+#: inside that ceiling and the deadline:
+#:   generate              1 per reading (compute_insights)
+#:   ranked retry          1 (pre-loop path, _run_insights_legs)
+#:   extract-loop retries  share AskCallBudget (sql_loop.MAX_SQL_RETRIES)
+#:   reconfirm suggestion  1 (reconfirm.complete_with_model)
+#:   client.complete       1 (client.py), same counter
+#: Off, or no deadline: the count cap above, unchanged. No cost budget yet:
+#: DMS has no per-call USD until the COST-STAMP baseline lands.
+STAGE_BUDGET_ENV = "DMS_STAGE_BUDGET"
+STAGE_MIN_LEG_S = 1.0
 #: Ontology-ranked compile as the generate-path answer. Default off.
 LANE_ONTOLOGY_RANKED_ENV = "DMS_LANE_ONTOLOGY_RANKED"
 #: Extract SQL loop (retry on a database error or a checker flag). Default off.
@@ -228,11 +243,39 @@ def cloop_b_enabled(env: Mapping[str, str] | None = None) -> bool:
     return _flag_on(env, CLOOP_B_ENV)
 
 
+def stage_budget_enabled(env: Mapping[str, str] | None = None) -> bool:
+    """True only when ``DMS_STAGE_BUDGET`` is the digit 1. Unset is off."""
+    src = os.environ if env is None else env
+    return str(src.get(STAGE_BUDGET_ENV) or "").strip() == "1"
+
+
+def stage_budget_active() -> bool:
+    """``DMS_STAGE_BUDGET`` is on and this ask has a deadline to stop on.
+
+    The deadline comes from ``DMS_SCALE_BUDGET`` (``scale_budget_left_s``).
+    Without it the flag changes nothing: a count is the only stop there is.
+    """
+    return stage_budget_enabled() and scale_budget_left_s() is not None
+
+
+def _leg_budget_spent(left: float | None) -> bool:
+    """No time for another model leg. Stage budget: less than the minimum slice."""
+    if left is None:
+        return False
+    if left <= 0:
+        return True
+    return stage_budget_active() and left < STAGE_MIN_LEG_S
+
+
 def insights_call_cap(env: Mapping[str, str] | None = None) -> int:
     """``DMS_INSIGHTS_CALL_CAP``: 2 when unset or not a whole number, at most 4.
 
-    No off value. A raised timeout never lifts it.
+    No off value. A raised timeout never lifts it. ``DMS_STAGE_BUDGET`` with a
+    live ask deadline returns the ceiling: the deadline is the stop then. An
+    explicit ``env`` mapping reads the count only.
     """
+    if env is None and stage_budget_active():
+        return INSIGHTS_CALL_CAP_CEILING
     val = _env_positive(
         env, INSIGHTS_CALL_CAP_ENV, INSIGHTS_CALL_CAP_DEFAULT, INSIGHTS_CALL_CAP_CEILING
     )
@@ -1477,7 +1520,7 @@ def _run_insights_legs(
         if recorded_model_calls() - calls_before >= cap:
             raise _BudgetStop(f"{INSIGHTS_FAIL_CALL_CAP}:{cap}", legs)
         left = model_leg_budget_s()
-        if left is not None and left <= 0:
+        if _leg_budget_spent(left):
             # The ask budget is spent. Do not start another leg.
             legs.append(_timeout_leg(SERVED_REASON_BUDGET_SPENT))
             raise _BudgetStop(f"{INSIGHTS_FAIL_TIMEOUT}:{leg}", legs)
@@ -1496,7 +1539,7 @@ def _run_insights_legs(
         return out
     if not _has_ranked_metrics(insights_payload):
         onto_left = model_leg_budget_s()
-        if onto_left is not None and onto_left <= 0:
+        if _leg_budget_spent(onto_left):
             legs.append(_timeout_leg(SERVED_REASON_BUDGET_SPENT))
             raise _BudgetStop(f"{INSIGHTS_FAIL_TIMEOUT}:ontology", legs)
         try:
@@ -1619,7 +1662,7 @@ def compute_query(
     timeout = http_timeout(float(timeout))
     left = model_leg_budget_s()
     if left is not None:
-        if left <= 0:
+        if _leg_budget_spent(left):
             give_up("deadline")
             return insights_fail_payload(f"{INSIGHTS_FAIL_TIMEOUT}:generate", None)
         timeout = min(timeout, left)
@@ -1821,6 +1864,8 @@ __all__ = [
     "SERVED_REASON_DEADLINE_CUT",
     "SERVED_REASON_KEY",
     "SERVED_REASON_NO_REPLY",
+    "STAGE_BUDGET_ENV",
+    "STAGE_MIN_LEG_S",
     "attach_compute_plan_source",
     "classify_insights_fail",
     "compute_insights",
@@ -1846,6 +1891,8 @@ __all__ = [
     "ranked_measure_tokens",
     "ranking_is_noise",
     "resolve_ranked_measure",
+    "stage_budget_active",
+    "stage_budget_enabled",
     "typed_query_plan",
     "typed_ranked_retry_plan",
 ]
