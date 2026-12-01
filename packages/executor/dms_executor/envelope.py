@@ -2156,19 +2156,27 @@ def attach_clarify_block(
     """Attach the clarify block. Does not change badge, rows, values, or sql_used.
 
     ``route`` becomes ``needs_clarification``. Each reading is ``id``, ``text``,
-    and ``sql_preview``. ``blocks`` is true: nothing was executed.
+    and ``sql_preview``, with ``reading_id`` and ``label`` naming the same two
+    for the UI parser. A probed reading (ASKBACK-PICK-01) also carries
+    ``row_count`` and up to 3 ``preview_rows``. ``blocks`` is true: the
+    answer has not run.
     """
-    shown: list[dict[str, str]] = []
+    shown: list[dict[str, Any]] = []
     for item in readings[:4]:
         if not isinstance(item, dict):
             continue
-        shown.append(
-            {
-                "id": str(item.get("id") or ""),
-                "text": str(item.get("text") or ""),
-                "sql_preview": str(item.get("sql_preview") or ""),
-            }
-        )
+        reading: dict[str, Any] = {
+            "id": str(item.get("id") or ""),
+            "text": str(item.get("text") or ""),
+            "sql_preview": str(item.get("sql_preview") or ""),
+            "reading_id": str(item.get("id") or ""),
+            "label": str(item.get("text") or ""),
+        }
+        if isinstance(item.get("row_count"), int):
+            reading["row_count"] = item["row_count"]
+            rows = item.get("preview_rows")
+            reading["preview_rows"] = list(rows[:3]) if isinstance(rows, list) else []
+        shown.append(reading)
     env["clarify"] = {
         "question": question,
         "readings": shown,

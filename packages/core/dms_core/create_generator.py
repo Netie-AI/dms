@@ -58,17 +58,20 @@ _OV_ROLES = frozenset({"sql", "tool", "reason", "summarize", "grain", "ontology"
 _secret_store: Any = None
 # Thousands groups, a leading currency mark, a K/M/B suffix, and a trailing percent
 # are one number. The suffix is optional so 1,606,773 still matches as one token.
+# Only ASCII letters, digits, and _ glue to a number, so Q3 and abc123 are not
+# figures. CJK is an edge (\w would match it), so 收入9999万元 holds 9999.
+_GLUE = r"A-Za-z\d_"
 _NUM = re.compile(
-    r"(?<![\w.])"
+    rf"(?<![{_GLUE}.])"
     r"(?:[$£€¥]|RM)?"
     r"-?"
     r"(?P<body>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(?P<suffix>[KkMmBb])?"
-    r"(?P<pct>%)?"
-    r"(?![\w%]|\.\d)"
+    r"(?P<suffix>[KkMmBb万亿])?"
+    r"(?P<pct>[%％])?"
+    rf"(?![{_GLUE}%％]|\.\d)"
 )
 _PERCENT_WORD = re.compile(r"(\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?\s+percent\b", re.I)
-_SCALES = {"k": 1e3, "m": 1e6, "b": 1e9}
+_SCALES = {"k": 1e3, "m": 1e6, "b": 1e9, "万": 1e4, "亿": 1e8}
 _SHARE_TOLERANCE = 1.0
 _SCHEMA_EXAMPLE = {
     "kind": "app",
@@ -1403,7 +1406,7 @@ def _part_share_mismatch(part: Mapping[str, Any]) -> bool:
 
 
 def _sentences(text: str) -> list[str]:
-    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
+    parts = re.split(r"(?<=[.!?])\s+|(?<=[。！？])\s*|\n+", text)
     return [part.strip() for part in parts if part.strip()]
 
 

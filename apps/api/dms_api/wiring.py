@@ -150,8 +150,45 @@ def scrub_ask_envelope(env: dict[str, Any]) -> dict[str, Any]:
     return dms_executor.hide_echo(env, "")
 
 
-def batch_ingest(files: list[tuple[str, bytes]], *, space_id: str | None = None) -> dict[str, Any]:
-    return dms_executor.ingest_batch(files, space_id=space_id).to_dict()
+def batch_ingest(
+    files: list[tuple[str, bytes]], *, space_id: str | None = None, actor: str = ""
+) -> dict[str, Any]:
+    receipt = dms_executor.ingest_batch(files, space_id=space_id).to_dict()
+    if receipt.get("ingested"):
+        auto_onto = auto_onto_after_landing(space_id=space_id, trigger="upload", actor=actor)
+        if auto_onto is not None:
+            receipt["auto_onto"] = auto_onto
+    return receipt
+
+
+def auto_onto_after_landing(
+    *, space_id: str | None, trigger: str, actor: str = ""
+) -> dict[str, Any] | None:
+    """ONTO-AUTODRAFT-01: queue a proposed-only draft for the Space. Flag off: None.
+
+    The job reads the Space's granted tables when it starts. It never approves;
+    a refusal or model failure is recorded on the job, never raised here.
+    """
+    if not space_id:
+        return None
+    path = dms_executor.warehouse_path()
+
+    def tables() -> list[str]:
+        return dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
+            space_id=space_id
+        )
+
+    try:
+        return dms_executor.auto_onto_after_landing(
+            space_id=space_id,
+            warehouse=path,
+            tables=tables,
+            trigger=trigger,
+            actor=actor or "system:auto-onto",
+        )
+    except Exception as exc:  # noqa: BLE001 - a landing never fails on the draft
+        logger.warning("auto ontology draft not queued for %s: %s", space_id, exc)
+        return None
 
 
 def xlsx_orch_crosscheck(
@@ -714,6 +751,12 @@ def sql_source_ingest(
         receipt["source_id"] = bound["source_id"]
         receipt["exposed_tables"] = bound["exposed_tables"]
         receipt["granted_tables"] = bound["granted_tables"]
+    # ONTO-AUTODRAFT-01: after the grants above, which the draft job reads.
+    auto_onto = (
+        auto_onto_after_landing(space_id=space_id, trigger="sql_source") if extract.pulls else None
+    )
+    if auto_onto is not None:
+        receipt["auto_onto"] = auto_onto
     return receipt
 
 
@@ -888,6 +931,35 @@ def space_ontology_rederive(
         return _rederive(space_id, canon, warehouse, source)
     except HTTPException:
         raise
+    except Exception as exc:  # noqa: BLE001 - the store, never a bare 500
+        raise _store_unavailable(exc) from None
+
+
+def activate_space_ontology_version(
+    space_id: str, version_id: str, *, actor: str
+) -> dict[str, Any]:
+    """ONTO-STORE-01: a steward confirms a proposed source version for the Space.
+
+    The caller checks the flag, the steward grant and ``compliance_gate``. A
+    refusal is a 409 naming why; an unknown or other Space's version is 404.
+    """
+    from uuid import UUID
+
+    from dms_core.control_plane.onto_activate import ActivateRefused, activate_version
+
+    canon = dms_executor.canonical_space_id(space_id)
+    try:
+        space = UUID(str(canon))
+        version = UUID(str(version_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="version_not_found") from None
+    try:
+        return activate_version(
+            dms_executor.ontology_store(), space_id=space, version_id=version, actor=actor
+        )
+    except ActivateRefused as exc:
+        code = 404 if exc.code == "version_not_found" else 409
+        raise HTTPException(status_code=code, detail=exc.code) from None
     except Exception as exc:  # noqa: BLE001 - the store, never a bare 500
         raise _store_unavailable(exc) from None
 
@@ -1561,6 +1633,16 @@ def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[st
     return dms_executor.propose_space_ontology(
         path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id
     )
+
+
+def auto_onto_status(*, space_id: str | None, job_id: str | None) -> dict[str, Any] | None:
+    """ONTO-AUTODRAFT-01 job status. A job id that belongs to another Space is None."""
+    if job_id:
+        found = dms_executor.auto_onto_job(job_id)
+        if found is None or (space_id and found.get("space_id") != space_id):
+            return None
+        return found
+    return dms_executor.auto_onto_latest_job(space_id) if space_id else None
 
 
 def fde_advice(*, space_id: str, audit_store: Any) -> dict[str, Any]:
@@ -2629,3 +2711,125 @@ def fix_learned(
         raise HTTPException(status_code=404, detail="learned_memory_off") from None
     except dms_executor.LearnedMemoryRefused as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+# --- ESTATE-CATALOG-01 (dms#632): one catalog, model-proposed clusters --------
+
+
+def estate_catalog_enabled() -> bool:
+    enabled = dms_executor.estate_catalog.enabled
+
+    return enabled()
+
+
+def _estate_store(database_url: str, tenant_id: str) -> Any:
+    """The connect store the catalog reads. Tests swap this one function."""
+    from dms_core.control_plane.connect_store import ConnectStore
+
+    return ConnectStore(database_url, tenant_id)
+
+
+def estate_catalog_page(
+    *, database_url: str, tenant_id: str, offset: int, limit: int, q: str
+) -> dict[str, Any]:
+    catalog_page = dms_executor.estate_catalog.catalog_page
+
+    rows = _estate_store(database_url, tenant_id).catalog_rows()
+    return catalog_page(rows, offset=offset, limit=limit, q=q)
+
+
+def estate_cluster_list() -> dict[str, Any]:
+    list_proposals = dms_executor.estate_catalog.list_proposals
+
+    return {"proposals": list_proposals()}
+
+
+def estate_cluster_propose(
+    *, database_url: str, tenant_id: str, actor: str, client: Any = None
+) -> dict[str, Any]:
+    propose = dms_executor.estate_catalog.propose
+
+    rows = _estate_store(database_url, tenant_id).list_sources()
+    return propose(rows, actor=actor, client=client)
+
+
+def estate_cluster_reject(proposal_id: str, *, actor: str) -> dict[str, Any]:
+    reject = dms_executor.estate_catalog.reject
+
+    return reject(proposal_id, actor=actor)
+
+
+def estate_cluster_confirm(
+    *,
+    store: Any,
+    database_url: str,
+    tenant_id: str,
+    proposal_id: str,
+    tables: list[dict[str, str]] | None,
+    space_name: str | None,
+    actor: str,
+) -> dict[str, Any]:
+    """Make the Space a steward confirmed. Its grants are exactly the confirmed tables.
+
+    Each source in the cluster gets a new source row in the new Space, on the
+    same connection and credential reference. That row exposes only the
+    confirmed tables, so no later grant in this Space can reach a table the
+    source did not grant.
+    """
+    from uuid import uuid4
+
+    from dms_core.control_plane.connect_grants import grant_tables as grant_book
+    from dms_core.control_plane.connect_grants import register_source
+    confirm_plan = dms_executor.estate_catalog.confirm_plan
+    mark_confirmed = dms_executor.estate_catalog.mark_confirmed
+    release = dms_executor.estate_catalog.release
+
+    connect = _estate_store(database_url, tenant_id)
+    rows = connect.list_sources()
+    proposal, by_source = confirm_plan(proposal_id, rows, tables=tables)
+    try:
+        by_id = {str(r["source_id"]): r for r in rows}
+        name = (space_name or proposal.name).strip()
+        record = store.create(name)
+        token_id = "estate_catalog"
+        granted: list[tuple[str, str]] = []
+        made: list[dict[str, Any]] = []
+        for parent_id, chosen in by_source.items():
+            parent = by_id[parent_id]
+            source_id = str(uuid4())
+            connect.save_source(
+                source_id=source_id,
+                space_id=str(record.id),
+                connector_id=str(parent["connector_id"]),
+                kind=str(parent["kind"]),
+                host=str(parent["host"]),
+                port=int(parent["port"]),
+                database=str(parent["db"]),
+                cred_ref=str(parent["cred_ref"]),
+                mode=str(parent["mode"]),
+                server_version=str(parent.get("server_version") or ""),
+                exposed=list(chosen),
+                chosen=list(chosen),
+                actor=actor,
+                token_id=token_id,
+            )
+            register_source(
+                source_id=source_id,
+                space_id=str(record.id),
+                connector_id=str(parent["connector_id"]),
+                exposed=list(chosen),
+                actor=actor,
+                token_id=token_id,
+            )
+            grant_book(source_id=source_id, tables=list(chosen), actor=actor, token_id=token_id)
+            try:
+                _connect_v2().fire_auto_onto(source_id, tuple(chosen))
+            except Exception:  # noqa: BLE001 - the ontology job is best effort, as on connect
+                pass
+            granted.extend((parent_id, t) for t in chosen)
+            made.append({"source_id": source_id, "from_source_id": parent_id, "tables": chosen})
+    except BaseException:
+        release(proposal_id)
+        raise
+    done = mark_confirmed(proposal_id, actor=actor, space_id=str(record.id), granted=granted)
+    return {"space": _space_payload(record), "sources": made, "proposal": done}
