@@ -375,7 +375,8 @@ def forecast_turn(
     raw_models = result.get("models")
     models = raw_models if isinstance(raw_models, dict) else {}
     served = str(result.get("served_model") or "")
-    score = models.get(served) if isinstance(models.get(served), dict) else {}
+    raw_score = models.get(served)
+    score = raw_score if isinstance(raw_score, dict) else {}
     block = {
         "forecast_model": served,
         "beats_naive": bool(result.get("beats_naive")),

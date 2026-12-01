@@ -67,7 +67,9 @@ def loop_enabled() -> bool:
 
 
 def _forecast_runs(verdict: dict[str, Any] | None) -> bool:
-    return forecast_tool_enabled() and bool(verdict) and verdict.get("kind") == "forecast"
+    if not forecast_tool_enabled() or not verdict:
+        return False
+    return verdict.get("kind") == "forecast"
 
 
 def stamp_loop(env: Any, question: str) -> Any:
