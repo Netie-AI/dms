@@ -16,11 +16,12 @@ import hashlib
 import json
 import os
 import threading
-import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from dms_core.ids import mint_id
 
 _ON = frozenset({"1", "true", "yes", "on"})
 CLARIFY_ENV = "DMS_AI_CLARIFY"
@@ -375,7 +376,7 @@ def _clarify_envelope(
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
 
-    clarify_id = "clr_" + uuid.uuid4().hex[:16]
+    clarify_id = mint_id("clr")
     lines = ["Which reading should I answer?"]
     lines.extend(f"{index}. {item['text']}" for index, item in enumerate(readings, 1))
     env = build_abstain(
