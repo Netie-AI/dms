@@ -41,7 +41,7 @@ import duckdb
 from dms_executor.demo_ask import normalize_ask_question
 from dms_executor.demo_grants import canonical_space_id
 from dms_executor.demo_warehouse import DEMO_TABLES, ensure_demo_warehouse, warehouse_path
-from dms_executor.envelope import assert_envelope_valid, build_answer_envelope, cell_text
+from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
 from dms_executor.grant_struct import serve_gap
 from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
 from dms_executor.skills_quarantine import (
@@ -892,8 +892,7 @@ def envelope_from_verified_submit(
     text = f"Found {len(out_rows)} row(s)."
     if out_rows:
         text += "\n" + "\n".join(
-            "  - " + ", ".join(f"{k}={cell_text(v)}" for k, v in row.items())
-            for row in out_rows[:12]
+            "  - " + ", ".join(f"{k}={v}" for k, v in row.items()) for row in out_rows[:12]
         )
     env = build_answer_envelope(
         answer_id=f"ans_{asset_id}",

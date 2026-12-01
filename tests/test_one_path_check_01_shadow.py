@@ -59,15 +59,15 @@ def _pin_capture_day(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(dt, "date", _CaptureDate)
 
 
-# ANSWER-NUMBER-TEXT-01 changed one thing on purpose: a decimal cell in the
-# answer bullets reads 820, not 820.0. Main's recorded text gets that format;
+# ANSWER-NUMBER-TEXT-01 changed one thing on purpose: a decimal cell in a
+# generated answer's bullets reads 820, not 820.0. Main's recorded text gets that format;
 # everything else in the text stays strict.
 _BULLET_DECIMAL = re.compile(r"=(-?\d+\.\d+)(?=, |$)", re.M)
 
 
 def _main_with_clean_figures(main: dict[str, Any]) -> dict[str, Any]:
     text = main.get("text")
-    if not isinstance(text, str):
+    if not isinstance(text, str) or main.get("route") != "generated":
         return main
 
     def clean(line: str) -> str:

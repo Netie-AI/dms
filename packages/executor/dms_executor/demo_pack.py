@@ -21,7 +21,7 @@ from typing import Any, Generic, TypeVar
 
 from dms_executor.abstain import build_abstain
 from dms_executor.demo_ask import normalize_ask_question
-from dms_executor.envelope import assert_envelope_valid, build_answer_envelope, cell_text
+from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
 from dms_executor.grant_struct import (
     customer_grant_reason,
     relation_gap,
@@ -696,8 +696,7 @@ def envelope_from_pack_submit(
     text = f"Found {len(out_rows)} row(s)."
     if out_rows:
         text += "\n" + "\n".join(
-            "  - " + ", ".join(f"{k}={cell_text(v)}" for k, v in row.items())
-            for row in out_rows[:12]
+            "  - " + ", ".join(f"{k}={v}" for k, v in row.items()) for row in out_rows[:12]
         )
     env = build_answer_envelope(
         answer_id=f"ans_{metric.metric_id}",
