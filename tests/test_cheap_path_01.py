@@ -79,9 +79,7 @@ def _ask(
     exe = _executor(tmp_path, cortex)
     token = bind_loop_transport(ov) if ov is not None else None
     try:
-        return exe.live_ask(
-            question, space_id=space_id, session_id="ses_cheap", ask_path=ask_path
-        )
+        return exe.live_ask(question, space_id=space_id, session_id="ses_cheap", ask_path=ask_path)
     finally:
         if token is not None:
             reset_loop_transport(token)
@@ -177,13 +175,24 @@ def test_without_a_band_the_plan_choice_decides_and_cost_matches_openvault(
         "readings_differ": False,
         "intent": "history",
         "alternatives": [
-            {"path": "semantic_metric", "est_tokens": 0, "est_usd": 0.0, "expected_confidence": 0.9},
+            {
+                "path": "semantic_metric",
+                "est_tokens": 0,
+                "est_usd": 0.0,
+                "expected_confidence": 0.9,
+            },
             {"path": "ai_sql", "est_tokens": 2400, "est_usd": 0.012, "expected_confidence": 0.7},
         ],
         "chosen": "semantic_metric",
         "tables": ["inventory"],
     }
-    stamps = {"tokens_in": 812, "tokens_out": 164, "est_cost_usd": 0.00731, "model": "m", "provider": "p"}
+    stamps = {
+        "tokens_in": 812,
+        "tokens_out": 164,
+        "est_cost_usd": 0.00731,
+        "model": "m",
+        "provider": "p",
+    }
     ov = _OV({"ScenarioPlanV1": plan}, stamps)
     cortex = _OsrCortex(RuntimeError("agentic profile not installed"))
     env = _ask(tmp_path, SKU_Q, cortex, space_id=FINANCE, ov=ov)
@@ -194,7 +203,13 @@ def test_without_a_band_the_plan_choice_decides_and_cost_matches_openvault(
     assert (cost["start"], cost["why"]) == ("cheap", "plan_chosen_semantic_metric")
     assert cost["counts_as"] == "rule"
     assert cost["steps"] == [
-        {"step": "ScenarioPlanV1", "role": "reason", "tokens_in": 812, "tokens_out": 164, "est_usd": 0.00731}
+        {
+            "step": "ScenarioPlanV1",
+            "role": "reason",
+            "tokens_in": 812,
+            "tokens_out": 164,
+            "est_usd": 0.00731,
+        }
     ]
     # The record is OpenVault's own stamps, so a ledger replay matches exactly.
     assert (cost["tokens_in"], cost["tokens_out"], cost["est_usd"]) == (812, 164, 0.00731)
@@ -222,8 +237,19 @@ def test_a_lane_the_caller_named_is_not_overridden(
         ({"band": "known", "winner": None}, None, "product"),
         ({"band": "near", "winner": None}, None, "product"),
         ({"band": "open", "winner": None}, None, "ai_sql"),
-        (None, {"chosen": "ai_sql", "alternatives": [{"path": "ai_sql", "expected_confidence": 0.8}]}, "ai_sql"),
-        (None, {"chosen": "verified_example", "alternatives": [{"path": "verified_example", "expected_confidence": 0.3}]}, "product"),
+        (
+            None,
+            {"chosen": "ai_sql", "alternatives": [{"path": "ai_sql", "expected_confidence": 0.8}]},
+            "ai_sql",
+        ),
+        (
+            None,
+            {
+                "chosen": "verified_example",
+                "alternatives": [{"path": "verified_example", "expected_confidence": 0.3}],
+            },
+            "product",
+        ),
         (None, None, "product"),
     ],
 )

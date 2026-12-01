@@ -98,7 +98,9 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_intent_cache()
 
 
-def _ask(tmp_path: Path, rows: list[dict[str, Any]], verdict: dict[str, Any]) -> tuple[dict[str, Any], _SeriesCortex]:
+def _ask(
+    tmp_path: Path, rows: list[dict[str, Any]], verdict: dict[str, Any]
+) -> tuple[dict[str, Any], _SeriesCortex]:
     cortex = _SeriesCortex(rows)
     exe = _executor(tmp_path, cortex)
     token = bind_loop_transport(_OV(verdict))
@@ -147,7 +149,9 @@ def test_a_series_seasonal_naive_already_predicts_is_not_beaten() -> None:
 
 
 def test_the_series_is_read_from_period_and_value_columns() -> None:
-    rows = [{"month": m, "quantity_kg": v} for m, v in zip(_months(3)[::-1], [3, 2, 1], strict=True)]
+    rows = [
+        {"month": m, "quantity_kg": v} for m, v in zip(_months(3)[::-1], [3, 2, 1], strict=True)
+    ]
     series = series_from_rows(rows)
     assert series is not None
     assert (series["period_key"], series["value_key"]) == ("month", "quantity_kg")
@@ -160,7 +164,10 @@ def test_a_forecast_is_served_on_history_rows_with_intervals(
 ) -> None:
     monkeypatch.setenv("DMS_AI_INTENT", "1")
     monkeypatch.setenv(TOOL_ENV, "1")
-    rows = [{"month": m, "quantity_kg": round(v, 2)} for m, v in zip(_months(48), _seasonal(48), strict=True)]
+    rows = [
+        {"month": m, "quantity_kg": round(v, 2)}
+        for m, v in zip(_months(48), _seasonal(48), strict=True)
+    ]
     env, cortex = _ask(tmp_path, rows, _verdict())
     assert_envelope_valid(env)
     assert env["badge"] == "FORECAST"
@@ -212,7 +219,9 @@ def test_too_little_history_asks_back_and_states_it(
     assert env["abstained"] is True
     assert env["reason_code"] == SHORT_CODE
     assert env["rows"] == [] and env["values"] == []
-    assert env["text"].startswith("There are 10 month periods of transaction quantity history (2022-01 to 2022-10).")
+    assert env["text"].startswith(
+        "There are 10 month periods of transaction quantity history (2022-01 to 2022-10)."
+    )
     assert "needs at least 24" in env["text"]
     assert env["reconfirm"]["suggested_question"] == HISTORY_Q
 
@@ -246,10 +255,15 @@ def test_e13_admits_a_forecast_figure_only_from_the_forecast_table(
 ) -> None:
     monkeypatch.setenv("DMS_AI_INTENT", "1")
     monkeypatch.setenv(TOOL_ENV, "1")
-    rows = [{"month": m, "quantity_kg": round(v, 2)} for m, v in zip(_months(48), _seasonal(48), strict=True)]
+    rows = [
+        {"month": m, "quantity_kg": round(v, 2)}
+        for m, v in zip(_months(48), _seasonal(48), strict=True)
+    ]
     env, _cortex = _ask(tmp_path, rows, _verdict())
     assert "FORECAST" in ALLOWED_BADGES
-    stray = dict(env, values=[*env["values"], {"label": "x", "value": 123456.0, "derived": "forecast"}])
+    stray = dict(
+        env, values=[*env["values"], {"label": "x", "value": 123456.0, "derived": "forecast"}]
+    )
     with pytest.raises(AssertionError, match="E13: forecast figure"):
         assert_envelope_valid(stray)
     green = dict(env, badge="L2_VALIDATED")
@@ -279,7 +293,9 @@ def test_no_new_word_rule_site() -> None:
         assert sites == [], [site.display() for site in sites]
 
 
-@pytest.mark.parametrize(("raw", "workers"), [(None, 1), ("", 1), ("0", 1), ("x", 1), ("2", 2), ("99", 4)])
+@pytest.mark.parametrize(
+    ("raw", "workers"), [(None, 1), ("", 1), ("0", 1), ("x", 1), ("2", 2), ("99", 4)]
+)
 def test_sandbox_workers_default_to_one(
     monkeypatch: pytest.MonkeyPatch, raw: str | None, workers: int
 ) -> None:

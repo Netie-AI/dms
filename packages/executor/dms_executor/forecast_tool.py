@@ -119,7 +119,9 @@ def _number(value: Any) -> float | None:
     if isinstance(value, bool):
         return None
     try:
-        return float(value) if isinstance(value, (int, float)) or hasattr(value, "as_tuple") else None
+        return (
+            float(value) if isinstance(value, (int, float)) or hasattr(value, "as_tuple") else None
+        )
     except (TypeError, ValueError):
         return None
 
@@ -279,7 +281,9 @@ def forecast_turn(
     season = season_for(grain)
     horizon = horizon_for(verdict)
 
-    def refuse(code: str, text: str, fallback: str, *, suggested: str | None = None) -> dict[str, Any]:
+    def refuse(
+        code: str, text: str, fallback: str, *, suggested: str | None = None
+    ) -> dict[str, Any]:
         return envelope(
             question,
             reason=code,
@@ -309,7 +313,12 @@ def forecast_turn(
     finally:
         remember_verdict(question, verdict)
     rows = history.get("rows") if isinstance(history, dict) else None
-    if not isinstance(history, dict) or history.get("abstained") or not rows or not _executed(history):
+    if (
+        not isinstance(history, dict)
+        or history.get("abstained")
+        or not rows
+        or not _executed(history)
+    ):
         return refuse(
             NO_HISTORY_CODE,
             f"I could not get the history of {measure} to forecast from, so there is no forecast.",
