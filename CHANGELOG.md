@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-01 - FIG-FIDELITY-01 (#508, P0): masking never changes a rendered figure (E14)
+
+- **Defect.** The PII text scanner read digits inside a decimal as a phone (`(?<!\d)`/`(?!\d)` treat `.` as a boundary), so the answer showed `total_cost_myr=1610511.DMSMASK_phone_01` for `1610511.0500000012` under `L1_GOVERNED_METRIC`. The renderers also cut the listing at 12 without saying so, and `assert_envelope_valid` passed both.
+- **Fix (the PR-b path of #508).** `dms_core.pii` counts every mask that rewrites a figure (`figure_hits`); the mask itself is never undone, so masking only widens (#318). `build_answer_envelope` withholds such an answer, and `assert_envelope_valid` gains **E14**: no mask token inside a number; every listed `k=v` figure, bare integers included, is a cell of column `k`; "Found N row(s)" is the row count and a cut listing says "Showing n of N". One listing writer, `row_listing.found_rows_text`, replaces five copies and prints numbers with main's `envelope.cell_text` (#700).
+- **Not here.** PR-a (leave a figure's digits unmasked) waits on the founder. DECIMAL-EXACT-01 (#540), ENVELOPE-GATE-01 (#590) and BIRD-ALLOWLIST-01 (#304) from the track branch #539 follow separately.
+
 ## 2026-12-01 - ANSWER-NUMBER-TEXT-01: a served answer reads 166061, not 166061.0
 
 - **Bug.** Generated-SQL answers printed raw floats in the text: `sales_volume_kg=166061.0` and `700638.4700000001`. In the chat UI the figure link split at the decimal point (`166061` / `.0`). Seen live on the laptop stack.
