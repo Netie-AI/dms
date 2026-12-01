@@ -464,14 +464,25 @@ def default_transport(body: dict[str, Any]) -> Any:
     a busy OpenVault is ``ov_busy`` with its retry seconds (DMS-OV-WAIT-01).
     The code never carries the key.
     """
-    from dms_core.ov_chat import OvCallError, post_chat, reply_content
+    from dms_core.ov_chat import Egress, OvCallError, Sends, post_chat, reply_content
 
     url = endpoint_url()
     key = load_api_key()
     if not key:
         raise GrainCallError(REFUSE_KEY_MISSING)
     try:
-        data = post_chat(body, upstream_s=UPSTREAM_S, api_key=key, url=url)
+        data = post_chat(
+            body,
+            # EGRESS-GATE-01: the question and candidate columns; space_knowledge
+            # sends the question and its notes through this transport too.
+            egress=Egress(
+                role=str(body.get("role") or ROLE_ALIAS),
+                sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.DOCS}),
+            ),
+            upstream_s=UPSTREAM_S,
+            api_key=key,
+            url=url,
+        )
     except OvCallError as exc:
         raise GrainCallError(exc.code, retry_after_s=exc.retry_after_s) from None
     content = reply_content(data)

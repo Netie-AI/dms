@@ -70,3 +70,7 @@ The prompt still names the same evidence. No new word list was added.
 - `_send_with_retry` does not retry when a named `Retry-After` would end past the caller deadline (`_retry_fits`), so the compile never sleeps past it. `_httpx_timeout` is removed.
 - `ao_vendor/semantic/deterministic.py`: `_generate_column_descriptions` submits each batch through `contextvars.copy_context().run`, so worker threads keep the bound client, the compile deadline and the sample guard. A bare `pool.submit` started each worker with none of them.
 - DMS side, not vendored: the ontology compile route always has a total deadline (`DMS_AO_COMPILE_DEADLINE_S`, default 300 s when unset or unreadable), bound for every OpenVault call in the compile on both the flag-off and resilient paths.
+
+## Every send declares its egress (EGRESS-GATE-01, F-TBD-69 under dms#272)
+
+- `ao_vendor/llm/ov_client.py`: `default_transport` passes `post_chat` an `Egress` declaration: the body's role (`ontology`) and the content classes the ontology steps send (question, schema, samples). With `DMS_EGRESS_GATE=1`, a leave the OpenVault gate does not allow is `egress_denied:<why>` here, sticky like the other fatal codes, so the compile stops and stores nothing. Flag off, the send is unchanged.

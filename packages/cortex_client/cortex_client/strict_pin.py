@@ -26,6 +26,7 @@ from typing import Any
 
 import httpx
 from dms_core.ask import MODEL_LANES, NO_MODEL_LANES, lane_for_route
+from dms_core.ov_chat import Egress, EgressDenied, require_leave
 
 from cortex_client.insights import is_published_demo_key
 
@@ -53,6 +54,10 @@ _BARE_SUBSTITUTE = "gpt-oss-120b"
 _CHAT_PATH = "/v1/chat/completions"
 # One completion. At least 512, per the Groq-pinned budget. No second call.
 _MAX_TOKENS = 512
+#: EGRESS-GATE-01: the probe sends a fixed text ("Reply with only: ok") to a
+#: pinned off-box provider. No customer content, so ``sends`` is empty. It
+#: reads OpenVault's raw refusal itself, so it asks the leave gate itself.
+EGRESS = Egress(role="strict_pin", sends=frozenset())
 
 
 @dataclass(frozen=True)
@@ -391,6 +396,10 @@ def post_once(base_url: str) -> PinShot:
         headers["Authorization"] = f"Bearer {bearer}"
     stamped = stamp_generate_headers(headers) or {}
     url = f"{base_url.rstrip('/')}{_CHAT_PATH}"
+    try:
+        require_leave(EGRESS, api_key=bearer)
+    except EgressDenied as denied:
+        return PinShot(kind="unavailable", name=denied.code, vault_reason="egress_denied")
     try:
         with httpx.Client(timeout=5.0) as http:
             res = http.post(url, json=body, headers=stamped)

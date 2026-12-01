@@ -261,6 +261,7 @@ sudo grep -n '[<>]' /etc/netie/*.env /opt/netie/bin/*.sh    # must print nothing
 ```
 
 - `bin/start-dms.sh`: sources `db.env` and `dms.env`, builds `DATABASE_URL`, reads the DMS-to-Cortex key from `/etc/netie/dms_cortex_api_key` when it exists, runs the steward check, runs `run_migrations` (`alembic upgrade head`, idempotent), then serves on `127.0.0.1:8090`. DMS mints its own OpenVault service bearer the first time it needs one (`POST /keys/services` from loopback, `packages/executor/dms_executor/manifest.py:272-291`) and writes it, mode 600, to `DMS_OV_SERVICE_TOKEN_FILE`.
+- **Build identity.** `/health` reports the running commit as `build.sha` (40 hex, `unknown`, or `unknown:invalid`), with `build.source` (`env`, `git` or `none`) and `build.dirty` (tracked files differ from that commit; `null` when it cannot be known). It is resolved once when the API starts, never per request. On this install it is automatic: `/opt/netie/dms` is a git checkout owned by `netie`, so DMS runs `git rev-parse HEAD` there at start. Restart `netie-dms` after a `git pull`, or `/health` keeps naming the commit it started on. An install with no `.git` (an image or a tarball) sets `DMS_BUILD_SHA` to the full 40-hex commit (the output of `git rev-parse HEAD` where it was built) in its environment instead; it wins over git, and a value that is not 40 hex is reported as `unknown:invalid`.
 - `bin/start-cortex.sh`: sources `/etc/netie/cortex.env`, serves on `127.0.0.1:8010`.
 - `bin/start-openvault.sh`: serves the custody API on `127.0.0.1:5000` with the route policy at `/etc/netie/route_policy.json` (from OpenVault `config/route_policy.claude.json`, edited per customer).
 
@@ -338,6 +339,7 @@ Following this page only, on a clean Ubuntu 24.04 VM:
 
 - [ ] `/health` is green on DMS (`:8090`), Cortex (`:8010`) and OpenVault (`/api/healthz`, `:5000`) within 60 minutes of the first command.
 - [ ] `DMS_CONNECT_AUTH=1` (or `DMS_HARNESS_SEC=1`) is set: `curl -s -X POST http://127.0.0.1:8090/v1/studio/sources/sql -H 'Content-Type: application/json' -d '{"kind":"postgresql","host":"192.0.2.1","database":"x","user":"x"}'` answers 401 `connect_auth_required` and opens no connection. Required on any host reachable from outside.
+- [ ] DMS `/health` `build.sha` is the 40-hex commit you deployed (`git -C /opt/netie/dms rev-parse HEAD`), not `unknown`, and `build.dirty` is `false`.
 - [ ] A port scan shows only nginx off loopback (`vm_prove.json` `ports`, and `ss -H -ltnp`).
 - [ ] The live 52 reports WRONG 0, with p50 and cost in `vm_prove.json`. ESTATE-10 reports WRONG 0.
 - [ ] `scale_smoke` at 1,000,000 rows has p95 within 2x of 47/112/379 ms at 1/5/20 concurrent.
@@ -353,7 +355,7 @@ Not yet proven on a clean VM (VM-PROVE-01 pending): every box above.
 - DMS and Cortex hold only OpenVault-issued bearers, each a mode-600 file: the DMS service bearer (`DMS_OV_SERVICE_TOKEN_FILE`, minted by DMS), the DMS-to-Cortex key (`/etc/netie/dms_cortex_api_key`, exported as `CORTEX_API_KEY`), and Cortex's verify bearer (`CORTEX_OV_SERVICE_TOKEN_FILE`).
 - Two DMS code paths still read a provider key from the environment: `DMS_CREATE_GENERATOR=cursor_api` reads `CURSOR_API_KEY`, and `DMS_CCA_PROPOSER` reads `ANTHROPIC_API_KEY` (`cca/proposer.py:281`). Leave both unset. `DMS_HARNESS_SEC=1` refuses the first (`cursor_direct_refused`).
 - Models are routed by role, with hard USD caps, in the route policy file (`OPENVAULT_ROUTE_POLICY`, read per request). A paid model with no price is refused (`cost_unknown`), and a call that would pass a cap is refused with 402 `budget_exceeded` instead of moving to another model. DMS never names a model.
-- With `DMS_HARNESS_SEC=1`, provider calls check a per-tenant OpenVault budget and fail closed when there is none. Set the tenant's cap before the first ask.
+- With `DMS_HARNESS_SEC=1`, every provider call is refused (`tenant_budget_denied`) until HARNESS-BUDGET-01 (F-TBD-73) lands. There is no OpenVault route to set a per-tenant cap today. The per-route USD caps in the OpenVault route policy (above) still apply.
 
 **Vault set-up.** OpenVault writes its admin token to `$OPENVAULT_HOME/admin_token` (mode 600). The passphrase is yours. Generate it into a mode-600 file, and keep one offline copy where the customer keeps recovery secrets: without it a restored vault cannot be unsealed. Nothing on the host reads this file by itself (auto-unlock is off, step 8): the operator reads it, or types the passphrase, to unseal. A copy on the host means anyone with root there can unseal; on a stricter install keep it off the host and type it. A header file keeps the admin token off command lines and out of `ps`:
 
@@ -469,7 +471,7 @@ Compose: `rm -f deploy/wheelhouse/*.whl`, rebuild the wheel and `apps/ui/dist`, 
 | OpenVault | `curl -fsS http://127.0.0.1:5000/api/healthz` | 200 |
 | Vault sealed? | `GET /api/vault/status` with the admin header | `"sealed": false` |
 | Cortex | `curl -fsS http://127.0.0.1:8010/health` | 200 |
-| DMS | `curl -fsS http://127.0.0.1:8090/health` | 200, `"backend":"postgres"`, `"database_configured":true` |
+| DMS | `curl -fsS http://127.0.0.1:8090/health` | 200, `"backend":"postgres"`, `"database_configured":true`, `build.sha` is the deployed commit |
 | Through nginx | `https://<STUDIO_HOST>/health` | 200 |
 
 DMS `/health` also probes Cortex, and OpenVault at `/api/healthz` (then `/health`, `/keys/jwks`, `/api/health`), and reports the contract pin. Watch OpenVault spend per role against the caps, disk for the DuckDB lakes, and the age of the newest backup.
