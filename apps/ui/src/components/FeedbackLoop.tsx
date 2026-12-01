@@ -4,6 +4,10 @@ import { useEffect, useState } from "react";
  * UX-FEEDBACK-01. Controls render only after GET status says the flag is on.
  * Flag off, the status route is absent, these return null, and the answer
  * markup stays the same. Nothing here decides SQL from the question text.
+ *
+ * CONFIRM-YES-01 (#645). Yes never sends SQL. It names the answer by its audit
+ * id and the sha256 of the SQL it showed; the server files what it recorded at
+ * serve time, or refuses. An abstain, reconfirm, or clarify card has no Yes.
  */
 
 const STATUS_PATH = "/api/v1/feedback/status";
@@ -20,11 +24,21 @@ export type DownReason = (typeof DOWN_REASONS)[number]["id"];
 
 type Panel = "down" | "fix" | "review" | null;
 
+/** Hex sha256 of the SQL as shown, outer whitespace trimmed (server: ``sql_sha256``). */
+export async function sqlSha256(sql: string): Promise<string> {
+  const bytes = new TextEncoder().encode(sql.trim());
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+/** No SQL text in a thumb body. A Yes is bound by audit id + SQL hash. */
 export function thumbBody(input: {
   spaceId: string;
   question: string;
-  sql: string;
   auditId: string;
+  sqlSha256: string;
   vote: "up" | "down";
   reason?: string;
   note?: string;
@@ -32,12 +46,28 @@ export function thumbBody(input: {
   return {
     space_id: input.spaceId || "company-default",
     question: input.question,
-    sql: input.sql,
     audit_id: input.auditId,
+    sql_sha256: input.vote === "up" ? input.sqlSha256 : "",
     vote: input.vote,
     reason: input.reason ?? "",
     note: input.note ?? "",
   };
+}
+
+const REFUSED: Record<string, string> = {
+  not_a_served_answer: "Not saved. Only an answer that ran can be confirmed.",
+  sql_served_for_other_question:
+    "Not saved. The same query answered a different question, so it cannot stand for this one.",
+  sql_filed_for_other_question:
+    "Not saved. This query is already saved for a different question.",
+  question_has_verified_row: "Not saved. This question already has a verified query.",
+  question_mismatch: "Not saved. The question does not match the answer.",
+  answer_reference_required: "Not saved. This answer has no audit id.",
+  sql_not_accepted_on_yes: "Not saved. Yes does not take edited SQL. Use Fix it.",
+};
+
+export function feedbackMessage(detail: string): string {
+  return REFUSED[detail] ?? detail;
 }
 
 export function fixBody(input: {
@@ -91,6 +121,8 @@ type BarProps = {
   sql: string;
   spaceId: string | null;
   auditId: string;
+  /** False on an abstain, a reconfirm or clarify card, or a reconfirm run: no Yes. */
+  canConfirm: boolean;
   initialPanel?: Panel;
 };
 
@@ -99,6 +131,7 @@ export function FeedbackBarView({
   sql,
   spaceId,
   auditId,
+  canConfirm,
   initialPanel = null,
 }: BarProps) {
   const [panel, setPanel] = useState<Panel>(initialPanel);
@@ -119,7 +152,7 @@ export function FeedbackBarView({
         body: JSON.stringify(payload),
       });
       if (!res.ok) {
-        setMessage(await readDetail(res));
+        setMessage(feedbackMessage(await readDetail(res)));
         return;
       }
       const body = (await res.json()) as { filed?: boolean; rows?: unknown };
@@ -145,28 +178,33 @@ export function FeedbackBarView({
         Was this right?
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
-        <button
-          type="button"
-          data-testid="feedback-yes"
-          disabled={busy || !question}
-          aria-label="Thumbs up"
-          onClick={() => {
-            void send(
-              "/api/v1/feedback/thumb",
-              thumbBody({
-                spaceId: spaceId ?? "",
-                question,
-                sql,
-                auditId,
-                vote: "up",
-              }),
-              "Recorded.",
-            );
-          }}
-          className="border border-[var(--color-line)] px-3 py-1 text-sm"
-        >
-          Yes
-        </button>
+        {canConfirm && auditId && sql.trim() ? (
+          <button
+            type="button"
+            data-testid="feedback-yes"
+            disabled={busy || !question}
+            aria-label="Thumbs up"
+            onClick={() => {
+              void (async () => {
+                const sha = await sqlSha256(sql);
+                await send(
+                  "/api/v1/feedback/thumb",
+                  thumbBody({
+                    spaceId: spaceId ?? "",
+                    question,
+                    auditId,
+                    sqlSha256: sha,
+                    vote: "up",
+                  }),
+                  "Recorded.",
+                );
+              })();
+            }}
+            className="border border-[var(--color-line)] px-3 py-1 text-sm"
+          >
+            Yes
+          </button>
+        ) : null}
         <button
           type="button"
           data-testid="feedback-no"
@@ -228,8 +266,8 @@ export function FeedbackBarView({
                 thumbBody({
                   spaceId: spaceId ?? "",
                   question,
-                  sql,
                   auditId,
+                  sqlSha256: "",
                   vote: "down",
                   reason,
                   note,

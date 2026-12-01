@@ -419,6 +419,7 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
         sql={sql}
         spaceId={spaceId ?? null}
         auditId={typeof shown.audit_id === "string" ? shown.audit_id : ""}
+        canConfirm={!abstained && !reconfirm && !follow && !(shown as { clarify?: unknown }).clarify}
       />
       <StampsPanel envelope={shown} />
     </section>

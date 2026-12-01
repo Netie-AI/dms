@@ -1,21 +1,33 @@
 """UX-FEEDBACK-01. Answer feedback, behind ``DMS_FEEDBACK_LOOP``.
 
 The flag defaults to off. Off, nothing is stored and nothing is retrieved.
-On, thumbs-up of a governed answer, or steward approval of a fix, stores the
-question and the SQL as a verified example. Lookup never replays that row.
-Thumbs-down, a failed ask, and Report a problem file a pipeline-failure
-record the runs page can show. Fix-it runs the model SQL gates before any
-read. Question text is not scanned for phrases.
+On, Yes on a served governed answer, or steward approval of a fix, stores the
+question and the SQL as a writer example. Lookup never replays that row, and the
+Space bench never takes it as gold. Thumbs-down, a failed ask, and Report a
+problem file a pipeline-failure record the runs page can show.
 
-# ponytail: in-process cap 256, dropped on restart. Upgrade path is a
-# dms.feedback_event table beside ask_audit. That table is still not a ledger.
+CONFIRM-YES-01 (#645). A Yes names an answer (audit id + sha of the SQL it
+showed). The question and SQL filed are the ones recorded here at serve time;
+the client never supplies SQL for a Yes. A statement that answered two different
+questions is not filed. Abstains, reconfirm offers, clarify cards, and
+reconfirm-run answers are never recorded, so they never get a Yes. Fix it and
+steward approval run the held-SQL door's gates (``validated_sql_reason``,
+``serve_gap``, ``validate_compiled_sql``, then ``run_readonly``). Question text
+is not scanned for phrases; the only question check is the existing sqlglot
+``question_is_destructive``.
+
+# ponytail: in-process cap 256, dropped on restart. After a restart a Yes on an
+# earlier answer is refused (safe side). Upgrade path is a dms.feedback_event
+# table beside ask_audit holding the serve binding. That table is still not a ledger.
 """
 
 from __future__ import annotations
 
+import hashlib
 import os
 import threading
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,19 +35,28 @@ from typing import Any
 FLAG = "DMS_FEEDBACK_LOOP"
 PROVENANCE_YES = "feedback_yes"
 PROVENANCE_APPROVED = "feedback_approved"
+_FEEDBACK_PROVENANCE = frozenset({PROVENANCE_YES, PROVENANCE_APPROVED})
 DOWN_REASONS = frozenset(
     {"wrong_number", "wrong_grain", "missing_data", "too_slow", "other"}
 )
 GOVERNED_BADGES = frozenset(
     {"L0_CERTIFIED", "L1_GOVERNED_METRIC", "L2_VALIDATED"}
 )
+# An envelope carrying any of these is an offer or a reconfirm run, not an answer.
+_NOT_AN_ANSWER = (
+    "reconfirm",
+    "clarify",
+    "askback_specific",
+    "reconfirm_accepted",
+    "reconfirm_yes",
+)
 _CAP = 256
 _LOCK = threading.Lock()
 _FAILURES: list[dict[str, Any]] = []
 _AUDITS: list[dict[str, Any]] = []
 _REVIEWS: dict[str, dict[str, Any]] = {}
-# (space_id, question, sql) this process actually served.
-_GOVERNED: list[tuple[str, str, str]] = []
+# One row per answer this process served that a Yes may confirm.
+_SERVED: list[dict[str, Any]] = []
 
 
 class FeedbackDisabled(RuntimeError):
@@ -52,7 +73,7 @@ def _reset() -> None:
         _FAILURES.clear()
         _AUDITS.clear()
         _REVIEWS.clear()
-        _GOVERNED.clear()
+        _SERVED.clear()
 
 
 def _now() -> str:
@@ -124,61 +145,125 @@ def _require() -> None:
         raise FeedbackDisabled()
 
 
-def remember_governed(
-    *, space_id: str, question: str, sql: str, badge: str
+def sql_sha256(sql: str) -> str:
+    """sha256 of the SQL text as the envelope showed it, outer whitespace stripped.
+
+    The browser hashes ``sql_used`` the same way. The hash names a served answer;
+    it never carries SQL into a Yes.
+    """
+    return hashlib.sha256((sql or "").strip().encode("utf-8")).hexdigest()
+
+
+def _statement_key(sql: str) -> str:
+    """One statement for comparison: whitespace collapsed, trailing ``;`` dropped."""
+    return " ".join((sql or "").split()).rstrip(";").rstrip()
+
+
+def _space_key(space_id: str | None) -> str:
+    from dms_executor.verified_queries import scope_key
+
+    return scope_key(space_id)
+
+
+def _question_key(question: str) -> str:
+    from dms_executor.verified_queries import normalize_verified_question
+
+    return normalize_verified_question(question)
+
+
+def _executed_sql(
+    shown: str, executed: Sequence[tuple[str, int]] | None
+) -> str | None:
+    """The statement that ran for this answer, or None when that is not provable.
+
+    Engine statements win, as in the ask audit. The shown SQL counts only when the
+    engine ran exactly it. One statement that differs from the shown text (a masked
+    literal, say) is the one filed. Several statements and no match is None. No
+    trace at all is a local path; the envelope SQL is what that path ran.
+    """
+    from dms_core.control_plane.ask_audit import has_sql_statement
+
+    ran = [str(sql) for sql, _n in (executed or ()) if has_sql_statement(str(sql))]
+    if not ran:
+        return shown
+    key = _statement_key(shown)
+    for sql in ran:
+        if _statement_key(sql) == key:
+            return sql.strip()
+    if len(ran) == 1:
+        return ran[0].strip()
+    return None
+
+
+def _yes_eligible(envelope: dict[str, Any]) -> bool:
+    """A governed answer the user can confirm. Never an abstain, offer, or ask-back.
+
+    Structural only. The question text is not read here.
+    """
+    badge = str(envelope.get("badge") or "")
+    if badge not in GOVERNED_BADGES:
+        return False
+    if envelope.get("abstained") is True or badge.upper() == "ABSTAIN":
+        return False
+    for key in _NOT_AN_ANSWER:
+        if envelope.get(key):
+            return False
+    provenance = envelope.get("provenance")
+    if isinstance(provenance, str) and provenance.startswith("yes:"):
+        return False
+    return True
+
+
+def record_served(
+    *,
+    audit_id: str,
+    space_id: str | None,
+    question: str,
+    shown_sql: str,
+    sql: str,
 ) -> None:
-    """Remember one served governed answer. Flag off remembers nothing."""
+    """Remember one served answer for a later Yes. Flag off remembers nothing."""
     if not enabled():
         return
-    if badge not in GOVERNED_BADGES:
-        return
+    aid = (audit_id or "").strip()
     q = _clip(question, 2000)
     s = (sql or "").strip()
-    if not q or not s:
+    if not aid or not q or not s:
         return
+    row = {
+        "audit_id": aid,
+        "space": _space_key(space_id),
+        "question": q,
+        "question_key": _question_key(q),
+        "shown_sha": sql_sha256(shown_sql),
+        "sql": s,
+        "sql_key": _statement_key(s),
+        "at": _now(),
+    }
     with _LOCK:
-        _GOVERNED.append((space_id or "", q, s))
-        extra = len(_GOVERNED) - _CAP
-        if extra > 0:
-            del _GOVERNED[:extra]
+        _push(_SERVED, row)
 
 
-def governed_match(
-    *,
-    space_id: str,
-    question: str,
-    sql: str,
-    audit_rows: list[Any] | None = None,
-) -> bool:
-    """True when this process served the SQL, or an audit row names it.
-
-    The caller does not get to assert governed. A badge on the request is ignored.
-    """
-    q = _clip(question, 2000)
-    s = (sql or "").strip()
-    if not q or not s:
-        return False
+def find_served(*, space_id: str | None, audit_id: str, sql_sha: str) -> dict[str, Any] | None:
+    """The newest serve record for this answer and SQL hash, or None."""
+    aid = (audit_id or "").strip()
+    sha = (sql_sha or "").strip().lower()
+    sid = _space_key(space_id)
     with _LOCK:
-        seen = list(_GOVERNED)
-    for sid, seen_q, seen_s in seen:
-        if seen_q == q and seen_s == s and (not space_id or not sid or sid == space_id):
-            return True
-    for rec in audit_rows or []:
-        if getattr(rec, "badge", "") != "validated":
-            continue
-        if getattr(rec, "badge_level", "") not in GOVERNED_BADGES:
-            continue
-        if getattr(rec, "abstain_reason", ""):
-            continue
-        if _clip(str(getattr(rec, "question", "") or ""), 2000) != q:
-            continue
-        if str(getattr(rec, "executed_sql", "") or "").strip() != s:
-            continue
-        rec_space = str(getattr(rec, "space_id", "") or "")
-        if space_id and rec_space and rec_space != space_id:
-            continue
-        return True
-    return False
+        seen = list(_SERVED)
+    for row in reversed(seen):
+        if row["audit_id"] == aid and row["shown_sha"] == sha and row["space"] == sid:
+            return dict(row)
+    return None
+
+
+def served_questions(*, space_id: str | None, sql: str) -> set[str]:
+    """Distinct questions this process answered with this statement in this Space."""
+    sid = _space_key(space_id)
+    key = _statement_key(sql)
+    with _LOCK:
+        seen = list(_SERVED)
+    return {row["question_key"] for row in seen if row["space"] == sid and row["sql_key"] == key}
 
 
 def _error_reason(exc: BaseException) -> str:
@@ -313,12 +398,14 @@ def note_ask_outcome(
     space_id: str | None,
     envelope: dict[str, Any] | None,
     error: BaseException | None,
+    executed: Sequence[tuple[str, int]] | None = None,
 ) -> None:
     """Side record only. Does not write the envelope.
 
     Flag off returns before any store. A failed or abstained ask files a
-    pipeline-failure row. A governed answer is remembered so a later Yes can
-    file the example. The envelope object is not modified.
+    pipeline-failure row. A served governed answer is recorded with its audit id,
+    the question asked, and the statement that ran, so a later Yes can name it.
+    The envelope object is not modified.
     """
     if not enabled():
         return
@@ -345,14 +432,61 @@ def note_ask_outcome(
             action="ask_failed",
         )
         return
-    sql = envelope.get("sql_used")
-    if isinstance(sql, str):
-        remember_governed(
-            space_id=sid,
-            question=question,
-            sql=sql,
-            badge=str(envelope.get("badge") or ""),
-        )
+    if not _yes_eligible(envelope):
+        return
+    shown = envelope.get("sql_used")
+    audit_id = envelope.get("audit_id")
+    if not isinstance(shown, str) or not isinstance(audit_id, str):
+        return
+    from dms_core.control_plane.ask_audit import has_sql_statement
+
+    from dms_executor.reconfirm import question_is_destructive
+
+    if not has_sql_statement(shown) or question_is_destructive(question):
+        return
+    ran = _executed_sql(shown, executed)
+    if ran is None:
+        return
+    record_served(
+        audit_id=audit_id,
+        space_id=space_id,
+        question=question,
+        shown_sql=shown,
+        sql=ran,
+    )
+
+
+def _stored_conflict(
+    *,
+    question: str,
+    sql: str,
+    space_id: str,
+    db: Path,
+    provenance: str,
+) -> str | None:
+    """A reason the store already refuses this row, or None.
+
+    A feedback row never replaces a curated row for the same question (the save
+    deletes by question). A Yes never binds a statement already filed for a
+    different question.
+    """
+    from dms_executor.verified_queries import _rows_for_space, scope_key
+
+    qn = _question_key(question)
+    key = _statement_key(sql)
+    for row in _rows_for_space(db, scope_key(space_id)):
+        if row.get("revoked_at"):
+            continue
+        same_question = str(row.get("question_norm") or "") == qn
+        if same_question and row.get("provenance") not in _FEEDBACK_PROVENANCE:
+            return "question_has_verified_row"
+        if (
+            provenance == PROVENANCE_YES
+            and not same_question
+            and _statement_key(str(row.get("sql") or "")) == key
+        ):
+            return "sql_filed_for_other_question"
+    return None
 
 
 def _file_example(
@@ -367,9 +501,10 @@ def _file_example(
 ) -> dict[str, Any]:
     """Validate, then store. Never a replayable row."""
     _require()
-    if provenance not in {PROVENANCE_YES, PROVENANCE_APPROVED}:
+    if provenance not in _FEEDBACK_PROVENANCE:
         raise ValueError("provenance_not_allowed")
     from dms_executor.generative_ask import validate_compiled_sql
+    from dms_executor.reconfirm import question_is_destructive
     from dms_executor.verified_queries import (
         _adjust_dialect,
         _grantable,
@@ -377,15 +512,25 @@ def _file_example(
         warehouse_path,
     )
 
+    q = (question or "").strip()
+    s = (sql or "").strip()
+    if question_is_destructive(q):
+        raise ValueError("question_not_a_read")
     db = path or warehouse_path()
     allowed = _grantable(space_id, db)
     read = _adjust_dialect(dialect)
-    why = validate_compiled_sql((sql or "").strip(), grantable=allowed, warehouse=db, dialect=read)
+    # Statement count, hostile scanner, grants, then EXPLAIN on a read-only cursor.
+    why = validate_compiled_sql(s, grantable=allowed, warehouse=db, dialect=read)
     if why:
         raise ValueError(why)
+    conflict = _stored_conflict(
+        question=q, sql=s, space_id=space_id, db=db, provenance=provenance
+    )
+    if conflict:
+        raise ValueError(conflict)
     saved = _save_example(
-        question=(question or "").strip(),
-        sql=(sql or "").strip(),
+        question=q,
+        sql=s,
         space_id=space_id,
         warehouse=db,
         grantable=allowed,
@@ -398,20 +543,127 @@ def _file_example(
     return saved
 
 
+def _gated_read(
+    *,
+    sql: str,
+    questions: Sequence[str],
+    space_id: str,
+    path: Path | None,
+    dialect: str | None,
+) -> dict[str, Any]:
+    """The held-SQL door's gates, then one read-only run. Rows are masked.
+
+    The same calls a Yes on held SQL makes (``_run_specific_reading``,
+    ``_run_held_sql``): ``serve_gap`` and ``validate_compiled_sql`` (statement
+    count, hostile scanner, grants, EXPLAIN), ``validated_sql_reason`` for each
+    question (qualifier, stated value, currency, ``$as_of``, untyped numeric),
+    then ``run_readonly``, with the grant set and prompt when ``DMS_HARNESS_SEC``
+    is on. A refusal is ``ValueError`` whose text is that checker code.
+    """
+    sql_text = (sql or "").strip()
+    if not sql_text:
+        raise ValueError("sql_required")
+    from dms_core.harness_sec import enabled as harness_enabled
+
+    from dms_executor import generative_ask, sql_loop
+    from dms_executor.grant_struct import serve_gap
+    from dms_executor.lake_registry import SERVING_ERRORS
+    from dms_executor.verified_queries import (
+        _ADJUST_PREVIEW_CAP,
+        _adjust_dialect,
+        _grantable,
+        _mask_adjust_rows,
+        warehouse_path,
+    )
+
+    db = path or warehouse_path()
+    allowed = _grantable(space_id, db)
+    read = _adjust_dialect(dialect)
+    why = serve_gap(sql_text, grantable=allowed, dialect=read) or (
+        generative_ask.validate_compiled_sql(
+            sql_text, grantable=allowed, warehouse=db, dialect=read
+        )
+    )
+    if why:
+        raise ValueError(why)
+    asked = [q for q in dict.fromkeys((q or "").strip() for q in questions) if q]
+    for text in asked:
+        why = generative_ask.validated_sql_reason(
+            sql_text, question=text, warehouse=db, grantable=allowed
+        )
+        if why:
+            raise ValueError(why)
+    if not Path(db).is_file():
+        raise ValueError("warehouse_missing")
+    try:
+        if harness_enabled():
+            rows, err = sql_loop.run_readonly(
+                sql_text, Path(db), grants=allowed, prompt=asked[0] if asked else ""
+            )
+        else:
+            rows, err = sql_loop.run_readonly(sql_text, Path(db))
+    except SERVING_ERRORS:
+        raise ValueError("serving_unavailable") from None
+    if err or rows is None:
+        raise ValueError(err or "execute_failed")
+    masked = _mask_adjust_rows(sql_text, rows)
+    return {
+        "ok": True,
+        "rows": masked[:_ADJUST_PREVIEW_CAP],
+        "row_count": len(masked),
+        "truncated": len(masked) > _ADJUST_PREVIEW_CAP,
+    }
+
+
+def _yes(
+    *,
+    space_id: str,
+    question: str,
+    audit_id: str,
+    sql_sha: str,
+    client_sql: str,
+    actor: str,
+    path: Path | None,
+    dialect: str | None,
+) -> dict[str, Any]:
+    """File the served answer this Yes names. A ValueError is the refusal code."""
+    if (client_sql or "").strip():
+        raise ValueError("sql_not_accepted_on_yes")
+    if not (audit_id or "").strip() or not (sql_sha or "").strip():
+        raise ValueError("answer_reference_required")
+    served = find_served(space_id=space_id, audit_id=audit_id, sql_sha=sql_sha)
+    if served is None:
+        raise ValueError("not_a_served_answer")
+    if _question_key(question) != served["question_key"]:
+        raise ValueError("question_mismatch")
+    if len(served_questions(space_id=space_id, sql=served["sql"])) > 1:
+        raise ValueError("sql_served_for_other_question")
+    return _file_example(
+        question=served["question"],
+        sql=served["sql"],
+        space_id=space_id,
+        actor=actor,
+        provenance=PROVENANCE_YES,
+        path=path,
+        dialect=dialect,
+    )
+
+
 def record_thumb(
     *,
     space_id: str,
     question: str,
-    sql: str,
     vote: str,
     reason: str,
     note: str,
-    governed: bool,
     actor: str,
+    audit_id: str = "",
+    sql_sha256: str = "",
+    client_sql: str = "",
     path: Path | None = None,
     dialect: str | None = None,
 ) -> dict[str, Any]:
-    """Yes files only when ``governed`` is already true. No never files."""
+    """Yes files the served answer it names, or refuses. No never files."""
     _require()
     if vote not in {"up", "down"}:
         raise ValueError("vote_required")
@@ -435,24 +687,35 @@ def record_thumb(
             "asset_id": None,
             "audit": filed["audit"],
         }
-    asset_id = None
-    saved: dict[str, Any] | None = None
-    if governed:
-        saved = _file_example(
-            question=question,
-            sql=sql,
+    try:
+        saved = _yes(
             space_id=space_id,
+            question=question,
+            audit_id=audit_id,
+            sql_sha=sql_sha256,
+            client_sql=client_sql,
             actor=actor,
-            provenance=PROVENANCE_YES,
             path=path,
             dialect=dialect,
         )
-        asset_id = str(saved.get("asset_id") or "") or None
+    except ValueError as exc:
+        code = exc.args[0] if exc.args and isinstance(exc.args[0], str) else "refused"
+        _audit(
+            action="thumb_up_refused",
+            space_id=space_id,
+            question=question,
+            sql="",
+            reason=str(code)[:120],
+            asset_id=None,
+            actor=actor,
+        )
+        raise
+    asset_id = str(saved.get("asset_id") or "") or None
     audit = _audit(
         action="thumb_up",
         space_id=space_id,
-        question=question,
-        sql=sql,
+        question=str(saved.get("question") or question),
+        sql=str(saved.get("sql") or ""),
         reason="",
         asset_id=asset_id,
         actor=actor,
@@ -476,16 +739,16 @@ def run_fix(
     path: Path | None = None,
     dialect: str | None = None,
 ) -> dict[str, Any]:
-    """Re-gate the edited SQL, then read. Does not file an example.
+    """Re-gate the edited SQL as a Yes on held SQL would, then read. Files nothing.
 
     ``interpretation`` is stored on the audit row. It is not parsed and it
     is not turned into SQL.
     """
     _require()
-    from dms_executor.verified_queries import run_gated_sql
-
     try:
-        preview = run_gated_sql(sql=sql, space_id=space_id, path=path, dialect=dialect)
+        preview = _gated_read(
+            sql=sql, questions=[question], space_id=space_id, path=path, dialect=dialect
+        )
     except ValueError as exc:
         code = exc.args[0] if exc.args and isinstance(exc.args[0], str) else "refused"
         _audit(
@@ -523,8 +786,14 @@ def queue_review(
     interpretation: str = "",
     note: str = "",
     actor: str = "",
+    path: Path | None = None,
+    dialect: str | None = None,
 ) -> dict[str, Any]:
-    """Queue one fix for a steward. Does not file an example."""
+    """Queue one fix for a steward. Does not file an example or run the SQL.
+
+    The statement must already pass the read-only and grant check, so a steward
+    is never asked to approve a write.
+    """
     _require()
     q = (question or "").strip()
     s = (sql or "").strip()
@@ -532,6 +801,15 @@ def queue_review(
         raise ValueError("question_required")
     if not s:
         raise ValueError("sql_required")
+    from dms_executor.generative_ask import validate_compiled_sql
+    from dms_executor.verified_queries import _adjust_dialect, _grantable, warehouse_path
+
+    db = path or warehouse_path()
+    why = validate_compiled_sql(
+        s, grantable=_grantable(space_id, db), warehouse=db, dialect=_adjust_dialect(dialect)
+    )
+    if why:
+        raise ValueError(why)
     review_id = _new_id("rev")
     row: dict[str, Any] = {
         "id": review_id,
@@ -572,7 +850,11 @@ def approve_review(
     path: Path | None = None,
     dialect: str | None = None,
 ) -> dict[str, Any]:
-    """Re-gate the queued SQL, then file it. A second approve does not file again."""
+    """Re-gate the queued SQL as a Yes on held SQL would, then file it.
+
+    A second approve does not file again. The route has already checked the
+    steward grant; this module does not read roles.
+    """
     _require()
     actor_id = (actor or "").strip()
     if not actor_id:
@@ -593,10 +875,14 @@ def approve_review(
         interpretation = str(row.get("interpretation") or "")
         sql = str(row.get("sql") or "")
         space_id = str(row.get("space_id") or "")
-    from dms_executor.verified_queries import run_gated_sql
-
-    run_gated_sql(sql=sql, space_id=space_id, path=path, dialect=dialect)
     filed_question = interpretation.strip() or question
+    _gated_read(
+        sql=sql,
+        questions=[question, filed_question],
+        space_id=space_id,
+        path=path,
+        dialect=dialect,
+    )
     saved = _file_example(
         question=filed_question,
         sql=sql,

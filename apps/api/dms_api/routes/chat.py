@@ -37,8 +37,13 @@ def _note_feedback(
     space_id: str | None,
     envelope: dict[str, Any] | None,
     error: BaseException | None,
+    executed: Any = None,
 ) -> None:
-    """UX-FEEDBACK-01. Flag off returns before any import. The envelope is not written."""
+    """UX-FEEDBACK-01. Flag off returns before any import. The envelope is not written.
+
+    ``executed`` is the trace the audit row just read, so a later Yes is bound to
+    the statement that ran (CONFIRM-YES-01).
+    """
     if os.environ.get("DMS_FEEDBACK_LOOP", "0").strip() != "1":
         return
     try:
@@ -49,6 +54,7 @@ def _note_feedback(
             space_id=space_id,
             envelope=envelope,
             error=error,
+            executed=executed,
         )
     except Exception:
         logger.warning("feedback_note_failed")
@@ -420,6 +426,7 @@ def chat_ask(
             raise
         if isinstance(env, dict):
             attach_timings(env)
+        executed = take_executed(ask)
         record_ask(
             audit,
             settings,
@@ -427,7 +434,7 @@ def chat_ask(
             space_id=body.space_id,
             asked_at=asked_at,
             envelope=env,
-            executed=take_executed(ask),
+            executed=executed,
         )
         _pipeline_notify(request, env if isinstance(env, dict) else None, body.space_id)
         _note_feedback(
@@ -435,6 +442,7 @@ def chat_ask(
             space_id=body.space_id,
             envelope=env if isinstance(env, dict) else None,
             error=None,
+            executed=executed,
         )
         return env
     finally:
@@ -806,6 +814,7 @@ def chat_ask_confirm(
                 error=exc,
             )
             raise
+        executed = take_executed(ask)
         record_ask(
             audit,
             settings,
@@ -813,13 +822,16 @@ def chat_ask_confirm(
             space_id=env.get("space_id"),
             asked_at=asked_at,
             envelope=env,
-            executed=take_executed(ask),
+            executed=executed,
         )
+        # A reconfirm or clarify Yes is never recorded for a feedback Yes; the
+        # executor refuses that envelope (CONFIRM-YES-01).
         _note_feedback(
             question=str(env.get("question") or ""),
             space_id=env.get("space_id") if isinstance(env.get("space_id"), str) else None,
             envelope=env if isinstance(env, dict) else None,
             error=None,
+            executed=executed,
         )
         return env
     finally:

@@ -6,8 +6,10 @@ import {
   FeedbackBar,
   FeedbackBarView,
   ReportProblem,
+  feedbackMessage,
   fixBody,
   reviewBody,
+  sqlSha256,
   thumbBody,
 } from "./FeedbackLoop";
 
@@ -19,6 +21,7 @@ describe("feedback loop controls", () => {
         sql: "SELECT qty FROM widgets",
         spaceId: "space-feedback-01",
         auditId: "",
+        canConfirm: true,
       }),
     );
     const report = renderToStaticMarkup(createElement(ReportProblem));
@@ -35,6 +38,7 @@ describe("feedback loop controls", () => {
         sql: "SELECT qty FROM widgets",
         spaceId: "space-feedback-01",
         auditId: "aud-1",
+        canConfirm: true,
         initialPanel: "down",
       }),
     );
@@ -66,8 +70,8 @@ describe("feedback loop controls", () => {
     expect(thumbBody({
       spaceId: "s",
       question: "how many widgets",
-      sql: "SELECT qty FROM widgets",
       auditId: "aud-1",
+      sqlSha256: "",
       vote: "down",
       reason: "wrong_number",
     }).vote).toBe("down");
@@ -78,5 +82,52 @@ describe("feedback loop controls", () => {
       interpretation: "",
       note: "",
     }).sql).toBe("SELECT qty FROM widgets");
+  });
+
+  it("has no Yes on an abstain, offer, or answer without an audit id", () => {
+    const base = {
+      question: "how many widgets",
+      sql: "SELECT qty FROM widgets",
+      spaceId: "space-feedback-01",
+      auditId: "aud-1",
+      canConfirm: true,
+    };
+    for (const props of [
+      { ...base, canConfirm: false },
+      { ...base, auditId: "" },
+      { ...base, sql: "" },
+    ]) {
+      const markup = renderToStaticMarkup(createElement(FeedbackBarView, props));
+      expect(markup).not.toContain('data-testid="feedback-yes"');
+      expect(markup).toContain('data-testid="feedback-no"');
+      expect(markup).toContain("Fix it");
+    }
+  });
+
+  it("sends a Yes as audit id plus SQL hash, never SQL text", async () => {
+    const sha = await sqlSha256(["  SELECT qty FROM widgets ", ""].join("\n"));
+    expect(sha).toBe(await sqlSha256("SELECT qty FROM widgets"));
+    expect(sha).toMatch(/^[0-9a-f]{64}$/);
+    expect(await sqlSha256("abc")).toBe(
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    );
+    const up = thumbBody({
+      spaceId: "s",
+      question: "how many widgets",
+      auditId: "aud-1",
+      sqlSha256: sha,
+      vote: "up",
+    });
+    expect(up).toEqual({
+      space_id: "s",
+      question: "how many widgets",
+      audit_id: "aud-1",
+      sql_sha256: sha,
+      vote: "up",
+      reason: "",
+      note: "",
+    });
+    expect(Object.keys(up)).not.toContain("sql");
+    expect(feedbackMessage("sql_served_for_other_question")).toContain("different question");
   });
 });

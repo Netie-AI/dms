@@ -378,6 +378,17 @@ def list_verified_queries(*, space_id: str, path: Path | None = None) -> list[di
     return [_public_row(row) for row in _rows_for_space(db, sid)]
 
 
+def list_gold_candidates(*, space_id: str, path: Path | None = None) -> list[dict[str, Any]]:
+    """Rows the Space bench may copy as gold. Feedback rows are examples only."""
+    sid = scope_key(space_id)
+    db = path or warehouse_path()
+    return [
+        _public_row(row)
+        for row in _rows_for_space(db, sid)
+        if row.get("provenance") not in _FEEDBACK_PROVENANCE
+    ]
+
+
 def openvault_embedder(client: Any) -> Callable[[list[str]], Any] | None:
     """The client's embed callable, or None.
 

@@ -4,10 +4,12 @@
 does not mount this router, so every path here is a 404 and the OpenAPI
 document is main's.
 
-Yes files a verified example only when this process, or the ask audit, already
-recorded a governed answer with that SQL. No, Fix it, and Request review do
-not file one. Steward approval of a queued fix re-runs the model SQL gates,
-then files. Lookup never replays the filed row.
+Yes names a served answer (``audit_id`` + ``sql_sha256`` of the SQL it showed).
+The server files the question and statement it recorded at serve time, or
+refuses; SQL text on a Yes is refused (CONFIRM-YES-01, #645). No, Fix it, and
+Request review do not file one. Fix it and steward approval re-run the held-SQL
+door's gates. Lookup never replays a filed row and the bench never takes it as
+gold. Every mutation route calls ``compliance_gate`` before any side effect.
 """
 
 from __future__ import annotations
@@ -19,13 +21,12 @@ from dms_core.control_plane.onto_data import ontology_data_store
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from dms_api.deps import AskAuditDep, CortexDep, SettingsDep
+from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.wiring import (
     feedback_approve,
     feedback_audits,
     feedback_fix,
-    feedback_governed,
     feedback_queue,
     feedback_report,
     feedback_reviews,
@@ -49,8 +50,10 @@ class ThumbIn(BaseModel):
 
     space_id: str = Field(min_length=1, max_length=128)
     question: str = Field(min_length=1, max_length=2000)
+    # Refused when non-empty on a Yes. Kept so an old client gets a 400, not a 422.
     sql: str = Field(default="", max_length=8000)
     audit_id: str = Field(default="", max_length=128)
+    sql_sha256: str = Field(default="", max_length=64)
     vote: Literal["up", "down"]
     reason: str = Field(default="", max_length=40)
     note: str = Field(default="", max_length=2000)
@@ -189,7 +192,6 @@ def post_thumb(
     body: ThumbIn,
     cortex: CortexDep,
     settings: SettingsDep,
-    audit: AskAuditDep,
 ) -> dict[str, Any]:
     actor = _actor(settings)
     decision = compliance_gate(
@@ -199,28 +201,17 @@ def post_thumb(
         client=cortex,
     )
     enforce(decision)
-    governed = False
-    if body.vote == "up":
-        try:
-            rows = audit.list_between(since=None, until=None, limit=200)
-        except Exception:
-            rows = []
-        governed = feedback_governed(
-            space_id=body.space_id,
-            question=body.question,
-            sql=body.sql,
-            audit_rows=rows,
-        )
     try:
         result = feedback_thumb(
             space_id=body.space_id,
             question=body.question,
-            sql=body.sql,
             vote=body.vote,
             reason=body.reason,
             note=body.note,
-            governed=governed,
             actor=actor,
+            audit_id=body.audit_id,
+            sql_sha256=body.sql_sha256,
+            client_sql=body.sql if body.vote == "up" else "",
         )
     except Exception as exc:  # noqa: BLE001 - checker code or FeedbackDisabled
         raise _http(exc) from None

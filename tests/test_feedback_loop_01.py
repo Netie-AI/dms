@@ -1,9 +1,10 @@
 """UX-FEEDBACK-01: answer feedback, behind DMS_FEEDBACK_LOOP.
 
 Flag off, the routes are absent, the ask body is unchanged, and a feedback
-row is not an answer. Flag on, Yes on a governed answer files a retrieved
-example. No, Fix it, and a queued review do not. Steward approval re-gates
-the SQL, then files. Thumbs-down and a failed ask show on /v1/runs.
+row is not an answer. Flag on, Yes on a served governed answer (named by audit
+id and SQL hash, never SQL text) files a retrieved example. No, Fix it, and a
+queued review do not. Steward approval re-gates the SQL, then files.
+Thumbs-down and a failed ask show on /v1/runs.
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from dms_executor.feedback_loop import (
     failure_runs,
     note_ask_outcome,
     record_failure,
+    sql_sha256,
 )
 from dms_executor.generative_ask import validate_compiled_sql
 from dms_executor.verified_queries import (
@@ -320,24 +322,61 @@ def test_thumb_down_audits_and_does_not_file(
     assert missing.json()["detail"] == "note_required"
 
 
-def test_thumb_up_files_only_a_governed_answer(
+def test_thumb_up_files_only_a_served_governed_answer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, path, app = _client(monkeypatch, tmp_path)
     with client:
+        # An old client that sends SQL text on a Yes is refused (CONFIRM-YES-01).
         plain = client.post(
             "/v1/feedback/thumb",
             json={"space_id": SPACE, "question": QUESTION, "sql": OK_SQL, "vote": "up"},
         )
-        assert plain.status_code == 200
-        assert plain.json()["filed"] is False
-        assert _examples(path) == []
+        assert plain.status_code == 400
+        assert plain.json()["detail"] == "sql_not_accepted_on_yes"
+        bare = client.post(
+            "/v1/feedback/thumb",
+            json={"space_id": SPACE, "question": QUESTION, "vote": "up"},
+        )
+        assert bare.status_code == 400
+        assert bare.json()["detail"] == "answer_reference_required"
+        # An ask audit row alone does not bind an answer: no serve record, no file.
         app.state.ask_audit_store.record(_audit())
+        unbound = client.post(
+            "/v1/feedback/thumb",
+            json={
+                "space_id": SPACE,
+                "question": QUESTION,
+                "audit_id": "ask-feedback-01",
+                "sql_sha256": sql_sha256(OK_SQL),
+                "vote": "up",
+            },
+        )
+        assert unbound.status_code == 400
+        assert unbound.json()["detail"] == "not_a_served_answer"
+        assert _examples(path) == []
+        note_ask_outcome(
+            question=QUESTION,
+            space_id=SPACE,
+            envelope={
+                "badge": "L1_GOVERNED_METRIC",
+                "abstained": False,
+                "sql_used": OK_SQL,
+                "audit_id": "aud-served",
+            },
+            error=None,
+        )
         governed = client.post(
             "/v1/feedback/thumb",
-            json={"space_id": SPACE, "question": QUESTION, "sql": OK_SQL, "vote": "up"},
+            json={
+                "space_id": SPACE,
+                "question": QUESTION,
+                "audit_id": "aud-served",
+                "sql_sha256": sql_sha256(OK_SQL),
+                "vote": "up",
+            },
         )
-        assert governed.status_code == 200
+        assert governed.status_code == 200, governed.text
         assert governed.json()["filed"] is True
         assert governed.json()["asset_id"]
         found = _examples(path)
@@ -348,7 +387,7 @@ def test_thumb_up_files_only_a_governed_answer(
         ) is None
         audits = client.get("/v1/feedback/audit").json()["rows"]
     actions = [row["action"] for row in audits]
-    assert actions.count("thumb_up") == 2
+    assert actions.count("thumb_up_refused") == 3
     filed = [row for row in audits if row["action"] == "thumb_up" and row["asset_id"]]
     assert len(filed) == 1
 
