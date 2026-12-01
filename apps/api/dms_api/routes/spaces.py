@@ -15,7 +15,11 @@ from pydantic import BaseModel, Field
 
 from dms_api.deps import CortexDep, SettingsDep, SpaceStoreDep, StoreBindingDep
 from dms_api.gatekeeping import enforce
-from dms_api.wiring import space_ontology, space_ontology_rederive
+from dms_api.wiring import (
+    activate_space_ontology_version,
+    space_ontology,
+    space_ontology_rederive,
+)
 
 router = APIRouter(prefix="/v1/spaces", tags=["spaces"])
 
@@ -144,6 +148,47 @@ def get_space_ontology(space_id: str, store: SpaceStoreDep) -> dict[str, Any]:
     if store.get(space_id) is None:
         raise HTTPException(status_code=404, detail="space not found")
     return space_ontology(space_id)
+
+
+@router.post("/{space_id}/ontology/versions/{version_id}/activate")
+def activate_space_ontology(
+    space_id: str,
+    version_id: str,
+    store: SpaceStoreDep,
+    cortex: CortexDep,
+    settings: SettingsDep,
+) -> dict[str, Any]:
+    """ONTO-STORE-01: confirm a proposed source version; the old one is superseded.
+
+    ``DMS_ONTO_ACTIVATE`` off is 404. Steward only. A version that is not
+    proposed, or has no measurement to look at, is a 409 naming why.
+    """
+    import os
+
+    from dms_core.control_plane.onto_data import ontology_data_store
+
+    if os.environ.get("DMS_ONTO_ACTIVATE", "").strip() != "1":
+        raise HTTPException(status_code=404, detail="onto_activate_off")
+    if store.get(space_id) is None:
+        raise HTTPException(status_code=404, detail="space not found")
+    if not ontology_data_store().holds_steward_grant(
+        role=settings.dms_actor_role, actor_id=settings.dms_actor_user_id
+    ):
+        raise HTTPException(status_code=403, detail="steward_grant_required")
+    decision = compliance_gate(
+        action="spaces.ontology.activate",
+        actor=settings.dms_actor_user_id,
+        metadata={
+            "task_id": "spaces.ontology.activate",
+            "space_id": space_id,
+            "version_id": version_id,
+        },
+        client=cortex,
+    )
+    enforce(decision)
+    return activate_space_ontology_version(
+        space_id, version_id, actor=settings.dms_actor_user_id
+    )
 
 
 @router.post("/{space_id}/ontology/derive")

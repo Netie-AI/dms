@@ -935,6 +935,35 @@ def space_ontology_rederive(
         raise _store_unavailable(exc) from None
 
 
+def activate_space_ontology_version(
+    space_id: str, version_id: str, *, actor: str
+) -> dict[str, Any]:
+    """ONTO-STORE-01: a steward confirms a proposed source version for the Space.
+
+    The caller checks the flag, the steward grant and ``compliance_gate``. A
+    refusal is a 409 naming why; an unknown or other Space's version is 404.
+    """
+    from uuid import UUID
+
+    from dms_core.control_plane.onto_activate import ActivateRefused, activate_version
+
+    canon = dms_executor.canonical_space_id(space_id)
+    try:
+        space = UUID(str(canon))
+        version = UUID(str(version_id))
+    except ValueError:
+        raise HTTPException(status_code=404, detail="version_not_found") from None
+    try:
+        return activate_version(
+            dms_executor.ontology_store(), space_id=space, version_id=version, actor=actor
+        )
+    except ActivateRefused as exc:
+        code = 404 if exc.code == "version_not_found" else 409
+        raise HTTPException(status_code=code, detail=exc.code) from None
+    except Exception as exc:  # noqa: BLE001 - the store, never a bare 500
+        raise _store_unavailable(exc) from None
+
+
 def _store_unavailable(exc: Exception) -> HTTPException:
     logger.warning("ontology store unavailable: %s", exc)
     return HTTPException(
