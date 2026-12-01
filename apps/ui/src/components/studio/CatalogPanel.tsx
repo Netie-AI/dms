@@ -51,6 +51,22 @@ export function sourceLabel(sources: CatalogSource[], sourceId: string): string 
   return s ? `${s.kind} ${s.db}` : sourceId.slice(0, 8);
 }
 
+/** A catalog page, or null for any body that is not one (the panel then renders nothing). */
+export function asCatalogPage(body: unknown): CatalogPage | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const page = body as Partial<CatalogPage>;
+  if (!Array.isArray(page.sources) || typeof page.total !== "number") return null;
+  return {
+    sources: page.sources.filter(
+      (s): s is CatalogSource =>
+        !!s && typeof s === "object" && typeof (s as CatalogSource).source_id === "string",
+    ),
+    total: page.total,
+    object_total: typeof page.object_total === "number" ? page.object_total : 0,
+    next_offset: typeof page.next_offset === "number" ? page.next_offset : null,
+  };
+}
+
 async function detail(res: Response): Promise<string> {
   const body = (await res.json().catch(() => null)) as { detail?: unknown; reason?: unknown } | null;
   const code = body?.detail ?? body?.reason;
@@ -70,14 +86,14 @@ export function CatalogPanel() {
     if (q.trim()) params.set("q", q.trim());
     const res = await fetch(`/api/v1/catalog?${params.toString()}`).catch(() => null);
     if (!res || !res.ok) return null;
-    return (await res.json()) as CatalogPage;
+    return asCatalogPage(await res.json().catch(() => null));
   }, []);
 
   const loadClusters = useCallback(async () => {
     const res = await fetch("/api/v1/catalog/clusters").catch(() => null);
     if (res && res.ok) {
-      const body = (await res.json()) as { proposals: ClusterProposal[] };
-      setProposals(body.proposals);
+      const body = (await res.json().catch(() => null)) as { proposals?: unknown } | null;
+      if (body && Array.isArray(body.proposals)) setProposals(body.proposals as ClusterProposal[]);
     }
   }, []);
 

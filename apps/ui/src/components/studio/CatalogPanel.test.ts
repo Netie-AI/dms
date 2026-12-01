@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shortDate, sourceLabel, type CatalogSource } from "./CatalogPanel";
+import { asCatalogPage, shortDate, sourceLabel, type CatalogSource } from "./CatalogPanel";
 
 const row: CatalogSource = {
   source_id: "00000000-0000-0000-0000-000000000001",
@@ -23,5 +23,19 @@ describe("estate catalog labels", () => {
   it("names a cluster table's source by kind and database", () => {
     expect(sourceLabel([row], row.source_id)).toBe("postgresql finance");
     expect(sourceLabel([row], "ffffffff-0000")).toBe("ffffffff");
+  });
+});
+
+describe("estate catalog body check", () => {
+  it("renders nothing for a body that is not a catalog page", () => {
+    expect(asCatalogPage([])).toBeNull();
+    expect(asCatalogPage(null)).toBeNull();
+    expect(asCatalogPage({ sources: "x", total: 1 })).toBeNull();
+  });
+
+  it("keeps a real page", () => {
+    const page = asCatalogPage({ sources: [row], total: 1, object_total: 2, next_offset: null });
+    expect(page?.sources).toHaveLength(1);
+    expect(page?.next_offset).toBeNull();
   });
 });
