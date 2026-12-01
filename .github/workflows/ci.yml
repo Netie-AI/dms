@@ -1009,6 +1009,9 @@ jobs:
           npx playwright install --with-deps chromium
           npx playwright test e2e/clarify.spec.ts e2e/space-bench.spec.ts
           npx vitest run src/lib/officeExport.test.ts src/lib/api.error.test.ts src/lib/sourcePanel.test.ts
+          # ACT-03 (#489): governed actions on AmendPage. Flag-off markup equals
+          # main's AmendPage; the receipt never says Applied without proof.
+          npx vitest run src/lib/actions.test.ts src/lib/actionsOutcome.test.ts src/lib/actionReceipt.test.ts src/components/ActionReceiptPanel.test.ts src/components/ActionCard.test.ts src/components/ActionCardOutcome.test.ts src/components/GovernedActions.test.ts src/pages/AmendPage.test.ts
           NODE_PATH="${PWD}/node_modules" npx playwright test --config playwright.sell.config.ts
           npx playwright test --config=playwright.sell-profile.config.ts
 
