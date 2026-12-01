@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -22,7 +23,7 @@ from urllib.parse import quote, urlsplit
 from dms_executor.drivers import DriverError, flag_on
 from dms_executor.drivers.guard import refuse
 from dms_executor.drivers.http_cap import exchange
-from dms_executor.drivers.limits import CONNECT_TIMEOUT_S, result
+from dms_executor.drivers.limits import CATALOG_CAP, CONNECT_TIMEOUT_S, STATEMENT_TIMEOUT_S, result
 from dms_executor.drivers.schema_map import compact_schema, prompt_lines
 
 KIND = "salesforce"
@@ -31,6 +32,9 @@ DEFAULT_PORT = 443
 FLAG = "DMS_CONNECT_SALESFORCE"
 _VERSION = re.compile(r"^v\d{1,3}\.\d{1,3}$")
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
+
+# One wall-clock budget for every describe call of a connect or an ask.
+DESCRIBE_BUDGET_S = STATEMENT_TIMEOUT_S
 
 Transport = Callable[[str, str, dict[str, str], bytes, int], tuple[int, dict[str, Any]]]
 _transport: Transport | None = None
@@ -128,11 +132,15 @@ def governed_ask(
     if not enabled():
         raise DriverError("network")
     refuse(KIND, sql, grantable)
+    reason = soql_reason(sql)
+    if reason:
+        raise DriverError(reason)
+    named = referenced_objects(sql, grantable)
     version = _api_version(database)
     access, instance = _session_token(
         host, user, password, client_id, client_secret, token, CONNECT_TIMEOUT_S
     )
-    schema, _tables = _describe(instance, version, access, CONNECT_TIMEOUT_S)
+    schema = _describe_named(instance, version, access, named, CONNECT_TIMEOUT_S)
     columns, rows, truncated = _query(instance, version, access, _one(sql), CONNECT_TIMEOUT_S)
     body = result(columns, rows, schema=schema)
     if truncated:
@@ -140,6 +148,62 @@ def governed_ask(
         body["bounded"] = True
         body["complete"] = False
     return body
+
+
+def soql_reason(sql: str) -> str | None:
+    """None when every field belongs to its own FROM object.
+
+    A dotted SOQL field (``Account.Name``, ``Owner.Email``) reads a related
+    object through the relationship. The table allow-list sees only the FROM
+    object, so a qualifier that is not that object or its alias is refused.
+    """
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        tree = sqlglot.parse_one((sql or "").strip().rstrip(";"), read=DIALECT)
+    except Exception:
+        return "ungranted:unparsed"
+    if tree is None:
+        return "ungranted:unparsed"
+    if any(True for _ in tree.find_all(exp.Dot)):
+        return "salesforce_relationship_field"
+    for select in tree.find_all(exp.Select):
+        own: set[str] = set()
+        source = select.args.get("from") or select.args.get("from_")
+        if source is not None:
+            for table in source.find_all(exp.Table):
+                own.add(table.name.lower())
+                if table.alias:
+                    own.add(table.alias.lower())
+        if select.args.get("joins"):
+            return "salesforce_relationship_field"
+        for column in select.find_all(exp.Column):
+            if column.find_ancestor(exp.Select) is not select:
+                continue
+            if column.args.get("db") or column.args.get("catalog"):
+                return "salesforce_relationship_field"
+            if column.table and column.table.lower() not in own:
+                return "salesforce_relationship_field"
+    return None
+
+
+def referenced_objects(sql: str, grantable: set[str]) -> list[str]:
+    """Granted object names the SQL reads, spelled as the grant spells them."""
+    import sqlglot
+    from sqlglot import exp
+
+    canon = {str(name).lower(): str(name) for name in grantable}
+    try:
+        tree = sqlglot.parse_one((sql or "").strip().rstrip(";"), read=DIALECT)
+    except Exception:
+        return []
+    names: list[str] = []
+    for table in tree.find_all(exp.Table):
+        name = canon.get(table.name.lower())
+        if name and name not in names and _IDENT.fullmatch(name):
+            names.append(name)
+    return names
 
 
 def _api_version(database: str) -> str:
@@ -214,21 +278,39 @@ def _describe(
         raise DriverError("permission")
     if status != 200:
         raise DriverError("network")
-    objects: list[dict[str, Any]] = []
     listed = payload.get("sobjects") or []
     if not isinstance(listed, list):
         listed = []
+    names: list[str] = []
     for item in listed:
         if not isinstance(item, dict) or item.get("queryable") is not True:
             continue
         name = item.get("name")
         if not isinstance(name, str) or _IDENT.fullmatch(name) is None:
             continue
-        columns = _fields(instance, version, access, name, timeout)
-        objects.append({"name": name, "columns": columns})
-    schema = compact_schema(DIALECT, objects)
+        names.append(name)
+    names.sort()
+    over = len(names) > CATALOG_CAP
+    schema = _describe_named(instance, version, access, names[:CATALOG_CAP], timeout)
+    if over:
+        schema["truncated_catalog"] = True
     tables = [str(obj["name"]) for obj in schema["objects"]]
     return schema, tables
+
+
+def _describe_named(
+    instance: str, version: str, access: str, names: list[str], timeout: int
+) -> dict[str, Any]:
+    """Describe only ``names``, inside one wall-clock budget. Over budget is ``timeout``."""
+    deadline = time.monotonic() + DESCRIBE_BUDGET_S
+    objects: list[dict[str, Any]] = []
+    for name in names:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise DriverError("timeout")
+        call = max(1, min(int(timeout), int(left)))
+        objects.append({"name": name, "columns": _fields(instance, version, access, name, call)})
+    return compact_schema(DIALECT, objects)
 
 
 def _fields(

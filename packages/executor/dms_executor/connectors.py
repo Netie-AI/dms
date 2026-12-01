@@ -243,7 +243,8 @@ def secret_fields(secret: str) -> dict[str, str]:
     """OpenVault JSON. Optional Salesforce fields stay out of errors and logs.
 
     ``user`` and ``password`` are required. ``token``, ``client_id``, and
-    ``client_secret`` are copied only when they are non-empty strings.
+    ``client_secret`` are copied only when they are non-empty strings, and
+    are otherwise ignored.
     """
     try:
         body = json.loads(secret)
@@ -258,11 +259,10 @@ def secret_fields(secret: str) -> dict[str, str]:
     out = {"user": user, "password": password}
     for key in ("token", "client_id", "client_secret"):
         value = body.get(key)
-        if value is None:
-            continue
-        if not isinstance(value, str) or value == "":
-            raise ConnectProbeError("auth")
-        out[key] = value
+        # An empty or non-string optional field is ignored, as before the
+        # Salesforce kind existed. Only that driver reads these fields.
+        if isinstance(value, str) and value != "":
+            out[key] = value
     return out
 
 

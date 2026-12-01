@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from urllib.parse import urlsplit
 
 from dms_executor.drivers import DriverError
 from dms_executor.drivers.limits import BYTE_CAP, CONNECT_TIMEOUT_S
@@ -13,6 +16,30 @@ from dms_executor.drivers.limits import BYTE_CAP, CONNECT_TIMEOUT_S
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
         return None
+
+
+def _link_local(url: str) -> bool:
+    """True when the host is, or resolves to, a link-local address.
+
+    That range holds the cloud metadata service (169.254.169.254). Loopback
+    stays allowed: MinIO and Azurite run there in CI and on a laptop.
+    """
+    host = urlsplit(url).hostname or ""
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError:
+        return False
+    for info in infos:
+        try:
+            addr = ipaddress.ip_address(str(info[4][0]).split("%", 1)[0])
+        except ValueError:
+            continue
+        if addr.is_link_local:
+            return True
+        mapped = getattr(addr, "ipv4_mapped", None)
+        if mapped is not None and mapped.is_link_local:
+            return True
+    return False
 
 
 def exchange(
@@ -26,8 +53,11 @@ def exchange(
 ) -> tuple[int, dict[str, str], bytes]:
     """Return status, headers, and at most ``cap + 1`` body bytes.
 
-    A redirect is ``network``. The body is not decoded here.
+    A redirect is ``network``. A link-local host is ``network`` before any
+    byte is sent. The body is not decoded here.
     """
+    if _link_local(url):
+        raise DriverError("network")
     outgoing = dict(headers)
     data = None if method.upper() == "GET" else payload
     # urllib stamps application/x-www-form-urlencoded on any body, including

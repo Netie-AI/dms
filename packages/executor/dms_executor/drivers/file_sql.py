@@ -131,6 +131,10 @@ def aggregate(
             else:
                 raise FileSqlError("unsupported_object")
             con.execute(f"CREATE TABLE {name} AS SELECT * FROM {reader}(?)", [str(path)])
+        # The granted files are loaded. The caller's SQL reads no other file,
+        # URL, or extension, whatever the guard missed.
+        con.execute("SET enable_external_access = false")
+        con.execute("SET lock_configuration = true")
         wrapped = f"SELECT * FROM ({sql}) AS _dms_cap LIMIT {ROW_CAP + 1}"
         cursor = con.execute(wrapped)
         description = cursor.description or []

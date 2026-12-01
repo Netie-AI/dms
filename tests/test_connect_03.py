@@ -359,6 +359,197 @@ def test_salesforce_fixture_ask(monkeypatch: pytest.MonkeyPatch) -> None:
     _evidence("salesforce", body["rows"])
 
 
+def _sf_org(objects: int, seen: list[str]) -> Any:
+    """A fake org with ``objects`` queryable objects. Records every URL."""
+    describe = json.loads((_FIXTURE / "describe.json").read_text(encoding="utf-8"))
+    query = json.loads((_FIXTURE / "query.json").read_text(encoding="utf-8"))
+    listing = {"sobjects": [{"name": "Sale", "queryable": True}]}
+    listing["sobjects"] += [{"name": f"Obj{i}__c", "queryable": True} for i in range(objects)]
+
+    def transport(
+        method: str, url: str, headers: dict[str, str], body: bytes, timeout: int
+    ) -> tuple[int, dict[str, Any]]:
+        seen.append(url)
+        if url.endswith("/services/oauth2/token"):
+            return 200, {
+                "access_token": "fixture-token",
+                "instance_url": "https://example.my.salesforce.com",
+            }
+        if url.endswith("/sobjects"):
+            return 200, listing
+        if url.endswith("/describe"):
+            return 200, describe
+        if "/query" in url:
+            return 200, query
+        raise AssertionError(url)
+
+    return transport
+
+
+def _sf_ask(sql: str, grantable: set[str]) -> dict[str, Any]:
+    return governed_ask(
+        kind="salesforce",
+        host="login.salesforce.com",
+        port=443,
+        database="v59.0",
+        user="reader",
+        password=_PASSWORD,
+        client_id="client",
+        client_secret="client-secret",
+        sql=sql,
+        grantable=grantable,
+    )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT Account.Name, Amount FROM Opportunity",
+        "SELECT Owner.Email FROM Opportunity",
+        "SELECT Account.Owner.Phone FROM Opportunity",
+        "SELECT Amount FROM Opportunity WHERE Account.Industry = 'Bank'",
+        "SELECT Account.Name, SUM(Amount) AS total FROM Opportunity GROUP BY Account.Name",
+        "SELECT o.Amount FROM Opportunity o WHERE o.Account.Name = 'x'",
+    ],
+)
+def test_salesforce_relationship_field_is_refused_before_soql(
+    monkeypatch: pytest.MonkeyPatch, sql: str
+) -> None:
+    """A dotted field reads the related object. The grant names Opportunity only."""
+    monkeypatch.setenv("DMS_CONNECT_SALESFORCE", "1")
+    seen: list[str] = []
+    salesforce.set_transport(_sf_org(0, seen))
+    try:
+        with pytest.raises(ConnectQueryError) as caught:
+            _sf_ask(sql, {"Opportunity"})
+    finally:
+        salesforce.set_transport(None)
+    assert caught.value.code == "salesforce_relationship_field"
+    assert not [url for url in seen if "/query" in url]
+
+
+def test_salesforce_own_alias_is_not_a_relationship(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DMS_CONNECT_SALESFORCE", "1")
+    seen: list[str] = []
+    salesforce.set_transport(_sf_org(0, seen))
+    try:
+        body = _sf_ask(
+            "SELECT s.category, SUM(s.amount) AS total FROM sale s GROUP BY s.category",
+            {"Sale"},
+        )
+    finally:
+        salesforce.set_transport(None)
+    assert _totals(body["rows"]) == {"A": 30.0, "B": 12.0}
+
+
+def test_salesforce_ask_describes_only_the_granted_object_it_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """600 objects in the org: the ask makes three calls, not 603."""
+    monkeypatch.setenv("DMS_CONNECT_SALESFORCE", "1")
+    seen: list[str] = []
+    salesforce.set_transport(_sf_org(600, seen))
+    try:
+        body = _sf_ask(
+            "SELECT category, SUM(amount) AS total FROM sale GROUP BY category",
+            {"Sale", "Obj1__c", "Obj2__c"},
+        )
+    finally:
+        salesforce.set_transport(None)
+    assert len(seen) == 3
+    assert not [url for url in seen if url.endswith("/sobjects")]
+    assert [url for url in seen if url.endswith("/describe")] == [
+        "https://example.my.salesforce.com/services/data/v59.0/sobjects/Sale/describe"
+    ]
+    assert [obj["name"] for obj in body["schema_map"]["objects"]] == ["Sale"]
+    assert _totals(body["rows"]) == {"A": 30.0, "B": 12.0}
+
+
+def test_salesforce_describe_has_one_wall_clock_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DMS_CONNECT_SALESFORCE", "1")
+    monkeypatch.setattr(salesforce, "DESCRIBE_BUDGET_S", 0)
+    seen: list[str] = []
+    salesforce.set_transport(_sf_org(0, seen))
+    try:
+        with pytest.raises(ConnectQueryError) as caught:
+            _sf_ask("SELECT category FROM sale", {"Sale"})
+    finally:
+        salesforce.set_transport(None)
+    assert caught.value.code == "timeout"
+    assert not [url for url in seen if "/query" in url]
+
+
+def test_salesforce_connect_caps_the_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dms_executor.drivers.limits import CATALOG_CAP
+
+    monkeypatch.setenv("DMS_CONNECT_SALESFORCE", "1")
+    seen: list[str] = []
+    salesforce.set_transport(_sf_org(CATALOG_CAP + 50, seen))
+    try:
+        session = salesforce.connect_login(
+            host="login.salesforce.com",
+            port=443,
+            database="v59.0",
+            user="reader",
+            password=_PASSWORD,
+            timeout=5,
+            client_id="client",
+            client_secret="client-secret",
+        )
+    finally:
+        salesforce.set_transport(None)
+    assert len(session.tables) == CATALOG_CAP
+    assert session.schema["truncated_catalog"] is True
+    assert len([url for url in seen if url.endswith("/describe")]) == CATALOG_CAP
+
+
+def test_parse_login_ignores_empty_optional_fields_with_flags_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Flag-off parity: an empty token was ignored before the Salesforce kind."""
+    from dms_executor.connectors import parse_login, secret_fields
+
+    _off(monkeypatch)
+    for extra in ({"token": ""}, {"client_id": ""}, {"client_secret": 7}, {"token": None}):
+        secret = json.dumps({"user": "reader", "password": _PASSWORD, **extra})
+        assert parse_login(secret) == ("reader", _PASSWORD)
+        assert secret_fields(secret) == {"user": "reader", "password": _PASSWORD}
+    secret = json.dumps({"user": "reader", "password": _PASSWORD, "token": "t"})
+    assert secret_fields(secret)["token"] == "t"
+
+
+def test_http_kinds_refuse_the_metadata_address() -> None:
+    from dms_executor.drivers import DriverError
+    from dms_executor.drivers.http_cap import exchange
+
+    for url in ("http://169.254.169.254/latest/meta-data/", "http://[fe80::1]/x"):
+        with pytest.raises(DriverError) as caught:
+            exchange("GET", url, {}, timeout=1)
+        assert caught.value.code == "network"
+
+
+def test_file_sql_reads_no_file_but_the_granted_one(tmp_path: Path) -> None:
+    from dms_executor.drivers.file_sql import FileSqlError
+
+    granted = tmp_path / "sales.csv"
+    granted.write_text("category,amount\nA,30\nB,12\n", encoding="utf-8")
+    other = tmp_path / "other.csv"
+    other.write_text("secret\nx\n", encoding="utf-8")
+    columns, rows, truncated = aggregate(
+        {"sales": granted},
+        "SELECT category, SUM(amount) AS total FROM sales GROUP BY category ORDER BY 1",
+    )
+    assert _totals([dict(zip(columns, row, strict=True)) for row in rows]) == {
+        "A": 30.0,
+        "B": 12.0,
+    }
+    assert truncated is False
+    with pytest.raises(FileSqlError):
+        aggregate({"sales": granted}, f"SELECT * FROM read_csv_auto('{other.as_posix()}')")
+
+
 def test_adls_list_maps_objects(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DMS_CONNECT_AZURE", "1")
     listed = {
