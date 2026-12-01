@@ -574,8 +574,9 @@ def apply_reconfirm(
 
     if not isinstance(env, dict):
         return env
-    # A closed specific ask-back has no Yes token. Flag off never sets the key.
-    if env.get("askback_specific") == "closed":
+    # A closed specific ask-back has no Yes token. Neither has a pick card
+    # (ASKBACK-PICK-01): the card is the one confirm. Flag off never sets the key.
+    if env.get("askback_specific") in ("closed", "picks"):
         return _finish(env)
     direct = direct_abstain_reason(env, question)
     if direct is not None:
