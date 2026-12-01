@@ -62,13 +62,28 @@ def fixture_keyed(body: Any, question: str | None = None) -> bool:
     return any(str(item) in marks for item in body.get("assumptions") or [])
 
 
+def _served_fixture_sql(body: Any) -> bool:
+    marks = {f"governed metric {qid}" for qid in SCORE_IDS}
+    return isinstance(body, dict) and any(
+        str(item) in marks for item in body.get("assumptions") or []
+    )
+
+
 def assert_not_fixture_served(label: str, live: Any, captured: Any) -> None:
     """The live envelope carries nothing from the fixture, and a captured
-    abstain did not become an answer."""
+    abstain did not become an answer.
+
+    A captured abstain that itself ran the fixture's oracle SQL (for example
+    the shape-mismatch refusal of that SQL) is not carried over: that outcome
+    was the leak, so it is no baseline.
+    """
     assert isinstance(live, dict), label
     assert "pack-metric miss" not in str(live.get("text") or ""), label
-    marks = {f"governed metric {qid}" for qid in SCORE_IDS}
-    assert not any(str(item) in marks for item in live.get("assumptions") or []), label
-    if isinstance(captured, dict) and captured.get("abstained") is True:
+    assert not _served_fixture_sql(live), label
+    if (
+        isinstance(captured, dict)
+        and captured.get("abstained") is True
+        and not _served_fixture_sql(captured)
+    ):
         assert live.get("abstained") is True, label
         assert not live.get("rows"), label
