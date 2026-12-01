@@ -51,6 +51,8 @@ _VOLATILE = frozenset(
         "abstain_reason",
         # RUNID-SURFACE-01: the submit's Cortex run id, added after this capture.
         "run_id",
+        # SERVED-ATTR-02: why a generate leg names no model, added after this capture.
+        "served_reason",
     }
 )
 # Base pack phrase. The supplier-rank sibling lives in the score fixture,

@@ -39,12 +39,16 @@ from cortex_client.ask_clock import (
 )
 from cortex_client.compute import (
     INSIGHTS_FAIL_AI_ERROR,
+    INSIGHTS_FAIL_TIMEOUT,
     INSIGHTS_FAIL_UNAUTHORIZED,
     PLAN_ORIGIN_GENERATE_SQL,
     PLAN_ORIGIN_ONTOLOGY_COMPILE,
     PLAN_ORIGIN_ONTOLOGY_RANKING,
     PLAN_ORIGINS,
     SERVED_LEG_KEYS,
+    SERVED_REASON_CORTEX_SENT_NONE,
+    SERVED_REASON_DEADLINE_CUT,
+    SERVED_REASON_KEY,
     cloop_b_enabled,
     gen01_rules_enabled,
     generate_model_called,
@@ -287,6 +291,10 @@ def generate_legs_view(
                 for key in SERVED_LEG_KEYS:
                     if key in item:
                         leg[key] = item[key]
+                # SERVED-ATTR-02: why no model is named. Never in served_model.
+                reason = item.get(SERVED_REASON_KEY)
+                if isinstance(reason, str) and reason.strip():
+                    leg[SERVED_REASON_KEY] = reason.strip()
             legs.append(leg)
         count = int(raw.get("count") or len(legs))
         if not validate_reason:
@@ -300,10 +308,21 @@ def generate_legs_view(
         else:
             got = "nothing"
         legs = [{"returned": got}]
+        for key in SERVED_LEG_KEYS:
+            if key in payload:
+                legs[0][key] = payload[key]
+        # The bare timeout payload carries no legs: DMS stopped waiting.
+        if str(payload.get("insights_fail") or "").startswith(INSIGHTS_FAIL_TIMEOUT):
+            legs[0][SERVED_REASON_KEY] = SERVED_REASON_DEADLINE_CUT
         count = 1
     else:
         legs = []
         count = 0
+    for leg in legs:
+        # SERVED-ATTR-02: every leg names its model or says why it cannot.
+        named = leg.get("served_provider") and leg.get("served_model")
+        if not named and not leg.get(SERVED_REASON_KEY):
+            leg[SERVED_REASON_KEY] = SERVED_REASON_CORTEX_SENT_NONE
     out: dict[str, Any] = {"count": count, "legs": legs}
     if validate_reason:
         out["validate_reason"] = validate_reason
