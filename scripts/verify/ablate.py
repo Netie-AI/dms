@@ -246,6 +246,10 @@ def run(
             }
             rows.append(row)
             print(json.dumps({k: row.get(k) for k in _MD_KEYS}, default=str), flush=True)
+            if not row.get("graded"):
+                # A refused preflight (Cortex down, key refused) refuses every arm after it.
+                stopped = f"not graded: {pack}/{arm} exit={code}; see its grade52.log"
+                break
         if stopped:
             break
     body = {

@@ -109,6 +109,29 @@ def test_budget_stop_fires_at_configured_usd(tmp_path: Path) -> None:
     assert body["stopped"] and "before c52/DMS_B" in body["stopped"]
 
 
+def test_an_arm_that_grades_nothing_stops_the_run(tmp_path: Path) -> None:
+    calls: list[str] = []
+
+    def refused(argv: Sequence[str], env: Mapping[str, str], cwd: Path) -> int:
+        calls.append(env.get("TMPDIR", ""))
+        return 2
+
+    body = ablate.run(
+        ["off", "DMS_A", "DMS_B"],
+        ["c52"],
+        tmp_path,
+        budget_usd=100,
+        checkout=ROOT,
+        python="py",
+        usage=lambda since: {"usd": 0.0},
+        runner=refused,
+        base_env={},
+    )
+    assert len(calls) == 1
+    assert body["stopped"].startswith("not graded: c52/off")
+    assert "NOT GRADED exit=2" in (tmp_path / "ablation.md").read_text()
+
+
 def test_non_flag_name_refused() -> None:
     with pytest.raises(SystemExit):
         ablate.arm_env({}, "DMS_DEMO_FALLBACK=0")
