@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - LANE 11 follow-up: chart click does not fall back to values[i]
+
+- An unmatched bar does not open `values[i]`'s drill. Chart click uses `figureDrillForPoint` only.
+
 ## 2026-12-02 - LANE 11 follow-up: chart figure_ref is an exact key=value token
 
 - `warehouse_id=1` does not match `qty:warehouse_id=10`. Match is a whole `key=value` token, not a substring.

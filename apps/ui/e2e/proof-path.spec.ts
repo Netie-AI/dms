@@ -209,6 +209,17 @@ test.describe("proof-refusal-path-ui", () => {
     await expect(page.getByTestId("abstain-label")).toContainText("not shared");
   });
 
+  test("chart bar with no matching figure_ref does not open rows", async ({ page }) => {
+    await install(page, { figureDrill: true, ask: envelope() });
+    await askOnce(page);
+    const chart = page.locator("[data-answer-chart]").getByTestId("answer-chart");
+    await expect(chart).toBeVisible();
+    await chart.getByRole("button", { name: /^MY:/ }).click();
+    await expect(page.getByTestId("figure-rows")).toHaveCount(0);
+    await chart.getByRole("button", { name: /^SG:/ }).click();
+    await expect(page.getByTestId("figure-rows")).toHaveCount(0);
+  });
+
   test("flag off: no proof panel, no figure-drill rows view", async ({ page }) => {
     await install(page, { figureDrill: false, ask: envelope() });
     await askOnce(page);

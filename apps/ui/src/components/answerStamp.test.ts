@@ -132,6 +132,8 @@ describe("chat answer stamp", () => {
     expect(src).toContain("<AnswerDetails ");
     expect(src).toContain("<ResultView ");
     expect(src).not.toContain("Assumptions");
+    expect(src).not.toMatch(/fromPoint \?\? fromValue/);
+    expect(src).not.toMatch(/figureDrillForValue\(drills, envelope\.values\[pt\.index\]\)/);
     const stamp = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), "answerStamp.tsx"),
       "utf8",

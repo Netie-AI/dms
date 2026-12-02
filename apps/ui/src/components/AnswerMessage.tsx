@@ -39,7 +39,6 @@ import { COPILOT_PROMPTS, copilotClipboard, copyText } from "@/lib/copilotPrompt
 import { describeApiError, postAskConfirm, postClarifyPick } from "@/lib/api";
 import {
   figureDrillForPoint,
-  figureDrillForValue,
   readFigureDrill,
   type FigureDrillEntry,
 } from "@/lib/drillApi";
@@ -285,12 +284,8 @@ export function AnswerMessage({
   })();
   const openDrill = (entry: FigureDrillEntry) => setOpenFigure(entry);
   const chartClick = figureDrillOn
-    ? (pt: { index: number; row: Record<string, unknown> }) => {
-        const fromPoint = figureDrillForPoint(drills, pt.row);
-        const fromValue = envelope.values[pt.index]
-          ? figureDrillForValue(drills, envelope.values[pt.index])
-          : null;
-        const hit = fromPoint ?? fromValue;
+    ? (pt: { row: Record<string, unknown> }) => {
+        const hit = figureDrillForPoint(drills, pt.row);
         if (hit) setOpenFigure(hit);
       }
     : undefined;
