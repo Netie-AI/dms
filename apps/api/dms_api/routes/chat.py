@@ -59,6 +59,7 @@ def _note_feedback(
     except Exception:
         logger.warning("feedback_note_failed")
 
+
 _SOFT_GATE = frozenset({"gate_unavailable", "gate_task_unknown"})
 
 #: Cortex names the offending table in the refusal; lift it so the message can
@@ -197,6 +198,12 @@ class ClarifyPickBody(BaseModel):
 
 class DrillthroughBody(BaseModel):
     token: str = Field(min_length=1)
+    #: Flag on: the figure_drill[].figure_ref this page is for. Flag off: ignored.
+    figure_ref: str | None = Field(default=None, max_length=200)
+    offset: int | None = Field(default=None)
+    limit: int | None = Field(default=None)
+    #: Never a legal client field. Flag on refuses it (forged filter).
+    filter: Any | None = None
 
 
 class ExportXlsxBody(BaseModel):
@@ -933,6 +940,32 @@ def chat_drillthrough(
             status_code=503,
             detail={"code": "cortex_unavailable", "message": "Cortex client not configured"},
         )
+    from dms_api.figure_drill import DrillthroughRefused, enabled, page_drillthrough
+
+    if enabled():
+        try:
+            return page_drillthrough(
+                cortex,
+                token=body.token,
+                figure_ref=body.figure_ref,
+                offset=body.offset,
+                limit=body.limit,
+                client_filter=body.filter,
+                granted=None,
+                space_id=None,
+            )
+        except DrillthroughRefused as exc:
+            raise HTTPException(
+                status_code=exc.status,
+                detail={"code": exc.code, "message": exc.message},
+            ) from exc
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("drillthrough failed")
+            raise HTTPException(
+                status_code=502,
+                detail={"code": "drillthrough_failed", "message": str(exc)[:400]},
+            ) from exc
+
     try:
         from cortex_client.models import DrillthroughRequest
 

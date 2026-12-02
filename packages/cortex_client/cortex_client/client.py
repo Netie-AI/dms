@@ -479,3 +479,16 @@ class CortexClient:
         if hasattr(parsed, "to_dict"):
             return DrillthroughResponse.model_validate(parsed.to_dict())
         raise RuntimeError(f"drillthrough failed: {parsed!r}")
+
+    def drillthrough_dict(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Flag-on page: extra keys (figure_ref, offset, limit) ride as additionalProperties.
+
+        Flag off never calls this. The generated request keeps unknown fields.
+        """
+        body = GenDrillthroughRequest.from_dict(payload)
+        parsed = drillthrough_api.sync(client=self._client, body=body)
+        if parsed is None:
+            raise RuntimeError("drillthrough: empty response")
+        if hasattr(parsed, "to_dict"):
+            return parsed.to_dict()
+        raise RuntimeError(f"drillthrough failed: {parsed!r}")
