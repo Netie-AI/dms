@@ -67,6 +67,16 @@ _SYSTEM = (
     "Ask the user only what the question means for the business. "
     "Never ask how values are stored: the schema and the sample show that, "
     "and every cited value is checked against its column. "
+    "facts, when present, hold the steward's governed definition of the "
+    "measure the question names (governed_measure: its SQL expression, grain "
+    "and description), the row count and grouping the question's wording asks "
+    "for (question_slots), and the SQL's own shape (sql_shape). A filter, "
+    "threshold or window in the SQL that contradicts governed_measure is "
+    "not_honored, and the fix follows the governed expression. When "
+    "question_slots has a limit and sql_shape has no ORDER BY or a different "
+    "LIMIT, that is not_honored, and the fix orders and limits. These facts come "
+    "from the question's wording and the ontology, not from the data: when one "
+    "does not fit the question, say unsure. "
     "Reply with one JSON object and nothing else. "
     "Keys are requirements, suggested_question, and fixed_sql. "
     "Do not name a model or a provider."
@@ -114,6 +124,9 @@ Transport = Callable[[dict[str, Any]], Any]
 Repair = Callable[[str, str], str | None]
 _TRANSPORT: ContextVar[Transport | None] = ContextVar("dms_qualifier_ai_transport", default=None)
 _REPAIR: ContextVar[Repair | None] = ContextVar("dms_qualifier_ai_repair", default=None)
+#: NON-ANSWER-JUDGE-01: the verified ontology of the ask, so the judge sees the
+#: governed definition of the measure the question names.
+_ONTOLOGY: ContextVar[Any] = ContextVar("dms_qualifier_ai_ontology", default=None)
 
 
 class QualifierCallError(RuntimeError):
@@ -184,6 +197,55 @@ def reset_qualifier_repair(token: Token[Repair | None]) -> None:
     _REPAIR.reset(token)
 
 
+def bind_judge_ontology(ontology: Any) -> Token[Any]:
+    """The ask's verified ontology, or None. Read by ``judge_facts``."""
+    return _ONTOLOGY.set(ontology)
+
+
+def reset_judge_ontology(token: Token[Any]) -> None:
+    _ONTOLOGY.reset(token)
+
+
+def judge_facts(asked: str, sql: str, ontology: Any = None) -> dict[str, Any]:
+    """Advisory facts for the judge (NON-ANSWER-JUDGE-01). Empty when there are none.
+
+    The governed definition of the measure the question names, and the row
+    count and grouping its wording asks for, beside the SQL's own shape. The
+    slots come from the question's words, so the judge weighs them; nothing
+    here refuses on them. No ontology bound, or no measure and no limit named:
+    empty, and the request is the one sent before.
+    """
+    onto = ontology if ontology is not None else _ONTOLOGY.get()
+    if onto is None:
+        return {}
+    try:
+        from dms_executor.semantic_retrieve import intent_slots
+        from dms_executor.shape_check import sql_shape_facts
+
+        slots = intent_slots(asked, onto)
+    except Exception:  # noqa: BLE001 - no facts is the old request, not a refusal
+        return {}
+    out: dict[str, Any] = {}
+    name = str(slots.get("measure") or "").strip()
+    measure = getattr(onto, "measures", {}).get(name) if name else None
+    if measure is not None:
+        grain = str(getattr(measure, "grain", "") or "")
+        obj = getattr(onto, "objects", {}).get(grain)
+        out["governed_measure"] = {
+            "name": name,
+            "grain": grain,
+            "object_table": str(getattr(obj, "relation", "") or ""),
+            "expression": str(getattr(measure, "expression", "") or ""),
+            "description": str(getattr(measure, "description", "") or ""),
+        }
+    asked_shape = {k: slots[k] for k in ("limit", "group_by") if slots.get(k)}
+    if asked_shape:
+        out["question_slots"] = asked_shape
+    if out:
+        out["sql_shape"] = sql_shape_facts(sql)
+    return out
+
+
 def deciding_qualifier_reason(
     asked: str,
     sql: str,
@@ -242,9 +304,10 @@ def request_body(
     explain: str,
     sample_rows: Sequence[Mapping[str, Any]],
     notes: Sequence[str],
+    facts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """OpenVault body. Role ``reason``. No model id and no ``strict``."""
-    user = {
+    user: dict[str, Any] = {
         "question": asked if isinstance(asked, str) else "",
         "hint": hint if isinstance(hint, str) else "",
         "sql": sql if isinstance(sql, str) else "",
@@ -253,6 +316,8 @@ def request_body(
         "sample_rows": [dict(row) for row in sample_rows],
         "notes": [str(item) for item in notes if str(item).strip()],
     }
+    if facts:
+        user["facts"] = dict(facts)
     body: dict[str, Any] = {
         "role": ROLE_ALIAS,
         "messages": [
@@ -313,6 +378,7 @@ def review_candidate(
             explain=str(probed.get("explain") or ""),
             sample_rows=list(probed.get("sample_rows") or []),
             notes=notes,
+            facts=judge_facts(asked, sql),
         )
         payload = fn(body) if fn is not None else default_transport(body)
         parsed = parse_qualifier_reply(payload)
