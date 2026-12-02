@@ -178,12 +178,12 @@ def _returned_columns(env: dict[str, Any]) -> list[str]:
 
 
 def attach_label_note(
-    env: dict[str, Any] | None,
+    env: dict[str, Any],
     *,
     question: str,
     onto: Ontology | None,
     dialect: str = SERVING_DIALECT,
-) -> dict[str, Any] | None:
+) -> dict[str, Any]:
     """A served answer that left a declared label out says so, and offers it.
 
     Abstains, empty answers and Spaces with no declared label are returned as
