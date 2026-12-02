@@ -1,0 +1,19 @@
+{
+  "bird_minidev": {
+    "url": "https://bird-bench.oss-cn-beijing.aliyuncs.com/minidev.zip",
+    "sha256": "cc48ba16838204e4e214512030cb572eeb5f7bcdd999bae4b9b6ff12ec13b92f",
+    "n_questions": 500,
+    "n_databases": 11,
+    "bytes": 800943648
+  },
+  "spider2_lite": {
+    "url": "https://codeload.github.com/xlang-ai/Spider2/tar.gz/cafb867313aab4e674652054198f383cf4018943",
+    "sha256": "9fd30bf85ab86c2464a539a7603aa0575e47cc5ccee4977ddb60ccb8e47d8183",
+    "commit": "cafb867313aab4e674652054198f383cf4018943",
+    "jsonl_sha256": "4ba48916576fbd60311a2478c6d4550b5d8cf3fcbc512457ea493b5941ca009d"
+  },
+  "spider2_sqlite": {
+    "url": "https://drive.usercontent.google.com/download?id=1coEVsCZq-Xvj9p2TnhBFoFTsY-UoYGmG&export=download",
+    "sha256": ""
+  }
+}
