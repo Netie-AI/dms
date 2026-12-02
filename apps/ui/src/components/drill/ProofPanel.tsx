@@ -1,6 +1,12 @@
 import { useState } from "react";
+import { displaySql } from "@/components/proof/displaySafe";
 import { ProofDataTab } from "./ProofDataTab";
 import { readFigureDrill, type FigureDrillEntry } from "@/lib/drillApi";
+
+/** Query tab payload: #858 displaySql. Never raw sql_used. */
+export function queryTabSql(sqlUsed: unknown): string {
+  return typeof sqlUsed === "string" ? displaySql(sqlUsed) : "";
+}
 
 /** Inspector payload: figure_ref only. Never a drillthrough or permalink token. */
 export function proofInspectorJson(
@@ -39,17 +45,19 @@ const TABS: { id: Tab; label: string }[] = [
 type Props = {
   envelope: Envelope;
   onFigure: (entry: FigureDrillEntry) => void;
+  /** Tests open Query so planted secrets would appear if unredacted. Default Data. */
+  initialTab?: Tab;
 };
 
 /**
  * Grafana inspector tabs (pattern only, AGPL UI not copied).
  * Data is the working tab: figures that have figure_drill open rows.
  */
-export function ProofPanel({ envelope, onFigure }: Props) {
-  const [tab, setTab] = useState<Tab>("data");
+export function ProofPanel({ envelope, onFigure, initialTab = "data" }: Props) {
+  const [tab, setTab] = useState<Tab>(initialTab);
   const values = Array.isArray(envelope.values) ? envelope.values : [];
   const drills = readFigureDrill(envelope);
-  const sql = typeof envelope.sql_used === "string" ? envelope.sql_used : "";
+  const sql = queryTabSql(envelope.sql_used);
   const rowCount = Array.isArray(envelope.rows) ? envelope.rows.length : 0;
   const sourceCount = Array.isArray(envelope.contributing_sources)
     ? envelope.contributing_sources.length
