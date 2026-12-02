@@ -173,8 +173,17 @@ test.describe("R1-UI-CLARIFY-01", () => {
     expect(seen[0]).toMatchObject({ _route: "ask" });
     expect(seen[0]).not.toHaveProperty("clarify_id");
     expect(seen[0]).not.toHaveProperty("reading_id");
-    // The pick goes to /clarify/pick with the ids only; the server holds the question.
-    expect(seen[1]).toEqual({ _route: "pick", clarify_id: "c1", reading_id: "r_month" });
+    // The pick goes to /clarify/pick. The server holds the question and the SQL.
+    // session_id and space_id name the owner; they are the same ones the ask sent.
+    expect(seen[1]).toEqual({
+      _route: "pick",
+      clarify_id: "c1",
+      reading_id: "r_month",
+      session_id: seen[0].session_id,
+      space_id: FINANCE.id,
+    });
+    expect(seen[1]).not.toHaveProperty("question");
+    expect(seen[1]).not.toHaveProperty("sql");
   });
 
   test("ungranted table switches Space and re-asks", async ({ page }) => {
@@ -296,7 +305,15 @@ test.describe("R1-UI-CLARIFY-01", () => {
     await expect(page.getByTestId("clarify-card")).toBeVisible();
     await page.getByRole("button", { name: "Revenue by country" }).click();
     await expect(page.getByTestId("studio-chat-result").getByText("Reading served")).toBeVisible();
-    expect(seen[1]).toEqual({ _route: "pick", clarify_id: "c1", reading_id: "r_country" });
+    expect(seen[1]).toEqual({
+      _route: "pick",
+      clarify_id: "c1",
+      reading_id: "r_country",
+      session_id: seen[0].session_id,
+      space_id: FINANCE.id,
+    });
+    expect(seen[1]).not.toHaveProperty("question");
+    expect(seen[1]).not.toHaveProperty("sql");
   });
 });
 

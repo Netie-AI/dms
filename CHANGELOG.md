@@ -2,6 +2,21 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices
+
+- **Added.** `DMS_ASKBACK_CHOICES` default off. Only the exact digit 1 turns it on. A padded or word value stays off. Off, `offer_reconfirm` returns before the new module is imported, and the SQL-writer question is the same string.
+- On, an ask-back that has no card yet is one OpenVault call (role `reason`, tool `offer_choices`, `tool_choice` auto, a strict JSON schema). The model sees the granted schema, the ontology, verified examples, and the earlier attempt, with the question last. It returns 2 to 4 choices:
+  - `reading`: the column or metric, plus one SELECT. A pick runs that stored SELECT. The model is not called again and the ask is not recomputed.
+  - `connect`: the granted schema has nothing that can answer, so the choice asks to add a connector or upload data.
+  - `define`: a business constant is not in the schema or the definitions, so the choice asks for the number or the definition.
+  - A connect or define pick returns the stored sentence and the plan id. It does not call the model.
+- The three blanket gates stay gates. Each can change which rows count, so they are not loosened. `JoinChecker.check` still refuses a set operation (`space_ontology.py` 1485-1486), a CTE over a join (1487-1488), and a filter in a LEFT JOIN ON (1524). Those codes are the earlier attempt the model reads. This module does not branch on them. A closed refusal (PII, a destructive statement) stays closed. A model failure, or fewer than two probed choices, leaves the original envelope.
+- **Output contract.** On the same flag, the SQL writer is told to reply with `sql` and `output_columns`, and the SELECT list is exactly that list (a name column when the question asks for a name and the schema also has an id). A declared list the SELECT does not match is a repair reason. Nothing strips a column after the fact.
+- Studio renders a choice (kind `reading`, `connect`, or `define`) as a button that names the column and shows a CSS progress track. Plain clarify cards stay 1 to 3 readings and have no track. Reduced motion stops the track.
+- Tests: `tests/test_askback_choices_01.py` (the pytest shard, no skip) and `apps/ui/src/components/studio/clarifyCards.test.tsx`.
+- A stored or offered SELECT is join-checked with the Space ontology, so a set operation, a CTE over a join, a LEFT JOIN filter, and a join with no declared link are not served. A choice is bound to the SSO principal, else the session, else the Space. A pick from another owner is the same 404 as an unknown id, and the plan is not consumed.
+- **Not measured.** Stub 52 was not re-run on the first commit. The 37-question armed pack was not re-run on this machine: OpenVault is not here. The recorded run this replaces, #638 at `6762eead`, was 3 correct, 6 WRONG, 28 ask-backs, and 13 of those 28 were the three gates above (8 CTE, 4 LEFT JOIN filter, 1 set operation). Not PASS.
+
 ## 2026-12-02 - ONTO-ALIAS-MODEL-01: grain aliases come from the draft (`DMS_ONTO_MODEL_ALIASES`)
 
 - `DMS_ONTO_MODEL_ALIASES` defaults off and turns on only for the exact digit 1. On, grain aliases are the names in the ontology draft plus the `main_` / `public_` landing-prefix strip. Off, the English singular rule stays, including `status` -> `statu`.

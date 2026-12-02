@@ -53,7 +53,7 @@ describe("ask body flag off", () => {
 });
 
 describe("clarify pick", () => {
-  it("posts only the ids to /v1/chat/clarify/pick, never to the ask route", async () => {
+  it("posts the ids and the owner to /v1/chat/clarify/pick, never to the ask route", async () => {
     const calls: { url: string; body: string }[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), body: String(init?.body ?? "") });
@@ -70,7 +70,12 @@ describe("clarify pick", () => {
     expect(env.text).toBe("Reading served");
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("/api/v1/chat/clarify/pick");
-    expect(JSON.parse(calls[0].body)).toEqual({ clarify_id: "c1", reading_id: "r_month" });
+    expect(JSON.parse(calls[0].body)).toEqual({
+      clarify_id: "c1",
+      reading_id: "r_month",
+      session_id: "ses_1",
+      space_id: "sp",
+    });
   });
 
   it("throws on a refused pick instead of returning an answer", async () => {

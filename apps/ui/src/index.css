@@ -214,9 +214,42 @@ html {
   animation: answer-land 280ms ease-out;
 }
 
+@keyframes choice-progress {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(280%);
+  }
+}
+
+.choice-progress {
+  position: relative;
+  overflow: hidden;
+  height: 3px;
+  background: var(--color-line);
+}
+
+.choice-progress::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  width: 40%;
+  background: var(--color-accent);
+  animation: choice-progress 1.1s ease-in-out infinite;
+}
+
+.choice-progress-idle::after {
+  animation-duration: 2.4s;
+  opacity: 0.7;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ask-breath,
-  .answer-landed {
+  .answer-landed,
+  .choice-progress::after {
     animation: none;
   }
 }
