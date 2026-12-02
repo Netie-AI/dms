@@ -241,6 +241,22 @@ CORS_ORIGINS=https://studio.example.com     # your Studio DNS name
 
 `DMS_CONNECT_AUTH=1` (STUDIO-CONNECT-AUTH-01) makes every route that connects the server to a caller-supplied host (`POST /v1/studio/sources/sql`, `POST /v1/spaces/{id}/ontology/derive` with a `source`, `POST /v1/studio/skills/fetch`, `POST /v1/pipeline/webhooks`) refuse an anonymous caller with 401 `connect_auth_required`, before the gate and before any connection. A caller is a verified SSO principal (`DMS_SSO=1`) or the OpenVault service bearer that `/v1/connect` accepts. Set it on any host reachable from outside, even while `DMS_HARNESS_SEC` is off. The Studio SQL form sends no `Authorization` header, so with the switch on and SSO off that form is refused; land SQL sources with the service bearer instead. Only the exact digit `1` turns it on.
 
+**Studio sign-in (STUDIO-SIGNIN-01).** For people to connect a SQL source from the Studio form, turn on `DMS_SSO=1` with a user file:
+
+```
+DMS_SSO=1
+DMS_SSO_BOOTSTRAP_FILE=/etc/dms/sso-users.txt   # mode 0600, owned by the dms user
+DMS_CONNECT_AUTH=1
+```
+
+The file holds one `tenant <DMS_TENANT_ID> <company name>` line, then one `user <email> <role> <DMS_TENANT_ID> <hash>` line per person. Use the same tenant id as `DMS_TENANT_ID`, so people see the data the deployment already holds. Make each hash with `printf '%s' '<password>' | python scripts/ops/hash_sso_password.py` (12 characters at least). The file holds hashes, never passwords. Roles: `analyst` may ask; `steward` and `admin` may also connect sources and change things.
+
+With `DMS_SSO=1`, the UI shows a sign-in screen and loads nothing until a person signs in. Every call then carries that person's session, chat included. A Studio SQL connect works for a signed-in steward or admin, and the gate event names that person rather than the deployment. Signed out, it is 401. Sign out ends the session on the server too (`POST /v1/auth/logout`).
+
+What persists: people do, because they are read from the file at start. Sessions live in process memory for 12 hours, so a restart signs everyone out and they sign in again. No Postgres is needed for sign-in.
+
+Known gaps with SSO on: the Studio ask-stage stream (an EventSource) and the Gov "spend.csv" link cannot send a header, so they get 401. The stage stream turns itself off and the ask still answers.
+
 It has no `DATABASE_URL` line: the launcher builds it from `db.env`. The launcher sources this file, so every line must be valid bash. A `<placeholder>` left in a value is read as a redirect and stops the launcher under `set -e` *(run: `from: No such file or directory`, exit 1)*.
 
 **Steward identity (required).** With the shipped `DMS_ACTOR_USER_ID` default (`bbbbbbbb-...`), every insight confirm, replay and revoke is refused with `steward_identity_unset`, and a value that is not a UUID with `steward_identity_invalid` (`apps/api/dms_api/routes/insight_proof.py`). That identity is the name on the ledger entry (DR-0004: the deployment is the actor), so choose it once per customer, record it in the tenant sheet, and do not reuse another customer's:
