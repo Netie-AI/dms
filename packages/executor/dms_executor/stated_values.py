@@ -619,10 +619,27 @@ class FilterMiss:
     polarity: str
     shown: tuple[str, ...]
     hidden: int
+    #: True when the miss is one value among others: an IN member, an OR branch, a
+    #: CASE WHEN or a FILTER clause. The figure is then not empty, only wrong.
+    part: bool = False
+    #: The written value, when ``part`` and the mask leaves it raw. Doubt: None.
+    value: str | None = None
 
     def sentence(self) -> str:
         where = f"{self.relation}.{self.column}"
-        if self.polarity == "neg":
+        if self.part:
+            which = f"'{self.value}'" if self.value is not None else "one of its values"
+            if self.polarity == "neg":
+                head = (
+                    f"The exclusion on {where} removes no row for {which}, "
+                    "so it excludes nothing as written."
+                )
+            else:
+                head = (
+                    f"The filter on {where} matches no row for {which}, "
+                    "so the figure would leave out what you asked for."
+                )
+        elif self.polarity == "neg":
             head = f"The exclusion on {where} removes no row, so it excludes nothing as written."
         else:
             head = f"The filter on {where} matches no row, so any figure from it would be empty."
@@ -679,6 +696,55 @@ def _string_conjunct(
         if col is not None:
             return node, col, polarity
     return None
+
+
+def _leaves(cond: exp.Expression | None) -> list[exp.Expression]:
+    """The comparisons under AND and OR, each on its own. A NOT over a group stays whole."""
+    if cond is None:
+        return []
+    while isinstance(cond, exp.Paren):
+        cond = cond.this
+    if isinstance(cond, (exp.And, exp.Or)):
+        return [leaf for part in cond.flatten() for leaf in _leaves(part)]
+    return [cond]
+
+
+def _conditions(scope: Scope) -> list[tuple[exp.Expression, bool, bool]]:
+    """Every condition a figure of this scope depends on: ``(leaf, nested, in_case)``.
+
+    ``nested`` is set when the leaf is one among others (an OR branch, a CASE WHEN, a
+    FILTER clause). ``in_case`` is set for a CASE WHEN condition.
+
+    F-TBD-110 PR1c: a value that is not stored zeroes or shrinks the figure wherever the
+    condition sits, not only in a top-level AND conjunct.
+    """
+    select = scope.expression
+    out: list[tuple[exp.Expression, bool, bool]] = []
+    for conj in _restrictions(scope):
+        leaves = _leaves(conj)
+        out.extend((leaf, len(leaves) > 1, False) for leaf in leaves)
+    for node in select.find_all(exp.If, exp.Filter):
+        if node.find_ancestor(exp.Select) is not select:
+            continue
+        if isinstance(node, exp.Filter):
+            where = node.args.get("expression")
+            cond = where.this if isinstance(where, exp.Where) else where
+        else:
+            cond = node.this
+            case = node.parent
+            if isinstance(case, exp.Case) and case.args.get("this") is not None:
+                # CASE col WHEN 'x' THEN ...: the condition is col = 'x'.
+                cond = exp.EQ(this=case.this.copy(), expression=cond.copy())
+        out.extend((leaf, True, isinstance(node, exp.If)) for leaf in _leaves(cond))
+    return out
+
+
+def _written(node: exp.Expression) -> str | None:
+    lit = next(
+        (x for x in (node.this, node.expression) if isinstance(x, exp.Literal) and x.is_string),
+        None,
+    )
+    return str(lit.this) if lit is not None else None
 
 
 def _one_column(side: exp.Expression) -> exp.Column | None:
@@ -806,6 +872,22 @@ def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str,
     return shown, len(values) - len(shown)
 
 
+def _shown_written(written: str | None, *, column_listed: bool) -> str | None:
+    """The written value, when its column lists values and the mask passes it. Doubt: None.
+
+    ``_listable`` also asks that a value be one the column stores (``_sendable``); a
+    written miss never is, so only the column check and the mask apply here.
+    """
+    if written is None or not column_listed:
+        return None
+    try:
+        from dms_executor.schema_context import _mask_would_flag
+
+        return None if _mask_would_flag(written, variants=True) else written
+    except Exception:  # noqa: BLE001 - doubt: show nothing
+        return None
+
+
 def filter_value_misses(
     sql: str,
     warehouse: Path | None,
@@ -823,6 +905,12 @@ def filter_value_misses(
     means the filter matches nothing; for ``<>``, ``NOT IN`` and ``NOT LIKE`` it means
     the exclusion removes nothing (the inflated total).
 
+    F-TBD-110 PR1c: each member of an ``IN``/``NOT IN`` list is probed on its own, and so
+    is each comparison under an OR, in a CASE WHEN (``CASE col WHEN 'x'`` included) and in
+    an aggregate's FILTER clause. The miss then names the written value when the mask
+    leaves it raw. A CASE WHEN ``IN`` list is probed whole: governed measures list one
+    concept in two encodings there, and one of them is absent on each lake.
+
     A CTE or derived-table column is followed to its base column while it is projected
     plainly (``_base_column``). A computed derived column, a relation outside the grant
     (the grant gate refuses it by name) or a non-text column is not probed. ``[]`` is no miss. None
@@ -837,14 +925,27 @@ def filter_value_misses(
         scopes = [s for r in roots for s in traverse_scope(r)]
     except Exception:  # noqa: BLE001 - the parse gates refuse SQL that does not parse
         return []
-    found: list[tuple[exp.Expression, exp.Column, str, Scope]] = []
+    #: (positive form, column, polarity, scope, the written value when one among others)
+    found: list[tuple[exp.Expression, exp.Column, str, Scope, str | None]] = []
     for scope in scopes:
         if not isinstance(scope.expression, exp.Select):
             continue
-        for conj in _restrictions(scope):
-            shaped = _string_conjunct(conj)
-            if shaped is not None:
-                found.append((*shaped, scope))
+        for cond, nested, in_case in _conditions(scope):
+            shaped = _string_conjunct(cond)
+            if shaped is None:
+                continue
+            node, col, polarity = shaped
+            if isinstance(node, exp.In) and len(node.expressions) > 1 and not in_case:
+                # Each member on its own: one live member hides a dead one. Not inside
+                # CASE WHEN, where a list names one concept in each lake's encoding
+                # (ontology outbound_kg: IN ('OUT', 'outbound')); that list is probed
+                # whole, so it passes while any member is stored.
+                for lit in node.expressions:
+                    member = exp.EQ(this=node.this.copy(), expression=lit.copy())
+                    found.append((member, col, polarity, scope, str(lit.this)))
+            else:
+                written = _written(node) if nested else None
+                found.append((node, col, polarity, scope, written))
     if not found:
         return []
     misses: list[FilterMiss] = []
@@ -855,7 +956,7 @@ def filter_value_misses(
         return None
     try:
         lake = _lake_relations(con)
-        for positive, col, polarity, scope in found:
+        for positive, col, polarity, scope, written in found:
             based = _base_column(col, scope)
             if based is None:
                 continue
@@ -896,7 +997,15 @@ def filter_value_misses(
             more = len(stored) > _VALUES_SHOWN
             shown, hidden = _listable(resolved[1], named[0], stored[:_VALUES_SHOWN])
             misses.append(
-                FilterMiss(resolved[1], named[0], polarity, shown, hidden + (1 if more else 0))
+                FilterMiss(
+                    resolved[1],
+                    named[0],
+                    polarity,
+                    shown,
+                    hidden + (1 if more else 0),
+                    part=written is not None,
+                    value=_shown_written(written, column_listed=bool(shown) or not hidden),
+                )
             )
     except Exception:  # noqa: BLE001 - a probe that cannot finish proves nothing
         return None
@@ -980,8 +1089,12 @@ def repair_protected_sql(sql: str, reason: str, dialect: str | None = None) -> s
                 parts = _conjuncts(cond)
                 kept = []
                 for part in parts:
-                    shaped = _string_conjunct(part)
-                    if shaped is not None and _names_the_miss(shaped[1], scope):
+                    # An OR over the missed column is the writer's to change too.
+                    if any(
+                        (shaped := _string_conjunct(leaf)) is not None
+                        and _names_the_miss(shaped[1], scope)
+                        for leaf in _leaves(part)
+                    ):
                         continue
                     kept.append(part.copy())
                 if len(kept) == len(parts):

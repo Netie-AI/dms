@@ -710,3 +710,192 @@ def test_cte_repair_of_the_renamed_column_is_served(
     assert str(truth) in str(env["text"]), env["text"]
     assert asked.executed[-1] == fixed
     assert CTE not in asked.executed
+
+
+# -- PR1c: a value inside a list, an OR, a CASE WHEN or a FILTER (P0 class, dms#876) --
+#
+# Clause 1 probed each top-level AND conjunct as a whole. One live IN member hid a dead
+# one, and a condition under OR, CASE WHEN or FILTER was never probed, so each served a
+# figure that left out (or failed to exclude) what the question named.
+
+_HOLES = {
+    "in_member": (
+        "SELECT COUNT(*) AS n FROM shipments "
+        "WHERE status IN ('{}', 'DELAYED') AND carrier = 'DHL MY'"
+    ),
+    "not_in_member": "SELECT COUNT(*) AS n FROM shipments WHERE status NOT IN ('{}', 'DELAYED')",
+    "or_branch": "SELECT COUNT(*) AS n FROM shipments WHERE status = '{}' OR status = 'DELAYED'",
+    "case_when": (
+        "SELECT ROUND(100.0 * AVG(CASE WHEN status = '{}' THEN 1 ELSE 0 END), 2) AS n "
+        "FROM shipments"
+    ),
+    "case_operand": "SELECT SUM(CASE status WHEN '{}' THEN 1 ELSE 0 END) AS n FROM shipments",
+    "filter": "SELECT COUNT(*) FILTER (WHERE status = '{}') AS n FROM shipments",
+}
+#: The written value per shape, and the stored one the question meant.
+_WRITTEN = {"not_in_member": ("Cancelled", "CANCELLED")}
+_DEFAULT_WRITTEN = ("In Transit", "IN_TRANSIT")
+
+
+def _one(db: Path, sql: str) -> Any:
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        row = con.execute(sql).fetchone()
+    finally:
+        con.close()
+    assert row is not None
+    return row[0]
+
+
+@pytest.mark.parametrize("door", ["generate", "loop"])
+@pytest.mark.parametrize("shape", sorted(_HOLES))
+def test_a_value_inside_a_list_or_condition_that_is_not_stored_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shape: str, door: str
+) -> None:
+    written, stored = _WRITTEN.get(shape, _DEFAULT_WRITTEN)
+    sql = _HOLES[shape].format(written)
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql], door=door)
+    served = _one(asked.db, sql)
+    truth = _one(asked.db, _HOLES[shape].format(stored))
+    assert served != truth  # the figure clause 1 let through was wrong
+    env = asked.env
+    assert env["abstained"] is True, (env.get("badge"), env.get("text"))
+    assert env["badge"] == "ABSTAIN"
+    assert env["rows"] == [] and env["values"] == []
+    assert env.get("sql_used") is None
+    assert not env.get("drillthrough_token")
+    text = str(env.get("text") or "")
+    assert "value_not_found" in text and "shipments.status" in text, text
+    # One value among others: the figure is wrong, not empty. A Title-Case value is
+    # withheld by the mask (it could be a name); the stored values are listed.
+    verb = "removes no row" if shape == "not_in_member" else "matches no row"
+    assert f"shipments.status {verb} for one of its values" in text, text
+    assert written not in text, text
+    assert "Stored values of status: CANCELLED, DELAYED, DELIVERED, IN_TRANSIT." in text, text
+    assert str(served) not in text and str(truth) not in text, text
+    assert sql not in asked.executed
+
+
+@pytest.mark.parametrize("shape", sorted(_HOLES))
+def test_the_same_shapes_with_stored_values_are_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shape: str
+) -> None:
+    _written, stored = _WRITTEN.get(shape, _DEFAULT_WRITTEN)
+    sql = _HOLES[shape].format(stored)
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql])
+    truth = _one(asked.db, sql)
+    env = asked.env
+    assert env["abstained"] is False, (env.get("text"), env.get("assumptions"))
+    assert env["badge"] == "L2_VALIDATED", env["badge"]
+    assert env["rows"] == [{"n": truth}]
+    assert asked.executed == [sql]
+
+
+def test_an_or_branch_repair_is_served(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The writer may change the OR that names the miss: it is not a dropped filter."""
+    monkeypatch.setenv("DMS_INSIGHTS_CALL_CAP", "3")  # repair + second reading
+    dead = _HOLES["or_branch"].format("In Transit")
+    fixed = _HOLES["or_branch"].format("IN_TRANSIT")
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[dead, fixed], door="loop")
+    truth = _count(asked.db, fixed)
+    assert truth > _count(asked.db, dead)
+    env = asked.env
+    assert env["abstained"] is False, (env.get("text"), env.get("assumptions"))
+    assert env["badge"] == "L2_VALIDATED", env["badge"]
+    assert env["rows"] == [{"n": truth}]
+    assert asked.executed[-1] == fixed
+    assert dead not in asked.executed
+    assert any("matches no row for one of its values" in s for s in asked.seen), asked.seen
+
+
+def test_a_masked_columns_written_value_is_withheld(tmp_path: Path) -> None:
+    """A personal column's written value stays out of the sentence, as its stored ones do."""
+    from dms_executor.stated_values import filter_value_misses
+
+    db = tmp_path / "people.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("CREATE TABLE contacts (email VARCHAR, tier VARCHAR)")
+    con.execute("INSERT INTO contacts VALUES ('a@x.my', 'gold'), ('b@x.my', 'silver')")
+    con.close()
+    misses = filter_value_misses(
+        "SELECT COUNT(*) FROM contacts WHERE email IN ('c@x.my', 'a@x.my')",
+        db,
+        grantable={"contacts"},
+        dialect="duckdb",
+    )
+    assert misses is not None and len(misses) == 1
+    assert misses[0].part and misses[0].value is None
+    sentence = misses[0].sentence()
+    assert "c@x.my" not in sentence and "a@x.my" not in sentence, sentence
+    assert "contacts.email matches no row for one of its values" in sentence
+
+    # A value the mask leaves raw is named, so the customer sees which member missed.
+    raw = filter_value_misses(
+        "SELECT COUNT(*) FROM contacts WHERE tier IN ('GOLD', 'silver')",
+        db,
+        grantable={"contacts"},
+        dialect="duckdb",
+    )
+    assert raw is not None and [m.value for m in raw] == ["GOLD"]
+    assert "contacts.tier matches no row for 'GOLD'" in raw[0].sentence()
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*) FILTER (WHERE status = 'CANCELLED' AND carrier = 'GDEX') AS n "
+        "FROM shipments",
+        "SELECT SUM(CASE WHEN status = 'CANCELLED' AND carrier = 'GDEX' THEN 1 ELSE 0 END) AS n "
+        "FROM shipments",
+        "SELECT COUNT(*) AS n FROM shipments "
+        "WHERE (status = 'CANCELLED' OR status = 'DELAYED') AND carrier = 'GDEX' "
+        "AND status IN ('CANCELLED')",
+    ],
+    ids=["filter", "case_when", "or_and_in"],
+)
+def test_a_true_zero_from_stored_values_inside_a_condition_is_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sql: str
+) -> None:
+    """Every literal is stored; together they match no row. A real 0 still serves."""
+    asked = _ask(monkeypatch, tmp_path, asked=ZERO_Q, planted=[sql])
+    assert _one(asked.db, sql) == 0
+    env = asked.env
+    assert env["abstained"] is False, (env.get("text"), env.get("assumptions"))
+    assert env["badge"] == "L2_VALIDATED", env["badge"]
+    assert env["rows"] == [{"n": 0}]
+    assert asked.executed == [sql]
+
+
+def test_a_governed_measures_encoding_list_inside_case_is_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ontology measures list one concept in each lake's encoding inside CASE WHEN
+    (``outbound_kg``: IN ('OUT', 'outbound')). Only one is stored on any lake, and the
+    list still serves: a CASE WHEN IN list is probed whole."""
+    sql = (
+        "SELECT SUM(CASE WHEN status IN ('IN_TRANSIT', 'IN TRANSIT') THEN 1 ELSE 0 END) "
+        "AS n FROM shipments"
+    )
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql])
+    truth = _one(asked.db, sql)
+    assert truth > 0
+    env = asked.env
+    assert env["abstained"] is False, (env.get("text"), env.get("assumptions"))
+    assert env["badge"] == "L2_VALIDATED", env["badge"]
+    assert env["rows"] == [{"n": truth}]
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="F-TBD-110 PR1c residual: a CASE WHEN IN list is probed whole, so a dead "
+    "member beside a live one is not refused (the governed-measure encoding lists need it)",
+)
+def test_residual_a_dead_member_in_a_case_when_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sql = (
+        "SELECT SUM(CASE WHEN status IN ('In Transit', 'DELAYED') THEN 1 ELSE 0 END) AS n "
+        "FROM shipments"
+    )
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql])
+    assert asked.env["abstained"] is True, asked.env.get("text")
