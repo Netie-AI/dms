@@ -27,6 +27,7 @@ from evals.heldout.arms import (
     plain_body,
     sql_from_reply,
 )
+from evals.heldout.cost import cost_run, split_cost
 from evals.heldout.gold import calculate_ex, execute_readonly, locate_db, schema_map
 from evals.heldout.report import decide, hits, judge, log_miss, path_of, render, tally
 
@@ -176,35 +177,38 @@ def live_reply(
     schema: str,
     env: Mapping[str, str],
     post: Post,
-) -> tuple[str | None, str, float, float | None]:
-    """One live call. Returns sql, path, milliseconds, cost."""
+) -> tuple[str | None, str, float, float | None, list[tuple[str, float | None]]]:
+    """One live call. Returns sql, path, milliseconds, cost, and est_cost_usd parts."""
     started = time.perf_counter()
     if arm in PLAIN_ARMS:
         url = env["OPENVAULT_URL"].rstrip("/") + "/v1/chat/completions"
         body = plain_body(arm, str(question["question"]), schema)
         status, payload = post(url, body, _bearer(env))
         ms = (time.perf_counter() - started) * 1000
+        parts = split_cost(payload)
         if status != 200:
-            return None, "unattributed", ms, None
-        return sql_from_reply(payload) or None, "ai", ms, cost_of(payload)
+            return None, "unattributed", ms, None, parts
+        return sql_from_reply(payload) or None, "ai", ms, cost_of(payload), parts
     if arm == "dbgpt":
         url = env["DBGPT_API_BASE"].rstrip("/") + "/api/v1/chat/completions"
         body = dbgpt_body(str(question["question"]), str(question["db_id"]))
         status, payload = post(url, body, {})
         ms = (time.perf_counter() - started) * 1000
+        parts = split_cost(payload)
         if status != 200:
-            return None, "unattributed", ms, None
-        return sql_from_reply(payload) or None, "ai", ms, cost_of(payload)
+            return None, "unattributed", ms, None, parts
+        return sql_from_reply(payload) or None, "ai", ms, cost_of(payload), parts
     base = env["DMS_API_BASE"] if arm == "dms_off" else env["DMS_API_BASE_FLAGS_ON"]
     url = base.rstrip("/") + "/v1/chat/ask"
     space = str(question.get("space_id") or question.get("db_id") or "")
     status, payload = post(url, dms_body(str(question["question"]), space), {})
     ms = (time.perf_counter() - started) * 1000
+    parts = split_cost(payload)
     if status != 200 or not isinstance(payload, dict):
-        return None, "unattributed", ms, None
+        return None, "unattributed", ms, None, parts
     produced = payload.get("sql_used")
     sql = produced.strip() if isinstance(produced, str) and produced.strip() else None
-    return sql, path_of(payload), ms, cost_of(payload)
+    return sql, path_of(payload), ms, cost_of(payload), parts
 
 
 def run_questions(
@@ -219,6 +223,7 @@ def run_questions(
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     rows: list[dict[str, Any]] = []
     schemas: dict[str, str] = {}
+    parts: list[tuple[str, float | None]] = []
     for question in questions:
         db_id = str(question.get("db_id") or "")
         if db_id not in schemas:
@@ -227,7 +232,8 @@ def run_questions(
             except Exception:
                 schemas[db_id] = ""
         for arm in ARMS:
-            sql, path, ms, cost = live_reply(arm, question, schemas[db_id], env, post)
+            sql, path, ms, cost, call_parts = live_reply(arm, question, schemas[db_id], env, post)
+            parts.extend(call_parts)
             rows.append(
                 score_reply(
                     question,
@@ -247,6 +253,7 @@ def run_questions(
         "prior_box": dict(PRIOR_BOX),
         "missing_secrets": [],
         "pass": False,
+        "cost_run": cost_run(parts),
     }
     return report, rows
 

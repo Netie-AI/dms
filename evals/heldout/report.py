@@ -307,5 +307,14 @@ def render(report: Mapping[str, Any]) -> str:
         if row.get("improved") is True:
             text += " improved"
         lines.append(text)
+    spent = report.get("cost_run") or {}
+    if spent:
+        lines.append(
+            "cost_run serving={serving} judge={judge} total={total}".format(
+                serving=spent.get("serving"),
+                judge=spent.get("judge"),
+                total=spent.get("total"),
+            )
+        )
     lines.append(str(decision.get("text") or "no_recommendation"))
     return "\n".join(lines)

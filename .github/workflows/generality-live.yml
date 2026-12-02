@@ -1,6 +1,7 @@
 # GENERALITY-HARNESS-01. Nightly and manual. Not on pull_request.
 # The workflow had no schedule, so it never started on 29 Nov, 30 Nov, or 1 Dec.
 # A missing OpenVault secret fails the job by name. Model calls go through OpenVault.
+# A scheduled run spends only when DMS_LIVE_EVAL_ARMED is the exact digit 1.
 # The Mini-Dev zip is about 800MB and is downloaded on the nightly schedule.
 # Exit 0 is a finished run. Exit 2 is a missing pack or the budget. Not PASS.
 name: generality-live
@@ -80,20 +81,38 @@ jobs:
     permissions:
       contents: read
     steps:
+      - name: Founder cost freeze
+        id: live_arm
+        shell: bash
+        env:
+          DMS_LIVE_EVAL_ARMED: ${{ vars.DMS_LIVE_EVAL_ARMED }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ] && [ "${DMS_LIVE_EVAL_ARMED}" != "1" ]; then
+            echo "live eval disarmed (founder cost freeze)"
+            echo "spend=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "spend=1" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
+        if: steps.live_arm.outputs.spend == '1'
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
       - name: Set up Python
+        if: steps.live_arm.outputs.spend == '1'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Install the grader's two libraries
+        if: steps.live_arm.outputs.spend == '1'
         run: python -m pip install "sqlglot>=27,<28" "PyYAML>=6"
 
       - name: Fail if a required secret is missing
+        if: steps.live_arm.outputs.spend == '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -109,6 +128,7 @@ jobs:
           OPENVAULT_API_KEY: ${{ secrets.OPENVAULT_API_KEY }}
 
       - name: Live generality eval
+        if: steps.live_arm.outputs.spend == '1'
         env:
           DMS_GENERALITY: "1"
           OPENVAULT_URL: ${{ secrets.OPENVAULT_URL }}

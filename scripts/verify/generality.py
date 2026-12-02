@@ -34,7 +34,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = ROOT / "scripts"
-for _entry in (SCRIPTS, SCRIPTS / "fde", SCRIPTS / "verify"):
+for _entry in (ROOT, SCRIPTS, SCRIPTS / "fde", SCRIPTS / "verify"):
     _text = str(_entry)
     if _text not in sys.path:
         sys.path.insert(0, _text)
@@ -123,8 +123,19 @@ def dms_request(question: str, space_id: str = "") -> dict[str, Any]:
     return body
 
 
+def _cost_parts(payload: Any) -> list[tuple[str, float | None]]:
+    from evals.heldout.cost import split_cost
+
+    return split_cost(payload)
+
+
 def usage_cost(payload: Any) -> float | None:
-    """A cost the provider actually returned. Missing stays unknown."""
+    """OpenVault ``est_cost_usd`` first. A usage cost is the fallback. Missing stays unknown."""
+    from evals.heldout.cost import est_cost_usd
+
+    stamped = est_cost_usd(payload)
+    if stamped is not None:
+        return stamped
     if not isinstance(payload, Mapping):
         return None
     usage = payload.get("usage")
@@ -673,8 +684,9 @@ def _shell(
     packs: list[dict[str, Any]],
     rows: list[dict[str, Any]],
     budget: dict[str, Any] | None,
+    cost_run: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    return {
+    body = {
         "mode": mode,
         "sha": head_sha(),
         "flag": FLAG,
@@ -690,6 +702,9 @@ def _shell(
         "rows": rows,
         "budget": budget,
     }
+    if cost_run is not None:
+        body["cost_run"] = cost_run
+    return body
 
 
 def _fmt(value: Any, places: int) -> str:
@@ -726,6 +741,15 @@ def render_md(report: Mapping[str, Any]) -> str:
             "harborline (PR 659 gold.json, graded by executing its SQL)."
         )
         lines.append("")
+    spent = report.get("cost_run")
+    if isinstance(spent, Mapping):
+        lines.append(
+            "cost_run serving={serving} judge={judge} total={total}".format(
+                serving=spent.get("serving"),
+                judge=spent.get("judge"),
+                total=spent.get("total"),
+            )
+        )
     lines.append(f"complete: {str(report['complete']).lower()}")
     if report.get("reason"):
         lines.append(f"reason: {report['reason']}")
@@ -805,19 +829,28 @@ def _run_calls(
         reply = caller(item)
         if reply is None:
             break
+        spent = reply.get("cost_parts") or []
         cases.append(
             {
                 "id": item["id"],
                 "bucket": classify_case(item, reply, cons[str(item["db_id"])], control=control),
                 "t_ms": reply.get("t_ms"),
                 "cost_usd": reply.get("cost_usd"),
+                "cost_parts": list(spent),
             }
         )
         if budget.stop:
             break
+    gathered: list[list[Any]] = []
+    for case in cases:
+        for pair in case.pop("cost_parts", []) or []:
+            gathered.append([pair[0], pair[1]])
     if not cases:
-        return _blank(pack, row, budget.stop or "not_called")
+        blank = _blank(pack, row, budget.stop or "not_called")
+        blank["cost_parts"] = gathered
+        return blank
     scored = _tally(cases)
+    scored["cost_parts"] = gathered
     scored["pack"] = pack
     scored["row"] = row
     if len(cases) != len(items) or budget.stop:
@@ -854,6 +887,7 @@ def _one_call(
             "sql": sql,
             "t_ms": (time.perf_counter() - started) * 1000.0,
             "cost_usd": cost,
+            "cost_parts": _cost_parts(payload),
             "model": copied_model(payload),
         }
     if dms_post is None:
@@ -862,8 +896,9 @@ def _one_call(
     cost = usage_cost(payload)
     budget.charge(cost)
     elapsed = (time.perf_counter() - started) * 1000.0
+    parts = _cost_parts(payload)
     if status != 200 or not isinstance(payload, Mapping):
-        return {"decision": "abstain", "t_ms": elapsed, "cost_usd": cost}
+        return {"decision": "abstain", "t_ms": elapsed, "cost_usd": cost, "cost_parts": parts}
     shaped = eval_pack.from_envelope(payload, t_ms=elapsed, qid=str(item["id"]))
     sql_used = payload.get("sql_used") if isinstance(payload.get("sql_used"), str) else ""
     reply: dict[str, Any] = {
@@ -872,6 +907,7 @@ def _one_call(
         "serve_path": shaped["serve_path"],
         "t_ms": elapsed,
         "cost_usd": cost,
+        "cost_parts": parts,
     }
     if not sql_used:
         reply["rows"] = shaped.get("rows")
@@ -987,6 +1023,13 @@ def live_report(
         score_rows.append(server_row)
         if server_row["status"] != "scored":
             calls_ok = False
+    from evals.heldout.cost import cost_run
+
+    gathered: list[tuple[str, float | None]] = []
+    for row in score_rows:
+        for pair in row.pop("cost_parts", []) or []:
+            usd = pair[1]
+            gathered.append((str(pair[0]), None if usd is None else float(usd)))
     complete = calls_ok and not reasons and budget.stop is None
     reason = budget.stop or ("; ".join(dict.fromkeys(reasons)) if reasons else "")
     if not complete and not reason:
@@ -999,6 +1042,7 @@ def live_report(
         packs=pack_rows,
         rows=score_rows,
         budget=budget.as_dict(),
+        cost_run=cost_run(gathered),
     )
 
 

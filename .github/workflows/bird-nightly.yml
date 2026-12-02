@@ -2,6 +2,7 @@
 # Runs 46202558805, 46326725658, and 46607604046 were skipped because the job
 # condition required the repo variable DMS_BIRD_HARNESS to be 1. A missing
 # secret now fails the job by name. Model calls go through OpenVault.
+# A scheduled run spends only when DMS_LIVE_EVAL_ARMED is the exact digit 1.
 name: bird-nightly
 
 on:
@@ -26,15 +27,32 @@ jobs:
       DBGPT_API_BASE: ${{ secrets.DBGPT_API_BASE }}
       DMS_SQLITE_SOURCE_ROOT: ${{ secrets.DMS_SQLITE_SOURCE_ROOT }}
     steps:
+      - name: Founder cost freeze
+        id: live_arm
+        shell: bash
+        env:
+          DMS_LIVE_EVAL_ARMED: ${{ vars.DMS_LIVE_EVAL_ARMED }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "schedule" ] && [ "${DMS_LIVE_EVAL_ARMED}" != "1" ]; then
+            echo "live eval disarmed (founder cost freeze)"
+            echo "spend=0" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "spend=1" >> "$GITHUB_OUTPUT"
+
       - name: Checkout
+        if: steps.live_arm.outputs.spend == '1'
         uses: actions/checkout@v4
 
       - name: Set up Python
+        if: steps.live_arm.outputs.spend == '1'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
       - name: Fail if a required secret is missing
+        if: steps.live_arm.outputs.spend == '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -50,6 +68,7 @@ jobs:
           fi
 
       - name: Score the held-out arms
+        if: steps.live_arm.outputs.spend == '1'
         shell: bash
         run: |
           set -euo pipefail
