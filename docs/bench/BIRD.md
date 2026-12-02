@@ -145,11 +145,16 @@ and prints the name only.
 
 The command is `python scripts/verify/heldout_vault.py nightly`. It needs
 `DMS_HELDOUT_VAULT=1` (the workflow sets that for the job; the product
-default stays off). Required names: `OPENVAULT_URL`, `OPENVAULT_API_KEY`,
-`DMS_API_BASE`, `DMS_API_BASE_FLAGS_ON`, `DBGPT_API_BASE`,
-`DMS_SQLITE_SOURCE_ROOT`. Plain Claude, DeepSeek, and Qwen are OpenVault
-roles. DB-GPT is the upstream `chat_with_db_execute` path. DMS flags off and
-flags on are the two API bases. Gold is executed by the vault. `pass=false`.
+default stays off). A scheduled run spends only when the repo variable
+`DMS_LIVE_EVAL_ARMED` is the exact digit `1`. Otherwise the job prints
+`live eval disarmed (founder cost freeze)` and exits 0. An armed run with a
+missing secret still exits 1 and prints the name. Required names:
+`OPENVAULT_URL`, `OPENVAULT_API_KEY`, `DMS_API_BASE`,
+`DMS_API_BASE_FLAGS_ON`, `DBGPT_API_BASE`, `DMS_SQLITE_SOURCE_ROOT`. Plain
+Claude, DeepSeek, and Qwen are OpenVault roles. DB-GPT is the upstream
+`chat_with_db_execute` path. DMS flags off and flags on are the two API
+bases. Gold is executed by the vault. The run prints serving and judge USD
+from OpenVault `est_cost_usd`. `pass=false`.
 
 ## 52 pack
 
