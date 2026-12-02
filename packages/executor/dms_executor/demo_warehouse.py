@@ -179,11 +179,14 @@ def read_health_engine_clock() -> dict[str, str]:
 
 DEFAULT_REL = Path("data") / "dms_demo.duckdb"
 SCHEMA_VERSION = 5
-# Seeder-only marker table; never a customer ``meta`` row (SCALE-11 spoof guard).
-DEMO_SEED_MARKER_TABLE = "_dms_demo_seed"
+# Seeder-only marker in a reserved schema. A customer ``meta`` or
+# ``_dms_demo_seed`` table in main cannot collide (SCALE-11 spoof guard).
+DEMO_SEED_MARKER_SCHEMA = "dms_internal"
+DEMO_SEED_MARKER_TABLE = "seed_marker"
 DEMO_SEED_MARKER_ROW = "dms_demo_warehouse"
 DEMO_SEED_META_KEY = "demo_seed"
 REFUSE_UNMARKED_OPERATOR_FILE = "demo_warehouse_refuse:unmarked_operator_file"
+_LEGACY_MAIN_MARKER_TABLE = "_dms_demo_seed"
 
 # Tables allowlisted on demo/live manifests
 DEMO_TABLES = (
@@ -257,15 +260,16 @@ def _has_demo_seed_marker(con: duckdb.DuckDBPyConnection) -> bool:
         has_marker = con.execute(
             """
             SELECT 1 FROM information_schema.tables
-             WHERE table_schema = 'main' AND lower(table_name) = ?
+             WHERE table_schema = ? AND lower(table_name) = ?
             """,
-            [DEMO_SEED_MARKER_TABLE.lower()],
+            [DEMO_SEED_MARKER_SCHEMA, DEMO_SEED_MARKER_TABLE.lower()],
         ).fetchone()
         if not has_marker:
             return False
         return (
             con.execute(
-                f"SELECT 1 FROM {DEMO_SEED_MARKER_TABLE} WHERE seeder = ?",
+                f"SELECT 1 FROM {DEMO_SEED_MARKER_SCHEMA}.{DEMO_SEED_MARKER_TABLE}"
+                " WHERE seeder = ?",
                 [DEMO_SEED_MARKER_ROW],
             ).fetchone()
             is not None
@@ -286,8 +290,9 @@ def ensure_demo_warehouse(path: Path | None = None) -> Path:
     """Thin-reseed the DMS local demo file. Idempotent within one process.
 
     Seeds only when the file is missing, has no tables, or carries the
-    ``_dms_demo_seed`` marker table this seeder wrote. Never DROP tables in an
-    operator file without that marker; logs ``REFUSE_UNMARKED_OPERATOR_FILE``.
+    ``dms_internal.seed_marker`` table this seeder wrote. Never DROP tables in
+    an operator file without that marker; logs
+    ``REFUSE_UNMARKED_OPERATOR_FILE``.
     A missing path, including a missing ``DMS_WAREHOUSE_DB``, is created.
     The ask path does not use this for a real lake. It uses ``ask_lake``.
     """
@@ -326,8 +331,12 @@ def ensure_demo_warehouse(path: Path | None = None) -> Path:
 
 
 def _seed(con: duckdb.DuckDBPyConnection) -> None:
-    for table in (*DEMO_TABLES, "meta", DEMO_SEED_MARKER_TABLE):
+    for table in (*DEMO_TABLES, "meta", _LEGACY_MAIN_MARKER_TABLE):
         con.execute(f"DROP TABLE IF EXISTS {table}")
+    con.execute(f"CREATE SCHEMA IF NOT EXISTS {DEMO_SEED_MARKER_SCHEMA}")
+    con.execute(
+        f"DROP TABLE IF EXISTS {DEMO_SEED_MARKER_SCHEMA}.{DEMO_SEED_MARKER_TABLE}"
+    )
 
     con.execute("CREATE TABLE meta (key VARCHAR PRIMARY KEY, value VARCHAR)")
     con.execute(
@@ -339,10 +348,12 @@ def _seed(con: duckdb.DuckDBPyConnection) -> None:
         [DEMO_SEED_META_KEY],
     )
     con.execute(
-        f"CREATE TABLE {DEMO_SEED_MARKER_TABLE} (seeder VARCHAR PRIMARY KEY)"
+        f"CREATE TABLE {DEMO_SEED_MARKER_SCHEMA}.{DEMO_SEED_MARKER_TABLE}"
+        " (seeder VARCHAR PRIMARY KEY)"
     )
     con.execute(
-        f"INSERT INTO {DEMO_SEED_MARKER_TABLE} VALUES (?)",
+        f"INSERT INTO {DEMO_SEED_MARKER_SCHEMA}.{DEMO_SEED_MARKER_TABLE}"
+        " VALUES (?)",
         [DEMO_SEED_MARKER_ROW],
     )
 

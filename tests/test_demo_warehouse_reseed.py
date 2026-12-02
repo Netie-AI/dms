@@ -8,6 +8,7 @@ import duckdb
 import pytest
 from dms_executor.demo_warehouse import (
     _SEEDED,
+    DEMO_SEED_MARKER_SCHEMA,
     DEMO_SEED_MARKER_TABLE,
     DEMO_TABLES,
     REFUSE_UNMARKED_OPERATOR_FILE,
@@ -82,7 +83,7 @@ def _counts(path: Path) -> tuple[int, int, str | None, str | None, str | None]:
 
 
 def test_customer_meta_spoof_does_not_authorize_drop(tmp_path: Path, caplog) -> None:
-    """A customer ``meta.demo_seed`` row cannot authorize DROP without the seeder table."""
+    """A customer ``meta.demo_seed`` row cannot authorize DROP."""
     path = tmp_path / "spoof.duckdb"
     con = duckdb.connect(str(path))
     try:
@@ -99,6 +100,46 @@ def test_customer_meta_spoof_does_not_authorize_drop(tmp_path: Path, caplog) -> 
         ensure_demo_warehouse(path)
     assert path.read_bytes() == before
     assert REFUSE_UNMARKED_OPERATOR_FILE in caplog.text
+    con = duckdb.connect(str(path))
+    try:
+        keep = con.execute(
+            "SELECT sku, quantity_kg FROM inventory"
+        ).fetchall()
+    finally:
+        con.close()
+    assert keep == [("KEEP", 999)]
+
+
+def test_main_dms_demo_seed_table_does_not_authorize_drop(
+    tmp_path: Path, caplog
+) -> None:
+    """A customer table named ``_dms_demo_seed`` in main cannot re-open DROP."""
+    path = tmp_path / "spoof_marker.duckdb"
+    con = duckdb.connect(str(path))
+    try:
+        con.execute(
+            "CREATE TABLE _dms_demo_seed (seeder VARCHAR PRIMARY KEY)"
+        )
+        con.execute("INSERT INTO _dms_demo_seed VALUES ('dms_demo_warehouse')")
+        con.execute("CREATE TABLE inventory (sku VARCHAR, quantity_kg DOUBLE)")
+        con.execute("INSERT INTO inventory VALUES ('KEEP', 999)")
+    finally:
+        con.close()
+    before = path.read_bytes()
+    _SEEDED.clear()
+    with caplog.at_level("WARNING"):
+        ensure_demo_warehouse(path)
+        ensure_demo_warehouse(path)
+    assert path.read_bytes() == before
+    assert REFUSE_UNMARKED_OPERATOR_FILE in caplog.text
+    con = duckdb.connect(str(path))
+    try:
+        keep = con.execute(
+            "SELECT sku FROM inventory"
+        ).fetchone()
+    finally:
+        con.close()
+    assert keep is not None and str(keep[0]) == "KEEP"
 
 
 def test_unmarked_operator_file_byte_identical(tmp_path: Path, caplog) -> None:
@@ -166,7 +207,7 @@ def test_marked_file_thin_reseeds_thin_fixture(tmp_path: Path) -> None:
         ).fetchone()
         assert ver is not None and int(ver[0]) == SCHEMA_VERSION
         marker = con.execute(
-            f"SELECT seeder FROM {DEMO_SEED_MARKER_TABLE}"
+            f"SELECT seeder FROM {DEMO_SEED_MARKER_SCHEMA}.{DEMO_SEED_MARKER_TABLE}"
         ).fetchone()
         assert marker is not None
         loc_cols = {
@@ -270,7 +311,7 @@ def test_missing_operator_path_is_seeded(
     con = duckdb.connect(str(missing))
     try:
         marker = con.execute(
-            f"SELECT seeder FROM {DEMO_SEED_MARKER_TABLE}"
+            f"SELECT seeder FROM {DEMO_SEED_MARKER_SCHEMA}.{DEMO_SEED_MARKER_TABLE}"
         ).fetchone()
         assert marker is not None
     finally:
