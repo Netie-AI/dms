@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - AUD-03: a recorded run binds its bytes and stays out of the leak scan
+
+- **Why.** The manifest hash stayed valid if the raw output was replaced and SHA256SUMS rewritten. `--git-sha` could stamp a sha that was not HEAD. A run directory could be a symlink into runtime code, and a raw file the leak gate loads as a pack could be written under `results/`.
+- **What.** `record_result.py` stores each raw sha256 in the manifest, reads the git sha only from `git rev-parse HEAD`, and refuses an output path that is not a real directory under `results/` or a file the leak gate would load. `report_citation_gate.py` rejects a citation whose tree does not verify. The leak ceiling and the phrase allowlist are unchanged.
+- **Tests.** `tests/test_record_result.py`. Each check failed before the fix.
+
 ## 2026-12-02 - AUD-02 / AUD-03: eval leak gate and result provenance
 
 - **Why.** The 52 pack is memorised in runtime code. An accuracy number with no recorded run cannot be checked.

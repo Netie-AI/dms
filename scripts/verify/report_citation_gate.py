@@ -86,7 +86,7 @@ def violations(
     allow_text: str,
     ceiling_text: str,
 ) -> list[str]:
-    from record_result import leaked_pack_ids
+    from record_result import leaked_pack_ids, verify_tree
 
     allow = _keys(allow_text)
     ceiling = _keys(ceiling_text)
@@ -121,6 +121,9 @@ def violations(
         actual = sha256_bytes(manifest_path.read_bytes())
         if actual != digest:
             messages.append(f"results manifest hash does not match: {rel}:{number}")
+            continue
+        if verify_tree(manifest_path.parent):
+            messages.append(f"results tree does not verify: {rel}:{number}")
     for key in sorted(allow - claim_keys):
         messages.append(f"citation baseline line is gone; remove it: {key}")
     return messages
@@ -167,8 +170,9 @@ def self_check() -> int:
         stale = violations(root, allow_text=gone, ceiling_text=gone)
         if not any("remove it" in message for message in stale):
             problems.append("a stale baseline line was kept")
-        from record_result import write_run
+        from record_result import prepare_git, write_run
 
+        prepare_git(root)
         raw = root / "out.txt"
         raw.write_text("x\n", encoding="utf-8")
         run = root / "results" / "run1"
@@ -181,7 +185,6 @@ def self_check() -> int:
             model_ids=["stub"],
             raw_paths=[raw],
             root=root,
-            git_sha_value="abc",
             timestamp="2026-12-02T00:00:00+00:00",
         )
         digest = sha256_bytes((run / "manifest.json").read_bytes())
@@ -210,7 +213,6 @@ def self_check() -> int:
             model_ids=["stub"],
             raw_paths=[],
             root=root,
-            git_sha_value="abc",
             timestamp="2026-12-02T00:00:01+00:00",
         )
         leaked_digest = sha256_bytes((leaked_run / "manifest.json").read_bytes())
