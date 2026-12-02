@@ -2941,8 +2941,12 @@ def _run_extract_loop(
         if not isinstance(body, dict):
             return None
         sql = query_sql_from_payload(body) or insights_query_sql(body)
-        from cortex_client.compute import tie_projection_enabled
+        from cortex_client.compute import askback_choices_enabled, tie_projection_enabled
 
+        if askback_choices_enabled():
+            from dms_executor.askback_choices import note_output_contract
+
+            sql = note_output_contract(body, sql)
         if not tie_projection_enabled():
             return sql
         from dms_executor.tie_projection import note_model_payload
@@ -2966,6 +2970,14 @@ def _run_extract_loop(
         )
         if why:
             return why
+        # NL61. Flag off does not read the contract. A miss is a repair reason,
+        # not a rewritten SELECT.
+        if os.environ.get("DMS_ASKBACK_CHOICES", "0").strip() == "1":
+            from dms_executor.askback_choices import output_contract_reason
+
+            contract = output_contract_reason(sql)
+            if contract:
+                return contract
         # TOTAL-GUARD-01 (dms#531): last, so it refuses only what would
         # otherwise be served. The model's statement, not a DMS compile (those
         # share ai_lane_sql_check). The reason goes back to the retry.

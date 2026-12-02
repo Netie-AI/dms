@@ -224,6 +224,7 @@ jobs:
           set -euo pipefail
           export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor:${PWD}/packages/create_docs"
           # ONTO-DATA-01: tests/test_onto_data_01.py runs here. No skip.
+          # NL61-ASKBACK-CHOICES: tests/test_askback_choices_01.py runs here. No skip.
           # DEF-VALIDATE-01: tests/test_def_validate_01.py runs here. No skip.
           # HARNESS-SEC-01: tests/test_harness_sec_01.py runs here. No skip.
           bash scripts/ci_pytest_shard.sh files ${{ matrix.shard }} 4 > "$RUNNER_TEMP/shard_files.txt"

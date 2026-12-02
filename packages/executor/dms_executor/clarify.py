@@ -61,6 +61,8 @@ class Pick:
     ran: dict[str, Any] | None = None
     #: ASKBACK-PICK-01: the picked reading's stored SQL, to run as it stands.
     reading: dict[str, Any] | None = None
+    #: NL61: a connect or define pick. The plan is already stored. No re-ask.
+    choice: dict[str, Any] | None = None
 
 
 def clarify_before_sql(
@@ -237,6 +239,41 @@ def resolve_pick(
             break
     if chosen is None:
         raise ValueError("unknown reading")
+    if snapshot.get("choice_plan") is True:
+        kind = str(chosen.get("kind") or "")
+        plan_id = str(snapshot.get("plan_id") or "")
+        if kind == "reading":
+            sql = str(chosen.get("sql") or "")
+            if not sql or sql_hash(sql) != str(chosen.get("sql_hash") or ""):
+                raise ValueError("reading sql changed")
+            _drop(clarify_id)
+            return Pick(
+                space_id=_str_or_none(snapshot.get("space_id")),
+                session_id=_str_or_none(snapshot.get("session_id")),
+                reading={
+                    "sql": sql,
+                    "text": str(chosen.get("text") or ""),
+                    "question": str(snapshot.get("question") or ""),
+                    "space_id": _str_or_none(snapshot.get("space_id")),
+                    "session_id": _str_or_none(snapshot.get("session_id")),
+                    "warehouse": str(snapshot.get("warehouse") or ""),
+                    "grantable": sorted(str(name) for name in grantable if str(name).strip()),
+                    "plan_id": plan_id,
+                },
+            )
+        if kind in ("connect", "define"):
+            _drop(clarify_id)
+            return Pick(
+                choice={
+                    "kind": kind,
+                    "text": str(chosen.get("text") or ""),
+                    "plan_id": plan_id,
+                    "question": str(snapshot.get("question") or ""),
+                    "space_id": _str_or_none(snapshot.get("space_id")),
+                    "session_id": _str_or_none(snapshot.get("session_id")),
+                }
+            )
+        raise ValueError("unknown choice")
     if snapshot.get("sql_readings") is True:
         sql = str(chosen.get("sql") or "")
         if not sql or sql_hash(sql) != str(chosen.get("sql_hash") or ""):
@@ -695,6 +732,44 @@ def save_question_readings(
             "session_id": session_id,
             "tables": list(tables) if tables is not None else None,
             "question_readings": True,
+            "free_text_ok": False,
+        },
+    )
+
+
+def save_choice_plan(
+    clarify_id: str,
+    *,
+    question: str,
+    plan_id: str,
+    readings: list[dict[str, Any]],
+    space_id: str | None,
+    session_id: str | None,
+    warehouse: str,
+) -> None:
+    """NL61: one plan, one branch per choice. A pick runs the stored branch."""
+    _save(
+        clarify_id,
+        {
+            "question": question,
+            "plan_id": plan_id,
+            "readings": [
+                {
+                    "id": str(item.get("id") or ""),
+                    "kind": str(item.get("kind") or ""),
+                    "text": str(item.get("text") or ""),
+                    "uses": str(item.get("uses") or ""),
+                    "sql": str(item.get("sql") or ""),
+                    "sql_hash": sql_hash(str(item.get("sql") or "")),
+                }
+                for item in readings
+                if isinstance(item, dict)
+            ],
+            "space_id": space_id,
+            "session_id": session_id,
+            "tables": None,
+            "warehouse": warehouse,
+            "choice_plan": True,
             "free_text_ok": False,
         },
     )

@@ -2178,13 +2178,27 @@ class Executor:
             reason_complete=lambda prompt: reason_completion(cortex, prompt),
             retry=_next_rung,
         )
-        # ASKBACK-CARDS-01 (F-TBD-81): flag off does not import the card module.
-        if os.environ.get("DMS_ASKBACK_CARDS", "0").strip() != "1":
+        # Flag off does not import the card module or the choice module.
+        if os.environ.get("DMS_ASKBACK_CARDS", "0").strip() == "1":
+            from dms_executor.askback_cards import attach_cards, readings_reply
+            from dms_executor.demo_warehouse import SERVING_DIALECT
+
+            out = attach_cards(
+                out,
+                question=question,
+                space_id=space_id,
+                session_id=session_id,
+                warehouse=self._warehouse or warehouse_path(),
+                grantable=set(self.grantable_tables(space_id=space_id)),
+                dialect=self.dialect or SERVING_DIALECT,
+                reply=readings_reply(),
+            )
+        if os.environ.get("DMS_ASKBACK_CHOICES", "0").strip() != "1":
             return out
-        from dms_executor.askback_cards import attach_cards, readings_reply
+        from dms_executor.askback_choices import attach_choices, choices_reply
         from dms_executor.demo_warehouse import SERVING_DIALECT
 
-        return attach_cards(
+        return attach_choices(
             out,
             question=question,
             space_id=space_id,
@@ -2192,7 +2206,7 @@ class Executor:
             warehouse=self._warehouse or warehouse_path(),
             grantable=set(self.grantable_tables(space_id=space_id)),
             dialect=self.dialect or SERVING_DIALECT,
-            reply=readings_reply(),
+            reply=choices_reply(),
         )
 
     def reconfirm_ask_path(self, token: str) -> str | None:
@@ -2268,6 +2282,10 @@ class Executor:
             dialect=self.dialect or SERVING_DIALECT,
             ask=_ask,
         )
+        if picked.choice is not None:
+            from dms_executor.askback_choices import resume_choice
+
+            return resume_choice(picked.choice)
         if picked.reading is not None:
             from dms_executor.pick_memory import record_pick
 
@@ -2275,6 +2293,13 @@ class Executor:
                 picked.reading,
                 answer_text="The reading you picked ran.",
             )
+            plan_id = str(picked.reading.get("plan_id") or "")
+            if plan_id:
+                assumptions = list(ran.get("assumptions") or [])
+                mark = f"askback_choices:plan:{plan_id}"
+                if mark not in assumptions:
+                    assumptions.append(mark)
+                    ran["assumptions"] = assumptions
             record_pick(picked.reading, ran, dialect=self.dialect or SERVING_DIALECT)
             return ran
         if picked.ran is not None:

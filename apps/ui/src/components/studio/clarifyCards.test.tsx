@@ -62,6 +62,28 @@ describe("ClarifyCard", () => {
     expect(html).toContain('data-testid="clarify-reading-r_month"');
     expect(html).toContain('type="button"');
     expect(html.match(/<button/g)).toHaveLength(2);
+    expect(html).not.toContain("clarify-progress");
+  });
+
+  it("renders 2 to 4 choice buttons with the column and a progress track", () => {
+    const readings = [
+      { reading_id: "r1", label: "Ranked by sales value", kind: "reading" as const, uses: "sales.amount" },
+      { reading_id: "r2", label: "Ranked by quantity", kind: "reading" as const, uses: "sales.qty" },
+      { reading_id: "c1", label: "Add a connector or upload data", kind: "connect" as const },
+      { reading_id: "d1", label: "Give me the number or the definition", kind: "define" as const },
+    ];
+    const block: ClarifyBlock = { ...BLOCK, readings };
+    expect(readClarify({ clarify: block })?.readings).toHaveLength(4);
+    expect(readClarify({ clarify: { ...BLOCK, readings: readings.slice(0, 1) } })).toBeNull();
+    const html = renderToStaticMarkup(
+      createElement(ClarifyCard, { block, busy: true, onPick: () => undefined }),
+    );
+    expect(html).toContain('data-testid="clarify-uses-r1"');
+    expect(html).toContain("sales.amount");
+    expect(html).toContain('data-testid="clarify-progress-r1"');
+    expect(html).toContain("choice-progress");
+    expect(html).toContain('aria-busy="true"');
+    expect(html.match(/<button/g)).toHaveLength(4);
   });
 
   it("does not render a card for 0 or 4 readings", () => {
