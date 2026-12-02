@@ -355,8 +355,42 @@ def test_judge_is_blind_and_must_be_a_different_model(toy: dict) -> None:
         return {"model": "writer-model-a", "choices": [{"message": {"content": "{}"}}]}
 
     assert (
-        isc.judge_claims(scored, gold, model=None, post=same)[0]["refused"]
+        isc.judge_claims(scored, gold, model="judge-model-d", post=same)[0]["refused"]
         == "same_model_as_writer_or_verifier"
     )
     with pytest.raises(SystemExit, match="wrote or verified"):
         isc.judge_claims(scored, gold, model="Verifier-Model-B", post=post)
+
+
+def test_judge_never_spends_on_claude(toy: dict) -> None:
+    gold = yaml.safe_load(toy["gold"].read_text(encoding="utf-8"))
+    scored = isc.score_report(toy["data"], gold, isc.Pack(toy["pack"]))
+    calls: list[dict] = []
+
+    def post(body):
+        calls.append(body)
+        return {"model": "anthropic/claude-sonnet-5-5", "choices": [{"message": {"content": "{}"}}]}
+
+    for bad in ("claude-opus-5-5", "anthropic/claude-haiku-5-5", ""):
+        with pytest.raises(SystemExit, match="never Claude"):
+            isc.judge_claims(scored, gold, model=bad, post=post)
+    assert calls == []
+    with pytest.raises(SystemExit, match="no Claude spend"):
+        isc.judge_claims(scored, gold, model="llama-3.3-70b-versatile", post=post)
+    assert len(calls) == 1  # stopped at the first Claude-routed reply
+    with pytest.raises(SystemExit, match="needs --judge-model"):
+        isc.main(
+            [
+                "--gold",
+                str(toy["gold"]),
+                "--gold-sha256",
+                toy["sha"],
+                "--pack",
+                str(toy["pack"]),
+                "--report",
+                str(toy["report"]),
+                "--out",
+                str(toy["tmp"] / "o"),
+                "--judge",
+            ]
+        )

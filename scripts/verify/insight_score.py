@@ -24,7 +24,9 @@ What the judge grades (blinded, a different model): ``relevant``, ``explained``,
 ``actionable`` (#653, 1-5 each), only for claims code found correct. The judge
 sees the company, the department, the claim and its rows; never the run, the
 system or the models that wrote it. A judge reply from a model that the report
-says wrote or verified the claims is refused.
+says wrote or verified the claims is refused. The judge model must be named and free:
+any Claude / Anthropic model is refused, before and after the call (founder rule
+2026-12-02, no Claude spend for DMS testing).
 
 Report contract (one JSON file per run)::
 
@@ -452,6 +454,8 @@ def score_report(report: Mapping[str, Any], gold: Mapping[str, Any], pack: Pack)
 # --------------------------------------------------------------------------- judge
 
 JUDGE_ROLE = "reason"
+#: Founder rule 2026-12-02: no Claude-billed calls from any test, arm, judge or measurement.
+_CLAUDE_BILLED = re.compile(r"claude|anthropic|opus|sonnet|haiku", re.I)
 JUDGE_SYSTEM = (
     "You grade one business insight about a company. Score each dimension 1-5 and answer with JSON only: "  # noqa: E501
     '{"relevant": n, "explained": n, "actionable": n, "why": "one sentence"}. '
@@ -489,13 +493,18 @@ def judge_claims(
     scored: Mapping[str, Any],
     gold: Mapping[str, Any],
     *,
-    model: str | None,
+    model: str,
     post: Post | None = None,
     max_calls: int = 60,
 ) -> list[dict[str, Any]]:
     post = post or _default_post
     banned = {str(m).lower() for m in scored["models"].values() if m}
-    if model and model.lower() in banned:
+    if not model or _CLAUDE_BILLED.search(model):
+        raise SystemExit(
+            f"insight_score: judge model {model!r} must be named and must be a free model, "
+            "never Claude (founder rule 2026-12-02); refusing"
+        )
+    if model.lower() in banned:
         raise SystemExit(
             f"insight_score: judge model {model} wrote or verified this report; refusing"
         )
@@ -517,11 +526,14 @@ def judge_claims(
                 },
             ],
         }
-        if model:
-            body["model"] = model
+        body["model"] = model
         reply = post(body)
-        used = str(reply.get("model") or model or "")
+        used = str(reply.get("model") or model)
         row: dict[str, Any] = {"claim_id": c.claim_id, "judge_model": used}
+        if _CLAUDE_BILLED.search(used):
+            raise SystemExit(
+                f"insight_score: the router answered with {used}; no Claude spend, stopping"
+            )
         if used.lower() in banned:
             row["refused"] = "same_model_as_writer_or_verifier"
             out.append(row)
@@ -612,6 +624,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--judge-model")
     ap.add_argument("--judge-max-calls", type=int, default=60)
     a = ap.parse_args(argv)
+    if a.judge and not a.judge_model:
+        raise SystemExit("insight_score: --judge needs --judge-model (a free, non-Claude model)")
     gold = load_gold(a.gold, a.gold_sha256)
     if sha256_file(a.pack) != gold["pack_sha256"]:
         raise SystemExit(
