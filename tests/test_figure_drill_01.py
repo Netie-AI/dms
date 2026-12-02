@@ -18,6 +18,7 @@ from dms_api.figure_drill import (
     MAX_LIMIT,
     DrillthroughRefused,
     drop_ungranted,
+    enabled,
     mint_permalink,
     page_drillthrough,
 )
@@ -100,6 +101,7 @@ def _flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(FLAG, "1")
     monkeypatch.setenv("DMS_ACTOR_USER_ID", _CALLER_A)
     monkeypatch.setenv("DMS_DEMO_FALLBACK", "0")
+    monkeypatch.setenv("CORTEX_API_KEY", "ov_test_figure_drill")
 
 
 def _flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,7 +110,8 @@ def _flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _reset_onto() -> None:
+def _reset_onto(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CORTEX_API_KEY", "ov_test_figure_drill")
     reset_ontology_data_store()
     yield
     reset_ontology_data_store()
@@ -140,6 +143,37 @@ def _seed_label_and_pii() -> None:
     )
     for item in stored["items"]:
         assert data.approve(item["id"], actor="steward") is not None
+
+
+def test_padded_flag_is_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(FLAG, " 1 ")
+    monkeypatch.setenv("DMS_ACTOR_USER_ID", _CALLER_A)
+    assert enabled() is False
+    fake = FakeCortex()
+    client = _client(fake, monkeypatch)
+    res = client.post(
+        "/v1/chat/drillthrough",
+        json={"token": _TOKEN_A, "offset": 0, "limit": 1},
+    )
+    assert res.status_code == 200
+    assert "permalink_token" not in res.json()
+    assert fake.payloads == []
+    monkeypatch.setenv(FLAG, "1\n")
+    assert enabled() is False
+
+
+def test_hmac_unconfigured_refuses_mint(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CORTEX_API_KEY", raising=False)
+    monkeypatch.delenv("DMS_OV_SERVICE_TOKEN", raising=False)
+    with pytest.raises(DrillthroughRefused) as exc:
+        mint_permalink(
+            inner=_TOKEN_A,
+            space_id=_SPACE_A,
+            caller=_CALLER_A,
+            figure_ref=None,
+        )
+    assert exc.value.code == "hmac_unconfigured"
+    assert exc.value.status == 503
 
 
 def test_flag_off_response_is_byte_identical(monkeypatch: pytest.MonkeyPatch) -> None:

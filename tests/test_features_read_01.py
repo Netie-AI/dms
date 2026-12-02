@@ -60,6 +60,12 @@ def test_features_reject_words(monkeypatch) -> None:
     }
 
 
+def test_features_figure_drill_padded_digit_off(monkeypatch) -> None:
+    assert _body(monkeypatch, DMS_FIGURE_DRILL=" 1 ")["figure_drill"] is False
+    assert _body(monkeypatch, DMS_FIGURE_DRILL="1\n")["figure_drill"] is False
+    assert _body(monkeypatch, DMS_FIGURE_DRILL="01")["figure_drill"] is False
+
+
 def test_features_digit_one(monkeypatch) -> None:
     assert _body(
         monkeypatch,

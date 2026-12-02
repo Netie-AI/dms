@@ -12,7 +12,8 @@ refusal_evidence: [{code, label, numerator, denominator, source_table, source_co
 
 Swap: Cortex HTTP drillthrough grows figure_ref/offset/limit; this module
 pages locally until that pin lands. HMAC pepper is CORTEX_API_KEY (or the
-OpenVault service token). Dedicated permalink HMAC in OpenVault is the upgrade.
+OpenVault service token). Mint and verify refuse when both are empty.
+Dedicated permalink HMAC in OpenVault is the upgrade.
 """
 
 from __future__ import annotations
@@ -37,7 +38,7 @@ _LABEL_IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def enabled() -> bool:
-    return os.environ.get(FLAG, "0").strip() == "1"
+    return os.environ.get(FLAG, "0") == "1"
 
 
 class DrillthroughRefused(Exception):
@@ -93,8 +94,13 @@ def _filter_columns(blob: Any) -> set[str]:
 
 
 def _pepper() -> bytes:
-    raw = os.environ.get("CORTEX_API_KEY") or os.environ.get("DMS_OV_SERVICE_TOKEN") or ""
-    raw = raw.strip() or "figure-drill-local"
+    raw = (os.environ.get("CORTEX_API_KEY") or os.environ.get("DMS_OV_SERVICE_TOKEN") or "").strip()
+    if not raw:
+        raise DrillthroughRefused(
+            "hmac_unconfigured",
+            status=503,
+            message="permalink HMAC is not configured",
+        )
     return hashlib.sha256(raw.encode("utf-8")).digest()
 
 

@@ -3242,7 +3242,7 @@ def map_ask_response_to_envelope(
         stamp_route(env, served)
     # DMS_FIGURE_DRILL digit 1: pass Cortex figure_drill / refusal_evidence
     # through untouched. Flag off leaves the envelope byte-identical.
-    if os.environ.get("DMS_FIGURE_DRILL", "0").strip() == "1":
+    if os.environ.get("DMS_FIGURE_DRILL", "0") == "1":
         for key in ("figure_drill", "refusal_evidence"):
             val = getattr(resp, key, None)
             if isinstance(val, list) and val:
