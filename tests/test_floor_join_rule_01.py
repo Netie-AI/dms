@@ -44,8 +44,8 @@ import pytest
 import test_onto_derive_01 as od
 from dms_core import ov_chat
 from dms_core.control_plane.onto_store import OntologyStore
-from dms_executor.demo_warehouse import execute_sql
 from dms_executor.ai_floor import UNLINKED_BADGE, UNLINKED_JOIN_LINE
+from dms_executor.demo_warehouse import execute_sql
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.manifest import ManifestMinter
 from dms_executor.space_ontology import set_ontology_store
