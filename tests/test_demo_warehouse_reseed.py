@@ -8,7 +8,7 @@ import duckdb
 import pytest
 from dms_executor.demo_warehouse import (
     _SEEDED,
-    DEMO_SEED_META_KEY,
+    DEMO_SEED_MARKER_TABLE,
     DEMO_TABLES,
     REFUSE_UNMARKED_OPERATOR_FILE,
     SCHEMA_VERSION,
@@ -81,6 +81,26 @@ def _counts(path: Path) -> tuple[int, int, str | None, str | None, str | None]:
         con.close()
 
 
+def test_customer_meta_spoof_does_not_authorize_drop(tmp_path: Path, caplog) -> None:
+    """A customer ``meta.demo_seed`` row cannot authorize DROP without the seeder table."""
+    path = tmp_path / "spoof.duckdb"
+    con = duckdb.connect(str(path))
+    try:
+        con.execute("CREATE TABLE meta (key VARCHAR PRIMARY KEY, value VARCHAR)")
+        con.execute("INSERT INTO meta VALUES ('demo_seed', '1')")
+        con.execute("CREATE TABLE inventory (sku VARCHAR, quantity_kg DOUBLE)")
+        con.execute("INSERT INTO inventory VALUES ('KEEP', 999)")
+    finally:
+        con.close()
+    before = path.read_bytes()
+    _SEEDED.clear()
+    with caplog.at_level("WARNING"):
+        ensure_demo_warehouse(path)
+        ensure_demo_warehouse(path)
+    assert path.read_bytes() == before
+    assert REFUSE_UNMARKED_OPERATOR_FILE in caplog.text
+
+
 def test_unmarked_operator_file_byte_identical(tmp_path: Path, caplog) -> None:
     """Operator path with user tables and no demo_seed marker must not be dropped."""
     path = tmp_path / "local.duckdb"
@@ -146,8 +166,7 @@ def test_marked_file_thin_reseeds_thin_fixture(tmp_path: Path) -> None:
         ).fetchone()
         assert ver is not None and int(ver[0]) == SCHEMA_VERSION
         marker = con.execute(
-            "SELECT value FROM meta WHERE key = ?",
-            [DEMO_SEED_META_KEY],
+            f"SELECT seeder FROM {DEMO_SEED_MARKER_TABLE}"
         ).fetchone()
         assert marker is not None
         loc_cols = {
@@ -251,8 +270,7 @@ def test_missing_operator_path_is_seeded(
     con = duckdb.connect(str(missing))
     try:
         marker = con.execute(
-            "SELECT value FROM meta WHERE key = ?",
-            [DEMO_SEED_META_KEY],
+            f"SELECT seeder FROM {DEMO_SEED_MARKER_TABLE}"
         ).fetchone()
         assert marker is not None
     finally:
