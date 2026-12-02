@@ -28,6 +28,7 @@ from __future__ import annotations
 import functools
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import dms_executor.openvault_discovery as _ovd
@@ -106,6 +107,82 @@ def real_openvault(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setattr(httpx.HTTPTransport, "handle_request", _real_handle)
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", _real_handle_async)
     yield
+
+
+#: F-TBD-121 (#905): modules whose fake Cortex executes on the DMS file and whose
+#: Executor has no file of its own. A certified door rechecks on the file Cortex
+#: ran on and abstains (``engine_lake_not_named``) when it cannot name one. For
+#: these fakes the DMS file IS that file, so it is named, read at call time so a
+#: test's own ``DMS_WAREHOUSE_DB`` is followed. Tests of the resolver itself and
+#: of the unnamed case (tests/redteam/test_certified_recheck_121a.py,
+#: test_pack_door_recheck_01.py) are not listed and keep the real resolver.
+_FAKE_CORTEX_ON_DMS_FILE = frozenset(
+    {
+        "test_bank_02_audit_export",
+        "test_connect_gauss_oracle_01",
+        "test_connect_grant_01",
+        "test_e9_02_ask_envelope",
+        "test_grounding_manifest",
+        "test_name_echo_01",
+        "test_served_attr_01",
+        "test_space_boundary_envelope",
+    }
+)
+#: Modules whose fake Cortex answers in the engine warehouse's encoding
+#: (``txn_type = 'OUT'``; the DMS seed stores ``'outbound'``). Naming the DMS file
+#: would make clause 1 refuse their filter (value_not_found), which is right for a
+#: DMS file and wrong for the engine they stand for. They get a seeded copy recoded
+#: as the engine stores it, made on first use in the test's own tmp dir.
+_FAKE_CORTEX_ON_ENGINE_SHAPED_FILE = frozenset(
+    {
+        "test_gen01_generative_ask",
+        "test_gen03_contain_ask_path",
+        "test_live_ask",
+        "test_vq01_ask_envelope",
+    }
+)
+_ENGINE_TXN_TYPES = {"outbound": "OUT", "inbound": "IN"}
+
+
+def _engine_shaped_copy(root: Path) -> Path:
+    import duckdb
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+
+    lake = root / "engine_shaped.duckdb"
+    if lake.is_file():
+        return lake
+    ensure_demo_warehouse(lake)
+    con = duckdb.connect(str(lake))
+    try:
+        for dms_value, engine_value in _ENGINE_TXN_TYPES.items():
+            con.execute(
+                "UPDATE transactions SET txn_type = ? WHERE txn_type = ?",
+                [engine_value, dms_value],
+            )
+    finally:
+        con.close()
+    return lake
+
+
+@pytest.fixture(autouse=True)
+def _fake_cortex_runs_on_the_dms_file(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    module = getattr(request.node, "module", None)
+    name = str(getattr(module, "__name__", "")).rsplit(".", 1)[-1]
+    from dms_executor import warehouse_identity
+
+    if name in _FAKE_CORTEX_ON_DMS_FILE:
+        from dms_executor.demo_warehouse import warehouse_path
+
+        monkeypatch.setattr(warehouse_identity, "explicit_engine_warehouse", warehouse_path)
+    elif name in _FAKE_CORTEX_ON_ENGINE_SHAPED_FILE:
+        root = request.getfixturevalue("tmp_path")
+        monkeypatch.setattr(
+            warehouse_identity,
+            "explicit_engine_warehouse",
+            lambda: _engine_shaped_copy(root),
+        )
 
 
 @pytest.fixture(autouse=True)

@@ -3130,7 +3130,8 @@ def load_serving_precheck(tables: tuple[str, ...]) -> dict[str, Any]:
 
     Swap: ``DMS_SERVING_PRECHECK`` is the recorded JSON (Platform, or a test
     that plants a skipped or partial check). Unset reads the explicit Cortex
-    file (``CORTEX_WAREHOUSE_DB`` / ``DMS_ORACLE_WAREHOUSE``) via a copy.
+    file via a copy: ``CORTEX_WAREHOUSE_DB`` (the engine resolver), else this
+    scorer's own ``DMS_ORACLE_WAREHOUSE`` alias.
     Neither set: a private fixture snapshot, not ``data/dms_demo.duckdb``.
     """
     raw = (os.environ.get("DMS_SERVING_PRECHECK") or "").strip()

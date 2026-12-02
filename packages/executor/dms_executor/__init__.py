@@ -2021,18 +2021,9 @@ class Executor:
                 env = attach_cascade(refused, cascade)
                 self._store_turn(session_id, space_id, env)
                 return env
-        if sql_used and not is_demo_space(space_id) and not getattr(resp, "abstained", False):
-            # dms#277 F-e: the contract ask's SQL obeys the same text-numeric rule.
-            num_why = untyped_numeric_reason(sql_used, self._warehouse or warehouse_path())
-            if num_why:
-                env = path_miss_envelope(
-                    question, num_why, space_id=space_id, session_id=session_id
-                )
-                self._store_turn(session_id, space_id, env)
-                return env
-        # CERTIFIED-RECHECK-01 (F-TBD-121): rule 16, the join repair and clause 1
-        # measure the file Cortex ran this SQL on, never the DMS seed. A file DMS
-        # cannot name is a named abstain: no check is a pass.
+        # CERTIFIED-RECHECK-01 (F-TBD-121): the text-numeric rule, rule 16, the join
+        # repair and clause 1 measure the file Cortex ran this SQL on, never the
+        # DMS seed. A file DMS cannot name is a named abstain: no check is a pass.
         checked_lake = self._engine_lake()
         if sql_used and not getattr(resp, "abstained", False) and checked_lake is None:
             from dms_executor.warehouse_identity import ENGINE_LAKE_UNNAMED
@@ -2046,6 +2037,15 @@ class Executor:
             )
             self._store_turn(session_id, space_id, env)
             return env
+        if sql_used and not is_demo_space(space_id) and not getattr(resp, "abstained", False):
+            # dms#277 F-e: the contract ask's SQL obeys the same text-numeric rule.
+            num_why = untyped_numeric_reason(sql_used, checked_lake)
+            if num_why:
+                env = path_miss_envelope(
+                    question, num_why, space_id=space_id, session_id=session_id
+                )
+                self._store_turn(session_id, space_id, env)
+                return env
         if space_onto is not None and sql_used and not getattr(resp, "abstained", False):
             # ONTO-DERIVE-01: the contract ask never saw this Space's join rules.
             # Its SQL answers only if it passes the same rule generation does.
