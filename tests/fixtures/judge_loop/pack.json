@@ -1,0 +1,167 @@
+{
+  "schema": "orders(id, amount)",
+  "ontology": "amount: the billed value of one order",
+  "questions": [
+    {
+      "id": "q_ok",
+      "question": "What did we bill?",
+      "expect": "answer",
+      "gold_rows": [[4]],
+      "SQL": "SELECT SUM(amount) AS total FROM orders",
+      "script": {
+        "first": {
+          "route": "needs_clarification",
+          "badge": "ABSTAIN",
+          "abstained": true,
+          "served_model": "anthropic/claude-haiku-5-5",
+          "text": "Which total?",
+          "clarify": {
+            "blocks": true,
+            "clarify_id": "clr_ok",
+            "question": "What did we bill?",
+            "readings": [
+              {
+                "id": "r_sum",
+                "text": "The sum of order amounts",
+                "sql_preview": "SELECT SUM(amount) AS total FROM orders"
+              },
+              {
+                "id": "r_count",
+                "text": "The number of orders",
+                "sql_preview": "SELECT COUNT(*) FROM orders"
+              }
+            ]
+          }
+        },
+        "picks": {
+          "r_sum": {
+            "badge": "L2_VALIDATED",
+            "abstained": false,
+            "served_model": "anthropic/claude-haiku-5-5",
+            "rows": [{"total": 4}],
+            "text": "2",
+            "sql_used": "SELECT SUM(amount) AS total FROM orders"
+          },
+          "r_count": {
+            "badge": "L2_VALIDATED",
+            "abstained": false,
+            "served_model": "anthropic/claude-haiku-5-5",
+            "rows": [{"n": 2}],
+            "text": "4",
+            "sql_used": "SELECT COUNT(*) FROM orders"
+          }
+        }
+      },
+      "judge": [
+        {
+          "action": "pick",
+          "option_id": "r_sum",
+          "text": null,
+          "rationale": "I meant the sum of the amounts.",
+          "better_question": null,
+          "prompt_edits": [],
+          "model": "anthropic/claude-sonnet-5-5",
+          "usage": {"prompt_tokens": 11, "completion_tokens": 7, "cost_usd": 0.02}
+        }
+      ]
+    },
+    {
+      "id": "q_wrong",
+      "question": "What did we bill in total?",
+      "expect": "answer",
+      "gold_rows": [[4]],
+      "script": {
+        "first": {
+          "route": "needs_clarification",
+          "badge": "ABSTAIN",
+          "abstained": true,
+          "served_model": "anthropic/claude-haiku-5-5",
+          "text": "Which total do you want?",
+          "clarify": {
+            "blocks": true,
+            "clarify_id": "clr_wrong",
+            "readings": [
+              {"id": "r_sum", "text": "The sum of order amounts"},
+              {"id": "r_count", "text": "The number of orders"}
+            ]
+          }
+        },
+        "picks": {
+          "r_sum": {
+            "badge": "L2_VALIDATED",
+            "abstained": false,
+            "served_model": "anthropic/claude-haiku-5-5",
+            "rows": [{"total": 4}],
+            "text": "2"
+          },
+          "r_count": {
+            "badge": "L2_VALIDATED",
+            "abstained": false,
+            "served_model": "anthropic/claude-haiku-5-5",
+            "rows": [{"n": 2}],
+            "text": "4"
+          }
+        }
+      },
+      "judge": [
+        {
+          "action": "pick",
+          "option_id": "r_count",
+          "text": null,
+          "rationale": "I picked the count.",
+          "better_question": "Ask whether you want the sum of order amounts or the number of orders.",
+          "prompt_edits": [
+            {
+              "prompt": "ask_back",
+              "proposed": "Ask which figure the user wants, and name the measure from the schema. Offer two or three readings. Do not write SQL.\n"
+            }
+          ],
+          "model": "anthropic/claude-sonnet-5-5",
+          "usage": {"prompt_tokens": 13, "completion_tokens": 9, "cost_usd": 0.03}
+        }
+      ]
+    },
+    {
+      "id": "q_abstain",
+      "question": "How are we doing?",
+      "expect": "answer",
+      "gold_rows": [[1]],
+      "script": {
+        "first": {
+          "badge": "ABSTAIN",
+          "abstained": true,
+          "served_model": "anthropic/claude-haiku-5-5",
+          "text": "Which department?",
+          "reconfirm": {
+            "reason_code": "plan_readings_differ",
+            "suggested_question": "Which department?",
+            "token": "tok_abstain"
+          }
+        },
+        "picks": {
+          "yes": {
+            "badge": "ABSTAIN",
+            "abstained": true,
+            "served_model": "anthropic/claude-haiku-5-5",
+            "reconfirm": {
+              "reason_code": "plan_readings_differ",
+              "suggested_question": "Which department?"
+            }
+          }
+        }
+      },
+      "judge": [
+        {
+          "action": "abstain",
+          "option_id": null,
+          "text": null,
+          "rationale": "The question does not say which department.",
+          "better_question": "Which department, and on which date?",
+          "prompt_edits": [],
+          "model": "anthropic/claude-sonnet-5-5",
+          "usage": {"prompt_tokens": 8, "completion_tokens": 4, "cost_usd": 0.01}
+        }
+      ]
+    }
+  ]
+}

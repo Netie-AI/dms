@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - NL62 judge loop harness: cost, space, infra, pin, empty Yes
+
+- **Fixed.** The judge loop reads OpenVault's top-level `est_cost_usd` and records serving and judge tokens and cost per case. FDE questions carry frozen gold rows and a per-company space id. One `--space-id` is refused when the pack has two companies. HTTP 4xx, 5xx, transport errors, and `OvCallError` are `infra_error` and stay out of the accuracy denominator. The judge hop is pinned with `strict: true`. An empty Yes is a failure and is not clicked. The strict row grade stays, and `rows_match_on_asked_columns` is reported beside it.
+- Tests: `tests/test_judge_loop_01.py`. No live paid run.
+
 ## 2026-12-02 - ONTO-ALIAS-MODEL-01: grain aliases come from the draft (`DMS_ONTO_MODEL_ALIASES`)
 
 - `DMS_ONTO_MODEL_ALIASES` defaults off and turns on only for the exact digit 1. On, grain aliases are the names in the ontology draft plus the `main_` / `public_` landing-prefix strip. Off, the English singular rule stays, including `status` -> `statu`.
