@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { AccessCard } from "@/components/AccessCard";
+import { ProofPanel } from "@/components/proof/ProofPanel";
 import { useApp } from "@/context/AppContext";
 import { describeApiError, postAsk, postClarifyPick } from "@/lib/api";
+import { useFeature } from "@/lib/features";
 import type { AnswerEnvelope, ClarifyReading, GrantedSpace } from "@/lib/types";
 import { AskStages, useAskStages } from "./AskStages";
 import { SellAnswerCard } from "./SellAnswerCard";
@@ -77,6 +79,7 @@ function joinLabel(row: JoinItem): string {
 
 export function ChatTurn({ spaceId }: { spaceId: string | null }) {
   const { setActiveSpaceId, spaces, spacesFromApi, sellProfile, sessionId } = useApp();
+  const proofOn = useFeature("proof_panel");
   const [draft, setDraft] = useState("");
   const [edit, setEdit] = useState("");
   const [reply, setReply] = useState("");
@@ -459,6 +462,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
       {result && !result.sell_profile && (
         <div className="mt-4" data-testid="studio-chat-result">
           <p className="text-sm text-[var(--color-ink)]">{result.text}</p>
+          {proofOn ? <ProofPanel envelope={result} /> : null}
           {clarify ? (
             <ClarifyCard block={clarify} busy={busy} error={cardError} onPick={pickReading} />
           ) : null}
