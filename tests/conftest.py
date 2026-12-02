@@ -165,24 +165,30 @@ def _engine_shaped_copy(root: Path) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def _fake_cortex_runs_on_the_dms_file(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _fake_cortex_runs_on_the_dms_file(request: pytest.FixtureRequest) -> Iterator[None]:
+    # Its own MonkeyPatch, not the ``monkeypatch`` fixture: requesting that here would
+    # set it up before the other autouse fixtures, so their teardowns would run while
+    # a test's own patches are still in place.
     module = getattr(request.node, "module", None)
     name = str(getattr(module, "__name__", "")).rsplit(".", 1)[-1]
+    if name not in _FAKE_CORTEX_ON_DMS_FILE | _FAKE_CORTEX_ON_ENGINE_SHAPED_FILE:
+        yield
+        return
     from dms_executor import warehouse_identity
 
     if name in _FAKE_CORTEX_ON_DMS_FILE:
         from dms_executor.demo_warehouse import warehouse_path
 
-        monkeypatch.setattr(warehouse_identity, "explicit_engine_warehouse", warehouse_path)
-    elif name in _FAKE_CORTEX_ON_ENGINE_SHAPED_FILE:
+        named = warehouse_path
+    else:
         root = request.getfixturevalue("tmp_path")
-        monkeypatch.setattr(
-            warehouse_identity,
-            "explicit_engine_warehouse",
-            lambda: _engine_shaped_copy(root),
-        )
+
+        def named() -> Path:
+            return _engine_shaped_copy(root)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(warehouse_identity, "explicit_engine_warehouse", named)
+        yield
 
 
 @pytest.fixture(autouse=True)
@@ -194,6 +200,19 @@ def _fresh_answer_model_calls() -> None:
     calling ``note_model_call``) otherwise carries into the next.
     """
     begin_answer_model_calls()
+
+
+@pytest.fixture(autouse=True)
+def _no_value_groups_bound() -> None:
+    """Every test starts with no declared value groups bound for clause 1.
+
+    ``stated_values._ASK_GROUPS`` is a ContextVar an ask binds and never unbinds; an
+    ask in one test (a demo-ontology ask binds OUT/outbound) otherwise carries into
+    the next test's unbound probe.
+    """
+    from dms_executor.stated_values import bind_value_groups
+
+    bind_value_groups(None)
 
 
 def _stop_schema_indexes() -> None:
