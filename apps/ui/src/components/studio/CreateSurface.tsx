@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { useApp, type ChatMessage } from "@/context/AppContext";
+import { createFailure } from "@/lib/createCopy";
+import { CreatePreview, type CreatePart } from "./CreatePreview";
+import { CreateProgress, type CreateTick } from "./CreateProgress";
 import "./createSurface.css";
 
 const STATUS_PATH = "/api/v1/studio/create/status";
 
-type Part = { id: string; title: string; body?: string; sql?: string };
+type Part = CreatePart;
 type Artifact = {
   kind?: string;
   title?: string;
@@ -31,6 +34,11 @@ type Session = {
 };
 
 const FORMATS = ["app", "slides", "doc"] as const;
+const FORMAT_COPY: Record<(typeof FORMATS)[number], { title: string; lede: string }> = {
+  app: { title: "App", lede: "A screen the team can run" },
+  slides: { title: "Slides", lede: "A deck you can present" },
+  doc: { title: "Doc", lede: "A brief you can send" },
+};
 const TEMPLATES = ["plain", "brief", "bold"] as const;
 const TOOLS = ["run_sql", "fetch_ontology", "chart", "render_doc", "sign_request", "save_artifact"];
 
@@ -103,6 +111,7 @@ export function CreateStudio({
   const { messages } = useApp();
   const [session, setSession] = useState<Session | null>(null);
   const [thinking, setThinking] = useState("");
+  const [ticks, setTicks] = useState<CreateTick[]>([]);
   const [error, setError] = useState("");
 
   function headers(): Record<string, string> {
@@ -120,18 +129,19 @@ export function CreateStudio({
     });
     const detail = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(typeof detail.detail === "string" ? detail.detail : "create_failed");
+      throw new Error(createFailure(detail));
     }
     return detail as Session;
   }
 
   async function run(label: string, work: () => Promise<Session>) {
     setThinking(label);
+    setTicks([{ step: "generate", label, status: "started", t_ms: 0 }]);
     setError("");
     try {
       setSession(await work());
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : "create_failed");
+      setError(createFailure(exc instanceof Error ? exc.message : "create_failed"));
     } finally {
       setThinking("");
     }
@@ -156,7 +166,7 @@ export function CreateStudio({
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const detail = (await res.json().catch(() => ({}))) as { detail?: string };
-    if (!res.ok) throw new Error(typeof detail.detail === "string" ? detail.detail : "create_failed");
+    if (!res.ok) throw new Error(createFailure(detail));
     return detail as Record<string, unknown>;
   }
 
@@ -198,27 +208,52 @@ export function CreateStudio({
   }
 
   const catalog = session?.catalog ?? [];
-  const parts = session?.artifact?.parts ?? [];
+
+  useEffect(() => {
+    if (!thinking || !session?.session_id) return;
+    const ctrl = new AbortController();
+    const pull = () => {
+      void fetch(`/api/v1/studio/create/sessions/${encodeURIComponent(session.session_id)}/progress`, {
+        headers: headers(),
+        signal: ctrl.signal,
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((body: { ticks?: CreateTick[]; label?: string } | null) => {
+          if (!body || !Array.isArray(body.ticks) || body.ticks.length === 0) return;
+          setTicks(body.ticks);
+        })
+        .catch(() => undefined);
+    };
+    pull();
+    const id = window.setInterval(pull, 1000);
+    return () => {
+      ctrl.abort();
+      window.clearInterval(id);
+    };
+  }, [thinking, session?.session_id, dmsKey, ovKey]);
 
   return (
     <section className="create-surface" data-testid="create-surface">
       <p className="create-kicker">Create</p>
       <h2 className="create-title">Make the work from this Space</h2>
       <p className="create-lede">
-        The provider writes the {kind}. DMS checks the result. Your OpenVault key routes the model.
+        The provider writes the {FORMAT_COPY[kind].title.toLowerCase()}. DMS checks the result. Your
+        OpenVault key routes the model.
       </p>
-      {thinking ? <p className="create-thinking">{thinking}</p> : null}
-      <div className="create-actions">
+      {thinking ? <CreateProgress label={thinking} ticks={ticks} /> : null}
+      <div className="create-actions" role="group" aria-label="Format">
         {FORMATS.map((item) => (
           <button
             key={item}
             type="button"
-            className="create-action"
+            className={item === kind ? "create-action is-selected" : "create-action"}
+            aria-pressed={item === kind}
+            data-testid={`create-format-${item}`}
             disabled={Boolean(session)}
             onClick={() => setKind(item)}
           >
-            <strong>{item}</strong>
-            <span>{item === kind ? "Selected" : "Format"}</span>
+            <strong>{FORMAT_COPY[item].title}</strong>
+            <span>{FORMAT_COPY[item].lede}</span>
           </button>
         ))}
       </div>
@@ -305,7 +340,7 @@ export function CreateStudio({
             onClick={() => {
               setError("");
               void loadContext().catch((exc: unknown) =>
-                setError(exc instanceof Error ? exc.message : "create_failed"),
+                setError(createFailure(exc instanceof Error ? exc.message : "create_failed")),
               );
             }}
           >
@@ -402,7 +437,7 @@ export function CreateStudio({
               });
               if (!saved.ok) {
                 const detail = await saved.json().catch(() => ({}));
-                throw new Error(typeof detail.detail === "string" ? detail.detail : "create_failed");
+                throw new Error(createFailure(detail));
               }
             }
             const context = contextOn
@@ -483,17 +518,21 @@ export function CreateStudio({
         </p>
       ) : null}
       {session?.message ? <p className="create-note">{session.message}</p> : null}
+      {session?.issues?.length ? (
+        <p className="create-fail" data-testid="create-fail">
+          {createFailure(session.issues[0])}
+        </p>
+      ) : null}
       {session?.artifact ? (
-        <article className="create-artifact">
-          <h3>{session.artifact.title}</h3>
-          {parts.map((part) => (
-            <p key={part.id}>
-              <button type="button" className="create-quiet" onClick={() => setSectionId(part.id)}>
-                {part.title}
-              </button>
-            </p>
-          ))}
-        </article>
+        <CreatePreview
+          kind={session.kind || kind}
+          artifact={{
+            kind: session.artifact.kind,
+            title: session.artifact.title,
+            parts: session.artifact.parts,
+          }}
+          onPick={setSectionId}
+        />
       ) : null}
       {session?.shown ? (
         <>
@@ -550,7 +589,11 @@ export function CreateStudio({
           </button>
         </>
       ) : null}
-      {error ? <p className="create-note">{error}</p> : null}
+      {error ? (
+        <p className="create-fail" data-testid="create-fail">
+          {error}
+        </p>
+      ) : null}
     </section>
   );
 }
