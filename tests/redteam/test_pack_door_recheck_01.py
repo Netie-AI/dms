@@ -233,7 +233,7 @@ def test_p4_d065_split_group_by_is_never_served_at_l1(
 def test_p5_pack_filter_value_missing_is_value_not_found_not_an_empty_l1(
     missing_value: dict[str, dict[str, Any]],
 ) -> None:
-    """On main: L1 over zero rows, a governed 'nothing found'."""
+    """On main: abstained only after submitting the SQL, generic text, ``sql_used`` set."""
     env = _env(missing_value["D-906"])
     _named_abstain(env, "locations.location_code")
     text = str(env.get("text") or "")
