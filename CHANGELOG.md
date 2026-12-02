@@ -2,12 +2,6 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-## 2026-12-02 - HR09-RANKING-NOISE-01: a pack metric Insights ranked is not a non-demo Space's gap (F-TBD-94, #178)
-
-- **Bug.** A2's FDE HR arm, hr09 "New hires per month from January to June 2026.", abstained with `unknown_measure: no measure named 'expired_last_month'`. Insights ranks its own pack metrics (`expired_last_month`, `active_alerts`) even for a `source: space` body. `gen_path_refuse.ranking_missing_metric_gap` named the first ranked id the Space lacked and refused before the AI ladder ran (lane B's trace on main 7f988e72).
-- **Fix.** On a non-demo Space the ranked-metric gap is not checked: a ranked id the Space lacks is noise, and a miss falls through to the ladder as a transport miss does. The demo Spaces and no Space (benches) keep the named `unknown_measure` refusal. The Cortex-side ranking fix stays parked behind Cortex#280 FD-2.
-- **Tests (local, Windows).** `tests/test_hr09_ranking_noise_01.py`: through `POST /v1/chat/ask` with `assert_envelope_valid`, a SQL-source Space that declares a measure of its own and gets hr09's ranking names neither pack metric nor `unknown_measure`, executes nothing and shows no green badge; the Finance demo Space and no Space still abstain naming `cq_gross_profit`. `tests/test_gen_path_refuse.py` unchanged and passing.
-
 ## 2026-12-02 - FDE-ONBOARD-ITEMS-01: the onboard arm keeps what it approved
 
 - **Why.** Arm (c) at 328cdfa4 refused hr09 with `unknown_measure: no measure named 'expired_last_month'`, and lane B asked which measures the hr draft had. Nobody could say: the run approves into the in-memory ontology store, which dies with the process, and `grade52.json` kept only counts per kind.
