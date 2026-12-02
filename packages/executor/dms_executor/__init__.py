@@ -1593,6 +1593,8 @@ class Executor:
                     session_id=session_id,
                 ),
                 dialect=self.dialect,
+                # F-TBD-110: Cortex submit runs the stored SQL on its own file.
+                value_lake=self._engine_lake(),
             )
             if verified_env is not None:
                 self._store_turn(session_id, space_id, verified_env)
@@ -2537,6 +2539,13 @@ class Executor:
         )
         if gate or compiled:
             return abstain(gate or compiled or "reading_rejected")
+        # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a picked reading whose filter
+        # matches no row is not served as a 0. Probed on the file it runs on.
+        missing = missing_filter_value_reason(
+            sql, warehouse, grantable=grantable, dialect=self.dialect
+        )
+        if missing:
+            return abstain(missing)
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")
         from dms_core.harness_sec import enabled as harness_enabled

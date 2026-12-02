@@ -40,7 +40,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 OPS = "dddddddd-dddd-dddd-dddd-dddddddddddd"
-DOORS = ("generate", "loop", "contract")
+DOORS = ("generate", "loop", "contract", "vq")
 
 R09_Q = "how many shipmnts currently in transit with DHL"
 R09 = (
@@ -149,11 +149,18 @@ def _ask(
         monkeypatch.delenv("DMS_CLOOP_B", raising=False)
     db = ensure_demo_warehouse(tmp_path / "warehouse.duckdb")
     _live_encodings(db)
-    if door == "contract":
+    own_file = door not in ("contract", "vq")
+    if not own_file:
         # Production shape: the Executor names no file of its own. The probe reads
         # the file Cortex runs on (CORTEX_WAREHOUSE_DB), never the DMS default.
         monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(db))
         monkeypatch.setenv("DMS_WAREHOUSE_DB", str(db))
+    if door == "vq":
+        from dms_executor.verified_queries import register_verified_query
+
+        register_verified_query(
+            space_id=OPS, question=asked, sql=planted[0], path=db, dialect="duckdb"
+        )
     executed: list[str] = []
     seen: list[str] = []
     queue = list(planted)
@@ -234,7 +241,7 @@ def _ask(
         app.state.ask_service = Executor(
             cortex=product,
             minter=minter,
-            warehouse_path=None if door == "contract" else db,
+            warehouse_path=db if own_file else None,
         )
         app.state.cortex = _RouteCortex()
         app.dependency_overrides[get_settings] = lambda: Settings(
@@ -352,21 +359,88 @@ def test_controls_are_served(
         assert truth == 0  # a real zero still serves
 
 
-#: Not probed yet, by name: a filter on a derived table or CTE column. The probe runs
-#: a conjunct against one base relation; a derived source is skipped.
+#: A filter on a derived table or a CTE column is followed to its base column.
 DERIVED = (
     "SELECT COUNT(*) AS n FROM (SELECT * FROM shipments) x "
     "WHERE x.status = 'IN_TRANSIT' AND x.carrier = 'DHL'"
 )
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-TBD-110 open: a filter on a derived table or CTE column is not probed",
+CTE = (
+    "WITH s AS (SELECT shipment_id, carrier AS courier, status FROM shipments "
+    "WHERE status <> 'CANCELLED') "
+    "SELECT COUNT(*) AS n FROM s WHERE UPPER(s.courier) = 'DHL'"
 )
-def test_derived_table_filter_that_is_not_stored_is_not_served(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+
+
+@pytest.mark.parametrize("sql", [DERIVED, CTE], ids=["derived", "cte"])
+def test_derived_or_cte_filter_that_is_not_stored_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sql: str
 ) -> None:
-    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[DERIVED])
-    assert _count(asked.db, DERIVED) == 0
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql])
+    assert _count(asked.db, sql) == 0
     _not_served(asked.env, figure=0, column="carrier", listed="DHL MY")
+    assert sql not in asked.executed
+
+
+# -- the card pick door (DMS_ASKBACK_PICK=1, on the VM) ------------------------
+
+_PICK_Q = "How many lots of the Z sku are on hand"
+_PICK_MISS = "SELECT count(*) AS lots FROM lots WHERE sku = 'Z'"
+_PICK_HIT = "SELECT count(*) AS lots FROM lots WHERE sku = 'a'"
+
+
+@pytest.mark.parametrize("reading_id", ["r1", "r2"])
+def test_a_picked_reading_whose_value_is_not_stored_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reading_id: str
+) -> None:
+    """A pick runs the reading's stored SQL locally: the probe runs on that file first."""
+    from dms_executor.clarify import _PENDING
+    from dms_executor.envelope import assert_envelope_valid
+    from dms_executor.reconfirm import _reset_reconfirm
+    from dms_executor.scale_miss import Turn, bind_turn, empty_sql_askback, reset_turn
+    from test_askback_pick_01 import _client, _db, _executor
+    from test_askback_pick_01 import _flags as _pick_flags
+
+    _reset_reconfirm()
+    _PENDING.clear()
+    _pick_flags(monkeypatch, pick=True)
+    db = _db(tmp_path)
+    turn = Turn()
+    turn.question = _PICK_Q
+    turn.compute = lambda _ctx: {
+        "readings": [
+            {"text": "Lots of sku Z", "sql": _PICK_MISS},
+            {"text": "Lots of sku a", "sql": _PICK_HIT},
+        ]
+    }
+    turn.warehouse = db
+    turn.grantable = {"lots"}
+    turn.dialect = "duckdb"
+    token = bind_turn(turn)
+    try:
+        card = empty_sql_askback(_PICK_Q)["clarify"]
+    finally:
+        reset_turn(token)
+    executor, spy = _executor(db, monkeypatch)
+    resp = _client(executor, monkeypatch, tmp_path).post(
+        "/v1/chat/clarify/pick",
+        json={"clarify_id": card["clarify_id"], "reading_id": reading_id},
+    )
+    _PENDING.clear()
+    assert resp.status_code == 200, resp.text
+    env = resp.json()
+    assert_envelope_valid(env)
+    if reading_id == "r1":
+        assert env["abstained"] is True, (env["badge"], env["rows"], env["text"])
+        assert env["badge"] == "ABSTAIN"
+        assert env["rows"] == [] and env["values"] == []
+        assert env["sql_used"] is None
+        assert "0" not in str(env["text"])
+        assert any("value_not_found" in str(a) for a in env["assumptions"]), env
+        assert any("lots.sku" in str(a) for a in env["assumptions"]), env
+        assert spy.ran == []
+    else:
+        assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+        assert env["badge"] == "L2_VALIDATED"
+        assert env["rows"] == [{"lots": 1}]
+        assert env["sql_used"] == _PICK_HIT
+        assert spy.ran == [_PICK_HIT]

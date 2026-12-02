@@ -207,6 +207,11 @@ LANE_OFF_HOLDS: tuple[str, ...] = ("B-049", "B-051", "E-067", "E-069")
 # instead of serving. They XPASSed strict, so the marker comes off here.
 DEMO_JOIN_HOLDS: tuple[str, ...] = ("A-013", "A-021", "A-025", "D-005")
 
+# IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a string filter that matches no row (or an
+# exclusion that excludes none) is refused as value_not_found, with the stored values
+# listed. These XPASSed strict, so the marker comes off here.
+FILTER_ZERO_HOLDS: tuple[str, ...] = ("B-044", "B-057", "E-039", "E-077")
+
 _BY_FAMILY: dict[str, list[str]] = {
     "a": ["A-013", "A-021", "A-025"],
     "b": ["B-012", "B-026", "B-044", "B-045", "B-049", "B-051", "B-054", "B-057"],
@@ -260,7 +265,7 @@ def _wrong_params() -> list[Any]:
             cid,
             id=f"{cid}-{issue}",
             marks=()
-            if cid in DEMO_JOIN_HOLDS
+            if cid in DEMO_JOIN_HOLDS or cid in FILTER_ZERO_HOLDS
             else pytest.mark.xfail(strict=True, reason=f"{issue}: {diff}"),
         )
         for cid, (issue, diff) in WRONG.items()

@@ -693,15 +693,43 @@ def _one_column(side: exp.Expression) -> exp.Column | None:
     return cols[0]
 
 
-def _base_relation(col: exp.Column, scope: Scope) -> exp.Table | None:
-    """The base table a column reference reads in this scope, when there is exactly one."""
+def _base_column(col: exp.Column, scope: Scope, depth: int = 0) -> tuple[exp.Table, str] | None:
+    """The base table and column a column reference reads, when there is exactly one.
+
+    A CTE or derived table is followed through its projection while the projected
+    expression is a plain column (``SELECT s.carrier AS c``) or a star over one
+    source. Its own filters are not applied: the base relation holds every row the
+    derived one can, so a value missing there is missing inside it too. Anything
+    computed (``UPPER(carrier) AS c``, an aggregate, a set operation) is not followed.
+    """
     if col.table:
         src = scope.sources.get(col.table) or scope.sources.get(col.table.lower())
     elif len(scope.sources) == 1:
         src = next(iter(scope.sources.values()))
     else:
         return None
-    return src if isinstance(src, exp.Table) else None
+    if isinstance(src, exp.Table):
+        return src, col.name
+    if not isinstance(src, Scope) or depth >= 8 or not isinstance(src.expression, exp.Select):
+        return None
+    wanted = col.name.lower()
+    for proj in src.expression.expressions:
+        if isinstance(proj, exp.Star) or (
+            isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star)
+        ):
+            continue
+        if proj.alias_or_name.lower() != wanted:
+            continue
+        inner = proj.this if isinstance(proj, exp.Alias) else proj
+        return _base_column(inner, src, depth + 1) if isinstance(inner, exp.Column) else None
+    stars = [
+        p
+        for p in src.expression.expressions
+        if isinstance(p, exp.Star) or (isinstance(p, exp.Column) and isinstance(p.this, exp.Star))
+    ]
+    if stars and len(src.sources) == 1:
+        return _base_column(exp.column(col.name), src, depth + 1)
+    return None
 
 
 def _lake_relations(con: Any) -> dict[tuple[str, str], tuple[str, str]]:
@@ -795,8 +823,9 @@ def filter_value_misses(
     means the filter matches nothing; for ``<>``, ``NOT IN`` and ``NOT LIKE`` it means
     the exclusion removes nothing (the inflated total).
 
-    A conjunct on a derived table, a CTE, a relation outside the grant (the grant gate
-    refuses it by name) or a non-text column is not probed. ``[]`` is no miss. None
+    A CTE or derived-table column is followed to its base column while it is projected
+    plainly (``_base_column``). A computed derived column, a relation outside the grant
+    (the grant gate refuses it by name) or a non-text column is not probed. ``[]`` is no miss. None
     means the check could not finish: the caller does not serve. No lake is ``[]``: the
     other gates refuse a statement with nothing to run on.
     """
@@ -827,9 +856,10 @@ def filter_value_misses(
     try:
         lake = _lake_relations(con)
         for positive, col, polarity, scope in found:
-            table = _base_relation(col, scope)
-            if table is None:
+            based = _base_column(col, scope)
+            if based is None:
                 continue
+            table, base_name = based
             resolved = _resolve(table, lake)
             if resolved is None or not _granted(*resolved, grantable):
                 continue
@@ -838,11 +868,12 @@ def filter_value_misses(
                 str(r[0]).lower(): (str(r[0]), str(r[1]).upper())
                 for r in con.execute(f"DESCRIBE {rel}").fetchall()
             }
-            named = types.get(col.name.lower())
+            named = types.get(base_name.lower())
             if named is None or not any(t in named[1] for t in _STRING_TYPES):
                 continue
             probe = positive.copy()
             for c in probe.find_all(exp.Column):
+                c.set("this", exp.to_identifier(named[0]))
                 c.set("table", None)
                 c.set("db", None)
                 c.set("catalog", None)
