@@ -327,3 +327,44 @@ def test_a_denied_gate_stops_the_model_call(rig: Any, monkeypatch: pytest.Monkey
     assert res.status_code >= 400
     assert rig.model.seen == []
     assert rig.client.get("/v1/catalog/clusters").json()["proposals"] == []
+
+
+def test_clusters_ask_for_an_output_budget_and_are_not_cut_off(rig: Any) -> None:
+    """F-TBD-89: a fake model that fails a reply longer than ~4 chars a token.
+
+    With no budget OpenVault holds 1024, and these clusters with their
+    evidence (~4.7k characters) are cut and refused ``output_invalid``.
+    Inside ``CATALOG_MAX_TOKENS`` the steward gets the proposal.
+    """
+    from dms_core.ov_chat import current_output_budget
+    from dms_executor.estate_catalog import CATALOG_MAX_TOKENS
+
+    detail = "d" * 1500
+    reply = {
+        "clusters": [
+            {
+                "name": "Finance AP",
+                "tables": _AP["tables"][:2],
+                "evidence": [{"kind": "shared_key", "detail": detail}] * 3,
+            }
+        ]
+    }
+    budgets: list[int | None] = []
+
+    class Capped(_Model):
+        def complete_structured(self, messages: list[Any], schema: Any) -> Any:
+            budgets.append(current_output_budget())
+            if len(json.dumps(self.reply)) > 4 * (budgets[-1] or 1024):
+                raise ValueError("finish_reason=length")
+            return super().complete_structured(messages, schema)
+
+    rig.model = Capped(reply)
+    res = rig.client.post("/v1/catalog/clusters/propose")
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert budgets == [CATALOG_MAX_TOKENS]
+    assert body["ok"] is True, body
+    [p] = body["proposals"]
+    assert p["name"] == "Finance AP"
+    assert [t["table"] for t in p["tables"]] == ["public.invoices", "public.vendors"]
+    assert current_output_budget() is None

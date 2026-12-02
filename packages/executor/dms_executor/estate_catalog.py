@@ -38,6 +38,9 @@ from pydantic import BaseModel, ConfigDict, Field
 FLAG = "DMS_ESTATE_CATALOG"
 EVIDENCE_KINDS = frozenset({"shared_key", "value_overlap", "naming"})
 DEFAULT_PAGE = 100
+#: Output tokens asked of OpenVault (F-TBD-89). With none sent it holds 1024,
+#: which cuts a catalog's clusters at finish_reason=length.
+CATALOG_MAX_TOKENS = 8192
 
 SYSTEM_PROMPT = (
     "You group a company's data sources into business areas. You get a JSON "
@@ -232,6 +235,7 @@ def model_context(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[ClusterDraft | None, str]:
     from ao_vendor.llm.messages import HumanMessage, SystemMessage
     from ao_vendor.llm.ov_client import AoLlmError, get_llm_client
+    from dms_core.ov_chat import output_budget
 
     llm = client or get_llm_client()
     messages = [
@@ -239,7 +243,8 @@ def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[ClusterDraft | 
         HumanMessage(json.dumps(context, sort_keys=True, default=str)),
     ]
     try:
-        return llm.complete_structured(messages, ClusterDraft), ""
+        with output_budget(CATALOG_MAX_TOKENS):
+            return llm.complete_structured(messages, ClusterDraft), ""
     except AoLlmError as exc:
         return None, str(exc.code or "model_unavailable")
     except ValueError:
