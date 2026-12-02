@@ -1,0 +1,363 @@
+"""IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110, dms#876): a string filter that matches nothing.
+
+Proof round 2 on the live VM (dms 4637a174, unchanged on main 90f37dfc) served two
+confident zeros under ``L2_VALIDATED``:
+
+- R09 "how many shipments currently in transit with DHL": ``UPPER(carrier)='DHL'``
+  while the stored value is ``DHL MY``. Served 0; the reference is 477.
+- R22 "how many shipments going to shah alam? cancelled ones dont count":
+  ``destination_location_id ILIKE '%shah%alam%'`` on location codes. Served 0;
+  the reference is 585.
+
+A COUNT over a filter that matches no row is one row of 0, so every row-count rule
+passed it, and STATED-VALUE-01 skips relations with the demo names (``shipments``,
+``locations``) and never asks whether a literal in the SQL exists. The inverse is
+the inflated total: ``status <> 'Cancelled'`` in the wrong case excludes nothing.
+
+Now ``stated_values.missing_filter_value_reason`` runs beside every TOTAL-GUARD-01
+call. Each string conjunct runs alone on the lake. One that matches nothing (or an
+exclusion that removes nothing) is not served: the reason names the column and lists
+its stored values, goes back to the writer for its repair, and is the customer text.
+No flag.
+
+The lake is the seeded demo warehouse with ``shipments`` and ``locations`` rebuilt in
+the live encodings (status ``IN_TRANSIT``, carrier ``DHL MY``, a ``city`` per location).
+The Space is Warehouse Ops, which grants exactly those names. Every case posts
+``POST /v1/chat/ask`` and asserts the envelope (CLAUDE.md rules 10 and 10a):
+``assert_envelope_valid``, badge, rendered text, rows and values. Doors: the first
+generate, the extract loop (``DMS_CLOOP_B=1``) and the contract ask's ``sql_used``.
+No live model: the model SQL is planted.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+from fastapi.testclient import TestClient
+
+OPS = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+DOORS = ("generate", "loop", "contract")
+
+R09_Q = "how many shipmnts currently in transit with DHL"
+R09 = (
+    "SELECT COUNT(*) AS n FROM shipments "
+    "WHERE LOWER(REPLACE(status, '_', ' ')) = 'in transit' AND UPPER(carrier) = 'DHL'"
+)
+R09_REF = "SELECT COUNT(*) AS n FROM shipments WHERE status = 'IN_TRANSIT' AND carrier = 'DHL MY'"
+#: The writer's repair keeps its status filter and fixes the carrier value.
+R09_FIXED = R09.replace("UPPER(carrier) = 'DHL'", "carrier = 'DHL MY'")
+R22_Q = "how many shipments going to shah alam? cancelled ones dont count"
+R22 = (
+    "SELECT COUNT(*) AS n FROM shipments s "
+    "WHERE s.destination_location_id ILIKE '%shah%alam%' "
+    "AND COALESCE(LOWER(s.status), '') <> 'cancelled'"
+)
+_TO_SHAH_ALAM = (
+    "SELECT COUNT(*) AS n FROM shipments s "
+    "JOIN locations l ON s.destination_location_id = l.location_id "
+    "WHERE l.city = 'Shah Alam' AND s.status <> '{}'"
+)
+R22_NOOP = _TO_SHAH_ALAM.format("Cancelled")
+R22_REF = _TO_SHAH_ALAM.format("CANCELLED")
+ZERO_Q = "How many cancelled shipments went with GDEX?"
+#: Each conjunct matches rows; together they match none. A true 0 still serves.
+ZERO = "SELECT COUNT(*) AS n FROM shipments WHERE status = 'CANCELLED' AND carrier = 'GDEX'"
+
+_CARRIERS = ("DHL MY", "GDEX", "City-Link")
+_STATUSES = ("IN_TRANSIT", "DELIVERED", "CANCELLED", "DELAYED")
+_CITY = {"WH-A": "Shah Alam", "WH-B": "Penang", "WH-C": "Johor Bahru", "WH-D": "Ipoh"}
+
+
+def _live_encodings(db: Path) -> None:
+    """``shipments`` and ``locations`` as the live lake encodes them. Ids stay WH-x."""
+    con = duckdb.connect(str(db))
+    try:
+        con.execute("ALTER TABLE locations ADD COLUMN IF NOT EXISTS city VARCHAR")
+        for loc, city in _CITY.items():
+            con.execute("UPDATE locations SET city = ? WHERE location_id = ?", [city, loc])
+        con.execute("DELETE FROM shipments")
+        con.execute("ALTER TABLE shipments ADD COLUMN IF NOT EXISTS carrier VARCHAR")
+        rows = []
+        for i in range(48):
+            status = _STATUSES[i % 4]
+            # No cancelled shipment goes with GDEX: the ZERO control is a real 0.
+            carrier = _CARRIERS[(i // 4) % 3]
+            if status == "CANCELLED" and carrier == "GDEX":
+                carrier = "City-Link"
+            loc = ("WH-A", "WH-B", "WH-C", "WH-D")[(i // 3) % 4]
+            rows.append((f"SH-{i:03d}", "SKU-ALPHA", loc, 10.0 + i, status, 5.0, carrier))
+        con.executemany(
+            "INSERT INTO shipments (shipment_id, sku, destination_location_id, quantity_kg, "
+            "status, cost_myr, carrier) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+    finally:
+        con.close()
+
+
+def _count(db: Path, sql: str) -> int:
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        row = con.execute(sql).fetchone()
+    finally:
+        con.close()
+    assert row is not None
+    return int(row[0])
+
+
+class _Asked:
+    def __init__(self, env: dict[str, Any], db: Path, executed: list[str], seen: list[str]):
+        self.env = env
+        self.db = db
+        self.executed = executed
+        self.seen = seen
+
+
+def _ask(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    asked: str,
+    planted: list[str],
+    door: str = "generate",
+) -> _Asked:
+    """POST /v1/chat/ask in the Ops Space, judge off. Each model call takes the next SQL."""
+    from cortex_client import CortexClient
+    from cortex_client.models import AskResponse, LedgerAppendResponse
+    from cortex_contract.execution import Manifest, QueryResult
+    from dms_api.app import create_app
+    from dms_api.settings import Settings, get_settings
+    from dms_executor import Executor
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+    from dms_executor.envelope import assert_envelope_valid
+    from dms_executor.manifest import ManifestMinter, SessionAcl
+    from dms_executor.reconfirm import _reset_reconfirm
+
+    _reset_reconfirm()
+    for name in ("DMS_AI_FIRST", "DMS_AI_FLOOR", "DMS_VQ_RAG", "DMS_VALUE_MATCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DMS_PIPELINE_FAILURE_JSONL", str(tmp_path / "failures.jsonl"))
+    monkeypatch.setenv("DMS_QUALIFIER_AI", "0")
+    if door == "loop":
+        monkeypatch.setenv("DMS_CLOOP_B", "1")
+        monkeypatch.setenv("DMS_LANE_ONTOLOGY_RANKED", "0")
+    else:
+        monkeypatch.delenv("DMS_CLOOP_B", raising=False)
+    db = ensure_demo_warehouse(tmp_path / "warehouse.duckdb")
+    _live_encodings(db)
+    executed: list[str] = []
+    seen: list[str] = []
+    queue = list(planted)
+
+    def _run(sql: str) -> list[dict[str, Any]]:
+        con = duckdb.connect(str(db), read_only=True)
+        try:
+            cur = con.execute(sql)
+            cols = [str(c[0]) for c in cur.description or []]
+            return [dict(zip(cols, r, strict=True)) for r in cur.fetchall()]
+        finally:
+            con.close()
+
+    class _Product(CortexClient):
+        def compute_insights(self, _question: str, **kwargs: Any) -> dict[str, Any]:
+            seen.append(json.dumps(kwargs, default=str))
+            if door == "contract":
+                return {}
+            sql = queue.pop(0) if len(queue) > 1 else queue[0]
+            return {"query_sql": sql, "plan_source": "ontology_plan"}
+
+        def complete(self, _prompt: str) -> str:
+            return asked
+
+        def ask(self, _req: Any) -> Any:
+            if door != "contract":
+                raise AssertionError("contract ask")
+            sql = queue[0]
+            rows = _run(sql)
+            return AskResponse(
+                answer=f"There are {rows[0]['n']} shipments.",
+                abstained=False,
+                badge="generated",
+                route="generated",
+                sql_used=sql,
+                rows=rows,
+            )
+
+        def submit(self, req: Any) -> QueryResult:
+            sql = str((getattr(req, "body", None) or {}).get("sql") or "")
+            plan = getattr(req, "plan", None)
+            kind = plan.get("kind") if isinstance(plan, dict) else getattr(plan, "kind", None)
+            if kind != "sql":
+                return QueryResult(ok=True, status="bound", run_id="run_bind")
+            executed.append(sql)
+            return QueryResult(ok=True, status="ok", run_id="run_fz", output={"rows": _run(sql)})
+
+        def ledger_append(self, _req: Any) -> LedgerAppendResponse:
+            return LedgerAppendResponse(entry_id="led_fz", hash="hash_fz")
+
+    class _RouteCortex:
+        def complete(self, _prompt: str) -> str:
+            return asked
+
+    minter = ManifestMinter()
+
+    def _mint(acl: SessionAcl) -> Manifest:
+        return Manifest(
+            session_id=acl.session_id,
+            org_id=acl.org_id,
+            space_id=acl.space_id,
+            pool_id=acl.pool_id,
+            issuer_key_id="test-kid",
+            allowed_paths=list(acl.allowed_paths),
+            row_predicates=dict(acl.row_predicates),
+            issued_at="2026-07-30T00:00:00+00:00",
+            expires_at="2026-07-30T01:00:00+00:00",
+            signature="dGVzdHNpZw",
+        )
+
+    monkeypatch.setattr(minter, "mint_manifest", _mint)
+    monkeypatch.setattr(minter, "fetch_intermediate", lambda: None)
+    monkeypatch.setattr(minter, "close", lambda: None)
+    monkeypatch.setattr(minter, "invalidate", lambda *_a, **_k: None)
+    product = _Product("http://127.0.0.1:9")
+    try:
+        app = create_app()
+        app.state.ask_service = Executor(cortex=product, minter=minter, warehouse_path=db)
+        app.state.cortex = _RouteCortex()
+        app.dependency_overrides[get_settings] = lambda: Settings(
+            _env_file=None,  # type: ignore[call-arg]
+            dms_ask_mode="live",
+            dms_demo_fallback=False,
+        )
+        response = TestClient(app).post(
+            "/v1/chat/ask",
+            json={"question": asked, "session_id": "ses_fz", "space_id": OPS},
+        )
+    finally:
+        product.close()
+    assert response.status_code == 200, response.text
+    env = response.json()
+    assert_envelope_valid(env)
+    return _Asked(env, db, executed, seen)
+
+
+def _not_served(env: dict[str, Any], *, figure: int, column: str, listed: str) -> str:
+    """No figure, no row, no badge; the text names the column and its stored values."""
+    assert env["abstained"] is True, (env.get("badge"), env.get("text"))
+    assert env["badge"] == "ABSTAIN"
+    assert env["rows"] == [] and env["values"] == []
+    assert env.get("sql_used") is None
+    assert not env.get("drillthrough_token")
+    text = str(env.get("text") or "")
+    assert "value_not_found" in text, text
+    assert f"shipments.{column}" in text, text
+    assert listed in text, text
+    assert "Found 1 row" not in text and f"n={figure}" not in text, text
+    assert f"There are {figure}" not in text, text
+    return text
+
+
+@pytest.mark.parametrize("door", DOORS)
+def test_r09_carrier_value_that_is_not_stored_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, door: str
+) -> None:
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[R09], door=door)
+    served = _count(asked.db, R09)
+    assert served == 0  # the live failure: a COUNT over nothing
+    assert _count(asked.db, R09_REF) > 0
+    text = _not_served(asked.env, figure=served, column="carrier", listed="DHL MY")
+    # The status filter matches rows; the reason is the carrier, not the status.
+    assert "shipments.status" not in text, text
+    assert R09 not in asked.executed
+
+
+def test_r09_repair_with_the_stored_value_is_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # One call for R09, one for the repair, one for the second reading. The default
+    # cap (2) leaves the repair no second reading: it ends insights_call_cap there.
+    monkeypatch.setenv("DMS_INSIGHTS_CALL_CAP", "3")
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[R09, R09_FIXED], door="loop")
+    truth = _count(asked.db, R09_REF)
+    assert _count(asked.db, R09_FIXED) == truth
+    env = asked.env
+    assert env["abstained"] is False, (env.get("text"), env.get("assumptions"))
+    assert env["badge"] == "L2_VALIDATED", env["badge"]
+    assert env["rows"] == [{"n": truth}]
+    assert str(truth) in str(env["text"]), env["text"]
+    assert asked.executed[-1] == R09_FIXED
+    assert R09 not in asked.executed
+    # The repair the writer got named the stored value.
+    assert any("DHL MY" in s for s in asked.seen[1:]), asked.seen
+
+
+@pytest.mark.parametrize("door", DOORS)
+def test_r22_location_code_matched_as_a_city_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, door: str
+) -> None:
+    asked = _ask(monkeypatch, tmp_path, asked=R22_Q, planted=[R22], door=door)
+    served = _count(asked.db, R22)
+    assert served == 0
+    assert _count(asked.db, R22_REF) > 0
+    _not_served(asked.env, figure=served, column="destination_location_id", listed="WH-A")
+    assert R22 not in asked.executed
+
+
+def test_r22_exclusion_that_excludes_nothing_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked = _ask(monkeypatch, tmp_path, asked=R22_Q, planted=[R22_NOOP])
+    inflated = _count(asked.db, R22_NOOP)
+    truth = _count(asked.db, R22_REF)
+    assert inflated > truth  # the cancelled ones were counted
+    env = asked.env
+    assert env["abstained"] is True, (env.get("badge"), env.get("text"))
+    assert env["rows"] == [] and env["values"] == []
+    text = str(env.get("text") or "")
+    assert "shipments.status" in text and "CANCELLED" in text, text
+    assert str(inflated) not in text, text
+    assert R22_NOOP not in asked.executed
+
+
+@pytest.mark.parametrize(
+    ("question", "sql"),
+    [(R09_Q, R09_REF), (R22_Q, R22_REF), (ZERO_Q, ZERO)],
+    ids=["r09_reference", "r22_reference", "true_zero"],
+)
+def test_controls_are_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, question: str, sql: str
+) -> None:
+    asked = _ask(monkeypatch, tmp_path, asked=question, planted=[sql])
+    truth = _count(asked.db, sql)
+    env = asked.env
+    assert env["abstained"] is False, (env.get("text"), env.get("assumptions"))
+    assert env["badge"] == "L2_VALIDATED", env["badge"]
+    assert env["rows"] == [{"n": truth}]
+    assert str(truth) in str(env["text"]), env["text"]
+    assert asked.executed == [sql]
+    if sql == ZERO:
+        assert truth == 0  # a real zero still serves
+
+
+#: Not probed yet, by name: a filter on a derived table or CTE column. The probe runs
+#: a conjunct against one base relation; a derived source is skipped.
+DERIVED = (
+    "SELECT COUNT(*) AS n FROM (SELECT * FROM shipments) x "
+    "WHERE x.status = 'IN_TRANSIT' AND x.carrier = 'DHL'"
+)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="F-TBD-110 open: a filter on a derived table or CTE column is not probed",
+)
+def test_derived_table_filter_that_is_not_stored_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[DERIVED])
+    assert _count(asked.db, DERIVED) == 0
+    _not_served(asked.env, figure=0, column="carrier", listed="DHL MY")

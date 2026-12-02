@@ -1230,7 +1230,10 @@ def _run_model_loop_inner(
             if blocked or not _can_retry(retries=retries, budget=budget):
                 head = outcome if blocked else f"loop_exhausted:{outcome}"
                 return abstain(head, attempts, sql=sql, retries=retries)
-            protected_sql = sql
+            # F-TBD-110: after value_not_found the named column's value may change.
+            from dms_executor.stated_values import repair_protected_sql
+
+            protected_sql = repair_protected_sql(sql, why, dialect)
             retries += 1
             budget.take()
             prev_sql = sql

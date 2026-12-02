@@ -313,6 +313,7 @@ from dms_executor.space_ontology import (
 from dms_executor.sql_currency import tables_read as tables_read_by_sql
 from dms_executor.sql_currency import tables_read_checked as tables_read_checked_by_sql
 from dms_executor.sql_loop import apply_sql_credit, extract_dialect
+from dms_executor.stated_values import missing_filter_value_reason
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
 from dms_executor.verified_queries import (
@@ -2124,7 +2125,14 @@ class Executor:
             # TOTAL-GUARD-01 (dms#531): the contract ask's SQL meets the same
             # class rule as generated SQL, last, so only a would-be serve is
             # refused.
-            repeat_why = repeated_input_reason(sql_used, self.dialect or SERVING_DIALECT)
+            repeat_why = repeated_input_reason(
+                sql_used, self.dialect or SERVING_DIALECT
+            ) or missing_filter_value_reason(  # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110)
+                sql_used,
+                self._warehouse or warehouse_path(),
+                grantable=readable,
+                dialect=SERVING_DIALECT,
+            )
             if repeat_why:
                 env = path_miss_envelope(
                     question, repeat_why, space_id=space_id, session_id=session_id
@@ -2887,7 +2895,11 @@ class Executor:
             return abstain(gap or why or "ungranted")
         # TOTAL-GUARD-01 (dms#531): a Yes is not a proof either. Held SQL meets
         # the same class rule as generated SQL before it runs.
-        repeat_why = repeated_input_reason(sql, self.dialect or SERVING_DIALECT)
+        repeat_why = repeated_input_reason(
+            sql, self.dialect or SERVING_DIALECT
+        ) or missing_filter_value_reason(  # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110)
+            sql, self._warehouse, grantable=grantable, dialect=self.dialect
+        )
         if repeat_why:
             return abstain(repeat_why)
         warehouse = self._warehouse
