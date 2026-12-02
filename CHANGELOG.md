@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - SCALE-13: nightly scale gate at 1M rows (governed path)
+
+- **CI.** `.github/workflows/scale-nightly.yml` runs `scripts/verify/scale_nightly_gate.py` on a cron and `workflow_dispatch` with `DMS_SCALE_LAKE=1`, fails on WRONG, governed p95 above 1 s at 5 callers, or peak RSS above 1 GiB (env thresholds), and uploads `scale_nightly.json`.
+
 ## 2026-12-02 - FDE-ONBOARD-ARM-01: an armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces
 
 - **Why.** The armed FDE runner landed each company and asked straight away, with no ontology. The flow we sell is land, then the AI drafts the ontology, then a steward confirms, then ask. At e0d9df22 the profile arm answered 0 of the first 72 FDE questions on Spaces with no ontology.

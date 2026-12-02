@@ -1,0 +1,86 @@
+# SCALE-13: governed scale gate at 1M rows. No OpenVault, no live ask.
+name: scale-nightly
+
+on:
+  schedule:
+    - cron: "45 2 * * *"
+  workflow_dispatch:
+    inputs:
+      rows:
+        description: Row count (multiple of 4). Default 1000000.
+        required: false
+        type: string
+        default: "1000000"
+      p95_ms_max:
+        description: Governed p95 cap in ms at the concurrency below.
+        required: false
+        type: string
+        default: "1000"
+      p95_concurrency:
+        description: Concurrency level for the p95 gate.
+        required: false
+        type: string
+        default: "5"
+      rss_bytes_max:
+        description: Peak process RSS cap in bytes. Default 1 GiB.
+        required: false
+        type: string
+        default: "1073741824"
+
+concurrency:
+  group: scale-nightly
+  cancel-in-progress: false
+
+jobs:
+  scale-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      DMS_SKIP_CONTROL_PLANE_TESTS: "1"
+      DMS_DEMO_FALLBACK: "0"
+      DMS_SCALE_LAKE: "1"
+      DMS_SCALE_NIGHTLY_GATE: "1"
+      SCALE_NIGHTLY_ROWS: ${{ github.event.inputs.rows || '1000000' }}
+      SCALE_NIGHTLY_P95_MS_MAX: ${{ github.event.inputs.p95_ms_max || '1000' }}
+      SCALE_NIGHTLY_P95_CONCURRENCY: ${{ github.event.inputs.p95_concurrency || '5' }}
+      SCALE_NIGHTLY_RSS_BYTES_MAX: ${{ github.event.inputs.rss_bytes_max || '1073741824' }}
+      SCALE_NIGHTLY_OUT: ${{ runner.temp }}/scale_nightly.json
+      PYTHONPATH: ${{ github.workspace }}/apps/api:${{ github.workspace }}/packages/core:${{ github.workspace }}/packages/cortex_client:${{ github.workspace }}/packages/executor:${{ github.workspace }}/packages/ledger
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Checkout cortex-contract package
+        uses: actions/checkout@v4
+        with:
+          repository: Netie-AI/Cortex
+          path: _cortex
+          sparse-checkout: |
+            packages/cortex_contract
+          sparse-checkout-cone-mode: true
+          token: ${{ secrets.CORTEX_CONTRACT_TOKEN }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install packages
+        run: |
+          python -m pip install --upgrade pip wheel build
+          python -m build --wheel ./_cortex/packages/cortex_contract
+          pip install ./_cortex/packages/cortex_contract/dist/cortex_contract-*.whl
+          pip install -e "./packages/core" -e "./packages/cortex_client" -e "./packages/executor" -e "./packages/ledger"
+          pip install -e ".[dev]"
+
+      - name: Scale nightly gate (1M rows, governed path)
+        run: python scripts/verify/scale_nightly_gate.py --out "$SCALE_NIGHTLY_OUT"
+
+      - name: Upload scale numbers
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scale-nightly
+          if-no-files-found: error
+          path: ${{ runner.temp }}/scale_nightly.json
