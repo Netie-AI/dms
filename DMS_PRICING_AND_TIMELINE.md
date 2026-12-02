@@ -73,7 +73,7 @@ The single most important line item to negotiate up front is the **named steward
 
 ## 3. Compute economics — what LLM calls actually cost
 
-> **Superseded routing plan:** the DeepSeek routing tier and budget SQL writer below are superseded by the 2026-08-22 DeepSeek exclusion and F-TBD-104 N2 (Claude through OpenVault is the default loop provider); see F-TBD-105. The price table stays as reference for the measurement-only arm.
+> **Superseded routing plan:** the DeepSeek routing tier and budget SQL writer below are superseded by the 2026-08-22 DeepSeek exclusion and F-TBD-104 N2 (Claude through OpenVault is the default loop provider). DeepSeek is allowed for internal testing (F-TBD-105) but not for serving. The price table stays as reference.
 
 Live rates, July 2026:
 
