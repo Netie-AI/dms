@@ -2,6 +2,165 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - GATE-CARRY-01 follow-up: the F5 event names the calling service bearer (#778)
+
+- fix(connect): the F5 event names the calling service bearer (#778, GATE-CARRY-01 follow-up, F-TBD-70 under #267). #766 drops metadata keys that match the secret rule, and `token_id` matched it, so connect.* events lost which service bearer called. The five connect gate sites now send the bearer's hash-prefix id as `service_principal`; an AST test fails if any connect gate key would be dropped as a secret.
+
+## 2026-12-02 - webhooks: the secret resolver reads the OpenVault token deployments set (F-TBD-73 second site, Refs #267, dms#777)
+
+- `routes/webhooks.py` `_openvault_resolver` now reads the token through `dms_core.ov_service_token.read_service_token`: the env `DMS_OV_SERVICE_TOKEN`, else the file named by `DMS_OV_SERVICE_TOKEN_FILE`. Before, it read the env only, so a deployment that set only the file sent no bearer and every OpenVault-held webhook secret failed. Only matters with `DMS_PIPELINE_HOOKS=1`.
+- Tests: `tests/test_webhook_token_file_01.py` (fails on main with no Authorization header).
+
+## 2026-12-02 - STUDIO-CONNECT-AUTH-01: a SQL connect needs a caller under DMS_CONNECT_AUTH (#774)
+
+- **Security.**
+- STUDIO-CONNECT-AUTH-01: new switch `DMS_CONNECT_AUTH` (exactly `1`; `DMS_HARNESS_SEC=1` implies it). On, a route that makes the server connect to a caller-supplied host refuses an anonymous caller with 401 `connect_auth_required` before the compliance gate and before any connection: `POST /v1/studio/sources/sql`, `POST /v1/spaces/{id}/ontology/derive` (with a `source`), `POST /v1/studio/skills/fetch`, `POST /v1/pipeline/webhooks`. A verified SSO principal or the OpenVault service bearer (`service_bearer_id`, as `/v1/connect` uses) passes. Off (default): unchanged. Not on the ask path. The Studio SQL form sends no Authorization header, so it is refused with the switch on and SSO off. DEPLOY.md: required on any host reachable from outside.
+
+## 2026-12-02 - HARNESS-BUDGET-01 (F-TBD-73): the budget probe reads the token deployments set (#771)
+
+- **Fixed.**
+- HARNESS-BUDGET-01 (F-TBD-73, under #267): the per-tenant budget probe
+  (`cortex_client/harness_budget.ov_remaining`) now reads the OpenVault service
+  token as the rest of DMS does: `DMS_OV_SERVICE_TOKEN`, else the 0600 file named
+  by `DMS_OV_SERVICE_TOKEN_FILE` (new `dms_core.ov_service_token`). A missing or
+  unreadable file still denies. Denial is unchanged: OpenVault has no
+  `/v1/tenants/{t}/budget`, so `DMS_HARNESS_SEC=1` asks still abstain
+  `tenant_budget_denied` until founder decision F23.
+- `tests/fixtures/openvault_routes.json` vendors the OV routes DMS calls (OV
+  1139743e); `tests/test_openvault_route_contract.py` pins DMS's OV paths to it.
+  Strict xfails: `/v1/tenants/{t}/budget` (F23) and `/v1/web-insight` (unrouted).
+
+## 2026-12-02 - GATE-CARRY-01 (F-TBD-70): F5 sees what the request is about (#766)
+
+- **Defect.** `compliance_gate` posted only `task_id`, `actor`, `accepted` and an explicit `filled_template` to Cortex `POST /dms/tasks/choose`. Every other metadata key was dropped. 162 of 191 call sites pass metadata without `filled_template` (AST count at bb27b00d; 15 set it, 14 pass none) (`question`, `space_id`, `tool`, ...), so the F5 event for an ask said `chat.ask` and nothing else.
+- **Change.** `cortex_client.gate.carry_template` builds `filled_template` centrally: the caller's explicit `filled_template` first (values unchanged, so actions.py and insight_proof.py send the same bytes), then `resource`, then every other metadata key the template did not set. Never carried: `task_id` and `filled_template` (routing); the keys Cortex F5 reads to decide a verdict (`doc_type`, `task_action`, `quote_total_myr`, `pickup_address`, `customer_verified`, `value_myr`, `human_acknowledged`, `verdict`, `force_pass`), so a carried key cannot flip a verdict; secret-like keys, dropped at any depth, not redacted (substrings token, secret, password, passwd, api_key, apikey, authorization, cookie, bearer, credential, private_key; plain `key` as the whole name or a `_key` / `-key` / camelCase `Key` suffix).
+- **Caps.** 4000 chars per string with a `...[truncated N of M chars]` marker, 16000 string chars per call, 32 keys per mapping (`__more_keys__` counts the rest), 32 items per list (`[+N more]`), nested depth 3 (deeper is stringified), non-JSON values stringified, NaN/inf as strings, bytes as `<N bytes>`.
+- **Routes.** `/v1/chat/clarify/pick` peeks the card (new `Executor.clarify_pending`, read only) and adds the reading's text, the card's question and its Space, never the stored SQL. `/v1/chat/ask/confirm` peeks the pending entry before the gate and sends the question Yes would run, its original question, the Space and the choice; the confirm token prefix is no longer sent.
+- **Wording.** Comments in gatekeeping.py, audit.py, insights.py, insight_proof.py and DR-0012 now say a read's gate call is an audited pass with no read policy until founder decision F21.
+- **Tests.** `tests/test_gate_carry_01.py` (17): real gate over httpx.MockTransport, asserting the wire body on /v1/chat/ask, /v1/chat/clarify/pick (reading and free text), /v1/chat/ask/confirm and /v1/mcp/call, plus secrets, caps, precedence, task_id and verdict-key isolation. Committed first: 15 of 17 failed on main's gate.py. `test_askback_pick_gate_01.py` exact-metadata literal extended with the three new keys (still exact, so SQL cannot ride along).
+- **CI catch.** First push failed `tests/invariants/test_boundaries.py::test_no_local_gate_policy_functions`: two new chat.py helpers were named `*_gate_*`. Renamed to `_clarify_event_context` / `_confirm_event_context`; the invariant was not touched.
+- **Not done.** Cortex F5 has no rule for any read task, so read-path F5 stays an audited pass until F21. Cortex stores `filled_template` unredacted in `dms_task_events`, now with the question text: a retention question for F21 and EPIC-BANK-01.
+
+## 2026-12-02 - HEALTH-SHA-01: /health names the running build (#768)
+
+- **Added.**
+- HEALTH-SHA-01 (#768): `/health` carries `build: {sha, source, dirty}`, resolved once per process (DMS_BUILD_SHA, else `git rev-parse HEAD` in the repo root with a 2 s timeout and no shell, else `unknown`; junk env is `unknown:invalid`). No subprocess per request. DEPLOY.md: automatic on the systemd git checkout; checklist names the field.
+
+- **Fixed (docs).**
+- DEPLOY.md no longer says a per-tenant OpenVault budget can be set: with DMS_HARNESS_SEC=1 every provider call is refused (`tenant_budget_denied`) until HARNESS-BUDGET-01 (F-TBD-73); per-route USD caps in the OV route policy still apply.
+
+## 2026-12-02 - EGRESS-GATE-01: every model call declares what it sends and meets the leave gate (F-TBD-69 under #272)
+
+- **Change.** `dms_core.ov_chat.post_chat` takes a required `egress=Egress(role, sends)` (content classes `Sends`: question, schema, samples, rows, docs; `local` defaults False). A missing or untyped declaration is a `TypeError` before anything is sent, and a body role that differs from the declared role is `ValueError("egress_role_mismatch")`. All 11 `post_chat` call sites declare.
+- **Leave gate.** `DMS_EGRESS_GATE=1` (digit 1 only, default off) makes `post_chat` call `require_leave()`: `POST {OPENVAULT_URL}/api/gate/check` with `action=leave`, `destination=dms:<role>`, the `ov_` bearer, 5 s timeout. Only `allowed: true` allows. Anything else is `EgressDenied`, code `egress_denied:<why>` (vault_sealed, no_keys, no_provider_key, gate_unreachable, gate_unauthorized, gate_http_<n>, gate_unconfigured, denied). A declared local hop is not a leave (F20 pending). Flag off: nothing is asked and every send is unchanged.
+- **Bypasses closed.** The cca `anthropic` recogniser (direct Anthropic SDK, outside OpenVault) is removed; `DMS_CCA_PROPOSER=anthropic` is a loud `ProposerUnavailable`. The `anthropic` dev and `llm` extras are dropped. `web_insight.default_transport` and the Cursor launch/follow-up POST in `create_generator.default_cursor` now go through `post_chat` with a declaration (Cursor HTTP stays its own `post` seam: Basic auth, retries, error names unchanged). `strict_pin` declares `EGRESS` (empty sends, fixed probe text) and asks `require_leave` itself.
+- **Callers keep the name.** ai_floor_direct stops its attempt loop on a denied leave; ao_vendor maps it to `AoLlmError("egress_denied:...")`, sticky; ready_flow returns it as a 503 code; web_insight raises it as the `SkillError` code; Cursor as the `GeneratorError` code; strict_pin as an `unavailable` PinShot.
+- **Tests.** `tests/test_egress_gate_01.py`: AST scan (no provider SDK import, every `post_chat` call has `egress=`, no POST to an OV chat/insight path or provider host around `post_chat`, strict_pin declares and asks the gate), role scan incl. `ready_flow.ROLE_QUESTIONS` and literal chat-body `"role"` keys, runtime gate cases, and each closed bypass. Must-fail run on the tests-only commit first. `test_ov_wait_01` calls declare; `test_cca_proposer` parse tests retargeted to `_proposal_from_payload`.
+- **Not yet.** No masking (F19 question text; data classes later under #272). Every OpenVault-routed call counts as a leave because DMS cannot see the hop OpenVault picks (F20). Cortex untouched. `ready_flow` role `questions` is not an OpenVault route (422), held as a strict xfail and routed as a defect. Not run on a live stack; the flag stays off until it is.
+
+## 2026-12-02 - VM-PROVE-01 docs half: a clean-host install path (#751)
+
+- docs(deploy): VM-PROVE-01 docs half (Refs #635, lane-D P23). docs/DEPLOY.md host install rewritten as a step-by-step clean Ubuntu 24.04 path (apt over IPv4, Node 22 tarball, per-service venvs, Postgres on loopback, systemd units, nginx the only off-loopback service, operator vault unseal with auto-unlock disabled, steward identity step, acceptance checklist). New: deploy/systemd/ (3 units, 3 launchers, render.sh), deploy/nginx/netie-studio.conf, deploy/wheelhouse/prefetch.py (DuckDB httpfs/iceberg/delta + connector extras), scripts/ops/preflight_steward.py, scripts/verify/vm_prove.py, tests/test_vm_prove_01.py. Not proven on a clean VM yet.
+
+## 2026-12-02 - VQ-03 replay join rule: a replayed verified query meets rule 16 (salvage plan row 2b, PR #750)
+
+- **Hole.** `maybe_verified_ask` replayed a stored verified query at L0_CERTIFIED with the total guard (#714) but no rule-16 join check. A stored statement joining over a link verify() rejects, on columns no link declares, or with no link at all, served a wrong figure at L0.
+- **Fix.** `verified_queries.replay_join_reason` resolves the Space ontology as `live_ask` does for the generate door (stored Space ontology; `Ontology.from_store` under `use_ask_space` with `DMS_ONTO_FROM_DATA`; #728's one view over the derived base), measures it with `load_verified_ontology`, and runs the existing `space_ontology.unverified_join_reason`. No ontology is zero links (one table passes). A store or lake that cannot be read abstains `unverified_join:check_unavailable` (#706). Refusal is an ABSTAIN envelope with no rows; the stored SQL never reaches Cortex submit. space_ontology.py untouched.
+- **Demo Spaces.** Not gated with flags off, as on the generate door (founder decision F2).
+- **Coverage cost.** A correct matched-row count over a link verify() rejects now abstains; any replay abstains while the ontology store is unreadable; a correct multi-table replay in a non-demo Space with no ontology abstains `no_ontology`.
+- **Tests.** `tests/test_vq_replay_join_rule.py` (envelope, rule 10a): 5 red on main, all green with the fix; verified join and one-table replay still L0.
+- **Routing.** Salvage plan 2026-12-02 row 2(b), existing ticket VQ-03 under EPIC-019 #38; no new scope.
+
+## 2026-12-02 - GRANT-IDENT-01: the grant check names the relation the engine reads (F-TBD-65, Refs #411, dms#747)
+
+- **What this was.** A grant check whose answer depended on the engine's position rules. It was not a confirmed read of an ungranted table: no ungranted rows were shown to be served in CI (DuckDB 1.5.6). It was first reported as a grant bypass (intake F-TBD-65); that description is corrected here.
+- **Leftover (filed on #411).** Grant tokens still trim edge ASCII spaces, as on main, so a grant " zz " covers `zz`. DMS ingest can no longer create "zz ", but a live source table with an edge space is not covered.
+- **Hole.** sqlglot reads U+00A0 as whitespace (Python `str.isspace`), so `validate_compiled_sql("SELECT ... FROM zz<U+00A0> t", grantable={"zz"})` accepted the statement as a read of `zz`. DuckDB 1.5.6 drops U+00A0 in some positions (so those reads hit the granted `zz` in CI) and keeps it in the name at the end of a statement (where it reads the table "zz<U+00A0>"). A live source engine's scanner keeps it. Which table ran depended on where the character sat, not on the grant. Must-fail run on the tests-only commit fc6fd1e3: CI 46732121134 (32 failures). Fix head 9e904d38: CI 46738190907 all green; one timing-test rerun in shard 2, in the PII masker, which this PR does not touch. A second form: a grant token "zz<U+00A0>" was trimmed with `str.strip` and keyed the different table `zz`.
+- **Fix (grant check, `grant_struct.py`).** `serve_gap` first refuses, as `sql_relation_unresolved`, any Unicode Zs/Zl/Zp/Cf/Cc character other than ASCII whitespace that sits outside a string literal or a quoted identifier. DuckDB's own tokenizer (`duckdb.tokenize`) places the characters; no second parser. Statements without such a character skip this (fast path). Every relation part sqlglot reads and every part DuckDB's own parse resolves (`json_serialize_sql`) is refused the same way when it holds one (U+0020 aside: every parser keeps it inside a quoted name and the key compares it exactly). Grant tokens are trimmed of ASCII whitespace only, and a token holding a hidden character grants nothing.
+- **Values untouched (rule 12).** ZWJ/ZWNJ and U+00A0 inside a string literal still serve; a quoted column header holding U+00A0 still serves.
+- **Ingest.** The file, sheet and connector name folds (`ident_safe`) already land ASCII names. The two sinks that take a caller's name verbatim now refuse a hidden character (ASCII space included): `ingest_csv_bytes(table_name=)` quarantines with `table_name_refused: the name holds U+XXXX (...)`, and `write_bronze_rows` raises `ValueError` before the lake opens. New `bronze.table_name_refusal`.
+- **Coverage cost.** A hidden character in a comment that DuckDB's tokenizer folds into a bare token abstains; an unquoted identifier holding one abstains; backtick or bracket quoted names in MySQL/T-SQL statements are not recognised as quoted and abstain when they hold one.
+- **Tests.** `tests/test_grant_ident_01.py` (envelope through `POST /v1/chat/ask` with `assert_envelope_valid`, rendered text and rows); the strict xfail on the U+00A0 case in `tests/test_safe_01_corpus.py` is removed and passes.
+
+## 2026-12-02 - SAFE-01: a parenthesised UNION is a read, plus the corpus as tests (salvage of #454, #736)
+
+- fix(executor): a parenthesised `(SELECT ...) UNION ALL (SELECT ...)` is a read; `reject_hostile_chat_sql` reads the head word past leading parentheses. `(DELETE ...)`, `((INSERT ...))`, `(SELECT 1); DROP ...` still refused. Adds tests/test_safe_01_corpus.py (SAFE-01 corpus; LITERAL_ONLY as strict xfail, routed to the judge track). Salvage of #454, plan 2026-12-02 row 6.
+
+## 2026-12-02 - TOTAL-GUARD-01: a total the query multiplied is refused, not served (Refs #531, #714)
+
+- **Bug.** One table's total, after the statement repeated its own rows (ROLLUP/CUBE/GROUPING SETS, UNPIVOT, a window total summed per row, a list concatenated with itself), was served `L2_VALIDATED` with the multiplied figure: 214 for a true 107. Must-fail CI run 46659889958: 48 of 48 issue-table envelope tests served the wrong figure on all three doors (first generate, extract loop, contract `sql_used`); the held Yes door served 500 for 250.
+- **Fix.** `dms_executor.total_guard.repeated_input_reason` (the class rule and proof of single reads from #532), called last at the first generate, the extract loop's check, the AI-first ladder's climb checks, the contract ask's `sql_used`, held SQL on Yes, and a stored verified query's replay. Not on DMS's own compiled SQL. Reason head `repeated_input:<why>`.
+- **Cost, named.** Correct statements that now abstain are pinned by name in `tests/test_total_guard_01.py`, `tests/test_grant_struct_02.py` (4) and `tests/test_join_hole_01.py` (5). PR #451's 37 fan-out cases: 5 still served on every door, pinned in `tests/test_total_guard_01_fanout_451.py`.
+
+## 2026-12-02 - GOLD-LEAK-01: answer serving never reads the scoring fixture (dms#710, supersedes #435)
+
+- **Leak.** The ask path read `tests/fixtures/curated_ceo`, the answer key. `demo_pack.load_score_pack_metrics` turned the oracle SQL of five graded ids (`cq_sku_count`, `cq_sales_top3_volume`, `cq_sku_count_by_category`, `cq_supplier_ranking`, `trap_categoty`) into pack metrics. With flags off they served `L1_GOVERNED_METRIC`. Under `DMS_AI_FIRST=1` the gold SQL went to the model as an `l1` example. `curated_pack_metric_miss` rewrote graded l0 abstains to "exact-match miss: pack-metric miss".
+- **Change.** `_exact_pack_metrics()` is the ten in-code `PACK_METRICS` only. The loader, its cache, the l0-norm reader and the named miss are removed, with no replacement rule. Those questions now take the normal path: generate, ladder, compile or abstain. `SCORE_PACK_EXACT_IDS` moves to `scripts/verify/grade52.py`. `/health` `curated_pack_status` is kept: it reports presence only and decides nothing.
+- **Tests.** New `tests/test_gold_leak_01.py`, flags off and AI-first:
+  - a planted oracle never reaches an answer, a submit or the model;
+  - an ask that raises on any fixture read still returns 200 with no read attempt.
+
+  Pins that held fixture-served output are re-pinned, and the PR lists each one. The flag-off capture tests (boot_crash_386, c_loop_b, one_path_check_01 shadow) share `tests/gold_leak_keyed.py`. Fixture-keyed captures are asserted not fixture-served. The rest stay byte-pinned.
+- **Counts.** The seven pack-gold ids (the five plus two ops twins) moved:
+  - exact-ladder 52 quint: from 0/23/29/0/0 to 0/16/36/0/0;
+  - gen01 AI-error tally: from correct 23 / abstain 29 to 16/36;
+  - grade52 stub-exec: from L1=23 compile=20 to L1=16 compile=27, so rule-served stays 43 because those ids compile from the in-code ontology.
+
+  Scores on these five ids were contaminated before this change.
+- **Behaviour change.** `ops_supplier_rank_boundary` is no longer the named "grants fail" refusal, which came from an exact match on a score-pack phrase. It still abstains with no rows. Proven by CI only (fleet rule), with no local suite. Not PASS.
+
+## 2026-12-01 - FIG-FIDELITY-01 (#508, P0): masking never changes a rendered figure (E14) (#715)
+
+- **Defect.** The PII text scanner read digits inside a decimal as a phone (`(?<!\d)`/`(?!\d)` treat `.` as a boundary), so the answer showed `total_cost_myr=1610511.DMSMASK_phone_01` for `1610511.0500000012` under `L1_GOVERNED_METRIC`. The renderers also cut the listing at 12 without saying so, and `assert_envelope_valid` passed both.
+- **Fix (the PR-b path of #508).** `dms_core.pii` counts every mask that rewrites a figure (`figure_hits`); the mask itself is never undone, so masking only widens (#318). `build_answer_envelope` withholds such an answer, and `assert_envelope_valid` gains **E14**: no mask token inside a number; every listed `k=v` figure, bare integers included, is a cell of column `k`; "Found N row(s)" is the row count and a cut listing says "Showing n of N". One listing writer, `row_listing.found_rows_text`, replaces five copies and prints numbers with main's `envelope.cell_text` (#700).
+- **Not here.** PR-a (leave a figure's digits unmasked) waits on the founder. DECIMAL-EXACT-01 (#540), ENVELOPE-GATE-01 (#590) and BIRD-ALLOWLIST-01 (#304) from the track branch #539 follow separately.
+
+## 2026-11-30 - DMS-CREATE-01: figures in Chinese text are traced (#691)
+
+- **Bug.** The draft judge read a CJK character as a word character. A figure glued to Chinese text (revenue 9999 wan yuan, written with no spaces) was never read, so an invented one passed. English drafts were not affected.
+- **Fix.** Only ASCII letters, digits, and `_` glue to a number, so `Q3`, `v2`, and `abc123` are still not figures. A full-width percent (U+FF05) is a percent. Wan (U+4E07) and yi (U+4EBF) scale a figure by 1e4 and 1e8, the way K, M, and B do. A Chinese full stop, exclamation mark, or question mark ends a sentence, so a percent is held only to the chart its own sentence names.
+- **Effect.** ASCII text reads the same figures as before. A Chinese draft with an invented figure is refused. Figures in a Chinese row value or chart label now count toward the trace. No flag: this is the default judge. Not routed through prd-agent.
+
+## 2026-11-27 - OV-MINT-TOKEN-ATOMIC-01 (#377) fix 2: a close error after issue stays a named failure
+
+- **Finding.** A second Opus verifier reproduced, with `RLIMIT_FSIZE=0`, that the write wrapper added in fix 1 was not enough: the buffered text handle re-flushed at `close()` and its raw `OSError` replaced the named `ov_mint_failed`, which callers (they catch only `OpenVaultTokenError`) would turn into an unnamed failure. The fix-1 test used a fake that never reached a real `close()`.
+- **Fix.** The token goes through a raw unbuffered `wb` handle. A short write, a write error or a close error after the token was issued is `OpenVaultTokenError(ov_mint_failed, "register succeeded but the token was not stored: write ...")`, the descriptor is closed on every path, and the temp file is removed. `fsync` stays best effort. The test now wraps the real handle and fails write, flush and close (two cases).
+- **Proof, CI as the runner.** Test alone `eb7201e`: 2 failed, 2186 passed, exactly the two new cases ([run 46026068051](https://github.com/Netie-AI/dms/actions/runs/46026068051)). Fix `799e4f8`. Final Opus check: PASS-WITH-FINDINGS, no HIGH or MEDIUM; with a real file-size limit (0, 5 and 30 bytes), a full tmpfs, `/dev/full` and bind mounts, the first mint raised the named error and left no partial file.
+- **Left open, LOW.** If the in-place fallback fails after the temp file was fully written, the temp file is deleted although it holds the only intact copy of the token (recovery is an OpenVault admin rotate, the same as a lost response); keeping it 0600 and naming it in the error would allow manual recovery. A suppressed `fsync` error could, on a filesystem with delayed allocation and a crash after the rename, leave an empty token file; the next boot gets a named `ov_service_token_missing`. Not PASS.
+
+## 2026-11-27 - OV-MINT-TOKEN-ATOMIC-01 (#377): a failed first mint leaves no token file
+
+- **Fix.** `_first_mint` makes a 0600 temp file beside `DMS_OV_SERVICE_TOKEN_FILE` (`mkstemp`, exclusive, before the register call), calls `POST /keys/services`, and only then writes, flushes and renames it into place. A failed register, a lost response or a refused rename leaves no file and no empty file, and an existing file keeps its bytes, mode and inode. A symlink at the path is replaced, not written through. The token must be one printable word and never appears in an error. A rename that is refused (a bind-mounted single file) falls back to an in-place write of an existing regular file, after success only, with a warning that names no value. Root-cause class: a file a later boot trusts was written before the step that makes it valid had succeeded.
+- **Verifier finding fixed.** An `OSError` from `fsync` or the write after OV had issued the token escaped as a raw `OSError` and deleted the only copy. A write error is now a named `ov_mint_failed` ("register succeeded but the token was not stored"), and a refused `fsync` is best effort. Two tests, and the 0600 temp-file assertion no longer skips silently.
+- **Carried from `claude/ov-mint-token-atomic-01-377` @72ffd6f**, 3-way merged onto main's `manifest.py` (main added `match_service_bearer`). Not carried: its `docs/subagents_findings/` note, which is a sixth file; its content is here and in the PR. Three assertions in `test_ov_mint_bearer_01.py` went from "file stays empty" to "file does not exist" (tightened: the old check passed on the defect itself).
+- **Proof, CI as the runner (no `cortex_contract` in the authoring session).** Tests alone `c434c86`: 47 failed, all in the two #377 files, the FIFO test now fails in 20s instead of hanging the job ([run 46019961267](https://github.com/Netie-AI/dms/actions/runs/46019961267)). Fix `f7edb48`: green ([run 46021986653](https://github.com/Netie-AI/dms/actions/runs/46021986653)). Empty token file created before register (`9e8d213`): shard 3, 35 failed ([run 46024590691](https://github.com/Netie-AI/dms/actions/runs/46024590691)), reverted by a new commit.
+- **Verifier (Opus, did not write it): PASS-WITH-FINDINGS, no HIGH.** Left open, LOW: a hard kill between the register answer and the rename leaves a 0600 `.name.*.tmp` holding the token that nothing cleans up (recovery is an OpenVault admin rotate, as for a lost response); the in-place write goes through a hard link; a token with a space or non-printable character is refused after issue (OV tokens are opaque single words in every fixture; real format not checked); the bind-mount case is proven only by patching `os.replace`, with no live OpenVault. Unit tests mock OpenVault. Not PASS.
+
+## 2026-11-21 - ENV-EXAMPLE-SENTINEL (#388): a placeholder left in a secret refuses boot, by name
+
+- **Sentinel.** Root `.env.example` ships `CHANGE_ME` in `DATABASE_URL` instead of `change-me`. `get_settings()` raises `placeholder_secret: <VARIABLE>` for any of `DATABASE_URL`, `CORTEX_API_KEY`, `OPENVAULT_API_KEY`, `DMS_OV_SERVICE_TOKEN` that holds it (any case, `- _ .` or space between the words, percent-encoded or not, alone or inside a URL). The message names the variable, never the value. `app = create_app()` runs at import, so `import dms_api.app` and the container entrypoint (which imports `dms_api` before migrating) both exit non-zero before any connection. No new config key.
+- **Proof, CI as the runner (no `cortex_contract` in the authoring session).** Tests alone: 24 failed, all in `tests/test_env_example_sentinel_388.py`, 4059 passed ([run 44858685949](https://github.com/Netie-AI/dms/actions/runs/44858685949), `8a1f446`). With the fix: green ([run 44860979364](https://github.com/Netie-AI/dms/actions/runs/44860979364), `215c8e5`). Guard disabled in `get_settings` (`a5f5d5a`): 9 failed, all in that file ([run 44862792154](https://github.com/Netie-AI/dms/actions/runs/44862792154)); reverted by a new commit.
+- **Verifier (Opus, did not write it): PASS-WITH-FINDINGS, no HIGH.** Left as LOW: fullwidth, zero-width and Cyrillic spellings of the sentinel are not caught (nothing ships them); `OPENVAULT_API_KEY` and `DMS_OV_SERVICE_TOKEN` are guarded in the process environment only, which is where the packages read them, not in a `.env` file; the guard scans the whole `DATABASE_URL`, so a real password such as `ChangeMe123!` is refused (fail closed, named). Not PASS.
+
+## 2026-11-21 - TLS-HOST-VALIDATE (#387) fix 2: an all-numeric host must be a dotted IPv4 address
+
+- **Guard.** An Opus adversary found the guard took any RFC 1123 name, so `2130706433`, `999.999.999.999`, `1.2.3.4.5`, `0x7f.1` and `0.0.0.0` reached Caddy as site names while the docs say "dotted IPv4". A host whose last label is all digits now has to be four parts, 0-255, no leading zero, and not `0.0.0.0`; anything else exits 1 at the guard with a named reason. Run in the real `caddy:2-alpine` ash as well as sh, dash and bash.
+- **Known and accepted (LOW).** With `default_sni`, a client that sends no SNI (a scanner on the bare IP) now gets the configured host's certificate, so the host name is visible; before, the handshake failed. A wrong SNI is still refused. An upper-case host is lowercased in the site address but kept as typed in `default_sni`; handshakes with no SNI and with an upper-case SNI both worked live.
+
+## 2026-11-21 - TLS-HOST-VALIDATE (#387): DMS_TLS_HOST is checked before Caddy reads it
+
+- **Guard.** The `ui` entry command admits only RFC 1123 labels (letters, digits, hyphens, dots; 253 total, 63 per label), which includes a dotted IPv4 address, and exits 1 before Caddy starts with one fixed line naming `DMS_TLS_HOST` and the reason, never the value. No port, no IPv6, no raw IDN (use `xn--`). On main a value with a newline and braces added a second site and a `respond` directive to the rendered config.
+- **IPv4 served.** The guard admits an IPv4 host, but a client sends no SNI for an IP address and the handshake failed (`tlsv1 alert internal error`) on main and on the carried branch. The Caddyfile global block now has `default_sni {$DMS_TLS_HOST:localhost}`. Same variable, same guard, no new key.
+- **Proof.** `tests/test_tls_host_validate_387.py`; live in the real `caddy:2-alpine` with the shipped Caddyfile and `ui` command: DNS name, `localhost`, `127.0.0.1` and `10.1.2.3` answer 200 over a certificate that verifies; a second-site payload is refused at the guard. `scripts/compose_tls_smoke.sh` sections F1, F2 and three refusals; the full smoke needs the private `cortex_contract` wheel and was not run here. Not PASS.
+
+## 2026-12-02 - JUDGE-TOKENS-01: the judge names its output budget, so its verdict is not cut off (#647)
+
+- **Defect.** A2's live 15 on the VM at 770c81b5 (which has JUDGE-PARSE-01): F4 "Which 5 SKUs had the most stock written off, in kg?" and W1 "How many shipments are currently delayed?" still rendered "I could not run the answer check". JUDGE-PARSE-01's record in the VM's default `/tmp/dms-pipeline-failures.jsonl` names the shape: both `finish_reason: length`, 1,336 and 1,133 characters, six braces opened and five closed. The reply was cut at its token cap, so no parser could read it. The judge body named no `max_tokens`, so OpenVault reserved its default of 1024 output tokens, and a reasoning model on the `reason` role spends most of those before the reply.
+- **Fix.** `qualifier_ai.request_body` sends `max_tokens: 4096` (`JUDGE_MAX_TOKENS`). OpenVault still lowers it to its own ceiling, and billing is by tokens used. No new config key.
+- **Still fail closed.** A reply cut at the new budget is still `judge_unparseable` and serves nothing.
+- **Tests.** `tests/test_judge_tokens_01.py` posts `POST /v1/chat/ask` in the Ops demo Space with a provider that stops at the body's `max_tokens` (1024 when none is named) after hidden reasoning, and a 1,300-character honored verdict. With the budget, the count is served (rows and text). Without it, the live F4/W1 shape is reproduced: abstain, no rows, recorded as `finish_reason: length`.
+- **A claim until measured.** That 4096 covers the live judge's reasoning is a claim until the next live run on the merge commit shows F4 and W1 judged.
+
 ## 2026-12-02 - K5-GRADER-01: K5 and the armed FDE runner grade with eval_pack's grader plus the envelope check
 
 - **Why.** The readiness audit (2026-12-02, section 5 item 3) found that the K5 accuracy kit graded with `fde_scenarios.judge_live`, which is weaker than FDE-EVAL-PACK-01's grader (#612): it is not tie-aware, has no `alt` readings, and does not check the rendered text. So an answer whose rows were right but whose text stated another figure counted as CORRECT.
@@ -16,6 +175,13 @@ Append-only. Never edited, only added to. Newest first.
   - `foreign_armed.py` regrades every FDE ask with it and adds `by_company` (n, served, correct, wrong, ask-back, abstain) to `grade52.json`.
 - **Checked.** `assert_envelope_valid` passes on all 104 real envelopes from the 2026-12-02 armed curated-52 run at e0d9df22 (73 confident, 25 reconfirm, 6 abstain), so the new check adds no false WRONG on today's product.
 - **Tests (local, Windows).** `test_fde_inspect_accuracy_01.py` now builds its envelopes with the product's `build_answer_envelope` and adds 2 tests: an invented text figure is `envelope:E4`; a tie and an alt reading are not WRONG. `test_foreign_armed.py` adds the `by_company` test. With test_fde_eval_pack, test_fde_scenarios_01, test_fde_kit_01 and test_ablate: 102 passed. ruff is clean. No live run.
+
+## 2026-12-02 - ASKBACK-CARDS-01: every ask-back offers cards (F-TBD-81, #654)
+
+- **Gap.** Live on VM 770c81b5 (ask-back flags on): "which products are doing best" came back as a reconfirm whose text named two readings (sales value or quantity sold) with no card and no runnable suggestion; "show me the late ones" was a plain `insights_refused` refusal. A2's baseline (#638) has 14 such `unspecified` judge ask-backs, whose Yes only re-asks the asked words.
+- **Change.** `DMS_ASKBACK_CARDS=1` (digit 1 only, default off). After the reconfirm is built, an ask-back with no card gets one on the clarify card the client already renders. One model reply (OpenVault role `reason`, the reply so far as the hint) writes readings with their own SELECT; each is checked and probed read-only, and only one that ran is a card, with its row count and first rows. A pick runs that SQL and nothing else (E9: no card offers a figure it did not execute). When no reading runs: up to two rephrase cards (a pick asks that wording) and one-table cards (a pick asks the original question on that granted table only). The model unreachable still leaves the one-table cards when three or fewer tables are granted.
+- **Left alone.** PII, destructive and direct refusals, transport retries, OV busy, an access or clarify card already there, and a reconfirm whose Yes runs held SQL, answers Cortex, or names a question other than the asked one. Granting a table stays the access card (`DMS_GRANT_ASKBACK`). The envelope stays an abstain: no rows, no values, no SQL used; the replaced Yes token is spent.
+- **Tests.** `tests/test_askback_cards_01.py` through `POST /v1/chat/ask` and `/v1/chat/clarify/pick`, asserting text and rows with `assert_envelope_valid`: named readings become probed cards and a pick runs its SQL; no runnable reading gives rephrase and one-table cards whose picks re-ask; model down; flag off; a destructive ask; an ungranted reading; a judge echo replaced; a judge naming another question kept.
 
 ## 2026-12-02 - NON-ANSWER-JUDGE-01: the judge is handed the governed definition and the asked shape (#647, #638)
 

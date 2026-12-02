@@ -127,3 +127,47 @@ def test_a_failed_call_gives_a_named_reason_and_no_advice(
         reset_advisor_transport(token)
     assert out["status"] == "refused" and out["reason"] == "ov_unreachable"
     assert out["actions"] == []
+
+
+def test_the_advice_asks_for_an_output_budget_and_is_not_cut_off(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F-TBD-89: a fake OpenVault that cuts a reply at ~4 chars a token.
+
+    With no budget it holds 1024 (4096 characters), and this ranked reply
+    with its reasons (~4.7k characters) is cut, does not parse, and the
+    caller got ``refused``. Inside ``ADVISOR_MAX_TOKENS`` it fits.
+    """
+    from dms_core.ov_chat import current_output_budget
+    from dms_executor.fde_advisor import ADVISOR_MAX_TOKENS
+
+    monkeypatch.setenv("DMS_FDE_ADVISOR", "1")
+    why = "r" * 1500
+    reply = {
+        "actions": [
+            {"kind": k, "title": t, "evidence": [f], "why": why}
+            for k, t, f in (
+                ("confirm_proposals", "Review the drafts", "F5"),
+                ("propose_ontology", "Key stock", "F2"),
+                ("add_definition", "Define margin", "F8"),
+            )
+        ]
+    }
+    budgets: list[int | None] = []
+
+    def capped(_body: dict[str, Any]) -> Any:
+        budgets.append(current_output_budget())
+        text = json.dumps(reply)
+        assert len(text) > 4 * 1024  # the default would cut it
+        return {"choices": [{"message": {"content": text[: 4 * (budgets[-1] or 1024)]}}]}
+
+    token = bind_advisor_transport(capped)
+    try:
+        out = advise(_facts())
+    finally:
+        reset_advisor_transport(token)
+    assert budgets == [ADVISOR_MAX_TOKENS]
+    assert out["status"] == "ok", out
+    titles = [a["title"] for a in out["actions"]]
+    assert titles == ["Review the drafts", "Key stock", "Define margin"]
+    assert current_output_budget() is None
