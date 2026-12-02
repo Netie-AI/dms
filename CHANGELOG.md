@@ -2,11 +2,91 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ONTO-ALIAS-MODEL-01: grain aliases come from the draft (`DMS_ONTO_MODEL_ALIASES`)
+
+- `DMS_ONTO_MODEL_ALIASES` defaults off and turns on only for the exact digit 1. On, grain aliases are the names in the ontology draft plus the `main_` / `public_` landing-prefix strip. Off, the English singular rule stays, including `status` -> `statu`.
+
+## 2026-12-02 - SILENT-CAPS-01 answer side (F-TBD-69, F-TBD-70): a cut-off landing is never answered as whole, and as_of is the pull time (#770)
+
+- **Fixed.**
+- F-TBD-69: `db_connector` lands at most `max_rows` and records `truncated`, but the answer ignored it, so a total over 3 of 4 landed rows was served as `L2_VALIDATED` (300.75 where the real total is 310.75). `build_answer_envelope` now reads the registry for the cited sources and the `bronze.*` tables the SQL reads. Over a truncated table it abstains, naming the table, for a total, count, GROUP BY, DISTINCT, window, ORDER BY + LIMIT, unfiltered read or unreadable SQL. A key-filtered row read is served with a caveat and a badge capped at L2. The landed row count goes in `assumptions`, not the text.
+- F-TBD-70: `as_of` is the oldest `extracted_at` among the cited sources and bronze tables read, never newer than the caller's `as_of`.
+- Tests: `tests/test_connect_truth_01.py` through `/v1/studio/sources/sql` then `/v1/chat/ask` with `assert_envelope_valid`; 14 pass, three red on main. Refs #762, #178.
+
+## 2026-12-02 - CI-SHARD-BALANCE-01: pytest runs in four shards balanced by measured duration (#803)
+
+- **CI.**
+- Shard 3 of 3 hit the job timeout. `scripts/ci_pytest_balance.py` assigns test files to shards by recorded duration (longest first), keeping pytest's order inside a shard; a file with no recorded duration gets the median. `scripts/ci_test_durations.json` holds the durations from run 46812602155. `ci_pytest_shard.sh` pipes into the balancer, and `ci.yml` runs 4 shards and `verify 4`, so no file is skipped or run twice.
+- Tests: `tests/test_ci_shard_balance_01.py`. F-TBD-98.
+
+## 2026-12-02 - DEMO-JOIN-RULE-01 follow-up: a replayed verified query on a demo Space meets the demo join rule (#798)
+
+- **Fixed.**
+- `verified_queries.replay_join_reason` sent a demo Space down the ontology join check. A demo Space has no ontology, so the rule-16 check there is `demo_join_reason`; replay now calls it with the lake and the grantable tables.
+- Tests: `tests/test_vq_replay_demo_join_01.py`. Refs #520 CONNECT-ASK-03.
+
+## 2026-12-02 - STALL-BOUND-01 (F-TBD-97): the BANK-02 stall tests time each adversarial family against a same-length control (#795)
+
+- **Tests.**
+- The two BANK-02 stall tests flaked on slow runners: the GIL makes a benign ask wait for the adversarial ask's CPU time, so a fixed bound measured the runner, not a stall. Both tests now warm up and time a same-length benign control on the same stack. They assert the adversarial ask stays under 3.0 s and within 3x the control plus 0.5 s, and that every audit-export row keeps its SQL and question. The PRD ruling is recorded as F-TBD-97.
+- File: `tests/test_bank_02_audit_export.py`. Supersedes #794.
+
+## 2026-12-02 - F-TBD-92: Cortex's Space catalog holds the approved draft (#792)
+
+- **Fixed.**
+- With `DMS_SPACE_CATALOG` on, the catalog built at bind read only derived source catalogs and approved links, never `Ontology.from_store`, so a database landing sent Cortex an empty catalog and hr16 replied "This Space has no approved measure" with 28 items approved. `load_space_catalog_ontology` now reads what `live_ask` reads, binding the Space first; `space_catalog_after_ask` does the same when the ask had none. With `DMS_ONTO_FROM_DATA` off, nothing changes.
+- Tests: `test_space_catalog_approved_01` asserts the wire catalog, the envelope text, and that another Space's measure appears in neither. Lane B, under #178.
+
+## 2026-12-02 - F-TBD-93: the drafter proposes grain aliases, so plans find objects by name (#793)
+
+- **Fixed.**
+- rt11 failed `unknown_object: cannot group by unknown object 'product'`: the drafter stored objects under the landed table name and proposed no `grain` items. `onto_propose._alias_items` now proposes grain items for each kept object (its label, the table stem without the `main_`/`public_` prefix, and the stem's singular) for the steward to confirm with the draft. A name two objects claim is dropped as `ambiguous_alias`.
+- Tests: `test_onto_alias_01` (nothing resolves before the confirm; after it, rows `{Widget: 170, Gadget: 50}`). Refs #541, #281.
+
+## 2026-12-02 - ONTO-DRAFT-CAP-01 (F-TBD-89): send an output budget; the drafter drafts a cut-off reply in parts (#787)
+
+- **Fixed.**
+- With no `max_tokens`, OpenVault bounds the call to its 1024 default, which cut the hr ontology draft (`output_invalid`) and judge replies. `dms_core.ov_chat.output_budget(n)` sets `max_tokens` on any body that names none (a body's own value wins; clamped 1..32000), for both `post_chat` and the ao_vendor path.
+- The drafter asks for 8192. If a reply still does not parse, the tables are halved and drafted in parts down to one table; each part sees the others by name, so cross-part links survive, and a table that never drafts is listed in `dropped` as `draft_output_invalid`. `onto_gap` and `fde_advisor` ask for 2048, `estate_catalog` for 8192.
+- Tests: `test_onto_draft_split_01` (through `POST /v1/chat/ask` after a confirm), `test_ov_output_budget_01`.
+
+## 2026-12-02 - ONTO-JOURNEY-01: a fresh database reaches a first answer with one confirm (#782)
+
+- **Tests.**
+- One public-route journey: `POST /v1/studio/sources/sql` with `DMS_AUTO_ONTO=1` drafts (proposed, not served); the two-table ask abstains before the confirm; one approve; then `POST /v1/chat/ask` returns rows `{North: 150, South: 100}` with `assert_envelope_valid`. Production auto-draft needs `DMS_ONTO_PG=1`. Connect-v2 sources are not covered. Refs #282, #283, #541.
+
+## 2026-12-02 - ONTO-AUTODRAFT-01 inclusion hints: measured link candidates reach the drafting model (#781)
+
+- **Added (flag `DMS_ONTO_PROPOSE_HINTS`, off).**
+- The drafter's context carries `link_candidates` measured by #731 (names and counts only, no values). The model still proposes and `_check_link` re-measures every link. Provenance records `prompt: onto-propose-02/v2-hints`. Off, the wire is the v1 prompt byte for byte.
+- Tests: `tests/test_onto_propose_hints_01.py`.
+
+## 2026-12-02 - F-TBD-76: a database's tables are not one workbook's sheets (#776)
+
+- **Fixed.**
+- `envelope._sheet_siblings` read the `main_`/`public_` landing prefix as one workbook with two sheets, so the F32 scope-conflict guard abstained on a confirmed database join. Where the ingest registry knows a label, it decides: a `source_kind='sql'` table is never a sheet, and labels from different uploaded files are not one workbook. Unknown labels keep the name-shape rule.
+- Tests: `tests/test_f32_sql_source_siblings_01.py`; #773's strict xfail now passes. Refs #647, #541.
+
+## 2026-12-01 - F-TBD-74 pinned: a database landing drafts and confirms in one call (#773)
+
+- **Tests.**
+- `test_a_database_landing_is_drafted_and_confirmed_in_one_call` passes. `test_the_confirmed_database_space_answers_a_join` was added as a strict xfail for F-TBD-74 and was flipped to pass by #776. Refs #282, #283, #541, #647.
+
+## 2026-12-01 - PROFILE-CARD-01 fix: a system sample that reads no row is redone as a seeded reservoir (#765)
+
+- **Fixed.**
+- A `USING SAMPLE x PERCENT (system)` read keeps or drops whole 2048-row vectors, so it could read no row (about 7% in the test), which flaked other lanes' CI. `profile_card._read_stats` redoes an empty sample as `reservoir(PROFILE_SAMPLE_ROWS ROWS) REPEATABLE (7)` under its own scan budget. The card gains `sample_method`.
+- Test: `test_a_sample_that_reads_no_row_is_redone_as_a_fixed_reservoir`. Refs #647, #741.
+
 ## 2026-12-02 - FDE-ONBOARD-ITEMS-01: the onboard arm keeps what it approved
 
 - **Why.** Arm (c) at 328cdfa4 refused hr09 with `unknown_measure: no measure named 'expired_last_month'`, and lane B asked which measures the hr draft had. Nobody could say: the run approves into the in-memory ontology store, which dies with the process, and `grade52.json` kept only counts per kind.
 - **What.** `foreign_armed.onboard_spaces` adds `items` (each approved item's `kind` and `payload`) and `dropped_items` (what the checks dropped, as returned) to `onboard.companies.<co>` in `grade52.json`. No new flag, no new call: both come from the propose reply the run already reads.
 - **Tests (local, Windows).** `test_foreign_armed.py`: 14 passed; the onboard test asserts the items and dropped items per company. ruff is clean. Live: the scripts ran as an overlay in A2's arm (c) runs on 2026-12-02 at 109bab5b, 18d15fc1 and 6762eead. The hr item list showed lane B the draft had no hires measure, so hr09's 'expired_last_month' came from Cortex, not the draft (#638).
+
+## 2026-12-02 - SCALE-13: nightly scale gate at 1M rows (governed path)
+
+- **CI.** `.github/workflows/scale-nightly.yml` runs `scripts/verify/scale_nightly_gate.py` on a cron and `workflow_dispatch` with `DMS_SCALE_LAKE=1`, fails on WRONG, governed p95 above 1 s at 5 callers, or peak RSS above 1 GiB (env thresholds), and uploads `scale_nightly.json`.
 
 ## 2026-12-02 - FDE-ONBOARD-ARM-01: an armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces
 

@@ -135,6 +135,7 @@ from dms_executor.db_connector import (
     UnknownSourceTable,
     ingest_source_database,
     list_source_keys,
+    tls_mode,
 )
 from dms_executor.demo_ask import (
     answer_demo_question,
@@ -3240,6 +3241,7 @@ __all__ = [
     "SourceConfig",
     "SourceConnectionError",
     "UnknownSourceTable",
+    "tls_mode",
     "ingest_csv_bytes",
     "ingest_source_database",
     "verify_source_links",

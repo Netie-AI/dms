@@ -21,6 +21,7 @@ from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any
 
+from dms_core.ov_chat import JSON_REPLY_BUDGET, output_budget
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp, parse_one
 
@@ -30,12 +31,12 @@ QUALIFIER_AI_ENV = "DMS_QUALIFIER_AI"
 #: OV-ROLES-01: one of OpenVault's ROUTE_ROLES. ``sql_verify`` was refused with 422.
 ROLE_ALIAS = "reason"
 SCHEMA_NAME = "QualifierVerifyReply"
-#: JUDGE-TOKENS-01 (#647). The judge's output budget, named in the body. With
-#: none named, OpenVault reserves its default of 1024 output tokens. A reasoning
-#: model on the ``reason`` role spends most of that before the reply, and live
-#: F4/W1 came back ``finish_reason: length`` at 1,133 and 1,336 characters.
-#: OpenVault still lowers this to its own ceiling. Billing is by tokens used.
-JUDGE_MAX_TOKENS = 4096
+#: JUDGE-TOKENS-01 (#647). The judge's output budget, bound around its call with
+#: ``output_budget`` (F-TBD-89). With none, OpenVault reserves its default of
+#: 1024 output tokens, a reasoning model spends most of that before the reply,
+#: and live F4/W1 came back ``finish_reason: length``. OpenVault still lowers
+#: this to its own ceiling. Billing is by tokens used.
+JUDGE_MAX_TOKENS = JSON_REPLY_BUDGET
 NOTE_KINDS = frozenset({"named_filter", "time_filter", "time_grain", "rank_window"})
 _PROBE_LIMIT = 5
 _FENCE = "```"
@@ -334,7 +335,6 @@ def request_body(
             },
         ],
         "schema": SCHEMA_NAME,
-        "max_tokens": JUDGE_MAX_TOKENS,
         "response_format": {
             "type": "json_schema",
             "json_schema": {
@@ -387,7 +387,8 @@ def review_candidate(
             notes=notes,
             facts=judge_facts(asked, sql),
         )
-        payload = fn(body) if fn is not None else default_transport(body)
+        with output_budget(JUDGE_MAX_TOKENS):
+            payload = fn(body) if fn is not None else default_transport(body)
         parsed = parse_qualifier_reply(payload)
         if parsed.get("code") == JUDGE_UNPARSEABLE:
             _record_unparseable(payload, str(parsed.get("why") or ""))
@@ -539,12 +540,19 @@ def endpoint_url() -> str:
     return base + CHAT_PATH
 
 
-def default_transport(body: dict[str, Any]) -> Any:
+def default_transport(
+    body: dict[str, Any],
+    *,
+    upstream_s: float = UPSTREAM_S,
+    deadline: float | None = None,
+) -> Any:
     """POST the body through ``dms_core.ov_chat``. No ``ov_`` key raises first.
 
     402 and 429 are terminal here: OpenVault already walked its ladder, and
     the helper has already waited out any Retry-After that fit the ask.
-    A busy OpenVault is ``ov_busy`` with its retry seconds.
+    A busy OpenVault is ``ov_busy`` with its retry seconds. ``upstream_s`` and
+    ``deadline`` (monotonic, the end of the queue wait) let a caller fit the
+    call inside its own deadline; the defaults are the judge's.
     """
     from dms_core.ov_chat import CODE_UNREADABLE, Egress, OvCallError, Sends, post_chat
 
@@ -561,7 +569,8 @@ def default_transport(body: dict[str, Any]) -> Any:
                 role=str(body.get("role") or ROLE_ALIAS),
                 sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.ROWS}),
             ),
-            upstream_s=UPSTREAM_S,
+            upstream_s=upstream_s,
+            deadline=deadline,
             api_key=key,
             url=url,
         )

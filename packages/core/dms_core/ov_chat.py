@@ -105,6 +105,11 @@ _DEADLINE: ContextVar[float | None] = ContextVar("dms_ov_chat_deadline", default
 #: (A2, A1, lane G, 2026-12-02).
 _OUTPUT_BUDGET: ContextVar[int | None] = ContextVar("dms_ov_output_budget", default=None)
 MAX_OUTPUT_BUDGET = 32000
+#: F-TBD-89: the output budget a reasoning-role call that answers in JSON asks for
+#: (judge, loop_call, join repair, compile honour, shape check). Under OpenVault's
+#: 1024 default a reasoning model spends most of it before the reply, and the
+#: JSON comes back cut (F4/W1 judge_unparseable, finish_reason=length).
+JSON_REPLY_BUDGET = 4096
 #: The wait between busy retries. A module name so a test can record it
 #: without patching ``time.sleep`` for the whole process.
 _sleep = time.sleep
