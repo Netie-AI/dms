@@ -126,6 +126,21 @@ def wilson(k: int, n: int, z: float = 1.96) -> tuple[float, float] | None:
     return max(0.0, center - margin), min(1.0, center + margin)
 
 
+def format_count_ci(k: int, n: int, *, places: int = 1) -> str:
+    """``43/60, 95% CI 59.2-81.4`` as percents. Display never rounds up."""
+    interval = wilson(k, n)
+    if interval is None:
+        return f"{k}/{n}, 95% CI n/a"
+    quantum = Decimal(1).scaleb(-places)
+    lo = (Decimal(str(interval[0])) * 100).quantize(quantum, rounding=ROUND_DOWN)
+    hi = (Decimal(str(interval[1])) * 100).quantize(quantum, rounding=ROUND_DOWN)
+    if lo < 0:
+        lo = Decimal(0)
+    if hi < 0:
+        hi = Decimal(0)
+    return f"{k}/{n}, 95% CI {format(lo, 'f')}-{format(hi, 'f')}"
+
+
 def bootstrap_diff(
     left: Sequence[int],
     right: Sequence[int],

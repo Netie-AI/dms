@@ -42,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
     _add_score_args(bakeoff)
     bakeoff.add_argument("--shop", type=int, default=0)
     bakeoff.add_argument("--role", default="claude")
+    bakeoff.add_argument("--max-wrong", type=int, default=5)
+    bakeoff.add_argument("--repeats", type=int, default=1)
     args = parser.parse_args(argv)
     if args.cmd == "self-check":
         from evals.heldout.check import self_check
@@ -142,6 +144,8 @@ def _run_bakeoff(args: argparse.Namespace) -> int:
                 args.dest,
                 stop_on_fail=args.stop_on_fail,
                 role=args.role,
+                max_wrong=args.max_wrong,
+                repeats=args.repeats,
             )
         return score_live_bakeoff(
             questions,
@@ -154,6 +158,8 @@ def _run_bakeoff(args: argparse.Namespace) -> int:
             post_json,
             stop_on_fail=args.stop_on_fail,
             role=args.role,
+            max_wrong=args.max_wrong,
+            repeats=args.repeats,
         )
     except FreezeError as exc:
         print(f"FAIL: {exc.code}")

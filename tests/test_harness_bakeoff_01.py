@@ -22,6 +22,8 @@ from evals.heldout.bakeoff import (  # noqa: E402
 )
 from evals.heldout.engine import post_json  # noqa: E402
 from evals.heldout.frozen import file_sha256, load_frozen  # noqa: E402
+from evals.heldout.rca import STAGES  # noqa: E402
+from evals.heldout.report import format_count_ci  # noqa: E402
 
 
 def _sha(path: Path) -> str:
@@ -78,10 +80,16 @@ def test_stub_bakeoff_writes_rca_and_keeps_wrong(
         assert stats["counted_correct"] + stats["wrong"] + stats["abstain"] == stats["n"]
     text = (dest / "bakeoff.txt").read_text(encoding="utf-8")
     assert "q01" in text
+    assert f"correct {format_count_ci(4, 5)}" in text
+    assert f"wrong {format_count_ci(1, 5)}" in text
+    assert "rca_by_stage" in text
+    for name in STAGES:
+        assert f"{name} n=" in text
     assert (dest / "rca" / "plain" / "q01.md").is_file()
     jsonl = (dest / "rca.jsonl").read_text(encoding="utf-8")
     assert '"label": "wrong"' in jsonl
-    assert "judge" in jsonl
+    assert "self-check" in jsonl
+    assert "judge" not in jsonl
 
 
 def test_stop_on_fail_halts_that_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -237,11 +245,160 @@ def test_shop60_stub_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     )
     assert code == 0
     report = json.loads((dest / "bakeoff.json").read_text(encoding="utf-8"))
+    text = (dest / "bakeoff.txt").read_text(encoding="utf-8")
     for arm in HARNESS_ARMS:
         stats = report["arms"][arm]
         assert stats["n"] == 60
         assert stats["wrong"] == 0
         assert stats["counted_correct"] == 60
+        assert stats["correct_range"] == format_count_ci(60, 60)
+        assert stats["wrong_range"] == format_count_ci(0, 60)
+    assert "correct 60/60, 95% CI 93.9-99.9" in text
+    assert "wrong 0/60, 95% CI 0.0-6.0" in text
+
+
+def test_wilson_known_values_never_round_up() -> None:
+    known = {
+        (43, 60): "43/60, 95% CI 59.2-81.4",
+        (0, 60): "0/60, 95% CI 0.0-6.0",
+        (60, 60): "60/60, 95% CI 93.9-99.9",
+        (1, 5): "1/5, 95% CI 3.6-62.4",
+        (4, 5): "4/5, 95% CI 37.5-96.3",
+    }
+    for (k, n), want in known.items():
+        got = format_count_ci(k, n)
+        assert got == want
+        lo = float(got.split("CI ")[1].split("-")[0])
+        hi = float(got.split("-")[1])
+        from evals.heldout.report import wilson
+
+        bounds = wilson(k, n)
+        assert bounds is not None
+        assert lo <= bounds[0] * 100 + 1e-9
+        assert hi <= bounds[1] * 100 + 1e-9
+
+
+def test_max_wrong_aborts_and_keeps_rca(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("paid call")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    paths = build_shop(tmp_path, 5)
+    items = load_frozen(
+        paths["questions"],
+        _sha(paths["questions"]),
+        paths["reference"],
+        _sha(paths["reference"]),
+        paths["db_root"],
+    )
+    stub = tmp_path / "stub.json"
+    stub.write_text(
+        json.dumps(
+            stub_replies(items, plant_wrong=("q01", "q02", "q03")),
+            ensure_ascii=True,
+        ),
+        encoding="utf-8",
+    )
+    dest = tmp_path / "out"
+    code = main(
+        [
+            "bakeoff",
+            "--questions",
+            str(paths["questions"]),
+            "--questions-sha256",
+            _sha(paths["questions"]),
+            "--reference",
+            str(paths["reference"]),
+            "--reference-sha256",
+            _sha(paths["reference"]),
+            "--db-root",
+            str(paths["db_root"]),
+            "--dest",
+            str(dest),
+            "--stub",
+            str(stub),
+            "--max-wrong",
+            "1",
+        ]
+    )
+    assert code == 1
+    report = json.loads((dest / "bakeoff.json").read_text(encoding="utf-8"))
+    assert report["aborted_max_wrong"] is True
+    text = (dest / "bakeoff.txt").read_text(encoding="utf-8")
+    assert "aborted max-wrong=1" in text
+    assert "rca_by_stage" in text
+    for name in STAGES:
+        assert f"{name} n=" in text
+    for arm in HARNESS_ARMS:
+        stats = report["arms"][arm]
+        assert stats["n"] == 1
+        assert stats["wrong"] == 1
+        assert stats["aborted_max_wrong"] is True
+        assert (dest / "rca" / arm / "q01.md").is_file()
+        assert not (dest / "rca" / arm / "q02.md").is_file()
+    jsonl = (dest / "rca.jsonl").read_text(encoding="utf-8")
+    assert "q01" in jsonl
+    assert "q02" not in jsonl
+    assert "self-check" in jsonl
+
+
+def test_repeats_report_pass_at_k(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("paid call")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    paths = build_shop(tmp_path, 5)
+    items = load_frozen(
+        paths["questions"],
+        _sha(paths["questions"]),
+        paths["reference"],
+        _sha(paths["reference"]),
+        paths["db_root"],
+    )
+    stub = tmp_path / "stub.json"
+    stub.write_text(
+        json.dumps(stub_replies(items, plant_wrong="q01"), ensure_ascii=True),
+        encoding="utf-8",
+    )
+    dest = tmp_path / "out"
+    code = main(
+        [
+            "bakeoff",
+            "--questions",
+            str(paths["questions"]),
+            "--questions-sha256",
+            _sha(paths["questions"]),
+            "--reference",
+            str(paths["reference"]),
+            "--reference-sha256",
+            _sha(paths["reference"]),
+            "--db-root",
+            str(paths["db_root"]),
+            "--dest",
+            str(dest),
+            "--stub",
+            str(stub),
+            "--repeats",
+            "2",
+            "--max-wrong",
+            "0",
+        ]
+    )
+    assert code == 0
+    report = json.loads((dest / "bakeoff.json").read_text(encoding="utf-8"))
+    text = (dest / "bakeoff.txt").read_text(encoding="utf-8")
+    for arm in HARNESS_ARMS:
+        stats = report["arms"][arm]
+        assert stats["n"] == 5
+        assert stats["wrong"] == 1
+        assert stats["pass_at_k"] == 4
+        assert stats["k"] == 2
+        assert stats["pass_at_k_range"] == format_count_ci(4, 5)
+    assert "pass@2 4/5, 95% CI 37.5-96.3" in text
 
 
 def test_runtime_does_not_import_langgraph() -> None:

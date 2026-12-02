@@ -28,6 +28,7 @@ from evals.heldout.report import (
     RECOMMEND,
     bootstrap_diff,
     decide,
+    format_count_ci,
     improved,
     percentile_floor,
     render,
@@ -194,6 +195,17 @@ def _bakeoff_case() -> int:
     )
     from evals.heldout.frozen import file_sha256, load_frozen
     from evals.heldout.harness import stub_complete
+    from evals.heldout.rca import STAGES
+
+    known_ci = (
+        ((43, 60), "43/60, 95% CI 59.2-81.4"),
+        ((0, 60), "0/60, 95% CI 0.0-6.0"),
+        ((60, 60), "60/60, 95% CI 93.9-99.9"),
+        ((1, 5), "1/5, 95% CI 3.6-62.4"),
+    )
+    for (k, n), want in known_ci:
+        if format_count_ci(k, n) != want:
+            return _fail("wilson")
 
     def _boom(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("paid call")
@@ -241,11 +253,20 @@ def _bakeoff_case() -> int:
             jsonl = (dest / "rca.jsonl").read_text(encoding="utf-8")
             if "q01" not in jsonl or planted in jsonl:
                 return _fail("rca jsonl")
+            if "self-check" not in jsonl:
+                return _fail("rca stage")
+            if stats.get("correct_range") != format_count_ci(4, 5):
+                return _fail("range")
             text = render_bakeoff(report)
             if "plain" not in text or "langgraph" not in text or "dms" not in text:
                 return _fail("table")
             if "q01" not in text:
                 return _fail("diff")
+            if "rca_by_stage" not in text:
+                return _fail("stage groups")
+            for name in STAGES:
+                if f"{name} n=" not in text:
+                    return _fail("stage name")
             stopped = run_bakeoff(
                 items,
                 paths["db_root"],
@@ -256,6 +277,28 @@ def _bakeoff_case() -> int:
             )
             if stopped["arms"]["dms"]["n"] != 1:
                 return _fail("stop-on-fail")
+            abort_dest = root / "abort"
+            abort_dest.mkdir()
+            aborted = run_bakeoff(
+                items,
+                paths["db_root"],
+                {arm: stub_complete(canned, arm) for arm in HARNESS_ARMS},
+                role="claude",
+                stop_on_fail=False,
+                rca_dir=abort_dest,
+                max_wrong=1,
+            )
+            if not aborted.get("aborted_max_wrong"):
+                return _fail("max-wrong")
+            if aborted["arms"]["plain"]["n"] != 1 or aborted["arms"]["plain"]["wrong"] != 1:
+                return _fail("max-wrong n")
+            if not (abort_dest / "rca" / "plain" / "q01.md").is_file():
+                return _fail("max-wrong rca")
+            abort_text = render_bakeoff(aborted)
+            if "aborted max-wrong=1" not in abort_text:
+                return _fail("max-wrong table")
+            if "self-check n=" not in abort_text:
+                return _fail("max-wrong stages")
     finally:
         urllib.request.urlopen = orig  # type: ignore[method-assign]
     return 0

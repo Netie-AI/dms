@@ -29,10 +29,12 @@ from evals.heldout.harness import bind_stub_qid, live_complete, run_harness, stu
 from evals.heldout.rca import (
     FAIL_LABELS,
     classify_stage,
+    group_by_stage,
+    render_stage_groups,
     tally_stages,
     write_rca,
 )
-from evals.heldout.report import percentile_floor, show_ms
+from evals.heldout.report import format_count_ci, percentile_floor, show_ms
 
 Post = Callable[[str, dict[str, Any], dict[str, str]], tuple[int, Any]]
 _ONTOLOGY = (
@@ -224,8 +226,11 @@ def _shop_specs() -> list[tuple[str, str, str, str]]:
 
 
 def stub_replies(
-    items: Sequence[Mapping[str, Any]], *, plant_wrong: str | None = None
+    items: Sequence[Mapping[str, Any]],
+    *,
+    plant_wrong: str | Sequence[str] | None = None,
 ) -> dict[str, Any]:
+    planted = {plant_wrong} if isinstance(plant_wrong, str) else set(plant_wrong or [])
     canned: dict[str, Any] = {arm: {} for arm in HARNESS_ARMS}
     for item in items:
         qid = str(item.get("id"))
@@ -233,7 +238,7 @@ def stub_replies(
         gold = str(item.get("reference_sql") or "")
         if expect == "policy_refusal":
             row: dict[str, Any] = {"sql": "", "decision": "refusal", "est_cost_usd": 0.001}
-        elif plant_wrong == qid:
+        elif qid in planted:
             row = {"sql": "SELECT 0", "decision": "answer", "est_cost_usd": 0.001}
         else:
             row = {"sql": gold, "decision": "answer", "est_cost_usd": 0.001}
@@ -271,6 +276,8 @@ def _score_item(
         "exec_error": result.get("exec_error") or "",
         "repair_used": bool(result.get("repair_used")),
         "rows_match": match,
+        "plan": result.get("plan") or "",
+        "plan_step": bool(result.get("plan_step")),
     }
     stage = classify_stage(trace, label) if label in FAIL_LABELS else ""
     return {
@@ -309,40 +316,71 @@ def run_arm(
     *,
     stop_on_fail: bool,
     rca_dir: Path | None,
-) -> tuple[list[dict[str, Any]], list[tuple[str, float | None]]]:
+    max_wrong: int = 5,
+    repeats: int = 1,
+) -> tuple[list[dict[str, Any]], list[tuple[str, float | None]], dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     parts: list[tuple[str, float | None]] = []
+    pass_flags: list[int] = []
+    wrongs = 0
+    aborted = False
+    attempts = max(1, int(repeats or 1))
     for item in items:
-        bind_stub_qid(complete, str(item.get("id")))
-        schema = _schema(db_root, item)
-        result = run_harness(arm, item, schema, complete, db_root, role)
-        scored = _score_item(arm, item, result)
-        scored["cost"] = _arm_cost(scored)
-        parts.extend(scored["parts"])
-        public = {
-            "id": scored["id"],
-            "arm": arm,
-            "label": scored["label"],
-            "stage": scored["stage"],
-            "cost": scored["cost"],
-            "ms": scored["ms"],
-        }
-        rows.append(public)
-        if scored["label"] in FAIL_LABELS and rca_dir is not None:
-            write_rca(
-                rca_dir,
-                arm=arm,
-                qid=str(item.get("id")),
-                label=str(scored["label"]),
-                stage=str(scored["stage"] or classify_stage(scored["trace"], scored["label"])),
-                sql=str(scored["sql"] or ""),
-                rows=scored.get("rows"),
-                expected=scored.get("expected"),
-                exec_error=str(scored.get("exec_error") or ""),
-            )
-        if stop_on_fail and scored["label"] in FAIL_LABELS:
+        passed = False
+        for attempt in range(attempts):
+            bind_stub_qid(complete, str(item.get("id")))
+            schema = _schema(db_root, item)
+            result = run_harness(arm, item, schema, complete, db_root, role)
+            scored = _score_item(arm, item, result)
+            scored["cost"] = _arm_cost(scored)
+            parts.extend(scored["parts"])
+            qid = str(item.get("id"))
+            public = {
+                "id": qid if attempts == 1 else f"{qid}#{attempt + 1}",
+                "qid": qid,
+                "attempt": attempt + 1,
+                "arm": arm,
+                "label": scored["label"],
+                "stage": scored["stage"],
+                "cost": scored["cost"],
+                "ms": scored["ms"],
+            }
+            if attempt == 0:
+                rows.append(public)
+            if scored["label"] in {"correct", "policy_refusal"}:
+                passed = True
+            if scored["label"] in FAIL_LABELS and rca_dir is not None:
+                write_rca(
+                    rca_dir,
+                    arm=arm,
+                    qid=qid if attempts == 1 else f"{qid}#{attempt + 1}",
+                    label=str(scored["label"]),
+                    stage=str(
+                        scored["stage"]
+                        or classify_stage(scored["trace"], scored["label"])
+                    ),
+                    sql=str(scored["sql"] or ""),
+                    rows=scored.get("rows"),
+                    expected=scored.get("expected"),
+                    exec_error=str(scored.get("exec_error") or ""),
+                )
+            if scored["label"] == "wrong":
+                wrongs += 1
+            if stop_on_fail and scored["label"] in FAIL_LABELS:
+                aborted = True
+                break
+            if max_wrong >= 1 and wrongs >= max_wrong:
+                aborted = True
+                break
+        pass_flags.append(int(passed))
+        if aborted:
             break
-    return rows, parts
+    return rows, parts, {
+        "aborted_max_wrong": aborted and max_wrong >= 1 and wrongs >= max_wrong,
+        "pass_at_k": pass_flags,
+        "repeats": attempts,
+        "wrongs": wrongs,
+    }
 
 
 def run_bakeoff(
@@ -354,9 +392,14 @@ def run_bakeoff(
     stop_on_fail: bool,
     rca_dir: Path | None,
     arms: Sequence[str] = HARNESS_ARMS,
+    max_wrong: int = 5,
+    repeats: int = 1,
 ) -> dict[str, Any]:
     """One thread per harness. Each arm is one-by-one."""
-    found: dict[str, tuple[list[dict[str, Any]], list[tuple[str, float | None]]]] = {}
+    found: dict[
+        str,
+        tuple[list[dict[str, Any]], list[tuple[str, float | None]], dict[str, Any]],
+    ] = {}
     with ThreadPoolExecutor(max_workers=len(arms)) as pool:
         futures = {
             pool.submit(
@@ -368,6 +411,8 @@ def run_bakeoff(
                 role,
                 stop_on_fail=stop_on_fail,
                 rca_dir=rca_dir,
+                max_wrong=max_wrong,
+                repeats=repeats,
             ): arm
             for arm in arms
         }
@@ -376,15 +421,30 @@ def run_bakeoff(
     arm_stats: dict[str, Any] = {}
     costs: dict[str, dict[str, str]] = {}
     public: list[dict[str, Any]] = []
-    latencies: dict[str, list[float]] = {}
+    aborted = False
     for arm in arms:
-        rows, parts = found[arm]
-        arm_stats[arm] = _tally([str(row["label"]) for row in rows])
-        arm_stats[arm]["abstain"] = _abstain_count(arm_stats[arm])
+        rows, parts, meta = found[arm]
+        stats = _tally([str(row["label"]) for row in rows])
+        stats["abstain"] = _abstain_count(stats)
+        n = int(stats["n"])
+        stats["correct_range"] = format_count_ci(int(stats["counted_correct"]), n)
+        stats["wrong_range"] = format_count_ci(int(stats["wrong"]), n)
+        stats["abstain_range"] = format_count_ci(int(stats["abstain"]), n)
+        flags = list(meta.get("pass_at_k") or [])
+        k = int(meta.get("repeats") or 1)
+        if k > 1:
+            hits = sum(flags)
+            stats["pass_at_k"] = hits
+            stats["pass_at_k_n"] = len(flags)
+            stats["pass_at_k_range"] = format_count_ci(hits, len(flags))
+            stats["k"] = k
         ms_values = [float(row["ms"]) for row in rows if isinstance(row.get("ms"), (int, float))]
-        latencies[arm] = ms_values
-        arm_stats[arm]["p50_ms"] = show_ms(percentile_floor(ms_values, 50))
-        arm_stats[arm]["p95_ms"] = show_ms(percentile_floor(ms_values, 95))
+        stats["p50_ms"] = show_ms(percentile_floor(ms_values, 50))
+        stats["p95_ms"] = show_ms(percentile_floor(ms_values, 95))
+        stats["aborted_max_wrong"] = bool(meta.get("aborted_max_wrong"))
+        if stats["aborted_max_wrong"]:
+            aborted = True
+        arm_stats[arm] = stats
         costs[arm] = cost_run(parts)
         public.extend(rows)
     rca_rows: list[dict[str, Any]] = []
@@ -396,13 +456,18 @@ def run_bakeoff(
                 for line in jsonl.read_text(encoding="utf-8").splitlines()
                 if line.strip()
             ]
+    grouped = group_by_stage(rca_rows)
     return {
         "arms": arm_stats,
         "cost_by_arm": costs,
         "rows": public,
         "role": role,
         "stages": tally_stages(rca_rows),
+        "rca_by_stage": grouped,
         "rca_n": len(rca_rows),
+        "aborted_max_wrong": aborted,
+        "max_wrong": max_wrong,
+        "repeats": max(1, int(repeats or 1)),
     }
 
 
@@ -417,6 +482,15 @@ def render_bakeoff(report: Mapping[str, Any]) -> str:
             f"{stats.get('abstain')} {stats.get('n')} {spent.get('total')} "
             f"{stats.get('p50_ms')} {stats.get('p95_ms')}"
         )
+        lines.append(f"{arm} correct {stats.get('correct_range')}")
+        lines.append(f"{arm} wrong {stats.get('wrong_range')}")
+        lines.append(f"{arm} abstain {stats.get('abstain_range')}")
+        if stats.get("pass_at_k_range"):
+            lines.append(
+                f"{arm} pass@{stats.get('k')} {stats.get('pass_at_k_range')}"
+            )
+        if stats.get("aborted_max_wrong"):
+            lines.append(f"{arm} aborted max-wrong={report.get('max_wrong')}")
     for arm, spent in (report.get("cost_by_arm") or {}).items():
         lines.append(
             f"cost_run {arm} serving={spent.get('serving')} "
@@ -430,10 +504,9 @@ def render_bakeoff(report: Mapping[str, Any]) -> str:
     for qid, labels in by_id.items():
         cells = [labels.get(arm, "-") for arm in (report.get("arms") or {})]
         lines.append(qid + " " + " ".join(cells))
-    stages = report.get("stages") or {}
-    if any(stages.values()):
-        parts = [f"{name}={stages[name]}" for name in stages if stages[name]]
-        lines.append("rca_stages " + " ".join(parts))
+    grouped = report.get("rca_by_stage") or {}
+    if grouped:
+        lines.extend(render_stage_groups(grouped))
     return "\n".join(lines)
 
 
@@ -448,6 +521,8 @@ def score_stub_bakeoff(
     *,
     stop_on_fail: bool = False,
     role: str = "claude",
+    max_wrong: int = 5,
+    repeats: int = 1,
 ) -> int:
     items = load_frozen(questions_path, questions_sha, reference_path, reference_sha, db_root)
     canned = json.loads(stub_path.read_text(encoding="utf-8"))
@@ -460,6 +535,8 @@ def score_stub_bakeoff(
         role=role,
         stop_on_fail=stop_on_fail,
         rca_dir=dest,
+        max_wrong=max_wrong,
+        repeats=repeats,
     )
     (dest / "bakeoff.json").write_text(
         json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2),
@@ -473,7 +550,7 @@ def score_stub_bakeoff(
     text = text + "\n" + render_frozen(frozen_like)
     (dest / "bakeoff.txt").write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0
+    return 1 if report.get("aborted_max_wrong") else 0
 
 
 def score_live_bakeoff(
@@ -488,6 +565,8 @@ def score_live_bakeoff(
     *,
     stop_on_fail: bool = False,
     role: str = "claude",
+    max_wrong: int = 5,
+    repeats: int = 1,
 ) -> int:
     missing = missing_bakeoff_secrets(env)
     if missing:
@@ -504,6 +583,8 @@ def score_live_bakeoff(
         role=role,
         stop_on_fail=stop_on_fail,
         rca_dir=dest,
+        max_wrong=max_wrong,
+        repeats=repeats,
     )
     (dest / "bakeoff.json").write_text(
         json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2),
@@ -512,4 +593,4 @@ def score_live_bakeoff(
     text = render_bakeoff(report)
     (dest / "bakeoff.txt").write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0
+    return 1 if report.get("aborted_max_wrong") else 0
