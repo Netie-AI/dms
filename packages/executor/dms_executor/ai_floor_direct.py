@@ -367,6 +367,8 @@ def _prompt(
         f"user's question from the database below. "
         "Let the database do every count, sum, average and grouping. Use only "
         "tables and columns that exist below. "
+        "The SELECT list is exactly the columns the question asks to see, "
+        "and no other column. "
         "Reply with exactly one SQL query in a ```sql block and nothing else. "
         "Only when no SQL can answer it, reply with one line instead: "
         "CANNOT: <reason> if the question asks to change data or the database "

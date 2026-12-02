@@ -1256,13 +1256,11 @@ class _JoinRule:
     multiplied by ``COUNT(*)`` takes the same checks as any other join. SQL
     reading two or more base tables must be ONE flat SELECT over base tables:
 
-    * no set operation and no CTE, except a single-use CTE whose body is
-      already an allowed derived table (``SELECT * FROM t`` or
-      ``SELECT k, AGG GROUP BY k`` with no filter). That CTE is rewritten to
-      the subquery before this check. A use counts only as an unqualified
-      name: ``bronze.t`` is the physical table, not a CTE named ``t``. A CTE
-      used twice, a filter, a window, or a join inside stays and refuses
-      ``cte_over_join``. No subquery
+    * no set operation. A read-only CTE whose tables and columns are granted
+      is inlined first, including a filter, a window, and a second use. A
+      use is an unqualified name: ``bronze.t`` is the physical table, not a
+      CTE named ``t``. An ungranted object refuses ``ungranted``. A write
+      refuses ``destructive``. No subquery
       outside the top-level WHERE conjuncts; a derived table in FROM only as
       one of two shapes over ONE
       base table with no filter, join, DISTINCT, LIMIT or sample inside:
@@ -1491,8 +1489,6 @@ class _JoinRule:
             raise _Refuse("rowset_reconfirm")
         if not isinstance(root_expr, exp.Select) or root_expr.find(*_SET_OPS):
             raise _Refuse("set_operation")
-        if root_expr.find(exp.With):
-            raise _Refuse("cte_over_join")
         root = self.scope_of.get(id(root_expr))
         if root is None:
             raise _Refuse("scope")
@@ -1502,7 +1498,14 @@ class _JoinRule:
             if not isinstance(src, exp.Table):
                 if not isinstance(src, Scope):
                     raise _Refuse("derived_table_over_join")
-                self.derived[alias] = _derived_shape(src, self.columns_of)
+                parent = src.expression.parent
+                expanded = isinstance(parent, exp.Subquery) and getattr(
+                    parent, "_dms_cte_expanded", False
+                )
+                if expanded:
+                    self.derived[alias] = _expanded_cte_shape(src, self.columns_of)
+                else:
+                    self.derived[alias] = _derived_shape(src, self.columns_of)
         order = {a: i for i, a in enumerate(own)}
 
         left_joined: set[str] = set()
@@ -1744,76 +1747,126 @@ def _under_cte_body(node: exp.Expression, ctes: Sequence[exp.Expression]) -> boo
     return False
 
 
-def _safe_cte_body(body: exp.Expression, earlier: set[str]) -> bool:
-    """True when ``body`` is a derived shape ``_derived_shape`` already allows."""
-    if not isinstance(body, exp.Select) or body.find(*_SET_OPS):
-        return False
-    if {k for k, v in body.args.items() if v} - {"expressions", "from", "group"}:
-        return False
-    source = body.args.get("from")
-    table = source.this if source is not None else None
-    if (
-        not isinstance(table, exp.Table)
-        or not isinstance(table.this, exp.Identifier)
-        or table.name.lower() in earlier
-        or {k for k, v in table.args.items() if v} - _TABLE_ARGS
-    ):
-        return False
-    if "group" not in {k for k, v in body.args.items() if v}:
-        exprs = list(body.expressions)
-        star = len(exprs) == 1 and isinstance(exprs[0], exp.Star)
-        return star and not any(exprs[0].args.values())
-    group = body.args["group"]
-    if {k for k, v in group.args.items() if v} != {"expressions"}:
-        return False
-    return bool(group.expressions) and all(isinstance(g, exp.Column) for g in group.expressions)
+_WRITE_NODES = (
+    exp.Insert,
+    exp.Update,
+    exp.Delete,
+    exp.Drop,
+    exp.Create,
+    exp.Alter,
+    exp.Command,
+)
 
 
-def _inline_allowed_cte(root: exp.Expression) -> exp.Expression:
-    """Turn a single-use allowed CTE into the subquery the allowlist already reads.
+def _cte_block(root: exp.Expression, columns_of: Mapping[str, set[str]]) -> str | None:
+    """``destructive`` or ``ungranted`` when a CTE is not a granted read.
 
-    Anything else is returned unchanged, so ``check`` still refuses
-    ``cte_over_join``. A CTE joined to itself is two uses and is not rewritten.
-    A qualified table is never a use of a CTE with the same short name.
+    A filter, a window, and a second use are not a block. A qualified table
+    is never a CTE, so its name can match a CTE alias and stay the table.
     """
+    if root.find(*_WRITE_NODES) is not None:
+        return "destructive"
     with_ = root.args.get("with")
-    recursive = isinstance(with_, exp.With) and with_.args.get("recursive")
-    if not isinstance(root, exp.Select) or not isinstance(with_, exp.With) or recursive:
+    if not isinstance(with_, exp.With):
+        return None
+    ctes = [c for c in (with_.expressions or []) if isinstance(c, exp.CTE)]
+    names = {n for n in (_cte_name(c) for c in ctes) if n}
+    aliases: dict[str, str] = {}
+    cte_aliases: set[str] = set(names)
+    for table in root.find_all(exp.Table):
+        if _unqualified_cte_ref(table, names):
+            cte_aliases.add(str(table.alias_or_name or table.name).lower())
+            continue
+        label = _source_label(table)
+        if not label or label not in columns_of:
+            return "ungranted"
+        aliases[str(table.alias_or_name or table.name).lower()] = label
+    for col in root.find_all(exp.Column):
+        qual = str(col.table or "").lower()
+        if not qual or qual in cte_aliases:
+            continue
+        label = aliases.get(qual)
+        if label is None or col.name.lower() not in columns_of[label]:
+            return "ungranted"
+    return None
+
+
+def _expanded_cte_shape(src: Scope, columns_of: Mapping[str, set[str]]) -> _Derived:
+    """A granted CTE body, read as its base table. A filter or window stays.
+
+    The shape check ignores WHERE and QUALIFY, which a CTE is allowed to
+    carry. A window that is not the grouped shape is the base table plus
+    the window's output name.
+    """
+    select = src.expression
+    if not isinstance(select, exp.Select) or len(src.sources) != 1:
+        raise _Refuse("derived_table_over_join")
+    table = next(iter(src.sources.values()))
+    if isinstance(table, Scope):
+        return _expanded_cte_shape(table, columns_of)
+    saved_where = select.args.get("where")
+    saved_qualify = select.args.get("qualify")
+    select.set("where", None)
+    select.set("qualify", None)
+    try:
+        return _derived_shape(src, columns_of)
+    except _Refuse:
+        base = _source_label(table) if isinstance(table, exp.Table) else None
+        if not base or base not in columns_of:
+            raise _Refuse("ungranted")
+        outputs = set(columns_of[base])
+        for proj in select.expressions:
+            if not isinstance(proj, exp.Star):
+                outputs.add(str(proj.alias_or_name).lower())
+        return _Derived("whole", base, outputs, {})
+    finally:
+        select.set("where", saved_where)
+        select.set("qualify", saved_qualify)
+
+
+def _expand_granted_ctes(
+    root: exp.Expression, columns_of: Mapping[str, set[str]]
+) -> exp.Expression:
+    """Inline a granted read-only CTE. Leave a recursive CTE for the set-op check.
+
+    The subquery is marked so the join rule reads it as its base table, filter
+    and window included. A CTE used twice is inlined twice. A qualified table
+    that only shares the CTE's short name is not a use.
+    """
+    if root.find(*_WRITE_NODES) is not None:
+        root._dms_cte_block = "destructive"  # type: ignore[attr-defined]
+        return root
+    with_ = root.args.get("with")
+    if not isinstance(root, exp.Select) or not isinstance(with_, exp.With):
+        return root
+    if with_.args.get("recursive"):
+        return root
+    block = _cte_block(root, columns_of)
+    if block:
+        root._dms_cte_block = block  # type: ignore[attr-defined]
         return root
     ctes = [c for c in (with_.expressions or []) if isinstance(c, exp.CTE)]
     if not ctes or len(ctes) != len(list(with_.expressions or [])):
+        root._dms_cte_block = "ungranted"  # type: ignore[attr-defined]
         return root
-    earlier: set[str] = set()
-    for cte in ctes:
-        name = _cte_name(cte)
-        if not name or name in earlier or not _safe_cte_body(cte.this, earlier):
-            return root
-        earlier.add(name)
-    uses = {name: 0 for name in earlier}
-    for table in root.find_all(exp.Table):
-        if _under_cte_body(table, ctes):
-            continue
-        if _unqualified_cte_ref(table, set(uses)):
-            uses[table.name.lower()] += 1
-    if any(n != 1 for n in uses.values()):
+    if any(not isinstance(c.this, exp.Select) for c in ctes):
+        root._dms_cte_block = "destructive"  # type: ignore[attr-defined]
         return root
     copied = root.copy()
-    with_copy = copied.args["with"]
-    ctes_copy = list(with_copy.expressions)
-    for cte in ctes_copy:
+    pending = list(copied.args["with"].expressions)
+    for cte in pending:
         name = _cte_name(cte)
         for table in list(copied.find_all(exp.Table)):
-            if _under_cte_body(table, ctes_copy):
+            if _under_cte_body(table, [cte]):
                 continue
             if not _unqualified_cte_ref(table, {name}):
                 continue
-            table.replace(
-                exp.Subquery(
-                    this=cte.this.copy(),
-                    alias=exp.TableAlias(this=exp.to_identifier(table.alias_or_name or name)),
-                )
+            sub = exp.Subquery(
+                this=cte.this.copy(),
+                alias=exp.TableAlias(this=exp.to_identifier(table.alias_or_name or name)),
             )
-            break
+            sub._dms_cte_expanded = True  # type: ignore[attr-defined]
+            table.replace(sub)
     copied.set("with", None)
     return copied
 
@@ -1842,7 +1895,20 @@ def unverified_join_reason(
             return f"{REASON_UNVERIFIED_JOIN}:parse"
     if len(roots) != 1:
         return f"{REASON_UNVERIFIED_JOIN}:statements"
-    root = _inline_allowed_cte(roots[0])
+    original = roots[0]
+    if original.find(*_WRITE_NODES) is not None:
+        return f"{REASON_UNVERIFIED_JOIN}:destructive"
+    blocked = _cte_block(original, columns_of)
+    if blocked:
+        return f"{REASON_UNVERIFIED_JOIN}:{blocked}"
+    # One granted table, read again from a scalar or a filter, is not a join.
+    # A CTE joined to a table, or to itself, goes through the join rule.
+    if _one_base_read(original):
+        return None
+    root = _expand_granted_ctes(original, columns_of)
+    blocked = getattr(root, "_dms_cte_block", None)
+    if blocked:
+        return f"{REASON_UNVERIFIED_JOIN}:{blocked}"
     try:
         scopes = traverse_scope(root)
     except Exception:  # noqa: BLE001

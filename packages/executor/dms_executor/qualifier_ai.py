@@ -64,7 +64,11 @@ _SYSTEM = (
     "If the SQL can be fixed without asking the user, verdict is not_honored "
     "and sql_fragment is the fix. That covers ties, sort order, NULLs, "
     "duplicates, units, and a wrong column or join. A column the question "
-    "did not ask for is a wrong column, and the fix drops it. Grouping by "
+    "did not ask for is a wrong column, and the fix drops it. "
+    "Set output_columns to the column names the question asks to see, "
+    "in that order. When every one of those names is already an output "
+    "of this SQL, the repair is a projection of only those columns, "
+    "not a failure. Grouping by "
     "only a key while omitting another column of that same table, when the "
     "question asks for each of that entity, is a wrong column, and the fix "
     "projects that column. When rows tie, the fix "
@@ -88,7 +92,7 @@ _SYSTEM = (
     "from the question's wording and the ontology, not from the data: when one "
     "does not fit the question, say unsure. "
     "Reply with one JSON object and nothing else. "
-    "Keys are requirements, suggested_question, and fixed_sql. "
+    "Keys are requirements, suggested_question, fixed_sql, and output_columns. "
     "Do not name a model or a provider."
 )
 _MODEL_KEYS = frozenset(
@@ -484,6 +488,7 @@ def parse_qualifier_reply(payload: Any) -> dict[str, Any]:
         # JUDGE-FIXED-SQL-01: the verifier's own corrected SQL. Not trusted:
         # it passes the structural checks and a second verdict before it runs.
         "fixed_sql": _text(data.get("fixed_sql")),
+        "output_columns": _output_columns(data.get("output_columns")),
     }
 
 
@@ -574,6 +579,48 @@ def default_transport(body: dict[str, Any]) -> Any:
         raise QualifierCallError(code, retry_after_s=exc.retry_after_s) from None
 
 
+def _output_columns(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    return [str(item).strip() for item in raw if str(item).strip()]
+
+
+def _project_output(sql: str, columns: Sequence[str]) -> str | None:
+    """The same query with only the asked output columns, when every one is present.
+
+    A missing asked name is not projected. The same columns in the same
+    order are not a change. Python does not read the question.
+    """
+    wanted = [str(name).strip() for name in columns if str(name).strip()]
+    if not wanted:
+        return None
+    try:
+        tree = parse_one(sql, read=SERVING_DIALECT)
+    except Exception:
+        return None
+    if not isinstance(tree, exp.Select):
+        return None
+    by_name: dict[str, exp.Expression] = {}
+    order: list[str] = []
+    for proj in tree.expressions:
+        if isinstance(proj, exp.Star):
+            return None
+        name = str(proj.alias_or_name or "").strip()
+        if not name:
+            return None
+        key = name.lower()
+        if key not in by_name:
+            by_name[key] = proj
+            order.append(key)
+    if any(name.lower() not in by_name for name in wanted):
+        return None
+    asked = [name.lower() for name in wanted]
+    if asked == order:
+        return None
+    tree.set("expressions", [by_name[name].copy() for name in asked])
+    return tree.sql(dialect=SERVING_DIALECT)
+
+
 def _decide(
     asked: str,
     sql: str,
@@ -595,6 +642,32 @@ def _decide(
     suggested = str(parsed.get("suggested_question") or "")
     kinds = {str(item.get("verdict") or "") for item in requirements}
     fixed = str(parsed.get("fixed_sql") or "").strip()
+    if allow_repair:
+        projected = _project_output(sql, parsed.get("output_columns") or [])
+        if projected and projected.strip() != sql.strip():
+            projected_block = _structural_reason(
+                projected,
+                asked=asked,
+                warehouse=warehouse,
+                grantable=grantable,
+                space_id=space_id,
+            )
+            if not projected_block:
+                return review_candidate(
+                    asked,
+                    projected,
+                    hint=hint,
+                    warehouse=warehouse,
+                    grantable=grantable,
+                    space_id=space_id,
+                    session_id=session_id,
+                    served_route=served_route,
+                    extra_notes=notes,
+                    transport=transport,
+                    repair=repair,
+                    allow_repair=False,
+                    repaired=True,
+                )
     if "not_honored" in kinds and allow_repair and (repair is not None or fixed):
         # JUDGE-FIXED-SQL-01: the verifier's corrected SQL first. It costs no
         # second generate call. The generator repair runs only when the

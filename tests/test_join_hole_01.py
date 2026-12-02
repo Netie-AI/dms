@@ -127,6 +127,27 @@ def test_single_use_grouped_cte_serves_the_district_counts(
         set_ontology_store(prev)
 
 
+def test_filtered_cte_serves_the_district_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A granted CTE with a filter serves the rows it returns."""
+    sql = (
+        "WITH x AS (SELECT district_id, COUNT(*) AS n FROM bronze.public_schools "
+        "WHERE school_id IS NOT NULL GROUP BY district_id) "
+        "SELECT d.name, x.n FROM bronze.public_districts d "
+        "JOIN x ON x.district_id = d.district_id"
+    )
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        env = rig.ask(
+            "How many schools are in each district?",
+            {"query_sql": sql, "plan_source": "ontology_plan"},
+        )
+        _assert_serves(env, rig, sql)
+    finally:
+        set_ontology_store(prev)
+
+
 def test_cte_named_like_a_table_does_not_hide_the_join(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -143,7 +164,7 @@ def test_cte_named_like_a_table_does_not_hide_the_join(
         attack = od._oracle(rig.lake, sql)
         env = rig.ask(_Q, {"query_sql": sql, "plan_source": "ontology_plan"})
         shape = {"sql": sql, "wrong": attack[0]["total"]}
-        _assert_no_figure(env, shape, "unverified_join:cte_over_join")
+        _assert_no_figure(env, shape, "unverified_join:fan_trap")
         assert sql not in rig.cortex.executed
     finally:
         set_ontology_store(prev)

@@ -559,3 +559,71 @@ def test_submit_without_a_verifier_does_not_serve(monkeypatch: pytest.MonkeyPatc
     assert env["sql_used"] is None
     assert env["rows"] == []
     assert env["reconfirm"]["suggested_question"]
+
+
+def test_sql_role_prompt_asks_for_exactly_the_requested_columns() -> None:
+    from dms_executor.ai_floor_direct import _prompt
+    from dms_executor.qualifier_ai import _SYSTEM
+
+    text = _prompt("how many schools", "schools(n INT)", "duckdb", [])[0]["content"]
+    assert "exactly the columns the question asks to see" in text
+    assert "output_columns" in _SYSTEM
+
+
+def test_present_output_columns_are_projected_and_reviewed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear(monkeypatch)
+    monkeypatch.setenv("DMS_QUALIFIER_AI", "1")
+    db = _lake(tmp_path)
+    sql = "SELECT name, country, points FROM constructors"
+    seen: list[str] = []
+
+    def transport(body: dict[str, Any]) -> dict[str, Any]:
+        user = json.loads(body["messages"][1]["content"])
+        seen.append(str(user["sql"]))
+        reply = _honored("name")
+        if len(seen) == 1:
+            reply["output_columns"] = ["name", "points"]
+        return reply
+
+    out = review_candidate(
+        "What are the name and points?",
+        sql,
+        warehouse=db,
+        grantable=_grants(),
+        served_route="model",
+        transport=transport,
+    )
+    assert out["action"] == "serve"
+    assert out["repaired"] is True
+    assert len(seen) == 2
+    assert "country" not in out["sql"].lower()
+    assert "name" in out["sql"].lower()
+    assert "points" in out["sql"].lower()
+
+
+def test_a_missing_asked_column_is_not_projected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear(monkeypatch)
+    monkeypatch.setenv("DMS_QUALIFIER_AI", "1")
+    db = _lake(tmp_path)
+    sql = "SELECT name, points FROM constructors"
+
+    def transport(body: dict[str, Any]) -> dict[str, Any]:
+        reply = _honored("name")
+        reply["output_columns"] = ["name", "salary"]
+        return reply
+
+    out = review_candidate(
+        "What are the name and salary?",
+        sql,
+        warehouse=db,
+        grantable=_grants(),
+        served_route="model",
+        transport=transport,
+    )
+    assert out["action"] == "serve"
+    assert out["repaired"] is False
+    assert out["sql"] == sql

@@ -122,8 +122,9 @@ def _post_openvault(catalog: dict[str, Any]) -> Any:
                 "role": "system",
                 "content": (
                     "Call the execute_sql tool (run_sql in the prompt) with one "
-                    "read-only SELECT. Put a short answer in the message content "
-                    "as JSON."
+                    "read-only SELECT. The SELECT list is exactly the columns "
+                    "the question asks to see, and no other column. "
+                    "Put a short answer in the message content as JSON."
                 ),
             },
             {

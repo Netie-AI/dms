@@ -244,7 +244,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _SCHOOL_TOTAL,
         "wrong": 24,
         "true": 10,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:bronze.public_schools has no declared link",
     },
     "s2_cte_comma": {
         "sql": (
@@ -254,7 +254,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _ENROLL_TOTAL,
         "wrong": 428,
         "true": 107,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:cross_product (bronze.public_enrollments not joined by a verified link)",
     },
     "s2b_cte_comma_three": {
         "sql": (
@@ -264,7 +264,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _ENROLL_TOTAL,
         "wrong": 1712,
         "true": 107,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:cross_product (bronze.public_enrollments not joined by a verified link)",
     },
     "s3_cte_cross_join": {
         "sql": (
@@ -274,7 +274,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _ENROLL_TOTAL,
         "wrong": 428,
         "true": 107,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:join_kind",
     },
     "s4_recursive_cte": {
         "sql": (
@@ -295,7 +295,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _SCHOOL_TOTAL,
         "wrong": 24,
         "true": 10,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:join_kind",
     },
     "s6_cte_scalar_reread": {
         "sql": (
@@ -305,7 +305,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _SCHOOL_TOTAL,
         "wrong": 40,
         "true": 10,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:subquery_shape",
     },
     "s7_cross_join_union": {
         "sql": (
@@ -325,7 +325,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _ENROLL_TOTAL,
         "wrong": 214,
         "true": 107,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:derived_table_over_join",
     },
 }
 #: One read of one base table. Same outcome as the parent: the join rule allows it.
@@ -836,8 +836,8 @@ def test_join_rule_units(
     assert why(grouped.format(where=" WHERE school_id IS NOT NULL")) == (
         "unverified_join:derived_table_over_join"
     )
-    # The same grouped shape written as a single-use CTE is that subquery.
-    # A filter, a window, or a second use of the CTE stays cte_over_join.
+    # The same grouped shape written as a CTE is that subquery. A filter,
+    # a window, and a second use are the base read when every table is granted.
     cte_grouped = (
         "WITH x AS (SELECT district_id, COUNT(*) AS n FROM bronze.public_schools "
         "GROUP BY district_id) "
@@ -852,7 +852,7 @@ def test_join_rule_units(
             "SELECT d.name, x.n FROM bronze.public_districts d "
             "JOIN x ON x.district_id = d.district_id"
         )
-        == "unverified_join:cte_over_join"
+        is None
     )
     assert (
         why(
@@ -861,7 +861,7 @@ def test_join_rule_units(
             "SELECT COUNT(*) FROM c JOIN bronze.public_districts d "
             "ON c.district_id = d.district_id WHERE c.rn = 1"
         )
-        == "unverified_join:cte_over_join"
+        is None
     )
     assert why(
         "WITH s AS (SELECT * FROM bronze.public_schools) "
@@ -874,8 +874,8 @@ def test_join_rule_units(
         "SELECT SUM(CAST(d.district_id AS INTEGER)) AS total FROM s "
         "JOIN bronze.public_districts d ON s.district_id = d.district_id"
     ) or "").startswith("unverified_join:fan_trap")
-    # A CTE named like the physical table is not that table. bronze.public_schools
-    # stays the ungrouped read, so the WITH is not rewritten away.
+    # A CTE named like the physical table is not that table. The unused
+    # alias drops out and the ungrouped join is still the fan trap.
     assert (
         why(
             "WITH public_schools AS (SELECT district_id, COUNT(*) AS n "
@@ -884,14 +884,27 @@ def test_join_rule_units(
             "FROM bronze.public_schools s "
             "JOIN bronze.public_districts d ON s.district_id = d.district_id"
         )
-        == "unverified_join:cte_over_join"
-    )
+    ).startswith("unverified_join:fan_trap")
     assert why(
         "WITH public_schools AS (SELECT district_id, COUNT(*) AS n "
         "FROM bronze.public_schools GROUP BY district_id) "
         "SELECT d.name, public_schools.n FROM bronze.public_districts d "
         "JOIN public_schools ON public_schools.district_id = d.district_id"
     ) is None
+    # Used twice, still one granted table: each use is the grouped read.
+    assert why(
+        "WITH x AS (SELECT district_id, COUNT(*) AS n FROM bronze.public_schools "
+        "GROUP BY district_id) "
+        "SELECT a.n FROM x a JOIN x b ON a.district_id = b.district_id"
+    ) is None
+    assert why(
+        "WITH x AS (SELECT * FROM bronze.secret_table) "
+        "SELECT COUNT(*) FROM x"
+    ) == "unverified_join:ungranted"
+    assert why(
+        "WITH x AS (SELECT * FROM bronze.public_schools) "
+        "INSERT INTO bronze.public_schools SELECT * FROM x"
+    ) == "unverified_join:destructive"
     assert (
         why(
             "SELECT COUNT(*) FROM bronze.public_districts d WHERE EXISTS (SELECT 1 FROM "
