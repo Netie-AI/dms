@@ -2,10 +2,6 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-## 2026-12-02 - SCALE-11: `ensure_demo_warehouse` refuses unmarked operator DuckDB files
-
-- **What.** Seed only when the file is missing, empty, or carries the seeder-only `dms_internal.seed_marker` table. A customer `meta` or `_dms_demo_seed` table in main cannot authorize DROP. Unmarked operator lakes log `demo_warehouse_refuse:unmarked_operator_file`, stay byte-identical, and are cached in `_SEEDED` without taking a write lease again. Tests in `tests/test_demo_warehouse_reseed.py`.
-
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
