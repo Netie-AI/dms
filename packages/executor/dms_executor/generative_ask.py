@@ -202,7 +202,7 @@ from dms_executor.sql_vote import (
     reconfirm_from_payload,
     reconfirm_prompt,
 )
-from dms_executor.stated_values import dropped_stated_value_reason
+from dms_executor.stated_values import dropped_stated_value_reason, missing_filter_value_reason
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.verified_queries import (
     examples_text,
@@ -721,7 +721,12 @@ def rewritten_sql_reason(
         why = no_ontology_join_reason(
             sql, space_id=space_id, warehouse=warehouse, grantable=set(grantable or ())
         )
-        return why or repeated_input_reason(sql, SERVING_DIALECT)
+        return (
+            why
+            or repeated_input_reason(sql, SERVING_DIALECT)
+            # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): beside every TOTAL-GUARD-01 call.
+            or missing_filter_value_reason(sql, warehouse, grantable=grantable)
+        )
     except Exception as exc:  # noqa: BLE001 - a check we cannot finish proves nothing
         return join_check_unavailable(exc)
 
@@ -3043,7 +3048,11 @@ def _run_extract_loop(
         # TOTAL-GUARD-01 (dms#531): last, so it refuses only what would
         # otherwise be served. The model's statement, not a DMS compile (those
         # share ai_lane_sql_check). The reason goes back to the retry.
-        return repeated_input_reason(sql, dialect)
+        # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a string filter that matches no
+        # row; its reason lists the column's stored values for the one repair.
+        return repeated_input_reason(sql, dialect) or missing_filter_value_reason(
+            sql, warehouse, grantable=grantable, dialect=dialect
+        )
 
     def vote_rows(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
         return _vote_rows(
@@ -3908,7 +3917,11 @@ def _maybe_generative_ask_impl(
             declared=declared,
             declared_violations=declared_violations,
         )
-        return why or repeated_input_reason(statement, dialect)
+        return (
+            why
+            or repeated_input_reason(statement, dialect)
+            or missing_filter_value_reason(statement, lake, grantable=allowed, dialect=dialect)
+        )
 
     # maybe_generative_ask resets it.
     _REWRITE_CHECK.set(_rewrite_check)
@@ -4226,7 +4239,10 @@ def _maybe_generative_ask_impl(
                 check=lambda sql: validate_compiled_sql(
                     sql, grantable=set(allowed), warehouse=lake, dialect=dialect
                 )
-                or repeated_input_reason(sql, dialect),
+                or repeated_input_reason(sql, dialect)
+                or missing_filter_value_reason(
+                    sql, lake, grantable=allowed, dialect=dialect
+                ),
                 submit=lambda sql, payload: _submit_validated(
                     sql,
                     question=q,
@@ -5001,7 +5017,9 @@ def _maybe_generative_ask_impl(
             # TOTAL-GUARD-01 (dms#531): the statement passed every other check
             # and is about to be served. An aggregate that can read one input
             # value twice is the plausible wrong total; refuse it by name.
-            repeat_why = repeated_input_reason(sql, dialect)
+            repeat_why = repeated_input_reason(sql, dialect) or missing_filter_value_reason(
+                sql, lake, grantable=allowed, dialect=dialect
+            )
             if repeat_why:
                 return _stamp(
                     _abstain(
@@ -5375,7 +5393,10 @@ def _climb_after_silent_verdict(
                 warehouse=warehouse,
                 dialect=dialect,
             )
-            or repeated_input_reason(sql, dialect),
+            or repeated_input_reason(sql, dialect)
+            or missing_filter_value_reason(
+                sql, warehouse, grantable=grantable, dialect=dialect
+            ),
             submit=lambda sql, payload: _submit_validated(
                 sql,
                 question=question,

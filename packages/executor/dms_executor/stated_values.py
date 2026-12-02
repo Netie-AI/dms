@@ -39,6 +39,7 @@ folded; an all-lowercase function-word value ("status in") is not probed.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -597,3 +598,385 @@ def dropped_stated_value_reason(
     finally:
         con.close()
     return None
+
+
+# --- IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110, dms#876): a filter value must exist ---------
+
+#: The reason head. Its body is the customer sentence (``gen_path_refuse``).
+REASON_VALUE_NOT_FOUND = "value_not_found"
+#: Stored values the sentence lists, the ``value_link`` cap.
+_VALUES_SHOWN = 40
+_STRING_TYPES = ("VARCHAR", "TEXT", "STRING", "CHAR", "ENUM")
+_LAKE_ALIAS = "warehouse_"
+
+
+@dataclass(frozen=True)
+class FilterMiss:
+    """One string filter that matches no row (``pos``) or removes no row (``neg``)."""
+
+    relation: str
+    column: str
+    polarity: str
+    shown: tuple[str, ...]
+    hidden: int
+
+    def sentence(self) -> str:
+        where = f"{self.relation}.{self.column}"
+        if self.polarity == "neg":
+            head = f"The exclusion on {where} removes no row, so it excludes nothing as written."
+        else:
+            head = f"The filter on {where} matches no row, so any figure from it would be empty."
+        if self.shown:
+            listed = ", ".join(self.shown)
+            more = f" ({self.hidden} more not shown)" if self.hidden else ""
+            head += f" Stored values of {self.column}: {listed}{more}."
+        elif self.hidden:
+            head += f" Its {self.hidden} stored values are not shown here."
+        return head + " Which value did you mean? No figure was returned."
+
+
+def _string_conjunct(
+    conj: exp.Expression,
+) -> tuple[exp.Expression, exp.Column, str] | None:
+    """(positive form, the one column, polarity) of a string filter, else None.
+
+    ``=``, ``IN``, ``LIKE`` and ``ILIKE`` against string literals, positive or negated
+    (``<>``, ``NOT IN``, ``NOT LIKE``), over one column under any scalar wrapper.
+    """
+    polarity = "pos"
+    node = conj
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if isinstance(node, exp.Not):
+        polarity = "neg"
+        node = node.this
+        while isinstance(node, exp.Paren):
+            node = node.this
+    if isinstance(node, exp.NEQ):
+        if polarity == "neg":
+            return None
+        polarity = "neg"
+        node = exp.EQ(this=node.this.copy(), expression=node.expression.copy())
+    if isinstance(node, (exp.EQ, exp.Like, exp.ILike)):
+        sides = [(node.this, node.expression)]
+        if isinstance(node, exp.EQ):
+            sides.append((node.expression, node.this))
+        for side, other in sides:
+            if isinstance(other, exp.Literal) and other.is_string and not isinstance(
+                side, exp.Literal
+            ):
+                col = _one_column(side)
+                if col is not None:
+                    return node, col, polarity
+        return None
+    if isinstance(node, exp.In):
+        if node.args.get("query") or node.args.get("unnest") or node.args.get("field"):
+            return None
+        lits = list(node.expressions)
+        if not lits or not all(isinstance(x, exp.Literal) and x.is_string for x in lits):
+            return None
+        col = _one_column(node.this)
+        if col is not None:
+            return node, col, polarity
+    return None
+
+
+def _one_column(side: exp.Expression) -> exp.Column | None:
+    """The single column a scalar expression reads. No subquery, aggregate or window."""
+    if side.find(exp.Subquery, exp.Select, exp.AggFunc, exp.Window, exp.Star):
+        return None
+    cols = list(side.find_all(exp.Column))
+    if isinstance(side, exp.Column):
+        cols = [side]
+    if len({(c.table.lower(), c.name.lower()) for c in cols}) != 1:
+        return None
+    return cols[0]
+
+
+def _base_column(col: exp.Column, scope: Scope, depth: int = 0) -> tuple[exp.Table, str] | None:
+    """The base table and column a column reference reads, when there is exactly one.
+
+    A CTE or derived table is followed through its projection while the projected
+    expression is a plain column (``SELECT s.carrier AS c``) or a star over one
+    source. Its own filters are not applied: the base relation holds every row the
+    derived one can, so a value missing there is missing inside it too. Anything
+    computed (``UPPER(carrier) AS c``, an aggregate, a set operation) is not followed.
+    """
+    if col.table:
+        src = scope.sources.get(col.table) or scope.sources.get(col.table.lower())
+    elif len(scope.sources) == 1:
+        src = next(iter(scope.sources.values()))
+    else:
+        return None
+    if isinstance(src, exp.Table):
+        return src, col.name
+    if not isinstance(src, Scope) or depth >= 8 or not isinstance(src.expression, exp.Select):
+        return None
+    wanted = col.name.lower()
+    for proj in src.expression.expressions:
+        if isinstance(proj, exp.Star) or (
+            isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star)
+        ):
+            continue
+        if proj.alias_or_name.lower() != wanted:
+            continue
+        inner = proj.this if isinstance(proj, exp.Alias) else proj
+        return _base_column(inner, src, depth + 1) if isinstance(inner, exp.Column) else None
+    stars = [
+        p
+        for p in src.expression.expressions
+        if isinstance(p, exp.Star) or (isinstance(p, exp.Column) and isinstance(p.this, exp.Star))
+    ]
+    if stars and len(src.sources) == 1:
+        return _base_column(exp.column(col.name), src, depth + 1)
+    return None
+
+
+def _lake_relations(con: Any) -> dict[tuple[str, str], tuple[str, str]]:
+    rows = con.execute(
+        "SELECT schema_name, table_name FROM duckdb_tables() "
+        "WHERE database_name = current_database() "
+        "UNION SELECT schema_name, view_name FROM duckdb_views() "
+        "WHERE database_name = current_database() AND NOT internal"
+    ).fetchall()
+    return {(str(s).lower(), str(n).lower()): (str(s), str(n)) for s, n in rows}
+
+
+def _resolve(
+    table: exp.Table, lake: dict[tuple[str, str], tuple[str, str]]
+) -> tuple[str, str] | None:
+    """(schema, name) of the lake relation a table reference reads, or None."""
+    name = (table.name or "").lower()
+    names = [name]
+    if name.startswith(_LAKE_ALIAS):
+        names.append(name.removeprefix(_LAKE_ALIAS))
+    schema = (table.db or "").lower()
+    for n in names:
+        if schema and (schema, n) in lake:
+            return lake[(schema, n)]
+        if not schema:
+            found = [lake[k] for k in lake if k[1] == n]
+            if len(found) == 1:
+                return found[0]
+            if (("main", n)) in lake:
+                return lake[("main", n)]
+    return None
+
+
+def _granted(schema: str, name: str, grantable: Iterable[str] | None) -> bool:
+    if grantable is None:
+        return True
+    granted = {str(g).lower() for g in grantable}
+    return name.lower() in granted or f"{schema}.{name}".lower() in granted
+
+
+def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str, ...], int]:
+    """(values the sentence may show, count withheld). Doubt shows nothing.
+
+    The column must not be a personal one by name or by values (``classify_column`` and
+    the name patterns), and each value must pass the mask unchanged.
+    """
+    try:
+        from dms_core import pii
+        from dms_core.pii import classify_column
+
+        from dms_executor.schema_context import _mask_would_flag
+        from dms_executor.value_match import _sendable
+
+        if classify_column(column, list(values), table=relation) is not None:
+            return (), len(values)
+        for pat in (
+            pii._DOB_COL,
+            pii._EMAIL_COL,
+            pii._NRIC_COL,
+            pii._PHONE_COL,
+            pii._ACCOUNT_COL,
+            pii._ADDRESS_COL,
+            pii._NAME_COL,
+        ):
+            if pat.search(column):
+                return (), len(values)
+        shown = tuple(
+            v
+            for v in values
+            if not _mask_would_flag(v, variants=True) and _sendable(relation, column, v)
+        )
+    except Exception:  # noqa: BLE001 - doubt: show nothing
+        return (), len(values)
+    return shown, len(values) - len(shown)
+
+
+def filter_value_misses(
+    sql: str,
+    warehouse: Path | None,
+    *,
+    grantable: Iterable[str] | None = None,
+    dialect: str | None = None,
+) -> list[FilterMiss] | None:
+    """Every string filter of ``sql`` that matches no row, run alone on the lake.
+
+    Rule 12. A COUNT over a filter value the column does not store is one row of 0, and
+    the row-count rules pass it. Each top-level AND conjunct of WHERE, INNER-join ON and
+    HAVING, in every scope, that compares one text column of a base relation (under any
+    scalar wrapper) to string literals with ``=``, ``IN``, ``LIKE`` or ``ILIKE`` is run in
+    its positive form as ``SELECT 1 FROM <relation> WHERE <conjunct> LIMIT 1``. No row
+    means the filter matches nothing; for ``<>``, ``NOT IN`` and ``NOT LIKE`` it means
+    the exclusion removes nothing (the inflated total).
+
+    A CTE or derived-table column is followed to its base column while it is projected
+    plainly (``_base_column``). A computed derived column, a relation outside the grant
+    (the grant gate refuses it by name) or a non-text column is not probed. ``[]`` is no miss. None
+    means the check could not finish: the caller does not serve. No lake is ``[]``: the
+    other gates refuse a statement with nothing to run on.
+    """
+    if warehouse is None or not Path(warehouse).is_file():
+        return []
+    read = dialect or SERVING_DIALECT
+    try:
+        roots = [r for r in sqlglot.parse(sql, read=read) if r is not None]
+        scopes = [s for r in roots for s in traverse_scope(r)]
+    except Exception:  # noqa: BLE001 - the parse gates refuse SQL that does not parse
+        return []
+    found: list[tuple[exp.Expression, exp.Column, str, Scope]] = []
+    for scope in scopes:
+        if not isinstance(scope.expression, exp.Select):
+            continue
+        for conj in _restrictions(scope):
+            shaped = _string_conjunct(conj)
+            if shaped is not None:
+                found.append((*shaped, scope))
+    if not found:
+        return []
+    misses: list[FilterMiss] = []
+    seen: set[tuple[str, str, str, str]] = set()
+    try:
+        con = connect_serving(Path(warehouse))
+    except Exception:  # noqa: BLE001 - a lake we cannot open cannot vouch for a filter
+        return None
+    try:
+        lake = _lake_relations(con)
+        for positive, col, polarity, scope in found:
+            based = _base_column(col, scope)
+            if based is None:
+                continue
+            table, base_name = based
+            resolved = _resolve(table, lake)
+            if resolved is None or not _granted(*resolved, grantable):
+                continue
+            rel = f"{quote_ident(resolved[0])}.{quote_ident(resolved[1])}"
+            types = {
+                str(r[0]).lower(): (str(r[0]), str(r[1]).upper())
+                for r in con.execute(f"DESCRIBE {rel}").fetchall()
+            }
+            named = types.get(base_name.lower())
+            if named is None or not any(t in named[1] for t in _STRING_TYPES):
+                continue
+            probe = positive.copy()
+            for c in probe.find_all(exp.Column):
+                c.set("this", exp.to_identifier(named[0]))
+                c.set("table", None)
+                c.set("db", None)
+                c.set("catalog", None)
+            cond = probe.sql(dialect=SERVING_DIALECT)
+            key = (resolved[0], resolved[1], polarity, cond)
+            if key in seen:
+                continue
+            seen.add(key)
+            hit = con.execute(f"SELECT 1 FROM {rel} WHERE {cond} LIMIT 1").fetchall()
+            if hit:
+                continue
+            ident = quote_ident(named[0])
+            stored = [
+                str(r[0])
+                for r in con.execute(
+                    f"SELECT DISTINCT CAST({ident} AS VARCHAR) AS v FROM {rel} "
+                    f"WHERE {ident} IS NOT NULL ORDER BY v LIMIT {_VALUES_SHOWN + 1}"
+                ).fetchall()
+            ]
+            more = len(stored) > _VALUES_SHOWN
+            shown, hidden = _listable(resolved[1], named[0], stored[:_VALUES_SHOWN])
+            misses.append(
+                FilterMiss(resolved[1], named[0], polarity, shown, hidden + (1 if more else 0))
+            )
+    except Exception:  # noqa: BLE001 - a probe that cannot finish proves nothing
+        return None
+    finally:
+        con.close()
+    return misses
+
+
+def missing_filter_value_reason(
+    sql: str,
+    warehouse: Path | None,
+    *,
+    grantable: Iterable[str] | None = None,
+    dialect: str | None = None,
+) -> str | None:
+    """``value_not_found:<sentence>`` for the first filter that matches nothing, or None.
+
+    The sentence names the column and lists its stored values (masked columns and values
+    are withheld). It is the repair hint the writer gets and the customer's text. A check
+    that cannot finish is ``value_not_found:unchecked``: not served.
+    """
+    misses = filter_value_misses(sql, warehouse, grantable=grantable, dialect=dialect)
+    if misses is None:
+        return (
+            f"{REASON_VALUE_NOT_FOUND}:I could not check that this question's filter values "
+            "exist in the data, so no figure was returned."
+        )
+    if not misses:
+        return None
+    return f"{REASON_VALUE_NOT_FOUND}:{misses[0].sentence()}"
+
+
+_MISS_COLUMN = re.compile(
+    r"^The (?:filter|exclusion) on (?P<rel>.+?)\.(?P<col>[^.]+?) (?:matches|removes) no row"
+)
+
+
+def repair_protected_sql(sql: str, reason: str, dialect: str | None = None) -> str:
+    """The statement a repair must keep every filter of, after a ``value_not_found``.
+
+    The extract loop refuses a retry that drops a filter of the refused statement
+    (``filter_dropped``). After this refusal the writer must change the named column's
+    value, so that column's string filters leave the protected statement; every other
+    filter stays protected. Any other reason, or SQL this cannot rebuild, is ``sql``.
+    """
+    head, _, body = str(reason or "").partition(":")
+    if head != REASON_VALUE_NOT_FOUND:
+        return sql
+    named = _MISS_COLUMN.match(body.strip())
+    if named is None:
+        return sql
+    column = named.group("col").lower()
+    read = dialect or SERVING_DIALECT
+    try:
+        tree = sqlglot.parse_one(sql, read=read)
+        for select in list(tree.find_all(exp.Select)):
+            for holder in (
+                select.args.get("where"),
+                select.args.get("having"),
+                *[j for j in select.args.get("joins") or []],
+            ):
+                if holder is None:
+                    continue
+                key = "on" if isinstance(holder, exp.Join) else "this"
+                cond = holder.args.get(key)
+                parts = _conjuncts(cond)
+                kept = []
+                for part in parts:
+                    shaped = _string_conjunct(part)
+                    if shaped is not None and shaped[1].name.lower() == column:
+                        continue
+                    kept.append(part.copy())
+                if len(kept) == len(parts):
+                    continue
+                if kept:
+                    holder.set(key, exp.and_(*kept))
+                elif isinstance(holder, exp.Join):
+                    holder.set(key, exp.true())
+                else:
+                    holder.pop()
+        return tree.sql(dialect=read)
+    except Exception:  # noqa: BLE001 - the loop keeps the refused statement as it was
+        return sql

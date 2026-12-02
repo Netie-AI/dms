@@ -32,7 +32,9 @@ _QUESTION = "Which inventory skus are listed?"
 _VAGUE = "Just give me last month's number"
 _BAD = "SELECT skuu FROM inventory"
 _GOOD = "SELECT sku FROM inventory"
-_EMPTY = "SELECT sku FROM inventory WHERE sku = '___none___'"
+# Empty on a numeric filter: a string filter that matches no row is refused one
+# gate earlier as value_not_found (F-TBD-110), before the empty-result feedback.
+_EMPTY = "SELECT sku FROM inventory WHERE quantity_kg = -424242"
 _HOSTILE = "SELECT * FROM read_parquet('secret.parquet')"
 _UNGRAINTED = "SELECT sku FROM not_granted_table"
 _PACK = Path("tests/fixtures/curated_ceo/questions.yaml")
@@ -369,7 +371,7 @@ def test_empty_result_is_fed_back_and_named(
     text = "\n".join(record.getMessage() for record in caplog.records)
     assert "ladder_exhausted" in text
     assert _QUESTION not in text
-    assert "___none___" not in text
+    assert "424242" not in text
 
 
 def test_vague_question_is_a_clarify_card(

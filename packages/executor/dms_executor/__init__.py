@@ -313,6 +313,7 @@ from dms_executor.space_ontology import (
 from dms_executor.sql_currency import tables_read as tables_read_by_sql
 from dms_executor.sql_currency import tables_read_checked as tables_read_checked_by_sql
 from dms_executor.sql_loop import apply_sql_credit, extract_dialect
+from dms_executor.stated_values import missing_filter_value_reason
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
 from dms_executor.verified_queries import (
@@ -1592,6 +1593,8 @@ class Executor:
                     session_id=session_id,
                 ),
                 dialect=self.dialect,
+                # F-TBD-110: Cortex submit runs the stored SQL on its own file.
+                value_lake=self._engine_lake(),
             )
             if verified_env is not None:
                 self._store_turn(session_id, space_id, verified_env)
@@ -2124,7 +2127,14 @@ class Executor:
             # TOTAL-GUARD-01 (dms#531): the contract ask's SQL meets the same
             # class rule as generated SQL, last, so only a would-be serve is
             # refused.
-            repeat_why = repeated_input_reason(sql_used, self.dialect or SERVING_DIALECT)
+            repeat_why = repeated_input_reason(
+                sql_used, self.dialect or SERVING_DIALECT
+            ) or missing_filter_value_reason(  # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110)
+                sql_used,
+                self._engine_lake(),
+                grantable=readable,
+                dialect=SERVING_DIALECT,
+            )
             if repeat_why:
                 env = path_miss_envelope(
                     question, repeat_why, space_id=space_id, session_id=session_id
@@ -2235,6 +2245,22 @@ class Executor:
             dialect=self.dialect or SERVING_DIALECT,
             reply=choices_reply(),
         )
+
+    def _engine_lake(self) -> Path | None:
+        """The file Cortex ran a contract ask's SQL on, when DMS can name it.
+
+        IMPOSSIBLE-FILTER-ZERO-01 probes filter values, and values differ
+        between files (the DMS fixture stores ``txn_type='outbound'``, the
+        engine warehouse ``'OUT'``). So the probe reads this Executor's own
+        file, else ``CORTEX_WAREHOUSE_DB`` when it exists, else nothing: an
+        unnamed file is not probed.
+        """
+        if self._warehouse is not None:
+            return self._warehouse
+        from dms_executor.warehouse_identity import explicit_engine_warehouse
+
+        engine = explicit_engine_warehouse()
+        return engine if engine is not None and engine.is_file() else None
 
     def _ask_lake(self) -> Path:
         """The file an ask reads: this Executor's warehouse, else ``ask_lake_default``.
@@ -2513,6 +2539,13 @@ class Executor:
         )
         if gate or compiled:
             return abstain(gate or compiled or "reading_rejected")
+        # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a picked reading whose filter
+        # matches no row is not served as a 0. Probed on the file it runs on.
+        missing = missing_filter_value_reason(
+            sql, warehouse, grantable=grantable, dialect=self.dialect
+        )
+        if missing:
+            return abstain(missing)
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")
         from dms_core.harness_sec import enabled as harness_enabled
@@ -2887,7 +2920,11 @@ class Executor:
             return abstain(gap or why or "ungranted")
         # TOTAL-GUARD-01 (dms#531): a Yes is not a proof either. Held SQL meets
         # the same class rule as generated SQL before it runs.
-        repeat_why = repeated_input_reason(sql, self.dialect or SERVING_DIALECT)
+        repeat_why = repeated_input_reason(
+            sql, self.dialect or SERVING_DIALECT
+        ) or missing_filter_value_reason(  # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110)
+            sql, self._warehouse, grantable=grantable, dialect=self.dialect
+        )
         if repeat_why:
             return abstain(repeat_why)
         warehouse = self._warehouse
