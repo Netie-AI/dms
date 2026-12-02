@@ -484,6 +484,7 @@ def offer_readings(
         warehouse=path,
         grantable={str(name) for name in (grantable or ()) if str(name).strip()},
         dialect=dialect or "",
+        space_id=space_id,
     )
     runnable = _probe(probe_turn, wanted)
     if not runnable:
@@ -669,7 +670,9 @@ def _probe(turn: Any, readings: list[dict[str, str]]) -> list[dict[str, Any]]:
     raw_grants = getattr(turn, "grantable", None) or set()
     grantable = {str(name) for name in raw_grants if str(name).strip()}
     dialect = str(getattr(turn, "dialect", "") or "") or None
-    from dms_executor.generative_ask import validate_compiled_sql
+    space_id = getattr(turn, "space_id", None)
+    space_id = space_id if isinstance(space_id, str) else None
+    from dms_executor.generative_ask import stored_select_join_reason, validate_compiled_sql
     from dms_executor.sql_loop import run_readonly
 
     kept: list[dict[str, Any]] = []
@@ -683,6 +686,15 @@ def _probe(turn: Any, readings: list[dict[str, str]]) -> list[dict[str, Any]]:
                 dialect=dialect,
             )
             if why:
+                continue
+            joined, _onto, _violations, _columns = stored_select_join_reason(
+                sql,
+                space_id=space_id,
+                warehouse=warehouse,
+                grantable=grantable,
+                dialect=dialect,
+            )
+            if joined:
                 continue
             rows, err = run_readonly(sql, warehouse)
         except Exception as exc:

@@ -214,7 +214,9 @@ def _carded(
     from dms_executor.askback_specific import _attach_picks, _probe, schema_block
     from dms_executor.envelope import assert_envelope_valid
 
-    turn = SimpleNamespace(warehouse=warehouse, grantable=grantable, dialect=dialect or "")
+    turn = SimpleNamespace(
+        warehouse=warehouse, grantable=grantable, dialect=dialect or "", space_id=space_id
+    )
     ungranted = _ungranted(env)
     items: list[dict[str, str]] = []
     if callable(reply) and grantable:

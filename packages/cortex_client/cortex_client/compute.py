@@ -1322,6 +1322,18 @@ def _split_knowledge(text: str) -> tuple[str, str]:
 # BIRD-TIES-PROJECTION-01. The SQL writer also names columns and readings.
 # Ranking still sees the original question argument, not this suffix.
 TIE_PROJECTION_ENV = "DMS_TIE_PROJECTION"
+ASKBACK_CHOICES_ENV = "DMS_ASKBACK_CHOICES"
+# NL61. The SELECT list is the contract. Flag off does not append this.
+_COLUMN_CONTRACT = (
+    "\n\nOutput contract: reply with one JSON object and nothing else. "
+    "Keys are sql and output_columns. "
+    "sql is one SELECT. "
+    "output_columns is the list of result column names the question asks to see, in that order. "
+    "The SELECT list is exactly output_columns. "
+    "A column the question does not ask for is not in the list. "
+    "When the question asks for a thing by name and the schema has both a name "
+    "column and an id column, output_columns uses the name column."
+)
 _TIE_WRITER_SUFFIX = (
     "\n\nReply with one JSON object and nothing else. "
     "Keys are sql, asked_columns, and readings. "
@@ -1339,13 +1351,20 @@ def tie_projection_enabled() -> bool:
     return os.environ.get(TIE_PROJECTION_ENV, "0").strip() == "1"
 
 
+def askback_choices_enabled() -> bool:
+    """True only when ``DMS_ASKBACK_CHOICES`` is the digit 1."""
+    return os.environ.get(ASKBACK_CHOICES_ENV) == "1"
+
+
 def question_for_sql_writer(question: str) -> str:
-    """The generate question. Flag off returns the same string."""
-    if not tie_projection_enabled():
+    """The generate question. Both flags off returns the same string."""
+    if not tie_projection_enabled() and not askback_choices_enabled():
         return question
-    if question.endswith(_TIE_WRITER_SUFFIX):
-        return question
-    return f"{question}{_TIE_WRITER_SUFFIX}"
+    if tie_projection_enabled() and not question.endswith(_TIE_WRITER_SUFFIX):
+        question = f"{question}{_TIE_WRITER_SUFFIX}"
+    if askback_choices_enabled() and not question.endswith(_COLUMN_CONTRACT):
+        question = f"{question}{_COLUMN_CONTRACT}"
+    return question
 
 
 def _insights_body(

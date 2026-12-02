@@ -189,6 +189,10 @@ class ClarifyPickBody(BaseModel):
     clarify_id: str = Field(min_length=1)
     reading_id: str | None = None
     text: str | None = None
+    #: NL61. A stored choice is bound to the session, the Space, or the SSO
+    #: principal. These two are how a pick names that owner when SSO is off.
+    session_id: str | None = None
+    space_id: str | None = None
 
 
 class DrillthroughBody(BaseModel):
@@ -745,18 +749,31 @@ def chat_clarify_pick(
             status_code=501,
             detail={"code": "clarify_unsupported", "message": "this ask service has no clarify"},
         )
+    from dms_core.request_owner import bind_owner, choice_owner, current_owner, reset_owner
+
+    # SSO already bound the principal. With it off, the body names the session
+    # or the Space the choice was stored for. A different owner is a 404.
+    owned = None
+    if current_owner() is None:
+        fallback = choice_owner(body.space_id, body.session_id)
+        if fallback is not None:
+            owned = bind_owner(fallback)
     try:
-        env = pick(body.clarify_id, reading_id=body.reading_id, text=body.text)
-    except KeyError as exc:
-        raise HTTPException(
-            status_code=404,
-            detail={"code": "clarify_unknown", "message": "that clarify id is unknown"},
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=400,
-            detail={"code": "clarify_pick", "message": str(exc)},
-        ) from exc
+        try:
+            env = pick(body.clarify_id, reading_id=body.reading_id, text=body.text)
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "clarify_unknown", "message": "that clarify id is unknown"},
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=400,
+                detail={"code": "clarify_pick", "message": str(exc)},
+            ) from exc
+    finally:
+        if owned is not None:
+            reset_owner(owned)
     if not isinstance(env, dict):
         raise HTTPException(
             status_code=400,
