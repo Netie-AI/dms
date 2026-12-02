@@ -180,7 +180,7 @@ def test_unrelated_question_keeps_generic_generative_abstain(tmp_path: Path) -> 
     assert cortex.insights
 
 
-def test_maybe_pack_ask_ledger_bad_hash_names_ledger() -> None:
+def test_maybe_pack_ask_ledger_bad_hash_names_ledger(tmp_path: Path) -> None:
     def _submit(_sql: str) -> Any:
         return type("R", (), {"ok": True, "output": {"rows": []}, "run_id": "r"})()
 
@@ -194,6 +194,7 @@ def test_maybe_pack_ask_ledger_bad_hash_names_ledger() -> None:
         submit=_submit,
         ledger_append=_ledger,
         dialect="duckdb",
+        lake=ensure_demo_warehouse(tmp_path / "wh.duckdb"),  # F-TBD-118: the checked file
     )
     assert env is not None
     assert "ledger fail" in env["text"]

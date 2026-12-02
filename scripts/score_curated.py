@@ -3530,6 +3530,8 @@ def run_ab_curated(
                 submit=submit,
                 ledger_append=ledger,
                 dialect=exe.dialect,
+                # F-TBD-118: submit runs on tmp, so the recheck reads tmp.
+                lake=tmp,
             )
             if exact_env is None:
                 # GOLD-LEAK-01: the runtime has no fixture-keyed named miss.
