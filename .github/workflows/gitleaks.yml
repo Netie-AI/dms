@@ -3,7 +3,10 @@ name: gitleaks
 # Scans commits added by the pull request or push. A finding fails the job.
 # There is no allowlist. A deleted file is not a finding: gitleaks skips
 # deletions, so a revert-only range does not re-flag a key that an earlier
-# commit in a wider range still introduces.
+# commit in a wider range still introduces. The pull_request range is
+# base..head, and a later revert does not remove the introducing commit
+# from that range. That job stays red until the introducing commit is not
+# reachable from head.
 
 on:
   pull_request:
