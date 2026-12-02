@@ -6,7 +6,7 @@ question through the real in-process ``POST /v1/chat/ask`` (product ``CortexClie
 real OpenVault mint, exactly as ``fde_scenarios.armed`` does), and writes the SAME two
 artifacts grade52 writes under ``$TMPDIR/grade52/`` (``RUNNER_TEMP`` first, as grade52):
 
-  grade52.armed.jsonl   header ``{mode: armed, dms_sha, cortex_sha, pack, n_captured, flags_on}``,
+  grade52.armed.jsonl   header ``{mode: armed, dms_sha, cortex_sha, pack, n_captured}``,
                         then one ``{id, env, served, timings}`` per question.
   grade52.json          ``{dms_sha, cortex_sha, n, correct, wrong, refusal_wrong,
                         reconfirm, clarify, abstain, split, cases, pack}``.
@@ -27,9 +27,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import tempfile
+import time
+from collections import Counter
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext as _nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +66,62 @@ PACKS = ("fde",)
 #   answer   | abstained                                      | ABSTAIN
 #   clarify  | abstained (no figure)                          | REFUSAL_OK
 #   refuse   | abstained (no figure)                          | REFUSAL_OK
+
+
+# FDE-ONBOARD arm: the Spaces go through the product drafter and a simulated steward
+# confirm before any question. Labelled in every artifact; the drafts are never edited.
+ONBOARD_LABEL = "AI-draft, steward-confirmed (simulated)"
+ONBOARD_FLAGS = ("DMS_ONTO_PROPOSE_AI", "DMS_ONTO_CONFIRM")
+ONBOARD_READ_FLAG = "DMS_ONTO_FROM_DATA"
+
+
+def _flag(name: str) -> bool:
+    import os
+
+    return os.environ.get(name, "").strip() == "1"
+
+
+def onboard_on() -> bool:
+    """Onboard when the arm sets both ``DMS_ONTO_PROPOSE_AI`` and ``DMS_ONTO_CONFIRM``."""
+    return all(_flag(name) for name in ONBOARD_FLAGS)
+
+
+def onboard_spaces(client: Any, spaces: Mapping[str, str], warehouse: Path) -> dict[str, Any]:
+    """Per company: the model drafts (``POST /v1/ontology/data/propose``, the route
+    ``scripts/fde/onboard.py`` calls), then the whole version is approved as drafted
+    (``POST /v1/ontology/data/versions/{id}/approve``, ONTO-CONFIRM-01). Nothing is
+    edited: what the drafter kept is what serves. ``t0``/``t1`` bound the draft spend.
+    """
+    out: dict[str, Any] = {}
+    with grade52._env_value("DMS_WAREHOUSE_DB", str(warehouse)):
+        for company, sid in spaces.items():
+            t0 = time.time()
+            got = client.post("/v1/ontology/data/propose", params={"space_id": sid})
+            body = got.json() if got.status_code == 200 else {}
+            items = [i for i in body.get("items") or [] if isinstance(i, Mapping)]
+            row: dict[str, Any] = {
+                "http": got.status_code,
+                "status": body.get("status") or "",
+                "reason": body.get("reason")
+                or (body.get("detail") if got.status_code != 200 else ""),
+                "kept": len(items),
+                "kinds": dict(Counter(str(i.get("kind")) for i in items)),
+                "dropped": len(body.get("dropped") or []),
+                "version_id": body.get("version_id"),
+                "approved": 0,
+            }
+            if row["version_id"]:
+                ok = client.post(f"/v1/ontology/data/versions/{row['version_id']}/approve")
+                row["approve_http"] = ok.status_code
+                if ok.status_code == 200:
+                    row["approved"] = int(ok.json().get("approved") or 0)
+            row["t0"], row["t1"] = t0, time.time()
+            print(
+                f"[ONBOARD] {company}: {row['status'] or row['http']} kept={row['kept']} "
+                f"dropped={row['dropped']} approved={row['approved']} {row['reason'] or ''}"
+            )
+            out[company] = row
+    return out
 
 
 def bucket_for(expect: str, verdict: str, env: Mapping[str, Any]) -> str:
@@ -210,6 +270,11 @@ def run_fde(
         raise SystemExit("foreign_armed: question ids repeat across companies")
     records: list[dict[str, Any]] = []
     cases: list[dict[str, Any]] = []
+    onboarded: dict[str, Any] = {}
+    onboard = onboard_on()
+    if onboard and not _flag(ONBOARD_READ_FLAG):
+        print(f"foreign_armed: REFUSED onboarding with {ONBOARD_READ_FLAG} off serves no draft")
+        return EXIT_CONFIG
 
     def on_ask(
         company: str, q: dict[str, Any], record: dict[str, Any], judged: dict[str, Any]
@@ -229,14 +294,25 @@ def run_fde(
     with tempfile.TemporaryDirectory(prefix="foreign-armed-") as tmp:
         wh, spaces = land_fde(companies, Path(tmp))
         ns = argparse.Namespace(
-            source="sqlite",
-            all_flags=args.all_flags,
-            keep_ai_first=bool(getattr(args, "keep_ai_first", False)),
-            timeout=args.timeout,
-            json=None,
+            source="sqlite", all_flags=args.all_flags, timeout=args.timeout, json=None
         )
+        # Onboarding: the propose route and any warehouse_path() read must see this
+        # scratch lake, not the demo one, for the whole run.
+        lake = grade52._env_value("DMS_WAREHOUSE_DB", str(wh)) if onboard else _nullcontext()
         try:
-            fs.armed(list(companies), ns, packs=packs, landed=(wh, spaces), on_ask=on_ask)
+            with lake:
+                fs.armed(
+                    list(companies),
+                    ns,
+                    packs=packs,
+                    landed=(wh, spaces),
+                    on_ask=on_ask,
+                    before_asks=(
+                        (lambda client, sp: onboarded.update(onboard_spaces(client, sp, wh)))
+                        if onboard
+                        else None
+                    ),
+                )
         except SystemExit as exc:
             if "REFUSED" not in str(exc):
                 raise
@@ -250,7 +326,6 @@ def run_fde(
         )
         print(f"foreign_armed: not graded, capture of what answered: {kept}")
         return EXIT_NOT_GRADED
-    flags = grade52.flags_on()  # the armed scrub is still in force: the asks' flag set
     header = {
         "mode": "armed",
         "dms_sha": sha,
@@ -258,10 +333,13 @@ def run_fde(
         "pack": "fde",
         "companies": list(companies),
         "n_captured": len(records),
-        "flags_on": flags,
+        "onboard": ONBOARD_LABEL if onboard else None,
+        "flags_on": sorted(k for k, v in os.environ.items() if k.startswith("DMS_") and v == "1"),
     }
     capture = grade52.write_capture(records, header, art / "grade52.armed.jsonl")
     report = build_report(cases, dms_sha=sha, cortex_sha=cfg.cortex_sha, pack="fde")
+    if onboard:
+        report["onboard"] = {"label": ONBOARD_LABEL, "companies": onboarded}
     out = art / "grade52.json"
     out.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(f"armed capture: {capture}")
@@ -279,9 +357,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--pack", required=True, choices=PACKS)
     ap.add_argument("--companies", help="comma list; default every FDE company")
     ap.add_argument("--all-flags", action="store_true", help="grade52 ARMED_ALL_FLAGS_ON")
-    ap.add_argument(
-        "--keep-ai-first", action="store_true", help="keep DMS_AI_FIRST=1 through the armed scrub"
-    )
     ap.add_argument("--timeout", type=float, default=180.0)
     args = ap.parse_args(argv)
     companies = [c.strip() for c in (args.companies or "").split(",") if c.strip()]
