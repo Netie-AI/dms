@@ -27,12 +27,14 @@ function json(route: Route, status: number, body: unknown) {
 
 async function install(page: Page) {
   const seen: Seen[] = [];
-  const server = { live: false };
+  // endOnConnect: the session dies when the SQL connect arrives (e.g. a server restart).
+  const server = { live: false, endOnConnect: false };
   await page.route("**/api/**", async (route: Route) => {
     const req = route.request();
     const path = new URL(req.url()).pathname;
     const auth = req.headers()["authorization"] ?? null;
     seen.push({ method: req.method(), path, auth });
+    if (server.endOnConnect && path === "/api/v1/studio/sources/sql") server.live = false;
     const signedIn = server.live && auth === `Bearer ${TOKEN}`;
 
     if (path === "/api/v1/auth/login") {
@@ -186,7 +188,7 @@ test("when the server ends the session, a connect is refused and sign-in comes b
   await signIn(page);
   await expect(page.getByTestId("signed-in-as")).toHaveText(EMAIL);
 
-  server.live = false; // e.g. the server restarted
+  server.endOnConnect = true;
   await page.getByTestId("sql-source-host").fill("db.internal");
   await page.getByTestId("sql-source-database").fill("sales");
   await page.getByTestId("sql-source-user").fill("reader");
