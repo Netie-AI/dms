@@ -394,3 +394,91 @@ def test_judge_never_spends_on_claude(toy: dict) -> None:
                 "--judge",
             ]
         )
+
+
+def test_single_figure_questions_right_wrong_abstain_missing(toy: dict) -> None:
+    qg = {
+        "company": "toy",
+        "pack_sha256": _sha(toy["pack"]),
+        "answers": [
+            {"id": "toy-sales-q1", "value": 3800.0},
+            {"id": "toy-sales-q2", "value": 4.0},
+            {"id": "toy-hr-q1", "value": 19.0},
+            {"id": "toy-hr-q2", "value": 2.0},
+        ],
+    }
+    qp = toy["tmp"] / "qgold-toy.yaml"
+    qp.write_text(yaml.safe_dump(qg), encoding="utf-8")
+    total = "SELECT SUM(amount) FROM orders"
+    data = {
+        **toy["data"],
+        "run_id": "q1",
+        "claims": [
+            {
+                "claim_id": "toy-sales-q1",
+                "department": "sales",
+                "fact_ids": ["fq1"],
+                "text": "Total sales were RM 3,800.",
+            },
+            {
+                "claim_id": "toy-sales-q2",
+                "department": "sales",
+                "fact_ids": ["fq1"],
+                "text": "There were 3,800 orders.",
+            },
+            {
+                "claim_id": "toy-hr-q1",
+                "department": "hr",
+                "fact_ids": [],
+                "text": "I cannot answer that from the data.",
+            },
+        ],
+        "facts": [{"fact_id": "fq1", "sql": total, "rows": [[3800.0]]}],
+    }
+    rp = toy["tmp"] / "q1.json"
+    rp.write_text(json.dumps(data), encoding="utf-8")
+    out = toy["tmp"] / "oq"
+    rc = isc.main(
+        [
+            "--gold",
+            str(toy["gold"]),
+            "--gold-sha256",
+            toy["sha"],
+            "--pack",
+            str(toy["pack"]),
+            "--qgold",
+            str(qp),
+            "--qgold-sha256",
+            _sha(qp),
+            "--report",
+            str(rp),
+            "--out",
+            str(out),
+        ]
+    )
+    md = (out / "insight_cases.md").read_text(encoding="utf-8")
+    assert '- run q1 toy-sales-q1: RIGHT - "Total sales were RM 3,800."' in md
+    assert '- run q1 toy-sales-q2: WRONG - "There were 3,800 orders."' in md
+    assert '- run q1 toy-hr-q1: ABSTAIN - "I cannot answer that from the data."' in md
+    assert "- run q1 toy-hr-q2: MISSING" in md
+    assert "0 false alarm(s)" in md  # single-figure answers are not review claims
+    assert rc == 1  # a figure that reproduces but answers the wrong question is still WRONG
+    with pytest.raises(SystemExit, match="not the frozen"):
+        isc.main(
+            [
+                "--gold",
+                str(toy["gold"]),
+                "--gold-sha256",
+                toy["sha"],
+                "--pack",
+                str(toy["pack"]),
+                "--qgold",
+                str(qp),
+                "--qgold-sha256",
+                "f" * 64,
+                "--report",
+                str(rp),
+                "--out",
+                str(out),
+            ]
+        )

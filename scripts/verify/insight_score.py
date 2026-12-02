@@ -42,7 +42,12 @@ claims can be false alarms or partial hits.
 Usage::
 
     python scripts/verify/insight_score.py --gold G.yaml --gold-sha256 HEX --pack P.duckdb \\
-        --report run1.json [--report run2.json ...] --out DIR [--judge --judge-model M]
+        --report run1.json [--report run2.json ...] --out DIR [--judge --judge-model M] \\
+        [--qgold QG.yaml --qgold-sha256 HEX]
+
+``--qgold`` scores single-figure answers (claim_id = question id) against frozen
+answers: RIGHT, WRONG (a figure that reproduces but is not the answer is WRONG),
+ABSTAIN or MISSING. Single-figure answers are kept out of recall and false alarms.
 
 Writes ``DIR/insight_score.json`` and ``DIR/insight_cases.md`` (cases, not counts).
 Exit 0 when the D7 bar holds (0 WRONG, 0 UNCITED, 0 UNPROVEN in every run), else 1.
@@ -348,9 +353,45 @@ def score_claim(
     return ClaimResult(cid, dept, kind, text, status, cases, notes, rows_seen)
 
 
-def score_report(report: Mapping[str, Any], gold: Mapping[str, Any], pack: Pack) -> dict[str, Any]:
+def score_single(claims: Sequence[ClaimResult], qgold: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Single-figure questions: RIGHT, WRONG, ABSTAIN or MISSING against the frozen answer."""
+    by_id = {c.claim_id: c for c in claims}
+    out = []
+    for a in qgold.get("answers") or []:
+        c = by_id.get(a["id"])
+        if c is None:
+            verdict, text = "MISSING", None
+        else:
+            nums = stated_numbers(c.text)
+            text = c.text
+            if not nums:
+                verdict = "ABSTAIN"
+            elif c.status == "OK" and any(matches(n, float(a["value"])) for n in nums):
+                verdict = "RIGHT"
+            else:
+                verdict = "WRONG"
+        out.append(
+            {
+                "question_id": a["id"],
+                "verdict": verdict,
+                "text": text,
+                "status": c.status if c else None,
+            }
+        )
+    return out
+
+
+def score_report(
+    report: Mapping[str, Any],
+    gold: Mapping[str, Any],
+    pack: Pack,
+    qgold: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     facts = {str(f.get("fact_id")): f for f in report.get("facts") or []}
-    claims = [score_claim(c, facts, pack, gold) for c in report.get("claims") or []]
+    every = [score_claim(c, facts, pack, gold) for c in report.get("claims") or []]
+    qids = {a["id"] for a in (qgold or {}).get("answers") or []}
+    single = score_single([c for c in every if c.claim_id in qids], qgold) if qgold else []
+    claims = [c for c in every if c.claim_id not in qids]
     clean = set(gold.get("clean_departments") or [])
     plants_out = []
     for p in gold["plants"]:
@@ -401,7 +442,7 @@ def score_report(report: Mapping[str, Any], gold: Mapping[str, Any], pack: Pack)
         r["plants"] += 1
         r["hit"] += pl["verdict"] == "HIT"
         r["partial"] += pl["verdict"] == "PARTIAL"
-    nums = [n for c in claims for n in c.numbers]
+    nums = [n for c in every for n in c.numbers]
     counts = {
         k: sum(1 for n in nums if n.status == k)
         for k in ("OK", "OK_DERIVED", "OK_PARAM", "WRONG", "UNCITED", "UNPROVEN")
@@ -409,7 +450,8 @@ def score_report(report: Mapping[str, Any], gold: Mapping[str, Any], pack: Pack)
     bar = (
         counts["WRONG"] == 0
         and counts["UNPROVEN"] == 0
-        and not any(c.status == "UNCITED" for c in claims)
+        and not any(c.status == "UNCITED" for c in every)
+        and not any(q["verdict"] == "WRONG" for q in single)
     )
     return {
         "run_id": report.get("run_id"),
@@ -417,14 +459,15 @@ def score_report(report: Mapping[str, Any], gold: Mapping[str, Any], pack: Pack)
         "cortex_sha": report.get("cortex_sha"),
         "dms_sha": report.get("dms_sha"),
         "models": dict(report.get("models") or {}),
-        "claims": len(claims),
+        "claims": len(every),
         "claims_by_status": {
-            k: sum(1 for c in claims if c.status == k)
+            k: sum(1 for c in every if c.status == k)
             for k in ("OK", "WRONG", "UNCITED", "UNPROVEN")
         },
         "numbers": counts,
         "recall": recall,
         "plants": plants_out,
+        "single_figure": single,
         "false_alarms": [
             {"claim_id": c.claim_id, "department": c.department, "text": c.text}
             for c in false_alarms
@@ -444,10 +487,10 @@ def score_report(report: Mapping[str, Any], gold: Mapping[str, Any], pack: Pack)
                 "fact_notes": c.fact_notes,
                 "numbers": [n.__dict__ for n in c.numbers],
             }
-            for c in claims
+            for c in every
         ],
         "d7_bar": "PASS" if bar else "FAIL",
-        "_claims": claims,
+        "_claims": every,
     }
 
 
@@ -593,6 +636,12 @@ def render(gold: Mapping[str, Any], runs: Sequence[Mapping[str, Any]]) -> str:
                 + (f" -> {nums}" if nums else "")
             )
             L += [f"    - {note}" for note in c["fact_notes"]]
+    if any(r.get("single_figure") for r in runs):
+        L += ["", "## Single-figure questions"]
+        for r in runs:
+            for q in r["single_figure"]:
+                said = f' - "{q["text"][:200]}"' if q["text"] else ""
+                L.append(f"- run {r['run_id']} {q['question_id']}: {q['verdict']}{said}")
     L += ["", "## Problem claims that match no plant (for review, not scored)"]
     for r in runs:
         L += [
@@ -618,12 +667,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--gold-sha256", required=True)
     ap.add_argument("--pack", required=True, type=Path)
     ap.add_argument("--report", required=True, type=Path, action="append")
+    ap.add_argument(
+        "--qgold", type=Path, help="frozen single-figure answers (qgold-<company>.yaml)"
+    )
+    ap.add_argument("--qgold-sha256")
     ap.add_argument("--table-map", type=Path, help="JSON {name_in_cited_sql: pack_table}")
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--judge", action="store_true")
     ap.add_argument("--judge-model")
     ap.add_argument("--judge-max-calls", type=int, default=60)
     a = ap.parse_args(argv)
+    qgold = None
+    if a.qgold:
+        qgold = load_gold(a.qgold, a.qgold_sha256 or "")
     if a.judge and not a.judge_model:
         raise SystemExit("insight_score: --judge needs --judge-model (a free, non-Claude model)")
     gold = load_gold(a.gold, a.gold_sha256)
@@ -631,6 +687,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         raise SystemExit(
             f"insight_score: pack {a.pack} is not the frozen pack {gold['pack_sha256']}; refusing"
         )
+    if qgold and qgold.get("pack_sha256") != gold["pack_sha256"]:
+        raise SystemExit("insight_score: --qgold is for another pack; refusing")
     tmap = json.loads(a.table_map.read_text(encoding="utf-8")) if a.table_map else None
     runs = []
     for rp in a.report:
@@ -639,7 +697,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             raise SystemExit(
                 f"insight_score: {rp} is for {report.get('company')}, gold is {gold['company']}"
             )
-        scored = score_report(report, gold, Pack(a.pack, tmap))
+        scored = score_report(report, gold, Pack(a.pack, tmap), qgold)
         if a.judge:
             scored["judge"] = judge_claims(
                 scored, gold, model=a.judge_model, max_calls=a.judge_max_calls
