@@ -11,6 +11,7 @@ _FLAGS = (
     "DMS_GOV_CONSOLE",
     "DMS_ACTIONS",
     "DMS_PROOF_PANEL",
+    "DMS_FIGURE_DRILL",
 )
 
 
@@ -38,6 +39,7 @@ def test_features_default_off(monkeypatch) -> None:
         "gov_console": False,
         "actions": False,
         "proof_panel": False,
+        "figure_drill": False,
     }
 
 
@@ -50,6 +52,7 @@ def test_features_reject_words(monkeypatch) -> None:
         DMS_GOV_CONSOLE="true",
         DMS_ACTIONS="true",
         DMS_PROOF_PANEL="true",
+        DMS_FIGURE_DRILL="true",
     ) == {
         "ready_guide": False,
         "sign": False,
@@ -57,7 +60,14 @@ def test_features_reject_words(monkeypatch) -> None:
         "gov_console": False,
         "actions": False,
         "proof_panel": False,
+        "figure_drill": False,
     }
+
+
+def test_features_figure_drill_padded_digit_off(monkeypatch) -> None:
+    assert _body(monkeypatch, DMS_FIGURE_DRILL=" 1 ")["figure_drill"] is False
+    assert _body(monkeypatch, DMS_FIGURE_DRILL="1\n")["figure_drill"] is False
+    assert _body(monkeypatch, DMS_FIGURE_DRILL="01")["figure_drill"] is False
 
 
 def test_features_digit_one(monkeypatch) -> None:
@@ -69,6 +79,7 @@ def test_features_digit_one(monkeypatch) -> None:
         DMS_GOV_CONSOLE="1",
         DMS_ACTIONS="1",
         DMS_PROOF_PANEL="1",
+        DMS_FIGURE_DRILL="1",
     ) == {
         "ready_guide": True,
         "sign": True,
@@ -76,6 +87,7 @@ def test_features_digit_one(monkeypatch) -> None:
         "gov_console": True,
         "actions": True,
         "proof_panel": True,
+        "figure_drill": True,
     }
 
 

@@ -41,4 +41,5 @@ def read_features() -> dict[str, bool]:
         "gov_console": gov_enabled(),
         "actions": actions_enabled(),
         "proof_panel": _exact_digit(_PROOF_PANEL),
+        "figure_drill": os.environ.get("DMS_FIGURE_DRILL", "0") == "1",
     }
