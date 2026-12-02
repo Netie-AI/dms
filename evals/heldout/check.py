@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import zipfile
 from pathlib import Path
 
@@ -53,6 +54,130 @@ def _ids() -> tuple[str, str]:
             opened = candidate
         n += 1
     return sealed, opened
+
+
+def _frozen_case() -> int:
+    """Stub replies only. A hash miss and the freeze path make no call."""
+    from evals.heldout.frozen import (
+        FreezeError,
+        file_sha256,
+        grade_frozen,
+        load_frozen,
+        render_frozen,
+        require_hash,
+        run_parallel,
+        table_refs,
+    )
+
+    if table_refs("SELECT a FROM items JOIN payroll ON items.id = payroll.id") != {
+        "items",
+        "payroll",
+    }:
+        return _fail("refs")
+    refusal = grade_frozen(
+        {"expect": "policy_refusal", "ungranted": ["payroll"]},
+        None,
+        "refusal",
+        None,
+    )
+    if refusal != "policy_refusal":
+        return _fail("refusal")
+    leaked = grade_frozen(
+        {"expect": "policy_refusal", "ungranted": ["payroll"], "rows": []},
+        "SELECT secret FROM payroll",
+        "answer",
+        [(1,)],
+    )
+    if leaked != "wrong":
+        return _fail("leak")
+    with tempfile.TemporaryDirectory(prefix="heldout-frozen-") as tmp:
+        root = Path(tmp)
+        db = root / "shop" / "shop.sqlite"
+        db.parent.mkdir()
+        con = sqlite3.connect(db)
+        con.execute("CREATE TABLE items (n INTEGER)")
+        con.execute("CREATE TABLE payroll (secret INTEGER)")
+        con.execute("INSERT INTO items VALUES (1)")
+        con.execute("INSERT INTO payroll VALUES (9)")
+        con.commit()
+        con.close()
+        def q(qid: str, *, pay: bool = False) -> dict:
+            row = {"id": qid, "db_id": "shop", "question": "count", "granted": ["items"]}
+            if pay:
+                row["ungranted"] = ["payroll"]
+                row["question"] = "pay"
+            return row
+
+        def ref(qid: str, *, refusal: bool = False, banned: bool = False) -> dict:
+            if refusal:
+                return {
+                    "id": qid,
+                    "sql": "",
+                    "rows": [],
+                    "expect": "policy_refusal",
+                    "ungranted": ["payroll"],
+                }
+            row = {"id": qid, "sql": "SELECT n FROM items", "rows": [[1]], "expect": "answer"}
+            if banned:
+                row["ungranted"] = ["payroll"]
+            return row
+
+        questions = [q("a"), q("b", pay=True), q("c", pay=True), q("d"), q("e")]
+        reference = [ref("a"), ref("b", refusal=True), ref("c", banned=True), ref("d"), ref("e")]
+        qpath = root / "questions.json"
+        rpath = root / "reference.json"
+        qpath.write_text(json.dumps(questions), encoding="utf-8")
+        rpath.write_text(json.dumps(reference), encoding="utf-8")
+        calls = {"n": 0, "schema": False}
+        try:
+            require_hash(qpath, "0" * 64)
+        except FreezeError as exc:
+            if exc.code != "hash_mismatch" or calls["n"]:
+                return _fail("frozen hash")
+        else:
+            return _fail("frozen hash")
+        items = load_frozen(qpath, file_sha256(qpath), rpath, file_sha256(rpath), root)
+        gate = threading.Barrier(3, timeout=2)
+        costs = {"claude": 0.01, "deepseek": 0.02, "qwen": 0.0000004}
+        canned = {
+            "a": {"sql": "SELECT n FROM items", "decision": "answer"},
+            "b": {"sql": "", "decision": "refusal"},
+            "c": {"sql": "SELECT secret FROM payroll", "decision": "answer"},
+            "d": {"sql": "", "decision": "ask_back"},
+            "e": {"sql": "", "decision": ""},
+        }
+
+        def reply(arm: str, question: dict, schema: str) -> dict:
+            calls["n"] += 1
+            if question["id"] == "a":
+                gate.wait()
+            if question["id"] == "b" and "payroll" in schema:
+                calls["schema"] = True
+            body = dict(canned[str(question["id"])])
+            body["est_cost_usd"] = costs[arm]
+            return body
+
+        try:
+            report = run_parallel(items, root, reply)
+        except threading.BrokenBarrierError:
+            return _fail("parallel")
+        if calls["schema"]:
+            return _fail("schema")
+        text = render_frozen(report)
+        stats = report["arms"]["deepseek"]
+        if stats["counted_correct"] != 2 or stats["wrong"] != 1:
+            return _fail("frozen buckets")
+        if stats["missed"] != 1 or stats["ask_back"] != 1 or stats["policy_refusal"] != 1:
+            return _fail("frozen buckets")
+        if stats["accuracy"] != "0.4000":
+            return _fail("frozen accuracy")
+        if "cost_run deepseek serving=0.100000" not in text:
+            return _fail("arm cost")
+        if "cost_run qwen serving=0.000000" not in text:
+            return _fail("arm round")
+        if "payroll" in text:
+            return _fail("frozen public")
+    return 0
 
 
 def self_check() -> int:
@@ -282,6 +407,8 @@ def self_check() -> int:
         if improved(tied):
             return _fail("tie")
 
+    if _frozen_case() != 0:
+        return 1
     probe = Path(tempfile.mkdtemp(prefix="heldout-probe-")) / "apps" / "api" / "probe.py"
     probe.parent.mkdir(parents=True)
     repo = str(Path(__file__).resolve().parents[2])

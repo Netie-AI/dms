@@ -21,11 +21,49 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("self-check")
     nightly = sub.add_parser("nightly")
     nightly.add_argument("--dest", type=Path, required=True)
+    frozen = sub.add_parser("frozen")
+    frozen.add_argument("--questions", type=Path, required=True)
+    frozen.add_argument("--questions-sha256", required=True)
+    frozen.add_argument("--reference", type=Path, required=True)
+    frozen.add_argument("--reference-sha256", required=True)
+    frozen.add_argument("--db-root", type=Path, required=True)
+    frozen.add_argument("--dest", type=Path, required=True)
+    frozen.add_argument("--stub", type=Path, default=None)
     args = parser.parse_args(argv)
     if args.cmd == "self-check":
         from evals.heldout.check import self_check
 
         return self_check()
+    if args.cmd == "frozen":
+        from evals.heldout.frozen import FreezeError, load_frozen, score_stub
+
+        try:
+            load_frozen(
+                args.questions,
+                args.questions_sha256,
+                args.reference,
+                args.reference_sha256,
+                args.db_root,
+            )
+        except FreezeError as exc:
+            print(f"FAIL: {exc.code}")
+            return 1
+        if args.stub is None:
+            print("live eval disarmed (founder cost freeze)")
+            return 0
+        try:
+            return score_stub(
+                args.questions,
+                args.questions_sha256,
+                args.reference,
+                args.reference_sha256,
+                args.db_root,
+                args.stub,
+                args.dest,
+            )
+        except FreezeError as exc:
+            print(f"FAIL: {exc.code}")
+            return 1
     from evals.heldout.engine import nightly as run_nightly
 
     return run_nightly(args.dest)

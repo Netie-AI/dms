@@ -20,6 +20,62 @@ from evals.heldout.gold import load_sector, load_spider  # noqa: E402
 from evals.heldout.report import path_of  # noqa: E402
 
 
+def test_frozen_cli_stays_disarmed(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import urllib.request
+
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("paid call")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    db = tmp_path / "shop" / "shop.sqlite"
+    db.parent.mkdir()
+    con = sqlite3.connect(db)
+    con.execute("CREATE TABLE items (n INTEGER)")
+    con.execute("INSERT INTO items VALUES (1)")
+    con.commit()
+    con.close()
+    questions = tmp_path / "questions.json"
+    reference = tmp_path / "reference.json"
+    questions.write_text(
+        json.dumps([{"id": "a", "db_id": "shop", "question": "count", "granted": ["items"]}]),
+        encoding="utf-8",
+    )
+    reference.write_text(
+        json.dumps([{"id": "a", "sql": "SELECT n FROM items", "rows": [[1]], "expect": "answer"}]),
+        encoding="utf-8",
+    )
+
+    def _sha(path: Path) -> str:
+        return __import__("hashlib").sha256(path.read_bytes()).hexdigest()
+
+    from evals.heldout.__main__ import main
+
+    code = main(
+        [
+            "frozen",
+            "--questions",
+            str(questions),
+            "--questions-sha256",
+            _sha(questions),
+            "--reference",
+            str(reference),
+            "--reference-sha256",
+            _sha(reference),
+            "--db-root",
+            str(tmp_path),
+            "--dest",
+            str(tmp_path / "out"),
+        ]
+    )
+    assert code == 0
+    assert "live eval disarmed (founder cost freeze)" in capsys.readouterr().out
+    assert not (tmp_path / "out" / "frozen.json").exists()
+
+
 def test_self_check_passes() -> None:
     assert self_check() == 0
 
