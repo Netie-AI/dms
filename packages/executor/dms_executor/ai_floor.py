@@ -86,14 +86,12 @@ _GRANT_HEADS = frozenset(
         "ungranted",
         "sql_relation_not_granted",
         "path_not_allowed",
-        "ungranted_substitution",
     }
 )
 #: N3 (F-TBD-104): reasons that name only a table outside the grant. One goes
 #: back to the writer, naming the granted tables. A file path, PII or a
 #: destructive statement still stops at once.
 _RETRY_GRANT_HEADS = frozenset({"ungranted", "sql_relation_not_granted"})
-_SUBSTITUTION = "ungranted_substitution"
 
 
 def enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -139,8 +137,8 @@ def _bare(name: str) -> str:
     return str(name or "").strip().strip('"').rsplit(".", 1)[-1].casefold()
 
 
-def _outside_grant(sql: str, grantable: set[str], dialect: str) -> list[str]:
-    """Bare names of the tables ``sql`` reads that the grant does not name."""
+def _ungranted_parts(sql: str, grantable: set[str], dialect: str) -> list[tuple[str, ...]]:
+    """Identifier parts of each table ``sql`` reads that the grant does not name."""
     import sqlglot
     from sqlglot import exp
 
@@ -152,12 +150,37 @@ def _outside_grant(sql: str, grantable: set[str], dialect: str) -> list[str]:
         return []
     granted = {_bare(g) for g in grantable}
     ctes = {_bare(c.alias_or_name) for c in tree.find_all(exp.CTE)}
-    out: list[str] = []
+    out: list[tuple[str, ...]] = []
     for table in tree.find_all(exp.Table):
         name = _bare(table.name)
-        if name and name not in granted and name not in ctes and name not in out:
+        if not name or name in granted or name in ctes:
+            continue
+        parts = tuple(str(p) for p in (table.catalog, table.db, table.name) if p)
+        if parts not in out:
+            out.append(parts)
+    return out
+
+
+def _outside_grant(sql: str, grantable: set[str], dialect: str) -> list[str]:
+    """Bare names of the tables ``sql`` reads that the grant does not name."""
+    out: list[str] = []
+    for parts in _ungranted_parts(sql, grantable, dialect):
+        name = _bare(parts[-1])
+        if name not in out:
             out.append(name)
     return out
+
+
+def _scrubbed(sql: str, grantable: set[str], dialect: str) -> str:
+    """``sql`` with every ungranted relation name dropped (name_echo's rule).
+
+    The caller never reads a name this Space does not grant; the ticket
+    keeps it. The rest of the statement stays for the harness to read.
+    """
+    from dms_executor.name_echo import scrub_text
+
+    parts = _ungranted_parts(sql, grantable, dialect)
+    return scrub_text(sql, parts) if parts else sql
 
 
 def _stem(name: str) -> str:
@@ -187,20 +210,15 @@ def _output_names(sql: str, rows: list[dict[str, Any]], dialect: str) -> list[st
     return names
 
 
-def _substitution(names: list[str], refused: list[str]) -> str | None:
-    """``ungranted_substitution:<entity>`` when a retried answer is shaped like it.
+def _substitution(names: list[str], refused: list[str]) -> bool:
+    """True when a retried answer is shaped like a refused table's entity.
 
     The asker wanted a table outside the grant. An answer from a granted table
     whose columns are named for that table's entity (``supplier`` from
     ``suppliers``) is a substitution, never a figure. Fail closed.
     """
     stems = {_stem(r) for r in refused if len(_stem(r)) >= 3}
-    for name in names:
-        low = name.casefold()
-        for stem in sorted(stems):
-            if stem in low:
-                return f"{_SUBSTITUTION}:{stem}"
-    return None
+    return any(stem in name.casefold() for name in names for stem in stems)
 
 
 _RETRY_TABLES_SHOWN = 40
@@ -884,6 +902,7 @@ def run_floor(
     refused_tables: list[str] = []
     grant_refusals = 0
     grant_retried = False
+    substituted = False
 
     def _mark(env: dict[str, Any]) -> dict[str, Any]:
         """Every refused statement and the retry flag go on the receipt."""
@@ -891,11 +910,13 @@ def run_floor(
             return env
         floor = env.get("ai_floor")
         if isinstance(floor, dict):
-            floor["refused_sql"] = list(refused_sql)
+            floor["refused_sql"] = [_scrubbed(q, set(grantable), spoken) for q in refused_sql]
             floor["retried"] = grant_retried
+            floor["substitution"] = substituted
         env["assumptions"] = [
             *(str(a) for a in env.get("assumptions") or []),
-            f"ai_floor: grant_retry={int(grant_retried)} refused={grant_refusals}",
+            f"ai_floor: grant_retry={int(grant_retried)} refused={grant_refusals}"
+            + (" substitution=1" if substituted else ""),
         ]
         return env
 
@@ -1269,10 +1290,12 @@ def run_floor(
             note_stage("check", "failed")
             continue
         if grant_retried and refused_tables:
-            swapped = _substitution(_output_names(sql, rows, spoken), refused_tables)
-            if swapped:
+            if _substitution(_output_names(sql, rows, spoken), refused_tables):
+                # A direct stop: ``ungranted`` gets no reconfirm card that could
+                # offer the substituted answer back.
                 note_stage("check", "failed")
-                return _stop(swapped)
+                substituted = True
+                return _stop("ungranted")
         note_stage("check", "done")
         if index == 0 and (tied or flagged_ambiguous(body)):
             sampled = _vote()

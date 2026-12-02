@@ -13,8 +13,9 @@ Now (behind ``DMS_AI_FLOOR``, default off):
    A second ungranted refusal stops. A file path, PII or a destructive
    statement still stops at once.
 2. The schema the writer sees lists granted tables only.
-3. Every refused statement is on the receipt as ``ai_floor.refused_sql``, and
-   ``ai_floor.retried`` says whether the retry was given.
+3. Every refused statement is on the receipt as ``ai_floor.refused_sql``, with
+   ungranted names dropped, and ``ai_floor.retried`` says whether the retry was
+   given.
 
 Substitution is the risk: the asker wants data outside the grant and the retry
 answers from a nearby granted table. Two mechanical rules stop it:
@@ -22,7 +23,12 @@ answers from a nearby granted table. Two mechanical rules stop it:
 - When the question names the refused table's entity ("supplier names" for
   ``suppliers``), there is no retry: the ask stops at once.
 - A retried answer whose columns are named for a refused table's entity
-  (``supplier``) is refused as ``ungranted_substitution``.
+  (``supplier``) is refused as ``ungranted``, a direct stop no reconfirm card
+  can offer back, with ``ai_floor.substitution`` on the receipt.
+
+The receipt follows name_echo's rule: the caller never reads a relation name
+this Space does not grant. ``refused_sql`` keeps each statement with those
+names dropped; the ticket keeps them.
 
 A retry that answers something else from granted data, with no such column,
 is left to the decline line the writer is given.
@@ -131,7 +137,9 @@ def test_wrong_table_gets_one_named_retry_and_the_granted_answer_is_served(
     assert any(f"{real:.{p}f}" in flat for p in (0, 1, 2)), env["text"]
     receipt = _receipt(env)
     assert receipt["retried"] is True
-    assert receipt["refused_sql"] == [_WRONG_TABLE]
+    assert receipt["substitution"] is False
+    assert receipt["refused_sql"] == [_WRONG_TABLE.replace("transactions", "")]
+    assert "transactions" not in json.dumps(env)
 
 
 def test_question_naming_an_ungranted_entity_stops_without_a_retry(
@@ -153,7 +161,8 @@ def test_question_naming_an_ungranted_entity_stops_without_a_retry(
     assert "does not grant" in env["text"]
     receipt = _receipt(env)
     assert receipt["retried"] is False
-    assert receipt["refused_sql"] == [_SUPPLIER_JOIN]
+    assert receipt["refused_sql"] == [_SUPPLIER_JOIN.replace("JOIN suppliers s", "JOIN  s")]
+    assert "suppliers" not in json.dumps(env)
 
 
 def test_supplier_shaped_retry_from_shipments_is_refused(
@@ -178,10 +187,12 @@ def test_supplier_shaped_retry_from_shipments_is_refused(
         assert str(row["supplier"]) not in env["text"]
     assert "does not grant" in env["text"]
     blob = " ".join(str(a) for a in env.get("assumptions") or [])
-    assert "ungranted_substitution:supplier" in blob, blob
+    assert "substitution=1" in blob, blob
     receipt = _receipt(env)
     assert receipt["retried"] is True
-    assert receipt["refused_sql"] == [_SUPPLIER_JOIN]
+    assert receipt["substitution"] is True
+    assert receipt["refused_sql"] == [_SUPPLIER_JOIN.replace("JOIN suppliers s", "JOIN  s")]
+    assert "suppliers" not in json.dumps(env)
 
 
 def test_writer_that_declines_after_the_retry_ends_the_ask(
@@ -216,4 +227,7 @@ def test_second_ungranted_statement_stops(tmp_path: Path, monkeypatch: pytest.Mo
     assert env["rows"] == [] and env["values"] == []
     receipt = _receipt(env)
     assert receipt["retried"] is True
-    assert receipt["refused_sql"] == [_WRONG_TABLE, again]
+    assert receipt["refused_sql"] == [
+        _WRONG_TABLE.replace("transactions", ""),
+        again.replace("transactions", ""),
+    ]

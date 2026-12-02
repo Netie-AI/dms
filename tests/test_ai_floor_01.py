@@ -222,7 +222,8 @@ def test_ungranted_sql_gets_one_named_retry_then_abstains(
     assert "The granted tables are:" in retry
     assert "do not write SQL" in retry
     assert env["ai_floor"]["retried"] is True
-    assert env["ai_floor"]["refused_sql"] == [UNGRADED_SQL, UNGRADED_SQL]
+    scrubbed = UNGRADED_SQL.replace("not_a_real_table", "")
+    assert env["ai_floor"]["refused_sql"] == [scrubbed, scrubbed]
     assumptions = " ".join(str(item) for item in env.get("assumptions") or [])
     assert "ungranted" in assumptions or "sql_relation_not_granted" in assumptions
 
