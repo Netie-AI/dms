@@ -2,6 +2,8 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
+
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices
 
 - **Added.** `DMS_ASKBACK_CHOICES` default off. Only the exact digit 1 turns it on. A padded or word value stays off. Off, `offer_reconfirm` returns before the new module is imported, and the SQL-writer question is the same string.
