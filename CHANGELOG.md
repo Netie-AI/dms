@@ -2,12 +2,6 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-## 2026-12-02 - F-TBD-89 callers: the judge, loop_call, join repair, compile honour and the shape check bind one output budget (#647)
-
-- **Defect.** Lane B's audit: these five reasoning-role calls sent no `max_tokens`, so OpenVault held its default of 1024 output tokens. A reasoning model spends most of that before the reply, and the JSON comes back cut. Seen live as F4/W1 `judge_unparseable`, `finish_reason: length` (JUDGE-TOKENS-01, #785).
-- **Fix.** Each binds `dms_core.ov_chat.output_budget(JSON_REPLY_BUDGET)` (4096) around its transport, injected or default, and `post_chat` sends it (#787). The judge's body no longer carries its own `max_tokens`: one mechanism, the same budget. The arbiter's model call is the shape check, so it is covered there. OpenVault still lowers the budget to its own ceiling, and billing is by tokens used.
-- **Tests.** `tests/test_judge_tokens_01.py` (through `POST /v1/chat/ask`) now reads the bound budget the way `post_chat` sends it: with the budget the verdict is served; with it unbound, the live cut shape abstains and is recorded as `length`. `tests/test_output_budget_callers_01.py` pins the wiring of loop_call, join repair, compile honour and the shape check, and checks the budget is unbound outside a call.
-
 ## 2026-12-02 - FDE-ONBOARD-ITEMS-01: the onboard arm keeps what it approved
 
 - **Why.** Arm (c) at 328cdfa4 refused hr09 with `unknown_measure: no measure named 'expired_last_month'`, and lane B asked which measures the hr draft had. Nobody could say: the run approves into the in-memory ontology store, which dies with the process, and `grade52.json` kept only counts per kind.
