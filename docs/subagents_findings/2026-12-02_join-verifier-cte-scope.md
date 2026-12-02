@@ -8,4 +8,4 @@ PREFLIGHT: PARTIAL. join-hole-01 already sends a one-table UNION ALL through row
 
 The same FK, fan-out and double-count checks now run on each sqlglot scope. A passed CTE or set-operation branch is one source outside. A derived table in FROM stays on `_derived_shape`. A repeated parent column aggregated outside that scope is still `fan_trap` or `parent_rows_repeat`, and DISTINCT does not clear that repeat. A UNION of two tables that were never joined refuses. A set operation on one base table is `rowset_reconfirm`. A LEFT JOIN ON filter returns `unverified_join:left_join_reconfirm` and the ask card shows the SQL. DELETE stays `set_operation`. The JOIN-HOLE shapes still refuse. No new flag. No phrase rule.
 
-Stub 52 flag-off before the change, `grade52 --main` at ab66c6c: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. Not PASS.
+Stub 52 flag-off, `grade52 --main`. Before at ab66c6c: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. After at this change: correct=43 wrong=0 reconfirm=5 ai=0 rule=43. Rules did not grow. WRONG stayed 0. Not PASS.

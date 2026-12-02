@@ -6,7 +6,7 @@ Append-only. Never edited, only added to. Newest first.
 
 - **Why.** Armed run dms#638 at 6762eead was 3/37 right, 6 strict WRONG, 28 ask-backs. 13 of those ask-backs were blanket refusals: any CTE over a join (`cte_over_join`), any UNION/INTERSECT/EXCEPT (`set_operation`), and any filter in a LEFT JOIN ON (`left_join_filter`).
 - **What.** `space_ontology._JoinRule` runs the existing FK, fan-out and double-count checks on each sqlglot scope: each CTE body and each set-operation branch. A scope that passed is one source to the outer query. A parent column that still repeats refuses when an outer aggregate reads it, including when the inner projection is DISTINCT. A UNION of two tables that were never joined still refuses. A set operation on one base table asks back. A LEFT JOIN ON filter asks back with the SQL (`left_join_reconfirm`) and serves nothing. A real fan-out or a non-SELECT still refuses. No new flag and no phrase rule.
-- **Tests.** `tests/test_join_verifier_cte_scope_01.py`: a CTE over a verified link passes and matches the flat count; a self-join CTE and a carried parent sum refuse; a UNION of two safe branches passes; a LEFT JOIN ON filter reconfirms with that SQL on the card. Stub 52 flag-off before this change: correct=43 wrong=0 ai=0 rule=43.
+- **Tests.** `tests/test_join_verifier_cte_scope_01.py`: a CTE over a verified link passes and matches the flat count; a self-join CTE and a carried parent sum refuse; a UNION of two safe branches passes; a LEFT JOIN ON filter reconfirms with that SQL on the card. Stub 52 flag-off before (ab66c6c) and after (this change): correct=43 wrong=0 ai=0 rule=43. Rules did not grow. WRONG stayed 0.
 
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
