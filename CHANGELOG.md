@@ -2,6 +2,19 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: the cards never stretch the ask past its deadline (F-TBD-81)
+
+- **Fixed.** The readings call behind `DMS_ASKBACK_CARDS=1` used the judge's `UPSTREAM_S` (60 s) and did not read the ask deadline. It runs after the answer path, so it could push an ask past its deadline.
+- That call now gets the smaller of `UPSTREAM_S` and the time left on the ask clock. The time left is split into OpenVault's queue wait (at least 1 s) and model time, keeping 1 s to probe and deliver. Queue wait plus model time end before the deadline.
+- With under 3 s of model time left, or past the deadline, there are no cards and no model call. The plain ask-back goes out as it was (for W1, the judge's Yes/No). The clock notes `askback_cards` as skipped.
+- An ask that names no deadline keeps today's call. `qualifier_ai.default_transport` takes optional `upstream_s` and `deadline`; its defaults are unchanged for the judge and every other caller.
+- Tests: `tests/test_askback_cards_01.py`, now 23, all on `POST /v1/chat/ask`:
+  - 20 s left: reading cards, and queue wait plus model time end at least 1 s before the deadline.
+  - 600 s left: the 60 s cap.
+  - 3 s left, and past the deadline: no call, no cards, the reconfirm ask-back unchanged.
+
+  `assert_envelope_valid` holds.
+
 ## 2026-12-02 - FDE-ONBOARD-ITEMS-01: the onboard arm keeps what it approved
 
 - **Why.** Arm (c) at 328cdfa4 refused hr09 with `unknown_measure: no measure named 'expired_last_month'`, and lane B asked which measures the hr draft had. Nobody could say: the run approves into the in-memory ontology store, which dies with the process, and `grade52.json` kept only counts per kind.

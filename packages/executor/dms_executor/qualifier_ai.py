@@ -539,12 +539,19 @@ def endpoint_url() -> str:
     return base + CHAT_PATH
 
 
-def default_transport(body: dict[str, Any]) -> Any:
+def default_transport(
+    body: dict[str, Any],
+    *,
+    upstream_s: float = UPSTREAM_S,
+    deadline: float | None = None,
+) -> Any:
     """POST the body through ``dms_core.ov_chat``. No ``ov_`` key raises first.
 
     402 and 429 are terminal here: OpenVault already walked its ladder, and
     the helper has already waited out any Retry-After that fit the ask.
-    A busy OpenVault is ``ov_busy`` with its retry seconds.
+    A busy OpenVault is ``ov_busy`` with its retry seconds. ``upstream_s`` and
+    ``deadline`` (monotonic, the end of the queue wait) let a caller fit the
+    call inside its own deadline; the defaults are the judge's.
     """
     from dms_core.ov_chat import CODE_UNREADABLE, Egress, OvCallError, Sends, post_chat
 
@@ -561,7 +568,8 @@ def default_transport(body: dict[str, Any]) -> Any:
                 role=str(body.get("role") or ROLE_ALIAS),
                 sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.ROWS}),
             ),
-            upstream_s=UPSTREAM_S,
+            upstream_s=upstream_s,
+            deadline=deadline,
             api_key=key,
             url=url,
         )

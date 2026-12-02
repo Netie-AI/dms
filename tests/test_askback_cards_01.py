@@ -10,6 +10,7 @@ Assertions are on the rendered text and the returned rows.
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -65,6 +66,7 @@ class _Cortex:
         self.readings = readings
         self.fail = fail
         self.prompts: list[str] = []
+        self.calls: list[dict[str, Any]] = []
 
     def compute_insights(self, question: str, **kwargs: Any) -> dict[str, Any] | None:
         return None
@@ -72,10 +74,11 @@ class _Cortex:
     def complete(self, prompt: str) -> str:
         return ""
 
-    def transport(self, body: dict[str, Any]) -> dict[str, Any]:
+    def transport(self, body: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         """``qualifier_ai.default_transport``: one chat completion."""
         assert body["role"] == "reason"
         self.prompts.append(body["messages"][-1]["content"])
+        self.calls.append({**kwargs, "at": time.monotonic()})
         if self.fail:
             raise RuntimeError("model unreachable")
         content = "" if self.readings is None else json.dumps({"readings": self.readings})
@@ -111,6 +114,7 @@ def _client(
     cortex: _Cortex,
     reasks: list[dict[str, Any]] | None = None,
     grants: tuple[str, ...] = ("sales", "shipments"),
+    deadline_s: float | None = None,
 ) -> Any:
     from dms_api import deps
     from dms_api.app import create_app
@@ -123,7 +127,16 @@ def _client(
         "dms_api.routes.chat.compliance_gate",
         lambda **_kwargs: SimpleNamespace(allowed=True, reason="allowed"),
     )
-    monkeypatch.setattr(chat, "_answer_ask", lambda *_a, **_k: dict(first))
+
+    def _answer(*_a: Any, **_k: Any) -> dict[str, Any]:
+        if deadline_s is not None:
+            # live_ask names the ask deadline on the route's clock.
+            from cortex_client.ask_clock import note_deadline
+
+            note_deadline(time.monotonic() + deadline_s)
+        return dict(first)
+
+    monkeypatch.setattr(chat, "_answer_ask", _answer)
     monkeypatch.setattr("dms_executor.qualifier_ai.default_transport", cortex.transport)
     monkeypatch.setattr("dms_executor.generative_ask.validated_sql_reason", lambda *_a, **_k: None)
     monkeypatch.setattr("dms_executor.maybe_save_checked_sql", lambda **_k: None)
@@ -656,3 +669,85 @@ def test_two_surviving_readings_get_no_neither_card(
     env = _ask(client, _Q)
     assert _NEITHER not in _labels(env)
     assert _NEITHER not in env["text"]
+
+
+def _w1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deadline_s: float) -> tuple[Any, Any]:
+    first = _judge(_W1, suggested=_EITHER, code="qualifier_ai:unsure")
+    cortex = _Cortex(
+        [
+            {"text": "Shipments delivered after their due date", "sql": _LATE_DELIVERED},
+            {"text": "Shipments late or still undelivered past due", "sql": _PAST_DUE},
+        ]
+    )
+    client = _client(
+        _db(tmp_path),
+        monkeypatch,
+        first=first,
+        cortex=cortex,
+        grants=("sales", "consignments"),
+        deadline_s=deadline_s,
+    )
+    return client, cortex
+
+
+def test_with_time_left_the_readings_call_fits_inside_the_ask_deadline(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.envelope import assert_envelope_valid
+
+    client, cortex = _w1(tmp_path, monkeypatch, deadline_s=20.0)
+    started = time.monotonic()
+    env = _ask(client, _W1)
+    assert_envelope_valid(env)
+    assert env["askback_cards"] == "readings"
+    assert _labels(env) == [
+        "Shipments delivered after their due date",
+        "Shipments late or still undelivered past due",
+    ]
+    assert env["rows"] == [] and env["values"] == []
+    (call,) = cortex.calls
+    queue_s = call["deadline"] - call["at"]
+    assert queue_s >= 0.9, "OpenVault keeps a queue wait"
+    assert 3.0 <= call["upstream_s"] < 20.0
+    # Queue wait plus model time end before the ask deadline, with the
+    # delivery margin to spare.
+    assert call["at"] + queue_s + call["upstream_s"] <= started + 20.0 - 1.0 + 0.05
+
+
+def test_a_long_deadline_keeps_the_judge_upstream_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.qualifier_ai import UPSTREAM_S
+
+    client, cortex = _w1(tmp_path, monkeypatch, deadline_s=600.0)
+    env = _ask(client, _W1)
+    assert env["askback_cards"] == "readings"
+    (call,) = cortex.calls
+    assert call["upstream_s"] == UPSTREAM_S
+
+
+def test_with_almost_no_time_left_the_plain_ask_back_goes_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Never stretch the ask: no model call, no cards, the Yes/No ask-back as it was."""
+    from dms_executor.envelope import assert_envelope_valid
+
+    client, cortex = _w1(tmp_path, monkeypatch, deadline_s=3.0)
+    env = _ask(client, _W1)
+    assert_envelope_valid(env)
+    assert cortex.prompts == [] and cortex.calls == [], "no readings call"
+    assert "askback_cards" not in env
+    assert not env.get("clarify")
+    assert env["reconfirm"]["suggested_question"] == _EITHER
+    assert env["abstained"] is True
+    assert env["rows"] == [] and env["values"] == []
+
+
+def test_past_the_deadline_the_plain_ask_back_goes_out(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client, cortex = _w1(tmp_path, monkeypatch, deadline_s=-5.0)
+    env = _ask(client, _W1)
+    assert cortex.calls == []
+    assert "askback_cards" not in env
+    assert env["reconfirm"]["suggested_question"] == _EITHER
