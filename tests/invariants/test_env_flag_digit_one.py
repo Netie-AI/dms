@@ -1,4 +1,8 @@
-"""CI guard: DMS env flag parsers in packages/ and apps/ accept only digit 1."""
+"""CI guard: DMS env flag parsers in packages/ and apps/ accept only digit 1.
+
+INVARIANT-CHANGE: add scan that blocks new true/yes/on env flag parsers outside
+``dms_core.env_flag`` (flags-digit-one).
+"""
 
 from __future__ import annotations
 
