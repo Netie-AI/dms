@@ -206,9 +206,10 @@ def test_floor_serves_checked_model_sql_in_one_call(
     assert "model" not in cortex.kwargs[0]
 
 
-def test_ungranted_sql_abstains_without_retry(
+def test_ungranted_sql_gets_one_named_retry_then_abstains(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """F-TBD-104 N3: one retry naming the granted tables, then stop (was: no retry)."""
     monkeypatch.setenv("DMS_AI_FLOOR", "1")
     cortex = _Spoof(bodies=[_model_body(UNGRADED_SQL)])
     env = _ask(tmp_path, cortex, "List rows from a table this Space does not have")
@@ -216,7 +217,13 @@ def test_ungranted_sql_abstains_without_retry(
     assert env["abstained"] is True
     assert env["rows"] == []
     assert env["sql_used"] is None
-    assert len(cortex.insights) == 1
+    assert len(cortex.insights) == 2
+    retry = json.dumps([cortex.insights[1], cortex.kwargs[1]], default=str)
+    assert "The granted tables are:" in retry
+    assert "do not write SQL" in retry
+    assert env["ai_floor"]["retried"] is True
+    scrubbed = UNGRADED_SQL.replace("not_a_real_table", "")
+    assert env["ai_floor"]["refused_sql"] == [scrubbed, scrubbed]
     assumptions = " ".join(str(item) for item in env.get("assumptions") or [])
     assert "ungranted" in assumptions or "sql_relation_not_granted" in assumptions
 
