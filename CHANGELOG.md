@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - EXPL-01/02/05: explain block on every answer and abstain (`DMS_EXPLAIN`)
+
+- **Added.** `DMS_EXPLAIN` default off. Only the exact digit 1 turns it on. Unset, `true`, `yes`, and `0` leave envelope bytes unchanged.
+- On, `build_abstain` and `build_answer_envelope` attach `explain` from `ExplainRecorder` (per-turn contextvar) before the name scrub. An abstain with an empty `explain.next` fails `assert_envelope_valid`. Schema: `contract/explain.v1.json`.
+- EXPL-05: `REASON_SENTENCES` in `gen_path_refuse.py` maps every `build_abstain` code to a plain sentence. Unknown codes fail the test, not the user. Flag off keeps the generic fallthrough.
+- EXPL-02: a demote moves `sql_used` and `constraint_trace` into `explain.attempts` instead of discarding them. `hide_echo` still removes only ungranted names and lists the count in `explain.redacted`.
+- Tests: `tests/test_explain_contract.py`, `tests/test_explain_reasons.py`, `tests/test_explain_demote.py`. Stub 52 not remeasured. Not PASS.
+
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.

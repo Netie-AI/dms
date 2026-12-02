@@ -2269,6 +2269,16 @@ def build_answer_envelope(
     # Cortex did not tag is byte-identical to one built without this argument.
     if isinstance(run_id, str) and run_id.strip():
         env["run_id"] = run_id
+    from dms_executor.explain import attach_explain
+
+    attach_explain(
+        env,
+        reason="envelope_demoted" if abstained else "",
+        question=question or "",
+        sql=sql_out if isinstance(sql_out, str) else None,
+        stage="envelope" if abstained else "answer",
+        constraint_trace=trace_out,
+    )
     masked = mask_unknown_keys(env)
     if unicode_ident_enabled():
         raw_rows = masked.get("rows")
@@ -2612,6 +2622,10 @@ def assert_envelope_valid(envelope: dict[str, Any]) -> None:
         ), "E8: as_of must not be in the future"
     except ValueError as exc:
         raise AssertionError(f"E8: as_of not parseable: {as_of!r}") from exc
+
+    from dms_executor.explain import assert_explain_valid
+
+    assert_explain_valid(envelope)
 
 
 def attach_clarify_block(

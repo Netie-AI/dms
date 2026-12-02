@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "dms.explain.v1",
+  "title": "explain v1",
+  "description": "Inference explanation on every DMS answer and abstain envelope. DMS-owned, not a Cortex OpenAPI pin. Present only when DMS_EXPLAIN is the exact digit 1. An abstain with an empty next object is a contract violation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "understood",
+    "ontology",
+    "tables",
+    "attempts",
+    "missing",
+    "next",
+    "stages",
+    "redacted"
+  ],
+  "properties": {
+    "version": { "const": 1 },
+    "understood": { "type": "string" },
+    "ontology": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind", "id"],
+        "properties": {
+          "kind": { "type": "string" },
+          "id": { "type": "string" },
+          "label": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "tables": { "type": "array", "items": { "type": "string" } },
+    "attempts": { "type": "array", "items": { "$ref": "#/$defs/attempt" } },
+    "row_count": { "type": ["integer", "null"] },
+    "stopped_because": {
+      "type": "object",
+      "required": ["code", "text"],
+      "properties": {
+        "code": { "type": "string" },
+        "text": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "missing": { "type": "array", "items": { "type": "string" } },
+    "next": {
+      "type": "object",
+      "required": ["kind"],
+      "minProperties": 1,
+      "properties": {
+        "kind": { "enum": ["askback", "retry", "confirm", "done"] },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "properties": {
+              "id": { "type": "string" },
+              "label": { "type": "string" }
+            },
+            "additionalProperties": true
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "stages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["stage", "status"],
+        "properties": {
+          "stage": { "type": "string" },
+          "status": { "type": "string" },
+          "t_ms": { "type": "integer" },
+          "detail": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "redacted": { "type": "array", "items": { "type": "string" } },
+    "ontology_version": { "type": "string" }
+  },
+  "$defs": {
+    "attempt": {
+      "type": "object",
+      "required": ["n", "by", "result"],
+      "properties": {
+        "n": { "type": "integer" },
+        "by": { "type": "string" },
+        "role": { "type": "string" },
+        "served_model": { "type": ["string", "null"] },
+        "sql": { "type": ["string", "null"] },
+        "gate": { "type": ["string", "null"] },
+        "result": { "enum": ["ok", "refused", "error", "skipped"] },
+        "reason_code": { "type": ["string", "null"] },
+        "reason_text": { "type": ["string", "null"] },
+        "rows": { "type": ["integer", "null"] },
+        "constraint_trace": { "type": "array" }
+      },
+      "additionalProperties": true
+    }
+  }
+}

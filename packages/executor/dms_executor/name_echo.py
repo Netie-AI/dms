@@ -465,6 +465,20 @@ def _sql_sources(env: dict[str, Any]) -> list[str]:
             sql = item.get("sql")
             if isinstance(sql, str) and sql.strip():
                 found.append(sql)
+    explain = env.get("explain")
+    if isinstance(explain, dict):
+        attempts = explain.get("attempts")
+        if isinstance(attempts, list):
+            for item in attempts:
+                if not isinstance(item, dict):
+                    continue
+                sql = item.get("sql")
+                if (
+                    isinstance(sql, str)
+                    and sql.strip()
+                    and not sql.strip().startswith("--")
+                ):
+                    found.append(sql)
     return found
 
 
@@ -723,6 +737,24 @@ def hide_echo(
         env[key] = _scrub_field(env[key], parts_list)
     if not answered and isinstance(env.get("sql_used"), str):
         env["sql_used"] = _scrub_field(env["sql_used"], parts_list)
+    explain = env.get("explain")
+    if isinstance(explain, dict):
+        env["explain"] = _scrub_field(explain, parts_list)
+        from dms_executor.explain import explain_enabled
+
+        if explain_enabled():
+            n = len(parts_list)
+            notes = [
+                str(item)
+                for item in (env["explain"].get("redacted") or [])
+                if str(item).strip()
+            ]
+            if n:
+                word = "name" if n == 1 else "names"
+                note = f"{n} ungranted table {word} hidden"
+                if note not in notes:
+                    notes.append(note)
+            env["explain"]["redacted"] = notes
     loop = env.get("loop")
     if isinstance(loop, list):
         for item in loop:
