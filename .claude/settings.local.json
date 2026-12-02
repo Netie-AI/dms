@@ -1,0 +1,36 @@
+{
+  "permissions": {
+    "allow": [
+      "mcp__netie-kb__kb_search",
+      "Bash(ls D:/Cortex/.venv/Scripts/python.exe 2>/dev/null; ls .venv/Scripts/python.exe 2>/dev/null; echo \"--- pytest.ini/pyproject ---\"; grep -n \"duckdb\" pyproject.toml packages/executor/pyproject.toml 2>/dev/null | head; echo \"--- addopts ---\"; grep -rn \"addopts\\\\|xdist\\\\|-n auto\" pyproject.toml pytest.ini setup.cfg tox.ini 2>/dev/null | head)",
+      "Bash(./.venv/Scripts/python.exe -c \"import duckdb,sys;print\\('duckdb',duckdb.__version__\\);print\\(sys.version\\)\")",
+      "Bash(./.venv/Scripts/python.exe \"C:/Users/OOIJIA~1/AppData/Local/Temp/claude/D--DMS/a80d8092-dd74-43c4-a58a-26b2003ceb0f/scratchpad/repro_flake.py\" 60 8 16)",
+      "Bash(./.venv/Scripts/python.exe \"C:/Users/OOIJIA~1/AppData/Local/Temp/claude/D--DMS/a80d8092-dd74-43c4-a58a-26b2003ceb0f/scratchpad/repro_schema.py\" 30 8)",
+      "Bash(gh pr *)",
+      "Bash(gh run *)",
+      "Bash(git -C C:/netie-wt/dms-ready-c rev-parse --short HEAD)",
+      "Bash(git -C C:/netie-run/dms rev-parse --short HEAD)",
+      "Bash(git -C C:/netie-run/dms log --oneline -3)",
+      "Bash(pwsh -NoProfile -File C:/netie-run/Start-NetieRun.ps1 -Status)",
+      "Bash(awk -F: '{print $1\": \"$3}')",
+      "Read(//c/netie-run/**)",
+      "Read(//c/netie-wt/dms-ready-b/packages/executor/dms_executor/**)",
+      "Read(//e/cortex_client/**)",
+      "Bash(mkdir -p C:/Users/oojia/AppData/Local/Temp/claude/E--DMS/01efc7ee-1090-4be9-bd31-c7d20222a148/scratchpad/probe-c)",
+      "Bash(curl -s -m 15 -w \"\\\\nHTTP %{http_code}\\\\n\" http://localhost:8090/health)",
+      "Bash(curl -s -m 20 -o openapi.json -w \"openapi HTTP %{http_code} size %{size_download}\\\\n\" http://localhost:8090/openapi.json)",
+      "Bash(cd /c/netie-wt/dms-ready-a && grep -n \"def \\\\|DMS_[A-Z_]*\" apps/api/dms_api/wiring.py | head -150)",
+      "Bash(C:/netie-run/dms/.venv/Scripts/python.exe -I -c ' *)",
+      "Bash(cd /c/netie-wt/dms-ready-a && grep -n \"^def \\\\|^class \\\\|DMS_[A-Z_0-9]*\\\\|os.environ\\\\|getenv\" packages/executor/dms_executor/bronze.py)",
+      "Bash(grep -v \"^--$\")",
+      "Bash(cd /c/netie-wt/dms-ready-b && sed -n 20,60p packages/cortex_client/cortex_client/generated/models/ask_request.py && sed -n 290,310p PARKING_LOT.md && sed -n 40,60p STATUS.md && sed -n 470,500p packages/executor/dms_executor/ask_payload.py)",
+      "Bash(cd /c/netie-wt/dms-ready-a && grep -n \"chat_can_see_it\" -r packages apps/api | head; grep -n \"def serving_sync_state\\\\|def maybe_sync_bronze_to_serving\\\\|def sync_receipt_state\" -r packages)",
+      "Bash(cd /c/netie-wt/dms-ready-a && grep -n \"is_demo_space\\\\|DemoSessionStore\\\\|ingested_bronze_tables\\\\|bronze_sheet_ask\\\\|def ask\\\\b\\\\|def ask\\(\" -r packages/executor/dms_executor apps/api/dms_api | grep -v \"^.*test\" | head -40)",
+      "Bash(cd /c/netie-wt/dms-ready-a && grep -n \"    def \\\\|^def \" packages/executor/dms_executor/__init__.py | sed -n '1,200p')",
+      "Bash(cd /c/netie-wt/dms-ready-a && grep -rhoE \"\\\\\"DMS_[A-Z0-9_]+\\\\\"\" packages apps/api | sort | uniq -c | sort -rn | head -80)",
+      "Bash(cd /c/netie-wt/dms-ready-a && sed -n 80,100p packages/executor/dms_executor/ontology.py; echo ---; sed -n 80,100p packages/executor/dms_executor/cca/cascade.py; echo ---; sed -n 20,50p packages/cortex_client/cortex_client/insights.py; echo; sed -n 20,40p packages/executor/dms_executor/ai_first.py; echo ---; sed -n 1,40p packages/executor/dms_executor/ao_compile.py)",
+      "Bash(cd /c/netie-wt/dms-ready-a && ls tests | grep -iE \"ingest|studio|bronze|warehouse|library|promote|sql_source|db_connector|connector|lake|onto|space|grant|serve_gap|triage|batch|sync|identity|extract|source|xlsx|chunk|rag|pipeline|derive|watermark\" ; ls tests/invariants)",
+      "Bash(cd C:/netie-run/dms; grep -n \"ask_path\" apps/api/dms_api/routes/chat.py | head -30; ls -la data/ ../cortex/data/ 2>&1 | head -30)"
+    ]
+  }
+}
