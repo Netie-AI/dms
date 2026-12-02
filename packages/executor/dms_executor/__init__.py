@@ -1481,6 +1481,28 @@ class Executor:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
         if allow_gen and granted:
+            from dms_executor.plain_path import take_plain
+
+            plain_env = take_plain(
+                question,
+                warehouse=ask_lake(self._warehouse),
+                grantable=set(granted),
+                dialect=self.dialect or SERVING_DIALECT,
+                space_id=space_id,
+                session_id=session_id,
+                asker=getattr(self, "learned_asker", None) or session_id,
+                ledger_append=lambda payload: self._ledger_verified_query(
+                    asset_sql=str(payload.get("sql") or ""),
+                    run_id=str(payload.get("run_id") or ""),
+                    space_id=space_id,
+                    session_id=session_id,
+                    event_type="ask.generated_ontology",
+                ),
+            )
+            if plain_env is not None:
+                self._store_turn(session_id, space_id, plain_env)
+                return plain_env
+
             from dms_executor.ai_floor import enabled as floor_enabled
             from dms_executor.ai_floor import run_floor
             from dms_executor.sell_profile import enabled as sell_enabled
