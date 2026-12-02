@@ -67,6 +67,35 @@ def test_keys_are_inferred_when_none_are_visible(tmp_path: Path) -> None:
     assert {tuple(j[:4]) for j in onto["joins"]} == truth
 
 
+def test_top5_tie_inside_the_window_stays_stable(tmp_path: Path) -> None:
+    """Seed 347 tenant 130 g14: two courses share 376.85 inside LIMIT 5.
+
+    The 6th place is lower, so the set of five is fixed, but DuckDB flipped the
+    tied pair between the landed copy and the oracle. The name is the tie-break.
+    """
+    t = tf.make_tenant(347, 130)
+    db = tmp_path / "views.duckdb"
+    fp.fs.build_duckdb_dataset(t.dataset, db)
+    prof = fp.stage_profile(db, {tb.name: list(tb.pk) for tb in t.dataset.tables})
+    fks = [[tb.name, c, rt, rc] for tb in t.dataset.tables for c, rt, rc in tb.fks]
+    onto = fp.stage_ontology(prof, prof["pk_used"], fks, t.labels)
+    pack = fp.stage_pack(onto, db, t.labels)
+    tops = [q for q in pack["questions"] if q.get("template") == "top5_dim"]
+    assert tops
+    assert all("ORDER BY total DESC, 1 LIMIT 5" in q["gold_sql"] for q in tops)
+    oracle = tmp_path / "oracle.duckdb"
+    fp.fs.build_duckdb_dataset(t.dataset, oracle)
+    tied = False
+    for q in pack["questions"]:
+        if q["expect"] != "answer":
+            continue
+        _, rows = fp.fs.run_select(oracle, q["gold_sql"])
+        assert fp.fs.rows_match(rows, pack["gold"][q["id"]]["rows"], ordered=q["ordered"]), q["id"]
+        if q["template"] == "top5_dim" and len({r[-1] for r in rows}) < len(rows):
+            tied = True
+    assert tied
+
+
 def test_ambiguous_golds_are_dropped(tmp_path: Path) -> None:
     db = tmp_path / "g.duckdb"
     con = duckdb.connect(str(db))

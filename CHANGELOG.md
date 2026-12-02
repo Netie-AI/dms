@@ -2,6 +2,20 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - FDE top-5 gold order
+
+- A generated top-5 orders by the total, then the name. Two names with the same total no longer flip between the landed copy and the oracle.
+
+## 2026-12-02 - image ownership and publish token
+
+- The API and UI processes do not own their code or the nginx config. `chown` covers `/app/data`, `/home/dms`, and the nginx cache and temp directories. `packages: write` is on `publish-images`, which runs only on a push to `main`.
+
+## 2026-12-02 - API and UI images, Postgres 18
+
+- **Images.** `apps/api/Dockerfile` and `apps/ui/Dockerfile` are multi-stage, run as uid/gid 1200, and carry a HEALTHCHECK. The API check is `GET /v1/ready`. The UI serves the Studio build with an SPA fallback. CI builds the cortex-contract wheel into `deploy/wheelhouse` and the API image installs that wheel. After the main gate, the migration job, and the compose smoke are green, CI smokes both images and, on a main push, publishes `ghcr.io/netie-ai/dms-api` and `ghcr.io/netie-ai/dms-ui` tagged `main` and the full SHA.
+- **Postgres.** Compose, the CI service containers, and the FDE engine jobs pin `pgvector/pgvector:0.8.7-pg18`. The compose volume is `/var/lib/postgresql`. A CI job runs `alembic upgrade head` and fails if it does not reach head.
+- **Config.** `CORTEX_ENGINE_IMAGE` defaults to `ghcr.io/netie-ai/cortex:2.5.0-core`. `CORS_ORIGINS` stays on loopback when unset or when a value contains `*`.
+
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.

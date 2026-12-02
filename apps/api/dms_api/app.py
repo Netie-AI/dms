@@ -66,7 +66,7 @@ from dms_api.routes import (
     web_insight,
     webhooks,
 )
-from dms_api.settings import get_settings
+from dms_api.settings import cors_origin_list, get_settings
 from dms_api.store.binding import StoreBinding
 from dms_api.store.memory import DemoSpaceStore
 from dms_api.tenant_http import install as install_tenant_errors
@@ -229,10 +229,10 @@ def create_app() -> FastAPI:
         # Added before the identity-header middleware so that middleware stays
         # outermost: a client header is still a 400, not a 401.
         app.add_middleware(AuthRequiredMiddleware)
-    origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    origins = cors_origin_list(settings.cors_origins)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=origins or ["*"],
+        allow_origins=origins,
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],

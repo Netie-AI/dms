@@ -95,6 +95,10 @@ def test_flag_off_health_and_map_are_unchanged(
     body = health.json()
     assert body["status"] == "ok"
     assert "degraded" not in health.text
+    # Container HEALTHCHECK. Not a READY-04 route, so it stays out of OpenAPI.
+    ready = client.get("/v1/ready")
+    assert ready.status_code == 200
+    assert ready.json()["status"] == "ok"
     paths = client.get("/openapi.json").json()["paths"]
     assert not any(path.startswith("/v1/ready") for path in paths)
     data_map = client.get("/v1/library/data-map")

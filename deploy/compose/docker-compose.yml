@@ -29,7 +29,11 @@
 
 services:
   postgres:
-    image: postgres:16-alpine
+    # Postgres 18 keeps the cluster in /var/lib/postgresql/18/docker.
+    # The volume is the parent. Mounting /var/lib/postgresql/data makes this
+    # image exit (unused mount). pgvector is installed; CREATE EXTENSION vector
+    # is what turns it on.
+    image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
     environment:
       POSTGRES_USER: dms
       POSTGRES_PASSWORD: "${DMS_DB_PASSWORD:?DMS_DB_PASSWORD is required - set it in deploy/compose/.env, no default is shipped}"
@@ -40,7 +44,7 @@ services:
     expose:
       - "5432"
     volumes:
-      - dms_pg:/var/lib/postgresql/data
+      - dms_pg:/var/lib/postgresql
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U dms -d dms"]
       interval: 5s

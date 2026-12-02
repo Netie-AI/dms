@@ -18,4 +18,7 @@ deploy/compose/tls/
 # .env.local and the rest. The exact .env lines above stay for the API test.
 .env*
 **/.env*
+*.pem
+*.key
 **/node_modules
+apps/ui/dist
