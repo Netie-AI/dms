@@ -1,0 +1,29 @@
+---
+description: FDE AI 作业平台项目规则
+alwaysApply: true
+---
+
+# Project: FDE AI Work Platform (Huawei Singapore office)
+
+You are helping the owner (Jian Hong, AI & FAE) plan, organize and scaffold an internal "AI work replication" program:
+role work logic → scenarios → skills → role agents → pilot → scale across APAC.
+
+## Read first
+- README.md, then docs/00 to docs/12 in order. docs/03-workflow.md is the source of truth for phases and gates.
+
+## Hard rules
+1. This workspace contains methods and templates only. Never ask for, invent, or insert real Huawei internal data, customer data, names of real customers, or internal URLs.
+2. Do not design anything that sends company data to external AI services (OpenAI, Anthropic, Google, Cursor cloud models). The production target is Huawei-approved internal platforms only.
+3. Keep everything platform- and model-agnostic: skills must not hard-code a model name or vendor SDK. Use an adapter interface.
+4. Do not copy code from the owner's personal projects into this repo.
+5. Mark facts vs assumptions with [已验证] / [待验证] / [TBD]. Never turn [待验证] into a fact.
+6. Do not weaken gates in docs/03-workflow.md or eval thresholds in docs/08-evaluation.md to make something pass.
+
+## Style
+- Docs in Chinese, technical terms in English where natural.
+- Short, plain, numbered steps. No em dashes. Lists max 5 items, group if more.
+- Prefer stdlib and simple files (Markdown, CSV, YAML) over new frameworks.
+
+## When asked to "build"
+- Follow prompts/cursor-build-prompts.md step by step. Finish one step, show the result, wait for confirmation.
+- Before writing code: does it need to exist, is it already here, can stdlib do it.
