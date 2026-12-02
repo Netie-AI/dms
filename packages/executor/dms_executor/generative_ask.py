@@ -1714,10 +1714,13 @@ def _submit_validated(
             result = submit(sql)
     except OpenVaultTokenError:
         raise
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        status_note = submit_status_note(exc)
         return _abstain(
             question, "submit_failed",
             space_id=space_id, session_id=session_id, plan_source=plan_source,
+            notes=(status_note,) if status_note else (),
+            ticket_reason=f"submit_failed:{status_note}" if status_note else None,
         )
     if getattr(result, "ok", None) is False or getattr(result, "output", None) is None:
         return _abstain(
@@ -2263,6 +2266,22 @@ def _compile_maybe_unverified(onto: Ontology, plan: QueryPlan) -> CompiledQuery 
 
 
 _SPACE_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def submit_status_note(exc: BaseException) -> str:
+    """``submit_status: HTTP 403, sql_gate_abstain`` for a Cortex refusal, else "".
+
+    SUBMIT-STATUS-01: the abstain stays ``submit_failed``. This note says which
+    refusal it was. A2's FDE arm at 18d15fc1 had 9 certified answers end in a
+    bare ``submit_failed`` while Cortex's journal showed 9 HTTP 403s.
+    """
+    from dms_executor.manifest import SubmitError
+
+    if not isinstance(exc, SubmitError) or not exc.code:
+        return ""
+    if exc.status is not None:
+        return f"submit_status: HTTP {exc.status}, {exc.code}"
+    return f"submit_status: {exc.code}"
 
 
 def _space_table_ok(name: str) -> bool:
