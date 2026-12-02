@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: a reading that matched nothing is not offered as a run (F-TBD-81, rule 12)
+
+- **Defect.** Armed 52 on dms#780's head (7c17515f): the `cq_spend_by_country` card offered a reading whose probe ran and returned 0 rows (a `txn_type IN ('purchase', 'receipt')` filter on values the column does not hold), next to readings with rows. A pick would serve a plausible empty result: the rule-12 failure.
+- **Fix.** Under `DMS_ASKBACK_CARDS=1`, a probed reading with no rows is not a run card. Its wording can still be a rephrase card, whose pick asks it on the normal path. When every reading is empty, the card offers actions, not runs.
+- **Tests.** `tests/test_askback_cards_01.py` through `POST /v1/chat/ask`: a 0-row reading next to a 2-row one leaves only the 2-row card and the text names only it; a lone 0-row reading becomes a rephrase card with no row count. 12 pass.
+
 ## 2026-12-02 - JUDGE-TOKENS-01: the judge names its output budget, so its verdict is not cut off (#647)
 
 - **Defect.** A2's live 15 on the VM at 770c81b5 (which has JUDGE-PARSE-01): F4 "Which 5 SKUs had the most stock written off, in kg?" and W1 "How many shipments are currently delayed?" still rendered "I could not run the answer check". JUDGE-PARSE-01's record in the VM's default `/tmp/dms-pipeline-failures.jsonl` names the shape: both `finish_reason: length`, 1,336 and 1,133 characters, six braces opened and five closed. The reply was cut at its token cap, so no parser could read it. The judge body named no `max_tokens`, so OpenVault reserved its default of 1024 output tokens, and a reasoning model on the `reason` role spends most of those before the reply.
