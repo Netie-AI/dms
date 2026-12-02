@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - NL61 follow-up: Space isolation, owner check, tagged-column mask
+
+- Confirmed ontology in the SQL prompt is the caller's Space even when `DMS_ONTO_SPACE_SCOPE` is off. No Space means an empty block.
+- Confirm and edit return 404 when the item's tenant or Space is not the caller's. A mismatch writes nothing.
+- `compliance_region=SG` masks every answer path, and a tagged column is masked in the result rows even when the cell scanner misses the value.
+- Flags stay off unless the value is the digit 1. Not PASS.
+
 ## 2026-12-02 - NL61: customer ontology confirm and a Singapore compliance region
 
 - **Added, flags off.** `DMS_ONTO_CUSTOMER_CONFIRM` and `DMS_COMPLIANCE_REGION` accept only the digit 1. Off, the new routes are not mounted and the ask body is unchanged.

@@ -980,16 +980,22 @@ export function listCustomerOntology(spaceId: string): Promise<CustomerOntology>
   return fetch(`/api/v1/ontology/customer?${query}`).then((res) => customerJson<CustomerOntology>(res));
 }
 
-export function editCustomerItem(id: string, fields: { description: string }): Promise<CustomerItem> {
-  return fetch(`/api/v1/ontology/customer/${encodeURIComponent(id)}/edit`, {
+export function editCustomerItem(
+  id: string,
+  spaceId: string,
+  fields: { description: string },
+): Promise<CustomerItem> {
+  const query = new URLSearchParams({ space_id: spaceId });
+  return fetch(`/api/v1/ontology/customer/${encodeURIComponent(id)}/edit?${query}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ fields }),
   }).then((res) => customerJson<CustomerItem>(res));
 }
 
-export function confirmCustomerItem(id: string): Promise<CustomerItem> {
-  return fetch(`/api/v1/ontology/customer/${encodeURIComponent(id)}/confirm`, {
+export function confirmCustomerItem(id: string, spaceId: string): Promise<CustomerItem> {
+  const query = new URLSearchParams({ space_id: spaceId });
+  return fetch(`/api/v1/ontology/customer/${encodeURIComponent(id)}/confirm?${query}`, {
     method: "POST",
   }).then((res) => customerJson<CustomerItem>(res));
 }

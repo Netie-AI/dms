@@ -52,11 +52,11 @@ export function OntologyConfirm({ spaceId }: { spaceId: string }) {
     <OntologyConfirmList
       items={body}
       onEdit={async (id, description) => {
-        await editCustomerItem(id, { description });
+        await editCustomerItem(id, spaceId, { description });
         setBody(await listCustomerOntology(spaceId));
       }}
       onConfirm={async (id) => {
-        await confirmCustomerItem(id);
+        await confirmCustomerItem(id, spaceId);
         setBody(await listCustomerOntology(spaceId));
       }}
     />

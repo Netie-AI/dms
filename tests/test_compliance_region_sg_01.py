@@ -202,6 +202,101 @@ def test_ask_masks_only_when_sg(monkeypatch: pytest.MonkeyPatch) -> None:
     assert on["badge"] == "ABSTAIN"
 
 
+PLAIN = "desk-42"
+
+
+def _plain_envelope() -> dict[str, Any]:
+    return {
+        "answer_id": "ans_tag",
+        "text": f"badge {PLAIN}",
+        "badge": "ABSTAIN",
+        "abstained": True,
+        "assumptions": [],
+        "values": [PLAIN],
+        "rows": [{"badge_code": PLAIN}],
+    }
+
+
+def _sg(monkeypatch: pytest.MonkeyPatch) -> tuple[TestClient, Any]:
+    monkeypatch.setenv("DMS_COMPLIANCE_REGION", "1")
+    get_settings.cache_clear()
+    compliance_region.save_setting(
+        tenant_id=get_settings().dms_tenant_id,
+        actor="steward",
+        region="SG",
+        purpose="Answer questions on granted tables",
+        consent=True,
+    )
+    compliance_region.remember_tag(
+        tenant_id=get_settings().dms_tenant_id,
+        actor="steward",
+        table="customers",
+        column="badge_code",
+        kind="account",
+    )
+    app = create_app()
+    app.state.cortex = type("C", (), {"base_url": ""})()
+    ask = app.state.ask_service
+
+    def answer(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return json.loads(json.dumps(_plain_envelope()))
+
+    ask.live_ask = answer  # type: ignore[method-assign]
+    ask.offer_reconfirm = lambda env, **_k: env  # type: ignore[method-assign]
+    ask.clarify_pick = answer  # type: ignore[method-assign]
+    ask.confirm_reconfirm = answer  # type: ignore[method-assign]
+    return TestClient(app), app
+
+
+def test_tagged_column_masks_a_value_the_scanner_misses(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dms_core.pii import fail_closed_mask_envelope
+
+    monkeypatch.setenv("DMS_COMPLIANCE_REGION", "1")
+    get_settings.cache_clear()
+    raw = _plain_envelope()
+    assert PLAIN in json.dumps(fail_closed_mask_envelope(raw))
+    compliance_region.save_setting(
+        tenant_id=get_settings().dms_tenant_id,
+        actor="steward",
+        region="SG",
+        purpose="Answer questions on granted tables",
+        consent=True,
+    )
+    compliance_region.remember_tag(
+        tenant_id=get_settings().dms_tenant_id,
+        actor="steward",
+        table="customers",
+        column="badge_code",
+        kind="account",
+    )
+    masked = compliance_region.apply_answer_mask(raw, tenant_id=get_settings().dms_tenant_id)
+    blob = json.dumps(masked)
+    assert PLAIN not in blob
+    assert "DMSMASK_account" in blob
+    assert masked["badge"] == "ABSTAIN"
+
+
+def test_each_answer_path_masks_the_tagged_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, app = _sg(monkeypatch)
+    ask = client.post("/v1/chat/ask", json={"question": "who"})
+    pick = client.post(
+        "/v1/chat/clarify/pick",
+        json={"clarify_id": "c1", "reading_id": "r1"},
+    )
+    yes = client.post("/v1/chat/ask/confirm", json={"token": "t1", "yes": True})
+    from dms_api.routes.space_bench import product_ask
+
+    bench = product_ask(app.state.ask_service, "who", "space-1")
+    for res in (ask, pick, yes):
+        assert res.status_code == 200, res.text
+        blob = json.dumps(res.json())
+        assert PLAIN not in blob
+        assert "DMSMASK_account" in blob
+    bench_blob = json.dumps(bench)
+    assert PLAIN not in bench_blob
+    assert "DMSMASK_account" in bench_blob
+
+
 def test_stranger_is_403(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DMS_COMPLIANCE_REGION", "1")
     get_settings.cache_clear()

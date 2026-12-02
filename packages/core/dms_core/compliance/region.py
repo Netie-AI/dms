@@ -274,10 +274,132 @@ def pii_tags(tenant_id: str) -> list[dict[str, Any]]:
     ]
 
 
+def remember_tag(
+    *,
+    tenant_id: str,
+    actor: str,
+    table: str,
+    column: str,
+    kind: str,
+) -> dict[str, Any]:
+    """Store one column tag the answer mask will read.
+
+    ``tag_columns`` calls this after the classifier. A test can store a tag
+    whose cell text the scanner does not recognise.
+    """
+    who = (actor or "").strip()
+    if not who:
+        raise ValueError("actor_required")
+    table_name = _ident(table)
+    column_name = _ident(column)
+    label = str(kind or "").strip()
+    if not label or len(label) > 40 or not label.isascii() or not label.isalpha():
+        raise ValueError("kind_invalid")
+    row = PiiTag(
+        tenant_id=_tenant(tenant_id),
+        table=table_name,
+        column=column_name,
+        kind=label,
+        tagged_by=who,
+        ts=_now(),
+    )
+    with _LOCK:
+        _MEMORY.tags[(row.tenant_id, row.table, row.column)] = row
+    _persist_tags([row])
+    return {
+        "table": row.table,
+        "column": row.column,
+        "kind": row.kind,
+        "tagged_by": row.tagged_by,
+        "ts": row.ts,
+    }
+
+
+def _column_name(key: object) -> str:
+    text = str(key or "")
+    return text.rsplit(".", 1)[-1].casefold()
+
+
+def _mask_tagged_rows(
+    rows: object,
+    tags: Mapping[str, str],
+    masker: Any,
+    pairs: list[tuple[str, str]],
+) -> object:
+    from dms_core.pii import is_mask_token
+
+    if not isinstance(rows, list):
+        return rows
+    out: list[Any] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        masked: dict[Any, Any] = {}
+        for key, value in row.items():
+            kind = tags.get(_column_name(key))
+            if kind is None or value is None or isinstance(value, bool) or is_mask_token(value):
+                masked[key] = value
+                continue
+            token = masker.token(kind, value)
+            raw = str(value)
+            if raw and raw != token and len(raw) >= 4 and not raw.isdigit():
+                pairs.append((raw, token))
+            masked[key] = token
+        out.append(masked)
+    return out
+
+
+def _mask_tagged_columns(envelope: Mapping[str, Any], tenant_id: str) -> dict[str, Any]:
+    """Mask result cells whose column is tagged, even when the scanner misses them."""
+    tags = {
+        str(row["column"]).casefold(): str(row["kind"])
+        for row in pii_tags(tenant_id)
+        if row.get("column") and row.get("kind")
+    }
+    if not tags:
+        return dict(envelope)
+    from dms_core.pii import Masker
+
+    masker = Masker()
+    pairs: list[tuple[str, str]] = []
+    env = dict(envelope)
+    env["rows"] = _mask_tagged_rows(env.get("rows"), tags, masker, pairs)
+    receipt = env.get("audit_receipt")
+    if isinstance(receipt, dict):
+        rec = dict(receipt)
+        include = rec.get("include")
+        if isinstance(include, dict):
+            inc = dict(include)
+            inc["rows"] = _mask_tagged_rows(include.get("rows"), tags, masker, pairs)
+            rec["include"] = inc
+        env["audit_receipt"] = rec
+    if pairs:
+
+        def apply(value: object) -> object:
+            if not isinstance(value, str):
+                return value
+            out = value
+            for raw, token in sorted(pairs, key=lambda item: len(item[0]), reverse=True):
+                if raw in out:
+                    out = out.replace(raw, token)
+            return out
+
+        env["text"] = apply(env.get("text"))
+        if "sql_used" in env:
+            env["sql_used"] = apply(env.get("sql_used"))
+        values = env.get("values")
+        if isinstance(values, list):
+            env["values"] = [apply(item) for item in values]
+    return env
+
+
 def apply_answer_mask(envelope: Mapping[str, Any], *, tenant_id: str) -> Mapping[str, Any]:
     """Mask PII in an answer when the flag is on and the region is SG.
 
-    Flag off, or any other region, returns the same object.
+    The existing scanner runs first. Tagged columns are then masked in the
+    result rows even when the cell text is not a scanner hit. Flag off, or
+    any other region, returns the same object.
     """
     if not enabled():
         return envelope
@@ -285,7 +407,10 @@ def apply_answer_mask(envelope: Mapping[str, Any], *, tenant_id: str) -> Mapping
         return envelope
     from dms_core.pii import fail_closed_mask_envelope
 
-    return fail_closed_mask_envelope(envelope)
+    scanned = fail_closed_mask_envelope(envelope)
+    if not isinstance(scanned, dict):
+        return envelope
+    return _mask_tagged_columns(scanned, tenant_id)
 
 
 def _database_url() -> str:

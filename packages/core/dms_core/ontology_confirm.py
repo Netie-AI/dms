@@ -104,15 +104,18 @@ def _line(row: Mapping[str, Any]) -> str:
 def confirmed_ontology_block(space_id: str | None) -> str:
     """Prompt context. Empty when the flag is off, before any store read.
 
-    Approved objects, links, and measures only. The header tells the model to
-    write SQL. It is not SQL and it is not an answer.
+    Approved objects, links, and measures in the caller's Space only. The
+    scope flag does not widen this. No Space means an empty block. The header
+    tells the model to write SQL. It is not SQL and it is not an answer.
     """
     if not enabled():
         return ""
-    from dms_core.control_plane.onto_data import approved_items
+    if not (space_id or "").strip():
+        return ""
+    from dms_core.control_plane.onto_data import approved_for_space, process_tenant
 
     lines: list[str] = []
-    for row in approved_items(space_id):
+    for row in approved_for_space(space_id, tenant_id=process_tenant()):
         if not isinstance(row, dict) or row.get("kind") not in CUSTOMER_KINDS:
             continue
         if row.get("status") != "approved":

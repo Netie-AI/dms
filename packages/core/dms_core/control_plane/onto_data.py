@@ -446,6 +446,17 @@ def ask_space_id() -> str | None:
     return _ASK_SPACE.get()
 
 
+def process_tenant() -> str:
+    """The tenant this process stores. ``DMS_TENANT_ID`` or the default row."""
+    return os.environ.get("DMS_TENANT_ID", "").strip() or _DEFAULT_TENANT
+
+
+def _same_tenant(left: str | None, right: str | None) -> bool:
+    one = _uuid_text(left)
+    other = _uuid_text(right)
+    return one is not None and one == other
+
+
 @contextmanager
 def use_ask_space(space_id: str | None) -> Iterator[None]:
     """Bind ``space_id`` while the flag is on. Flag off does not touch the ask.
@@ -602,6 +613,45 @@ class OntologyDataStore:
     def get_item(self, item_id: str) -> ItemRow | None:
         return self._items.get(item_id)
 
+    def item_for_caller(
+        self, item_id: str, *, tenant_id: str, space_id: str
+    ) -> ItemRow | None:
+        """The item only when this tenant and this Space own it. Else None.
+
+        A miss and a mismatch are the same result, so a caller cannot tell
+        another Space's id from an unknown one.
+        """
+        row = self._items.get(item_id)
+        if row is None or not _same_tenant(row.tenant_id, tenant_id):
+            return None
+        if not _in_ask_space(self._versions.get(row.version_id), space_id):
+            return None
+        return row
+
+    def _rows_for_caller(
+        self, status: str, space_id: str | None, tenant_id: str
+    ) -> list[ItemRow]:
+        """This Space only. ``DMS_ONTO_SPACE_SCOPE`` does not widen it."""
+        rows = [
+            row
+            for row in self._items.values()
+            if row.status == status
+            and _same_tenant(row.tenant_id, tenant_id)
+            and _in_ask_space(self._versions.get(row.version_id), space_id)
+        ]
+        rows.sort(key=lambda row: (row.ts, row.id))
+        return rows
+
+    def approved_for_space(
+        self, space_id: str | None, *, tenant_id: str
+    ) -> list[dict[str, Any]]:
+        return [_public_item(row) for row in self._rows_for_caller("approved", space_id, tenant_id)]
+
+    def proposed_for_space(
+        self, space_id: str | None, *, tenant_id: str
+    ) -> list[dict[str, Any]]:
+        return [_public_item(row) for row in self._rows_for_caller("proposed", space_id, tenant_id)]
+
     def approve(self, item_id: str, *, actor: str) -> ItemRow | None:
         row = self._items.get(item_id)
         if row is None:
@@ -648,12 +698,25 @@ class OntologyDataStore:
         return row
 
     def edit_item(
-        self, item_id: str, *, actor: str, changes: Mapping[str, Any]
+        self,
+        item_id: str,
+        *,
+        actor: str,
+        changes: Mapping[str, Any],
+        tenant_id: str | None = None,
+        space_id: str | None = None,
     ) -> ItemRow | None:
         """Write a new proposed version. A proposed source row is revoked.
 
         An approved source row stays approved until the new row is confirmed.
+        When ``tenant_id`` or ``space_id`` is set, a mismatch writes nothing.
         """
+        if tenant_id is not None or space_id is not None:
+            if (
+                self.item_for_caller(item_id, tenant_id=tenant_id or "", space_id=space_id or "")
+                is None
+            ):
+                return None
         row = self._items.get(item_id)
         if row is None or row.status == "revoked":
             return None
@@ -691,12 +754,26 @@ class OntologyDataStore:
             row.ts = now
         return new
 
-    def confirm_item(self, item_id: str, *, actor: str) -> ItemRow | None:
+    def confirm_item(
+        self,
+        item_id: str,
+        *,
+        actor: str,
+        tenant_id: str | None = None,
+        space_id: str | None = None,
+    ) -> ItemRow | None:
         """Approve one proposed item and record who, when, and the version.
 
         Another approved item with the same identity is revoked, so the prompt
-        sees one confirmed definition.
+        sees one confirmed definition. When ``tenant_id`` or ``space_id`` is
+        set, a mismatch writes nothing.
         """
+        if tenant_id is not None or space_id is not None:
+            if (
+                self.item_for_caller(item_id, tenant_id=tenant_id or "", space_id=space_id or "")
+                is None
+            ):
+                return None
         row = self._items.get(item_id)
         if row is None or row.status != "proposed":
             return None
@@ -918,6 +995,99 @@ class PostgresOntologyDataStore:
             return None
         return _item_from_db(fetched)
 
+    def _version_row(self, version_id: str) -> VersionRow | None:
+        vid = _uuid_text(version_id)
+        if vid is None:
+            return None
+        tenant = self._tenant(None)
+        conn = self._connect()
+        try:
+            set_tenant_context(conn, tenant, role="steward")
+            fetched = conn.execute(
+                """
+                SELECT id::text, tenant_id::text, space_id::text, source,
+                       provenance, created_by::text, ts
+                  FROM dms.ontology_versions
+                 WHERE id = %s
+                """,
+                (vid,),
+            ).fetchone()
+            conn.rollback()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        if fetched is None:
+            return None
+        return _version_from_db(fetched)
+
+    def item_for_caller(
+        self, item_id: str, *, tenant_id: str, space_id: str
+    ) -> ItemRow | None:
+        """The item only when this tenant and this Space own it. Else None."""
+        row = self.get_item(item_id)
+        if row is None or not _same_tenant(row.tenant_id, tenant_id):
+            return None
+        if not _in_ask_space(self._version_row(row.version_id), space_id):
+            return None
+        return row
+
+    def _rows_in_space(self, status: str, space_id: str | None, tenant_id: str) -> list[ItemRow]:
+        """This Space only. A pii mark in another Space is not included."""
+        tenant = _uuid_text(tenant_id)
+        if tenant is None:
+            return []
+        space = _uuid_text(space_id)
+        wide = (
+            "v.space_id IS NULL AND COALESCE(v.provenance, '{}'::jsonb) "
+            "@> '{\"tenant_wide\": true}'::jsonb"
+        )
+        if space is None:
+            where = wide
+            params: tuple[Any, ...] = (status, tenant)
+        else:
+            where = f"v.space_id = %s::uuid OR ({wide})"
+            params = (status, tenant, space)
+        conn = self._connect()
+        try:
+            set_tenant_context(conn, self._tenant(tenant), role="steward")
+            fetched = conn.execute(
+                f"""
+                SELECT i.id::text, i.tenant_id::text, i.version_id::text, i.kind,
+                       i.payload, i.status, i.source, i.provenance,
+                       i.created_by::text, i.approved_by, i.approval_ref, i.ts
+                  FROM dms.ontology_items i
+                  JOIN dms.ontology_versions v ON v.id = i.version_id
+                 WHERE i.status = %s
+                   AND i.tenant_id = %s::uuid
+                   AND ({where})
+                 ORDER BY i.ts, i.id
+                """,
+                params,
+            ).fetchall()
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return [_item_from_db(record) for record in fetched]
+
+    def approved_for_space(
+        self, space_id: str | None, *, tenant_id: str
+    ) -> list[dict[str, Any]]:
+        return [
+            _public_item(row) for row in self._rows_in_space("approved", space_id, tenant_id)
+        ]
+
+    def proposed_for_space(
+        self, space_id: str | None, *, tenant_id: str
+    ) -> list[dict[str, Any]]:
+        return [
+            _public_item(row) for row in self._rows_in_space("proposed", space_id, tenant_id)
+        ]
+
     def approve(self, item_id: str, *, actor: str) -> ItemRow | None:
         item = _uuid_text(item_id)
         if item is None:
@@ -1049,8 +1219,20 @@ class PostgresOntologyDataStore:
         return _item_from_db(fetched)
 
     def edit_item(
-        self, item_id: str, *, actor: str, changes: Mapping[str, Any]
+        self,
+        item_id: str,
+        *,
+        actor: str,
+        changes: Mapping[str, Any],
+        tenant_id: str | None = None,
+        space_id: str | None = None,
     ) -> ItemRow | None:
+        if tenant_id is not None or space_id is not None:
+            if (
+                self.item_for_caller(item_id, tenant_id=tenant_id or "", space_id=space_id or "")
+                is None
+            ):
+                return None
         item = _uuid_text(item_id)
         if item is None:
             return None
@@ -1143,7 +1325,20 @@ class PostgresOntologyDataStore:
             return None
         return _item_from_db(fetched)
 
-    def confirm_item(self, item_id: str, *, actor: str) -> ItemRow | None:
+    def confirm_item(
+        self,
+        item_id: str,
+        *,
+        actor: str,
+        tenant_id: str | None = None,
+        space_id: str | None = None,
+    ) -> ItemRow | None:
+        if tenant_id is not None or space_id is not None:
+            if (
+                self.item_for_caller(item_id, tenant_id=tenant_id or "", space_id=space_id or "")
+                is None
+            ):
+                return None
         item = _uuid_text(item_id)
         if item is None:
             return None
@@ -1408,6 +1603,16 @@ def approved_items(space_id: str | None = None) -> list[dict[str, Any]]:
     if onto_space_scope_enabled():
         return store.approved_items(space_id)
     return store.approved_items()
+
+
+def approved_for_space(space_id: str | None, *, tenant_id: str) -> list[dict[str, Any]]:
+    """Approved items in one Space. ``DMS_ONTO_SPACE_SCOPE`` does not widen this."""
+    return ontology_data_store().approved_for_space(space_id, tenant_id=tenant_id)
+
+
+def proposed_for_space(space_id: str | None, *, tenant_id: str) -> list[dict[str, Any]]:
+    """Proposed items in one Space. ``DMS_ONTO_SPACE_SCOPE`` does not widen this."""
+    return ontology_data_store().proposed_for_space(space_id, tenant_id=tenant_id)
 
 
 def revoked_items(space_id: str | None = None) -> list[dict[str, Any]]:

@@ -74,8 +74,21 @@ def _allow(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("dms_api.routes.ontology_confirm.compliance_gate", allow)
 
 
-def _seed() -> str:
-    body = ontology_data_store().store_proposal(_proposal(), created_by=ACTOR, space_id=SPACE)
+OTHER = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+FOREIGN_TENANT = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+
+
+def _tenant() -> str:
+    return get_settings().dms_tenant_id
+
+
+def _seed(space_id: str = SPACE, tenant_id: str | None = None) -> str:
+    body = ontology_data_store().store_proposal(
+        _proposal(),
+        created_by=ACTOR,
+        space_id=space_id,
+        tenant_id=_tenant() if tenant_id is None else tenant_id,
+    )
     return str(body["items"][0]["id"])
 
 
@@ -116,6 +129,7 @@ def test_confirm_records_who_when_version_and_grounds_sql(
     assert listed.json()["confirmed"] == []
     edited = client.post(
         f"/v1/ontology/customer/{item_id}/edit",
+        params={"space_id": SPACE},
         json={"fields": {"description": "People who buy"}},
     )
     assert edited.status_code == 200, edited.text
@@ -124,7 +138,10 @@ def test_confirm_records_who_when_version_and_grounds_sql(
     assert body["id"] != item_id
     assert body["payload"]["description"] == "People who buy"
     assert body["version_id"]
-    confirmed = client.post(f"/v1/ontology/customer/{body['id']}/confirm")
+    confirmed = client.post(
+        f"/v1/ontology/customer/{body['id']}/confirm",
+        params={"space_id": SPACE},
+    )
     assert confirmed.status_code == 200, confirmed.text
     got = confirmed.json()
     assert got["status"] == "approved"
@@ -132,7 +149,10 @@ def test_confirm_records_who_when_version_and_grounds_sql(
     assert got["confirmed_at"]
     assert got["version_id"] == body["version_id"]
     assert got["confirm_version"] == 1
-    again = client.post(f"/v1/ontology/customer/{got['id']}/confirm")
+    again = client.post(
+        f"/v1/ontology/customer/{got['id']}/confirm",
+        params={"space_id": SPACE},
+    )
     assert again.status_code == 404
     block = confirmed_ontology_block(SPACE)
     assert "Zlurb" in block
@@ -172,11 +192,14 @@ def test_edit_rejects_a_second_statement(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setenv("DMS_ONTO_CUSTOMER_CONFIRM", "1")
     _allow(monkeypatch)
     get_settings.cache_clear()
-    body = ontology_data_store().store_proposal(_proposal(), created_by=ACTOR, space_id=SPACE)
+    body = ontology_data_store().store_proposal(
+        _proposal(), created_by=ACTOR, space_id=SPACE, tenant_id=_tenant()
+    )
     measure = next(row for row in body["items"] if row["kind"] == "measure")
     client = TestClient(create_app())
     res = client.post(
         f"/v1/ontology/customer/{measure['id']}/edit",
+        params={"space_id": SPACE},
         json={"fields": {"expression": "count(*); drop table zlurbs"}},
     )
     assert res.status_code == 422
@@ -189,7 +212,88 @@ def test_stranger_is_403(monkeypatch: pytest.MonkeyPatch) -> None:
     item_id = _seed()
     ontology_data_store().deny_steward(get_settings().dms_actor_user_id)
     client = TestClient(create_app())
-    assert client.post(f"/v1/ontology/customer/{item_id}/confirm").status_code == 403
+    assert (
+        client.post(
+            f"/v1/ontology/customer/{item_id}/confirm",
+            params={"space_id": SPACE},
+        ).status_code
+        == 403
+    )
+
+
+def test_cross_space_id_is_404_and_the_prompt_stays_in_one_space(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DMS_ONTO_CUSTOMER_CONFIRM", "1")
+    _allow(monkeypatch)
+    get_settings.cache_clear()
+    own = _seed()
+    other_body = ontology_data_store().store_proposal(
+        {
+            "status": "proposed",
+            "served": False,
+            "terms": [
+                {
+                    "name": "Qorvex",
+                    "table": "qorvexes",
+                    "key": ["id"],
+                    "description": "Other",
+                }
+            ],
+        },
+        created_by=ACTOR,
+        space_id=OTHER,
+        tenant_id=_tenant(),
+    )
+    other_id = str(other_body["items"][0]["id"])
+    foreign_id = _seed(tenant_id=FOREIGN_TENANT)
+    client = TestClient(create_app())
+    missed = client.post(
+        f"/v1/ontology/customer/{other_id}/confirm",
+        params={"space_id": SPACE},
+    )
+    assert missed.status_code == 404
+    missed_edit = client.post(
+        f"/v1/ontology/customer/{other_id}/edit",
+        params={"space_id": SPACE},
+        json={"fields": {"description": "Nope"}},
+    )
+    assert missed_edit.status_code == 404
+    assert (
+        client.post(
+            f"/v1/ontology/customer/{foreign_id}/confirm",
+            params={"space_id": SPACE},
+        ).status_code
+        == 404
+    )
+    kept = ontology_data_store().get_item(other_id)
+    assert kept is not None and kept.status == "proposed"
+    assert kept.payload["description"] == "Other"
+    assert (
+        client.post(
+            f"/v1/ontology/customer/{own}/confirm",
+            params={"space_id": SPACE},
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"/v1/ontology/customer/{other_id}/confirm",
+            params={"space_id": OTHER},
+        ).status_code
+        == 200
+    )
+    own_block = confirmed_ontology_block(SPACE)
+    other_block = confirmed_ontology_block(OTHER)
+    assert "Zlurb" in own_block
+    assert "Qorvex" not in own_block
+    assert "Qorvex" in other_block
+    assert "Zlurb" not in other_block
+    assert confirmed_ontology_block(None) == ""
+    listed = client.get("/v1/ontology/customer", params={"space_id": SPACE}).json()
+    names = [row["payload"]["name"] for row in listed["confirmed"]]
+    assert "Zlurb" in names
+    assert "Qorvex" not in names
 
 
 def test_migration_0016_is_the_compliance_tables() -> None:

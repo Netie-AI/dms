@@ -10,7 +10,7 @@ For an FDE and the customer's steward when the tenant sets `compliance_region` t
 - [ ] Steward saves `compliance_region=SG` with an explicit consent boolean and a purpose sentence. Both are appended to the consent log (who, when, purpose, consent, region, residency). The log is not rewritten.
 - [ ] Data residency is Singapore unless the steward typed a different residency on that save. The default is the string `Singapore`. It is not a cloud-region code and not an industry rule.
 - [ ] PII columns are tagged with the existing column classifier (`dms_core.pii.classify_column`). A column the classifier does not mark is not tagged. Tags are names and kinds, not sample values kept as a second copy.
-- [ ] Answers from `POST /v1/chat/ask`, clarify pick, and ask confirm are masked with the existing envelope masker. Figures the masker rewrites stay masked. DMS does not put the raw value back.
+- [ ] Answers are masked on every path that returns one: `POST /v1/chat/ask`, clarify pick, ask confirm, drillthrough, export, grant-askback, and the space-bench product ask. The existing scanner runs first. A tagged column is masked in the result rows even when the cell text is not a scanner hit. DMS does not put the raw value back.
 
 ## Sources the steward reads
 
