@@ -271,6 +271,11 @@ FIXED_BY: dict[str, str] = {
     "D-064": "F-TBD-118 PACK-DOOR-RECHECK-01",
     "D-065": "F-TBD-118 PACK-DOOR-RECHECK-01 then F-TBD-117 VALUE-VARIANT-GROUP-01",
 }
+# VALUE-VARIANT-SPLIT-01 (F-TBD-116): a filter that selects some spellings of a stored
+# value but not the others is refused as value_split. These XPASSed strict. D-035 and
+# D-038 (flag spellings, F-TBD-120) are held too: the guard asks back, so the wrong figure
+# is not served; F-TBD-120 may later turn that ask-back into a served answer.
+VARIANT_SPLIT_HOLDS: tuple[str, ...] = ("D-027", "D-031", "D-035", "D-038")
 VARIANT_GROUP_HOLDS: tuple[str, ...] = ()  # F-TBD-117
 PACK_DOOR_HOLDS: tuple[str, ...] = ("D-062", "D-063", "D-064")  # F-TBD-118 (#900)
 FLAG_SPELLING_HOLDS: tuple[str, ...] = ()  # F-TBD-120
@@ -284,6 +289,7 @@ JOIN_KEY_GUARDS: tuple[str, ...] = ("D-032",)
 _HELD: frozenset[str] = frozenset(
     DEMO_JOIN_HOLDS
     + FILTER_ZERO_HOLDS
+    + VARIANT_SPLIT_HOLDS
     + VARIANT_GROUP_HOLDS
     + PACK_DOOR_HOLDS
     + FLAG_SPELLING_HOLDS

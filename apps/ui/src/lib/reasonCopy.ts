@@ -171,6 +171,8 @@ export const REASON_COPY: Record<string, string> = {
     "The question can be read in more than one way, so no figure was given until you choose.",
   value_exists_pending: "Whether that value exists is still unchecked, so no figure was given.",
   value_not_found: "That filter is not a stored value, so no figure was given.",
+  value_split:
+    "That filter matches some spellings of a stored value but not the others, so no figure was given.",
   warehouse_missing: "The data file for this Space is missing, so no figure was given.",
   year_not_certified: "That year is not in the certified data, so no figure was given.",
   missing_data: "You said data was missing from this answer. It was logged for review.",

@@ -9,6 +9,7 @@ import logging
 import os
 import time
 from contextvars import ContextVar
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 from uuid import uuid4
@@ -313,7 +314,7 @@ from dms_executor.space_ontology import (
 from dms_executor.sql_currency import tables_read as tables_read_by_sql
 from dms_executor.sql_currency import tables_read_checked as tables_read_checked_by_sql
 from dms_executor.sql_loop import apply_sql_credit, extract_dialect
-from dms_executor.stated_values import missing_filter_value_reason
+from dms_executor.stated_values import bind_value_groups, missing_filter_value_reason
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
 from dms_executor.verified_queries import (
@@ -577,6 +578,14 @@ def _same_file(a: Path, b: Path | None) -> bool:
         return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
     except OSError:
         return False
+
+
+@lru_cache(maxsize=4)
+def _demo_ontology_at(path: str, _mtime_ns: int, _size: int) -> Any:
+    """The demo ontology over one lake file state. Read only: callers never mutate it."""
+    from dms_executor.ontology import demo_ontology
+
+    return demo_ontology(Path(path))
 
 
 class Executor:
@@ -1364,6 +1373,9 @@ class Executor:
         if self._cortex is None:
             raise RuntimeError("CortexClient required for live_ask")
         raise_if_ask_stopped()
+        # F-TBD-110: no declared value group carries over from another ask or Space. The
+        # turn's own ontology binds its groups once it is loaded, below.
+        bind_value_groups(None)
         question = normalize_ask_question(question)
         ladder = (ask_path or "product").strip().lower()
         if ladder not in {"product", "exact", "generative"}:
@@ -1808,6 +1820,12 @@ class Executor:
             data_onto = Ontology.from_store(base=space_onto)
             if space_onto is not None:
                 space_onto = data_onto
+        # F-TBD-110 (amendment 2026-12-03d): clause 1 excuses only the alias groups the
+        # ontology of this ask declares, read from its measures and replaced per ask.
+        turn_onto = data_onto if data_onto is not None else space_onto
+        if turn_onto is None and is_demo_space(space_id):
+            turn_onto = self._demo_turn_ontology(space_id)
+        bind_value_groups(turn_onto)
         # The chooser runs inside the generative call, which is before the
         # contract bind. Flag on binds first so that call sees this Space's
         # catalog. A mint failure does not block SQL generation; the later
@@ -2250,6 +2268,22 @@ class Executor:
             reply=choices_reply(),
         )
 
+    def _demo_turn_ontology(self, space_id: str | None) -> Any:
+        """The demo ontology a demo Space's ask compiles from, over the lake it probes.
+
+        None when DMS cannot name that lake. ``space_id`` is the seam a Space-scoped
+        test uses; the demo Spaces share one ontology.
+        """
+        del space_id
+        lake = self._engine_lake()
+        if lake is None or not Path(lake).is_file():
+            return None
+        try:
+            st = Path(lake).stat()
+            return _demo_ontology_at(str(Path(lake).resolve()), st.st_mtime_ns, st.st_size)
+        except Exception:  # noqa: BLE001 - no ontology declares no group
+            return None
+
     def _engine_lake(self) -> Path | None:
         """The file Cortex ran a contract ask's SQL on, when DMS can name it.
 
@@ -2494,7 +2528,7 @@ class Executor:
             # lists its values. Every other refusal keeps the card's sentence.
             text = (
                 customer_abstain_text(reason)
-                if str(reason or "").startswith("value_not_found:")
+                if str(reason or "").startswith(("value_not_found:", "value_split:"))
                 else "That reading did not pass the check, so I am not running it."
             )
             env = build_abstain(
