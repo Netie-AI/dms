@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import sqlglot
+from dms_core.ov_chat import JSON_REPLY_BUDGET, output_budget
 from sqlglot import exp
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -220,7 +221,8 @@ def _generate(
     if fn is None:
         fn = _default_transport
     try:
-        payload = fn(body)
+        with output_budget(JSON_REPLY_BUDGET):
+            payload = fn(body)
     except Exception:  # noqa: BLE001 - a missed repair is a reconfirm, not a guess
         return None
     text = _sql_from_payload(payload)

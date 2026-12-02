@@ -135,6 +135,7 @@ from dms_executor.db_connector import (
     UnknownSourceTable,
     ingest_source_database,
     list_source_keys,
+    tls_mode,
 )
 from dms_executor.demo_ask import (
     answer_demo_question,
@@ -1924,6 +1925,7 @@ class Executor:
             session_id=session_id,
             granted=readable,
             ontology=space_onto,
+            generate_payload=next((p for p in reversed(seen) if isinstance(p, dict)), None),
         )
         if handed is not None:
             env = attach_cascade(handed, cascade)
@@ -3239,6 +3241,7 @@ __all__ = [
     "SourceConfig",
     "SourceConnectionError",
     "UnknownSourceTable",
+    "tls_mode",
     "ingest_csv_bytes",
     "ingest_source_database",
     "verify_source_links",
