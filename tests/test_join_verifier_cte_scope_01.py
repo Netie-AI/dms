@@ -49,6 +49,19 @@ def _safe_union() -> str:
     return branch + "'North' UNION ALL " + branch + "'South'"
 
 
+def _wrap(sql: str, layers: int) -> str:
+    wrapped = sql
+    for _ in range(layers):
+        wrapped = f"({wrapped})"
+    return wrapped
+
+
+def _unjoined_union(op: str, layers: int) -> str:
+    left = _wrap(f"SELECT school_id FROM {od.SCHOOLS}", layers)
+    right = _wrap(f"SELECT district_id FROM {od.DISTRICTS}", layers)
+    return f"{left} {op} {right}"
+
+
 def _left_filter() -> str:
     return (
         f"SELECT COUNT(*) AS n FROM {od.SCHOOLS} s "
@@ -122,6 +135,22 @@ def test_cte_and_union_scopes_keep_the_join_checks(
         )
 
         assert why(_left_filter()) == "unverified_join:left_join_reconfirm"
+        parenthesized = f"({_safe_union().replace(' UNION ALL ', ') UNION ALL (')})"
+        assert why(parenthesized) is None, why(parenthesized)
+    finally:
+        set_ontology_store(prev)
+
+
+@pytest.mark.parametrize("op", ["UNION", "UNION ALL"])
+@pytest.mark.parametrize("layers", [1, 2], ids=["paren", "nested"])
+def test_parenthesized_union_of_unjoined_tables_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, op: str, layers: int
+) -> None:
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        why = _why(rig)(_unjoined_union(op, layers)) or ""
+        assert why.startswith("unverified_join:cross_product"), why
+        assert od.SCHOOLS in why and od.DISTRICTS in why
     finally:
         set_ontology_store(prev)
 

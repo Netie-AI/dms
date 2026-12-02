@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - JOIN-VERIFIER-CTE-SCOPE: parentheses do not hide an unjoined UNION
+
+- **Fixed.** `(SELECT ...) UNION (SELECT ...)` and `((SELECT ...)) UNION ALL ((SELECT ...))` were not `cross_product`. sqlglot wraps each branch in Subquery nodes, and the unjoined-union check looked only at a direct UNION parent. Wrappers are walked until the UNION. A parenthesized UNION of two verified joins still passes.
+- **Tests.** `test_parenthesized_union_of_unjoined_tables_refuses`: UNION and UNION ALL, one pair of parentheses and two.
+
 ## 2026-12-02 - JOIN-VERIFIER-CTE-SCOPE: check each CTE and set-operation branch
 
 - **Why.** Armed run dms#638 at 6762eead was 3/37 right, 6 strict WRONG, 28 ask-backs. 13 of those ask-backs were blanket refusals: any CTE over a join (`cte_over_join`), any UNION/INTERSECT/EXCEPT (`set_operation`), and any filter in a LEFT JOIN ON (`left_join_filter`).

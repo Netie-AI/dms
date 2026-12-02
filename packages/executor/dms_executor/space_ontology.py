@@ -818,29 +818,30 @@ def _scope_depth(scope: Scope) -> int:
     return depth
 
 
+def _past_query_wrappers(node: exp.Expression | None) -> exp.Expression | None:
+    """The node outside parentheses and subquery wrappers.
+
+    sqlglot parses ``(SELECT ...)`` as a Subquery, and ``((SELECT ...))`` as
+    another Subquery around that. A Paren is the same kind of wrapper.
+    """
+    while isinstance(node, (exp.Paren, exp.Subquery)):
+        node = node.parent
+    return node
+
+
 def _join_scope(scope: Scope) -> bool:
     """A SELECT whose own FROM is checked, not a WHERE or scalar subquery.
 
     CTE bodies, set-operation branches, and the root SELECT are each a scope.
-    A derived table in FROM stays on ``_derived_shape``. EXISTS, IN and a
-    scalar subquery stay inside the SELECT that contains them.
+    Parentheses around a branch do not hide it. A derived table in FROM stays
+    on ``_derived_shape``. EXISTS, IN and a scalar subquery stay inside the
+    SELECT that contains them.
     """
     expr = scope.expression
     if not isinstance(expr, exp.Select):
         return False
-    parent = expr.parent
-    while isinstance(parent, exp.Paren):
-        parent = parent.parent
-    if parent is None or isinstance(parent, (exp.CTE, exp.SetOperation)):
-        return True
-    if isinstance(parent, exp.Subquery):
-        host = parent.parent
-        while isinstance(host, exp.Paren):
-            host = host.parent
-        # A derived table in FROM stays on ``_derived_shape``. Only a CTE body
-        # or a set-operation branch wrapped in a subquery is its own scope.
-        return isinstance(host, (exp.CTE, exp.SetOperation))
-    return False
+    parent = _past_query_wrappers(expr.parent)
+    return parent is None or isinstance(parent, (exp.CTE, exp.SetOperation))
 
 
 def _local(node: exp.Expression, scope: Scope) -> bool:
@@ -1794,6 +1795,7 @@ class _JoinRule:
 
         Each branch of a verified join may pass on its own. Branches that are
         each one base table, and not the same table, have no verified link.
+        Parentheses around a branch are still that branch.
         """
         if root_expr.find(*_SET_OPS) is None:
             return
@@ -1802,9 +1804,7 @@ class _JoinRule:
         for scope in self.scopes:
             if not isinstance(scope.expression, exp.Select):
                 continue
-            if scope.expression.parent is None or not isinstance(
-                scope.expression.parent, exp.SetOperation
-            ):
+            if not isinstance(_past_query_wrappers(scope.expression.parent), exp.SetOperation):
                 continue
             fact = self.facts.get(id(scope))
             if fact is None or not fact.joined:
