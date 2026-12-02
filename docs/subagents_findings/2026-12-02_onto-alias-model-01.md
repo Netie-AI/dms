@@ -1,6 +1,6 @@
 # ONTO-ALIAS-MODEL-01
 
-**Status:** Not PASS. Unit file `tests/test_onto_alias_model_01.py` passed with the onto draft files (42 passed in 9.95s, including the existing #793 alias tests, flag off). Full suite on a dirty tree: 8 failed, 7662 passed, 146 skipped, 111 xfailed, 4 errors, 2781.05s. Every failure and error is grade52 refusing uncommitted `apps/` or `packages/` (`grade52.py:2521`). Live OpenVault was not called. grade52 was not a score.
+**Status:** Not PASS. `tests/test_onto_alias_model_01.py` is in the onto draft run: 42 passed in 9.95s, including the existing #793 alias tests with the flag off. Full suite on the dirty tree: 8 failed, 7662 passed, 146 skipped, 111 xfailed, 4 errors, 2781.05s. Every failure and error was grade52 refusing uncommitted `apps/` or `packages/` (`grade52.py:2521`). After the commit, `tests/test_onto_alias_model_01.py`, `tests/test_onto_alias_01.py`, `tests/test_grade52.py`, `tests/test_grade52_armed.py`, `tests/test_grade52_model_requested.py` and `tests/test_aif_grade_01.py`: 62 passed in 100.77s. Live OpenVault was not called. grade52 was not a score.
 
 ## What
 
