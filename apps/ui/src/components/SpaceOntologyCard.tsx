@@ -106,7 +106,7 @@ export function SpaceOntologyCard({ spaceId }: { spaceId: string }) {
       className="mt-2.5 border-t border-[var(--color-line)]/60 pt-2.5"
     >
       <p className="text-sm font-semibold">Derived ontology</p>
-      <AsyncBoundary loading={loading} error={error} onRetry={reload}>
+      <AsyncBoundary loading={loading} error={error} onRetry={reload} keepLast={data != null}>
         {data && !data.derived && (
           <p className="mt-2 border border-[var(--color-line)] px-3 py-3 text-sm text-[var(--color-ink-muted)]">
             {data.reason ?? "No ontology has been derived for this Space."}

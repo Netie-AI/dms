@@ -56,7 +56,7 @@ export function AdminPage() {
         <StatTile label="Compute pools" value={data?.pools?.length ?? "—"} />
       </div>
 
-      <AsyncBoundary loading={loading} error={error} onRetry={reload}>
+      <AsyncBoundary loading={loading} error={error} onRetry={reload} keepLast={data != null}>
         <Section title="People" count={data?.users?.length}>
           {data?.users?.length ? (
             <div className="overflow-x-auto border border-[var(--color-line)] bg-[var(--color-surface)]/60">

@@ -146,7 +146,13 @@ export function SpaceRows({
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
-                <Pill>{st.status === "ok" ? attached.length : space.source_count} sources</Pill>
+                <Pill>
+                  {st.status === "ok"
+                    ? `${attached.length} sources`
+                    : st.status === "loading"
+                      ? "—"
+                      : `${space.source_count} sources`}
+                </Pill>
                 <Pill>{space.member_count} members</Pill>
                 <button
                   type="button"
@@ -231,6 +237,7 @@ export function SpacesPage() {
     activeSpaceId,
     setActiveSpaceId,
     addSpace,
+    refreshSpaces,
     spacesFromApi,
     databaseConfigured,
     spacesPersisted,
@@ -247,6 +254,7 @@ export function SpacesPage() {
   const [created, setCreated] = useState<CreateOutcome | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [shareFlash, setShareFlash] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
 
   useEffect(() => {
     alive.current = true;
@@ -281,6 +289,18 @@ export function SpacesPage() {
   );
 
   const companyScoped: LibrarySource[] = [];
+
+  async function refreshList() {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await refreshSpaces();
+    } catch {
+      // The existing list stays. A failed refresh must not blank the page.
+    } finally {
+      if (alive.current) setRefreshing(false);
+    }
+  }
 
   async function submit() {
     const trimmed = name.trim();
@@ -390,7 +410,21 @@ export function SpacesPage() {
         {failure && <p className="mt-2 text-sm text-[var(--color-danger)]">{failure}</p>}
       </Section>
 
-      <Section title="Spaces" count={spaces.length}>
+      <Section
+        title="Spaces"
+        count={spaces.length}
+        actions={
+          <button
+            type="button"
+            data-testid="spaces-refresh"
+            onClick={() => void refreshList()}
+            disabled={refreshing}
+            className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)] disabled:opacity-50"
+          >
+            {refreshing ? "Refreshing…" : "Refresh list"}
+          </button>
+        }
+      >
         <SpaceRows
           spaces={spaces}
           activeSpaceId={activeSpaceId}

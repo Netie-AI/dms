@@ -117,6 +117,25 @@ describe("SPACES-P0 one failed lookup does not hide the list", () => {
     expect(html).toContain("Alpha Ops");
     expect(html).toContain("Beta Finance");
     expect(html).not.toContain("Sources unavailable");
+    expect(html).not.toMatch(/0 sources/);
+  });
+
+  it("a refetch of sources does not blank the Space list", () => {
+    const loaded = rows(
+      [alpha, beta],
+      { [alpha.id]: { status: "ok", sources: [] }, [beta.id]: { status: "ok", sources: [] } },
+      alpha.id,
+    );
+    const refreshing = rows(
+      [alpha, beta],
+      { [alpha.id]: { status: "loading" }, [beta.id]: { status: "loading" } },
+      alpha.id,
+    );
+    expect(refreshing).toContain("Alpha Ops");
+    expect(refreshing).toContain("Beta Finance");
+    expect(refreshing).toContain("data-testid=\"space-row-sp-alpha\"");
+    expect(refreshing).not.toContain("Loading…");
+    expect(loaded).toContain("Alpha Ops");
   });
 
   it("retry looks up only that Space", async () => {
