@@ -1320,6 +1320,18 @@ def _split_knowledge(text: str) -> tuple[str, str]:
 # BIRD-TIES-PROJECTION-01. The SQL writer also names columns and readings.
 # Ranking still sees the original question argument, not this suffix.
 TIE_PROJECTION_ENV = "DMS_TIE_PROJECTION"
+ASKBACK_CHOICES_ENV = "DMS_ASKBACK_CHOICES"
+# NL61. The SELECT list is the contract. Flag off does not append this.
+_COLUMN_CONTRACT = (
+    "\n\nOutput contract: reply with one JSON object and nothing else. "
+    "Keys are sql and output_columns. "
+    "sql is one SELECT. "
+    "output_columns is the list of result column names the question asks to see, in that order. "
+    "The SELECT list is exactly output_columns. "
+    "A column the question does not ask for is not in the list. "
+    "When the question asks for a thing by name and the schema has both a name "
+    "column and an id column, output_columns uses the name column."
+)
 _TIE_WRITER_SUFFIX = (
     "\n\nReply with one JSON object and nothing else. "
     "Keys are sql, asked_columns, and readings. "
@@ -1337,13 +1349,20 @@ def tie_projection_enabled() -> bool:
     return env_flag_on(TIE_PROJECTION_ENV)
 
 
+def askback_choices_enabled() -> bool:
+    """True only when ``DMS_ASKBACK_CHOICES`` is the digit 1."""
+    return os.environ.get(ASKBACK_CHOICES_ENV) == "1"
+
+
 def question_for_sql_writer(question: str) -> str:
-    """The generate question. Flag off returns the same string."""
-    if not tie_projection_enabled():
+    """The generate question. Both flags off returns the same string."""
+    if not tie_projection_enabled() and not askback_choices_enabled():
         return question
-    if question.endswith(_TIE_WRITER_SUFFIX):
-        return question
-    return f"{question}{_TIE_WRITER_SUFFIX}"
+    if tie_projection_enabled() and not question.endswith(_TIE_WRITER_SUFFIX):
+        question = f"{question}{_TIE_WRITER_SUFFIX}"
+    if askback_choices_enabled() and not question.endswith(_COLUMN_CONTRACT):
+        question = f"{question}{_COLUMN_CONTRACT}"
+    return question
 
 
 def _insights_body(
@@ -1429,6 +1448,31 @@ SERVED_REASON_NO_REPLY = "no_reply"
 _NO_MODEL_CLIMB = frozenset({"UNARMED", "NO_KEY", "REFUSED_AUTH"})
 
 
+#: INSIGHTS-NO-SQL-01 (dms#647). Cortex's own words for why a leg that reached
+#: it carried no SQL: ``generative.refuse_reason``, else its top-level
+#: ``served_reason`` ("model call failed (<task> <call_id>): <why>"). Copied
+#: as received, cut to ``_CORTEX_REASON_CAP``. ``cortex_climb`` is
+#: ``generative.climb.final``. Before, ``served_reason`` above replaced both.
+CORTEX_REASON_KEY = "cortex_reason"
+CORTEX_CLIMB_KEY = "cortex_climb"
+_CORTEX_REASON_CAP = 300
+#: Cortex's placeholder when no call is attributed. Not a reason.
+_CORTEX_PENDING_PREFIX = "served_provider/served_model/served_local wait for"
+
+
+def cortex_leg_reason(payload: dict[str, Any] | None) -> str | None:
+    """Why Cortex says this generate answer carried no SQL, in its words. Else None."""
+    if not isinstance(payload, dict):
+        return None
+    gen = payload.get("generative")
+    gen_d = gen if isinstance(gen, dict) else {}
+    for raw in (gen_d.get("refuse_reason"), payload.get(SERVED_REASON_KEY)):
+        text = " ".join(str(raw or "").split())
+        if text and not text.startswith(_CORTEX_PENDING_PREFIX):
+            return text[:_CORTEX_REASON_CAP]
+    return None
+
+
 def _leg(payload: dict[str, Any] | None, returned: str) -> dict[str, Any]:
     """One generate leg: what it returned, plus its served_* when reported."""
     leg: dict[str, Any] = {"returned": returned}
@@ -1440,6 +1484,15 @@ def _leg(payload: dict[str, Any] | None, returned: str) -> dict[str, Any]:
         leg[SERVED_REASON_KEY] = (
             SERVED_REASON_CORTEX_SENT_NONE if isinstance(payload, dict) else SERVED_REASON_NO_REPLY
         )
+    if returned == "nothing" and isinstance(payload, dict):
+        why = cortex_leg_reason(payload)
+        if why:
+            leg[CORTEX_REASON_KEY] = why
+        gen = payload.get("generative")
+        climb = gen.get("climb") if isinstance(gen, dict) else None
+        final = str((climb if isinstance(climb, dict) else {}).get("final") or "").strip()
+        if final:
+            leg[CORTEX_CLIMB_KEY] = final[:80]
     return leg
 
 

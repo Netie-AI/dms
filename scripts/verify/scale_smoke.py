@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import resource
 import sys
 import tempfile
 import time
@@ -39,6 +40,15 @@ for rel in (
 SQL = "SELECT region, sum(amount) AS total FROM facts GROUP BY region ORDER BY region"
 LEVELS = (1, 5, 20)
 SAMPLES = 20
+
+
+def _rss_bytes() -> int:
+    """Peak resident set for this process (bytes)."""
+    ru = resource.getrusage(resource.RUSAGE_SELF)
+    rss = int(ru.ru_maxrss)
+    if sys.platform == "darwin":
+        return rss
+    return rss * 1024
 
 
 def percentile(samples: list[float], p: float) -> float:
@@ -133,7 +143,7 @@ def run_level(
     return times
 
 
-def run(n: int, *, samples: int = SAMPLES) -> int:
+def run(n: int, *, samples: int = SAMPLES, collect: bool = False) -> int | dict:
     from dms_executor.demo_warehouse import demo_fixture_path
     from dms_executor.lake_registry import close_lakes, parent_open_count
 
@@ -143,9 +153,13 @@ def run(n: int, *, samples: int = SAMPLES) -> int:
     previous_lake = os.environ.get("DMS_SCALE_LAKE")
     # The kept parent is off unless this digit is 1. The smoke measures that path.
     os.environ["DMS_SCALE_LAKE"] = "1"
+    peak_rss = _rss_bytes()
+    wrong = 0
+    levels: dict[int, dict[str, float | int]] = {}
     with tempfile.TemporaryDirectory(prefix="dms-scale-") as folder:
         path = Path(folder) / "scale_scratch.duckdb"
         gold = build_scratch(path, n)
+        peak_rss = max(peak_rss, _rss_bytes())
         from dms_executor import demo_warehouse as dw
 
         if str(path.resolve()) not in dw._SEEDED:
@@ -154,8 +168,15 @@ def run(n: int, *, samples: int = SAMPLES) -> int:
         try:
             for concurrency in LEVELS:
                 times = run_level(path, gold, concurrency, samples)
+                peak_rss = max(peak_rss, _rss_bytes())
                 p50 = percentile(times, 0.50)
                 p95 = percentile(times, 0.95)
+                levels[concurrency] = {
+                    "rows": n,
+                    "samples": len(times),
+                    "p50_ms": p50,
+                    "p95_ms": p95,
+                }
                 lines.append(
                     f"rows={n} concurrency={concurrency} samples={len(times)} "
                     f"p50_ms={p50:.3f} p95_ms={p95:.3f}"
@@ -178,7 +199,16 @@ def run(n: int, *, samples: int = SAMPLES) -> int:
             raise RuntimeError("scale smoke opened the demo warehouse")
         for line in lines:
             print(line)
-        print(f"rows={n} parent_opens=1 demo_opens=0")
+        print(f"rows={n} parent_opens=1 demo_opens=0 wrong={wrong} peak_rss_bytes={peak_rss}")
+    if collect:
+        return {
+            "rows": n,
+            "wrong": wrong,
+            "levels": levels,
+            "peak_rss_bytes": peak_rss,
+            "parent_opens": 1,
+            "demo_opens": 0,
+        }
     return 0
 
 

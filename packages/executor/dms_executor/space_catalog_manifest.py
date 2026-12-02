@@ -248,6 +248,13 @@ def suggestions_for(catalog: Mapping[str, Any]) -> list[str]:
     return out
 
 
+#: HANDOFF-REASON-01: the customer's named reason for each handoff text. The
+#: text leads with it, but "code. prose" is not a code the envelope can read,
+#: so without these the reconfirm read ``unspecified``.
+NO_DECLARED_MEASURE = "no_declared_measure"
+SPACE_CATALOG = "space_catalog"
+
+
 def handoff_reason(catalog: Mapping[str, Any]) -> str:
     """Typed reason. Names only this catalog's tables and measures."""
     tables_raw = catalog.get("granted_tables")
@@ -256,13 +263,65 @@ def handoff_reason(catalog: Mapping[str, Any]) -> str:
     names = suggestions_for(catalog)
     if not names:
         return (
-            "no_declared_measure. This Space has no approved measure. "
-            f"Granted tables: {listed}."
+            f"{NO_DECLARED_MEASURE}. This Space has no approved measure. Granted tables: {listed}."
         )
     return (
-        "space_catalog. Approved measures on this Space: "
+        f"{SPACE_CATALOG}. Approved measures on this Space: "
         f"{', '.join(names)}. Granted tables: {listed}."
     )
+
+
+#: INSIGHTS-NO-SQL-01 (dms#647): the generate path ran and Cortex Insights
+#: gave back no SQL. The ask-back names that, not a missing measure.
+INSIGHTS_NO_SQL = "insights_no_sql"
+#: The model's SQL came back and was not served.
+GENERATED_SQL_NOT_SERVED = "generated_sql_not_served"
+
+
+def generate_miss_reason(payload: Mapping[str, Any] | None) -> str | None:
+    """Why the generate path gave no answer, from its own legs. None when it did not run.
+
+    A Space with approved measures still gets this: the measures were not the
+    cause when the model's SQL never reached DMS.
+    """
+    if not isinstance(payload, Mapping):
+        return None
+    from dms_executor.generative_ask import generate_legs_view
+
+    view = generate_legs_view(dict(payload))
+    legs = [leg for leg in view.get("legs") or [] if isinstance(leg, dict)]
+    if not legs:
+        return None
+    if any(leg.get("returned") in {"sql", "plan"} for leg in legs):
+        said = str(view.get("validate_reason") or "").strip()
+        tail = f" ({said[:300]})" if said else ""
+        return (
+            f"{GENERATED_SQL_NOT_SERVED}. The model's SQL came back from Cortex "
+            f"Insights and was not served{tail}."
+        )
+    reasons: list[str] = []
+    for leg in legs:
+        said = str(leg.get("cortex_reason") or leg.get("served_reason") or "").strip()
+        climb = str(leg.get("cortex_climb") or "").strip()
+        if said and climb:
+            said = f"{said}; climb {climb}"
+        if said and said not in reasons:
+            reasons.append(said)
+    why = "; ".join(reasons) if reasons else "Cortex gave no reason"
+    ran = len(legs)
+    noun = "leg" if ran == 1 else "legs"
+    return (
+        f"{INSIGHTS_NO_SQL}. The model was asked for SQL ({ran} {noun}) and Cortex "
+        f"Insights returned none: {why}."
+    )
+
+
+def handoff_code(catalog: Mapping[str, Any], generate_miss: str | None = None) -> str:
+    """The named reason that matches ``handoff_reconfirm``'s text. Never ``unspecified``."""
+    head = str(generate_miss or "").split(".", 1)[0].strip()
+    if head in {INSIGHTS_NO_SQL, GENERATED_SQL_NOT_SERVED}:
+        return head
+    return SPACE_CATALOG if suggestions_for(catalog) else NO_DECLARED_MEASURE
 
 
 def stamp_manifest(manifest: Any, catalog: Mapping[str, Any], signature: str) -> Any:
@@ -301,16 +360,27 @@ def handoff_reconfirm(
     question: str,
     space_id: str | None,
     session_id: str | None,
+    generate_miss: str | None = None,
 ) -> dict[str, Any]:
-    """Typed reconfirm after generative produced no SQL. No figure."""
+    """Typed reconfirm after generative produced no SQL. No figure.
+
+    ``generate_miss`` is the generate path's own reason (``generate_miss_reason``).
+    When set it leads the text: that is the cause, not the Space's measures.
+    """
     from dms_executor.sql_vote import reconfirm_envelope
 
+    why = handoff_reason(catalog)
+    if generate_miss:
+        tables_raw = catalog.get("granted_tables")
+        tables = [str(t) for t in tables_raw] if isinstance(tables_raw, list) else []
+        why = f"{generate_miss} Granted tables: {', '.join(tables) if tables else 'none'}."
     env = reconfirm_envelope(
         question=question,
-        why=handoff_reason(catalog),
+        why=why,
         closest_question=question,
         space_id=space_id,
         session_id=session_id,
+        named_reason=handoff_code(catalog, generate_miss),
     )
     env["suggestions"] = suggestions_for(catalog)
     return env
@@ -324,8 +394,12 @@ def space_catalog_after_ask(
     session_id: str | None,
     granted: Sequence[str],
     ontology: Ontology | None,
+    generate_payload: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The generative handoff envelope, or None to keep the ask path as it was.
+
+    ``generate_payload`` is the last Insights payload this ask saw. When its
+    legs ran and none was served, the text names that cause.
 
     None when the flag is off, the Space is the demo Space, or Cortex did not
     hand off. The caller then maps the response the way it always has.
@@ -343,4 +417,5 @@ def space_catalog_after_ask(
         question=question,
         space_id=space_id,
         session_id=session_id,
+        generate_miss=generate_miss_reason(generate_payload),
     )

@@ -39,3 +39,21 @@ def owner_matches(stored: object) -> bool:
     if stored is None:
         return True
     return stored == _OWNER.get()
+
+
+def choice_owner(space_id: str | None = None, session_id: str | None = None) -> str | None:
+    """Who a stored choice answers: the SSO principal, else the session, else the Space.
+
+    None only when none of those is present. A choice that has one stores this
+    string, so the clarify id is not a bearer token for that plan.
+    """
+    principal = _OWNER.get()
+    if isinstance(principal, str) and principal.strip():
+        return principal
+    session = str(session_id or "").strip()
+    if session:
+        return f"session:{session}"
+    space = str(space_id or "").strip()
+    if space:
+        return f"space:{space}"
+    return None

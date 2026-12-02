@@ -341,6 +341,65 @@ def _force_readonly(con: Any, kind: str, cfg: SourceConfig) -> None:
         raise SourceConnectionError(f"could not connect to {cfg.describe()}") from None
 
 
+#: How a landing protects the login and rows on the wire (CONNECT-TLS-01, #412).
+#: ``verified``: encrypted, and the server's certificate and name are checked.
+#: ``unverified``: encrypted, certificate not checked (``trust_server_certificate``).
+#: ``not_required``: ``encrypt`` off; TLS only if the server offers it, so the
+#: password may cross in clear. Named on the landing receipt, never silent.
+TLS_MODES = ("verified", "unverified", "not_required")
+
+_PG_SSLMODE = {"verified": "verify-full", "unverified": "require", "not_required": "prefer"}
+
+
+def tls_mode(cfg: SourceConfig) -> str | None:
+    """The TLS mode a network source connects with. None for a file source."""
+    if cfg.kind not in {"sqlserver", "postgresql", "mysql"}:
+        return None
+    if not cfg.encrypt:
+        return "not_required"
+    return "unverified" if cfg.trust_server_certificate else "verified"
+
+
+def _pg_tls_kwargs(cfg: SourceConfig) -> dict[str, Any]:
+    mode = tls_mode(cfg) or "verified"
+    kwargs = {"sslmode": _PG_SSLMODE[mode]}
+    if mode == "verified":
+        # The OS trust store (libpq 16+). With an older libpq this names a
+        # missing file and the connect fails closed as a TLS error.
+        kwargs["sslrootcert"] = "system"
+    return kwargs
+
+
+def _mysql_tls_kwargs(cfg: SourceConfig) -> dict[str, Any]:
+    import ssl
+
+    mode = tls_mode(cfg) or "verified"
+    if mode == "not_required":
+        return {}
+    ctx = ssl.create_default_context()
+    if mode == "unverified":
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    return {"ssl": ctx}
+
+
+def _tls_failure(exc: BaseException) -> bool:
+    text = f"{type(exc).__name__} {exc}".lower()
+    return any(word in text for word in ("ssl", "tls", "certificate"))
+
+
+def _connect_error(cfg: SourceConfig, exc: BaseException) -> SourceConnectionError:
+    """A named connect failure. The driver's own text is never echoed."""
+    if _tls_failure(exc) and tls_mode(cfg) == "verified":
+        return SourceConnectionError(
+            f"could not connect to {cfg.describe()}: TLS verification failed. "
+            "Give the server a certificate its name verifies against, or land with "
+            "trust_server_certificate (encrypted, unverified) or encrypt off "
+            "(not required); the receipt names the mode either way"
+        )
+    return SourceConnectionError(f"could not connect to {cfg.describe()}")
+
+
 @contextmanager
 def connect(cfg: SourceConfig) -> Iterator[Any]:
     """Open a read connection to the source, closing it on the way out."""
@@ -371,9 +430,10 @@ def connect(cfg: SourceConfig) -> Iterator[Any]:
                 password=cfg.password,
                 dbname=cfg.database,
                 connect_timeout=cfg.connect_timeout,
+                **_pg_tls_kwargs(cfg),
             )
         except Exception as exc:
-            raise SourceConnectionError(f"could not connect to {cfg.describe()}") from exc
+            raise _connect_error(cfg, exc) from None
         _force_readonly(con, "postgresql", cfg)
     elif cfg.kind == "mysql":
         try:
@@ -390,9 +450,10 @@ def connect(cfg: SourceConfig) -> Iterator[Any]:
                 password=cfg.password,
                 database=cfg.database,
                 connect_timeout=cfg.connect_timeout,
+                **_mysql_tls_kwargs(cfg),
             )
         except Exception as exc:
-            raise SourceConnectionError(f"could not connect to {cfg.describe()}") from exc
+            raise _connect_error(cfg, exc) from None
         _force_readonly(con, "mysql", cfg)
     elif cfg.kind == "sqlite":
         con = _sqlite_connect(cfg)

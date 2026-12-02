@@ -27,11 +27,18 @@ each reading is re-checked against the grant. Any other Yes only re-asks one
 question, so the cards replace it, with that question as the readings hint.
 Granting a table is the access card (``DMS_GRANT_ASKBACK``), which this
 module does not replace.
+
+The cards never stretch the ask past its deadline. The readings call gets the
+smaller of ``qualifier_ai.UPSTREAM_S`` and the time the ask has left, split
+between OpenVault's queue wait and the model, with a margin to probe and
+deliver. When too little is left for a model call, there are no cards: the
+plain ask-back goes out as it was.
 """
 
 from __future__ import annotations
 
 import os
+import time
 from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,6 +51,9 @@ _REPHRASE_CAP = 2
 _EMPTY = frozenset({"", "none", "null", "n/a", "no"})
 _READINGS_LEAD = "Which reading should I run?"
 _ACTIONS_LEAD = "Pick one of these to try next."
+#: The second button when only one reading survives: a one-choice pick reads
+#: as a Yes/No. It runs nothing; the reply asks the user to type the question.
+_NEITHER = "Neither of these: I'll rephrase"
 #: Said first on every card offered after an ungranted read. It names no table:
 #: the asked-for table is not shown, and no granted one stands in for it.
 _UNGRANTED_LEAD = (
@@ -51,6 +61,13 @@ _UNGRANTED_LEAD = (
     "so I cannot answer it as asked. "
     "Each option below answers a narrower question from the tables this Space can see."
 )
+
+#: After the model replies: probe the readings and deliver the envelope.
+_DELIVER_S = 1.0
+#: The least queue wait OpenVault is given inside the deadline.
+_QUEUE_S = 1.0
+#: Less model time than this is not worth a call: the cards are skipped.
+_MIN_MODEL_S = 3.0
 
 Reply = Callable[[str], Any]
 
@@ -75,6 +92,11 @@ def attach_cards(
     if not enabled() or not isinstance(env, dict):
         return env
     if not _needs_cards(env, question):
+        return env
+    if _model_budget() is False:  # never stretch the ask past its deadline
+        from cortex_client.ask_clock import note_skipped
+
+        note_skipped("askback_cards")
         return env
     try:
         return _carded(
@@ -192,7 +214,9 @@ def _carded(
     from dms_executor.askback_specific import _attach_picks, _probe, schema_block
     from dms_executor.envelope import assert_envelope_valid
 
-    turn = SimpleNamespace(warehouse=warehouse, grantable=grantable, dialect=dialect or "")
+    turn = SimpleNamespace(
+        warehouse=warehouse, grantable=grantable, dialect=dialect or "", space_id=space_id
+    )
     ungranted = _ungranted(env)
     items: list[dict[str, str]] = []
     if callable(reply) and grantable:
@@ -226,8 +250,11 @@ def _carded(
             space_id=space_id,
             session_id=session_id,
             warehouse=str(warehouse) if warehouse is not None else "",
+            neither=_NEITHER if len(runnable) == 1 else None,
         )
         kind = "readings"
+        if len(runnable) == 1:
+            texts.append(_NEITHER)
         lead = f"{_READINGS_LEAD} " + " | ".join(texts)
         if ungranted:
             lead = f"{_UNGRANTED_LEAD} {lead}"
@@ -475,6 +502,37 @@ def _drop_token(block: Any) -> None:
         take_pending(token)
 
 
+def _time_left_s() -> float | None:
+    """Seconds left on this ask's deadline. None when the ask names none."""
+    from cortex_client.ask_clock import current_clock
+
+    deadline = getattr(current_clock(), "deadline", None)
+    if deadline is None:
+        return None
+    return float(deadline) - time.monotonic()
+
+
+def _model_budget() -> tuple[float, float] | None | bool:
+    """``(upstream_s, wait_deadline)`` for the readings call, inside the ask deadline.
+
+    None: the ask names no deadline, so the call keeps ``UPSTREAM_S`` as before.
+    False: too little time is left for a model call. Otherwise the model gets
+    the smaller of ``UPSTREAM_S`` and what is left after the delivery margin
+    and the least queue wait, and the queue wait ends where the model time
+    must start. The two add up to no more than the time left.
+    """
+    from dms_executor.qualifier_ai import UPSTREAM_S
+
+    left = _time_left_s()
+    if left is None:
+        return None
+    usable = left - _DELIVER_S
+    model_s = min(float(UPSTREAM_S), usable - _QUEUE_S)
+    if model_s < _MIN_MODEL_S:
+        return False
+    return model_s, time.monotonic() + usable - model_s
+
+
 def readings_reply() -> Reply:
     """One OpenVault chat call (role ``reason``) per prompt; the reply text.
 
@@ -486,9 +544,15 @@ def readings_reply() -> Reply:
     from dms_executor.qualifier_ai import ROLE_ALIAS, default_transport
 
     def _reply(prompt: str) -> Any:
-        reply = default_transport(
-            {"role": ROLE_ALIAS, "messages": [{"role": "user", "content": prompt}]}
-        )
+        body = {"role": ROLE_ALIAS, "messages": [{"role": "user", "content": prompt}]}
+        budget = _model_budget()
+        if budget is False:
+            return None
+        if isinstance(budget, tuple):
+            upstream_s, wait_deadline = budget
+            reply = default_transport(body, upstream_s=upstream_s, deadline=wait_deadline)
+        else:
+            reply = default_transport(body)
         if isinstance(reply, dict) and isinstance(reply.get("choices"), list) and reply["choices"]:
             first = reply["choices"][0]
             message = first.get("message") if isinstance(first, dict) else None

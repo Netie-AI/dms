@@ -1,8 +1,9 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { AsyncBoundary, PageHeader } from "@/components/PageShell";
-import { FILTERS, RUNS_BLURB, runsEmptyMessage } from "@/pages/RunsPage";
+import { FILTERS, RUNS_BLURB, runsEmptyMessage, runsEmptyNotice } from "@/pages/RunsPage";
 
 function header(): string {
   return renderToStaticMarkup(
@@ -44,5 +45,30 @@ describe("runs page", () => {
   it("other empty states keep the ingest guidance", () => {
     expect(empty("")).toContain("Ingest a file in Studio");
     expect(empty("", false)).toContain("not being saved");
+  });
+
+  it("the ingest empty state links to Studio", () => {
+    const html = renderToStaticMarkup(
+      createElement(MemoryRouter, null, createElement("p", null, runsEmptyNotice("", true))),
+    );
+    expect(html).toContain("Ingest a file in Studio");
+    expect(html).toContain('href="/studio"');
+  });
+
+  it("a failed load is not the ingest empty state", () => {
+    const html = renderToStaticMarkup(
+      createElement(AsyncBoundary, {
+        loading: false,
+        error: "boom",
+        empty: true,
+        emptyMessage: runsEmptyMessage("", true),
+        onRetry: () => undefined,
+        children: createElement("ul"),
+      }),
+    );
+    expect(html).toContain("boom");
+    expect(html).toContain("Try again");
+    expect(html).not.toContain("Ingest a file");
+    expect(html).not.toContain("No runs recorded yet");
   });
 });

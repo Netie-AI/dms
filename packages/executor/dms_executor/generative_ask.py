@@ -39,6 +39,8 @@ from cortex_client.ask_clock import (
     span,
 )
 from cortex_client.compute import (
+    CORTEX_CLIMB_KEY,
+    CORTEX_REASON_KEY,
     INSIGHTS_FAIL_AI_ERROR,
     INSIGHTS_FAIL_TIMEOUT,
     INSIGHTS_FAIL_UNAUTHORIZED,
@@ -51,6 +53,7 @@ from cortex_client.compute import (
     SERVED_REASON_DEADLINE_CUT,
     SERVED_REASON_KEY,
     cloop_b_enabled,
+    cortex_leg_reason,
     gen01_rules_enabled,
     generate_model_called,
     insights_budget_stop,
@@ -300,6 +303,11 @@ def generate_legs_view(
                 reason = item.get(SERVED_REASON_KEY)
                 if isinstance(reason, str) and reason.strip():
                     leg[SERVED_REASON_KEY] = reason.strip()
+                # INSIGHTS-NO-SQL-01: Cortex's own reason for a leg with no SQL.
+                for key in (CORTEX_REASON_KEY, CORTEX_CLIMB_KEY):
+                    said = item.get(key)
+                    if isinstance(said, str) and said.strip():
+                        leg[key] = said.strip()
             legs.append(leg)
         count = int(raw.get("count") or len(legs))
         if not validate_reason:
@@ -319,6 +327,10 @@ def generate_legs_view(
         # The bare timeout payload carries no legs: DMS stopped waiting.
         if str(payload.get("insights_fail") or "").startswith(INSIGHTS_FAIL_TIMEOUT):
             legs[0][SERVED_REASON_KEY] = SERVED_REASON_DEADLINE_CUT
+        elif got == "nothing":
+            said = cortex_leg_reason(payload)
+            if said:
+                legs[0][CORTEX_REASON_KEY] = said
         count = 1
     else:
         legs = []
@@ -548,6 +560,56 @@ def no_ontology_join_reason(
     except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: a check that cannot finish
         return join_check_unavailable(exc)
     return f"{REASON_UNVERIFIED_JOIN}:no_ontology" if refused else None
+
+
+def stored_select_join_reason(
+    sql: str,
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str] | Sequence[str],
+    dialect: str | None = None,
+) -> tuple[str | None, Ontology | None, list[Any], dict[str, set[str]] | None]:
+    """Load the Space ontology and run the join rule on one stored SELECT.
+
+    The tuple is ``(reason, ontology, violations, columns)``. A reason means
+    the SELECT is refused. The ontology and columns are what
+    ``validated_sql_reason`` needs so the same gates run inside that call.
+    A Space with no stored ontology leaves the ontology None and the reason
+    is ``no_ontology_join_reason``. No Space id stays ungated.
+    """
+    from dms_executor.space_ontology import (
+        check_sql_against_space,
+        load_space_ontology,
+        relation_columns,
+    )
+
+    if not space_id:
+        return None, None, [], None
+    try:
+        onto = load_space_ontology(space_id)
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+        return join_check_unavailable(exc), None, [], None
+    if onto is None:
+        return (
+            no_ontology_join_reason(
+                sql,
+                space_id=space_id,
+                warehouse=warehouse,
+                grantable=grantable,
+                dialect=dialect,
+            ),
+            None,
+            [],
+            None,
+        )
+    reason = check_sql_against_space(sql, onto, warehouse, sorted(grantable))
+    columns: dict[str, set[str]] | None = None
+    try:
+        columns = relation_columns(onto, warehouse, sorted(grantable))
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+        return join_check_unavailable(exc), onto, [], None
+    return reason, onto, [], columns
 
 
 def demo_join_reason(
@@ -2939,8 +3001,12 @@ def _run_extract_loop(
         if not isinstance(body, dict):
             return None
         sql = query_sql_from_payload(body) or insights_query_sql(body)
-        from cortex_client.compute import tie_projection_enabled
+        from cortex_client.compute import askback_choices_enabled, tie_projection_enabled
 
+        if askback_choices_enabled():
+            from dms_executor.askback_choices import note_output_contract
+
+            sql = note_output_contract(body, sql)
         if not tie_projection_enabled():
             return sql
         from dms_executor.tie_projection import note_model_payload
@@ -2964,6 +3030,14 @@ def _run_extract_loop(
         )
         if why:
             return why
+        # NL61. Flag off does not read the contract. A miss is a repair reason,
+        # not a rewritten SELECT.
+        if os.environ.get("DMS_ASKBACK_CHOICES") == "1":
+            from dms_executor.askback_choices import output_contract_reason
+
+            contract = output_contract_reason(sql)
+            if contract:
+                return contract
         # TOTAL-GUARD-01 (dms#531): last, so it refuses only what would
         # otherwise be served. The model's statement, not a DMS compile (those
         # share ai_lane_sql_check). The reason goes back to the retry.
@@ -4484,7 +4558,16 @@ def _maybe_generative_ask_impl(
     if kind == "miss" and ranked_slots is None:
         # GEN-PATH-REFUSE-01: Cortex ranked the intended metric, DMS cannot
         # compile it. Named ABSTAIN — do not bind_plan or Cortex.ask a guess.
-        gap = ranking_missing_metric_gap(q, payload, onto=onto)
+        # F-TBD-94 (hr09): Insights ranks its own pack metrics even for a
+        # source=space body. On a non-demo Space a ranked id the Space lacks
+        # is that noise, not the intended metric: fall through to the ladder.
+        from dms_executor.demo_grants import is_demo_space
+
+        gap = (
+            ranking_missing_metric_gap(q, payload, onto=onto)
+            if is_demo_space(space_id)
+            else None
+        )
         if gap:
             if measure_from_schema_enabled() and handoff_head(gap):
                 return _stamp(_schema_gap(gap))

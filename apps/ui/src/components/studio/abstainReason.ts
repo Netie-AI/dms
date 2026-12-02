@@ -43,16 +43,35 @@ function fieldText(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
+function choiceKind(value: unknown): ClarifyReading["kind"] | undefined {
+  if (value === "reading" || value === "connect" || value === "define") return value;
+  return undefined;
+}
+
 function asReading(value: unknown): ClarifyReading | null {
   if (!value || typeof value !== "object") return null;
-  const row = value as { reading_id?: unknown; label?: unknown };
+  const row = value as { reading_id?: unknown; label?: unknown; uses?: unknown; kind?: unknown };
   const reading_id = fieldText(row.reading_id);
   const label = fieldText(row.label);
   if (!reading_id || !label) return null;
-  return { reading_id, label };
+  const kind = choiceKind(row.kind);
+  const uses = fieldText(row.uses);
+  return {
+    reading_id,
+    label,
+    ...(kind ? { kind } : {}),
+    ...(uses ? { uses } : {}),
+  };
 }
 
-/** 1 to 3 readings with ids and labels. Anything else is not a clarify card. */
+function isChoiceCard(readings: unknown[]): boolean {
+  return readings.some((item) => {
+    if (!item || typeof item !== "object") return false;
+    return choiceKind((item as { kind?: unknown }).kind) !== undefined;
+  });
+}
+
+/** 1 to 3 readings, or 2 to 4 when they are ask-back choices. */
 export function readClarify(env: AbstainFields): ClarifyBlock | null {
   const raw = env.clarify;
   if (!raw || typeof raw !== "object") return null;
@@ -60,7 +79,10 @@ export function readClarify(env: AbstainFields): ClarifyBlock | null {
   const clarify_id = fieldText(block.clarify_id);
   const question = fieldText(block.question);
   if (!clarify_id || !question || !Array.isArray(block.readings)) return null;
-  if (block.readings.length < 1 || block.readings.length > 3) return null;
+  const choice = isChoiceCard(block.readings);
+  const min = choice ? 2 : 1;
+  const max = choice ? 4 : 3;
+  if (block.readings.length < min || block.readings.length > max) return null;
   const readings: ClarifyReading[] = [];
   const seen = new Set<string>();
   for (const item of block.readings) {

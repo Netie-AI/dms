@@ -714,6 +714,9 @@ def sql_source_ingest(
     )
     receipt = {
         "source": extract.source,
+        # CONNECT-TLS-01 (#412): how the login crossed the wire. A landing
+        # that did not verify the server says so here, never silently.
+        "tls": dms_executor.tls_mode(cfg),
         "tables": [
             {
                 "bronze_table": p.bronze_table,

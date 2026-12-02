@@ -484,6 +484,7 @@ def offer_readings(
         warehouse=path,
         grantable={str(name) for name in (grantable or ()) if str(name).strip()},
         dialect=dialect or "",
+        space_id=space_id,
     )
     runnable = _probe(probe_turn, wanted)
     if not runnable:
@@ -508,11 +509,13 @@ def _attach_picks(
     space_id: str | None,
     session_id: str | None,
     warehouse: str,
+    neither: str | None = None,
 ) -> None:
     """One button per probed reading, with its row count and first rows.
 
     The SQL stays server side under the clarify id. A pick runs that SQL
     through the same gate a Yes does; there is no second Yes/No card.
+    ``neither`` adds one last button that runs nothing (ASKBACK-CARDS-01).
     """
     from dms_core.ids import mint_id
 
@@ -524,29 +527,30 @@ def _attach_picks(
         {"id": f"r{n}", "text": str(item["text"]), "sql": str(item["sql"])}
         for n, item in enumerate(runnable, start=1)
     ]
+    shown: list[dict[str, Any]] = [
+        {
+            "id": reading["id"],
+            "text": reading["text"],
+            "sql_preview": reading["sql"],
+            "row_count": int(item.get("row_count") or 0),
+            "preview_rows": list(item.get("rows") or [])[:_PREVIEW_ROWS],
+        }
+        for reading, item in zip(readings, runnable, strict=True)
+    ]
+    stored: list[dict[str, Any]] = list(readings)
+    if neither:
+        last = {"id": f"r{len(readings) + 1}", "text": neither, "kind": "neither"}
+        stored.append({**last, "sql": ""})
+        shown.append(last)
     save_sql_readings(
         clarify_id,
         question=question,
-        readings=readings,
+        readings=stored,
         space_id=space_id,
         session_id=session_id,
         warehouse=warehouse,
     )
-    attach_clarify_block(
-        env,
-        question=question,
-        readings=[
-            {
-                "id": reading["id"],
-                "text": reading["text"],
-                "sql_preview": reading["sql"],
-                "row_count": int(item.get("row_count") or 0),
-                "preview_rows": list(item.get("rows") or [])[:_PREVIEW_ROWS],
-            }
-            for reading, item in zip(readings, runnable, strict=True)
-        ],
-        clarify_id=clarify_id,
-    )
+    attach_clarify_block(env, question=question, readings=shown, clarify_id=clarify_id)
     assert_envelope_valid(env)
     env["askback_specific"] = "picks"
 
@@ -666,7 +670,9 @@ def _probe(turn: Any, readings: list[dict[str, str]]) -> list[dict[str, Any]]:
     raw_grants = getattr(turn, "grantable", None) or set()
     grantable = {str(name) for name in raw_grants if str(name).strip()}
     dialect = str(getattr(turn, "dialect", "") or "") or None
-    from dms_executor.generative_ask import validate_compiled_sql
+    space_id = getattr(turn, "space_id", None)
+    space_id = space_id if isinstance(space_id, str) else None
+    from dms_executor.generative_ask import stored_select_join_reason, validate_compiled_sql
     from dms_executor.sql_loop import run_readonly
 
     kept: list[dict[str, Any]] = []
@@ -680,6 +686,15 @@ def _probe(turn: Any, readings: list[dict[str, str]]) -> list[dict[str, Any]]:
                 dialect=dialect,
             )
             if why:
+                continue
+            joined, _onto, _violations, _columns = stored_select_join_reason(
+                sql,
+                space_id=space_id,
+                warehouse=warehouse,
+                grantable=grantable,
+                dialect=dialect,
+            )
+            if joined:
                 continue
             rows, err = run_readonly(sql, warehouse)
         except Exception as exc:

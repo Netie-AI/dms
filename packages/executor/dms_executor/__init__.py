@@ -135,6 +135,7 @@ from dms_executor.db_connector import (
     UnknownSourceTable,
     ingest_source_database,
     list_source_keys,
+    tls_mode,
 )
 from dms_executor.demo_ask import (
     answer_demo_question,
@@ -1863,6 +1864,15 @@ class Executor:
             if gen_env is not None:
                 # GOLD-LEAK-01: the generative envelope stands as returned. No
                 # rewrite keyed on the scoring fixture's questions.
+                # ID-LABEL-01: a served answer grouped by an id whose label this
+                # Space declares, and that left it out, says so. Figure untouched.
+                from dms_executor.id_label import attach_label_note
+
+                gen_env = attach_label_note(
+                    gen_env,
+                    question=question,
+                    onto=data_onto if data_onto is not None else space_onto,
+                )
                 env = attach_cascade(gen_env, cascade)
                 self._store_turn(session_id, space_id, env)
                 return env
@@ -1924,6 +1934,7 @@ class Executor:
             session_id=session_id,
             granted=readable,
             ontology=space_onto,
+            generate_payload=next((p for p in reversed(seen) if isinstance(p, dict)), None),
         )
         if handed is not None:
             env = attach_cascade(handed, cascade)
@@ -2178,13 +2189,27 @@ class Executor:
             reason_complete=lambda prompt: reason_completion(cortex, prompt),
             retry=_next_rung,
         )
-        # ASKBACK-CARDS-01 (F-TBD-81): flag off does not import the card module.
-        if os.environ.get("DMS_ASKBACK_CARDS", "0").strip() != "1":
+        # Flag off does not import the card module or the choice module.
+        if os.environ.get("DMS_ASKBACK_CARDS", "0").strip() == "1":
+            from dms_executor.askback_cards import attach_cards, readings_reply
+            from dms_executor.demo_warehouse import SERVING_DIALECT
+
+            out = attach_cards(
+                out,
+                question=question,
+                space_id=space_id,
+                session_id=session_id,
+                warehouse=self._warehouse or warehouse_path(),
+                grantable=set(self.grantable_tables(space_id=space_id)),
+                dialect=self.dialect or SERVING_DIALECT,
+                reply=readings_reply(),
+            )
+        if os.environ.get("DMS_ASKBACK_CHOICES") != "1":
             return out
-        from dms_executor.askback_cards import attach_cards, readings_reply
+        from dms_executor.askback_choices import attach_choices, choices_reply
         from dms_executor.demo_warehouse import SERVING_DIALECT
 
-        return attach_cards(
+        return attach_choices(
             out,
             question=question,
             space_id=space_id,
@@ -2192,7 +2217,7 @@ class Executor:
             warehouse=self._warehouse or warehouse_path(),
             grantable=set(self.grantable_tables(space_id=space_id)),
             dialect=self.dialect or SERVING_DIALECT,
-            reply=readings_reply(),
+            reply=choices_reply(),
         )
 
     def reconfirm_ask_path(self, token: str) -> str | None:
@@ -2268,6 +2293,10 @@ class Executor:
             dialect=self.dialect or SERVING_DIALECT,
             ask=_ask,
         )
+        if picked.choice is not None:
+            from dms_executor.askback_choices import resume_choice
+
+            return resume_choice(picked.choice)
         if picked.reading is not None:
             from dms_executor.pick_memory import record_pick
 
@@ -2275,6 +2304,13 @@ class Executor:
                 picked.reading,
                 answer_text="The reading you picked ran.",
             )
+            plan_id = str(picked.reading.get("plan_id") or "")
+            if plan_id:
+                assumptions = list(ran.get("assumptions") or [])
+                mark = f"askback_choices:plan:{plan_id}"
+                if mark not in assumptions:
+                    assumptions.append(mark)
+                    ran["assumptions"] = assumptions
             record_pick(picked.reading, ran, dialect=self.dialect or SERVING_DIALECT)
             return ran
         if picked.ran is not None:
@@ -2417,11 +2453,27 @@ class Executor:
 
         if not sql or not question:
             return abstain("reading_missing")
+        from dms_executor.generative_ask import stored_select_join_reason
+
+        lake = warehouse if isinstance(warehouse, Path) else None
+        joined, onto, violations, columns = stored_select_join_reason(
+            sql,
+            space_id=space_id,
+            warehouse=lake,
+            grantable=grantable,
+            dialect=self.dialect,
+        )
+        if joined:
+            return abstain(joined)
         gate = validated_sql_reason(
             sql,
             question=question,
             warehouse=warehouse,
             grantable=grantable,
+            space_onto=onto,
+            declared_violations=violations,
+            columns_of=columns,
+            dialect=self.dialect,
         )
         compiled = validate_compiled_sql(
             sql,
@@ -3239,6 +3291,7 @@ __all__ = [
     "SourceConfig",
     "SourceConnectionError",
     "UnknownSourceTable",
+    "tls_mode",
     "ingest_csv_bytes",
     "ingest_source_database",
     "verify_source_links",
