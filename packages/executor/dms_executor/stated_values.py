@@ -42,6 +42,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -888,11 +889,15 @@ def _shown_written(written: str | None, *, column_listed: bool) -> str | None:
         return None
 
 
-#: F-TBD-110 PR1c (amendment 2026-12-03d): alias groups the ontology declares as data.
-#: (base relation, column), lower case -> each declared group's literals. One group is
-#: one concept in each lake's encoding (``('OUT', 'outbound')``); clause 1 asks that at
-#: least one member of each group be stored, not every member.
-_DECLARED_GROUPS: dict[tuple[str, str], set[frozenset[str]]] = {}
+#: (base relation, column), lower case -> each declared group's literals.
+ValueGroups = dict[tuple[str, str], frozenset[frozenset[str]]]
+
+#: F-TBD-110 PR1c (amendment 2026-12-03d): the alias groups declared by the ontology this
+#: ask loaded, and only those. One group is one concept in each lake's encoding
+#: (``('OUT', 'outbound')``); clause 1 asks one stored member per group, not every member.
+#: Bound per ask (``bind_value_groups``), replaced on each bind and never merged, so a
+#: revoked declaration or another Space's excuses nothing. Unbound: no group is declared.
+_ASK_GROUPS: ContextVar[ValueGroups | None] = ContextVar("dms_declared_value_groups", default=None)
 
 
 def _compared_literals(expression: str, column: str) -> set[str] | None:
@@ -924,20 +929,18 @@ def _base_relation(relation: str) -> str | None:
     return names.pop() if len(names) == 1 else None
 
 
-def declare_value_groups(
-    relation: str, expression: str, groups: Any
+def check_value_groups(
+    expression: str, groups: Any
 ) -> tuple[tuple[str, tuple[tuple[str, ...], ...]], ...]:
-    """Check a measure's declared alias groups and register the ones that hold.
+    """The part of a measure's declared alias groups that holds, for the ``Measure``.
 
     ``groups`` maps a column to its groups (``{"txn_type": [["OUT", "outbound"]]}``).
     The load check ignores a column's declaration unless every member is a string the
     measure's own expression compares that column to, no member is blank, and no member
-    sits in two groups. A relation that does not read exactly one base table registers
-    nothing. The kept declaration is returned for the ``Measure``.
+    sits in two groups.
     """
     if not isinstance(groups, Mapping):
         return ()
-    base = _base_relation(relation)
     kept: list[tuple[str, tuple[tuple[str, ...], ...]]] = []
     for column, raw in groups.items():
         if not isinstance(column, str) or not column.strip() or isinstance(raw, (str, bytes)):
@@ -955,10 +958,37 @@ def declare_value_groups(
         if compared is None or not set(members) <= compared:
             continue
         kept.append((column, tuple(parts)))
-        if base is not None:
-            slot = _DECLARED_GROUPS.setdefault((base, column.lower()), set())
-            slot.update(frozenset(g) for g in parts)
     return tuple(kept)
+
+
+def value_groups_of(onto: Any) -> ValueGroups:
+    """The declared groups of an ontology's measures, keyed by base relation and column.
+
+    Read from the ``Measure``s in hand. A measure whose grain object does not read exactly
+    one base table declares nothing.
+    """
+    out: dict[tuple[str, str], set[frozenset[str]]] = {}
+    objects = getattr(onto, "objects", None) or {}
+    for measure in (getattr(onto, "measures", None) or {}).values():
+        declared = getattr(measure, "value_groups", ())
+        obj = objects.get(getattr(measure, "grain", ""))
+        if not declared or obj is None:
+            continue
+        base = _base_relation(str(obj.relation))
+        if base is None:
+            continue
+        for column, groups in declared:
+            out.setdefault((base, column.lower()), set()).update(frozenset(g) for g in groups)
+    return {key: frozenset(groups) for key, groups in out.items()}
+
+
+def bind_value_groups(onto: Any) -> None:
+    """Make ``onto``'s declared groups the only ones this ask's clause 1 reads.
+
+    Replaces whatever was bound before. None binds no group: every list is probed per
+    member.
+    """
+    _ASK_GROUPS.set(value_groups_of(onto) if onto is not None else None)
 
 
 def _declared_cover(relation: str, column: str, members: list[str]) -> list[list[str]] | None:
@@ -968,7 +998,7 @@ def _declared_cover(relation: str, column: str, members: list[str]) -> list[list
     when ``('OUT', 'outbound')`` is declared, never ``IN ('OUT', 'WRITE_OFF')`` when
     ``WRITE_OFF`` is its own group and ``OUT`` shares one with ``outbound``.
     """
-    declared = _DECLARED_GROUPS.get((relation.lower(), column.lower()))
+    declared = (_ASK_GROUPS.get() or {}).get((relation.lower(), column.lower()))
     if not declared:
         return None
     wanted = set(members)
@@ -1047,7 +1077,7 @@ def filter_value_misses(
     is each comparison under an OR, in a CASE WHEN (``CASE col WHEN 'x'`` included) and in
     an aggregate's FILTER clause. The miss then names the written value when the mask
     leaves it raw. A list that is exactly a union of the alias groups the ontology
-    declares on its column (``declare_value_groups``) is probed per group instead: one
+    declares on its column (``bind_value_groups``) is probed per group instead: one
     concept in each lake's encoding needs one stored member, not all.
 
     A CTE or derived-table column is followed to its base column while it is projected

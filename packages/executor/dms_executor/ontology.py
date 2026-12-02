@@ -240,8 +240,8 @@ class Measure:
     synonyms: tuple[str, ...] = ()
     #: F-TBD-110 (amendment 2026-12-03d): alias groups, per column, that name one
     #: concept in each lake's encoding (``txn_type``: ``('OUT', 'outbound')``). Data,
-    #: load-checked against ``expression`` by ``stated_values.declare_value_groups``;
-    #: the filter-value check asks one stored member per group, not every member.
+    #: load-checked against ``expression`` by ``stated_values.check_value_groups``; the
+    #: filter-value check of an ask over this ontology asks one stored member per group.
     value_groups: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = ()
 
 
@@ -635,12 +635,10 @@ class Ontology:
         )
         groups: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = ()
         if value_groups:
-            from dms_executor.stated_values import declare_value_groups
+            from dms_executor.stated_values import check_value_groups
 
             # A declaration the expression does not bear out is ignored, not trusted.
-            groups = declare_value_groups(
-                self.objects[grain].relation, expression, value_groups
-            )
+            groups = check_value_groups(expression, value_groups)
         self.measures[name] = Measure(
             name, grain, expression, additive, description, phrases, groups
         )

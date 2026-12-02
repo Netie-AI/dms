@@ -41,6 +41,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 OPS = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+FINANCE = "cccccccc-cccc-cccc-cccc-cccccccccccc"
 DOORS = ("generate", "loop", "contract", "vq")
 
 R09_Q = "how many shipmnts currently in transit with DHL"
@@ -126,6 +127,7 @@ def _ask(
     planted: list[str],
     door: str = "generate",
     before: Callable[[TestClient, Path], None] | None = None,
+    space_id: str = OPS,
 ) -> _Asked:
     """POST /v1/chat/ask in the Ops Space, judge off. Each model call takes the next SQL."""
     from cortex_client import CortexClient
@@ -272,7 +274,7 @@ def _ask(
             before(client, db)
         response = client.post(
             "/v1/chat/ask",
-            json={"question": asked, "session_id": "ses_fz", "space_id": OPS},
+            json={"question": asked, "session_id": "ses_fz", "space_id": space_id},
         )
     finally:
         product.close()
@@ -901,16 +903,42 @@ _GROUP = ("IN_TRANSIT", "In Transit")
 _GROUP_SUM = "SUM(CASE WHEN status IN ('IN_TRANSIT', 'In Transit') THEN 1 ELSE 0 END)"
 
 
-def _declare(monkeypatch: pytest.MonkeyPatch, groups: dict[str, Any], expression: str) -> Any:
-    """A shipments measure declaring ``groups``; the registry is this test's own."""
-    from dms_executor import stated_values
+def _measure(groups: dict[str, Any], expression: str, onto: Any = None) -> Any:
+    """``onto`` (a bare one by default) with a shipments measure declaring ``groups``."""
     from dms_executor.ontology import Ontology
 
-    monkeypatch.setattr(stated_values, "_DECLARED_GROUPS", {})
-    onto = Ontology()
-    onto.add_object("shipment", "shipments", ["shipment_id"])
+    onto = onto if onto is not None else Ontology()
+    if "shipment" not in onto.objects:
+        onto.add_object("shipment", "shipments", ["shipment_id"])
     onto.add_measure("in_transit", "shipment", expression, value_groups=groups)
-    return onto.measures["in_transit"]
+    return onto
+
+
+def _declare(
+    monkeypatch: pytest.MonkeyPatch,
+    groups: dict[str, Any],
+    expression: str,
+    *,
+    spaces: tuple[str, ...] = (OPS,),
+    measure: Callable[[dict[str, Any], str, Any], Any] = _measure,
+) -> dict[str, Any]:
+    """The demo ontology an ask in one of ``spaces`` loads declares ``groups``.
+
+    The returned state is read on every ask: change it and the next ask loads the
+    changed ontology (a replaced or revoked declaration)."""
+    from dms_executor import Executor
+    from dms_executor.ontology import demo_ontology
+
+    state: dict[str, Any] = {"groups": groups, "expression": expression}
+
+    def _turn(self: Any, space_id: str | None) -> Any:
+        onto = demo_ontology(Path(self._engine_lake()))
+        if space_id in spaces and state["groups"]:
+            measure(state["groups"], state["expression"], onto)
+        return onto
+
+    monkeypatch.setattr(Executor, "_demo_turn_ontology", _turn)
+    return state
 
 
 @pytest.mark.parametrize(
@@ -927,8 +955,7 @@ def test_a_declared_alias_group_serves_with_one_member_stored(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sql: str
 ) -> None:
     expression = f"{_GROUP_SUM} + SUM(CASE WHEN status = 'DELAYED' THEN 1 ELSE 0 END)"
-    measure = _declare(monkeypatch, {"status": [_GROUP, ("DELAYED",)]}, expression)
-    assert measure.value_groups == (("status", (_GROUP, ("DELAYED",))),)
+    _declare(monkeypatch, {"status": [_GROUP, ("DELAYED",)]}, expression)
     asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql])
     truth = _one(asked.db, sql)
     assert truth > 0
@@ -1014,13 +1041,81 @@ def test_a_list_that_is_not_an_exact_declared_union_is_not_served(
          "not_a_list"],
 )
 def test_the_load_check_ignores_a_declaration_the_expression_does_not_bear_out(
-    monkeypatch: pytest.MonkeyPatch, groups: dict[str, Any], expression: str
+    groups: dict[str, Any], expression: str
 ) -> None:
-    from dms_executor import stated_values
+    from dms_executor.stated_values import value_groups_of
 
-    measure = _declare(monkeypatch, groups, expression)
-    assert measure.value_groups == ()
-    assert stated_values._DECLARED_GROUPS == {}
+    onto = _measure(groups, expression)
+    assert onto.measures["in_transit"].value_groups == ()
+    assert value_groups_of(onto) == {}
+
+
+def test_a_kept_declaration_is_read_from_the_measures_in_hand() -> None:
+    from dms_executor.stated_values import value_groups_of
+
+    onto = _measure({"status": [_GROUP]}, _GROUP_SUM)
+    assert onto.measures["in_transit"].value_groups == (("status", (_GROUP,)),)
+    assert value_groups_of(onto) == {("shipments", "status"): frozenset({frozenset(_GROUP)})}
+
+
+@pytest.mark.parametrize(
+    "later",
+    [{}, {"status": [("IN_TRANSIT",), ("In Transit",)]}],
+    ids=["revoked", "replaced_by_two_concepts"],
+)
+def test_a_revoked_or_replaced_declaration_excuses_nothing_on_the_next_ask(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, later: dict[str, Any]
+) -> None:
+    """Groups are the ontology this ask loaded, replaced per ask, never kept from an
+    earlier one (Grok review of a88c4d97: a process-global registry kept them)."""
+    sql = f"SELECT {_GROUP_SUM} AS n FROM shipments"
+    state = _declare(monkeypatch, {"status": [_GROUP]}, _GROUP_SUM)
+    first = _ask(monkeypatch, tmp_path / "a", asked=R09_Q, planted=[sql])
+    truth = _one(first.db, sql)
+    assert first.env["abstained"] is False and first.env["rows"] == [{"n": truth}]
+    state["groups"] = later
+    second = _ask(monkeypatch, tmp_path / "b", asked=R09_Q, planted=[sql])
+    env = second.env
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
+    assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+    text = str(env.get("text") or "")
+    assert "shipments.status matches no row for one of its values" in text, text
+    assert sql not in second.executed
+
+
+_CITY_GROUP = ("Penang", "PENANG")
+_CITY_SQL = "SELECT COUNT(*) AS n FROM locations WHERE city IN ('Penang', 'PENANG')"
+
+
+def _city_measure(groups: dict[str, Any], expression: str, onto: Any) -> Any:
+    onto.add_measure("penang_sites", "location", expression, value_groups=groups)
+    return onto
+
+
+def test_one_spaces_declaration_excuses_nothing_in_another_space(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Finance's ontology declares ('Penang', 'PENANG') on locations.city; Warehouse Ops'
+    does not. Both Spaces read locations. The list serves in Finance only."""
+    _declare(
+        monkeypatch,
+        {"city": [_CITY_GROUP]},
+        "SUM(CASE WHEN city IN ('Penang', 'PENANG') THEN 1 ELSE 0 END)",
+        spaces=(FINANCE,),
+        measure=_city_measure,
+    )
+    declared = _ask(monkeypatch, tmp_path / "fin", asked=R09_Q, planted=[_CITY_SQL],
+                    space_id=FINANCE)
+    truth = _one(declared.db, _CITY_SQL)
+    assert truth > 0
+    assert declared.env["abstained"] is False, declared.env.get("text")
+    assert declared.env["rows"] == [{"n": truth}]
+    other = _ask(monkeypatch, tmp_path / "ops", asked=R09_Q, planted=[_CITY_SQL])
+    env = other.env
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
+    assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+    assert "locations.city matches no row for one of its values" in str(env.get("text"))
+    assert _CITY_SQL not in other.executed
 
 
 def test_the_demo_measures_declare_their_encoding_groups(tmp_path: Path) -> None:
@@ -1028,24 +1123,52 @@ def test_the_demo_measures_declare_their_encoding_groups(tmp_path: Path) -> None
     WRITE_OFF as its own concept, which the thin seed does not store: it asks back."""
     from dms_executor.demo_warehouse import ensure_demo_warehouse
     from dms_executor.ontology import demo_ontology
-    from dms_executor.stated_values import filter_value_misses
+    from dms_executor.stated_values import _ASK_GROUPS, filter_value_misses, value_groups_of
 
     db = ensure_demo_warehouse(tmp_path / "seed.duckdb")
     onto = demo_ontology(db)
+    sql = f"SELECT {onto.measures['outbound_kg'].expression} AS v FROM transactions f"
+    # Unbound (no ontology loaded for an ask): the list is probed per member, OUT missing.
+    assert [m.value for m in filter_value_misses(sql, db, dialect="duckdb") or []] == ["OUT"]
+    token = _ASK_GROUPS.set(value_groups_of(onto))
     out = onto.measures["outbound_kg"]
     assert out.value_groups == (("txn_type", (("OUT", "outbound"),)),)
     net = onto.measures["net_movement_kg"]
     assert net.value_groups == (
         ("txn_type", (("IN", "inbound"), ("OUT", "outbound"), ("WRITE_OFF",))),
     )
-    sql = f"SELECT {out.expression} AS v FROM transactions f"
-    assert filter_value_misses(sql, db, dialect="duckdb") == []
-    misses = filter_value_misses(
-        f"SELECT {net.expression} AS v FROM transactions f", db, dialect="duckdb"
-    )
+    try:
+        assert filter_value_misses(sql, db, dialect="duckdb") == []
+        misses = filter_value_misses(
+            f"SELECT {net.expression} AS v FROM transactions f", db, dialect="duckdb"
+        )
+    finally:
+        _ASK_GROUPS.reset(token)
     assert misses is not None and [(m.column, m.value) for m in misses] == [
         ("txn_type", "WRITE_OFF")
     ]
+
+
+def test_a_repair_that_drops_a_sibling_or_branch_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Minor 2, through the route: after a miss on status, the writer may not drop the
+    carrier branch of the same OR. The repair is refused; nothing is served."""
+    monkeypatch.setenv("DMS_INSIGHTS_CALL_CAP", "3")
+    dead = (
+        "SELECT COUNT(*) AS n FROM shipments "
+        "WHERE (status = 'In Transit' OR carrier = 'GDEX') AND sku = 'SKU-ALPHA'"
+    )
+    dropped = (
+        "SELECT COUNT(*) AS n FROM shipments WHERE status = 'IN_TRANSIT' AND sku = 'SKU-ALPHA'"
+    )
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[dead, dropped], door="loop")
+    assert _one(asked.db, dropped) != _one(asked.db, dead.replace("In Transit", "IN_TRANSIT"))
+    env = asked.env
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN", (env.get("text"), env["rows"])
+    assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+    assert dropped not in asked.executed and dead not in asked.executed
+    assert any("matches no row for one of its values" in s for s in asked.seen), asked.seen
 
 
 def test_an_or_with_a_sibling_column_stays_protected() -> None:
