@@ -131,6 +131,11 @@ def test_workflows_fail_loud_and_are_scheduled() -> None:
     assert "schedule:" in bird and "schedule:" in live
     assert "vars.DMS_BIRD_HARNESS == '1'" not in bird
     assert "exit 1" in bird and "exit 1" in live
+    message = "live eval disarmed (founder cost freeze)"
+    assert message in bird and message in live
+    gate = '[ "${DMS_LIVE_EVAL_ARMED}" != "1" ]'
+    assert gate in bird and gate in live
+    assert 'GITHUB_EVENT_NAME' in bird and "schedule" in bird
     for name in (
         "OPENVAULT_URL",
         "OPENVAULT_API_KEY",

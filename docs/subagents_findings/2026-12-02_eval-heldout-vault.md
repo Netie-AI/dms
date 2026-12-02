@@ -14,6 +14,10 @@ The learn log stores open-split misses (question, produced SQL, gold SQL, failur
 
 bird-nightly runs 46202558805, 46326725658, and 46607604046 were skipped. The job condition was `if: vars.DMS_BIRD_HARNESS == '1'` at `.github/workflows/bird-nightly.yml:32` on that revision, and the repo variable was unset. The same file then treated exit 2 as success. generality-live had only `workflow_dispatch` at line 8 and recorded zero runs. Both jobs now start on a cron. A missing secret prints the name and exits 1.
 
+## Cost freeze
+
+A scheduled run of bird-nightly or generality-live spends only when the repo variable `DMS_LIVE_EVAL_ARMED` is the exact digit `1`. Otherwise the job prints `live eval disarmed (founder cost freeze)` and exits 0, before checkout. An armed run with a missing secret still exits 1 and prints the name. Each armed run prints `cost_run serving= judge= total=` from OpenVault `est_cost_usd`. A judge step is a `cost_v1` step whose role or name contains judge. Display rounds toward zero. A missing stamp is `n/a`.
+
 ## Ceiling
 
 `OPENVAULT_URL` and `OPENVAULT_API_KEY` were unset here, so the prior 98-question comparison is `not_reproduced`. Spider sqlite stays `hash_unpinned` and is not downloaded. The sector slot is empty until an FDE lands a pack.

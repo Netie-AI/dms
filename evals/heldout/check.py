@@ -19,6 +19,7 @@ from evals.heldout.arms import (
     missing_secrets,
     plain_body,
 )
+from evals.heldout.cost import cost_run, est_cost_usd, split_cost
 from evals.heldout.engine import score_reply, summarize_set, write_outputs
 from evals.heldout.fetch import FetchError, fetch_pinned, safe_tar, seal
 from evals.heldout.gold import calculate_ex, schema_map, split_for
@@ -148,6 +149,30 @@ def self_check() -> int:
             return _fail("ms")
         if percentile_floor([1, 2, 3, 4], 95) != 3:
             return _fail("p95")
+        if est_cost_usd({"est_cost_usd": 0.2, "usage": {"cost": 9}}) != 0.2:
+            return _fail("est")
+        if est_cost_usd({"usage": {"cost": 9}}) is not None:
+            return _fail("est fallback")
+        spent = cost_run(
+            split_cost(
+                {
+                    "cost_v1": {
+                        "steps": [
+                            {"role": "sql", "est_cost_usd": 0.0166666},
+                            {"role": "judge", "est_usd": 0.0000004},
+                        ]
+                    }
+                }
+            )
+        )
+        if spent["serving"] != "0.016666" or spent["judge"] != "0.000000":
+            return _fail("cost run")
+        if spent["total"] != "0.016666":
+            return _fail("cost total")
+        if cost_run([("serving", None)])["total"] != "n/a":
+            return _fail("cost unknown")
+        if cost_run([])["judge"] != "0.000000":
+            return _fail("cost zero")
         if calculate_ex([(1, "a")], [(1, "a")]) != 1:
             return _fail("ex")
         if calculate_ex([(1, "a"), (1, "a")], [(1, "a")]) != 1:
