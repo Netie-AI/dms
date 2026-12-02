@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="1" tests="93" time="221.504" timestamp="2026-11-06T09:23:11.593725+08:00" hostname="MSI"><testcase classname="tests.test_strict_pin_02" name="test_live_ask_together_provider_is_invalid" time="1.175" /><testcase classname="tests.test_strict_pin_02" name="test_live_ask_missing_provider_is_invalid" time="0.929" /><testcase classname="tests.test_strict_pin_02" name="test_live_ask_padded_model_is_invalid" time="0.816" /><testcase classname="tests.test_strict_pin_02" name="test_live_ask_case_changed_model_is_invalid" time="1.029" /><testcase classname="tests.test_strict_pin_02" name="test_live_ask_only_one_served_field_is_invalid" time="0.967" /><testcase classname="tests.test_strict_pin_02" name="test_live_ask_no_served_fields_attribution_none_is_invalid" time="0.842" /><testcase classname="tests.test_strict_pin_02" name="test_live_ask_no_served_fields_attribution_absent_is_invalid" time="0.870" /><testcase classname="tests.test_strict_pin_02" name="test_live_ask_matched_groq_is_correct" time="1.061" /><testcase classname="tests.test_strict_pin_02" name="test_live_default_ask_mock_together_is_invalid" time="0.867" /><testcase classname="tests.test_studio_mobile_layout" name="test_chat_source_panel_is_overlay_below_lg_not_a_docked_22rem_sibling" time="0.031" /><testcase classname="tests.test_studio_mobile_layout" name="test_chat_sources_start_closed_below_lg_and_do_not_auto_open_after_ask" time="0.019" /><testcase classname="tests.test_studio_mobile_layout" name="test_studio_keeps_desktop_two_column_and_collapses_files_and_sqlsrc" time="0.025" /><testcase classname="tests.test_studio_mobile_layout" name="test_composer_sets_ink_placeholder_and_caret" time="0.042" /><testcase classname="tests.test_studio_mobile_layout" name="test_topbar_short_labels_below_lg_keep_desktop_wording" time="0.050" /><testcase classname="tests.test_studio_mobile_layout" name="test_leftnav_is_drawer_below_lg_not_a_permanent_w52_sibling" time="0.050" /><testcase classname="tests.test_studio_mobile_layout" name="test_operate_nav_starts_collapsed_below_lg" time="0.048" /><testcase classname="tests.test_studio_mobile_layout" name="test_topbar_does_not_clip_primary_actions_below_lg" time="0.003" /><testcase classname="tests.test_studio_mobile_layout" name="test_chat_heading_clears_sources_chip_below_lg" time="0.006" /><testcase classname="tests.test_studio_space_ingest" name="test_ingest_records_space_and_filters_bronze_list" time="5.471"><failure message="psycopg.errors.ConnectionTimeout: connection timeout expired">tests\test_studio_space_ingest.py:64: in test_ingest_records_space_and_filters_bronze_list
+    tree = client.get(f"/v1/library/tree?space_id={FINANCE}").json()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_client.py:1053: in get
+    return self.request(
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\testclient.py:518: in request
+    return super().request(
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_client.py:825: in request
+    return self.send(request, auth=auth, follow_redirects=follow_redirects)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_client.py:928: in send
+    raise exc
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_client.py:922: in send
+    response.read()
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_models.py:881: in read
+    self._content = b"".join(self.iter_bytes())
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_models.py:897: in iter_bytes
+    for raw_bytes in self.iter_raw():
+                     ^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_models.py:951: in iter_raw
+    for raw_stream_bytes in self.stream:
+                            ^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_client.py:153: in __iter__
+    for chunk in self._stream:
+                 ^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\testclient.py:384: in iter_body
+    exit_stack.close()
+C:\Users\oojia\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\contextlib.py:618: in close
+    self.__exit__(None, None, None)
+C:\Users\oojia\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\contextlib.py:610: in __exit__
+    raise exc_details[1]
+C:\Users\oojia\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\contextlib.py:595: in __exit__
+    if cb(*exc_details):
+       ^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\testclient.py:399: in close_app
+    raise exception
+C:\netie-run\dms\.venv\Lib\site-packages\anyio\from_thread.py:265: in _call_func
+    retval = await retval_or_awaitable
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\testclient.py:366: in run_app
+    await self.app(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\applications.py:1194: in __call__
+    await super().__call__(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\applications.py:96: in __call__
+    await self.middleware_stack(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\errors.py:186: in __call__
+    raise exc
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\errors.py:164: in __call__
+    await self.app(scope, receive, _send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\telemetry\_asgi.py:151: in __call__
+    await self.app(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\base.py:203: in __call__
+    response = await self.dispatch_func(request, call_next)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+apps\api\dms_api\middleware_actor.py:55: in dispatch
+    return await call_next(request)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\base.py:179: in call_next
+    raise app_exc from app_exc.__cause__ or app_exc.__context__
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\base.py:149: in coro
+    await self.app(scope, receive_or_disconnect, send_no_error)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\cors.py:91: in __call__
+    await self.simple_response(scope, receive, send, request_headers=headers)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\cors.py:149: in simple_response
+    await self.app(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\exceptions.py:63: in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\_exception_handler.py:53: in wrapped_app
+    raise exc
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\_exception_handler.py:42: in wrapped_app
+    await app(scope, receive, sender)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\middleware\asyncexitstack.py:18: in __call__
+    await self.app(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\routing.py:683: in __call__
+    await self.middleware_stack(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:2811: in app
+    await route.handle(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:1839: in handle
+    await self.original_router.handle(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:2894: in handle
+    await included_router._handle_selected(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:1865: in _handle_selected
+    await original_route.handle(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:1328: in handle
+    await effective_context.app(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:166: in app
+    await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\_exception_handler.py:53: in wrapped_app
+    raise exc
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\_exception_handler.py:42: in wrapped_app
+    await app(scope, receive, sender)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:152: in app
+    response = await f(request)
+               ^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:745: in app
+    raw_response = await run_endpoint_function(
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:374: in run_endpoint_function
+    return await run_in_threadpool(
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\concurrency.py:34: in run_in_threadpool
+    return await anyio.to_thread.run_sync(func)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\anyio\to_thread.py:65: in run_sync
+    return await get_async_backend().run_sync_in_worker_thread(
+C:\netie-run\dms\.venv\Lib\site-packages\anyio\_backends\_asyncio.py:2706: in run_sync_in_worker_thread
+    return await future
+           ^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\anyio\_backends\_asyncio.py:1100: in run
+    result = context.run(func, *args)
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\telemetry\_api.py:244: in _run_sync_endpoint
+    return function(**arguments)
+           ^^^^^^^^^^^^^^^^^^^^^
+apps\api\dms_api\routes\library.py:192: in library_tree_route
+    sources = _list_sources(settings, space_id=space_id)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+apps\api\dms_api\routes\library.py:69: in _list_sources
+    with psycopg.connect(settings.database_url) as conn:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\psycopg\connection.py:126: in connect
+    raise last_ex.with_traceback(None)
+E   psycopg.errors.ConnectionTimeout: connection timeout expired</failure></testcase><testcase classname="tests.test_studio_space_ingest" name="test_upload_grantable_only_in_ingest_space" time="2.756" /><testcase classname="tests.test_studio_space_ingest" name="test_live_demo_hides_offline_company_sources" time="2.474" /><testcase classname="tests.test_value_hint_span_01" name="test_name_questions_are_at_least_thirty" time="0.001" /><testcase classname="tests.test_value_hint_span_01" name="test_mask_cleared_column_does_not_hint_a_person_span" time="0.073" /><testcase classname="tests.test_value_hint_span_01" name="test_compare_chemicals_and_solvents_still_hints" time="0.004" /><testcase classname="tests.test_value_hint_span_01" name="test_chemicals_in_kl_still_hints" time="0.003" /><testcase classname="tests.test_value_hint_span_01" name="test_sku_beta_last_month_still_hints" time="0.003" /><testcase classname="tests.test_value_hint_span_01" name="test_below_is_not_masked_or_hinted_from_a_shorter_value" time="0.002" /><testcase classname="tests.test_value_hint_span_01" name="test_low_as_its_own_word_still_hints" time="0.002" /><testcase classname="tests.test_value_hint_span_01" name="test_category_hints_hold_for_one_value_questions" time="0.054" /><testcase classname="tests.test_value_hint_span_01" name="test_category_hints_hold_inside_a_sentence" time="0.051" /><testcase classname="tests.test_value_hint_span_01" name="test_sku_hints_are_twenty_of_twenty" time="0.049" /><testcase classname="tests.test_value_hint_span_01" name="test_in_sentence_values_still_hint" time="0.049" /><testcase classname="tests.test_value_hint_span_01" name="test_answer_prose_is_not_run_through_the_name_span_pass" time="0.004" /><testcase classname="tests.test_value_hint_span_01" name="test_show_ali_bin_on_cleared_columns_still_hints" time="0.031" /><testcase classname="tests.test_value_hint_span_01" name="test_stored_name_is_masked_in_the_cortex_body" time="0.023" /><testcase classname="tests.test_value_hint_span_01" name="test_unstored_name_reaches_cortex_as_typed" time="0.009" /><testcase classname="tests.test_value_hint_span_01" name="test_how_many_open_still_hints_and_a_cleared_token_still_hints" time="0.022" /><testcase classname="tests.test_value_hint_span_01" name="test_source_mask_keeps_metric_text_and_drops_a_stored_name" time="0.008" /><testcase classname="tests.test_value_hint_span_01" name="test_partial_names_hint_nothing" time="0.171" /><testcase classname="tests.test_value_hint_span_01" name="test_overmask_examples_stay_typed_and_spare_parts_hints" time="0.010" /><testcase classname="tests.test_value_hint_span_01" name="test_cleared_place_hints_and_unsure_place_does_not" time="0.012" /><testcase classname="tests.test_value_hint_span_01" name="test_unsure_person_rep_stays_typed_and_sends_no_hint" time="0.003" /><testcase classname="tests.test_value_hint_span_01" name="test_unsure_column_records_follow_the_flag" time="0.025" /><testcase classname="tests.test_value_index_01" name="test_prefix_value_is_not_hinted_from_a_twenty_row_sample" time="3.409" /><testcase classname="tests.test_value_index_01" name="test_short_value_still_hints_when_the_longer_one_exists" time="3.553" /><testcase classname="tests.test_value_index_01" name="test_capped_column_sends_no_hint_and_reports_a_floor" time="19.206" /><testcase classname="tests.test_value_index_01" name="test_column_exactly_at_the_cap_is_complete" time="17.558" /><testcase classname="tests.test_value_index_01" name="test_one_past_the_cap_is_capped" time="14.935" /><testcase classname="tests.test_value_index_01" name="test_row_budget_cut_read_is_no_index_not_a_partial_index" time="3.557" /><testcase classname="tests.test_value_index_01" name="test_chat_ask_prefix_value_envelope_reports_the_real_distinct_count" time="9.325" /><testcase classname="tests.test_value_index_01" name="test_chat_ask_capped_column_envelope_has_no_hint" time="33.115" /><testcase classname="tests.test_value_index_01" name="test_a_value_the_pii_pass_drops_leaves_no_hint_for_its_prefix" time="3.522" /><testcase classname="tests.test_value_index_01" name="test_values_that_fold_to_one_leave_no_hint" time="2.959" /><testcase classname="tests.test_value_index_01" name="test_chat_ask_values_that_fold_to_one_envelope_has_no_hint" time="8.628" /><testcase classname="tests.test_value_index_01" name="test_a_serving_read_during_the_build_is_not_queued_behind_it" time="3.825" /><testcase classname="tests.test_value_index_01" name="test_a_scan_past_its_budget_is_interrupted_and_the_build_goes_on" time="4.119" /><testcase classname="tests.test_value_index_01" name="test_capped_columns_do_not_spend_the_row_budget_of_later_tables" time="0.796" /><testcase classname="tests.test_value_index_01" name="test_description_mask_is_compiled_once_per_schema_build" time="2.703" /><testcase classname="tests.test_value_mask_01" name="test_yn_values_do_not_shred_descriptions" time="0.006" /><testcase classname="tests.test_value_mask_01" name="test_substring_of_a_longer_word_is_not_masked_but_a_whole_token_is" time="0.006" /><testcase classname="tests.test_value_mask_01" name="test_short_digit_values_do_not_shred_digits_in_a_description" time="0.007" /><testcase classname="tests.test_vq01_ask_envelope" name="test_chat_ask_post_categoty_certified_oracle_ranks[show top 3 category sales]" time="1.909" /><testcase classname="tests.test_vq01_ask_envelope" name="test_chat_ask_post_categoty_certified_oracle_ranks[top 3 category sales]" time="1.776" /><testcase classname="tests.test_vq01_ask_envelope" name="test_exact_categoty_pack_miss_does_not_fall_through_to_query_skill" time="0.782" /><testcase classname="tests.test_vq01_ask_envelope" name="test_vq01_oracle_rejects_l2_fallthrough" time="0.079" /><testcase classname="tests.test_vq01_ask_envelope" name="test_vq01_oracle_rejects_inflated_fanout" time="0.179" /><testcase classname="tests.test_vq01_ask_envelope" name="test_vq01_oracle_rejects_wide_fill_class_under_l0" time="0.108" /><testcase classname="tests.test_vq01_ask_envelope" name="test_map_certified_oracle_ranks_stay_l0" time="0.088" /><testcase classname="tests.test_vq01_ask_envelope" name="test_map_governed_metric_oracle_ranks_count_as_l1" time="0.093" /><testcase classname="tests.test_vq01_ask_envelope" name="test_live_chat_ask_categoty_hits_oracle_envelope" time="0.001"><skipped type="pytest.skip" message="DMS HTTP not reachable (CI has no Cortex engine). Set DMS_VQ01_LIVE=1 against a live stack. Pack/match: Cortex#125; DISTINCT sku,category SQL is on Cortex main.">C:\netie-wt\dms-train2\tests\test_vq01_ask_envelope.py:385: DMS HTTP not reachable (CI has no Cortex engine). Set DMS_VQ01_LIVE=1 against a live stack. Pack/match: Cortex#125; DISTINCT sku,category SQL is on Cortex main.</skipped></testcase><testcase classname="tests.test_vq02_verified_register" name="test_register_calls_gate_with_configured_actor" time="2.440" /><testcase classname="tests.test_vq02_verified_register" name="test_denied_gate_does_not_persist" time="1.994" /><testcase classname="tests.test_vq02_verified_register" name="test_list_does_not_leak_across_spaces" time="3.133" /><testcase classname="tests.test_vq02_verified_register" name="test_hostile_sql_is_refused" time="2.451" /><testcase classname="tests.test_vq02_verified_register" name="test_ops_cannot_register_finance_table" time="2.114" /><testcase classname="tests.test_vq02_verified_register" name="test_ask_in_space_is_l0_foreign_space_misses" time="4.239" /><testcase classname="tests.test_vq02_verified_register" name="test_match_without_cortex_submit_does_not_stamp_l0" time="2.556" /><testcase classname="tests.test_vq02_verified_register" name="test_bind_shaped_submit_does_not_stamp_local_l0" time="3.754" /><testcase classname="tests.test_vq02_verified_register" name="test_ledger_without_hash_does_not_stamp_l0" time="4.218" /><testcase classname="tests.test_vq_rag_01" name="test_replay_does_not_serve_when_flag_on" time="2.997" /><testcase classname="tests.test_vq_rag_01" name="test_save_on_yes_writes_one_record" time="3.259" /><testcase classname="tests.test_vq_rag_01" name="test_vote_agreement_writes_one_record" time="3.263" /><testcase classname="tests.test_vq_rag_01" name="test_reconfirm_yes_writes_one_record" time="3.341" /><testcase classname="tests.test_vq_rag_01" name="test_revoked_examples_are_not_retrieved" time="3.541" /><testcase classname="tests.test_vq_rag_01" name="test_pack_question_is_not_stored" time="2.351" /><testcase classname="tests.test_vq_rag_01" name="test_embedding_overrides_lexical_similarity" time="4.311" /><testcase classname="tests.test_vq_rag_01" name="test_examples_stay_off_the_insights_body" time="0.001" /><testcase classname="tests.test_walk_buyer_studio" name="test_self_check_ok" time="1.362" /><testcase classname="tests.test_walk_buyer_studio" name="test_unset_env_is_config_not_pass" time="1.093" /><testcase classname="tests.test_walk_buyer_studio" name="test_judges_ontology_or_honest_abstain" time="0.001" /><testcase classname="tests.test_walk_buyer_studio" name="test_xlsx_detects_real_workbook_only" time="0.001" /><testcase classname="tests.test_walk_buyer_studio" name="test_no_invented_claims_in_pack_and_studio" time="0.019" /><testcase classname="tests.test_walk_buyer_studio" name="test_walk_script_does_not_touch_ontology_compile" time="0.004" /></testsuite></testsuites>

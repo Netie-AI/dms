@@ -1,0 +1,4 @@
+.................                                                        [100%]
+[socket_guard] live-stack connect attempts: 0
+
+17 passed in 8.13s

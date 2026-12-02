@@ -1,0 +1,12 @@
+........................................................................ [ 40%]
+........................................................................ [ 81%]
+.................................                                        [100%]
+[socket_guard] live-stack connect attempts: 0
+
+============================== warnings summary ===============================
+tests/test_grant_struct_02.py::test_no_granted_base_table_is_a_direct_http_refusal[SELECT 1-ungranted]
+  C:\netie-run\dms\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+177 passed, 1 warning in 164.84s (0:02:44)

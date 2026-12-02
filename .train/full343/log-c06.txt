@@ -1,0 +1,20 @@
+.........................F.............................................. [ 56%]
+.......................................................                  [100%]
+[socket_guard] live-stack connect attempts: 0
+
+================================== FAILURES ===================================
+________________ test_serving_abstain_tickets_follow_the_flag _________________
+tests\test_conn_pool_01.py:1892: in test_serving_abstain_tickets_follow_the_flag
+    assert reason in _reasons(env), (kind, flag, _reasons(env))
+E   AssertionError: ('deadline', '0', ['serving_deadline_reserve'])
+E   assert 'serving_deadline_exceeded' in ['serving_deadline_reserve']
+E    +  where ['serving_deadline_reserve'] = _reasons({'answer_id': 'ans_serving_deadline_reserve', 'text': "I can't answer this right now: there is not enough time left to start (serving_deadline_reserve). No figure was returned.", 'values': [], 'badge': 'ABSTAIN', ...})
+============================== warnings summary ===============================
+..\..\netie-run\dms\.venv\Lib\site-packages\fastapi\testclient.py:1
+  C:\netie-run\dms\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_conn_pool_01.py::test_serving_abstain_tickets_follow_the_flag
+1 failed, 126 passed, 1 warning in 522.40s (0:08:42)

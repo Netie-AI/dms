@@ -1,0 +1,2 @@
+tests/test_conn_pool_01.py::test_serving_abstain_tickets_follow_the_flag :: 1 passed in 9.14s :: live-stack connect attempts: 0
+tests/test_pipeline_receipts.py::test_writer_held_lake_is_busy_not_empty :: 1 failed, 1 warning in 18.34s :: live-stack connect attempts: 0
