@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - STUDIO-UI-03: Create opens a panel; Spaces drops Mock wording
+
+- Space cards use Ask here, Share, Open chat. No "Mock stock ask" on the customer list.
+- + New Create app / doc / slides opens a side sheet with that heading, not a chat strip.
+- Tests: `apps/ui/e2e/new-menu.spec.ts`. Not PASS.
+
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices

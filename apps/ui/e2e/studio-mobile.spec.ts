@@ -232,7 +232,7 @@ test.describe("STUDIO-MOBILE-03 topbar 390px", () => {
     await newBtn.click();
     const menu = page.getByTestId("topbar-new-menu");
     await expect(menu).toBeVisible();
-    const item = page.getByRole("button", { name: "New Space" });
+    const item = page.getByRole("menuitem", { name: "New Space" });
     await expect(item).toBeVisible();
     const itemBox = await item.boundingBox();
     expect(itemBox).toBeTruthy();

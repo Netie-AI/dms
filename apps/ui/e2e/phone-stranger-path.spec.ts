@@ -93,7 +93,7 @@ async function setMode(page: Page, mode: "cream" | "graphite") {
 async function enterSpace(page: Page, w: Walk) {
   await page.goto("/spaces");
   const card = page.locator("li", { hasText: w.spaceName });
-  await card.getByRole("button", { name: "Ask in this Space" }).tap();
+  await card.getByRole("button", { name: "Ask here" }).tap();
   await expect(page.locator("#space-switcher")).toHaveValue(w.spaceId);
 }
 

@@ -5,6 +5,11 @@ import { useApp, useNavCollapsed } from "@/context/AppContext";
 import { downloadDocx, downloadPptx } from "@/lib/officeExport";
 import { ceoSafeHref, type ProductMode } from "@/lib/productMode";
 import { phoneNavTarget, useFocusHandoff } from "@/lib/useFocusHandoff";
+import {
+  CreateLaunchSheet,
+  focusComposer,
+  type CreateKind,
+} from "@/components/studio/CreateLaunchSheet";
 import type { AppRole } from "@/lib/types";
 
 const ROLES: AppRole[] = ["viewer", "steward", "admin"];
@@ -35,6 +40,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
   useFocusHandoff((lost) => (lost === toggle.current ? phoneNavTarget(null) : null));
   const navigate = useNavigate();
   const [newOpen, setNewOpen] = useState(false);
+  const [createKind, setCreateKind] = useState<CreateKind | null>(null);
   const newMenu = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     if (!newOpen) return;
@@ -53,6 +59,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
   const nextMode = productMode === "cream" ? "graphite" : "cream";
 
   return (
+    <>
     <header
       // An open drawer or Sources sheet is modal: the top bar behind it takes no focus or taps.
       inert={inert}
@@ -91,6 +98,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
       <div ref={newMenu} className="relative shrink-0">
         <button
           type="button"
+          data-testid="topbar-new"
           onClick={() => setNewOpen((o) => !o)}
           className="h-11 shrink-0 border border-[var(--color-accent)] bg-[var(--color-accent)] px-3 lg:h-8 text-sm font-medium text-[var(--color-on-accent)]"
           aria-expanded={newOpen}
@@ -101,11 +109,14 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
         </button>
         {newOpen && (
           <div
+            role="menu"
+            aria-label="New"
             data-testid="topbar-new-menu"
             className="absolute top-full z-50 mt-1 min-w-[11rem] border border-[var(--color-line)] bg-[var(--color-panel)] py-1 shadow-sm max-lg:right-0 max-lg:left-auto lg:left-0"
           >
             <button
               type="button"
+              role="menuitem"
               className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)] max-lg:min-h-11"
               onClick={() => {
                 setNewOpen(false);
@@ -117,6 +128,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             {productMode === "graphite" && (
               <button
                 type="button"
+                role="menuitem"
                 className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)] max-lg:min-h-11"
                 onClick={() => {
                   setNewOpen(false);
@@ -128,6 +140,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             )}
             <button
               type="button"
+              role="menuitem"
               className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)] max-lg:min-h-11"
               onClick={() => {
                 setNewOpen(false);
@@ -138,44 +151,33 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             </button>
             <button
               type="button"
+              role="menuitem"
               className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
               onClick={() => {
                 setNewOpen(false);
-                navigate("/", { state: { deliverable: "app" } });
+                setCreateKind("app");
               }}
             >
               Create app
             </button>
             <button
               type="button"
+              role="menuitem"
               className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
               onClick={() => {
                 setNewOpen(false);
-                if (latestAnswer) downloadDocx(latestAnswer);
-                navigate("/", {
-                  state: {
-                    deliverableNote: latestAnswer
-                      ? "Word file saved from this answer."
-                      : "Ask a question first. A document uses that answer and adds no figure.",
-                  },
-                });
+                setCreateKind("doc");
               }}
             >
               Create doc
             </button>
             <button
               type="button"
+              role="menuitem"
               className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
               onClick={() => {
                 setNewOpen(false);
-                if (latestAnswer) downloadPptx(latestAnswer);
-                navigate("/", {
-                  state: {
-                    deliverableNote: latestAnswer
-                      ? "Slides saved from this answer."
-                      : "Ask a question first. Slides use that answer and add no figure.",
-                  },
-                });
+                setCreateKind("slides");
               }}
             >
               Create slides
@@ -183,6 +185,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             {connectItem && (
               <button
                 type="button"
+                role="menuitem"
                 className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
                 onClick={() => {
                   setNewOpen(false);
@@ -194,6 +197,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
             )}
             <button
               type="button"
+              role="menuitem"
               className="block w-full px-3 py-1.5 text-left text-sm hover:bg-[var(--color-paper-2)]"
               onClick={() => {
                 setNewOpen(false);
@@ -307,5 +311,27 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
         </select>
       )}
     </header>
+    {createKind && (
+      <CreateLaunchSheet
+        kind={createKind}
+        hasAnswer={!!latestAnswer}
+        onClose={() => setCreateKind(null)}
+        onAsk={() => {
+          setCreateKind(null);
+          navigate("/");
+          focusComposer();
+        }}
+        onSave={
+          !latestAnswer
+            ? undefined
+            : createKind === "doc"
+              ? () => downloadDocx(latestAnswer)
+              : createKind === "slides"
+                ? () => downloadPptx(latestAnswer)
+                : undefined
+        }
+      />
+    )}
+    </>
   );
 }

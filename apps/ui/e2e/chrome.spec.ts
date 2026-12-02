@@ -60,13 +60,13 @@ test.describe("DMS product chrome", () => {
     expect(options.some((t) => t.includes("Finance") || t.includes("Warehouse"))).toBeTruthy();
 
     await page.getByRole("button", { name: "+ New" }).click();
-    await page.getByRole("button", { name: "Upload source" }).click();
+    await page.getByRole("menuitem", { name: "Upload source" }).click();
     await expect(page.getByRole("heading", { name: "Studio", level: 1 })).toBeVisible();
 
     await page.goto("/");
     await waitForChrome(page);
     await page.getByRole("button", { name: "+ New" }).click();
-    await page.getByRole("button", { name: "New Space" }).click();
+    await page.getByRole("menuitem", { name: "New Space" }).click();
     await expect(page.getByRole("heading", { name: "Spaces", level: 1 })).toBeVisible();
   });
 
