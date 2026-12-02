@@ -2,6 +2,20 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - HARNESS-BAKEOFF-02: Wilson ranges and --max-wrong abort
+
+- **Why.** Founder: after a full run, report a range per arm, not a point; abort once WRONG hits N so a bad arm does not burn the rest of the shop.
+- **What.** `bakeoff` prints correct / wrong / abstain as `k/n, 95% CI lo-hi` (Wilson, display ROUND_DOWN). `--repeats` adds pass@k with the same interval. `--max-wrong N` (default 5, N<1 unlimited) stops that arm, writes the partial table plus RCA so far, and exits 1. RCA is grouped by plan / schema-retrieval / sql-gen / execute / self-check / answer / ask-back.
+- **Tests.** Stub: a planted WRONG trips abort at N=1. Known Wilson strings are locked. No network.
+
+## 2026-12-02 - HARNESS-BAKEOFF-01: one-by-one RCA and LangGraph vs DMS vs plain
+
+- **Why.** Founder: test each frozen question, RCA on fail, then compare harnesses in parallel (DMS loop, DeepSeek-style one-shot, LangGraph).
+- **What.** `evals.heldout bakeoff` runs dms / plain / langgraph on the same OpenVault role and the frozen model-free scorer. `--one-by-one` writes `rca/<arm>/<qid>.md` plus JSONL on WRONG or abstain. `--stop-on-fail` halts that arm. `frozen --one-by-one` does the same for Claude/DeepSeek/Qwen. LangGraph is pinned `langgraph==1.2.25` in the evals extra (not the product). Stub only in CI. WRONG is never rounded up.
+- **Tests.** `tests/test_harness_bakeoff_01.py` and held-out self-check. No network.
+
+
+
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
