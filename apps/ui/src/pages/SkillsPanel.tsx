@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { FEATURE_SKILLS, useFeature } from "@/lib/features";
 
 type SkillRow = {
   name: string;
@@ -65,7 +66,12 @@ export function SkillsGate() {
   const [skills, setSkills] = useState<SkillRow[]>([]);
   const [googleMessage, setGoogleMessage] = useState("");
   const [query, setQuery] = useState("");
+  const skillsOn = useFeature(FEATURE_SKILLS);
   useEffect(() => {
+    if (!skillsOn) {
+      setEnabled(false);
+      return;
+    }
     let alive = true;
     void fetch("/api/v1/studio/skills/status")
       .then(async (res) => {
@@ -83,7 +89,7 @@ export function SkillsGate() {
     return () => {
       alive = false;
     };
-  }, []);
+  }, [skillsOn]);
   return (
     <SkillsPanel
       enabled={enabled}

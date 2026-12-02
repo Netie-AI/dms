@@ -2,10 +2,12 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetFeatures } from "@/lib/features";
 import {
   apiPath,
   installSessionFetch,
   onSessionLost,
+  readSession,
   sessionToken,
   setSessionToken,
   signInMessage,
@@ -26,7 +28,11 @@ function rig(status = 200) {
   return { host, seen };
 }
 
-afterEach(() => setSessionToken(null));
+afterEach(() => {
+  setSessionToken(null);
+  resetFeatures();
+  vi.unstubAllGlobals();
+});
 
 describe("session fetch", () => {
   it("adds the signed-in person's bearer to a same-origin /api call", async () => {
@@ -86,6 +92,62 @@ describe("session fetch", () => {
     installSessionFetch(host, ORIGIN);
     await host.fetch("/api/v1/spaces");
     expect(seen).toHaveLength(1);
+  });
+});
+
+describe("readSession feature gate", () => {
+  it("does not probe /auth/me when sso is missing or false", async () => {
+    const seen: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        seen.push(url);
+        if (url.includes("/v1/features")) {
+          return new Response(JSON.stringify({ sso: false, ready_guide: false }), { status: 200 });
+        }
+        return new Response("", { status: 404 });
+      }),
+    );
+    await expect(readSession()).resolves.toEqual({ kind: "off" });
+    expect(seen.some((u) => u.includes("/auth/me"))).toBe(false);
+  });
+
+  it("probes /auth/me when sso is true", async () => {
+    const seen: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        seen.push(url);
+        if (url.includes("/v1/features")) {
+          return new Response(JSON.stringify({ sso: true }), { status: 200 });
+        }
+        if (url.includes("/auth/me")) {
+          return new Response(
+            JSON.stringify({
+              user_id: "u1",
+              email: "steward@example.com",
+              role: "steward",
+              tenant_id: "t1",
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response("", { status: 404 });
+      }),
+    );
+    const state = await readSession();
+    expect(seen.some((u) => u.includes("/auth/me"))).toBe(true);
+    expect(state).toEqual({
+      kind: "signed-in",
+      user: {
+        user_id: "u1",
+        email: "steward@example.com",
+        role: "steward",
+        tenant_id: "t1",
+      },
+    });
   });
 });
 

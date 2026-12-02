@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - STUDIO-UI-04: skip 404 probes until GET /v1/features says on
+
+- Studio no longer calls `/v1/auth/me`, `/v1/feedback/status`, `/v1/studio/skills/status`, or `/v1/catalog` on a first load while those keys are missing or false on `GET /v1/features`.
+- A true key still fires that probe. The API map does not yet name `sso`, `feedback`, `skills`, or `estate_catalog`; adding them is a separate API ticket.
+- Create status probes were left alone: they return 200 today and #830 / #833 own those files.
+- Tests: `apps/ui/src/lib/features.test.ts`, session and feedback unit tests, `apps/ui/e2e/no-404-probes.spec.ts`. Not PASS.
+
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices

@@ -12,6 +12,8 @@
  * ends it in this browser. The server also ends it after 12 hours or on Sign out.
  */
 
+import { FEATURE_SSO, loadFeatures } from "@/lib/features";
+
 const KEY = "dms-session";
 
 export type SessionUser = {
@@ -136,8 +138,10 @@ function isUser(body: unknown): body is SessionUser {
   return typeof row.user_id === "string" && typeof row.email === "string" && row.email.includes("@");
 }
 
-/** Ask the server who this is. 404 means it has no sign-in, so nothing changes. */
+/** Ask the server who this is. Skip the probe until GET /v1/features says sso is on. */
 export async function readSession(): Promise<SessionState> {
+  const features = await loadFeatures().catch(() => ({} as Record<string, boolean>));
+  if (features[FEATURE_SSO] !== true) return { kind: "off" };
   let res: Response;
   try {
     res = await fetch("/api/v1/auth/me");

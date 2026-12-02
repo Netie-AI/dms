@@ -1,19 +1,63 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { resetFeatures } from "@/lib/features";
 import {
   DOWN_REASONS,
   FeedbackBar,
   FeedbackBarView,
   ReportProblem,
   feedbackMessage,
+  fetchFeedbackEnabled,
   fixBody,
   reviewBody,
   sqlSha256,
   thumbBody,
 } from "./FeedbackLoop";
 
+afterEach(() => {
+  resetFeatures();
+  vi.unstubAllGlobals();
+});
+
 describe("feedback loop controls", () => {
+  it("does not probe status when feedback is off", async () => {
+    const seen: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        seen.push(url);
+        if (url.includes("/v1/features")) {
+          return new Response(JSON.stringify({ feedback: false }), { status: 200 });
+        }
+        return new Response("", { status: 404 });
+      }),
+    );
+    await expect(fetchFeedbackEnabled()).resolves.toBe(false);
+    expect(seen.some((u) => u.includes("/feedback/status"))).toBe(false);
+  });
+
+  it("probes status when feedback is true", async () => {
+    const seen: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        seen.push(url);
+        if (url.includes("/v1/features")) {
+          return new Response(JSON.stringify({ feedback: true }), { status: 200 });
+        }
+        if (url.includes("/feedback/status")) {
+          return new Response(JSON.stringify({ enabled: true }), { status: 200 });
+        }
+        return new Response("", { status: 404 });
+      }),
+    );
+    await expect(fetchFeedbackEnabled()).resolves.toBe(true);
+    expect(seen.some((u) => u.includes("/feedback/status"))).toBe(true);
+  });
+
   it("hides the bar and the report button until the flag says on", () => {
     const bar = renderToStaticMarkup(
       createElement(FeedbackBar, {
