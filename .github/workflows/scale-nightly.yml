@@ -44,7 +44,6 @@ jobs:
       SCALE_NIGHTLY_P95_MS_MAX: ${{ github.event.inputs.p95_ms_max || '1000' }}
       SCALE_NIGHTLY_P95_CONCURRENCY: ${{ github.event.inputs.p95_concurrency || '5' }}
       SCALE_NIGHTLY_RSS_BYTES_MAX: ${{ github.event.inputs.rss_bytes_max || '1073741824' }}
-      SCALE_NIGHTLY_OUT: ${{ runner.temp }}/scale_nightly.json
       PYTHONPATH: ${{ github.workspace }}/apps/api:${{ github.workspace }}/packages/core:${{ github.workspace }}/packages/cortex_client:${{ github.workspace }}/packages/executor:${{ github.workspace }}/packages/ledger
     steps:
       - name: Checkout
@@ -75,7 +74,7 @@ jobs:
           pip install -e ".[dev]"
 
       - name: Scale nightly gate (1M rows, governed path)
-        run: python scripts/verify/scale_nightly_gate.py --out "$SCALE_NIGHTLY_OUT"
+        run: python scripts/verify/scale_nightly_gate.py --out "$RUNNER_TEMP/scale_nightly.json"
 
       - name: Upload scale numbers
         uses: actions/upload-artifact@v4
