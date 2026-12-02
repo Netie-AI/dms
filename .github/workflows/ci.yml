@@ -964,6 +964,15 @@ jobs:
       - name: grade52 metric self-test (stack-free, not a score)
         run: python scripts/verify/grade52.py --self-test
 
+      - name: Eval leak gate (AUD-02, not a score)
+        run: python scripts/verify/eval_leak_gate.py --check
+
+      - name: Result provenance (AUD-03, not a score)
+        run: |
+          python scripts/verify/record_result.py --self-check
+          python scripts/verify/report_citation_gate.py --self-check
+          python scripts/verify/report_citation_gate.py --check
+
       - name: Live pages smoke self-check (path list, not a booted API)
         run: python scripts/verify/live_pages_smoke.py --self-check
 

@@ -2,6 +2,18 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - AUD-03: a recorded run binds its bytes and stays out of the leak scan
+
+- **Why.** The manifest hash stayed valid if the raw output was replaced and SHA256SUMS rewritten. `--git-sha` could stamp a sha that was not HEAD. A run directory could be a symlink into runtime code, and a raw file the leak gate loads as a pack could be written under `results/`.
+- **What.** `record_result.py` stores each raw sha256 in the manifest, reads the git sha only from `git rev-parse HEAD`, and refuses an output path that is not a real directory under `results/` or a file the leak gate would load. `report_citation_gate.py` rejects a citation whose tree does not verify. The leak ceiling and the phrase allowlist are unchanged.
+- **Tests.** `tests/test_record_result.py`. Each check failed before the fix.
+
+## 2026-12-02 - AUD-02 / AUD-03: eval leak gate and result provenance
+
+- **Why.** The 52 pack is memorised in runtime code. An accuracy number with no recorded run cannot be checked.
+- **What.** `scripts/verify/eval_leak_gate.py` fails on a new eval question, gold SQL, or answer in runtime code (normalised text, or word 4-gram overlap at or above 0.8), and on any growth of the phrase-match allowlist. Today's hits are the allowlist, which only shrinks. The 52 pack manifest is `leaked: true`, so it is not an accuracy number. `scripts/verify/record_result.py` writes a run's raw output, manifest, and SHA256SUMS. `scripts/verify/report_citation_gate.py` fails when `docs/reports` cites a number without that manifest hash. The citation baseline only shrinks.
+- **Tests.** Planted exact, fuzzy, and low-overlap fixtures. `tests/test_eval_leak_gate.py`, `tests/test_record_result.py`. No serving flag.
+
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices
