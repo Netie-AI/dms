@@ -325,6 +325,11 @@ def _context(
     onto = _ontology(warehouse, space_id)
     note_stage("understand", "done")
     ontology = _ontology_text(onto)
+    from dms_core.ontology_confirm import confirmed_ontology_block
+
+    confirmed = confirmed_ontology_block(space_id)
+    if confirmed:
+        ontology = f"{ontology}\n{confirmed}" if ontology else confirmed
     note_stage("find", "started")
     big = _big_on()
     if big:

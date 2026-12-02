@@ -9,6 +9,8 @@ import {
 } from "@/components/PageShell";
 import { useApp } from "@/context/AppContext";
 import { fetchOntology } from "@/lib/api";
+import { useFeature } from "@/lib/features";
+import { OntologyConfirm } from "@/components/studio/OntologyConfirm";
 import { neighbourhood } from "@/lib/spaceOntology";
 import {
   ONTOLOGY_PAGE,
@@ -404,6 +406,7 @@ function MetricRow({ metric }: { metric: OntologyMetric }) {
 
 export function OntologyPage() {
   const { activeSpaceId } = useApp();
+  const confirmOn = useFeature("onto_customer_confirm");
   const { data, error, loading, reload } = useAsync<OntologyBundle>(
     (signal) => fetchOntology(activeSpaceId, signal),
     [activeSpaceId],
@@ -469,6 +472,7 @@ export function OntologyPage() {
           </button>
         }
       />
+      {confirmOn ? <OntologyConfirm spaceId={activeSpaceId ?? ""} /> : null}
 
       {loading && !view ? (
         <p

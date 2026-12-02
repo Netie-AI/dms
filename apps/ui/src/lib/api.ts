@@ -948,3 +948,48 @@ export async function postReveal(path: string, signal?: AbortSignal): Promise<Re
   }
   return (await res.json()) as RevealResult;
 }
+
+export type CustomerItem = {
+  id: string;
+  version_id: string;
+  kind: string;
+  status: string;
+  payload: { name?: string; description?: string };
+  ts: string;
+  confirmed_by?: string;
+  confirmed_at?: string;
+  confirm_version?: number | null;
+};
+
+export type CustomerOntology = {
+  space_id: string;
+  proposed: CustomerItem[];
+  confirmed: CustomerItem[];
+};
+
+async function customerJson<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    const detail = await res.text();
+    throw new Error(describeApiError(detail));
+  }
+  return (await res.json()) as T;
+}
+
+export function listCustomerOntology(spaceId: string): Promise<CustomerOntology> {
+  const query = new URLSearchParams({ space_id: spaceId });
+  return fetch(`/api/v1/ontology/customer?${query}`).then((res) => customerJson<CustomerOntology>(res));
+}
+
+export function editCustomerItem(id: string, fields: { description: string }): Promise<CustomerItem> {
+  return fetch(`/api/v1/ontology/customer/${encodeURIComponent(id)}/edit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ fields }),
+  }).then((res) => customerJson<CustomerItem>(res));
+}
+
+export function confirmCustomerItem(id: string): Promise<CustomerItem> {
+  return fetch(`/api/v1/ontology/customer/${encodeURIComponent(id)}/confirm`, {
+    method: "POST",
+  }).then((res) => customerJson<CustomerItem>(res));
+}

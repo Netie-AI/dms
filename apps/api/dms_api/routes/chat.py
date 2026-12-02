@@ -437,6 +437,7 @@ def chat_ask(
             )
             raise
         if isinstance(env, dict):
+            env = _mask_region_answer(env, settings)
             attach_timings(env)
         executed = take_executed(ask)
         record_ask(
@@ -460,6 +461,14 @@ def chat_ask(
     finally:
         finish_ask(stream_token)
         release_clock(clock_token)
+
+
+def _mask_region_answer(env: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    """SG masks PII in the answer. Flag off returns the same dict."""
+    from dms_core.compliance.region import apply_answer_mask
+
+    masked = apply_answer_mask(env, tenant_id=settings.dms_tenant_id)
+    return masked if isinstance(masked, dict) else env
 
 
 def _pipeline_notify(request: Request, env: dict[str, Any] | None, space_id: str | None) -> None:
@@ -763,6 +772,7 @@ def chat_clarify_pick(
             detail={"code": "clarify_pick", "message": "empty clarify pick"},
         )
     space = env.get("space_id") if isinstance(env.get("space_id"), str) else None
+    env = _mask_region_answer(env, get_settings())
     _pipeline_notify(request, env, space)
     return env
 
@@ -872,6 +882,8 @@ def chat_ask_confirm(
                 error=exc,
             )
             raise
+        if isinstance(env, dict):
+            env = _mask_region_answer(env, settings)
         executed = take_executed(ask)
         record_ask(
             audit,

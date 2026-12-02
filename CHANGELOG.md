@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - NL61: customer ontology confirm and a Singapore compliance region
+
+- **Added, flags off.** `DMS_ONTO_CUSTOMER_CONFIRM` and `DMS_COMPLIANCE_REGION` accept only the digit 1. Off, the new routes are not mounted and the ask body is unchanged.
+- On the ontology flag, Studio lists proposed objects, links, and measures. An edit writes a new version and stays proposed. A confirm records who, when, `version_id`, and `confirm_version`. Confirmed items are context in the SQL prompt. The model still writes the SQL.
+- On the compliance flag, a tenant setting `compliance_region=SG` tags PII columns with the existing classifier, masks PII in answers, appends a consent and purpose log, and defaults data residency to Singapore. Any other region is stored and does not do those four things. No finance, government, or health branch.
+- Docs: `docs/palantir-ontology-map.md`, `docs/compliance/SG.md`. Alembic `0016_compliance_region`.
+- Tests: `tests/test_ontology_customer_confirm_01.py`, `tests/test_compliance_region_sg_01.py`. Not PASS.
+
 ## 2026-12-02 - FDE-ONBOARD-ITEMS-01: the onboard arm keeps what it approved
 
 - **Why.** Arm (c) at 328cdfa4 refused hr09 with `unknown_measure: no measure named 'expired_last_month'`, and lane B asked which measures the hr draft had. Nobody could say: the run approves into the in-memory ontology store, which dies with the process, and `grade52.json` kept only counts per kind.

@@ -260,6 +260,34 @@ def _public_item(row: ItemRow) -> dict[str, Any]:
     }
 
 
+def _confirm_count(rows: list[ItemRow], kind: str, payload: Mapping[str, Any]) -> int:
+    ident = item_identity(kind, payload)
+    count = 0
+    for row in rows:
+        if "confirmed_by" not in row.provenance:
+            continue
+        if item_identity(row.kind, row.payload) == ident:
+            count += 1
+    return count
+
+
+def _confirm_provenance(
+    provenance: Mapping[str, Any],
+    *,
+    actor: str,
+    ref: str,
+    now: str,
+    version_n: int,
+) -> dict[str, Any]:
+    return {
+        **dict(provenance),
+        **_approval_provenance(ref, actor),
+        "confirmed_by": actor,
+        "confirmed_at": now,
+        "confirm_version": version_n,
+    }
+
+
 def _diff_rows(
     versions: Mapping[str, VersionRow],
     items: Mapping[str, ItemRow],
@@ -619,6 +647,80 @@ class OntologyDataStore:
         row.ts = _now()
         return row
 
+    def edit_item(
+        self, item_id: str, *, actor: str, changes: Mapping[str, Any]
+    ) -> ItemRow | None:
+        """Write a new proposed version. A proposed source row is revoked.
+
+        An approved source row stays approved until the new row is confirmed.
+        """
+        row = self._items.get(item_id)
+        if row is None or row.status == "revoked":
+            return None
+        version = self._versions.get(row.version_id)
+        now = _now()
+        new_version = VersionRow(
+            id=str(uuid4()),
+            tenant_id=row.tenant_id,
+            space_id=None if version is None else version.space_id,
+            source="customer_edit",
+            provenance={"edited_from_version": row.version_id, "edited_by": actor},
+            created_by=actor,
+            ts=now,
+        )
+        payload = dict(row.payload)
+        payload.update(dict(changes))
+        new = ItemRow(
+            id=str(uuid4()),
+            tenant_id=row.tenant_id,
+            version_id=new_version.id,
+            kind=row.kind,
+            payload=payload,
+            status="proposed",
+            source=row.source,
+            provenance={"edited_from": row.id, "edited_by": actor, "edited_at": now},
+            created_by=actor,
+            approved_by=None,
+            ts=now,
+        )
+        self._versions[new_version.id] = new_version
+        self._items[new.id] = new
+        if row.status == "proposed":
+            row.status = "revoked"
+            row.provenance = {**row.provenance, "superseded_by": new.id, "edited_by": actor}
+            row.ts = now
+        return new
+
+    def confirm_item(self, item_id: str, *, actor: str) -> ItemRow | None:
+        """Approve one proposed item and record who, when, and the version.
+
+        Another approved item with the same identity is revoked, so the prompt
+        sees one confirmed definition.
+        """
+        row = self._items.get(item_id)
+        if row is None or row.status != "proposed":
+            return None
+        now = _now()
+        ref = str(uuid4())
+        version_n = _confirm_count(list(self._items.values()), row.kind, row.payload) + 1
+        row.status = "approved"
+        row.approved_by = actor
+        row.approval_ref = ref
+        row.ts = now
+        row.provenance = _confirm_provenance(
+            row.provenance, actor=actor, ref=ref, now=now, version_n=version_n
+        )
+        ident = item_identity(row.kind, row.payload)
+        for other in self._items.values():
+            if other.id == row.id or other.status != "approved":
+                continue
+            if item_identity(other.kind, other.payload) != ident:
+                continue
+            other.status = "revoked"
+            other.provenance = {**other.provenance, "superseded_by": row.id, "revoked_by": actor}
+            other.ts = now
+        return row
+
     def approved_items(self, space_id: str | None = None) -> list[dict[str, Any]]:
         rows = [row for row in self._items.values() if row.status == "approved"]
         if onto_space_scope_enabled():
@@ -794,6 +896,28 @@ class PostgresOntologyDataStore:
             body,
         )
 
+    def get_item(self, item_id: str) -> ItemRow | None:
+        item = _uuid_text(item_id)
+        if item is None:
+            return None
+        tenant = self._tenant(None)
+        conn = self._connect()
+        try:
+            set_tenant_context(conn, tenant, role="steward")
+            fetched = conn.execute(
+                f"SELECT {_ITEM_COLUMNS} FROM dms.ontology_items WHERE id = %s",
+                (item,),
+            ).fetchone()
+            conn.rollback()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        if fetched is None:
+            return None
+        return _item_from_db(fetched)
+
     def approve(self, item_id: str, *, actor: str) -> ItemRow | None:
         item = _uuid_text(item_id)
         if item is None:
@@ -914,6 +1038,174 @@ class PostgresOntologyDataStore:
                 """,
                 (json.dumps(provenance), now, row.id),
             ).fetchone()
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        if fetched is None:
+            return None
+        return _item_from_db(fetched)
+
+    def edit_item(
+        self, item_id: str, *, actor: str, changes: Mapping[str, Any]
+    ) -> ItemRow | None:
+        item = _uuid_text(item_id)
+        if item is None:
+            return None
+        tenant = self._tenant(None)
+        now_dt = datetime.now(UTC)
+        now = _iso(now_dt)
+        conn = self._connect()
+        try:
+            set_tenant_context(conn, tenant, role="steward")
+            current = conn.execute(
+                f"SELECT {_ITEM_COLUMNS} FROM dms.ontology_items WHERE id = %s",
+                (item,),
+            ).fetchone()
+            if current is None:
+                conn.rollback()
+                return None
+            row = _item_from_db(current)
+            if row.status == "revoked":
+                conn.rollback()
+                return None
+            version = conn.execute(
+                """
+                SELECT space_id::text FROM dms.ontology_versions WHERE id = %s
+                """,
+                (row.version_id,),
+            ).fetchone()
+            space = None if version is None else version[0]
+            new_version = str(uuid4())
+            new_id = str(uuid4())
+            payload = dict(row.payload)
+            payload.update(dict(changes))
+            conn.execute(
+                """
+                INSERT INTO dms.ontology_versions (
+                  id, tenant_id, space_id, source, provenance, created_by, ts
+                ) VALUES (%s, %s, %s, 'customer_edit', %s::jsonb, %s, %s)
+                """,
+                (
+                    new_version,
+                    tenant,
+                    space,
+                    json.dumps({"edited_from_version": row.version_id, "edited_by": actor}),
+                    _uuid_text(actor),
+                    now_dt,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO dms.ontology_items (
+                  id, tenant_id, version_id, kind, payload, status, source,
+                  provenance, created_by, approved_by, approval_ref, ts
+                ) VALUES (
+                  %s, %s, %s, %s, %s::jsonb, 'proposed', %s,
+                  %s::jsonb, %s, NULL, NULL, %s
+                )
+                """,
+                (
+                    new_id,
+                    tenant,
+                    new_version,
+                    row.kind,
+                    json.dumps(payload),
+                    row.source,
+                    json.dumps({"edited_from": row.id, "edited_by": actor, "edited_at": now}),
+                    _uuid_text(actor),
+                    now_dt,
+                ),
+            )
+            if row.status == "proposed":
+                provenance = {**row.provenance, "superseded_by": new_id, "edited_by": actor}
+                conn.execute(
+                    """
+                    UPDATE dms.ontology_items
+                       SET status = 'revoked', provenance = %s::jsonb, ts = %s
+                     WHERE id = %s
+                    """,
+                    (json.dumps(provenance), now_dt, row.id),
+                )
+            fetched = conn.execute(
+                f"SELECT {_ITEM_COLUMNS} FROM dms.ontology_items WHERE id = %s",
+                (new_id,),
+            ).fetchone()
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        if fetched is None:
+            return None
+        return _item_from_db(fetched)
+
+    def confirm_item(self, item_id: str, *, actor: str) -> ItemRow | None:
+        item = _uuid_text(item_id)
+        if item is None:
+            return None
+        tenant = self._tenant(None)
+        now_dt = datetime.now(UTC)
+        now = _iso(now_dt)
+        ref = str(uuid4())
+        conn = self._connect()
+        try:
+            set_tenant_context(conn, tenant, role="steward")
+            current = conn.execute(
+                f"SELECT {_ITEM_COLUMNS} FROM dms.ontology_items WHERE id = %s FOR UPDATE",
+                (item,),
+            ).fetchone()
+            if current is None:
+                conn.rollback()
+                return None
+            row = _item_from_db(current)
+            if row.status != "proposed":
+                conn.rollback()
+                return None
+            others = [
+                _item_from_db(record)
+                for record in conn.execute(
+                    f"""
+                    SELECT {_ITEM_COLUMNS}
+                      FROM dms.ontology_items
+                     WHERE tenant_id = %s AND status = 'approved' AND kind = %s
+                    """,
+                    (tenant, row.kind),
+                ).fetchall()
+            ]
+            version_n = _confirm_count(others, row.kind, row.payload) + 1
+            provenance = _confirm_provenance(
+                row.provenance, actor=actor, ref=ref, now=now, version_n=version_n
+            )
+            fetched = conn.execute(
+                f"""
+                UPDATE dms.ontology_items
+                   SET status = 'approved',
+                       approved_by = %s,
+                       approval_ref = %s,
+                       provenance = %s::jsonb,
+                       ts = %s
+                 WHERE id = %s
+                RETURNING {_ITEM_COLUMNS}
+                """,
+                (actor, ref, json.dumps(provenance), now_dt, row.id),
+            ).fetchone()
+            ident = item_identity(row.kind, row.payload)
+            for other in others:
+                if item_identity(other.kind, other.payload) != ident:
+                    continue
+                other_prov = {**other.provenance, "superseded_by": row.id, "revoked_by": actor}
+                conn.execute(
+                    """
+                    UPDATE dms.ontology_items
+                       SET status = 'revoked', provenance = %s::jsonb, ts = %s
+                     WHERE id = %s
+                    """,
+                    (json.dumps(other_prov), now_dt, other.id),
+                )
             conn.commit()
         except Exception:
             conn.rollback()
