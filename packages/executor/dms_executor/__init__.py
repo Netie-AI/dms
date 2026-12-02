@@ -2129,7 +2129,7 @@ class Executor:
                 sql_used, self.dialect or SERVING_DIALECT
             ) or missing_filter_value_reason(  # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110)
                 sql_used,
-                self._warehouse or warehouse_path(),
+                self._engine_lake(),
                 grantable=readable,
                 dialect=SERVING_DIALECT,
             )
@@ -2243,6 +2243,22 @@ class Executor:
             dialect=self.dialect or SERVING_DIALECT,
             reply=choices_reply(),
         )
+
+    def _engine_lake(self) -> Path | None:
+        """The file Cortex ran a contract ask's SQL on, when DMS can name it.
+
+        IMPOSSIBLE-FILTER-ZERO-01 probes filter values, and values differ
+        between files (the DMS fixture stores ``txn_type='outbound'``, the
+        engine warehouse ``'OUT'``). So the probe reads this Executor's own
+        file, else ``CORTEX_WAREHOUSE_DB`` when it exists, else nothing: an
+        unnamed file is not probed.
+        """
+        if self._warehouse is not None:
+            return self._warehouse
+        from dms_executor.warehouse_identity import explicit_engine_warehouse
+
+        engine = explicit_engine_warehouse()
+        return engine if engine is not None and engine.is_file() else None
 
     def _ask_lake(self) -> Path:
         """The file an ask reads: this Executor's warehouse, else ``ask_lake_default``.

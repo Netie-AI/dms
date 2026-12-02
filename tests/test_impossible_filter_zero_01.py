@@ -149,6 +149,11 @@ def _ask(
         monkeypatch.delenv("DMS_CLOOP_B", raising=False)
     db = ensure_demo_warehouse(tmp_path / "warehouse.duckdb")
     _live_encodings(db)
+    if door == "contract":
+        # Production shape: the Executor names no file of its own. The probe reads
+        # the file Cortex runs on (CORTEX_WAREHOUSE_DB), never the DMS default.
+        monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(db))
+        monkeypatch.setenv("DMS_WAREHOUSE_DB", str(db))
     executed: list[str] = []
     seen: list[str] = []
     queue = list(planted)
@@ -226,7 +231,11 @@ def _ask(
     product = _Product("http://127.0.0.1:9")
     try:
         app = create_app()
-        app.state.ask_service = Executor(cortex=product, minter=minter, warehouse_path=db)
+        app.state.ask_service = Executor(
+            cortex=product,
+            minter=minter,
+            warehouse_path=None if door == "contract" else db,
+        )
         app.state.cortex = _RouteCortex()
         app.dependency_overrides[get_settings] = lambda: Settings(
             _env_file=None,  # type: ignore[call-arg]
