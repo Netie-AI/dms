@@ -170,7 +170,9 @@ export function InsightsPageView({
                 </button>
               </div>
             ) : view.pins.length === 0 ? (
-              <p className="mt-2 text-xs">No pins yet.</p>
+              <p className="mt-2 text-xs">
+                No pins yet. Approve a proven insight on this page to pin it here.
+              </p>
             ) : null}
             <ul className="mt-2 space-y-3">
               {view.pins.map((pin) => {

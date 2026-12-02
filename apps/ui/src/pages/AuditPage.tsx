@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { ConstraintTracePanel } from "@/components/ConstraintTracePanel";
 import { GovAudit } from "@/components/studio/GovAudit";
 import { FeedbackAuditList } from "@/components/FeedbackLoop";
 import { useApp } from "@/context/AppContext";
 import { SignGate } from "@/pages/SignPanel";
+
+export const AUDIT_EMPTY =
+  "No audit entries yet. Ingest a file in Studio or confirm an Amend proposal; each writes a ledger receipt here.";
 
 type Ref = { seq: number; cortex_entry_id: string; created_at?: string | null };
 
@@ -88,7 +92,20 @@ export function LedgerList({ state, onRetry }: { state: LedgerState; onRetry: ()
         </li>
       )}
       {state.kind === "ok" && state.rows.length === 0 && (
-        <li className="px-3 py-4 text-sm text-[var(--color-ink-muted)]">No audit entries yet.</li>
+        <li
+          data-testid="audit-empty"
+          className="px-3 py-4 text-sm text-[var(--color-ink-muted)]"
+        >
+          No audit entries yet. Ingest a file in{" "}
+          <Link to="/studio" className="text-[var(--color-accent)] hover:underline">
+            Studio
+          </Link>{" "}
+          or confirm an{" "}
+          <Link to="/amend" className="text-[var(--color-accent)] hover:underline">
+            Amend
+          </Link>{" "}
+          proposal; each writes a ledger receipt here.
+        </li>
       )}
       {state.kind === "ok" &&
         state.rows.map((r) => (
