@@ -44,7 +44,16 @@ _SCHEMA_TOKENS = 4000
 # longer cap when a measured pack shows the third call still helps.
 _MAX_CALLS = 3
 _DEADLINE_MARGIN_S = 0.25
-_CHECKS = ("grant", "read_only", "explain", "total_guard", "currency", "stated_values", "shape")
+_CHECKS = (
+    "grant",
+    "read_only",
+    "explain",
+    "total_guard",
+    "join_rule",
+    "currency",
+    "stated_values",
+    "shape",
+)
 _ROLE = (
     "You are the analyst for this Space. "
     "The harness executes SQL, caps the rows, and checks the grant. "
@@ -277,6 +286,73 @@ def _ontology(warehouse: Path | None, space_id: str | None) -> Any:
         raise
     except Exception:
         return None
+
+
+def _join_rule(
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str | None,
+) -> Callable[[str], str | None]:
+    """Rule 16 for one floor ask, the generative path's join rule (F-TBD-104 check 4).
+
+    A Space with a stored ontology is verified against the lake once per ask;
+    each statement then runs ``unverified_join_reason`` with that evidence. A
+    demo Space, a Space with no ontology and no Space id go through
+    ``no_ontology_join_reason`` (demo links, zero links, ungated). A check
+    that cannot finish refuses ``unverified_join:check_unavailable``.
+    """
+    from dms_executor.demo_grants import is_demo_space
+    from dms_executor.demo_warehouse import connect_serving
+    from dms_executor.generative_ask import join_check_unavailable, no_ontology_join_reason
+    from dms_executor.space_ontology import (
+        load_space_ontology,
+        relation_columns,
+        unverified_join_reason,
+    )
+
+    loaded: dict[str, Any] = {}
+
+    def _space() -> Any:
+        if not space_id or is_demo_space(space_id):
+            return None
+        onto = load_space_ontology(space_id)
+        if onto is None:
+            return None
+        if warehouse is None or not Path(warehouse).is_file():
+            raise FileNotFoundError("warehouse")
+        con = connect_serving(Path(warehouse))
+        try:
+            violations = list(onto.verify(con))
+        finally:
+            con.close()
+        return onto, violations, relation_columns(onto, warehouse, sorted(grantable))
+
+    def _reason(statement: str) -> str | None:
+        if "space" not in loaded:
+            try:
+                loaded["space"] = _space()
+            except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: fail closed
+                loaded["space"] = exc
+        space = loaded["space"]
+        if isinstance(space, Exception):
+            return join_check_unavailable(space)
+        if space is None:
+            return no_ontology_join_reason(
+                statement,
+                space_id=space_id,
+                warehouse=warehouse,
+                grantable=grantable,
+                dialect=dialect,
+            )
+        onto, violations, cols = space
+        try:
+            return unverified_join_reason(statement, onto, violations, columns_of=cols)
+        except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+            return join_check_unavailable(exc)
+
+    return _reason
 
 
 def _granted_tables(described: Any, grantable: set[str]) -> list[str]:
@@ -875,13 +951,18 @@ def run_floor(
     started = time.perf_counter()
     spoken = dialect or SERVING_DIALECT
 
+    _join_why = _join_rule(
+        space_id=space_id, warehouse=warehouse, grantable=set(grantable), dialect=spoken
+    )
+
     def _vet_sql(statement: str) -> str | None:
-        """The generative path's SQL checks, TOTAL-GUARD-01, currency, qualifiers.
+        """The generative path's SQL checks, TOTAL-GUARD-01, rule 16, currency, qualifiers.
 
         F-TBD-104. A statement that can read one input value twice into an
         aggregate is a miss the model may repair, never a figure (dms#531). So
-        is a figure in a currency the question did not ask for: no FX is
-        certified (dms#261). So is a qualifier the question states (a named
+        is a join along no verified link, or a fan trap (rule 16). So is a
+        figure in a currency the question did not ask for: no FX is certified
+        (dms#261). So is a qualifier the question states (a named
         filter, a rank window, a time grain) that the SQL leaves open.
         """
         return (
@@ -892,6 +973,8 @@ def run_floor(
                 dialect=spoken,
             )
             or repeated_input_reason(statement, spoken)
+            # Rule 16 after the grant: an ungranted read stays a grant refusal.
+            or _join_why(statement)
             or currency_mismatch_reason(question, statement, warehouse=warehouse)
             # Stated values: the qualifier guard only (F-TBD-104 check 3, option A).
             # STATED-VALUE-01 (dropped_stated_value_reason) stays off the floor: it

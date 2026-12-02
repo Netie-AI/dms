@@ -194,6 +194,7 @@ def test_profile_serves_checked_model_sql(tmp_path: Path, monkeypatch: pytest.Mo
         "read_only",
         "explain",
         "total_guard",
+        "join_rule",
         "currency",
         "stated_values",
         "shape",
