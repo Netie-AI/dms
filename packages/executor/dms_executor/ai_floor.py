@@ -743,6 +743,7 @@ def run_floor(
     """
     from dms_core.ask_stream import note_stage
     from dms_core.ov_chat import OvBusy, busy_reason
+    from dms_core.replay_provider import ReplayReplyMissing
 
     from dms_executor.generative_ask import validate_compiled_sql
     from dms_executor.lake_registry import SERVING_ERRORS
@@ -1018,6 +1019,8 @@ def run_floor(
             _lap("generate", tick)
             note_stage("write", "failed")
             return _stop(busy_reason(exc.retry_after_s))
+        except ReplayReplyMissing:
+            raise
         except Exception:
             payload = None
         _lap("generate", tick)

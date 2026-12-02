@@ -42,6 +42,7 @@ from dms_core.ov_chat import (
     is_egress_denied,
     retry_after_seconds,
 )
+from dms_core.replay_provider import ReplayReplyMissing
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
 
@@ -494,6 +495,8 @@ def run_direct(
         t = time.perf_counter()
         try:
             reply = chat(role, messages, timeout=timeout)
+        except ReplayReplyMissing:
+            raise
         except OvBusy as exc:
             # Busy is not a model miss. Another attempt now only adds load.
             rec["call_ms"] = round((time.perf_counter() - t) * 1000, 1)

@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - harness dry-run: replay provider, agent plays the model
+
+- **Added.** `DMS_REPLAY_PROVIDER` digit 1 (tests/dry-runs only). `post_chat` writes the full request under `DMS_REPLAY_DIR` and reads the matching reply. Missing reply is `replay_reply_missing`, never a silent default. Serving trees do not set the flag.
+- **Added.** `scripts/verify/harness_dry_run.py` dump|replay on ten fixture questions through `live_ask` (AI floor + DIRECT). No per-question SQL in the script.
+- **Added.** Finding `docs/subagents_findings/harness_dry_run_2026-12-02.md`. ASK/CANNOT treated as checker errors; CTE-over-join served on the floor path; user-facing text is `Found N row(s).` or a generic abstain. Not PASS. `grok/explain-core` was absent.
+- Tests: `tests/test_replay_provider.py` (provider contract, no model HTTP).
+
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
