@@ -167,8 +167,10 @@ from dms_executor.semantic_retrieve import (
 )
 from dms_executor.space_catalog_manifest import release_chooser_handoff
 from dms_executor.space_ontology import (
+    PROVENANCE_COLUMNS,
     REASON_NO_DECLARED_MEASURE,
     REASON_UNVERIFIED_JOIN,
+    WIRE_MAX_BYTES,
     budget_space_block,
     relation_columns,
     space_catalog,
@@ -2062,13 +2064,66 @@ def _space_table_ok(name: str) -> bool:
     return len(parts) in (1, 2) and all(_SPACE_IDENT.fullmatch(p) for p in parts)
 
 
+#: Cortex's caller-ontology cap on columns per table (``MAX_COLUMNS_PER_TABLE``).
+SPACE_MAX_COLUMNS = 256
+#: The column lists may take half the wire budget; objects and links keep the rest.
+SPACE_COLUMNS_BYTES = WIRE_MAX_BYTES // 2
+
+
+def _space_schema(tables: Sequence[str], warehouse: Path | None) -> list[dict[str, Any]]:
+    """``[{table, columns}]`` for each granted table, with the real column names.
+
+    SPACE-COLUMNS-01 (#647): the body sent table names only. With no column
+    list, the model guessed names. In A2's arm (c) at 328cdfa4 it wrote
+    ``employee_id`` and ``department_name`` where the tables have ``emp_id``
+    and ``dept_name``, and the join rule refused all 24 joins. Names only: no
+    types and no values, the same names the demo context already sends.
+    Provenance columns are left out. A table whose columns cannot be read, or
+    that does not fit the budget, is sent bare as before.
+    """
+    out: list[dict[str, Any]] = [{"table": t} for t in tables]
+    if warehouse is None or not Path(warehouse).is_file() or not tables:
+        return out
+    try:
+        con = connect_serving(Path(warehouse))
+    except Exception:  # noqa: BLE001 - no lake: send table names as before
+        return out
+    used = 0
+    try:
+        for row in out:
+            relation = ".".join(f'"{part}"' for part in str(row["table"]).split("."))
+            try:
+                described = con.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
+            except Exception:  # noqa: BLE001 - this table goes bare
+                continue
+            cols = [
+                str(r[0])
+                for r in described
+                if _SPACE_IDENT.fullmatch(str(r[0]))
+                and str(r[0]).lower() not in PROVENANCE_COLUMNS
+            ][:SPACE_MAX_COLUMNS]
+            cost = len(json.dumps(cols)) + 16
+            if not cols or used + cost > SPACE_COLUMNS_BYTES:
+                continue
+            row["columns"] = cols
+            used += cost
+    finally:
+        con.close()
+    return out
+
+
 def _space_insights_body(
-    allowed: set[str], space: dict[str, Any], schema_context: str | None = None
+    allowed: set[str],
+    space: dict[str, Any],
+    schema_context: str | None = None,
+    *,
+    warehouse: Path | None = None,
 ) -> dict[str, Any]:
     """Insights body for a Space that has its own ontology.
 
     ``source`` is ``space``. Objects, verified links and declared measures come
-    from the stored ontology. Demo retrieve context is not mixed in. The
+    from the stored ontology. Demo retrieve context is not mixed in. ``schema``
+    names each granted table's columns, read from ``warehouse``. The
     granted-schema prompt (``DMS_SCHEMA_CONTEXT``) is carried when one was built,
     and counted in the budget below.
     """
@@ -2076,7 +2131,7 @@ def _space_insights_body(
     out: dict[str, Any] = {
         "source": "space",
         "tables": tables,
-        "schema": [{"table": t} for t in tables],
+        "schema": _space_schema(tables, warehouse),
     }
     if schema_context:
         out[SCHEMA_CONTEXT_FIELD] = schema_context
@@ -3626,7 +3681,9 @@ def _maybe_generative_ask_impl(
     # every retry of the extract loop: a retry on the demo context would put the
     # model on another ontology than the one the join rule checks against.
     insights_ctx = (
-        _space_insights_body(allowed, space_block, ctx.get(SCHEMA_CONTEXT_FIELD))
+        _space_insights_body(
+            allowed, space_block, ctx.get(SCHEMA_CONTEXT_FIELD), warehouse=lake
+        )
         if space_block is not None
         else ctx
     )

@@ -76,14 +76,15 @@ def test_upload_drafts_proposed_only_and_the_confirm_is_what_serves(
     assert job["status"] == "proposed", job
     assert job["trigger"] == "upload"
     assert job["served"] is False
-    assert job["proposed"] == 5 and job["dropped"] == 4
+    # 5 checked items plus 4 grain aliases (F-TBD-79: orders/order, customers/customer)
+    assert job["proposed"] == 9 and job["dropped"] == 4
     assert "ontology.draft_job" in seen
 
     # Proposed only: nothing approved, and the two-table ask is not served.
     store = ontology_data_store()
     assert store.approved_items(space_id) == []
     pending = store.diff(job["version_id"], space_id=space_id)
-    assert len(pending["proposed_only"]) == 5
+    assert len(pending["proposed_only"]) == 9  # 5 items + 4 grain aliases
     before, _ = _ask(app, path, space_id, monkeypatch)
     assert_envelope_valid(before)
     assert before.get("abstained") is True
@@ -94,7 +95,7 @@ def test_upload_drafts_proposed_only_and_the_confirm_is_what_serves(
     # The steward confirms; the same ask now answers from the data.
     ok = client.post(f"/v1/ontology/data/versions/{job['version_id']}/approve")
     assert ok.status_code == 200, ok.text
-    assert ok.json()["approved"] == 5
+    assert ok.json()["approved"] == 9  # 5 items + 4 grain aliases
     env, posts = _ask(app, path, space_id, monkeypatch)
     assert_envelope_valid(env)
     assert env.get("abstained") is not True, env.get("text")

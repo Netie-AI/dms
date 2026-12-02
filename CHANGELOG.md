@@ -2,6 +2,16 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - SPACE-COLUMNS-01: a Space's Insights body names its columns (#647 AI-FLOOR-01)
+
+- **Fixed.** For a Space with its own ontology, `generative_ask._space_insights_body` sent the granted table names and nothing else (`schema: [{"table": t}]`). The column list went only with `DMS_SCHEMA_CONTEXT`, which was off. In A2's arm (c) at 328cdfa4, every join the model wrote named columns the tables do not have (`employee_id` and `department_name` for `emp_id` and `dept_name`). The join rule refused all 24 joins, correctly. 0 correct, 0 WRONG.
+- `_space_schema` now reads each granted table's columns from the lake and sends `schema: [{table, columns}]`, the shape Cortex's caller ontology already takes. Names only: no types and no values, so custody is unchanged (the demo context already sends column names). Provenance columns (`_src`, `_ingest_id`) and non-identifier names are left out. The caps are Cortex's 256 columns a table, and half of `WIRE_MAX_BYTES` for all lists, so objects and links keep the rest. A table that cannot be read or does not fit is sent bare, as before. With columns declared, Cortex also checks the model's columns against them.
+- `DMS_SCHEMA_CONTEXT` is unchanged and still adds the richer prompt on top.
+- Tests: `tests/test_space_columns_01.py`, 5 tests.
+  - On `POST /v1/chat/ask` with the flag off: the body names every granted table's real columns, and the correct join serves the oracle rows. A guessed column still abstains `unverified_join:column_unresolved` with nothing executed.
+  - On the FDE HR data from arm (c): `emp_id`, `dept_id` and `dept_name` are on the wire.
+  - The wire caps hold.
+
 ## 2026-12-02 - ASKBACK-CARDS-01 follow-up: an either/or judge Yes and a bare generated refusal get cards (F-TBD-81)
 
 - **Gap.** Live on VM 331901f7 with `DMS_ASKBACK_CARDS=1` (Warehouse Ops): W1 "How many shipments are currently delayed?" stayed one Yes/No. The judge (`qualifier_ai:unsure`) named an either/or question, and cards left a Yes that names another question alone. "which products are doing best" stayed a bare "I cannot certify" refusal, because the model's own SQL read an ungranted table (`GEN-01: validate:ungranted`) and cards treated every direct code as closed.

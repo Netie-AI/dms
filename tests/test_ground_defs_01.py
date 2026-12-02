@@ -354,7 +354,12 @@ def test_ask_reconfirms_a_wrong_threshold_and_serves_the_governed_one(
     posted = seen["posted"]
     assert isinstance(posted, dict)
     assert "governed_definitions" not in posted
-    assert "zeta_mark" not in json.dumps(posted)
+    # SPACE-COLUMNS-01: the schema names the table's columns, zeta_mark among
+    # them. The definition itself must not ride on the ontology: no rule text,
+    # and the column nowhere outside the column list.
+    assert "INTERVAL 90 DAY" not in json.dumps(posted)
+    bare = {**posted, "schema": [{"table": r.get("table")} for r in posted.get("schema") or []]}
+    assert "zeta_mark" not in json.dumps(bare)
 
     served, ran, _seen = _ask(
         monkeypatch, tmp_path, _RIGHT, flag="1", embedder=_embed
