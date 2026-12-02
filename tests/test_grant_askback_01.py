@@ -1009,3 +1009,106 @@ def test_a_landed_bronze_table_is_a_candidate(
     )
     _no_figures(out)
     assert granted_tables(SPACE) == ("bronze.sales",)
+
+
+def test_the_proposal_pointer_survives_the_envelope_pii_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """About 1 uuid in 32 has digit runs the scan reads as an account or phone.
+
+    The pointer is the store's own uuid. It must come back whole, or the test
+    above fails on that one run in 32 and a customer sees a broken pointer.
+    """
+    import secrets
+    import uuid
+
+    from dms_core.control_plane import onto_data
+
+    def account_shaped() -> uuid.UUID:
+        # "935-4870-9734" across groups 2-4 is _ACCOUNT_FIND's shape.
+        return uuid.UUID(f"{secrets.token_hex(4)}-e935-4870-9734-{secrets.token_hex(6)}")
+
+    monkeypatch.setattr(onto_data, "uuid4", account_shaped)
+    monkeypatch.setenv("DMS_GRANT_ASKBACK", "1")
+    lake = tmp_path / "lake.duckdb"
+    _stack(lake)
+    env = consider(
+        _abstain(),
+        question=QUESTION,
+        space_id=SPACE,
+        session_id="sess",
+        ontology=_EMPTY,
+        warehouse=lake,
+        grantable={"orders"},
+        embedder=_embed,
+        propose=_propose,
+    )
+    store = OntologyDataStore()
+    filed = apply_action(
+        token=env["access_needed"]["token"],
+        action="define_measure",
+        allow=False,
+        role="viewer",
+        actor=ACTOR,
+        token_id=ACTOR,
+        store=store,
+        warehouse=lake,
+        dialect="duckdb",
+    )
+    _no_figures(filed)
+    version_id = next(
+        item.split(":", 1)[1]
+        for item in filed["assumptions"]
+        if item.startswith("proposal_version:")
+    )
+    assert "DMSMASK" not in version_id
+    assert store._versions[version_id].source == "grant-askback"
+
+
+def test_route_token_answers_only_the_principal_it_was_minted_for(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """dms#654: with SSO on, another user or tenant gets 404 and the card stays."""
+    from dms_api import auth_sso
+    from dms_api.settings import get_settings
+    from dms_core.request_owner import bind_owner, reset_owner
+
+    tenant, other = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"
+
+    def person(tenant_id: str, user: str) -> Any:
+        return auth_sso.Principal(
+            user_id=user, email=f"{user}@x.test", tenant_id=tenant_id, role="admin", kind="user"
+        )
+
+    people = {
+        "Bearer alice": person(tenant, "alice"),
+        "Bearer bob": person(tenant, "bob"),
+        "Bearer alice-t2": person(other, "alice"),
+    }
+    monkeypatch.setenv("DMS_GRANT_ASKBACK", "1")
+    monkeypatch.setenv("DMS_SSO", "1")
+    monkeypatch.setattr(
+        auth_sso, "resolve_bearer", lambda headers: people.get(headers.get("authorization", ""))
+    )
+    owned = bind_owner(f"{tenant}:alice")
+    try:
+        token = _route_card(tmp_path)
+    finally:
+        reset_owner(owned)
+    client, ask = _route_client(monkeypatch, tmp_path, role="steward", gate=_Gate())
+    body = {"token": token, "action": "grant", "allow": True}
+    try:
+        intruders = [
+            client.post("/v1/chat/grant-askback", json=body, headers={"Authorization": who})
+            for who in ("Bearer bob", "Bearer alice-t2")
+        ]
+        resp = client.post(
+            "/v1/chat/grant-askback", json=body, headers={"Authorization": "Bearer alice"}
+        )
+    finally:
+        get_settings.cache_clear()
+    assert [r.status_code for r in intruders] == [404, 404]
+    assert all(r.json()["detail"] == "grant_askback_unknown" for r in intruders)
+    assert resp.status_code == 200, resp.text
+    assert ask.calls == [{"question": QUESTION, "space_id": SPACE, "session_id": "sess"}]
+    assert granted_tables(SPACE) == ("sales",)

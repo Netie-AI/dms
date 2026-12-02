@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import threading
+import unicodedata
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -103,6 +104,77 @@ def quote_ident(name: str) -> str:
     if not isinstance(name, str) or not name or "\x00" in name:
         raise ValueError(f"not a usable identifier: {name!r}")
     return '"' + name.replace('"', '""') + '"'
+
+
+def table_name_refusal(name: str) -> str | None:
+    """Plain reason a lake table name is refused, or None (GRANT-IDENT-01).
+
+    ``ident_safe`` already folds a file, sheet or source-table name to ASCII
+    letters, digits and ``_``. A caller that hands its own name to a sink
+    (``ingest_csv_bytes(table_name=)``, ``write_bronze_rows``) skips that
+    fold, so the sink refuses a name holding a Unicode space, separator,
+    format or control character: the grant check would read ``zz<U+00A0>``
+    as ``zz`` while the engine reads another table.
+    """
+    from dms_executor.grant_struct import hidden_ident_char
+
+    bad = hidden_ident_char(name)
+    if bad is None:
+        return None
+    return (
+        f"table_name_refused: the name holds U+{ord(bad):04X} "
+        f"({unicodedata.name(bad, 'unnamed')}), a hidden character"
+    )
+
+
+# CSV-HEADER-01 (dms#541): kinds no real header cell ever holds. A date is not
+# here: date-pivot sheets ("region,2024-01-01,2024-02-01") have date headers.
+_HEADER_PII_KINDS = frozenset({"email", "phone", "nric", "account", "passport"})
+
+
+def personal_first_row(text: str) -> str | None:
+    """The PII kind of a first-row cell no header would hold, or None.
+
+    Column names reach the model even with value samples off, so a first row
+    that is really data (a headerless export) would leave as names. The
+    content detectors decide, not a word list: "Customer Name" or "2023" is
+    never flagged. Errors fail closed: the row is then landed as data.
+    """
+    import csv
+    import io
+
+    from dms_core.pii import classify_column
+
+    try:
+        first = next(csv.reader(io.StringIO(text)), [])
+        for cell in first:
+            value = cell.strip()
+            kind = classify_column("", [value]) if value else None
+            if kind in _HEADER_PII_KINDS:
+                return str(kind)
+    except Exception:  # noqa: BLE001 -- doubt: land the row as data
+        return "unknown"
+    return None
+
+
+def csv_header_detected(con: Any, path: Path) -> bool | None:
+    """DuckDB's own header verdict (``sniff_csv`` HasHeader), or None if it fails.
+
+    A note on the receipt only, never the decision. The sniffer cannot tell a
+    headerless typed file ("Siti,42,2024-01-01") from a year pivot
+    ("region,2023,2024"): both read False. It also reads every all-text file
+    as headed. Landing on its verdict would turn real pivot headers into data.
+    """
+    try:
+        row = con.execute(
+            "SELECT HasHeader FROM sniff_csv(?, delim := ',', quote := '\"')",
+            [Path(path).as_posix()],
+        ).fetchone()
+    except Exception:  # noqa: BLE001
+        return None
+    if not row or row[0] is None:
+        return None
+    return bool(row[0])
 
 
 def _safe_table_stem(filename: str) -> str:
@@ -625,6 +697,16 @@ def ingest_csv_bytes(
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
 
+    refused = table_name_refusal(table_name) if table_name is not None else None
+    if refused:
+        return IngestReceipt(
+            files_seen=1,
+            ingested=0,
+            quarantined=1,
+            reasons=[{"file": filename, "reason": refused}],
+            ingest_id=ingest_id,
+            source_ref_id=ref_id,
+        )
     if not data.strip():
         return IngestReceipt(
             files_seen=1,
@@ -675,8 +757,14 @@ def ingest_csv_bytes(
     if not text.endswith("\n"):
         text += "\n"
     tmp.write_text(text, encoding="utf-8")
+    personal = personal_first_row(text)
+    header_note: str | None = None
     con = connect_file(db, write=True)
     try:
+        if personal:
+            header_note = "csv_header_personal"
+        elif csv_header_detected(con, tmp) is False:
+            header_note = "csv_header_unconfirmed"
         ensure_lake_schemas(con)
         # The registry has to exist before *any* path that renames a table into
         # place. It used to be created only by _claim_table_name, which the xlsx
@@ -695,6 +783,15 @@ def ingest_csv_bytes(
         # the ingest looked rejected and had in fact deleted something.
         staging = f"_ing_{ingest_id.replace('-', '')[:16]}"
         con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
+        header = "false" if personal else "true"
+        # DECIMAL-EXACT-01 (dms#540): a column the sniffer types as a binary
+        # float is read as its text, then typed DECIMAL(38, s) when every value
+        # is a plain decimal. 0.1 + 0.2 is then 0.3, not 0.30000000000000004.
+        float_cols = _sniffed_float_columns(con, tmp, header)
+        text_types = ", ".join(
+            "'" + c.replace("'", "''") + "': 'VARCHAR'" for c in float_cols
+        )
+        typed = f", types := {{{text_types}}}" if text_types else ""
         # Provenance: _src is STRUCT(ref_id, row)[] — joins concatenate arrays
         # DuckDB: 'row' is reserved in struct_pack(:=); use struct literal instead.
         con.execute(
@@ -706,14 +803,15 @@ def ingest_csv_bytes(
               '{ingest_id}'::VARCHAR AS _ingest_id
             FROM read_csv(
               '{tmp.as_posix()}',
-              header := true,
+              header := {header},
               auto_detect := true,
               delim := ',',
               quote := '\"',
-              sample_size := -1
+              sample_size := -1{typed}
             ) AS src
             """
         )
+        kept_float = _type_float_columns(con, f'bronze."{staging}"', float_cols)
         if unicode_ident_enabled():
             table_source = Path(filename).stem
             column_sources = _rewrite_unicode_columns(con, staging)
@@ -771,13 +869,77 @@ def ingest_csv_bytes(
         files_seen=files_seen,
         ingested=n,
         quarantined=0,
-        reasons=([{"file": filename, "reason": collision_note}] if collision_note else []),
+        reasons=[
+            {"file": filename, "reason": note}
+            for note in (
+                collision_note,
+                header_note,
+                *(f"column {col} kept DOUBLE: {why}" for col, why in kept_float.items()),
+            )
+            if note
+        ],
         ingest_id=ingest_id,
         source_ref_id=ref_id,
         table=table_qual,
         source_name=table_source,
         column_sources=column_sources or None,
     )
+
+
+#: Largest scale a CSV decimal column is typed with (dms#540 acceptance 1).
+CSV_DECIMAL_MAX_SCALE = 18
+_FLOAT_SNIFFED = frozenset({"DOUBLE", "FLOAT", "REAL"})
+
+
+def _sniffed_float_columns(con: Any, csv_path: Path, header: str) -> list[str]:
+    """Columns DuckDB's CSV sniffer would type as a binary float."""
+    rows = con.execute(
+        f"""
+        DESCRIBE SELECT * FROM read_csv(
+          '{csv_path.as_posix()}', header := {header}, auto_detect := true,
+          delim := ',', quote := '\"', sample_size := -1
+        )
+        """
+    ).fetchall()
+    return [str(r[0]) for r in rows if str(r[1]).upper() in _FLOAT_SNIFFED]
+
+
+def _type_float_columns(con: Any, rel: str, cols: list[str]) -> dict[str, str]:
+    """Type each column (read as text) DECIMAL(38, s), or DOUBLE with the reason.
+
+    DECIMAL only when every non-NULL value is a plain decimal (``-12.50``)
+    and the largest scale is at most ``CSV_DECIMAL_MAX_SCALE``. Anything else
+    (an exponent, ``nan``, a wider scale) keeps the type the sniffer gave it,
+    and the reason is returned for the receipt. Nothing is rounded.
+    """
+    kept: dict[str, str] = {}
+    plain = r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)"
+    for col in cols:
+        q = '"' + col.replace('"', '""') + '"'
+        t = f"trim({q})"
+        row = con.execute(
+            f"SELECT COUNT(*) FILTER (WHERE NOT regexp_full_match({t}, '{plain}')), "
+            f"COALESCE(MAX(length(split_part({t}, '.', 2))), 0), "
+            f"COALESCE(MAX(length(ltrim(split_part({t}, '.', 1), '+-'))), 0) "
+            f"FROM {rel} WHERE {q} IS NOT NULL"
+        ).fetchone()
+        bad, scale, whole = (int(v) for v in row) if row else (1, 0, 0)
+        why = None
+        if bad:
+            why = "a value is not a plain decimal (exponent, nan, hex or text)"
+        elif scale > CSV_DECIMAL_MAX_SCALE:
+            why = f"scale {scale} is over {CSV_DECIMAL_MAX_SCALE}"
+        elif whole + scale > 38:
+            why = f"a value has {whole + scale} digits; DECIMAL holds 38"
+        if why:
+            # CAST, not TRY_CAST: a value DOUBLE cannot read fails the ingest,
+            # as it did before, rather than landing as NULL.
+            con.execute(f"ALTER TABLE {rel} ALTER {q} TYPE DOUBLE USING CAST({q} AS DOUBLE)")
+            kept[col] = why
+            continue
+        target = f"DECIMAL(38,{scale})"
+        con.execute(f"ALTER TABLE {rel} ALTER {q} TYPE {target} USING CAST({t} AS {target})")
+    return kept
 
 
 _INT64_MIN, _INT64_MAX = -(2**63), 2**63 - 1
@@ -863,6 +1025,10 @@ def write_bronze_rows(
         schema, name = "bronze", table
     if not columns:
         raise ValueError("columns required")
+    for part in (schema, name):
+        refused = table_name_refusal(part)
+        if refused:
+            raise ValueError(refused)
     # Every name is quoted (and refused when it cannot be an identifier) BEFORE the lake is
     # opened, so a refused write leaves the existing table in place.
     rel = f"{quote_ident(schema)}.{quote_ident(name)}"

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from test_askback_pick_01 import _PICKED_TEXT, _card, _client, _db, _executor, _flags
+from test_askback_pick_01 import _PICKED_TEXT, _Q, _card, _client, _db, _executor, _flags
 
 
 def _gated_client(
@@ -81,6 +81,15 @@ def test_a_reading_pick_gates_on_the_reading_id_not_sql(
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["rows"] == [{"sku": "a"}, {"sku": "b"}, {"sku": "c"}, {"sku": "d"}]
+    # GATE-CARRY-01 adds the reading's text, the card's question and its Space.
+    # Still exact equality, so the stored SQL can never ride along.
     assert seen == [
-        {"clarify_id": card["clarify_id"][:12], "task_id": "chat.ask", "reading_id": "r1"}
+        {
+            "clarify_id": card["clarify_id"][:12],
+            "task_id": "chat.ask",
+            "reading_id": "r1",
+            "reading": "List every lot sku",
+            "original_question": _Q,
+            "space_id": None,
+        }
     ]

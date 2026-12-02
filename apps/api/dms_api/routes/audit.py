@@ -29,8 +29,10 @@ router = APIRouter(prefix="/v1/audit", tags=["audit"])
 
 @router.get("/ledger")
 def list_ledger_refs(settings: SettingsDep, cortex: CortexDep) -> list[dict[str, Any]]:
-    # Gated before the connection opens, not after the rows are read. A read
-    # that has already happened cannot be un-read by a later refusal (A-0007-03).
+    # The gate call comes before the connection opens, not after the rows are
+    # read. A read that has already happened cannot be un-read by a later refusal
+    # (A-0007-03). F5 has no read rule yet, so today the call is an audited pass,
+    # not a policy check, until founder decision F21.
     decision = compliance_gate(
         action="audit.ledger.read",
         metadata={"task_id": "audit.ledger.read"},
@@ -182,7 +184,8 @@ def export_asks(
     point at. The actor column is the deployment identity, and ``actor_kind`` says
     so (DR-0004 Option A).
     """
-    # Gated before any row is read; a read that has happened cannot be un-read.
+    # The gate call comes before any row is read; a read that has happened cannot
+    # be un-read. F5 has no read rule yet: an audited pass until founder decision F21.
     # mutation=False: this is a read, so an unreachable gate does not refuse it,
     # the same posture as GET /v1/audit/ledger.
     decision = compliance_gate(

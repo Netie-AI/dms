@@ -23,6 +23,12 @@ readable file of sha256 lines, the checkout must read it
 must be in it. Anything else refuses before the first ask. ``--dry-run-no-exclusion``
 runs anyway and marks every row ``unquotable``.
 
+Packs: ``c52`` (grade52's curated 52), ``fde`` (the in-repo FDE scenario
+companies under ``tests/fde_scenarios``, run by ``foreign_armed.py --pack fde``,
+which writes grade52's artifact shapes), or an external dir holding
+``questions.yaml`` (``grade52 --pack``). ``ai-first`` is a grade52 profile and
+is refused for ``fde``.
+
 Repeats: ``--runs N`` runs each arm N times (``DIR/<pack>/<arm>/rK``) and the
 table adds a noise band (min-max of correct over the repeats).
 
@@ -62,6 +68,8 @@ _HEX64 = re.compile(r"^[0-9a-f]{64}$")
 DEFAULT_USD_PER_CALL = 0.02
 DEFAULT_USD_PER_ASK = 0.065  # hp3 ledger, issue dms#638
 PACK_C52 = "c52"
+PACK_FDE = "fde"
+FDE_DIR = Path("tests") / "fde_scenarios"
 _TIMEOUT_HINTS = ("deadline", "timeout", "timed_out")
 
 Runner = Callable[[Sequence[str], Mapping[str, str], Path], int]
@@ -173,18 +181,32 @@ def _checkout_hasher(checkout: Path, python: str) -> Callable[[Mapping[str, str]
 
 
 def pack_questions(checkout: Path, pack: str) -> dict[str, str]:
-    """id -> question text for a grade52 pack (c52 or an external dir with questions.yaml)."""
+    """id -> question text for c52, fde (every company), or an external questions.yaml dir."""
     import yaml
 
+    if pack == PACK_FDE:
+        out: dict[str, str] = {}
+        files = sorted((checkout / FDE_DIR).glob("*/questions.yaml"))
+        if not files:
+            raise SystemExit(f"ablate: no FDE packs under {checkout / FDE_DIR}")
+        for file in files:
+            for qid, text in _questions(yaml.safe_load(file.read_text(encoding="utf-8"))).items():
+                if qid in out:
+                    raise SystemExit(f"ablate: FDE question id repeats: {qid}")
+                out[qid] = text
+        return out
     path = (
         checkout / "tests" / "fixtures" / "curated_ceo" / "questions.yaml"
         if pack == PACK_C52
         else Path(pack) / "questions.yaml"
     )
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return _questions(yaml.safe_load(path.read_text(encoding="utf-8")))
+
+
+def _questions(data: Any) -> dict[str, str]:
     return {
         str(q["id"]): str(q["question"])
-        for q in data.get("questions") or []
+        for q in (data or {}).get("questions") or []
         if isinstance(q, Mapping) and q.get("id") and q.get("question")
     }
 
@@ -195,10 +217,18 @@ def config_names(env: Mapping[str, str]) -> list[str]:
 
 
 def grade_argv(python: str, checkout: Path, arm: str, pack: str) -> list[str]:
+    # The armed scrub pops DMS_AI_FIRST; an arm that names it keeps it on.
+    keep = ["--keep-ai-first"] if "DMS_AI_FIRST" in arm.split("+") else []
+    if pack == PACK_FDE:
+        if arm == ARM_AI_FIRST:
+            raise SystemExit("ablate: ai-first is a grade52 profile; it does not run on fde")
+        argv = [python, str(checkout / "scripts" / "verify" / "foreign_armed.py"), "--pack", "fde"]
+        return argv + keep
     argv = [python, str(checkout / "scripts" / "verify" / "grade52.py"), "--armed"]
     argv += ["--layout", "copy-only"]
     if arm == ARM_AI_FIRST:
         argv.append("--ai-first")
+    argv += keep
     if pack != PACK_C52:
         argv += ["--pack", pack]
     return argv
@@ -612,7 +642,7 @@ def render_md(body: Mapping[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
     parser.add_argument("--flags", required=True, help="comma list: off, DMS_NAME, ai-first")
-    parser.add_argument("--packs", default=PACK_C52, help="c52 and/or external pack dirs")
+    parser.add_argument("--packs", default=PACK_C52, help="c52, fde and/or external pack dirs")
     parser.add_argument("--runs", type=int, default=1, help="repeats per arm (noise band)")
     parser.add_argument(
         "--dry-run-no-exclusion",
@@ -638,6 +668,8 @@ def main(argv: list[str] | None = None) -> int:
     for arm in arms:
         arm_env({}, arm)  # refuses a non-flag name before any run
     packs = [item.strip() for item in args.packs.split(",") if item.strip()]
+    if PACK_FDE in packs and ARM_AI_FIRST in arms:
+        raise SystemExit("ablate: ai-first is a grade52 profile; it does not run on fde")
     checkout = args.checkout.resolve()
     exclusion: dict[str, Any] | None = None
     by_pack = {pack: pack_questions(checkout, pack) for pack in packs}

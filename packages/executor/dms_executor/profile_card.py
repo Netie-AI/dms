@@ -10,7 +10,10 @@ Three tiers, cheapest first:
 - metadata: ``information_schema``, declared keys, the engine's row estimate;
 - sampled stats: null fraction, approximate distinct, and min/max for
   numeric, date and boolean columns. A table past ``PROFILE_SAMPLE_ROWS`` is
-  read through a system sample, and the row says ``sampled``;
+  read through a system sample, and the row says ``sampled``. A system
+  sample keeps or drops whole vectors, so it can read no row at all; that
+  read is redone as a fixed-size reservoir sample, and ``sample_method``
+  says which one the stats came from;
 - top-k values: not here. That is part (c), for cleared columns only.
 
 A text column stores no value at all: no min, no max, no sample. Its card
@@ -63,7 +66,10 @@ PROFILE_COLUMN_CAP = 200
 # Columns per aggregate statement, so one statement stays inside the scan cut.
 PROFILE_COLUMNS_PER_READ = 32
 # A table past this many estimated rows is read through a system sample.
+# A system sample that reads no row is redone as a reservoir of this many rows.
 PROFILE_SAMPLE_ROWS = 100_000
+# Seed for the reservoir fallback, so the fallback reads the same rows again.
+PROFILE_SAMPLE_SEED = 7
 # Wall clock for one card. Past it the rest is named ``build_budget``.
 PROFILE_BUILD_BUDGET_S = 20.0
 
@@ -109,6 +115,7 @@ class ObjectCard:
     row_count_exact: bool = False
     sampled: bool = False
     rows_read: int | None = None
+    sample_method: str | None = None  # system | reservoir, when sampled
     primary_key: list[str] = field(default_factory=list)
     pk_guess: list[str] = field(default_factory=list)
     profile_status: str = "metadata"  # profiled | partial | metadata
@@ -211,11 +218,15 @@ def _relation(card: ObjectCard) -> str:
 
 def _read_stats(con: Any, card: ObjectCard, cols: list[ColumnProfile], deadline: float) -> bool:
     """One aggregate over ``cols``. False when the statement was cut or failed."""
-    source = _relation(card)
+    relation = _relation(card)
     estimate = card.row_count or 0
-    if estimate > PROFILE_SAMPLE_ROWS:
+    sampled = estimate > PROFILE_SAMPLE_ROWS
+    source = relation
+    method = None
+    if sampled:
         percent = max(0.01, min(100.0, 100.0 * PROFILE_SAMPLE_ROWS / estimate))
-        source = f"{source} USING SAMPLE {percent:.4f} PERCENT (system)"
+        source = f"{relation} USING SAMPLE {percent:.4f} PERCENT (system)"
+        method = "system"
     parts = ["count(*)"]
     for col in cols:
         cell = _quote(col.name)
@@ -227,16 +238,30 @@ def _read_stats(con: Any, card: ObjectCard, cols: list[ColumnProfile], deadline:
         else:
             parts.append(f"CAST(min({cell}) AS VARCHAR)")
             parts.append(f"CAST(max({cell}) AS VARCHAR)")
+    select = f"SELECT {', '.join(parts)} FROM "
     try:
         with _scan_budget(con, deadline):
-            row = con.execute(f"SELECT {', '.join(parts)} FROM {source}").fetchone()
+            row = con.execute(select + source).fetchone()
+        if sampled and row and not int(row[0] or 0):
+            # A system sample keeps or drops whole vectors: on a table of a
+            # few dozen vectors it reads no row at all a few percent of the
+            # time. A card of nothing is not a profile, so read a fixed-size,
+            # seeded reservoir instead, under its own scan cut.
+            source = (
+                f"{relation} USING SAMPLE reservoir({int(PROFILE_SAMPLE_ROWS)} ROWS) "
+                f"REPEATABLE ({int(PROFILE_SAMPLE_SEED)})"
+            )
+            method = "reservoir"
+            with _scan_budget(con, deadline):
+                row = con.execute(select + source).fetchone()
     except Exception:  # noqa: BLE001 -- a cut or failed read is a named skip
         return False
     if not row:
         return False
     total = int(row[0] or 0)
     card.rows_read = total
-    card.sampled = estimate > PROFILE_SAMPLE_ROWS
+    card.sampled = sampled
+    card.sample_method = method
     if not card.sampled:
         card.row_count = total
         card.row_count_exact = True

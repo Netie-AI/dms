@@ -12,8 +12,11 @@ import json
 import os
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import duckdb
 import psycopg
 import pytest
 from cortex_client.models import AskResponse
@@ -25,7 +28,11 @@ from dms_core.control_plane.onto_data import (
     ask_space_id,
     ontology_data_store,
     reset_ontology_data_store,
+    revoked_items,
 )
+from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.envelope import assert_envelope_valid
+from dms_executor.generative_ask import maybe_generative_ask
 from dms_executor.manifest import ManifestMinter, SessionAcl
 from dms_executor.ontology import Ontology
 from fastapi.testclient import TestClient
@@ -386,3 +393,159 @@ def test_postgres_approved_items_are_space_scoped(
             conn.execute("DELETE FROM dms.tenants WHERE id = %s", (tenant,))
         finally:
             conn.close()
+
+
+# --- F-TBD-55 (dms#523): revoked measures stay in their Space ----------------------
+#
+# Ported from the #534 adversary round ("Space A revoke, Space B disclosure"),
+# rewritten on main's approved_items(space_id). ``revoked_items()`` was
+# install-wide, and def_validate refuses an aggregate that matches a revoked
+# expression. A steward revoking SUM(amount) in Space A refused the same
+# aggregate in Space B, and B's reconfirm prose printed A's revoked measure.
+
+_RV_SECRET = "a_private_margin"
+_RV_SQL = "SELECT SUM(amount) AS total FROM orders"
+
+
+def _rv_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DMS_ONTO_SPACE_SCOPE", "1")
+    monkeypatch.setenv("DMS_DEF_VALIDATE", "1")
+    monkeypatch.delenv("DMS_ONTO_PG", raising=False)
+    monkeypatch.delenv("DMS_CLOOP_B", raising=False)
+
+
+def _rv_object() -> dict[str, Any]:
+    return {
+        "status": "proposed",
+        "served": False,
+        "terms": [
+            {
+                "name": "Order",
+                "table": "orders",
+                "description": "one row per order",
+                "key": ["id"],
+                "attributes": [{"source_column": "id"}, {"source_column": "amount"}],
+            }
+        ],
+    }
+
+
+def _rv_measure() -> dict[str, Any]:
+    return {
+        "status": "proposed",
+        "served": False,
+        "measures": [
+            {
+                "name": _RV_SECRET,
+                "grain": "orders",
+                "expression": "SUM(amount)",
+                "description": "Space A's own margin definition",
+            }
+        ],
+    }
+
+
+def _rv_approve(body: dict[str, Any], space: str) -> list[dict[str, Any]]:
+    store = ontology_data_store()
+    stored = store.store_proposal(body, created_by="steward", space_id=space)
+    assert store.approve_version(stored["version_id"], "steward") == len(stored["items"])
+    return list(stored["items"])
+
+
+def _rv_revoke_in_a() -> None:
+    _rv_approve(_rv_object(), SPACE_A)
+    for item in _rv_approve(_rv_measure(), SPACE_A):
+        ontology_data_store().revoke(item["id"], actor="steward")
+
+
+def _rv_ask(tmp_path: Path, space: str) -> tuple[dict[str, Any], list[str]]:
+    path = tmp_path / f"orders_{space[:4]}.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE TABLE orders (id INTEGER, amount INTEGER)")
+    con.execute("INSERT INTO orders VALUES (1, 40), (2, 60), (3, 25)")
+    con.close()
+    submitted: list[str] = []
+
+    def submit(statement: str) -> Any:
+        submitted.append(statement)
+        handle = duckdb.connect(str(path))
+        try:
+            cur = handle.execute(statement)
+            cols = [str(c[0]) for c in (cur.description or [])]
+            rows = [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+        finally:
+            handle.close()
+        return SimpleNamespace(ok=True, status="ok", run_id="run_rv", output={"rows": rows})
+
+    onto = Ontology()
+    onto.verified = True
+    env = maybe_generative_ask(
+        "What is the total order amount?",
+        warehouse=path,
+        grantable={"orders"},
+        compute=lambda _ctx: {"query_sql": _RV_SQL},
+        submit=submit,
+        ledger_append=lambda _payload: SimpleNamespace(entry_id="led", hash="h"),
+        ontology=onto,
+        dialect=SERVING_DIALECT,
+        demo_gate=False,
+        space_id=space,
+        session_id="ses_rv_scope",
+    )
+    assert env is not None
+    assert_envelope_valid(env)
+    return env, submitted
+
+
+def test_a_revoke_in_space_a_neither_refuses_nor_shows_in_space_b(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rv_flags(monkeypatch)
+    _rv_revoke_in_a()
+    _rv_approve(_rv_object(), SPACE_B)
+
+    assert revoked_items(SPACE_B) == []  # main returned Space A's revoke here
+
+    env, submitted = _rv_ask(tmp_path, SPACE_B)
+    assert _RV_SECRET not in json.dumps(env, default=str)  # none of A's ontology in B
+    assert env.get("abstained") is not True, env.get("text")
+    assert submitted, "Space B's own aggregate should run"
+    assert [int(r["total"]) for r in env.get("rows") or []] == [125]
+    assert "125" in str(env.get("text") or "")
+
+
+def test_space_a_still_refuses_its_own_revoked_measure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _rv_flags(monkeypatch)
+    _rv_revoke_in_a()
+
+    assert [row["kind"] for row in revoked_items(SPACE_A)] == ["measure"]
+
+    env, submitted = _rv_ask(tmp_path, SPACE_A)
+    assert env.get("abstained") is True
+    assert submitted == []
+    assert not env.get("rows")
+    assert "125" not in str(env.get("text") or "")
+
+
+def test_flag_off_revoked_reads_stay_install_wide(monkeypatch: pytest.MonkeyPatch) -> None:
+    _rv_flags(monkeypatch)
+    monkeypatch.delenv("DMS_ONTO_SPACE_SCOPE", raising=False)
+    _rv_revoke_in_a()
+    assert [row["kind"] for row in revoked_items(SPACE_B)] == ["measure"]
+    assert [row["kind"] for row in revoked_items()] == ["measure"]
+
+
+def test_gap_readers_see_only_the_asking_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dms_executor.onto_gap import _approved_object, _known_measures
+
+    _rv_flags(monkeypatch)
+    _rv_approve(_rv_object(), SPACE_A)
+    _rv_approve(_rv_measure(), SPACE_A)
+    assert _approved_object("orders", SPACE_A) is True
+    assert _approved_object("orders", SPACE_B) is False
+    rec_b = {"space_id": SPACE_B, "question_hash": "q"}
+    assert _RV_SECRET not in json.dumps(_known_measures(rec_b))
+    rec_a = {"space_id": SPACE_A, "question_hash": "q"}
+    assert _RV_SECRET in json.dumps(_known_measures(rec_a))

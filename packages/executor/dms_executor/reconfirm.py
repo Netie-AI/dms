@@ -330,21 +330,34 @@ def complete_with_model(cortex: Any, prompt: str) -> str:
 
 def _save_pending(pending: dict[str, Any]) -> str:
     from dms_core.ids import mint_id
+    from dms_core.request_owner import current_owner
 
     token = mint_id("rcf")
+    pending["owner"] = current_owner()
     with _LOCK:
         _PENDING[token] = pending
     return token
 
 
 def peek_pending(token: str) -> dict[str, Any] | None:
+    """The entry, or None when it is unknown or belongs to another owner."""
+    from dms_core.request_owner import owner_matches
+
     with _LOCK:
         found = _PENDING.get(str(token or ""))
-        return dict(found) if isinstance(found, dict) else None
+        if not isinstance(found, dict) or not owner_matches(found.get("owner")):
+            return None
+        return dict(found)
 
 
 def take_pending(token: str) -> dict[str, Any] | None:
+    """Consume the entry. Another owner's token is unknown and is not consumed."""
+    from dms_core.request_owner import owner_matches
+
     with _LOCK:
+        found = _PENDING.get(str(token or ""))
+        if found is None or not owner_matches(found.get("owner")):
+            return None
         return _PENDING.pop(str(token or ""), None)
 
 

@@ -72,6 +72,6 @@ From a read-only audit of the ask and Create paths. Line numbers are at `d7fcee1
 | Create plain path drops `create_prompts/v1.json` and tools | `create_generator.py:298-339` | `DMS_CREATE_OV_TOOLS` off | degraded N | tools and provider Skills on |
 | DMS reads provider keys (checked) | `create_generator.py:800-806` `_cursor_key` (`CURSOR_API_KEY`, env then secrets port, `cursor_api` generator), `cca/proposer.py:281` (`ANTHROPIC_API_KEY`) | on when those paths run | breaks rule 14 | route both through OpenVault by role (cross-repo) |
 | Create page-count regex and DMS renderer | `create_files.py:27-29, 82-187` | on (Create off) | H, minor | the model and the provider file Skills decide |
-| Grants, read-only, EXPLAIN, untyped numeric, join verify, PII and ungranted scrubs, compliance gate | `generative_ask.py:804-912`, `__init__.py:1156-1201, 1319-1364`, `routes/chat.py:343-401` | on | S | keep |
+| Grants, read-only, EXPLAIN, untyped numeric, join verify, PII and ungranted scrubs, compliance gate (on the ask an audited pass: F5 has no read rule until founder decision F21) | `generative_ask.py:804-912`, `__init__.py:1156-1201, 1319-1364`, `routes/chat.py:343-401` | on | S | keep |
 
 Not determinable from this repo: the prompt Cortex builds inside `/v1/insights` and the contract ask. That review belongs in Cortex.

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from cortex_client import compliance_gate
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
+from dms_api.connect_auth import require_connect_caller
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_bytes, guard_feature
@@ -277,8 +278,12 @@ def sql_source_ingest_route(
     body: SqlSourceIn,
     cortex: CortexDep,
     settings: SettingsDep,
+    authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
     """Extract a SQL Server, MySQL, or PostgreSQL source into bronze. Credentials are not stored."""
+    # STUDIO-CONNECT-AUTH-01: the server connects to the caller's host. Before the
+    # gate and before any connection, a switched-on deployment needs a caller.
+    require_connect_caller(authorization)
     label = sql_source_describe(
         kind=body.kind, host=body.host, database=body.database, port=body.port
     )

@@ -7,12 +7,13 @@ so rather than letting the UI imply a Space survived a redeploy that it did not.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from cortex_client import compliance_gate
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from dms_api.connect_auth import require_connect_caller
 from dms_api.deps import CortexDep, SettingsDep, SpaceStoreDep, StoreBindingDep
 from dms_api.gatekeeping import enforce
 from dms_api.wiring import (
@@ -198,8 +199,12 @@ def derive_space_ontology(
     cortex: CortexDep,
     settings: SettingsDep,
     body: OntologyDeriveIn | None = None,
+    authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
     """Re-derive and re-verify an existing Space's ontology. Reads keys, never rows."""
+    if body is not None and body.source is not None:
+        # STUDIO-CONNECT-AUTH-01: a source means a connection to the caller's host.
+        require_connect_caller(authorization)
     if store.get(space_id) is None:
         raise HTTPException(status_code=404, detail="space not found")
     decision = compliance_gate(

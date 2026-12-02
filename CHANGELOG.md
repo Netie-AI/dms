@@ -2,6 +2,101 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - NON-ANSWER-JUDGE-01: the judge is handed the governed definition and the asked shape (#647, #638)
+
+- **Bug.** A2's armed run on dms 04a7dadc (dms#638) served two WRONG answers at L2_VALIDATED through `_submit_validated`. "Which suppliers have an audit overdue?" got a 1-year rule the model wrote, so 2 of 4 suppliers were served, while the governed `audit_overdue` measure is "> 90 days". "Top 3 SKUs by quantity sold" got SQL with no ORDER BY and no LIMIT 3, so 7 unsorted rows were served. The QUALIFIER_AI judge ran at that site but was handed neither fact: the catalog keeps measure expressions off the Cortex wire, and the shape check only runs in the extract loop.
+- **Fix (flag `DMS_QUALIFIER_AI`, default off).** `review_candidate` sends the judge advisory `facts`:
+  - the measure the question names, with its expression, grain, table and description, from the ask's verified ontology (bound per ask);
+  - the row count and grouping the wording asks for (`intent_slots`);
+  - the SQL's own shape (`shape_check.sql_shape_facts`).
+
+  The judge repairs once through `fixed_sql` or asks back. Nothing refuses in Python on the word-derived slots, no model call is added, and a question that names no measure and no limit sends the request unchanged.
+- **Where the slots come from.** `intent_slots` is the existing extractor that already feeds every Cortex Insights call; this change adds no word list. By default it is keyword-based: the measure comes from `keyword_routes.locked_measure` (the legacy phrase lock, kept byte-identical under R1-RULES-OUT-01) and the limit from the `_TOP_N` regex ("top N"). With `DMS_NO_WORD_RULES` or `DMS_RULES_OFF` on, the measure comes from ontology ranking (`rank_measure_link`), and the limit is still `_TOP_N`. That is why the judge receives them as advisory facts and nothing refuses on them.
+- **A claim until measured.** The test proves the plumbing with a scripted judge. That the real judge model obeys the facts, and that `cq_audit_overdue` and `cq_sales_top3_volume` are served correct or asked back, is a claim until lane A2's armed run on the merge commit shows it.
+- **Note on JUDGE-REASON-01 (#742).** A judge reply whose requirements list is empty reads as `judge_unparseable` (a failed check, fail closed), not as a verdict.
+- **Tests.** `tests/test_non_answer_judge_01.py` posts `POST /v1/chat/ask` in the Finance demo Space with the recorded wrong SQL and a scripted judge that rules only from what it is handed. Audit serves the governed suppliers (rows and text, oracle from DuckDB). Top 3 serves three rows in order. Both fail on main, where the 1-year answer is served as L2_VALIDATED.
+
+## 2026-12-02 - JUDGE-PARSE-01: a judge reply that carries every verdict is read (#647)
+
+- **Defect.** A2's armed 52 on dms e0d9df22 (judge on, `DMS_SCALE_BUDGET`): 9 of 19 ask-backs were `judge_unparseable` on answerable questions, while OpenVault logged the model returning 200. `parse_qualifier_reply` refused a whole reply for loose wrapping.
+- **Read now.** Prose or a fence around the JSON object (the first object that names `requirements` wins). Content sent as a list of text parts. A bare list of requirements. A number or list where text was asked for (`literal: 5` becomes `"5"`, so the stored-value check still runs). A non-text `suggested_question`. Verdict spellings `Honoured`, `not-honored`. An honored item with no wording is skipped, because it blocks nothing.
+- **Still fail closed.** A missing or unknown verdict (`pass`), a reply cut off mid-object, prose with no object, or an empty requirements list is `judge_unparseable` and serves nothing. A partial pass (`partially honored`) is `not_honored`. A not-honored item with no wording still blocks, under a placeholder sentence.
+- **The replies were not kept.** The envelope carries only the code and the live logs have no reply body, so the tests use the harmless variants above, not the 9 real replies. A failed parse now appends one line to the pipeline failure JSONL: which check failed, the finish reason (`length` is a reply cut at its token cap), and the reply's shape with no text from it (a reply can echo sample rows or cited literals): length, first and last character, fence and brace counts, key names, value types per requirement key, and verdict words. The next armed run shows which shape the 9 were. If it is `finish_reason: length`, the fix is a `max_tokens` on the judge body, not this parser. Until then the recovery on those 9 is a claim.
+- **Tests.** `tests/test_judge_parse_01.py`, through POST /v1/chat/ask: 9 readable shapes serve the executed count, and 7 must-not-serve shapes abstain with their named reason and no rows. A cut-off reply is recorded with `finish_reason: length`.
+
+## 2026-12-02 - TOTAL-GUARD-01 follow-up: a function the engine cannot bind fails closed; every multiplier pinned (#529, #531)
+
+- **Bug.** A scalar macro stored in the lake (`CREATE MACRO twice(x) AS unnest([x, x])`) is not in DuckDB's own catalog, so total_guard read it as a plain scalar. `SELECT SUM(n) FROM (SELECT n, twice(1) AS u FROM enrollments)` served 214 for a true 107 (lane D's unit probe on #714's head).
+- **Fix.** `_adds_rows` treats a function the in-memory engine cannot bind as row-adding: `repeated_input:unproven_function_under_aggregate`. Built-in macros over a row generator are read from the catalog to a fixpoint. A name the catalog omits (`unlist`) is bound once with no arguments before it is called unknown. No verdict changed over 2,127 SQL statements in tests, scripts and fixtures. Named cost: a lake macro that adds no rows abstains too.
+- **Tests.** `tests/test_total_guard_02_multipliers.py` posts `POST /v1/chat/ask` through the generate, extract-loop and contract doors for the 11 #529 row generators and the north-star list: range and generate_series in FROM and LATERAL, a VALUES cross join, a comma self-join, UNION ALL of one table, string_split / str_split / json_keys / list_transform / list_apply / a list comprehension fed to unnest, json_each and json_tree in FROM, and lake macros. Each asserts ABSTAIN, no rows or values, neither figure in the text, nothing submitted, and the guard's reason. On the contract door the grant gate refuses a FROM table function first, and that is asserted as such.
+
+## 2026-12-02 - ARMED-KEEP-AI-FIRST-01: an ablation arm that names DMS_AI_FIRST runs with it
+
+- **Bug.** `grade52._prepare_armed_flags` pops `DMS_AI_FIRST` (the flag-off armed scrub). `ablate.py` arms such as `DMS_AI_FIRST+DMS_ASK_ENGINE_LAKE+DMS_QUALIFIER_AI+DMS_SCALE_BUDGET` set it in the child env, and both `grade52 --armed` and `foreign_armed.py` dropped it before the first ask. Every armed "profile" arm on c52 and FDE so far (04a7dadc, e0d9df22) ran without AI-first while its label said on.
+- **Fix.** Harness only. `--keep-ai-first` on `grade52 --armed` and `foreign_armed.py` sets it back after the scrub; `ablate.grade_argv` passes it when an arm names `DMS_AI_FIRST`. Plain `--armed` is unchanged (flag-off). Both armed capture headers now carry `flags_on`: every `DMS_*` flag that was 1 for the asks.
+- **Tests (local, Windows).** New: an arm naming `DMS_AI_FIRST` passes `--keep-ai-first` on c52 and fde, no other arm does; the scrub pops it unless kept; `--keep-ai-first` without `--armed` is refused. `tests/test_ablate.py tests/test_grade52_armed.py tests/test_foreign_armed.py tests/test_grade52.py tests/test_fde_scenarios_01.py` pass.
+
+## 2026-12-02 - CLARIFY-ID-MASK-01: the PII masker no longer eats clarify ids or proposal pointers
+
+- **Bug.** `live_ask` runs `mask_unknown_keys` over the whole envelope last. `_scan_text` reads digit runs in a hex id as an account, phone or NRIC number. About 1.5% of `clr_` + 16-hex clarify ids came back rewritten (`clr_cae8cDMSMASK_phone_01b3`), so the pick returned 404 `clarify_unknown`. About 3% of grant-askback `proposal_version:<uuid>` pointers came back garbled.
+- **Fix.** All seven clarify-id sites (clarify, askback_specific, value_match, tie_projection, reply_hygiene, cube/offer, scenario_plan) mint with `dms_core.ids.mint_id("clr")`, which has no digits. The grant-askback proposal pointer is stamped after the envelope's PII scan.
+- **Tests (local, Windows).** New: a clarify id survives the last scan (200 cards); no module mints a hex clarify id; a pick posted with the id the client was shown runs (20 cards, through `/v1/chat/clarify/pick`); the proposal pointer survives a forced account-shaped uuid. `test_askback_pick_01`, `test_clarify_01`, `test_grant_askback_01`, `test_scenario_plan_01`: 73 passed. ruff clean.
+
+## 2026-12-02 - GRANT-ASKBACK-OWNER-01: a grant ask-back token answers only its principal (#654)
+
+- **Defect.** Same shape as CLARIFY-OWNER-01: the grant-askback token (`/v1/chat/grant-askback`) was a bearer id in a process-global store.
+- **Fix.** `grant_askback._remember` stamps the request owner (`dms_core.request_owner`, bound by the SSO middleware). `_peek` treats another owner's token as unknown: 404 `grant_askback_unknown`, and the card is not consumed. SSO off: owner None, unchanged.
+- **Tests (local, Windows).** `test_grant_askback_01::test_route_token_answers_only_the_principal_it_was_minted_for`: another user and another tenant get 404, then the owner's steward allow returns 200, grants and re-asks. `test_grant_askback_01`: 27 passed. ruff clean.
+
+## 2026-12-02 - test(generality): the HEAD sha no longer trips the 999 decoy check
+
+- **Flake.** `test_offline_slice_scoreboard` asserted that "999" (the decoy stored answer) is absent from generality.md and generality.json. Both outputs stamp the full 40-hex HEAD sha, which holds "999" in about 1 run in 115 (CI run 46686503472, merge commit 7500ce4d...). That failed pytest shard 3 and the generality-offline job.
+- **Fix.** Test only. The sha is read from the json and removed from both texts before the decoy check, so a real decoy leak still fails it. The sha stamp itself stays checked.
+- **Tests (local, Windows).** `tests/test_generality.py`: 11 passed.
+
+## 2026-12-02 - STAGE-DEADLINE-01 (part a): the ask deadline, not a call count, stops model calls
+
+- **Change.** `DMS_STAGE_BUDGET=1` (digit 1 only, default off), while the ask has a live deadline from `DMS_SCALE_BUDGET=1`, makes `insights_call_cap()` return its ceiling (4) and lets the deadline decide. A model leg does not start with less than `STAGE_MIN_LEG_S` (1 s) left; it is recorded as `budget_spent`. Off, without SCALE_BUDGET, or with `DMS_DEADLINE_ADAPTIVE`: the count cap, unchanged.
+- **Why.** Generate, the ranked retry, extract-loop retries, the reconfirm suggestion and `client.complete` all share one count (2 by default). Once it was used, a reconfirm offer shipped with an empty suggestion and a ranked retry was refused with `insights_call_cap`, even when most of the 24.55 s ask deadline was left. The per-item call budget is listed at `compute.STAGE_BUDGET_ENV`.
+- **Found while reading.** `DMS_SCALE_BUDGET=1` already gives each generate POST the time left on the ask deadline instead of the fixed 8 s, so per-leg slicing exists. A generate cut at about 8 s means SCALE_BUDGET was off for that run.
+- **Only `compute.py` changes**, because the cap readers in client.py, reconfirm.py and sql_loop.py are held by open PRs.
+- **Tests.** `tests/test_stage_deadline_01.py`. Through POST /v1/chat/ask with `DMS_INSIGHTS_CALL_CAP=1`: off, the customer reads the `insights_call_cap:1` gap after one POST; on, the ranked retry goes out (two POSTs, each waiting more than 8 s), and the cap is not the stated reason. Unit: the reconfirm suggestion runs on the flag after two calls and stays empty off. 34 passed with `test_insights_budget_01.py`.
+- **Not yet.** No cost budget: DMS has no per-call USD until the COST-STAMP baseline. Optional think leg and repair-only rungs are later STAGE-DEADLINE-01 parts. Not measured on the live stack.
+
+## 2026-12-02 - CLARIFY-OWNER-01: a clarify card and a reconfirm token answer only their principal (#654)
+
+- **Defect.** A `clarify_id` (`/v1/chat/clarify/pick`) and a reconfirm token (`/v1/chat/ask/confirm`) were bearer ids. The stores are process-global and keyed by id alone, so anyone holding one could pick or confirm, whoever they were. P2; P1 on a multi-company SSO install.
+- **Fix.** The SSO middleware binds `tenant_id:user_id` (`dms_core.request_owner`) next to the principal. `clarify._save` and `reconfirm._save_pending`, the only writers, stamp it. `peek_clarify`, `resolve_pick`, `peek_pending` and `take_pending` treat another owner's entry as unknown: the existing 404 `clarify_unknown` / `reconfirm_unknown`, and the card or token is not consumed. With SSO off nothing is bound, the owner is None, and nothing changes. The executor still does not import `dms_api`.
+- **Routing.** prd-agent intake: BUILD_NOW under dms#654; the reconfirm half also touches dms#369. The principal comes from #267/#634. The ledger row goes to D to number.
+- **Tests (local, Windows).** `tests/test_clarify_owner_01.py` (5): another user and another tenant get 404 while the owner's pick still returns 200 with its rows; an anonymous caller cannot see an owned card; a reconfirm token answers only its owner and is consumed only by the owner; SSO off keeps both bearer ids. Neighbours (askback pick, clarify, SSO auth, gov console, reconfirm): 58 passed. ruff clean.
+- **Not covered.** The grant-askback token store (`grant_askback._PENDING`) has the same shape and is not bound here.
+
+## 2026-12-02 - MEASURE-ARMED-01 (part c): ablate dispatches the FDE pack (#638, #647)
+
+- **What.** Scripts and tests only. `ablate.py --packs fde` reads the 90 questions from every `tests/fde_scenarios/*/questions.yaml` (a repeated id refuses), checks them against the eval exclusion file like the 52, and runs each arm through `foreign_armed.py --pack fde` instead of grade52. The `ai-first` arm is a grade52 profile and is refused for `fde` before any run.
+- **Why.** Lets one driver run the curated 52 and the FDE 90 with the same arms, repeats and budget.
+- **Tests (local, Windows).** `test_ablate.py` (4 new) and `test_foreign_armed.py`: 32 passed. ruff clean. No live run here.
+
+## 2026-12-02 - ASKBACK-DIFF-01: ask back only when the readings disagree (dms#654, F-TBD-66)
+
+- **Flag.** `DMS_ASKBACK_DIFF=1` (digit 1 only, default off), with `DMS_ASKBACK_SPECIFIC=1` for probed readings and `DMS_AI_INTENT=1` for the model verdict. Flag off is unchanged.
+- **Execution contrast.** `askback_diff.agreement` hashes each probed reading's result set (order- and alias-blind). Two or more readings with values and one hash are one answer: it is served through `validated_sql_reason` with the first reading's rows, badge L2_VALIDATED, assumption `askback_diff:agree`. Different hashes keep the pick card and say so. Empty or all-null probes are never agreement (CLAUDE.md rule 12) and keep the ask-back.
+- **Verdict over word rules.** With a verdict for the turn, its `kind` decides vague in `scale_miss.begin` and `generative_ask`; `vague_question`, `_phrase_hold`, the predictive word rule and the keyword routes are bypassed, not deleted (deletion waits on AMEND-F-TBD-19 Q2, EPIC-006). No verdict (flag off, model call failed): today's gates.
+- **Clarify context.** Under the flag the clarify schema slice is 24 tables / 12 columns / 8000 chars, with the tables the verdict names first. Flag off keeps 6/6/2000 in name order.
+- **AI_CLARIFY / SCALE_MISS.** Under the flag the probed ask-back is the one ask-back; `clarify_before_sql` stays off while SCALE-MISS generates first.
+- **Tests (local, Windows).** `tests/test_askback_diff_01.py` (10). Neighbours (askback pick/gate, bird askback specific, clarify, scale_miss, forecast intent): 87 passed. `test_deadline_askback_01::test_flag_off_deadline_envelope_matches_the_parent_exit` fails locally on this branch and on its base 2deffab3 alike (3 s deadline on this laptop); CI decides it. ruff clean, rule_inventory 165.
+- **Not verified.** No live run. Readings come from the model only; the union with clarify and sql_vote readings and a model-written "what differs" sentence are follow-ups.
+
+## 2026-12-02 - LEARN-PICKS-01: a confirmed pick becomes Space context, never an answer on its own (#652, F-TBD-67)
+
+- **Flags.** `DMS_PICK_MEMORY` and `DMS_VQ_SKELETON`, digit 1 only, default off. Flag off is unchanged.
+- **Keep the pick (`DMS_PICK_MEMORY`).** A reading the user picked on `/v1/chat/clarify/pick` that ran is kept for that Space only (no Space, no memory). It is stored in two places. (1) The verified-question store, provenance `pick_confirmed`, stored like a proposal so a steward's row is kept. It is never replayed, and it is a few-shot example only while the flag is on. (2) An ontology proposal through the real proposal store (`onto_data.store_proposal`, status `proposed`, never served) when the reading is one aggregate over one table. It is a measure carrying the chosen meaning, the filter and a literal-masked SQL skeleton, for a steward to confirm (dms#283). Other readings are not filed, and the stamp says `pick_memory:definition_not_filed`.
+- **Use the pick.** On a later ask of the same question in the same Space, the probed reading whose SQL matches the remembered pick is served instead of asking again. The model wrote it this turn, it ran this turn, it passes `validated_sql_reason`, and it must return values (rule 12). It is L2_VALIDATED, never certified, and the text names the pick. Any other Space, or no match, still asks.
+- **Both exclusions.** `skills_quarantine` filters every store read and write. The #716 eval-question exclusion applies to pick rows on write and read whether or not `DMS_FEEDBACK_LEARN` is on. A named hash file that cannot be used drops every pick row and refuses every pick write.
+- **Skeleton ranking (`DMS_VQ_SKELETON`).** Few-shot ranking masks each stored question's own table names, column names and literals, so an example is chosen for its shape. Only the stored side is masked: masking the asked question would add a question-text rule site.
+- **Tests (local, Windows).** `tests/test_learn_picks_01.py` (11), including the end-to-end pick through the route followed by the repeat ask served from memory. ruff clean, rule_inventory 165.
+- **Not verified.** No live run. The held-out score (120 learn / 52 held-out, DMS_EVAL_QUESTION_HASHES_FILE = the 52) runs through `ablate.py`, which already refuses without the hash file; it was not run here. A model-written definition (role reason) is a follow-up; v1 stores the reading text the model already wrote.
+
 ## 2026-12-02 - MEASURE-ARMED-01 (part b): FDE pack on the armed path (#638, #647)
 
 - **What.** Scripts and tests only. `scripts/verify/foreign_armed.py --pack fde` runs the in-repo `fde_scenarios` 90 (80 answerable / 5 clarify / 5 refuse) through the real in-process ask path, the same way `grade52 --armed` does. It writes grade52's own artifacts (`grade52.armed.jsonl` with `{id, env, served, timings}`, and `grade52.json` with `cases[{id, bucket, abstain_code}]`), so `gate_cost join` and `ablate` read them unchanged.
@@ -10,14 +105,6 @@ Append-only. Never edited, only added to. Newest first.
 - **Why.** The plan's "FDE 42" pack is not in git (#647). The 90 is the reproducible FDE pack and is labelled as such.
 - **Tests (local, Windows).** `test_foreign_armed.py` (11), with `test_fde_scenarios_01`, `test_gate_cost` and `test_ablate`: 38 passed. ruff clean.
 - **Not verified.** No live run against Cortex/OpenVault. SQLite landing fidelity against the real engines is what `fde_scenarios --fidelity` measures; that was not run here. ablate dispatch for this pack follows after dms#720.
-
-## 2026-12-01 - FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive wins (dms#640)
-
-- **Change.** `DMS_FORECAST_TOOL=1` (digit 1 only, default off; needs `DMS_AI_INTENT=1`): a `forecast` intent verdict no longer gets the no-forecast reply. The history comes from the governed AI SQL lane, asked the verdict's `history_question` (marked history, so it is not classified again). The period column and one numeric column become the series.
-- **Sandbox.** `forecast_sandbox.py` runs as its own `python -I` process: standard library only, sockets and name lookup raise before any model code, CPU capped where the OS allows, 120 s wall timeout, and at most `DMS_FORECAST_WORKERS` processes at once (default 1, max 4; swap scenario: a server with spare cores raises it). It backtests seasonal naive, drift, Holt and Holt-Winters on 3 rolling origins at the asked horizon (`horizon_steps`, new on the verdict, default 3) and reports MASE and 80/95 interval coverage.
-- **Served.** A model that beats seasonal naive (strictly lower MASE) is served under a new `FORECAST` badge: rows stay the executed history rows, the text gives each period's point and 80% range and says it is a model estimate, every figure is in `values[]` tagged `derived: forecast`, and `forecast_v1` carries the model, backtest, intervals, history span and SQL. When naive is not beaten the reply says so and serves the history with no forecast. Too little history (two seasons and room for the backtest) gets one ask-back that states how much there is. `what_if` keeps the no-forecast reply.
-- **Envelope.** `FORECAST` joins `ALLOWED_BADGES` (envelope, xlsx export, UI `BadgeKind`, chip copy `forecast — model estimate`, tone warn, never confident). E13 admits a forecast-tagged figure only under the `FORECAST` badge and only if it is a cell of `forecast_v1.table`; untagged it is still an invented total.
-- **Not in v1.** statsforecast AutoETS/AutoARIMA and Chronos-Bolt need a new dependency and pinned weights in the image (rule 6 swap scenario); the stdlib models stand in. The chart band is in `forecast_v1`, not drawn yet.
 
 ## 2026-12-01 - MEASURE-ARMED-01 (part a): ablate and gate_cost ready for the armed run (#638, #647)
 
@@ -59,6 +146,12 @@ Append-only. Never edited, only added to. Newest first.
 - **Change.** `DMS_AI_INTENT=1` (digit 1 only, default off): one OpenVault call, role `reason`, reads the question with the granted tables' column names (no cells) and returns a typed verdict `{kind: history|forecast|what_if|diagnose|vague, measure, grain, horizon, tables, history_question}`. Only forecast and what_if are forward. A forward verdict gets an honest reply that names the closest history question as a reconfirm, and no figure, until the forecast tool lands. A verdict naming an ungranted table refuses. A missing or invalid verdict falls through to the word rules unchanged. The verdict is cached for the turn, so the envelope's history-pad check reads it without a second call.
 - **Hook.** New modules `loop_call.py` (one typed OpenVault call, shared by the loop steps), `ask_intent.py`, `ask_loop.py` (`loop_turn`, the single call site in `Executor.live_ask`, wraps the live ask). `_is_predictive` and `_forecast_history_pad` consult the verdict first; no new word-rule site.
 - **Tests.** `tests/test_forecast_intent_01.py` with a fake OpenVault: the regexes are replaced by raising stubs and never run when a verdict exists; the forecast reply, the ungranted refusal and the history path (rows served from AI SQL) are asserted on the envelope text and rows, including through `POST /v1/chat/ask`. Flag off sends nothing.
+
+## 2026-12-02 - JUDGE-REASON-01: a QUALIFIER_AI ask-back always names why
+
+- **Bug.** A2's live 52 on the VM (dms 7731396, dms#638) had 14 ask-backs on answerable questions, all reading `unspecified`. Some were the generic "Confirm whether this SQL answers the question." on one-word rephrasings. The judge call had failed (transport error, OpenVault 429 or 401, or an unreadable reply), and `review_candidate` turned the failure into a question about the SQL. Its code was dropped, so the envelope's `abstain_reason` fell through to `unspecified`.
+- **Fix.** A failed call is `judge_unavailable:<code>` (for example `judge_unavailable:ov_http_429`). An unreadable or empty reply is `judge_unparseable`. In both cases the text says the check could not run. A real verdict is `qualifier_ai:not_honored`, `qualifier_ai:unsure`, `qualifier_ai:fix_refused` or `qualifier_ai:note`. `_reconfirm` writes the code to `abstain_reason`. `reasonCopy.ts` has plain copy for `judge_unavailable`, `judge_unparseable` and `qualifier_ai`. Flag off (`DMS_QUALIFIER_AI` not the digit 1) never reaches this code.
+- **Tests.** `tests/test_judge_reason_01.py` goes through `POST /v1/chat/ask` and asserts on the envelope: a 429 judge, an unreadable reply and an unsure verdict each give their own `abstain_reason`, no rows, no values and no SQL, and the text never contains the generic confirm. All three fail on the old code.
 
 ## 2026-12-02 - ASKBACK-PICK-01 (part 2): a judge's readings become the same pick card (dms#654)
 

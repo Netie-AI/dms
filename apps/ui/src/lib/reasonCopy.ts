@@ -68,6 +68,8 @@ export const REASON_COPY: Record<string, string> = {
   join_unconfirmed:
     "That join is not confirmed for this Space, so no figure was given until you say yes.",
   judge_refused: "A required check did not pass, so no figure was given.",
+  judge_unavailable: "The answer check could not run, so no figure was given.",
+  judge_unparseable: "The answer check gave no usable verdict, so no figure was given.",
   ladder_exhausted: "The attempts to answer are used up, so no figure was given.",
   loop_exhausted: "The attempts to repair the query are used up, so no figure was given.",
   measure_drift:
@@ -103,6 +105,7 @@ export const REASON_COPY: Record<string, string> = {
   predictive: "History is not a forecast, so no figure was given.",
   projection_mismatch:
     "The result has a column the question did not ask to see, so no figure was given until you confirm it.",
+  qualifier_ai: "The answer check asked about the meaning first, so no figure was given.",
   query_sql_empty: "No query was produced, so no figure was given.",
   rank_window_entity_mismatch:
     "The ranking does not match the thing being counted, so no figure was given.",
@@ -112,6 +115,7 @@ export const REASON_COPY: Record<string, string> = {
   reading_missing: "That reading had no query to run, so no figure was given.",
   reading_rejected: "That reading did not pass the check, so no figure was given.",
   reconfirm_no: "You declined the suggested question, so no figure was given.",
+  repeated_input: "The query could count the same value more than once, so no figure was given.",
   reserved_param: "That question uses a reserved date setting, so no figure was given.",
   retry: "A later try can answer this. Nothing was served just now.",
   revoked_measure: "That measure was revoked, so no figure was given.",

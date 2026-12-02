@@ -8,6 +8,9 @@ clear is withheld. The card is cached by catalog fingerprint.
 from __future__ import annotations
 
 import json
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -193,6 +196,7 @@ def test_a_big_table_is_sampled_and_says_so(
 
     facts = _object(card, "facts")
     assert facts["sampled"] is True
+    assert facts["sample_method"] in ("system", "reservoir")
     assert facts["row_count_exact"] is False
     assert facts["row_count"] == 50000
     assert 0 < facts["rows_read"] < 50000
@@ -241,8 +245,8 @@ def _allow(*, action: str, **_: Any) -> Any:
     return ComplianceDecision(allowed=True, reason="test_allow", action=action)
 
 
-@pytest.fixture
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+@contextmanager
+def _route_client(lake: Path, grants: set[str], monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     import dms_api.app as app_mod
     from dms_api import settings as settings_mod
     from dms_api import wiring
@@ -250,7 +254,6 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     from dms_api.routes import profile as profile_routes
     from fastapi.testclient import TestClient
 
-    lake = _lake(tmp_path)
     monkeypatch.setenv(profile_card.FLAG, "1")
     monkeypatch.setenv("DMS_DEMO_FALLBACK", "0")
     monkeypatch.setenv("DMS_ACTOR_USER_ID", "steward-1")
@@ -258,14 +261,22 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     settings_mod.get_settings.cache_clear()
     monkeypatch.setattr(wiring, "bench_warehouse", lambda: lake)
     monkeypatch.setattr(
-        wiring, "bench_grantable", lambda space_id: set(GRANTS) if space_id == "sp-1" else set()
+        wiring, "bench_grantable", lambda space_id: set(grants) if space_id == "sp-1" else set()
     )
     monkeypatch.setattr(profile_routes, "compliance_gate", _allow)
     app = app_mod.create_app()
     app.dependency_overrides[get_space_store] = lambda: _Spaces({"sp-1", "sp-empty"})
-    with TestClient(app) as test_client:
+    try:
+        with TestClient(app) as test_client:
+            yield test_client
+    finally:
+        settings_mod.get_settings.cache_clear()
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    with _route_client(_lake(tmp_path), GRANTS, monkeypatch) as test_client:
         yield test_client
-    settings_mod.get_settings.cache_clear()
 
 
 def test_flag_off_mounts_no_profile_route(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -305,3 +316,72 @@ def test_the_route_needs_the_steward_grant_and_a_known_space(
     res = client.get("/v1/profile/spaces/sp-1")
     assert res.status_code == 403 and res.json()["detail"] == "steward_grant_required"
     assert "orders" not in res.text
+
+
+class _SystemSampleReadsNothing:
+    """A serving connection whose system sample keeps no vector.
+
+    A system sample keeps or drops whole 2048-row vectors, so on a 50k-row
+    table at 10 percent it reads no row about 7 percent of the time. This
+    makes that draw happen every time, so the test is not a coin flip.
+    """
+
+    _SYSTEM = re.compile(r"USING SAMPLE [0-9.]+ PERCENT \(system\)")
+
+    def __init__(self, con: Any) -> None:
+        self._con = con
+        self.system_reads = 0
+
+    def execute(self, sql: str, *args: Any) -> Any:
+        if self._SYSTEM.search(sql):
+            self.system_reads += 1
+            sql = self._SYSTEM.sub("USING SAMPLE 0 PERCENT (system)", sql)
+        return self._con.execute(sql, *args)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._con, name)
+
+
+def test_a_sample_that_reads_no_row_is_redone_as_a_fixed_reservoir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "big.duckdb"
+    _exec(
+        path,
+        "CREATE TABLE facts AS SELECT range AS id, range % 7 AS bucket FROM range(50000)",
+    )
+    monkeypatch.setattr(profile_card, "PROFILE_SAMPLE_ROWS", 5000)
+    real = profile_card._connect
+    wrapped: list[_SystemSampleReadsNothing] = []
+
+    def _connect(serving: Path) -> Any:
+        con = _SystemSampleReadsNothing(real(serving))
+        wrapped.append(con)
+        return con
+
+    monkeypatch.setattr(profile_card, "_connect", _connect)
+
+    with _route_client(path, {"facts"}, monkeypatch) as served:
+        bodies = [
+            served.get("/v1/profile/spaces/sp-1").json(),
+            served.get("/v1/profile/spaces/sp-1?refresh=true").json(),
+        ]
+
+    assert sum(con.system_reads for con in wrapped) >= 2
+    seen = []
+    for body in bodies:
+        facts = _object(body, "facts")
+        # The customer sees a profile of rows, never a profile of nothing.
+        assert facts["sampled"] is True
+        assert facts["row_count"] == 50000 and facts["row_count_exact"] is False
+        assert facts["rows_read"] == 5000
+        assert facts["profile_status"] == "profiled"
+        bucket = _column(facts, "bucket")
+        assert bucket["approx_distinct"] == 7
+        assert facts["sample_method"] == "reservoir"
+        assert bucket["null_fraction"] == 0.0
+        assert bucket["min"] == "0" and bucket["max"] == "6"
+        assert _column(facts, "id")["null_fraction"] == 0.0
+        seen.append((facts["rows_read"], bucket["approx_distinct"], bucket["min"], bucket["max"]))
+    # Seeded and fixed-size: the refreshed card reads the same.
+    assert seen[0] == seen[1]

@@ -123,6 +123,11 @@ def test_offline_slice_scoreboard(tmp_path: Path) -> None:
     assert "Not a DMS measurement." in text
     assert "rule-served" in text
     assert "\u2014" not in text and "\u2013" not in text
+    # 999 is the decoy stored answer. The HEAD sha is 40 hex digits and holds
+    # "999" about 1 run in 115, so it is taken out before the decoy check.
+    sha = json.loads(blob)["sha"]
+    assert sha
+    text, blob = text.replace(sha, ""), blob.replace(sha, "")
     assert "999" not in text and "999" not in blob
 
 

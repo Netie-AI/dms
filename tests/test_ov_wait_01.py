@@ -26,15 +26,19 @@ from dms_core.ov_chat import (
     ASK_ID_HEADER,
     ESCALATE_HEADER,
     MAX_WAIT_HEADER,
+    Egress,
     OvBudgetStop,
     OvBusy,
     OvCallError,
+    Sends,
     post_chat,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
 FAKE_KEY = "ov_test_wait_01"
 FAKE_URL = "http://ov.invalid"
+#: EGRESS-GATE-01: every call declares its role and what it sends.
+EG = Egress(role="sql", sends=frozenset({Sends.QUESTION}))
 _BUSY = {"error": {"type": "openvault_all_hops_busy", "message": "all hops busy"}}
 
 
@@ -83,6 +87,7 @@ def test_busy_retry_after_30_with_24s_left_is_typed_busy_and_no_retry(
     with pytest.raises(OvBusy) as info:
         post_chat(
             {"role": "sql", "messages": []},
+            egress=EG,
             upstream_s=8.0,
             deadline=started + 24.0,
             post=ov,
@@ -118,6 +123,7 @@ def test_busy_retry_after_2_retries_once_then_serves(monkeypatch: pytest.MonkeyP
     naps: list[float] = []
     out = post_chat(
         {"role": "sql", "messages": []},
+        egress=EG,
         deadline=time.monotonic() + 24.0,
         post=ov,
         sleep=naps.append,
@@ -133,7 +139,9 @@ def test_busy_retries_at_most_twice(monkeypatch: pytest.MonkeyPatch) -> None:
     ov = _OV([(429, _BUSY, {"Retry-After": "0.1"})])
     naps: list[float] = []
     with pytest.raises(OvBusy) as info:
-        post_chat({"role": "sql"}, deadline=time.monotonic() + 60, post=ov, sleep=naps.append)
+        post_chat(
+            {"role": "sql"}, egress=EG, deadline=time.monotonic() + 60, post=ov, sleep=naps.append
+        )
     assert len(ov.calls) == 3
     assert len(naps) == 2
     assert info.value.attempts == 3
@@ -143,7 +151,13 @@ def test_busy_with_no_retry_after_is_not_retried(monkeypatch: pytest.MonkeyPatch
     _env(monkeypatch)
     ov = _OV([(429, {"error": {"type": "rate_limited", "limited_by": "in_flight"}}, {})])
     with pytest.raises(OvBusy) as info:
-        post_chat({"role": "sql"}, deadline=time.monotonic() + 60, post=ov, sleep=lambda _s: None)
+        post_chat(
+            {"role": "sql"},
+            egress=EG,
+            deadline=time.monotonic() + 60,
+            post=ov,
+            sleep=lambda _s: None,
+        )
     assert len(ov.calls) == 1
     assert info.value.limited_by == "in_flight"
     assert info.value.retry_after_s is None
@@ -155,12 +169,12 @@ def test_parked_503_with_retry_after_is_busy_not_unreachable(
     _env(monkeypatch)
     ov = _OV([(503, {"error": {"type": "openvault_queue_full"}}, {"Retry-After": "40"})])
     with pytest.raises(OvBusy) as info:
-        post_chat({"role": "sql"}, deadline=time.monotonic() + 10, post=ov)
+        post_chat({"role": "sql"}, egress=EG, deadline=time.monotonic() + 10, post=ov)
     assert info.value.code == "ov_busy"
     assert len(ov.calls) == 1
     plain = _OV([(503, {"detail": "down"}, {})])
     with pytest.raises(OvCallError) as other:
-        post_chat({"role": "sql"}, deadline=time.monotonic() + 10, post=plain)
+        post_chat({"role": "sql"}, egress=EG, deadline=time.monotonic() + 10, post=plain)
     assert other.value.code == "ov_http_503"
     assert not isinstance(other.value, OvBusy)
 
@@ -171,7 +185,9 @@ def test_caller_errors_are_never_retried(monkeypatch: pytest.MonkeyPatch, status
     ov = _OV([(status, {"error": {"type": "x"}}, {"Retry-After": "1"})])
     naps: list[float] = []
     with pytest.raises(OvCallError) as info:
-        post_chat({"role": "sql"}, deadline=time.monotonic() + 60, post=ov, sleep=naps.append)
+        post_chat(
+            {"role": "sql"}, egress=EG, deadline=time.monotonic() + 60, post=ov, sleep=naps.append
+        )
     assert len(ov.calls) == 1
     assert naps == []
     assert not isinstance(info.value, OvBusy)
@@ -181,7 +197,7 @@ def test_ask_budget_402_is_a_typed_budget_stop(monkeypatch: pytest.MonkeyPatch) 
     _env(monkeypatch)
     ov = _OV([(402, {"error": {"type": "openvault_ask_budget_exceeded"}}, {})])
     with pytest.raises(OvBudgetStop) as info:
-        post_chat({"role": "sql"}, post=ov)
+        post_chat({"role": "sql"}, egress=EG, post=ov)
     assert info.value.code == "ov_ask_budget_exceeded"
     assert not isinstance(info.value, OvBusy)
     assert len(ov.calls) == 1
@@ -190,12 +206,13 @@ def test_ask_budget_402_is_a_typed_budget_stop(monkeypatch: pytest.MonkeyPatch) 
 def test_per_ask_headers_only_when_passed(monkeypatch: pytest.MonkeyPatch) -> None:
     _env(monkeypatch)
     ov = _OV([(200, _reply(), {})])
-    post_chat({"role": "sql"}, post=ov)
+    post_chat({"role": "sql"}, egress=EG, post=ov)
     plain = ov.calls[0]["headers"]
     for name in (ASK_ID_HEADER, ASK_BUDGET_HEADER, ESCALATE_HEADER):
         assert name not in plain
     post_chat(
         {"role": "sql"},
+        egress=EG,
         post=ov,
         ask_id="ask_01.a:b-c",
         ask_budget_usd=0.25,
@@ -207,11 +224,11 @@ def test_per_ask_headers_only_when_passed(monkeypatch: pytest.MonkeyPatch) -> No
     assert sent[ESCALATE_HEADER] == "retry_heavier"
     for bad in ("", "x" * 65, "has space", "semi;colon"):
         with pytest.raises(ValueError):
-            post_chat({"role": "sql"}, post=ov, ask_id=bad)
+            post_chat({"role": "sql"}, egress=EG, post=ov, ask_id=bad)
     with pytest.raises(ValueError):
-        post_chat({"role": "sql"}, post=ov, escalate="anything")
+        post_chat({"role": "sql"}, egress=EG, post=ov, escalate="anything")
     with pytest.raises(ValueError):
-        post_chat({"role": "sql"}, post=ov, ask_budget_usd=0)
+        post_chat({"role": "sql"}, egress=EG, post=ov, ask_budget_usd=0)
     assert len(ov.calls) == 2
 
 
@@ -220,7 +237,7 @@ def test_no_deadline_still_sends_a_bounded_wait_and_timeout(
 ) -> None:
     _env(monkeypatch)
     ov = _OV([(200, _reply(), {})])
-    post_chat({"role": "sql"}, upstream_s=60.0, post=ov)
+    post_chat({"role": "sql"}, egress=EG, upstream_s=60.0, post=ov)
     sent = ov.calls[0]
     assert sent["headers"][MAX_WAIT_HEADER] in {"119", "120"}
     assert sent["timeout"].read == pytest.approx(int(sent["headers"][MAX_WAIT_HEADER]) + 60.0)
@@ -231,7 +248,7 @@ def test_bound_ask_deadline_is_the_wait(monkeypatch: pytest.MonkeyPatch) -> None
     ov = _OV([(200, _reply(), {})])
     token = ov_chat.bind_deadline(time.monotonic() + 10.5)
     try:
-        post_chat({"role": "sql"}, post=ov)
+        post_chat({"role": "sql"}, egress=EG, post=ov)
     finally:
         ov_chat.reset_deadline(token)
     assert ov.calls[0]["headers"][MAX_WAIT_HEADER] in {"9", "10"}
@@ -246,7 +263,7 @@ def test_a_long_deadline_still_caps_the_wait_at_openvaults_120_s(
     ov = _OV([(200, _reply(), {})])
     token = ov_chat.bind_deadline(time.monotonic() + 300.0)
     try:
-        post_chat({"role": "sql"}, upstream_s=60.0, post=ov)
+        post_chat({"role": "sql"}, egress=EG, upstream_s=60.0, post=ov)
     finally:
         ov_chat.reset_deadline(token)
     assert ov.calls[0]["headers"][MAX_WAIT_HEADER] == "120"
@@ -257,7 +274,7 @@ def test_spent_deadline_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     _env(monkeypatch)
     ov = _OV([(200, _reply(), {})])
     with pytest.raises(OvCallError) as info:
-        post_chat({"role": "sql"}, deadline=time.monotonic() - 1, post=ov)
+        post_chat({"role": "sql"}, egress=EG, deadline=time.monotonic() - 1, post=ov)
     assert info.value.code == "ov_deadline_spent"
     assert ov.calls == []
 

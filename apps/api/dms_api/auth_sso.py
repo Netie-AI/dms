@@ -833,8 +833,12 @@ class AuthRequiredMiddleware(BaseHTTPMiddleware):
                 status_code=403,
                 content={"detail": {"code": "role_forbidden"}},
             )
+        from dms_core.request_owner import bind_owner, owner_key, reset_owner
+
         token = bind_principal(principal)
+        owned = bind_owner(owner_key(principal.tenant_id, principal.user_id))
         try:
             return await call_next(request)
         finally:
+            reset_owner(owned)
             reset_principal(token)

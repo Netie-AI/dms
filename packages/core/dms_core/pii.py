@@ -283,7 +283,7 @@ def _cue_near(text: str, start: int, end: int, cue: re.Pattern[str]) -> bool:
 
 def _cell_is_date(raw: object) -> bool:
     """True for a date, a datetime, or a whole-value date/timestamp string."""
-    if raw is None or isinstance(raw, bool) or isinstance(raw, (int, float)):
+    if raw is None or isinstance(raw, bool) or isinstance(raw, (int, float, Decimal)):
         return False
     if isinstance(raw, date):
         return True
@@ -490,6 +490,14 @@ def _kind_from_one_value(raw: object) -> Kind | None:
     # A date object is a whole value, not prose. Birth cue decides, not the shape.
     if isinstance(raw, date):
         return None
+    if isinstance(raw, Decimal) and raw.is_finite() and int(raw.as_tuple().exponent) < 0:
+        # PII-DECIMAL-02: a scaled DECIMAL cell is a measured number, read as a
+        # float is. The text path strips the point, so 60000000.00 read as the
+        # phone 6000000000. A scale-0 Decimal can be an id or a phone, so it
+        # keeps the text rules below.
+        if raw != raw.to_integral_value():
+            return None
+        raw = int(raw)
     if isinstance(raw, (int, float)):
         if isinstance(raw, float) and not raw.is_integer():
             return None
@@ -966,7 +974,7 @@ def _should_mask_cell(
     if kind == "passport" and _code_source_skips_passport(column, value, column_sources):
         kind = None
     if kind:
-        if isinstance(value, (int, float)) and kind == "name":
+        if isinstance(value, (int, float, Decimal)) and kind == "name":
             return None
         return kind
     try:

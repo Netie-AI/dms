@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import os
-import uuid
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -34,6 +33,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+from dms_core.ids import mint_id
 from sqlglot import exp, parse_one
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -852,7 +852,7 @@ def _clarify(
     from dms_executor.clarify import _save
     from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
 
-    clarify_id = "clr_" + uuid.uuid4().hex[:16]
+    clarify_id = mint_id("clr")
     lines = ["Which reading should I answer?"]
     lines.extend(f"{index}. {item['text']}" for index, item in enumerate(readings, 1))
     env = build_abstain(

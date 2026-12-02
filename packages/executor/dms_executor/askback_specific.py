@@ -294,8 +294,55 @@ def specific_askback(
         env["askback_specific"] = "closed"
         env["generate_legs"] = legs
         return env
+    from dms_executor import askback_diff, pick_memory
+
+    warehouse_now = getattr(turn, "warehouse", None)
+    remembered = pick_memory.remembered_reading(
+        question,
+        runnable,
+        space_id=space_id,
+        warehouse=warehouse_now if isinstance(warehouse_now, Path) else None,
+    )
+    if remembered is not None:
+        served = _serve_reading(
+            question,
+            remembered,
+            turn=turn,
+            space_id=space_id,
+            session_id=session_id,
+            as_of=as_of,
+            answer_id="ans_askback_remembered",
+            text=pick_memory.remembered_text(str(remembered["text"])),
+            assumptions=["pick_memory:remembered", f"reading: {remembered['text']}"],
+        )
+        if served is not None:
+            served["pick_memory"] = "remembered"
+            served["generate_legs"] = legs
+            return served
+    contrast = askback_diff.agreement(runnable) if askback_diff.diff_enabled() else None
+    if contrast == askback_diff.AGREE:
+        served = _serve_reading(
+            question,
+            runnable[0],
+            turn=turn,
+            space_id=space_id,
+            session_id=session_id,
+            as_of=as_of,
+            answer_id="ans_askback_agreed",
+            text=_AGREED_TEXT,
+            assumptions=[
+                "askback_diff:agree",
+                *[f"reading: {item['text']}" for item in runnable],
+            ],
+        )
+        if served is not None:
+            served["askback_diff"] = askback_diff.AGREE
+            served["generate_legs"] = legs
+            return served
     texts = [str(item["text"]) for item in runnable]
     text = "Which reading should I run? " + " | ".join(texts)
+    if contrast == askback_diff.DIFFER:
+        text = _DIFFER_TEXT + text
     env = build_abstain(
         reason=why,
         question=question,
@@ -329,7 +376,11 @@ def specific_askback(
             warehouse=str(warehouse) if isinstance(warehouse, Path) else "",
         )
         env["generate_legs"] = legs
+        if contrast is not None:
+            env["askback_diff"] = contrast
         return env
+    if contrast is not None:
+        env["askback_diff"] = contrast
     env["reconfirm"] = {
         "why": why,
         "reason_code": why,
@@ -345,6 +396,63 @@ def specific_askback(
     }
     env["askback_specific"] = "open"
     env["generate_legs"] = legs
+    return env
+
+
+_DIFFER_TEXT = "These readings give different results. "
+_AGREED_TEXT = "The readings I considered all return this same result."
+
+
+def _serve_reading(
+    question: str,
+    first: dict[str, Any],
+    *,
+    turn: Any,
+    space_id: str | None,
+    session_id: str | None,
+    as_of: str,
+    answer_id: str,
+    text: str,
+    assumptions: list[str],
+) -> dict[str, Any] | None:
+    """One probed reading served through the gate, never certified.
+
+    ASKBACK-DIFF-01 (readings agree) and LEARN-PICKS-01 (the Space's
+    remembered pick). None, so the caller shows the card, when the
+    pre-execute gate refuses it.
+    """
+    from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
+    from dms_executor.generative_ask import validated_sql_reason
+
+    warehouse = getattr(turn, "warehouse", None)
+    grantable = {str(name) for name in (getattr(turn, "grantable", None) or ()) if str(name)}
+    sql = str(first["sql"])
+    try:
+        refused = validated_sql_reason(
+            sql, question=question, warehouse=warehouse, grantable=grantable
+        )
+    except Exception as exc:
+        if type(exc).__name__ in _RAISE:
+            raise
+        return None
+    if refused:
+        return None
+    env = build_answer_envelope(
+        answer_id=answer_id,
+        text=text,
+        badge="L2_VALIDATED",
+        abstained=False,
+        rows=list(first.get("rows") or []),
+        sql_used=sql,
+        assumptions=assumptions,
+        as_of=as_of,
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="generated",
+        question=question,
+    )
+    assert_envelope_valid(env)
     return env
 
 
@@ -406,12 +514,12 @@ def _attach_picks(
     The SQL stays server side under the clarify id. A pick runs that SQL
     through the same gate a Yes does; there is no second Yes/No card.
     """
-    from uuid import uuid4
+    from dms_core.ids import mint_id
 
     from dms_executor.clarify import save_sql_readings
     from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
 
-    clarify_id = f"clr_{uuid4().hex[:16]}"
+    clarify_id = mint_id("clr")
     readings = [
         {"id": f"r{n}", "text": str(item["text"]), "sql": str(item["sql"])}
         for n, item in enumerate(runnable, start=1)

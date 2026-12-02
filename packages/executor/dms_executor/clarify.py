@@ -16,11 +16,12 @@ import hashlib
 import json
 import os
 import threading
-import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from dms_core.ids import mint_id
 
 _ON = frozenset({"1", "true", "yes", "on"})
 CLARIFY_ENV = "DMS_AI_CLARIFY"
@@ -186,9 +187,14 @@ def parse_understand(payload: dict[str, Any] | None) -> dict[str, Any] | None:
 
 
 def peek_clarify(clarify_id: str) -> dict[str, Any] | None:
+    """The card, or None when it is unknown or belongs to another owner."""
+    from dms_core.request_owner import owner_matches
+
     with _LOCK:
         found = _PENDING.get(str(clarify_id or ""))
-    return dict(found) if isinstance(found, dict) else None
+    if not isinstance(found, dict) or not owner_matches(found.get("owner")):
+        return None
+    return dict(found)
 
 
 def resolve_pick(
@@ -204,9 +210,12 @@ def resolve_pick(
     A refusal keeps the card so another reading can be picked. A question
     consumes the card. The preview SQL is not returned as the thing to run.
     """
+    from dms_core.request_owner import owner_matches
+
     with _LOCK:
         pending = _PENDING.get(str(clarify_id or ""))
-        if pending is None:
+        # Another owner's card is unknown to this caller, and stays pickable.
+        if pending is None or not owner_matches(pending.get("owner")):
             raise KeyError(clarify_id)
         snapshot = dict(pending)
         readings = list(pending.get("readings") or [])
@@ -319,7 +328,7 @@ def _understand_prompt(
         "missing is a list of slot names the question does not fix. "
         "Do not write SQL.\n"
         f"Ontology:\n{_ontology_slice(ontology)}\n"
-        f"Schema:\n{_schema_slice(warehouse, grantable)}\n"
+        f"Schema:\n{_schema_slice(warehouse, grantable, question=question)}\n"
         f"Examples:\n{_examples(question, space_id, warehouse, grantable, dialect, embedder)}"
     )
     return f"{body}\nQuestion:\n{question}"
@@ -367,7 +376,7 @@ def _clarify_envelope(
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
 
-    clarify_id = "clr_" + uuid.uuid4().hex[:16]
+    clarify_id = mint_id("clr")
     lines = ["Which reading should I answer?"]
     lines.extend(f"{index}. {item['text']}" for index, item in enumerate(readings, 1))
     env = build_abstain(
@@ -567,9 +576,27 @@ def _ontology_slice(ontology: Any) -> str:
     return json.dumps({"measures": measures, "objects": objects}, sort_keys=True)[:2000]
 
 
-def _schema_slice(warehouse: Path | None, grantable: set[str]) -> str:
+def _schema_slice(
+    warehouse: Path | None, grantable: set[str], *, question: str | None = None
+) -> str:
+    """Granted tables and columns. Flag off: 6 x 6, name order, 2000 chars.
+
+    ``DMS_ASKBACK_DIFF=1`` widens it (askback_diff limits) and puts the tables
+    the intent verdict names first, so a wide Space is not cut alphabetically.
+    """
+    from dms_executor import askback_diff
+
     if warehouse is None or not Path(warehouse).is_file():
         return "{}"
+    n_tables, n_cols, n_chars = 6, 6, 2000
+    verdict: dict[str, Any] | None = None
+    if askback_diff.diff_enabled():
+        n_tables = askback_diff.CLARIFY_TABLES
+        n_cols = askback_diff.CLARIFY_COLUMNS
+        n_chars = askback_diff.CLARIFY_CHARS
+        from dms_executor.ask_intent import cached_verdict
+
+        verdict = cached_verdict(question)
     granted = {name.casefold() for name in grantable}
     try:
         from dms_executor.demo_warehouse import connect_serving
@@ -589,12 +616,13 @@ def _schema_slice(warehouse: Path | None, grantable: set[str]) -> str:
         if str(table).casefold() not in granted:
             continue
         cols = tables.setdefault(str(table), [])
-        if len(cols) < 6:
+        if len(cols) < n_cols:
             cols.append(str(column))
-        if len(tables) > 6 and len(cols) >= 6:
+        if verdict is None and len(tables) > n_tables and len(cols) >= n_cols:
             break
-    kept = [{"name": name, "columns": cols} for name, cols in sorted(tables.items())[:6]]
-    return json.dumps({"tables": kept}, sort_keys=True)[:2000]
+    order = askback_diff.clarify_table_order(tables, verdict)[:n_tables]
+    kept = [{"name": name, "columns": tables[name]} for name in order]
+    return json.dumps({"tables": kept}, sort_keys=True)[:n_chars]
 
 
 def _examples(
@@ -714,6 +742,10 @@ def save_sql_readings(
 
 
 def _save(clarify_id: str, pending: dict[str, Any]) -> None:
+    """The one place a card is stored. It is bound to the request owner."""
+    from dms_core.request_owner import current_owner
+
+    pending["owner"] = current_owner()
     with _LOCK:
         _PENDING[clarify_id] = pending
         _ORDER.append(clarify_id)

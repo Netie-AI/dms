@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import json
 import os
-import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from dms_core.control_plane.cube_store import cube_store, metric_cube_flag
+from dms_core.ids import mint_id
 from pydantic import ValidationError
 
 from dms_executor.cube.compile import REASON_UNKNOWN, CubePlanError, compile_plan
@@ -260,7 +260,7 @@ def _clarify_envelope(
         env,
         question=asked,
         readings=readings,
-        clarify_id="clr_" + uuid.uuid4().hex[:16],
+        clarify_id=mint_id("clr"),
     )
     assert_envelope_valid(env)
     return env

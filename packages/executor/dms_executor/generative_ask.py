@@ -197,6 +197,7 @@ from dms_executor.sql_vote import (
     reconfirm_prompt,
 )
 from dms_executor.stated_values import dropped_stated_value_reason
+from dms_executor.total_guard import repeated_input_reason
 from dms_executor.verified_queries import (
     examples_text,
     maybe_save_checked_sql,
@@ -2669,7 +2670,7 @@ def _run_extract_loop(
         return note_model_payload(body, sql)
 
     def check(sql: str) -> str | None:
-        return ai_lane_sql_check(
+        why = ai_lane_sql_check(
             sql,
             question=question,
             grantable=grantable,
@@ -2683,6 +2684,12 @@ def _run_extract_loop(
             grounded=grounded_defs,
             held=held,
         )
+        if why:
+            return why
+        # TOTAL-GUARD-01 (dms#531): last, so it refuses only what would
+        # otherwise be served. The model's statement, not a DMS compile (those
+        # share ai_lane_sql_check). The reason goes back to the retry.
+        return repeated_input_reason(sql, dialect)
 
     def vote_rows(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
         return _vote_rows(
@@ -3380,8 +3387,29 @@ def _maybe_generative_ask_impl(
             )
         return None
 
+    # ASKBACK-DIFF-01: with a model intent verdict the regex gates below do
+    # not decide (bypassed, not deleted; AMEND-F-TBD-19 Q2). No verdict keeps
+    # them. Forecast and what-if verdicts were answered in ask_loop already.
+    from dms_executor.askback_diff import is_vague, turn_verdict
+
+    verdict = turn_verdict(
+        question,
+        warehouse=Path(warehouse) if warehouse is not None else None,
+        grantable=grantable,
+    )
+    if verdict is not None:
+        if demo_gate and is_uncertified_paraphrase(q):
+            return _abstain(
+                q, "uncertified paraphrase: not a generative certify boundary",
+                space_id=space_id, session_id=session_id,
+            )
+        if is_vague(verdict):
+            return _abstain(
+                q, "question is too vague to ground: no measure or period can be read",
+                space_id=space_id, session_id=session_id,
+            )
     # DMS_RULES_OFF is the same skip: a question word must not decide.
-    if not clarify_on and not ladder_on and not _rules_off():
+    elif not clarify_on and not ladder_on and not _rules_off():
         held_phrase = _phrase_hold()
         if held_phrase is not None:
             return held_phrase
@@ -3433,6 +3461,12 @@ def _maybe_generative_ask_impl(
             if declared_violations or not onto.verified:
                 declared = onto
                 onto = None
+    if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+        # NON-ANSWER-JUDGE-01: the judge sees the governed definitions of this
+        # ask's verified ontology. maybe_generative_ask resets it.
+        from dms_executor.qualifier_ai import bind_judge_ontology
+
+        bind_judge_ontology(onto)
     allowed = grantable if grantable is not None else set(_KNOWN)
     if os.environ.get("DMS_EXPLAIN_REPAIR_TRACE", "0").strip() == "1":
         from dms_executor.explain_repair import bind_facts
@@ -3813,9 +3847,12 @@ def _maybe_generative_ask_impl(
                 session_id=session_id,
                 ontology=onto,
                 attempts=loop_attempts,
+                # TOTAL-GUARD-01 (dms#531): the climb's SQL meets the class rule
+                # too; its reason climbs like any checker reason.
                 check=lambda sql: validate_compiled_sql(
                     sql, grantable=set(allowed), warehouse=lake, dialect=dialect
-                ),
+                )
+                or repeated_input_reason(sql, dialect),
                 submit=lambda sql, payload: _submit_validated(
                     sql,
                     question=q,
@@ -4578,6 +4615,20 @@ def _maybe_generative_ask_impl(
                 )
                 if blocked is not None:
                     return _stamp(blocked)
+            # TOTAL-GUARD-01 (dms#531): the statement passed every other check
+            # and is about to be served. An aggregate that can read one input
+            # value twice is the plausible wrong total; refuse it by name.
+            repeat_why = repeated_input_reason(sql, dialect)
+            if repeat_why:
+                return _stamp(
+                    _abstain(
+                        q,
+                        repeat_why,
+                        space_id=space_id,
+                        session_id=session_id,
+                        plan_source=source,
+                    )
+                )
             sql_route = _sql_route(payload if isinstance(payload, dict) else None)
             return _stamp(
                 _submit_validated(
@@ -4934,12 +4985,14 @@ def _climb_after_silent_verdict(
             session_id=session_id,
             ontology=ontology,
             attempts=attempts,
+            # TOTAL-GUARD-01 (dms#531): as on the generate ladder.
             check=lambda sql: validate_compiled_sql(
                 sql,
                 grantable=set(grantable),
                 warehouse=warehouse,
                 dialect=dialect,
-            ),
+            )
+            or repeated_input_reason(sql, dialect),
             submit=lambda sql, payload: _submit_validated(
                 sql,
                 question=question,
@@ -5014,7 +5067,11 @@ def maybe_generative_ask(
     turn_token = bind_turn(None)
     honour_tokens = _reset_honour_state()
     repair_token = None
+    judge_onto_token = None
     if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+        from dms_executor.qualifier_ai import bind_judge_ontology
+
+        judge_onto_token = bind_judge_ontology(None)
         asked = kwargs.get("question")
         if not isinstance(asked, str) and args:
             asked = args[0]
@@ -5040,6 +5097,10 @@ def maybe_generative_ask(
             from dms_executor.qualifier_ai import reset_qualifier_repair
 
             reset_qualifier_repair(repair_token)
+        if judge_onto_token is not None:
+            from dms_executor.qualifier_ai import reset_judge_ontology
+
+            reset_judge_ontology(judge_onto_token)
         _release_honour_state(honour_tokens)
         reset_session(schema_token)
         reset_turn(turn_token)

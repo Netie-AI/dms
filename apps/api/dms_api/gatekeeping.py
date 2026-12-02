@@ -32,6 +32,12 @@ Reads are a different question and keep their own posture: ``chat.ask`` may soft
 -fallback when the gate is unreachable, because refusing to answer a question is
 not the same risk as applying an unrecorded change. Pass ``mutation=False`` to
 say so explicitly at the call site.
+
+A read's gate call is not a policy check today. Cortex F5 holds no rule for any
+read task (``dms_rules_v1.yaml`` covers send_quote, schedule_pickup and
+send_outbound), so a read or an ask is an audited pass: the event records what
+was asked (GATE-CARRY-01) and nothing can refuse it, until founder decision F21
+says what F5 should refuse on a read.
 """
 
 from __future__ import annotations

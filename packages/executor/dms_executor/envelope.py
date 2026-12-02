@@ -248,6 +248,38 @@ def competing_category_scopes(
     return []
 
 
+_SQL_LANDING = "<sql source>"
+
+
+def _landing_files(labels: Any) -> dict[str, str]:
+    """Label -> the uploaded file it was landed from, or ``_SQL_LANDING``.
+
+    Read from the ingest registry. A label the registry does not know is left
+    out, so name shape still decides for it. An unreadable registry is ``{}``.
+    """
+    from dms_executor.lake_registry import ServingDeadlineExceeded, ServingWaitCancelled
+
+    try:
+        from dms_executor.bronze import lookup_ingest_watermarks
+
+        marks = lookup_ingest_watermarks()
+    except (ServingDeadlineExceeded, ServingWaitCancelled):
+        raise
+    except Exception:  # noqa: BLE001 - no registry: name shape decides
+        return {}
+    by_name = {str(k).lower(): v for k, v in marks.items()}
+    out: dict[str, str] = {}
+    for lab in labels:
+        rec = by_name.get(f"bronze.{_bare_label(lab).lower()}")
+        if not isinstance(rec, dict):
+            continue
+        if str(rec.get("source_kind") or "").lower() == "sql":
+            out[lab] = _SQL_LANDING
+        elif rec.get("source"):
+            out[lab] = str(rec["source"])
+    return out
+
+
 def _sheet_siblings(labels: list[str]) -> list[str]:
     """Labels that are different sheets of the same workbook, by name shape alone.
 
@@ -268,6 +300,14 @@ def _sheet_siblings(labels: list[str]) -> list[str]:
     Deliberately narrow. The caller still requires multiple ranking totals in the
     answer and that the ask did not pin the scope, so this widens *which* label
     shapes can conflict, not when a conflict demotes.
+
+    Name shape is the fallback, not the evidence. Where the ingest registry
+    knows a label, it decides: a table a database source landed
+    (``source_kind='sql'``, named ``bronze.main_<t>`` or ``bronze.public_<t>``)
+    is not a workbook sheet, and two labels from different uploaded files are
+    not sheets of one workbook. Without this, the shared schema prefix made
+    every confirmed two-table answer in a database Space a "scope conflict"
+    (F-TBD-76, dms#647).
     """
     parts: list[tuple[str, list[str]]] = []
     for lab in labels:
@@ -280,10 +320,15 @@ def _sheet_siblings(labels: list[str]) -> list[str]:
             parts.append((lab, toks))
     if len(parts) < 2:
         return []
+    landed = _landing_files(lab for lab, _ in parts)
+    parts = [(lab, toks) for lab, toks in parts if landed.get(lab) != _SQL_LANDING]
     out: list[str] = []
     for i in range(len(parts)):
         for j in range(i + 1, len(parts)):
             (lab_a, a), (lab_b, b) = parts[i], parts[j]
+            file_a, file_b = landed.get(lab_a), landed.get(lab_b)
+            if file_a and file_b and file_a != file_b:
+                continue  # two uploaded files are not one workbook's sheets
             n = 0
             while n < len(a) and n < len(b) and a[n] == b[n]:
                 n += 1

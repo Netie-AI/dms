@@ -27,6 +27,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from threading import Lock
 from typing import Any
+from uuid import UUID
 
 logger = logging.getLogger(__name__)
 
@@ -737,7 +738,7 @@ def _file_measure(
         pending,
         text="The measure was filed as a proposal. It is not an answer.",
         reason="measure_proposed",
-        extra=[f"proposal_version:{version}"] if version else [],
+        ids=[f"proposal_version:{UUID(str(version))}"] if version else [],
     )
 
 
@@ -746,7 +747,7 @@ def _note(
     *,
     text: str,
     reason: str,
-    extra: Sequence[str] = (),
+    ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     from datetime import UTC, datetime
 
@@ -762,7 +763,7 @@ def _note(
         values=[],
         rows=[],
         sql_used=None,
-        assumptions=[f"grant_askback:{reason}", "served:false", *extra],
+        assumptions=[f"grant_askback:{reason}", "served:false"],
         as_of=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         space_id=pending.get("space_id") if isinstance(pending.get("space_id"), str) else None,
         session_id=(
@@ -772,6 +773,9 @@ def _note(
         route="abstain",
         abstain_reason=reason,
     )
+    # Store ids go on after the envelope's PII scan: it reads the digit runs in
+    # a uuid as an account or phone number (about 1 uuid in 32) and rewrites them.
+    env["assumptions"] = [*env.get("assumptions", []), *ids]
     assert_envelope_valid(env)
     return env
 
@@ -815,8 +819,12 @@ def _chosen(pending: Mapping[str, Any], candidate: str | None) -> Mapping[str, A
 def _remember(row: dict[str, Any]) -> str:
     # Letters only: a digit run in a hex token is what the PII scan rewrites.
     from dms_core.ids import mint_id
+    from dms_core.request_owner import current_owner
 
     token = mint_id("gak")
+    # Bound to the request owner (dms#654): with SSO on, a token answers only
+    # the principal it was minted for. SSO off: owner None, a bearer token.
+    row["owner"] = current_owner()
     with _LOCK:
         if len(_PENDING) >= _CAP:
             _PENDING.pop(next(iter(_PENDING)), None)
@@ -825,9 +833,12 @@ def _remember(row: dict[str, Any]) -> str:
 
 
 def _peek(token: str) -> dict[str, Any]:
+    """The card. Another owner's card is unknown here and is not consumed."""
+    from dms_core.request_owner import owner_matches
+
     with _LOCK:
         found = _PENDING.get(str(token or ""))
-    if found is None:
+    if found is None or not owner_matches(found.get("owner")):
         raise KeyError(token)
     return found
 

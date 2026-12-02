@@ -24,14 +24,26 @@ is a column to sqlglot and ``SELECT * FROM t`` to DuckDB). For the serving
 dialect the statement is therefore also grant-checked on DuckDB's own parse
 (``json_serialize_sql``, parse only, nothing runs): every base table there
 goes through the same allow-list, and any other table reference refuses.
+
+GRANT-IDENT-01. A Unicode space, separator, format or control character
+(categories Zs, Zl, Zp, Cf, Cc) is where the two parsers part: sqlglot drops
+U+00A0 as whitespace, DuckDB keeps it in a name at the end of a statement and
+drops it elsewhere, and a live source engine keeps it. Such a character
+outside a string literal or a quoted identifier, or anywhere in a relation
+name either parser reads (U+0020 aside: every parser keeps it in a quoted
+name and the key compares it exactly), or in a grant token, is
+``sql_relation_unresolved``.
+String literals are values and stay untouched (rule 12).
 """
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import string
 import threading
+import unicodedata
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -76,6 +88,88 @@ def sqlglot_dialect(kind: str | None) -> str | None:
     return _dialect_name(kind)
 
 
+#: Unicode space separator, line and paragraph separator, format, control.
+_HIDDEN_CATEGORIES = frozenset({"Zs", "Zl", "Zp", "Cf", "Cc"})
+#: ASCII whitespace that separates tokens in every SQL dialect.
+_TOKEN_SPACE = " \t\n\r\x0b\x0c"
+
+
+def hidden_ident_char(name: str, *, space_ok: bool = False) -> str | None:
+    """The first character a relation name may not hold, or None.
+
+    Unicode categories Zs, Zl, Zp, Cf and Cc: a name with one reads as a
+    different relation to sqlglot, to DuckDB and to a source engine. Ingest
+    refuses such a table name with this, the ASCII space included. The grant
+    check passes ``space_ok``: every parser keeps U+0020 inside a quoted
+    name, and the key compares it exactly (``"zz "`` misses the grant
+    ``zz`` as ``ungranted``), so ``"hr data"`` keeps its old refusal.
+    """
+    for ch in str(name or ""):
+        if space_ok and ch == " ":
+            continue
+        if unicodedata.category(ch) in _HIDDEN_CATEGORIES:
+            return ch
+    return None
+
+
+def _hidden_in_code(text: str) -> bool:
+    """True when ``text`` holds a hidden character other than ASCII whitespace."""
+    return any(
+        ch not in _TOKEN_SPACE and unicodedata.category(ch) in _HIDDEN_CATEGORIES
+        for ch in text
+    )
+
+
+def _quoted_span(span: str, closers: str) -> bool:
+    """True when a literal or quoted-identifier token closes before its trailing space."""
+    body = span.rstrip(_TOKEN_SPACE)
+    return len(body) >= 2 and body[-1] in closers
+
+
+def hidden_outside_quotes(sql: str) -> bool:
+    """True when a hidden character sits outside every string literal and quoted name.
+
+    DuckDB's own tokenizer (``duckdb.tokenize``, the scanner its parser
+    uses; byte offsets) finds the tokens, so there is no second parser. A
+    string constant (``'...'``, ``E'...'``, ``$$...$$``) is a value: ZWJ and
+    ZWNJ in an Indic or Persian value stay legal. A quoted identifier is left
+    to the relation check, so a quoted column header with U+00A0 still
+    serves. Everything else (a bare name, a keyword gap, a comment beside
+    either) fails closed. No hidden character at all is the fast path.
+    """
+    if not _hidden_in_code(sql):
+        return False
+    import duckdb
+
+    try:
+        raw = sql.encode("utf-8")
+        tokens = duckdb.tokenize(sql)
+    except Exception:  # noqa: BLE001 - cannot place the character: refuse
+        return True
+    if not tokens:
+        return True
+    try:
+        if _hidden_in_code(raw[: tokens[0][0]].decode("utf-8")):
+            return True
+        for at, (start, kind) in enumerate(tokens):
+            end = tokens[at + 1][0] if at + 1 < len(tokens) else len(raw)
+            span = raw[start:end].decode("utf-8")
+            if not _hidden_in_code(span):
+                continue
+            if kind == duckdb.token_type.string_const and _quoted_span(span, "'$"):
+                continue
+            if (
+                kind == duckdb.token_type.identifier
+                and span.startswith('"')
+                and _quoted_span(span, '"')
+            ):
+                continue
+            return True
+    except (UnicodeDecodeError, TypeError, ValueError):
+        return True
+    return False
+
+
 def normalize_relation(name: str, *, dialect: str | None) -> str | None:
     """Canonical relation key for ``dialect``, or None if it cannot be settled.
 
@@ -89,13 +183,26 @@ def normalize_relation(name: str, *, dialect: str | None) -> str | None:
     if found is None:
         return None
     dialect_name, engine = found
-    text = str(name or "").strip()
+    text = _grant_token(name)
     if not text:
         return None
     table = _parsed_table(text, dialect_name, engine)
     if table is None:
         return None
     return _table_key(table, dialect_name, engine)
+
+
+def _grant_token(raw: object) -> str | None:
+    """A grant or relation token with ASCII whitespace trimmed, or None.
+
+    ``str.strip`` also drops U+00A0 and U+3000, so a grant ``zz<U+00A0>``
+    used to key the different table ``zz``. A token that still holds a
+    hidden character names no table the allow-list can settle.
+    """
+    text = str(raw or "").strip(_TOKEN_SPACE)
+    if not text or hidden_ident_char(text, space_ok=True):
+        return None
+    return text
 
 
 def serve_gap(
@@ -137,9 +244,15 @@ def serve_gap(
     Last, for the serving dialect, DuckDB's own parse of the same text
     (``_duckdb_gap``): one statement, and every base table it reads passes
     the same allow-list. That is where sqlglot and DuckDB disagree.
+
+    First of all, a hidden character (``hidden_ident_char``) outside a
+    string literal or a quoted identifier is ``sql_relation_unresolved``:
+    sqlglot reads ``zz<U+00A0>`` as ``zz`` and the engine may not.
     """
     if _engine(dialect) is None:
         return "sql_dialect_unknown"
+    if hidden_outside_quotes(sql or ""):
+        return "sql_relation_unresolved"
     trees = _trees(sql, dialect)
     if trees is None:
         return "ungranted:unparsed"
@@ -196,7 +309,7 @@ def relation_gap(name: str, *, grantable: set[str], dialect: str | None) -> str 
     key = _grant_relation_key(name, dialect=dialect)
     if not key:
         return "sql_relation_unresolved"
-    if key in _grant_keys(set(grantable), dialect):
+    if key in _grant_keys(grantable, dialect):
         return None
     return "sql_relation_not_granted"
 
@@ -458,7 +571,7 @@ def _grant_relation_key(name: str, *, dialect: str | None) -> str | None:
     if found is None:
         return None
     dialect_name, engine = found
-    text = str(name or "").strip()
+    text = _grant_token(name)
     if not text:
         return None
     table = _parsed_table(text, dialect_name, engine)
@@ -484,17 +597,29 @@ def _grant_relation_key(name: str, *, dialect: str | None) -> str | None:
     return _relation_key(names)
 
 
-def _grant_keys(grantable: set[str], dialect: str | None) -> set[str]:
-    """Exact keys. A dotted token is also the one-identifier table name."""
+def _grant_keys(grantable: set[str] | frozenset[str], dialect: str | None) -> frozenset[str]:
+    """Exact keys. A dotted token is also the one-identifier table name.
+
+    SCHEMA-SCALE-01 (#755): computed once per exact grant set and dialect.
+    ``relation_gap`` runs once per table in a schema context, and re-parsing
+    every grant for every table made one ask O(tables x grants): 746 s at
+    301 tables. The memo key is the whole grant set, so no Space reads keys
+    another grant set built.
+    """
+    return _grant_keys_for(frozenset(str(g) for g in grantable), dialect)
+
+
+@functools.lru_cache(maxsize=64)
+def _grant_keys_for(grantable: frozenset[str], dialect: str | None) -> frozenset[str]:
     keys: set[str] = set()
     found = _engine(dialect)
     if found is None:
-        return keys
+        return frozenset()
     _dialect_name, engine = found
     quote = str(engine.IDENTIFIER_START or '"')
     end = str(engine.IDENTIFIER_END or quote)
     for raw in grantable:
-        token = str(raw).strip()
+        token = _grant_token(raw) or ""
         if not token or _slash_path(token):
             continue
         key = _grant_relation_key(token, dialect=dialect)
@@ -508,7 +633,7 @@ def _grant_keys(grantable: set[str], dialect: str | None) -> set[str]:
             quoted = _grant_relation_key(f"{quote}{one}{end}", dialect=dialect)
             if quoted:
                 keys.add(quoted)
-    return keys
+    return frozenset(keys)
 
 
 def _file_reader_types() -> tuple[type, ...]:
@@ -726,6 +851,7 @@ def _allow(
     qualified_miss = False
     unsettled = False
     bad_ident = False
+    hidden = False
     generator = False
     closed = False
     unclassified = False
@@ -779,6 +905,11 @@ def _allow(
         ]
         if any(not isinstance(node, exp.Identifier) for node in nodes):
             unsettled = True
+            continue
+        # GRANT-IDENT-01: a hidden character in a part, quoted or not, is a
+        # name the engine may read as another relation. Before any key.
+        if any(hidden_ident_char(str(node.name or ""), space_ok=True) for node in nodes):
+            hidden = True
             continue
         names: list[str] = []
         broken = False
@@ -841,6 +972,8 @@ def _allow(
     # An unclassified function beside a grant is the same refusal. Alone,
     # with no granted base table, it is bare ungranted (the name is an
     # argument, not a relation the parser proved).
+    if hidden:
+        return "sql_relation_unresolved"
     if bad_ident or generator or closed:
         return "sql_relation_not_granted"
     if unclassified and saw_granted:
@@ -1021,6 +1154,9 @@ def _duckdb_gap(
         return "sql_relation_not_granted"
     if not reads:
         return "ungranted"
+    # GRANT-IDENT-01: the name DuckDB itself resolved, every part.
+    if any(hidden_ident_char(part, space_ok=True) for parts in reads for part in parts):
+        return "sql_relation_unresolved"
     cited = ", ".join(".".join(_quote_part(part) for part in parts) for parts in reads)
     trees = _trees(f"SELECT 1 FROM {cited}", dialect)
     if trees is None or len(trees) != 1:
@@ -1240,7 +1376,7 @@ def _grant_rows(
     dialect_name, engine = found
     rows: set[tuple[str, str]] = set()
     for raw in grantable:
-        token = str(raw).strip()
+        token = _grant_token(raw) or ""
         if not token:
             continue
         table = _parsed_table(token, dialect_name, engine)

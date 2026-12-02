@@ -274,7 +274,7 @@ class OpenVaultOntologyClient:
         self.failure_fields.append(fields)
         if fields:
             self.invalid_fields = list(fields)
-        sticky = code in _FATAL
+        sticky = code in _FATAL or code.startswith("egress_denied:")
         if resilient_enabled() and code in _RETRYABLE:
             sticky = False
         if sticky:
@@ -419,12 +419,21 @@ def default_transport(url: str, headers: dict[str, str], body: dict[str, Any]) -
     from dms_core.ov_chat import (
         CODE_DEADLINE,
         CODE_UNREADABLE,
+        Egress,
+        EgressDenied,
         OvBusy,
         OvCallError,
+        Sends,
         post_chat,
         reply_content,
     )
 
+    # EGRESS-GATE-01: the ontology steps send the granted schema, sample values
+    # (masked by sample_guard where it binds) and, for onto_gap, the question.
+    egress = Egress(
+        role=str(body.get("role") or ROLE_ALIAS),
+        sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES}),
+    )
     resilient = resilient_enabled()
     deadline = _DEADLINE.get() if resilient else None
     if deadline is not None and deadline - time.monotonic() <= 0:
@@ -433,11 +442,14 @@ def default_transport(url: str, headers: dict[str, str], body: dict[str, Any]) -
         data = post_chat(
             body,
             upstream_s=UPSTREAM_S,
+            egress=egress,
             deadline=deadline,
             url=url,
             extra_headers=headers,
             auth=False,
         )
+    except EgressDenied as exc:
+        raise AoLlmError(exc.code) from None
     except OvBusy as exc:
         raise AoLlmError(REFUSE_BUSY, retry_after=exc.retry_after_s) from None
     except OvCallError as exc:

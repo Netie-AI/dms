@@ -312,6 +312,7 @@ from dms_executor.space_ontology import (
 from dms_executor.sql_currency import tables_read as tables_read_by_sql
 from dms_executor.sql_currency import tables_read_checked as tables_read_checked_by_sql
 from dms_executor.sql_loop import apply_sql_credit, extract_dialect
+from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
 from dms_executor.verified_queries import (
     list_verified_queries,
@@ -2096,6 +2097,17 @@ class Executor:
                 )
                 self._store_turn(session_id, space_id, env)
                 return env
+        if sql_used and not getattr(resp, "abstained", False):
+            # TOTAL-GUARD-01 (dms#531): the contract ask's SQL meets the same
+            # class rule as generated SQL, last, so only a would-be serve is
+            # refused.
+            repeat_why = repeated_input_reason(sql_used, self.dialect or SERVING_DIALECT)
+            if repeat_why:
+                env = path_miss_envelope(
+                    question, repeat_why, space_id=space_id, session_id=session_id
+                )
+                self._store_turn(session_id, space_id, env)
+                return env
         # DMS_AI_FIRST still ran the contract grant check above. An ungranted,
         # hostile, numeric, or unverified-join SQL stayed a direct abstain.
         # A SQL that would have been served is not the answer.
@@ -2181,6 +2193,12 @@ class Executor:
 
         return peek_pending(token)
 
+    def clarify_pending(self, clarify_id: str) -> dict[str, Any] | None:
+        """A copy of the stored clarify card, for the pick route's gate. A read only."""
+        from dms_executor.clarify import peek_clarify
+
+        return peek_clarify(clarify_id)
+
     def clarify_pick(
         self,
         clarify_id: str,
@@ -2235,10 +2253,14 @@ class Executor:
             ask=_ask,
         )
         if picked.reading is not None:
-            return self._run_specific_reading(
+            from dms_executor.pick_memory import record_pick
+
+            ran = self._run_specific_reading(
                 picked.reading,
                 answer_text="The reading you picked ran.",
             )
+            record_pick(picked.reading, ran, dialect=self.dialect or SERVING_DIALECT)
+            return ran
         if picked.ran is not None:
             return picked.ran
         if picked.envelope is not None:
@@ -2765,6 +2787,11 @@ class Executor:
         )
         if gap or why:
             return abstain(gap or why or "ungranted")
+        # TOTAL-GUARD-01 (dms#531): a Yes is not a proof either. Held SQL meets
+        # the same class rule as generated SQL before it runs.
+        repeat_why = repeated_input_reason(sql, self.dialect or SERVING_DIALECT)
+        if repeat_why:
+            return abstain(repeat_why)
         warehouse = self._warehouse
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")

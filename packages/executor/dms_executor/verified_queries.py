@@ -40,7 +40,12 @@ import duckdb
 
 from dms_executor.demo_ask import normalize_ask_question
 from dms_executor.demo_grants import canonical_space_id
-from dms_executor.demo_warehouse import DEMO_TABLES, ensure_demo_warehouse, warehouse_path
+from dms_executor.demo_warehouse import (
+    DEMO_TABLES,
+    SERVING_DIALECT,
+    ensure_demo_warehouse,
+    warehouse_path,
+)
 from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
 from dms_executor.grant_struct import serve_gap
 from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
@@ -50,6 +55,7 @@ from dms_executor.skills_quarantine import (
     filter_retrieved_rows,
     reject_scored_write,
 )
+from dms_executor.total_guard import repeated_input_reason
 
 #: Leading underscore keeps this out of list_bronze_tables / Library tree.
 _TABLE = "main._verified_queries"
@@ -72,8 +78,15 @@ _FEEDBACK_PROVENANCE = frozenset(
 )
 # Filed from a grant ask-back. A proposal, never an answer to replay.
 PROVENANCE_GRANT_PROPOSAL = "grant_askback_proposed"
+# LEARN-PICKS-01: a reading the user picked. Context only, never replayed.
+PROVENANCE_PICK = "pick_confirmed"
 _NOT_REPLAYED = frozenset(
-    {PROVENANCE_STEWARD_ADJUSTED, PROVENANCE_CREATE_ACCEPT, PROVENANCE_GRANT_PROPOSAL}
+    {
+        PROVENANCE_STEWARD_ADJUSTED,
+        PROVENANCE_CREATE_ACCEPT,
+        PROVENANCE_GRANT_PROPOSAL,
+        PROVENANCE_PICK,
+    }
     | _FEEDBACK_PROVENANCE
 )
 # ponytail: fixed preview size. Upgrade: the ask page size, still read-only.
@@ -531,9 +544,14 @@ def _rank_examples(
 ) -> list[dict[str, Any]]:
     if not rows:
         return []
+    from dms_executor.pick_memory import masked_stored_text, skeleton_enabled
+
+    docs = [str(row.get("question") or "") for row in rows]
+    if skeleton_enabled():
+        docs = [masked_stored_text(doc, str(row.get("sql") or "")) for doc, row in zip(docs, rows)]
     ranked = rank_texts(
         question,
-        [str(row.get("question") or "") for row in rows],
+        docs,
         embedder,
         limit=_EXAMPLE_LIMIT,
         floor=0.0,
@@ -554,6 +572,11 @@ def _example_ok(row: dict[str, Any], allowed: set[str], dialect: str | None) -> 
     # A grant proposal is not a few-shot. Steward edits stay examples.
     if row.get("provenance") == PROVENANCE_GRANT_PROPOSAL:
         return False
+    if row.get("provenance") == PROVENANCE_PICK:
+        from dms_executor.pick_memory import pick_memory_enabled
+
+        if not pick_memory_enabled():
+            return False
     sql_text = str(row.get("sql") or "")
     if _sql_outside_space(sql_text, allowed):
         return False
@@ -629,6 +652,7 @@ def retrieve_verified_examples(
         )
         if feedback_only:
             rows = [row for row in rows if row.get("provenance") in _FEEDBACK_PROVENANCE]
+        rows = _pick_rows_kept(rows)
     except Exception as exc:
         from dms_executor.lake_registry import SERVING_ERRORS
 
@@ -882,6 +906,62 @@ def save_proposed_example(
     )
 
 
+def _pick_rows_kept(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Pick rows pass the #716 eval exclusion even with DMS_FEEDBACK_LEARN off."""
+    picks = [row for row in rows if row.get("provenance") == PROVENANCE_PICK]
+    if not picks:
+        return rows
+    from dms_executor.pick_memory import eval_kept
+
+    kept = {id(row) for row in eval_kept(picks)}
+    return [row for row in rows if row.get("provenance") != PROVENANCE_PICK or id(row) in kept]
+
+
+def save_pick_example(
+    *,
+    question: str,
+    sql: str,
+    space_id: str,
+    warehouse: Path | None,
+    dialect: str | None,
+) -> dict[str, Any] | None:
+    """Store a picked reading that ran. The pick's SQL already passed the gate.
+
+    Stored like a proposal, so a steward's row for the same question is kept.
+    """
+    if any(
+        row.get("sql") == (sql or "").strip()
+        for row in pick_rows(question, space_id=space_id, warehouse=warehouse)
+    ):
+        return None
+    return _save_example(
+        question=question,
+        sql=sql,
+        space_id=space_id,
+        warehouse=warehouse,
+        grantable=set(),
+        dialect=dialect,
+        provenance=PROVENANCE_PICK,
+        actor="pick-memory",
+        proposal=True,
+    )
+
+
+def pick_rows(question: str, *, space_id: str, warehouse: Path | None) -> list[dict[str, Any]]:
+    """The Space's live pick rows for this question, after both exclusions."""
+    db = warehouse or warehouse_path()
+    rows = [
+        row
+        for row in _rows_for_space(db, scope_key(space_id))
+        if row.get("provenance") == PROVENANCE_PICK
+        and not row.get("revoked_at")
+        and _hit(question, row)
+    ]
+    from dms_executor.pick_memory import eval_kept
+
+    return eval_kept(rows)
+
+
 def _hit(question: str, row: dict[str, Any]) -> bool:
     qn = normalize_verified_question(question)
     if not qn:
@@ -1000,6 +1080,77 @@ def envelope_from_verified_submit(
     return env
 
 
+def replay_join_reason(
+    sql_text: str,
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str] | None,
+) -> str | None:
+    """Rule 16 on a replayed statement: the generate door's ontology and join rule.
+
+    The Space ontology resolves as ``live_ask`` resolves it for the generate
+    door (the stored Space ontology, or ``Ontology.from_store`` under
+    ``use_ask_space`` with ``DMS_ONTO_FROM_DATA``, one view laid over the
+    derived base with ``DMS_ONTO_ONE_VIEW``), is measured on the lake now by
+    ``load_verified_ontology``, and ``space_ontology.unverified_join_reason``
+    decides. No ontology is zero verified links: one table passes, a join
+    refuses ``unverified_join:no_ontology``. A demo Space with no data ontology
+    is not gated, as on the generate door (F2). A store or lake that cannot be
+    read proves no join: ``unverified_join:check_unavailable``.
+    """
+    from dms_core.control_plane.onto_data import use_ask_space
+
+    from dms_executor.demo_grants import is_demo_space
+    from dms_executor.generative_ask import (
+        cached_verify_violations,
+        join_check_unavailable,
+        load_verified_ontology,
+    )
+    from dms_executor.ontology import (
+        Ontology,
+        onto_from_data_enabled,
+        onto_one_view_enabled,
+    )
+    from dms_executor.space_ontology import (
+        REASON_UNVERIFIED_JOIN,
+        load_space_ontology,
+        relation_columns,
+        unverified_join_reason,
+    )
+
+    lake = Path(warehouse) if warehouse is not None else warehouse_path()
+    unavailable = f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
+    try:
+        allowed = sorted(grantable if grantable is not None else _grantable(space_id, lake))
+        with use_ask_space(space_id):
+            one_view = onto_from_data_enabled() and onto_one_view_enabled()
+            data_onto = Ontology.from_store() if onto_from_data_enabled() and not one_view else None
+            space_onto = None
+            if data_onto is None and not is_demo_space(space_id):
+                space_onto = load_space_ontology(space_id)
+            if one_view:
+                data_onto = Ontology.from_store(base=space_onto)
+        onto = data_onto if data_onto is not None else space_onto
+        if onto is None:
+            if is_demo_space(space_id):
+                return None
+            empty = Ontology()
+            cols = relation_columns(empty, lake, allowed)
+            refused = unverified_join_reason(sql_text, empty, [], columns_of=cols)
+            return f"{REASON_UNVERIFIED_JOIN}:no_ontology" if refused else None
+        measured = load_verified_ontology(lake, onto)
+        if measured is None:
+            return unavailable
+        violations = cached_verify_violations(measured)
+        if violations is None:
+            return unavailable
+        cols = relation_columns(measured, lake, allowed)
+        return unverified_join_reason(sql_text, measured, violations, columns_of=cols)
+    except Exception as exc:  # noqa: BLE001 - a check that cannot finish proves no join
+        return join_check_unavailable(exc)
+
+
 def maybe_verified_ask(
     question: str,
     *,
@@ -1031,8 +1182,23 @@ def maybe_verified_ask(
     )
     if hit is None:
         return None
+    # TOTAL-GUARD-01 (dms#531): a registered statement is not a proof. One that
+    # lets an aggregate read an input twice is no hit; the question takes the
+    # normal ladder, where the same rule decides again.
+    if repeated_input_reason(hit["sql"], dialect or SERVING_DIALECT):
+        return None
     if submit is None or ledger_append is None:
         return None
+    # Rule 16 (salvage 2026-12-02 row 2b): a stored statement is not a verified
+    # link either. The join rule the generate door runs decides again at every
+    # replay, so a link revoked or never declared cannot serve L0.
+    join_why = replay_join_reason(
+        hit["sql"], space_id=space_id, warehouse=warehouse, grantable=grantable
+    )
+    if join_why:
+        from dms_executor.generative_ask import path_miss_envelope
+
+        return path_miss_envelope(question, join_why, space_id=space_id, session_id=session_id)
     result = submit(hit["sql"])
     ok = getattr(result, "ok", None)
     if ok is False:
