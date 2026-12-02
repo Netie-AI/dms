@@ -17,6 +17,7 @@ from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any, TypeVar
 
+from dms_core.ov_chat import JSON_REPLY_BUDGET, output_budget
 from pydantic import BaseModel, ValidationError
 
 from dms_executor.qualifier_ai import (
@@ -92,7 +93,8 @@ def structured_call(
     )
     fn = transport if transport is not None else _TRANSPORT.get()
     try:
-        payload = fn(body) if fn is not None else default_transport(body)
+        with output_budget(JSON_REPLY_BUDGET):
+            payload = fn(body) if fn is not None else default_transport(body)
     except QualifierCallError as exc:
         raise LoopCallError(exc.code) from None
     except Exception:  # noqa: BLE001 -- any transport failure falls through

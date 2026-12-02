@@ -11,16 +11,22 @@ tokens, and a reasoning model spends most of those before the reply.
 The provider below does what that path does: it stops at the body's
 ``max_tokens``, or 1024 when none is named, after hidden reasoning. Asserted
 on ``POST /v1/chat/ask`` (rules 10/10a).
+
+F-TBD-89: the budget is now bound with ``dms_core.ov_chat.output_budget``
+around the judge's transport, and ``post_chat`` sends it. The provider below
+reads it from there, as OpenVault would receive it.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 import test_judge_parse_01 as jp
+from dms_core.ov_chat import current_output_budget
 from dms_executor import qualifier_ai
 
 #: OpenVault's reservation when the body names none (ratelimit.DEFAULT_MAX_OUTPUT_TOKENS).
@@ -49,7 +55,8 @@ LONG_HONORED = {
 def _provider(bodies: list[dict[str, Any]]) -> Any:
     def reply() -> dict[str, Any]:
         body = bodies[-1]
-        budget = int(body.get("max_tokens") or OV_DEFAULT_MAX_TOKENS)
+        # What post_chat sends: the body's own max_tokens, else the bound budget.
+        budget = int(body.get("max_tokens") or current_output_budget() or OV_DEFAULT_MAX_TOKENS)
         visible = max(0, budget - REASONING_TOKENS) * CHARS_PER_TOKEN
         text = json.dumps(LONG_HONORED)
         if len(text) > visible:
@@ -85,7 +92,8 @@ def test_the_judge_body_names_its_output_budget(
     bodies = _record_bodies(monkeypatch)
     env, db, executed = jp._ask(monkeypatch, tmp_path, _provider(bodies))
     assert bodies, "the judge was not asked"
-    assert bodies[-1]["max_tokens"] == qualifier_ai.JUDGE_MAX_TOKENS
+    # F-TBD-89: the budget rides on output_budget, not on the body.
+    assert "max_tokens" not in bodies[-1]
     # The whole verdict came back, so the answer is served: rows and text.
     assert env["abstained"] is False, (env.get("abstain_reason"), env.get("text"))
     expected = jp._count(db)
@@ -105,11 +113,11 @@ def test_without_a_named_budget_the_cut_verdict_serves_nothing(
 
     def unbudgeted(**kwargs: Any) -> dict[str, Any]:
         body = real(**kwargs)
-        body.pop("max_tokens", None)
         bodies[-1] = body
         return body
 
     monkeypatch.setattr(qualifier_ai, "request_body", unbudgeted)
+    monkeypatch.setattr(qualifier_ai, "output_budget", lambda _n: contextlib.nullcontext())
     bodies.append({})
     env, _db, executed = jp._ask(monkeypatch, tmp_path, _provider(bodies))
     assert env["abstained"] is True
