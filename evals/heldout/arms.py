@@ -153,7 +153,12 @@ def _content(payload: Any) -> str:
 
 
 def cost_of(payload: Any) -> float | None:
-    """A usage cost the provider already sent. Missing stays unknown."""
+    """OpenVault ``est_cost_usd`` when present, otherwise a usage cost. Missing stays unknown."""
+    from evals.heldout.cost import est_cost_usd
+
+    stamped = est_cost_usd(payload)
+    if stamped is not None:
+        return stamped
     if not isinstance(payload, dict):
         return None
     usage = payload.get("usage")
