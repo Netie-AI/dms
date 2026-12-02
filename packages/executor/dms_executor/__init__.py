@@ -435,6 +435,8 @@ def _insights_compute_seam(
         "route_hint",
         "floor_timeout_s",
         "floor_cache",
+        "sql_vote_system",
+        "sql_vote_messages",
     }
     if isinstance(ontology, dict) and (
         _hidden.intersection(ontology) or VERIFIED_EXAMPLES_FIELD in ontology

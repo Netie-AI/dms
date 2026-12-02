@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
+
+- **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
+- AI floor catalog (`ai_floor._catalog`): role + schema + ontology + tools is the first user content part, marked ephemeral. Examples, question, and tool_result follow. The hidden `floor_cache` key is gone. `sql_vote_messages` is stripped before the Insights POST (InsightsAskIn has no parts or system field). Sell-profile `ov_messages` sends those parts through the existing `ov_chat.post_chat`. A catalog without parts keeps today's two-string body.
+- Tests: `tests/test_floor_cache_layout_01.py`. Bake-off `evals/heldout` is not on main (#834); shop pack is under the 512-token minimum. Live OpenVault two-call check is OpenVault PR 1, not this repo. Not PASS.
+
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices

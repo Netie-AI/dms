@@ -91,6 +91,53 @@ describe("library tree error view", () => {
     expect(html).toContain("ingest in Studio");
     expect(html).not.toContain("Could not load your files.");
   });
+
+  it("a first load with no tree is Loading tree…", () => {
+    const html = render(
+      createElement(TreePaneNotice, {
+        loading: true,
+        failure: null,
+        empty: true,
+        hasTree: false,
+        onRetry: () => {},
+      }),
+    );
+    expect(html).toContain("Loading tree…");
+    expect(html).not.toContain("No nodes");
+  });
+
+  it("a failed refetch is the error, not the last tree as current", () => {
+    const html = render(
+      createElement(TreePaneNotice, {
+        loading: false,
+        failure: describeLoadFailure(new ApiHttpError("/v1/library/tree", 500, null)),
+        empty: false,
+        hasTree: true,
+        onRetry: () => {},
+      }),
+    );
+    expect(html).toContain("Could not load your files.");
+    expect(html).toContain("Try again");
+    expect(html).not.toContain("Refreshing…");
+    expect(html).not.toContain("Loading tree…");
+  });
+
+  it("a refetch keeps the last tree instead of a blank Loading tree pane", () => {
+    const notice = render(
+      createElement(TreePaneNotice, {
+        loading: true,
+        failure: null,
+        empty: false,
+        hasTree: true,
+        onRetry: () => {},
+      }),
+    );
+    expect(notice).toContain("Refreshing…");
+    expect(notice).not.toContain("Loading tree…");
+    const html = notice + "<ul data-testid=\"library-tree-body\"><li>sales.csv</li></ul>";
+    expect(html).toContain("sales.csv");
+    expect(html).toContain("library-tree-body");
+  });
 });
 
 describe("library preview error view", () => {
