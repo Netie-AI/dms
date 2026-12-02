@@ -1251,13 +1251,20 @@ class _JoinRule:
     reference that is not a join passes too: a scalar subquery, a one-row
     constant beside the table, or ``WITH RECURSIVE`` that never names itself.
     A set operation on that one table is not served: the caller shows the SQL
-    and asks back. A join does not take the shortcut. A CTE joined to itself,
+    and asks back.     A join does not take the shortcut. A CTE joined to itself,
     a second multi-row FROM item, a CTE that names itself, or a scalar total
     multiplied by ``COUNT(*)`` takes the same checks as any other join. SQL
     reading two or more base tables must be ONE flat SELECT over base tables:
 
-    * no set operation, no CTE, no subquery outside the top-level WHERE
-      conjuncts; a derived table in FROM only as one of two shapes over ONE
+    * no set operation and no CTE, except a single-use CTE whose body is
+      already an allowed derived table (``SELECT * FROM t`` or
+      ``SELECT k, AGG GROUP BY k`` with no filter). That CTE is rewritten to
+      the subquery before this check. A use counts only as an unqualified
+      name: ``bronze.t`` is the physical table, not a CTE named ``t``. A CTE
+      used twice, a filter, a window, or a join inside stays and refuses
+      ``cte_over_join``. No subquery
+      outside the top-level WHERE conjuncts; a derived table in FROM only as
+      one of two shapes over ONE
       base table with no filter, join, DISTINCT, LIMIT or sample inside:
       ``SELECT *[, per-row extras]`` (read as that table), or ``SELECT k...,
       AGG(...) GROUP BY k...`` (one row per ``k``: joined on exactly ``k`` it
@@ -1711,6 +1718,106 @@ def _ancestors(node: exp.Expression) -> list[exp.Expression]:
     return out
 
 
+def _cte_name(cte: exp.Expression) -> str:
+    return str(cte.alias_or_name or "").lower()
+
+
+def _unqualified_cte_ref(table: exp.Table, names: set[str]) -> bool:
+    """True when ``table`` is a CTE use, not ``schema.table`` sharing that name.
+
+    sqlglot ``Table.name`` for ``bronze.public_schools`` is ``public_schools``.
+    A qualified name is the physical table. Only an unqualified name can be
+    the CTE, so a CTE that shadows a table cannot be counted as that table.
+    """
+    if table.args.get("db") or table.args.get("catalog"):
+        return False
+    return table.name.lower() in names
+
+
+def _under_cte_body(node: exp.Expression, ctes: Sequence[exp.Expression]) -> bool:
+    bodies = {id(cte.this) for cte in ctes}
+    parent: exp.Expression | None = node
+    while parent is not None:
+        if id(parent) in bodies:
+            return True
+        parent = parent.parent
+    return False
+
+
+def _safe_cte_body(body: exp.Expression, earlier: set[str]) -> bool:
+    """True when ``body`` is a derived shape ``_derived_shape`` already allows."""
+    if not isinstance(body, exp.Select) or body.find(*_SET_OPS):
+        return False
+    if {k for k, v in body.args.items() if v} - {"expressions", "from", "group"}:
+        return False
+    source = body.args.get("from")
+    table = source.this if source is not None else None
+    if (
+        not isinstance(table, exp.Table)
+        or not isinstance(table.this, exp.Identifier)
+        or table.name.lower() in earlier
+        or {k for k, v in table.args.items() if v} - _TABLE_ARGS
+    ):
+        return False
+    if "group" not in {k for k, v in body.args.items() if v}:
+        exprs = list(body.expressions)
+        star = len(exprs) == 1 and isinstance(exprs[0], exp.Star)
+        return star and not any(exprs[0].args.values())
+    group = body.args["group"]
+    if {k for k, v in group.args.items() if v} != {"expressions"}:
+        return False
+    return bool(group.expressions) and all(isinstance(g, exp.Column) for g in group.expressions)
+
+
+def _inline_allowed_cte(root: exp.Expression) -> exp.Expression:
+    """Turn a single-use allowed CTE into the subquery the allowlist already reads.
+
+    Anything else is returned unchanged, so ``check`` still refuses
+    ``cte_over_join``. A CTE joined to itself is two uses and is not rewritten.
+    A qualified table is never a use of a CTE with the same short name.
+    """
+    with_ = root.args.get("with")
+    recursive = isinstance(with_, exp.With) and with_.args.get("recursive")
+    if not isinstance(root, exp.Select) or not isinstance(with_, exp.With) or recursive:
+        return root
+    ctes = [c for c in (with_.expressions or []) if isinstance(c, exp.CTE)]
+    if not ctes or len(ctes) != len(list(with_.expressions or [])):
+        return root
+    earlier: set[str] = set()
+    for cte in ctes:
+        name = _cte_name(cte)
+        if not name or name in earlier or not _safe_cte_body(cte.this, earlier):
+            return root
+        earlier.add(name)
+    uses = {name: 0 for name in earlier}
+    for table in root.find_all(exp.Table):
+        if _under_cte_body(table, ctes):
+            continue
+        if _unqualified_cte_ref(table, set(uses)):
+            uses[table.name.lower()] += 1
+    if any(n != 1 for n in uses.values()):
+        return root
+    copied = root.copy()
+    with_copy = copied.args["with"]
+    ctes_copy = list(with_copy.expressions)
+    for cte in ctes_copy:
+        name = _cte_name(cte)
+        for table in list(copied.find_all(exp.Table)):
+            if _under_cte_body(table, ctes_copy):
+                continue
+            if not _unqualified_cte_ref(table, {name}):
+                continue
+            table.replace(
+                exp.Subquery(
+                    this=cte.this.copy(),
+                    alias=exp.TableAlias(this=exp.to_identifier(table.alias_or_name or name)),
+                )
+            )
+            break
+    copied.set("with", None)
+    return copied
+
+
 def unverified_join_reason(
     sql: str,
     onto: Ontology,
@@ -1735,7 +1842,7 @@ def unverified_join_reason(
             return f"{REASON_UNVERIFIED_JOIN}:parse"
     if len(roots) != 1:
         return f"{REASON_UNVERIFIED_JOIN}:statements"
-    root = roots[0]
+    root = _inline_allowed_cte(roots[0])
     try:
         scopes = traverse_scope(root)
     except Exception:  # noqa: BLE001
