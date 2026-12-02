@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - AUD-02 / AUD-03: eval leak gate and result provenance
+
+- **Why.** The 52 pack is memorised in runtime code. An accuracy number with no recorded run cannot be checked.
+- **What.** `scripts/verify/eval_leak_gate.py` fails on a new eval question, gold SQL, or answer in runtime code (normalised text, or word 4-gram overlap at or above 0.8), and on any growth of the phrase-match allowlist. Today's hits are the allowlist, which only shrinks. The 52 pack manifest is `leaked: true`, so it is not an accuracy number. `scripts/verify/record_result.py` writes a run's raw output, manifest, and SHA256SUMS. `scripts/verify/report_citation_gate.py` fails when `docs/reports` cites a number without that manifest hash. The citation baseline only shrinks.
+- **Tests.** Planted exact, fuzzy, and low-overlap fixtures. `tests/test_eval_leak_gate.py`, `tests/test_record_result.py`. No serving flag.
+
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices
