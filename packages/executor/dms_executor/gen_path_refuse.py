@@ -65,6 +65,8 @@ GAP_REASONS = frozenset(
         "warehouse_missing",
         # TOTAL-GUARD-01 (dms#531): an aggregate that can read one value twice.
         "repeated_input",
+        # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a string filter that matches no row.
+        "value_not_found",
     }
 )
 
@@ -99,6 +101,10 @@ def customer_abstain_text(reason: str) -> str:
     if gap.startswith("currency_mismatch:"):
         body = gap.split(":", 1)[1].strip()
         return body if body else _GENERIC_ABSTAIN
+    if gap.startswith("value_not_found:"):
+        # F-TBD-110: the sentence names the column and its stored values.
+        body = gap.split(":", 1)[1].strip()
+        return f"{body} (gap: value_not_found)" if body else _GENERIC_ABSTAIN
     head = gap_reason_name(gap)
     if head is None:
         return _GENERIC_ABSTAIN
