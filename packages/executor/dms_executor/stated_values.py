@@ -605,6 +605,58 @@ def dropped_stated_value_reason(
 
 #: The reason head. Its body is the customer sentence (``gen_path_refuse``).
 REASON_VALUE_NOT_FOUND = "value_not_found"
+#: VALUE-VARIANT-SPLIT-01 (F-TBD-116, dms#893): the filter selects some spellings of a
+#: stored value but not the others (``'MY'`` beside ``'MY '`` and ``'my'``).
+REASON_VALUE_SPLIT = "value_split"
+
+#: Runs of space, ``_`` or ``-`` with a letter or digit on both sides.
+_FOLD_SEP = re.compile(r"(?<=[^\W_])[ _-]+(?=[^\W_])")
+
+
+def fold_key(value: str) -> str:
+    """The spelling key F-TBD-115 and F-TBD-116 share: lower case, outer whitespace
+    trimmed, inner runs of space, ``_`` or ``-`` between two letters or digits removed.
+
+    ``IN_TRANSIT`` and ``In Transit`` are ``intransit``; ``MY `` and ``my`` are ``my``;
+    ``A-`` stays ``a-`` (not ``a``), ``B+`` stays ``b+`` and ``-5`` stays ``-5``.
+    """
+    return _FOLD_SEP.sub("", str(value).strip().lower())
+
+
+#: Columns wider than this are not indexed for spellings (not checked, as today).
+_SPELLINGS_INDEXED = 50_000
+_COLLISIONS: dict[tuple[str, int, int, str, str], dict[str, tuple[str, ...]]] = {}
+_COLLISIONS_MAX = 2048
+
+
+def _collisions(con: Any, warehouse: Path, rel: str, ident: str) -> dict[str, tuple[str, ...]]:
+    """Keys with two or more stored spellings in one column, per lake file state."""
+    st = Path(warehouse).stat()
+    key = (str(Path(warehouse).resolve()), st.st_mtime_ns, st.st_size, rel, ident)
+    hit = _COLLISIONS.get(key)
+    if hit is not None:
+        return hit
+    rows = con.execute(
+        f"SELECT DISTINCT CAST({ident} AS VARCHAR) FROM {rel} WHERE {ident} IS NOT NULL "
+        f"LIMIT {_SPELLINGS_INDEXED + 1}"
+    ).fetchall()
+    classes: dict[str, set[str]] = {}
+    if len(rows) <= _SPELLINGS_INDEXED:
+        for (value,) in rows:
+            classes.setdefault(fold_key(str(value)), set()).add(str(value))
+    out = {k: tuple(sorted(v)) for k, v in classes.items() if len(v) > 1}
+    if len(_COLLISIONS) >= _COLLISIONS_MAX:
+        _COLLISIONS.clear()
+    _COLLISIONS[key] = out
+    return out
+
+
+def _quoted(values: Iterable[str]) -> str:
+    """``'MY'``, ``'MY '`` and ``'my'``: quotes keep a trailing space visible."""
+    items = [f"'{v}'" for v in values]
+    if len(items) <= 1:
+        return "".join(items)
+    return ", ".join(items[:-1]) + " and " + items[-1]
 #: Stored values the sentence lists, the ``value_link`` cap.
 _VALUES_SHOWN = 40
 _STRING_TYPES = ("VARCHAR", "TEXT", "STRING", "CHAR", "ENUM")
@@ -625,8 +677,61 @@ class FilterMiss:
     part: bool = False
     #: The written value, when ``part`` and the mask leaves it raw. Doubt: None.
     value: str | None = None
+    #: ``miss`` (no row) or ``split`` (F-TBD-116: some spellings of a value, not all).
+    kind: str = "miss"
+    #: A split's spellings the filter selects and the ones it leaves out. Both empty when
+    #: the mask withholds any of them; ``spellings`` then counts the class.
+    selected: tuple[str, ...] = ()
+    others: tuple[str, ...] = ()
+    spellings: int = 0
+
+    @property
+    def reason_head(self) -> str:
+        return REASON_VALUE_SPLIT if self.kind == "split" else REASON_VALUE_NOT_FOUND
+
+    def _listing(self) -> str:
+        if self.shown:
+            listed = ", ".join(self.shown)
+            more = f" ({self.hidden} more not shown)" if self.hidden else ""
+            return f" Stored values of {self.column}: {listed}{more}."
+        if self.hidden:
+            return f" Its {self.hidden} stored values are not shown here."
+        return ""
+
+    def _split_sentence(self) -> str:
+        where = f"{self.relation}.{self.column}"
+        if self.selected and self.others:
+            chosen, rest = _quoted(self.selected), _quoted(self.others)
+            verb = "is" if len(self.others) == 1 else "are"
+            if self.polarity == "neg":
+                head = (
+                    f"The exclusion on {where} removes only {chosen} of the spellings stored "
+                    f"for one value; {rest} {verb} still counted."
+                )
+            else:
+                head = (
+                    f"The filter on {where} selects only {chosen} of the spellings stored "
+                    f"for one value; {rest} {verb} not counted."
+                )
+            ask = f" Count all spellings, or only {chosen}? No figure was returned."
+        else:
+            n = self.spellings
+            if self.polarity == "neg":
+                head = (
+                    f"The exclusion on {where} removes only some of the {n} spellings stored "
+                    "for one value."
+                )
+            else:
+                head = (
+                    f"The filter on {where} selects only some of the {n} spellings stored "
+                    "for one value."
+                )
+            ask = " Count all spellings, or only the one written? No figure was returned."
+        return head + self._listing() + ask
 
     def sentence(self) -> str:
+        if self.kind == "split":
+            return self._split_sentence()
         where = f"{self.relation}.{self.column}"
         if self.part:
             which = f"'{self.value}'" if self.value is not None else "one of its values"
@@ -644,13 +749,7 @@ class FilterMiss:
             head = f"The exclusion on {where} removes no row, so it excludes nothing as written."
         else:
             head = f"The filter on {where} matches no row, so any figure from it would be empty."
-        if self.shown:
-            listed = ", ".join(self.shown)
-            more = f" ({self.hidden} more not shown)" if self.hidden else ""
-            head += f" Stored values of {self.column}: {listed}{more}."
-        elif self.hidden:
-            head += f" Its {self.hidden} stored values are not shown here."
-        return head + " Which value did you mean? No figure was returned."
+        return head + self._listing() + " Which value did you mean? No figure was returned."
 
 
 def _string_conjunct(
@@ -1010,6 +1109,64 @@ def _declared_cover(relation: str, column: str, members: list[str]) -> list[list
     return sorted(cover, key=lambda group: members.index(group[0]))
 
 
+def _split(
+    con: Any, warehouse: Path, rel: str, ident: str, cond: str, relation: str, column: str
+) -> tuple[tuple[tuple[str, ...], int], tuple[str, ...], tuple[str, ...], int] | None:
+    """F-TBD-116: ((shown, hidden), selected, others, spellings) when ``cond`` selects some
+    spellings of a stored value but not all of them, else None.
+
+    Data-driven: ``UPPER(TRIM(c)) = 'MY'`` or ``c IN ('MY', 'MY ', 'my')`` selects the
+    whole class and passes; ``c = 'MY'`` and ``c LIKE 'M%'`` do not. The class is the whole
+    column's, so a spelling other filters would exclude still asks: the safe side.
+    """
+    classes = _collisions(con, warehouse, rel, ident)
+    if not classes:
+        return None
+    members = sorted({v for spelled in classes.values() for v in spelled})
+    marks = ", ".join("?" for _ in members)
+    chosen = {
+        str(r[0])
+        for r in con.execute(
+            f"SELECT DISTINCT CAST({ident} AS VARCHAR) FROM {rel} "
+            f"WHERE ({cond}) AND CAST({ident} AS VARCHAR) IN ({marks})",
+            members,
+        ).fetchall()
+    }
+    for _key, spelled in sorted(classes.items()):
+        inside = tuple(v for v in spelled if v in chosen)
+        outside = tuple(v for v in spelled if v not in chosen)
+        if not (inside and outside):
+            continue
+        stored = [
+            str(r[0])
+            for r in con.execute(
+                f"SELECT DISTINCT CAST({ident} AS VARCHAR) AS v FROM {rel} "
+                f"WHERE {ident} IS NOT NULL ORDER BY v LIMIT {_VALUES_SHOWN + 1}"
+            ).fetchall()
+        ]
+        more = len(stored) > _VALUES_SHOWN
+        shown, hidden = _listable(relation, column, stored[:_VALUES_SHOWN])
+        named_ok = bool(shown) or not hidden
+        cleared, _withheld = _listable(relation, column, list(spelled))
+        if not named_ok or len(cleared) != len(spelled):
+            # A personal column, or a spelling the mask withholds: count, never echo, and
+            # list nothing (doubt shows nothing).
+            return ((), 0), (), (), len(spelled)
+        return (shown, hidden + (1 if more else 0)), inside, outside, len(spelled)
+    return None
+
+
+def _on_base(expr: exp.Expression, column: str) -> str:
+    """``expr`` with every column renamed to ``column`` unqualified, as SQL."""
+    out = expr.copy()
+    for c in out.find_all(exp.Column):
+        c.set("this", exp.to_identifier(column))
+        c.set("table", None)
+        c.set("db", None)
+        c.set("catalog", None)
+    return out.sql(dialect=SERVING_DIALECT)
+
+
 def _probe_miss(
     con: Any,
     rel: str,
@@ -1022,13 +1179,7 @@ def _probe_miss(
     seen: set[tuple[str, str, str, str]],
 ) -> FilterMiss | None:
     """Run one condition alone on its relation; the miss when no row matches."""
-    probe = positive.copy()
-    for c in probe.find_all(exp.Column):
-        c.set("this", exp.to_identifier(column))
-        c.set("table", None)
-        c.set("db", None)
-        c.set("catalog", None)
-    cond = probe.sql(dialect=SERVING_DIALECT)
+    cond = _on_base(positive, column)
     key = (rel, column, polarity, cond)
     if key in seen:
         return None
@@ -1113,6 +1264,7 @@ def filter_value_misses(
         return None
     try:
         lake = _lake_relations(con)
+        split_seen: set[tuple[str, str, str]] = set()
         for node, col, polarity, scope, nested in found:
             based = _base_column(col, scope)
             if based is None:
@@ -1156,12 +1308,37 @@ def filter_value_misses(
                         )
                         for group in cover
                     ]
+            missed = False
             for positive, written, part in probes:
                 miss = _probe_miss(
                     con, rel, resolved[1], named[0], positive, polarity, written, part, seen
                 )
                 if miss is not None:
                     misses.append(miss)
+                    missed = True
+            if missed:
+                continue
+            # F-TBD-116: every value is stored; does the whole condition select some
+            # spellings of one stored value but not the others? A list is one selection.
+            ident = quote_ident(named[0])
+            whole = _on_base(node, named[0])
+            if (rel, ident, whole) in split_seen:
+                continue
+            split_seen.add((rel, ident, whole))
+            split = _split(con, Path(warehouse), rel, ident, whole, resolved[1], named[0])
+            if split is not None:
+                misses.append(
+                    FilterMiss(
+                        resolved[1],
+                        named[0],
+                        polarity,
+                        *split[0],
+                        kind="split",
+                        selected=split[1],
+                        others=split[2],
+                        spellings=split[3],
+                    )
+                )
     except Exception:  # noqa: BLE001 - a probe that cannot finish proves nothing
         return None
     finally:
@@ -1190,11 +1367,12 @@ def missing_filter_value_reason(
         )
     if not misses:
         return None
-    return f"{REASON_VALUE_NOT_FOUND}:{misses[0].sentence()}"
+    return f"{misses[0].reason_head}:{misses[0].sentence()}"
 
 
 _MISS_COLUMN = re.compile(
-    r"^The (?:filter|exclusion) on (?P<rel>.+?)\.(?P<col>[^.]+?) (?:matches|removes) no row"
+    r"^The (?:filter|exclusion) on (?P<rel>.+?)\.(?P<col>[^.]+?) "
+    r"(?:matches no row|removes no row|selects only|removes only)"
 )
 
 
@@ -1208,7 +1386,7 @@ def repair_protected_sql(sql: str, reason: str, dialect: str | None = None) -> s
     reason, or SQL this cannot rebuild, is ``sql``.
     """
     head, _, body = str(reason or "").partition(":")
-    if head != REASON_VALUE_NOT_FOUND:
+    if head not in (REASON_VALUE_NOT_FOUND, REASON_VALUE_SPLIT):
         return sql
     named = _MISS_COLUMN.match(body.strip())
     if named is None:

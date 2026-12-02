@@ -2039,9 +2039,25 @@ class Executor:
                 env = attach_cascade(refused, cascade)
                 self._store_turn(session_id, space_id, env)
                 return env
+        # CERTIFIED-RECHECK-01 (F-TBD-121): the text-numeric rule, rule 16, the join
+        # repair and clause 1 measure the file Cortex ran this SQL on, never the
+        # DMS seed. A file DMS cannot name is a named abstain: no check is a pass.
+        checked_lake = self._engine_lake()
+        if sql_used and not getattr(resp, "abstained", False) and checked_lake is None:
+            from dms_executor.warehouse_identity import ENGINE_LAKE_UNNAMED
+
+            env = path_miss_envelope(
+                question,
+                ENGINE_LAKE_UNNAMED,
+                space_id=space_id,
+                session_id=session_id,
+                sql=sql_used,
+            )
+            self._store_turn(session_id, space_id, env)
+            return env
         if sql_used and not is_demo_space(space_id) and not getattr(resp, "abstained", False):
             # dms#277 F-e: the contract ask's SQL obeys the same text-numeric rule.
-            num_why = untyped_numeric_reason(sql_used, self._warehouse or warehouse_path())
+            num_why = untyped_numeric_reason(sql_used, checked_lake)
             if num_why:
                 env = path_miss_envelope(
                     question, num_why, space_id=space_id, session_id=session_id
@@ -2053,7 +2069,7 @@ class Executor:
             # Its SQL answers only if it passes the same rule generation does.
             try:
                 join_why = check_sql_against_space(
-                    sql_used, space_onto, self._warehouse or warehouse_path(), readable
+                    sql_used, space_onto, checked_lake, readable
                 )
             except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
                 from dms_executor.generative_ask import join_check_unavailable
@@ -2070,7 +2086,7 @@ class Executor:
                     question=question,
                     space_onto=space_onto,
                     violations=[],
-                    warehouse=self._warehouse or warehouse_path(),
+                    warehouse=checked_lake,
                     grantable=set(readable),
                     dialect=SERVING_DIALECT,
                     space_id=space_id,
@@ -2102,7 +2118,7 @@ class Executor:
                         notes=("join repair",),
                         plan_source="ontology_plan",
                         coverage=coverage_from_sql_path(sql=decided),
-                        warehouse=self._warehouse or warehouse_path(),
+                        warehouse=checked_lake,
                         grantable=set(readable),
                     )
                     if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1":
@@ -2131,7 +2147,7 @@ class Executor:
             join_why = no_ontology_join_reason(
                 sql_used,
                 space_id=space_id,
-                warehouse=self._warehouse or warehouse_path(),
+                warehouse=checked_lake,
                 grantable=readable,
                 dialect=SERVING_DIALECT,
             )
@@ -2153,7 +2169,7 @@ class Executor:
                 sql_used, self.dialect or SERVING_DIALECT
             ) or missing_filter_value_reason(  # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110)
                 sql_used,
-                self._engine_lake(),
+                checked_lake,
                 grantable=readable,
                 dialect=SERVING_DIALECT,
             )
@@ -2528,7 +2544,7 @@ class Executor:
             # lists its values. Every other refusal keeps the card's sentence.
             text = (
                 customer_abstain_text(reason)
-                if str(reason or "").startswith("value_not_found:")
+                if str(reason or "").startswith(("value_not_found:", "value_split:"))
                 else "That reading did not pass the check, so I am not running it."
             )
             env = build_abstain(

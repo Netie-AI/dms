@@ -460,6 +460,11 @@ def test_grounded_ask_grant_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(minter, "fetch_intermediate", lambda: None)
     monkeypatch.setattr(minter, "close", lambda: None)
     monkeypatch.setattr(minter, "invalidate", lambda *_a, **_k: None)
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+
+    # F-TBD-121: the contract door rechecks the file Cortex ran the SQL on; the
+    # fake runs on the DMS file, so that file is the named engine.
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(ensure_demo_warehouse(None)))
     finance = boundary._ask(minter, boundary.REVENUE, space_id=boundary.FINANCE)
     ops = boundary._ask(minter, boundary.REVENUE, space_id=boundary.WAREHOUSE_OPS)
     assert finance["abstained"] is False

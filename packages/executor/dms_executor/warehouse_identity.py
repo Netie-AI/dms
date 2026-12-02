@@ -84,8 +84,17 @@ def discovered_engine_warehouse() -> Path | None:
 
 
 def explicit_engine_warehouse() -> Path | None:
-    """Serving target only when the operator set it. Tests must not inherit a laptop path."""
-    return _env_path("CORTEX_WAREHOUSE_DB", "DMS_ORACLE_WAREHOUSE")
+    """Serving target only when the operator set it. Tests must not inherit a laptop path.
+
+    F-TBD-121: ``CORTEX_WAREHOUSE_DB`` only. ``DMS_ORACLE_WAREHOUSE`` is a scorer
+    alias Cortex is never started on, so it names nothing here. Discovery and
+    the scorers' own reads keep the alias.
+    """
+    return _env_path("CORTEX_WAREHOUSE_DB")
+
+
+#: F-TBD-118 / F-TBD-121: a certified door could not name the file its SQL runs on.
+ENGINE_LAKE_UNNAMED = "unverified_join:check_unavailable:engine_lake_not_named"
 
 
 def executed_lake(own: Path | None = None) -> Path | None:
@@ -94,12 +103,13 @@ def executed_lake(own: Path | None = None) -> Path | None:
     F-TBD-118 (pack door), F-TBD-121 (VQ and contract doors): a certified door
     rechecks its SQL on this file, because a clean DMS seed proves nothing about
     the file Cortex runs on. ``own`` is an Executor's own warehouse, which it
-    executes on. Otherwise the operator's ``CORTEX_WAREHOUSE_DB`` (or
-    ``DMS_ORACLE_WAREHOUSE``) when that file exists.
+    executes on. Otherwise the operator's ``CORTEX_WAREHOUSE_DB`` when that
+    file exists.
 
     It never reads ``DMS_ASK_ENGINE_LAKE``, never falls back to
     ``warehouse_path()`` and never uses ``discovered_engine_warehouse()``: a
-    guessed file is not a named one. None is the caller's cue to fail closed.
+    guessed file is not a named one. None is the caller's cue to fail closed
+    with ``ENGINE_LAKE_UNNAMED``.
     """
     if own is not None:
         return Path(own)
