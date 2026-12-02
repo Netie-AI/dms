@@ -714,6 +714,15 @@ def _probe(turn: Any, readings: list[dict[str, str]]) -> list[dict[str, Any]]:
             )
             if joined:
                 continue
+            # F-TBD-116: a reading whose filter selects some spellings of a value but
+            # not the others is no card to offer: it carries the undercount.
+            from dms_executor.stated_values import REASON_VALUE_SPLIT, missing_filter_value_reason
+
+            split = missing_filter_value_reason(
+                sql, warehouse, grantable=grantable, dialect=dialect
+            )
+            if str(split or "").startswith(f"{REASON_VALUE_SPLIT}:"):
+                continue
             rows, err = run_readonly(sql, warehouse)
         except Exception as exc:
             if type(exc).__name__ in _RAISE:

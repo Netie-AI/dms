@@ -2528,7 +2528,7 @@ class Executor:
             # lists its values. Every other refusal keeps the card's sentence.
             text = (
                 customer_abstain_text(reason)
-                if str(reason or "").startswith("value_not_found:")
+                if str(reason or "").startswith(("value_not_found:", "value_split:"))
                 else "That reading did not pass the check, so I am not running it."
             )
             env = build_abstain(
