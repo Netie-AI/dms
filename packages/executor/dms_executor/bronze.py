@@ -505,7 +505,7 @@ def lookup_ingest_watermarks(*, path: Path | None = None) -> dict[str, dict[str,
         return {}
     try:
         rows = con.execute(
-            f"SELECT table_name, filename, extracted_at, truncated, source_kind "
+            f"SELECT table_name, filename, extracted_at, truncated, source_kind, row_count "
             f"FROM {_REGISTRY}"
         ).fetchall()
     except (ServingDeadlineExceeded, ServingWaitCancelled):
@@ -515,11 +515,12 @@ def lookup_ingest_watermarks(*, path: Path | None = None) -> dict[str, dict[str,
     finally:
         con.close()
     out: dict[str, dict[str, Any]] = {}
-    for name, filename, extracted_at, truncated, source_kind in rows:
+    for name, filename, extracted_at, truncated, source_kind, row_count in rows:
         rec = {
             "source": None if filename is None else str(filename),
             "extracted_at": None if extracted_at is None else str(extracted_at),
             "truncated": None if truncated is None else bool(truncated),
+            "row_count": None if row_count is None else int(row_count),
             "source_kind": source_kind or classify_source_kind(
                 None if filename is None else str(filename)
             ),
@@ -549,6 +550,12 @@ def stamp_contributing_source_watermarks(
             rec = marks.get(container.rsplit(".", 1)[-1])
         item["extracted_at"] = rec["extracted_at"] if rec else None
         item["source_kind"] = rec["source_kind"] if rec else None
+        if rec and rec.get("truncated"):
+            # CONNECT-TRUTH-01 (#762): the landing hit its row cap, so this
+            # table is a prefix of the source. Only set when true, so a whole
+            # landing's source card is unchanged.
+            item["truncated"] = True
+            item["landed_rows"] = rec.get("row_count")
         stamped.append(item)
     return stamped
 
