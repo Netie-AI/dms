@@ -252,7 +252,12 @@ This is must-fix item 13. No code change.
 
 FDE. `docs/DEPLOY.md:338-350`.
 
-- [ ] `ss -H -ltnp`: only nginx off loopback (`docs/DEPLOY.md:341`).
+- [ ] `ss -H -ltnp`: only nginx off loopback, except `sshd` on `:22`
+      (`docs/DEPLOY.md:341`, `docs/DEPLOY.md:344`). Close sshd to the
+      network, or name it with `--allow-port 22` so the prove report
+      records the exception. Do not close `:22` on the remote ServerOne
+      VM before you have confirmed console access. Locking yourself out
+      is not a port-scan pass.
 - [ ] Skip `scripts/verify/vm_prove.py:6` (live 52 and ESTATE-10) unless
       the founder GO's a model. Shape tests of the driver are
       `tests/test_vm_prove_01.py:1` and are CI, not a host proof.
@@ -351,7 +356,11 @@ is not yet proven on a clean VM (`docs/DEPLOY.md:366`).
 - [ ] Connect-auth 401 as above (`docs/DEPLOY.md:357`).
 - [ ] `build.sha` matches the checkout, `build.dirty` is `false`
       (`docs/DEPLOY.md:358`).
-- [ ] Port scan: only nginx off loopback (`docs/DEPLOY.md:359`).
+- [ ] Port scan: only nginx off loopback, except `sshd` on `:22`
+      (`docs/DEPLOY.md:359`, `docs/DEPLOY.md:344`). Close it to the
+      network, or record it with `--allow-port 22`. Do not close `:22`
+      on the remote ServerOne VM before you have confirmed console
+      access.
 - [ ] Live 52 WRONG 0, ESTATE-10 WRONG 0 (`docs/DEPLOY.md:360`): **FOUNDER
       GO** (model). Leave unticked without that GO. Not PASS.
 - [ ] `scale_smoke` at 1,000,000 rows (`docs/DEPLOY.md:361`): skip unless
