@@ -285,21 +285,35 @@ def test_live_envelope_forwards_drillthrough_token():
 
 
 def test_c7_plausibility_abstain_stays_abstain_on_customer_envelope():
-    """C7-03: engine _abs after L2 execute must not map to L2_VALIDATED."""
+    """C7-03: a confident figure after execute must not map to L2_VALIDATED.
+
+    SQL ran and the stated figure is in those rows, so E9-03 and the figure
+    checks do not abstain. Only the needs_clarification mapping does. The
+    customer reason is the engine's plausibility note, exactly.
+    """
+    reason = "plausibility"
     resp = AskResponse.model_validate(
         {
-            "answer": "I can't answer that from the DMS semantic layer with confidence (empty success).",
+            "answer": "Revenue was 100.00.",
             "audit_id": "aud_c703",
             "route": "needs_clarification",
             "provenance": {"badge": "abstain", "layer": "abstain"},
-            "rows": [],
-            "sql_used": None,
+            "assumptions": [reason],
+            "sql_used": "SELECT SUM(x) FROM t",
+            "rows": [{"revenue_myr": 100.0}],
         }
     )
     env = map_ask_response_to_envelope(resp, space_id="sp_x", session_id="ses_c703")
     assert env["badge"] == "ABSTAIN"
     assert env["abstained"] is True
+    assert env["route"] == "needs_clarification"
+    assert env["text"] == "Revenue was 100.00."
+    assert env["rows"] == []
     assert env["values"] == []
+    assert env["served_route"] == "abstain:cortex_ask"
+    receipt = env["audit_receipt"]["unsure"]
+    assert receipt["status"] == "abstain"
+    assert receipt["why"] == reason
     assert_envelope_valid(env)
 
 
