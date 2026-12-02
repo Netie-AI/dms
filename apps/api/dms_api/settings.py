@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     app_name: str = "DMS API"
+    # CORS_ORIGINS. Loopback only until an operator sets the Studio origin.
+    # A `*` is dropped in cors_origin_list; an empty value stays on this list.
     cors_origins: str = (
         "http://127.0.0.1:3000,http://localhost:3000,"
         "http://127.0.0.1:5173,http://localhost:5173"
@@ -101,7 +103,7 @@ class Settings(BaseSettings):
     dms_actor_role: str = "steward"
     cortex_contract_major: int = 1
     cortex_contract_version: str = "1.9.0"
-    cortex_engine_image: str = "ghcr.io/netie/cortex:2.5.0-core"
+    cortex_engine_image: str = "ghcr.io/netie-ai/cortex:2.5.0-core"
 
     @field_validator("cortex_api_key", mode="before")
     @classmethod
@@ -111,6 +113,25 @@ class Settings(BaseSettings):
             return None
         text = str(value).strip()
         return text or None
+
+
+_SAFE_CORS_ORIGINS = (
+    "http://127.0.0.1:3000",
+    "http://localhost:3000",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+)
+
+
+def cors_origin_list(raw: str | None) -> list[str]:
+    """Origins from CORS_ORIGINS. Empty or wildcard stays on the loopback list.
+
+    An origin containing `*` is never returned. Credentials plus `*` would
+    open the API to every site, and an empty value used to become that.
+    """
+    parts = [part.strip() for part in str(raw or "").split(",")]
+    origins = [part for part in parts if part and "*" not in part]
+    return origins or list(_SAFE_CORS_ORIGINS)
 
 
 def refuse_placeholder_secrets(settings: Settings) -> None:

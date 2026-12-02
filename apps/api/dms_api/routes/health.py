@@ -190,6 +190,17 @@ def _openvault_root_hint() -> str | None:
     return None
 
 
+@router.get("/v1/ready", include_in_schema=False)
+def ready() -> dict[str, str]:
+    """Process readiness. The image HEALTHCHECK requests this path.
+
+    READY-04 stays off the OpenAPI document until one of its flags is on.
+    This path only says the process is serving. It does not probe Cortex
+    or OpenVault, and it does not mount the READY-04 router.
+    """
+    return {"status": "ok", "product": "dms"}
+
+
 @router.get("/health")
 def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
     cortex_liveness = _probe(settings.cortex_url, "/health")

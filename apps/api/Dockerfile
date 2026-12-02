@@ -1,4 +1,12 @@
-FROM python:3.11-slim
+# API image. Build context is the repo root.
+# cortex-contract is private and on no index. CI builds one wheel into
+# deploy/wheelhouse/ and this image installs that file. No wheel is committed.
+#
+# Same-pod defaults: this process listens on 8080, Cortex on 127.0.0.1:8010,
+# OpenVault on 127.0.0.1:5000. A runtime env var overrides each of them.
+# No secret and no .env is copied in.
+
+FROM python:3.11.14-slim-bookworm@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d AS build
 
 WORKDIR /app
 COPY pyproject.toml README.md alembic.ini ./
@@ -6,11 +14,12 @@ COPY packages ./packages
 COPY apps/api ./apps/api
 COPY contract ./contract
 COPY alembic ./alembic
-# cortex-contract is private (Netie-AI/Cortex) and on no package index, so the
-# build cannot fetch it. Whoever builds this image drops the wheel in
-# deploy/wheelhouse/ first (CI does; the directory is otherwise empty and no
-# wheel is ever committed). Not a new dependency: the pin is unchanged.
+# Whoever builds this image drops the wheel in deploy/wheelhouse/ first
+# (CI does; the directory is otherwise empty and no wheel is ever committed).
 COPY deploy/wheelhouse /wheelhouse
+
+RUN python -m venv /opt/venv
+ENV PATH="/opt/venv/bin:${PATH}"
 
 # The wheel goes in FIRST, by exact local path, with no index in play, and the
 # build fails unless the wheelhouse holds exactly one. Letting the main install
@@ -55,9 +64,38 @@ RUN set -eu; \
         "duckdb>=1.0,<2" "psycopg[binary]>=3.1" "sqlalchemy>=2.0" "alembic>=1.13" "python-multipart>=0.0.9"; \
     rm -f /tmp/cortex-contract.pin
 
-ENV PYTHONPATH=/app/apps/api:/app/packages/core:/app/packages/cortex_client:/app/packages/executor:/app/packages/ledger
+RUN chmod 755 /app/apps/api/entrypoint.sh
+
+FROM python:3.11.14-slim-bookworm@sha256:65a93d69fa75478d554f4ad27c85c1e69fa184956261b4301ebaf6dbb0a3543d
+
+# NAS volumes are owned by 1200. Override only when the host user is different.
+ARG APP_UID=1200
+ARG APP_GID=1200
+
+RUN groupadd --gid ${APP_GID} --system dms \
+    && useradd --uid ${APP_UID} --gid ${APP_GID} --system --create-home --home-dir /home/dms --shell /usr/sbin/nologin dms
+
+WORKDIR /app
+COPY --from=build --chown=${APP_UID}:${APP_GID} /opt/venv /opt/venv
+COPY --from=build --chown=${APP_UID}:${APP_GID} /app /app
+
+# Writable by the process. The default warehouse file is /app/data/dms_demo.duckdb
+# (demo_warehouse.demo_fixture_path). A mounted volume replaces this directory.
+RUN mkdir -p /app/data /home/dms \
+    && chown -R ${APP_UID}:${APP_GID} /app/data /home/dms
+
+ENV PATH="/opt/venv/bin:${PATH}" \
+    PYTHONPATH=/app/apps/api:/app/packages/core:/app/packages/cortex_client:/app/packages/executor:/app/packages/ledger \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/home/dms \
+    CORTEX_URL=http://127.0.0.1:8010 \
+    OPENVAULT_URL=http://127.0.0.1:5000
+
+USER ${APP_UID}:${APP_GID}
 EXPOSE 8080
-# Entrypoint runs alembic upgrade head (idempotent) before uvicorn so a
-# fresh postgres volume has dms.spaces without a manual migrate.
+# Hits the process readiness path. READY-04 stays off this check.
+HEALTHCHECK --interval=5s --timeout=5s --start-period=40s --retries=6 \
+    CMD ["/usr/local/bin/python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/v1/ready', timeout=4)"]
 ENTRYPOINT ["/app/apps/api/entrypoint.sh"]
 CMD ["uvicorn", "dms_api.app:app", "--host", "0.0.0.0", "--port", "8080"]

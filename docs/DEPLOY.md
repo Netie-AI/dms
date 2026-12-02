@@ -98,7 +98,7 @@ Postgres, OpenVault, Cortex and DMS on one clean Ubuntu 24.04 VM, all on loopbac
 
 | Service | Listens on | Health | Started by |
 |---------|-----------|--------|------------|
-| Postgres 16 | `127.0.0.1:5432` | `pg_isready` | distro service |
+| Postgres 18 (pgvector) | `127.0.0.1:5432` | `pg_isready` | distro service |
 | OpenVault custody API | `127.0.0.1:5000` | `GET /api/healthz` | `netie-openvault.service` |
 | Cortex | `127.0.0.1:8010` | `GET /health` | `netie-cortex.service` |
 | DMS API | `127.0.0.1:8090` | `GET /health` | `netie-dms.service` |
@@ -130,7 +130,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sudo env UV_INSTALL_DIR=/usr/local/
 /usr/local/bin/uv --version
 ```
 
-Ubuntu 24.04's `postgresql` package is 16, the version compose and CI use. Ubuntu 22.04 ships 14, which nothing here tests.
+Compose and CI pin Postgres 18 with pgvector (`pgvector/pgvector:0.8.7-pg18`). Ubuntu 24.04's archive `postgresql` package is still 16, so a host install that must match uses the PGDG `postgresql-18` and `postgresql-18-pgvector` packages. Ubuntu 22.04 ships 14, which nothing here tests.
 
 **Node 22 from the nodejs.org tarball** (Studio builds with it; the distro `nodejs` is older). Take the current 22.x LTS file name and its `SHASUMS256.txt` from `https://nodejs.org/dist/latest-v22.x/`, and check the hash before unpacking:
 
@@ -165,7 +165,7 @@ CREATE DATABASE dms OWNER dms;
 SQL
 } | sudo -u postgres psql -v ON_ERROR_STOP=1
 unset PW
-grep -n '^listen_addresses' /etc/postgresql/16/main/postgresql.conf || echo "listen_addresses is the default (localhost)"
+grep -n '^listen_addresses' /etc/postgresql/18/main/postgresql.conf || echo "listen_addresses is the default (localhost)"
 ```
 
 Postgres must listen on loopback only (the Ubuntu default is `localhost`). If that grep prints a value other than `'localhost'`, fix it before going on.

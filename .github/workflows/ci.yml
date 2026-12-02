@@ -247,7 +247,7 @@ jobs:
     needs: [protected-paths, contract-pin]
     services:
       postgres:
-        image: postgres:16-alpine
+        image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
         env:
           POSTGRES_USER: dms
           POSTGRES_PASSWORD: dms
@@ -331,7 +331,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:16-alpine
+        image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
         env:
           POSTGRES_USER: dms
           POSTGRES_PASSWORD: dms
@@ -1077,3 +1077,180 @@ jobs:
         # Throwaway password and certificate are generated inside the script.
         # CI is the build proof for apps/api/Dockerfile: no REUSE_IMAGE here.
         run: bash scripts/compose_tls_smoke.sh
+
+  # Every revision, on Postgres 18 with pgvector. A non-zero alembic fails the job.
+  alembic-upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg18@sha256:38681dc6eaf55308e2a4c6de392d131652dcfac70e1263e35cd9b5ea3fe39782
+        env:
+          POSTGRES_USER: dms
+          POSTGRES_PASSWORD: dms
+          POSTGRES_DB: dms
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U dms -d dms"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      PYTHONUTF8: "1"
+      DATABASE_URL: postgresql://dms:dms@127.0.0.1:5432/dms
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install alembic
+        run: python -m pip install --upgrade pip "alembic>=1.13" "sqlalchemy>=2.0" "psycopg[binary]>=3.1"
+
+      - name: Require pgvector, then alembic upgrade head
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import psycopg
+          with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as conn:
+              conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
+              row = conn.execute(
+                  "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+              ).fetchone()
+              if not row:
+                  raise SystemExit("pgvector extension is not installed")
+              print("pgvector", row[0])
+          PY
+          alembic upgrade head
+          current="$(alembic current)"
+          printf '%s\n' "$current"
+          case "$current" in
+            *"(head)"*) ;;
+            *) echo "alembic current is not head" >&2; exit 1 ;;
+          esac
+
+  # Images build only after the main gate (lint-type-test), the appliance
+  # smoke, and the migration job are green. Push tags `main` and the full
+  # SHA only on a main-branch push. Pull requests build and smoke, and do
+  # not publish.
+  images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    needs: [lint-type-test, compose-tls-smoke, alembic-upgrade]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Checkout cortex-contract package
+        uses: actions/checkout@v4
+        with:
+          repository: Netie-AI/Cortex
+          path: _cortex
+          sparse-checkout: |
+            packages/cortex_contract
+          sparse-checkout-cone-mode: true
+          token: ${{ secrets.CORTEX_CONTRACT_TOKEN }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build cortex-contract wheel into the API image wheelhouse
+        run: |
+          python -m pip install --upgrade pip wheel build
+          python -m build --wheel --outdir deploy/wheelhouse ./_cortex/packages/cortex_contract
+          n="$(find deploy/wheelhouse -maxdepth 1 -name 'cortex_contract-*.whl' | wc -l)"
+          test "$n" = "1"
+
+      - name: Build API image
+        run: |
+          docker build -f apps/api/Dockerfile \
+            -t "ghcr.io/netie-ai/dms-api:${{ github.sha }}" \
+            -t ghcr.io/netie-ai/dms-api:main \
+            .
+
+      - name: Build UI image
+        run: |
+          docker build -f apps/ui/Dockerfile \
+            -t "ghcr.io/netie-ai/dms-ui:${{ github.sha }}" \
+            -t ghcr.io/netie-ai/dms-ui:main \
+            .
+
+      - name: Smoke images and assert uid 1200
+        run: |
+          set -euo pipefail
+          docker run -d --name dms-api-smoke -p 18080:8080 \
+            "ghcr.io/netie-ai/dms-api:${{ github.sha }}"
+          docker run -d --name dms-ui-smoke -p 18081:8080 \
+            "ghcr.io/netie-ai/dms-ui:${{ github.sha }}"
+          wait_healthy() {
+            local name="$1"
+            local i running status
+            for i in $(seq 1 40); do
+              running="$(docker inspect --format '{{.State.Status}}' "$name")"
+              status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$name")"
+              echo "$name state=$running health=$status"
+              if [ "$status" = "healthy" ]; then
+                return 0
+              fi
+              if [ "$running" != "running" ] || [ "$status" = "unhealthy" ]; then
+                docker logs "$name" || true
+                return 1
+              fi
+              sleep 3
+            done
+            docker logs "$name" || true
+            return 1
+          }
+          assert_uid() {
+            local name="$1"
+            local uid gid
+            uid="$(docker exec "$name" id -u)"
+            gid="$(docker exec "$name" id -g)"
+            echo "$name uid=$uid gid=$gid"
+            if [ "$uid" != "1200" ] || [ "$gid" != "1200" ]; then
+              echo "::error::$name must run as uid/gid 1200, got $uid:$gid"
+              return 1
+            fi
+          }
+          wait_healthy dms-api-smoke
+          wait_healthy dms-ui-smoke
+          assert_uid dms-api-smoke
+          assert_uid dms-ui-smoke
+          curl -fsS http://127.0.0.1:18080/v1/ready
+          echo
+          curl -fsS http://127.0.0.1:18081/healthz
+          echo
+
+      - name: Stop smoke containers
+        if: always()
+        run: docker rm -f dms-api-smoke dms-ui-smoke || true
+
+      - name: Push images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          sha="${{ github.sha }}"
+          for name in dms-api dms-ui; do
+            docker push "ghcr.io/netie-ai/${name}:${sha}"
+            docker push "ghcr.io/netie-ai/${name}:main"
+          done
