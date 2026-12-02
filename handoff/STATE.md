@@ -124,28 +124,28 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 14:59 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 16:07 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `54effa63` feat(verify): the onboard arm writes the approved items into grade52.json (#804)
+main: `ba1ea568` SCALE-13: nightly scale gate at 1M rows (governed path) (#807)
 
 open PRs: 16 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #810 | n | `85a0413c` | - | 0 ok, 7 running | fix(askback): the cards never stretch the ask past its deadline (F-TBD-81) |
-| #809 | y | `2c96e6a1` | - | 1 ok, 8 running | docs(changelog): lane D batch 2 for merged PRs #765 to #803; CHANGELOG lane rule |
-| #808 | y | `c61bdc4c` | - | 10 ok, 4 running | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
-| #807 | y | `4c127acc` | - | 11 ok, 3 running | SCALE-13: nightly scale gate at 1M rows (governed path) |
-| #806 | y | `f473b871` | - | 14 ok, 1 running | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
+| #818 | n | `9983981f` | - | 10 ok, 4 running | feat(executor): a grouped answer names the declared label it left out (ID-LABEL- |
+| #817 | y | `2f480d13` | - | 12 ok, 2 running | feat(onto): grain aliases from the draft (DMS_ONTO_MODEL_ALIASES) |
+| #816 | y | `aa2bd68c` | - | 10 ok, 4 running | feat(verify): judge loop answers ask-backs and grades rows |
+| #815 | y | `fbd5fe5c` | - | 3 ok, 10 running | fix(flags): DMS env flags accept only digit 1 |
+| #814 | y | `f415df67` | - | 14 ok, 1 running | NL61: model choices replace blanket ask-back refusals |
+| #813 | y | `cd2eb199` | - | no checks | NL61: customer ontology confirm and Singapore compliance region |
+| #812 | y | `17563072` | - | 7 ok, 7 running | fix(join): inline a single-use allowed CTE, and record the 37-question RCA |
+| #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
+| #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #802 | n | `1f661308` | - | 3 ok, 6 running | fix(cortex_client): a Cortex refusal sent as 422 raises UnexpectedStatus (SUBMIT |
-| #800 | n | `68cc4dfe` | - | 2 ok, 7 running | fix(executor): a pack metric Insights ranked is not a non-demo Space's gap (F-TB |
-| #790 | n | `61ae9a0b` | - | 3 ok, 6 running | fix(ov): five reasoning-role calls bind one output budget (F-TBD-89 callers) |
-| #783 | n | `39a1fc59` | - | 7 ok, 7 running | fix(ask): the ask-back names "Insights returned no SQL", not no_declared_measure |
-| #772 | n | `45c38a5b` | - | 18 ok | fix(connect): the Postgres and MySQL landing verify TLS by default and name the  |
-| #739 | n | `0438e862` | tier:fast | 15 ok | handoff: state refresh |
+| #802 | n | `0f27f746` | - | 13 ok, 1 running | fix(cortex_client): a Cortex refusal sent as 422 raises UnexpectedStatus (SUBMIT |
+| #739 | n | `65a8a294` | tier:fast | 15 ok | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
@@ -155,11 +155,12 @@ open PRs: 16 (cap 60)
 
 main: `a2cc112b` fix(space-catalog): a catalog that does not bind names why (SPACE-CATALOG-UNBOUND-01) (#498)
 
-open PRs: 1 (cap 60)
+open PRs: 2 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #497 | y | `202f1503` | - | 6 ok | fix(insights): a reasoning preamble no longer hides the model's SQL (INSIGHTS-NO |
+| #499 | y | `727d1825` | - | 2 ok, 3 running | SCALE-08: stream submit pages when CORTEX_SCALE_SUBMIT is 1 |
+| #497 | y | `b5d1a176` | - | 6 ok | fix(insights): a reasoning preamble no longer hides the model's SQL (INSIGHTS-NO |
 
 ### Netie-AI/OpenVault
 
