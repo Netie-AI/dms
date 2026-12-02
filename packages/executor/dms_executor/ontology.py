@@ -238,6 +238,11 @@ class Measure:
     # Steward-edited phrases. The compiler does not read them. Ranking does,
     # and only when DMS_NO_WORD_RULES is on. Empty stays off the catalog.
     synonyms: tuple[str, ...] = ()
+    #: F-TBD-110 (amendment 2026-12-03d): alias groups, per column, that name one
+    #: concept in each lake's encoding (``txn_type``: ``('OUT', 'outbound')``). Data,
+    #: load-checked against ``expression`` by ``stated_values.check_value_groups``; the
+    #: filter-value check of an ask over this ontology asks one stored member per group.
+    value_groups: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = ()
 
 
 @dataclass
@@ -610,6 +615,7 @@ class Ontology:
         additive: bool = True,
         description: str = "",
         synonyms: Sequence[str] | None = None,
+        value_groups: Mapping[str, Sequence[Sequence[str]]] | None = None,
     ) -> None:
         """Reject a measure at authoring time if its grain is not an object.
 
@@ -627,8 +633,14 @@ class Ontology:
             for item in (synonyms or ())
             if " ".join(str(item or "").split())
         )
+        groups: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] = ()
+        if value_groups:
+            from dms_executor.stated_values import check_value_groups
+
+            # A declaration the expression does not bear out is ignored, not trusted.
+            groups = check_value_groups(expression, value_groups)
         self.measures[name] = Measure(
-            name, grain, expression, additive, description, phrases
+            name, grain, expression, additive, description, phrases, groups
         )
 
     @classmethod
@@ -2303,6 +2315,7 @@ def _apply_stored_item(onto: Ontology, row: Mapping[str, Any]) -> bool:
             return False
         try:
             raw_syn = payload.get("synonyms")
+            raw_groups = payload.get("value_groups")
             onto.add_measure(
                 name,
                 grain,
@@ -2310,6 +2323,7 @@ def _apply_stored_item(onto: Ontology, row: Mapping[str, Any]) -> bool:
                 additive=bool(payload.get("additive", True)),
                 description=str(payload.get("description") or ""),
                 synonyms=raw_syn if isinstance(raw_syn, list) else None,
+                value_groups=raw_groups if isinstance(raw_groups, dict) else None,
             )
         except KeyError:
             return False
@@ -2450,7 +2464,8 @@ def demo_ontology(warehouse: Path) -> Ontology:
             "origin_location_id (or from_location_id). No silent pad."
         )
 
-    # Thin DMS seed uses inbound/outbound; Cortex lake uses IN/OUT. Both listed.
+    # Thin DMS seed uses inbound/outbound; Cortex lake uses IN/OUT. Both listed, and
+    # declared as one concept each (F-TBD-110): one stored member per group serves.
     o.add_measure(
         "outbound_value_myr", "transaction",
         "ROUND(SUM(CASE WHEN f.txn_type IN ('OUT', 'outbound') "
@@ -2459,12 +2474,14 @@ def demo_ontology(warehouse: Path) -> Ontology:
             "outbound issued stock value at cost (revenue / sales); "
             "one contribution per transaction"
         ),
+        value_groups={"txn_type": [("OUT", "outbound")]},
     )
     o.add_measure(
         "outbound_kg", "transaction",
         "ROUND(SUM(CASE WHEN f.txn_type IN ('OUT', 'outbound') "
         "THEN f.quantity_kg ELSE 0 END), 2)",
         description="quantity sold / outbound kg; one contribution per transaction",
+        value_groups={"txn_type": [("OUT", "outbound")]},
     )
     o.add_measure(
         "net_movement_kg", "transaction",
@@ -2472,6 +2489,7 @@ def demo_ontology(warehouse: Path) -> Ontology:
         "WHEN f.txn_type IN ('OUT', 'outbound', 'WRITE_OFF') THEN -f.quantity_kg "
         "ELSE 0 END), 2)",
         description="receipts minus issues and write-offs; ADJUST is unsigned and excluded",
+        value_groups={"txn_type": [("IN", "inbound"), ("OUT", "outbound"), ("WRITE_OFF",)]},
     )
     o.add_measure(
         "stock_value_myr", "lot",

@@ -41,7 +41,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -619,10 +620,27 @@ class FilterMiss:
     polarity: str
     shown: tuple[str, ...]
     hidden: int
+    #: True when the miss is one value among others: an IN member, an OR branch, a
+    #: CASE WHEN or a FILTER clause. The figure is then not empty, only wrong.
+    part: bool = False
+    #: The written value, when ``part`` and the mask leaves it raw. Doubt: None.
+    value: str | None = None
 
     def sentence(self) -> str:
         where = f"{self.relation}.{self.column}"
-        if self.polarity == "neg":
+        if self.part:
+            which = f"'{self.value}'" if self.value is not None else "one of its values"
+            if self.polarity == "neg":
+                head = (
+                    f"The exclusion on {where} removes no row for {which}, "
+                    "so it excludes nothing as written."
+                )
+            else:
+                head = (
+                    f"The filter on {where} matches no row for {which}, "
+                    "so the figure would leave out what you asked for."
+                )
+        elif self.polarity == "neg":
             head = f"The exclusion on {where} removes no row, so it excludes nothing as written."
         else:
             head = f"The filter on {where} matches no row, so any figure from it would be empty."
@@ -679,6 +697,55 @@ def _string_conjunct(
         if col is not None:
             return node, col, polarity
     return None
+
+
+def _leaves(cond: exp.Expression | None) -> list[exp.Expression]:
+    """The comparisons under AND and OR, each on its own. A NOT over a group stays whole."""
+    if cond is None:
+        return []
+    while isinstance(cond, exp.Paren):
+        cond = cond.this
+    if isinstance(cond, (exp.And, exp.Or)):
+        return [leaf for part in cond.flatten() for leaf in _leaves(part)]
+    return [cond]
+
+
+def _conditions(scope: Scope) -> list[tuple[exp.Expression, bool]]:
+    """Every condition a figure of this scope depends on: ``(leaf, nested)``.
+
+    ``nested`` is set when the leaf is one among others (an OR branch, a CASE WHEN, a
+    FILTER clause).
+
+    F-TBD-110 PR1c: a value that is not stored zeroes or shrinks the figure wherever the
+    condition sits, not only in a top-level AND conjunct.
+    """
+    select = scope.expression
+    out: list[tuple[exp.Expression, bool]] = []
+    for conj in _restrictions(scope):
+        leaves = _leaves(conj)
+        out.extend((leaf, len(leaves) > 1) for leaf in leaves)
+    for node in select.find_all(exp.If, exp.Filter):
+        if node.find_ancestor(exp.Select) is not select:
+            continue
+        if isinstance(node, exp.Filter):
+            where = node.args.get("expression")
+            cond = where.this if isinstance(where, exp.Where) else where
+        else:
+            cond = node.this
+            case = node.parent
+            if isinstance(case, exp.Case) and case.args.get("this") is not None:
+                # CASE col WHEN 'x' THEN ...: the condition is col = 'x'.
+                cond = exp.EQ(this=case.this.copy(), expression=cond.copy())
+        out.extend((leaf, True) for leaf in _leaves(cond))
+    return out
+
+
+def _written(node: exp.Expression) -> str | None:
+    lit = next(
+        (x for x in (node.this, node.expression) if isinstance(x, exp.Literal) and x.is_string),
+        None,
+    )
+    return str(lit.this) if lit is not None else None
 
 
 def _one_column(side: exp.Expression) -> exp.Column | None:
@@ -806,6 +873,189 @@ def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str,
     return shown, len(values) - len(shown)
 
 
+def _shown_written(written: str | None, *, column_listed: bool) -> str | None:
+    """The written value, when its column lists values and the mask passes it. Doubt: None.
+
+    ``_listable`` also asks that a value be one the column stores (``_sendable``); a
+    written miss never is, so only the column check and the mask apply here.
+    """
+    if written is None or not column_listed:
+        return None
+    try:
+        from dms_executor.schema_context import _mask_would_flag
+
+        return None if _mask_would_flag(written, variants=True) else written
+    except Exception:  # noqa: BLE001 - doubt: show nothing
+        return None
+
+
+#: (base relation, column), lower case -> each declared group's literals.
+ValueGroups = dict[tuple[str, str], frozenset[frozenset[str]]]
+
+#: F-TBD-110 PR1c (amendment 2026-12-03d): the alias groups declared by the ontology this
+#: ask loaded, and only those. One group is one concept in each lake's encoding
+#: (``('OUT', 'outbound')``); clause 1 asks one stored member per group, not every member.
+#: Bound per ask (``bind_value_groups``), replaced on each bind and never merged, so a
+#: revoked declaration or another Space's excuses nothing. Unbound: no group is declared.
+_ASK_GROUPS: ContextVar[ValueGroups | None] = ContextVar("dms_declared_value_groups", default=None)
+
+
+def _compared_literals(expression: str, column: str) -> set[str] | None:
+    """The string literals ``expression`` compares a column named ``column`` to, or None."""
+    try:
+        tree = sqlglot.parse_one(f"SELECT {expression}", read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - an expression that does not parse declares nothing
+        return None
+    found: set[str] = set()
+    for node in tree.find_all(exp.EQ, exp.In):
+        if isinstance(node, exp.In):
+            col, lits = node.this, list(node.expressions)
+        else:
+            col, lits = node.this, [node.expression]
+            if isinstance(col, exp.Literal):
+                col, lits = node.expression, [node.this]
+        if isinstance(col, exp.Column) and col.name.lower() == column.lower():
+            found.update(str(x.this) for x in lits if isinstance(x, exp.Literal) and x.is_string)
+    return found
+
+
+def _base_relation(relation: str) -> str | None:
+    """The one base table an object's relation reads (``transactions``), or None."""
+    try:
+        tree = sqlglot.parse_one(f"SELECT * FROM {relation} AS r", read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001
+        return None
+    names = {t.name.lower() for t in tree.find_all(exp.Table) if t.name}
+    return names.pop() if len(names) == 1 else None
+
+
+def check_value_groups(
+    expression: str, groups: Any
+) -> tuple[tuple[str, tuple[tuple[str, ...], ...]], ...]:
+    """The part of a measure's declared alias groups that holds, for the ``Measure``.
+
+    ``groups`` maps a column to its groups (``{"txn_type": [["OUT", "outbound"]]}``).
+    The load check ignores a column's declaration unless every member is a string the
+    measure's own expression compares that column to, no member is blank, and no member
+    sits in two groups.
+    """
+    if not isinstance(groups, Mapping):
+        return ()
+    kept: list[tuple[str, tuple[tuple[str, ...], ...]]] = []
+    for column, raw in groups.items():
+        if not isinstance(column, str) or not column.strip() or isinstance(raw, (str, bytes)):
+            continue
+        try:
+            parts = [tuple(str(m) for m in g) for g in raw if not isinstance(g, (str, bytes))]
+        except TypeError:
+            continue
+        members = [m for g in parts for m in g]
+        if not parts or not all(parts) or any(not m.strip() for m in members):
+            continue
+        if len(members) != len(set(members)):
+            continue
+        compared = _compared_literals(expression, column)
+        if compared is None or not set(members) <= compared:
+            continue
+        kept.append((column, tuple(parts)))
+    return tuple(kept)
+
+
+def value_groups_of(onto: Any) -> ValueGroups:
+    """The declared groups of an ontology's measures, keyed by base relation and column.
+
+    Read from the ``Measure``s in hand. A measure whose grain object does not read exactly
+    one base table declares nothing.
+    """
+    out: dict[tuple[str, str], set[frozenset[str]]] = {}
+    objects = getattr(onto, "objects", None) or {}
+    for measure in (getattr(onto, "measures", None) or {}).values():
+        declared = getattr(measure, "value_groups", ())
+        obj = objects.get(getattr(measure, "grain", ""))
+        if not declared or obj is None:
+            continue
+        base = _base_relation(str(obj.relation))
+        if base is None:
+            continue
+        for column, groups in declared:
+            out.setdefault((base, column.lower()), set()).update(frozenset(g) for g in groups)
+    return {key: frozenset(groups) for key, groups in out.items()}
+
+
+def bind_value_groups(onto: Any) -> None:
+    """Make ``onto``'s declared groups the only ones this ask's clause 1 reads.
+
+    Replaces whatever was bound before. None binds no group: every list is probed per
+    member.
+    """
+    _ASK_GROUPS.set(value_groups_of(onto) if onto is not None else None)
+
+
+def _declared_cover(relation: str, column: str, members: list[str]) -> list[list[str]] | None:
+    """The declared groups whose union is exactly ``members``, in written order, or None.
+
+    Only an exact union is excused (amendment 2026-12-03d): ``IN ('OUT', 'outbound')``
+    when ``('OUT', 'outbound')`` is declared, never ``IN ('OUT', 'WRITE_OFF')`` when
+    ``WRITE_OFF`` is its own group and ``OUT`` shares one with ``outbound``.
+    """
+    declared = (_ASK_GROUPS.get() or {}).get((relation.lower(), column.lower()))
+    if not declared:
+        return None
+    wanted = set(members)
+    inside = [g for g in declared if g <= wanted]
+    widest = [g for g in inside if not any(g < other for other in inside)]
+    if not widest or set().union(*widest) != wanted:
+        return None
+    cover = [[m for m in members if m in g] for g in widest]
+    return sorted(cover, key=lambda group: members.index(group[0]))
+
+
+def _probe_miss(
+    con: Any,
+    rel: str,
+    relation: str,
+    column: str,
+    positive: exp.Expression,
+    polarity: str,
+    written: str | None,
+    part: bool,
+    seen: set[tuple[str, str, str, str]],
+) -> FilterMiss | None:
+    """Run one condition alone on its relation; the miss when no row matches."""
+    probe = positive.copy()
+    for c in probe.find_all(exp.Column):
+        c.set("this", exp.to_identifier(column))
+        c.set("table", None)
+        c.set("db", None)
+        c.set("catalog", None)
+    cond = probe.sql(dialect=SERVING_DIALECT)
+    key = (rel, column, polarity, cond)
+    if key in seen:
+        return None
+    seen.add(key)
+    if con.execute(f"SELECT 1 FROM {rel} WHERE {cond} LIMIT 1").fetchall():
+        return None
+    ident = quote_ident(column)
+    stored = [
+        str(r[0])
+        for r in con.execute(
+            f"SELECT DISTINCT CAST({ident} AS VARCHAR) AS v FROM {rel} "
+            f"WHERE {ident} IS NOT NULL ORDER BY v LIMIT {_VALUES_SHOWN + 1}"
+        ).fetchall()
+    ]
+    more = len(stored) > _VALUES_SHOWN
+    shown, hidden = _listable(relation, column, stored[:_VALUES_SHOWN])
+    return FilterMiss(
+        relation,
+        column,
+        polarity,
+        shown,
+        hidden + (1 if more else 0),
+        part=part,
+        value=_shown_written(written, column_listed=bool(shown) or not hidden),
+    )
+
+
 def filter_value_misses(
     sql: str,
     warehouse: Path | None,
@@ -823,6 +1073,13 @@ def filter_value_misses(
     means the filter matches nothing; for ``<>``, ``NOT IN`` and ``NOT LIKE`` it means
     the exclusion removes nothing (the inflated total).
 
+    F-TBD-110 PR1c: each member of an ``IN``/``NOT IN`` list is probed on its own, and so
+    is each comparison under an OR, in a CASE WHEN (``CASE col WHEN 'x'`` included) and in
+    an aggregate's FILTER clause. The miss then names the written value when the mask
+    leaves it raw. A list that is exactly a union of the alias groups the ontology
+    declares on its column (``bind_value_groups``) is probed per group instead: one
+    concept in each lake's encoding needs one stored member, not all.
+
     A CTE or derived-table column is followed to its base column while it is projected
     plainly (``_base_column``). A computed derived column, a relation outside the grant
     (the grant gate refuses it by name) or a non-text column is not probed. ``[]`` is no miss. None
@@ -837,14 +1094,15 @@ def filter_value_misses(
         scopes = [s for r in roots for s in traverse_scope(r)]
     except Exception:  # noqa: BLE001 - the parse gates refuse SQL that does not parse
         return []
-    found: list[tuple[exp.Expression, exp.Column, str, Scope]] = []
+    #: (positive form, column, polarity, scope, one among others)
+    found: list[tuple[exp.Expression, exp.Column, str, Scope, bool]] = []
     for scope in scopes:
         if not isinstance(scope.expression, exp.Select):
             continue
-        for conj in _restrictions(scope):
-            shaped = _string_conjunct(conj)
+        for leaf, nested in _conditions(scope):
+            shaped = _string_conjunct(leaf)
             if shaped is not None:
-                found.append((*shaped, scope))
+                found.append((shaped[0], shaped[1], shaped[2], scope, nested))
     if not found:
         return []
     misses: list[FilterMiss] = []
@@ -855,7 +1113,7 @@ def filter_value_misses(
         return None
     try:
         lake = _lake_relations(con)
-        for positive, col, polarity, scope in found:
+        for node, col, polarity, scope, nested in found:
             based = _base_column(col, scope)
             if based is None:
                 continue
@@ -871,33 +1129,39 @@ def filter_value_misses(
             named = types.get(base_name.lower())
             if named is None or not any(t in named[1] for t in _STRING_TYPES):
                 continue
-            probe = positive.copy()
-            for c in probe.find_all(exp.Column):
-                c.set("this", exp.to_identifier(named[0]))
-                c.set("table", None)
-                c.set("db", None)
-                c.set("catalog", None)
-            cond = probe.sql(dialect=SERVING_DIALECT)
-            key = (resolved[0], resolved[1], polarity, cond)
-            if key in seen:
-                continue
-            seen.add(key)
-            hit = con.execute(f"SELECT 1 FROM {rel} WHERE {cond} LIMIT 1").fetchall()
-            if hit:
-                continue
-            ident = quote_ident(named[0])
-            stored = [
-                str(r[0])
-                for r in con.execute(
-                    f"SELECT DISTINCT CAST({ident} AS VARCHAR) AS v FROM {rel} "
-                    f"WHERE {ident} IS NOT NULL ORDER BY v LIMIT {_VALUES_SHOWN + 1}"
-                ).fetchall()
+            # Each IN/NOT IN member on its own, in WHERE and CASE alike: one live member
+            # hides a dead one. The one exception is a list that is exactly a union of
+            # alias groups the ontology declares on this column (amendment 2026-12-03d):
+            # each group then needs one stored member. Model SQL meets the same rule.
+            probes: list[tuple[exp.Expression, str | None, bool]] = [
+                (node, _written(node) if nested else None, nested)
             ]
-            more = len(stored) > _VALUES_SHOWN
-            shown, hidden = _listable(resolved[1], named[0], stored[:_VALUES_SHOWN])
-            misses.append(
-                FilterMiss(resolved[1], named[0], polarity, shown, hidden + (1 if more else 0))
-            )
+            if isinstance(node, exp.In) and len(node.expressions) > 1:
+                members = [str(lit.this) for lit in node.expressions]
+                cover = _declared_cover(resolved[1], named[0], members)
+                if cover is None:
+                    probes = [
+                        (exp.EQ(this=node.this.copy(), expression=exp.Literal.string(m)), m, True)
+                        for m in members
+                    ]
+                elif len(cover) > 1:
+                    probes = [
+                        (
+                            exp.In(
+                                this=node.this.copy(),
+                                expressions=[exp.Literal.string(m) for m in group],
+                            ),
+                            group[0] if len(group) == 1 else None,
+                            True,
+                        )
+                        for group in cover
+                    ]
+            for positive, written, part in probes:
+                miss = _probe_miss(
+                    con, rel, resolved[1], named[0], positive, polarity, written, part, seen
+                )
+                if miss is not None:
+                    misses.append(miss)
     except Exception:  # noqa: BLE001 - a probe that cannot finish proves nothing
         return None
     finally:
@@ -980,8 +1244,14 @@ def repair_protected_sql(sql: str, reason: str, dialect: str | None = None) -> s
                 parts = _conjuncts(cond)
                 kept = []
                 for part in parts:
-                    shaped = _string_conjunct(part)
-                    if shaped is not None and _names_the_miss(shaped[1], scope):
+                    # An OR over the missed column only is the writer's to change too.
+                    # An OR with a branch on any other column stays protected whole:
+                    # freeing it would let the repair drop that sibling filter.
+                    if all(
+                        (shaped := _string_conjunct(leaf)) is not None
+                        and _names_the_miss(shaped[1], scope)
+                        for leaf in _leaves(part)
+                    ):
                         continue
                     kept.append(part.copy())
                 if len(kept) == len(parts):
