@@ -546,10 +546,14 @@ def test_dms_402_retries_ask_and_does_not_grade_a_raw_completion(tmp_path: Path)
     assert summary["status"] == "INCOMPLETE"
 
 
-def test_nightly_workflow_is_off_until_the_variable() -> None:
+def test_nightly_workflow_fails_when_a_secret_is_missing() -> None:
     workflow = Path(__file__).resolve().parents[1] / ".github" / "workflows" / "bird-nightly.yml"
     text = workflow.read_text(encoding="utf-8")
     assert "workflow_dispatch:" in text
     assert "schedule:" in text
-    assert "vars.DMS_BIRD_HARNESS == '1'" in text
+    assert "vars.DMS_BIRD_HARNESS == '1'" not in text
+    assert 'test "$code" -eq 2' not in text
+    assert "OPENVAULT_URL" in text
+    assert "OPENVAULT_API_KEY" in text
+    assert "exit 1" in text
     assert "mini_dev_sqlite.json" not in text

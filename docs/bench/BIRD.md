@@ -140,19 +140,16 @@ turn a run into a pass.
 ## Nightly
 
 `.github/workflows/bird-nightly.yml` has a cron (`15 18 * * *` UTC) and a
-manual dispatch. The job does not run unless the repo variable
-`DMS_BIRD_HARNESS` is `1`. With that variable unset, GitHub skips the job.
+manual dispatch. The job starts every night. A missing secret fails the job
+and prints the name only.
 
-On this hosted runner, `DMS_API_BASE` and `OPENVAULT_URL` are absent, so
-`nightly` exits 2 before any download. That exit is CONFIG, not a score.
-
-When those settings are present, `nightly` downloads the zip into the runner
-temp (never the repo) and scores. The dms arm also needs
-`DMS_SQLITE_SOURCE_ROOT` to be the unpacked `dev_databases` directory, because
-the API reads the files from its own disk. A mismatch exits 2 and writes no
-score. The baseline arm needs `OPENVAULT_URL` and an `ov_` key. The printed
-line has `pass=false`. The GitHub job timeout is the platform cap. SQL
-execution in this runner has no statement timeout.
+The command is `python scripts/verify/heldout_vault.py nightly`. It needs
+`DMS_HELDOUT_VAULT=1` (the workflow sets that for the job; the product
+default stays off). Required names: `OPENVAULT_URL`, `OPENVAULT_API_KEY`,
+`DMS_API_BASE`, `DMS_API_BASE_FLAGS_ON`, `DBGPT_API_BASE`,
+`DMS_SQLITE_SOURCE_ROOT`. Plain Claude, DeepSeek, and Qwen are OpenVault
+roles. DB-GPT is the upstream `chat_with_db_execute` path. DMS flags off and
+flags on are the two API bases. Gold is executed by the vault. `pass=false`.
 
 ## 52 pack
 
