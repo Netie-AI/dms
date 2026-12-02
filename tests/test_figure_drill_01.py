@@ -281,7 +281,12 @@ def test_tampered_permalink_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
         caller=_CALLER_A,
         figure_ref=None,
     )
-    bad = link[:-1] + ("A" if link[-1] != "A" else "B")
+    # dth1.<body>.<sig>. SHA256 urlsafe b64 is 43 chars; the last char's
+    # low 2 bits are padding, so a last-char swap can still verify.
+    kind, body_b64, sig_b64 = link.split(".")
+    assert kind == "dth1" and body_b64 and sig_b64
+    flipped = "A" if body_b64[0] != "A" else "B"
+    bad = f"{kind}.{flipped}{body_b64[1:]}.{sig_b64}"
     client = _client(fake, monkeypatch)
     res = client.post("/v1/chat/drillthrough", json={"token": bad})
     assert res.status_code == 403
