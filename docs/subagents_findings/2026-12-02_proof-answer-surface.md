@@ -7,3 +7,5 @@ Main idea: Flag `DMS_PROOF_PANEL` default off, exact digit 1 only. GET `/v1/feat
 G1 verified on origin/main `90f37dfc`: `ChatTurn.tsx` non-sell branch renders `result.text` plus clarify / access / follow-ups, no table, chart, SQL, or sources.
 
 G2 verified: `AnswerMessage.tsx` shows `SimpleChart` from `envelope.chart`; closed `AnswerDetails` wraps `ResultView`, which builds a chart from `chart_spec` / `chartFromRows`.
+
+Display bar (reviewer-2 DISAGREE@c892ae0a): Query runs `displaySql` (DSN, password=/token= assignments, provider key prefixes). Sources are allowlisted labels only: no origin_uri, no snippet, member only when it is a column on the executed rows. Copy uses the same SQL string. Identifier grant in SQL stays a Cortex job. Not PASS.

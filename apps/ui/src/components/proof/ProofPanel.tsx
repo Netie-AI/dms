@@ -2,6 +2,7 @@ import { useId, useMemo, useState, type KeyboardEvent } from "react";
 import { copyText } from "@/lib/copilotPrompts";
 import { NOT_STAMPED, readStamp, stampSlotsFor } from "@/components/studio/stamps";
 import { ProofChart } from "./chartAdapter";
+import { displaySql } from "./displaySafe";
 import { ProofTable } from "./ProofTable";
 import { listRows, resolvePanelChart, type ChartEnvelope } from "./resolveChart";
 import { sourceGroups } from "./sources";
@@ -34,7 +35,8 @@ type Props = {
 };
 
 function sqlOf(envelope: Envelope): string {
-  return typeof envelope.sql_used === "string" ? envelope.sql_used : "";
+  if (typeof envelope.sql_used !== "string") return "";
+  return displaySql(envelope.sql_used);
 }
 
 export function ProofPanel({ envelope, showChart = true }: Props) {
@@ -44,7 +46,13 @@ export function ProofPanel({ envelope, showChart = true }: Props) {
   const [tab, setTab] = useState<ProofTab>(() => defaultProofTab(rows.length > 0, sql.length > 0));
   const [copied, setCopied] = useState(false);
   const baseId = useId();
-  const groups = useMemo(() => sourceGroups(envelope), [envelope]);
+  const groups = useMemo(() => {
+    const members = new Set<string>();
+    for (const row of rows) {
+      for (const key of Object.keys(row)) members.add(key);
+    }
+    return sourceGroups(envelope, members);
+  }, [envelope, rows]);
   const stamps = useMemo(
     () =>
       stampSlotsFor(envelope)
@@ -228,7 +236,7 @@ function SourceList({
 }: {
   title: string;
   testId: string;
-  sources: { ref_id: string; container: string; member?: string; snippet?: string }[];
+  sources: { ref_id: string; container: string; member?: string }[];
 }) {
   return (
     <div className="mt-2" data-testid={testId}>
@@ -243,7 +251,6 @@ function SourceList({
             <li key={src.ref_id} data-source-ref={src.ref_id}>
               {src.container}
               {src.member ? `.${src.member}` : ""}
-              {src.snippet ? ` - ${src.snippet}` : ""}
             </li>
           ))}
         </ul>

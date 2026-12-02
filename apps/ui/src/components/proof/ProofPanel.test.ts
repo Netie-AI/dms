@@ -159,6 +159,39 @@ describe("ProofPanel", () => {
     expect(html).toContain(">Copy<");
     expect(html).toContain('data-testid="proof-sql"');
   });
+
+  it("does not dump a planted DSN, password, snippet, origin_uri, or ungranted member", () => {
+    const planted = "PLANTED_DSN_PASS";
+    const origin = "file:///tmp/PLANTED_ORIGIN_URI.xlsx";
+    const ungranted = "PLANTED_UNGRANTED_COL";
+    const html = panel({
+      sql_used: `SELECT month, rev FROM sales -- postgres://reader:${planted}@db.example.test/sales password=${planted}`,
+      contributing_sources: [
+        {
+          ref_id: "src_sales",
+          container: "sales",
+          member: ungranted,
+          kind: "sql",
+          row_count: 2,
+          contribution: 1,
+          origin_uri: origin,
+          snippet: `password=${planted} secret chunk`,
+        },
+      ],
+    });
+    expect(html).toContain("[redacted]");
+    expect(html).toContain("SELECT month, rev FROM sales");
+    expect(html).toContain("sales");
+    expect(html).not.toContain(planted);
+    expect(html).not.toContain("postgres://");
+    expect(html).not.toContain(origin);
+    expect(html).not.toContain("origin_uri");
+    expect(html).not.toContain("secret chunk");
+    expect(html).not.toContain("snippet");
+    expect(html).not.toContain(ungranted);
+    expect(html).toContain('data-testid="proof-sql"');
+    expect(html).toContain('data-testid="proof-sources"');
+  });
 });
 
 describe("flag off byte identity", () => {

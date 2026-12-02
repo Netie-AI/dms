@@ -527,7 +527,7 @@ export function AnswerMessage({
   );
   const toolButtons = (
     <>
-    {(isLg || !bare || hasSql) && (
+    {(isLg || !bare || hasSql) && !proofOn && (
     <button
       type="button"
       onClick={() => setShowSql((s) => !s)}
@@ -930,7 +930,7 @@ export function AnswerMessage({
         </ol>
       </div>
     )}
-    {showSql && envelope.sql_used && (
+    {showSql && !proofOn && envelope.sql_used && (
       <pre className="mt-3 overflow-x-auto border border-[var(--color-line)] bg-[var(--color-paper)] p-3 text-xs text-[var(--color-ink-muted)]">
         {envelope.sql_used}
       </pre>
