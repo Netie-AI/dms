@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - SCALE-11: `ensure_demo_warehouse` refuses unmarked operator DuckDB files
+
+- **What.** Seed only when the file is missing, empty, or carries `meta.demo_seed` from this seeder. Unmarked operator lakes log `demo_warehouse_refuse:unmarked_operator_file` and stay byte-identical. Tests in `tests/test_demo_warehouse_reseed.py`.
+
 ## 2026-12-02 - FDE-ONBOARD-ARM-01: an armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces
 
 - **Why.** The armed FDE runner landed each company and asked straight away, with no ontology. The flow we sell is land, then the AI drafts the ontology, then a steward confirms, then ask. At e0d9df22 the profile arm answered 0 of the first 72 FDE questions on Spaces with no ontology.
