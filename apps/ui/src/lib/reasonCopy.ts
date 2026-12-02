@@ -48,6 +48,8 @@ export const REASON_COPY: Record<string, string> = {
   filter_parse_failed: "A filter in the question could not be read, so no figure was given.",
   function_missing: "The query uses a function this database does not have, so no figure was given.",
   generate: "The query was not written, so no figure was given.",
+  generated_sql_not_served:
+    "The model wrote a query, but it did not pass the checks, so no figure was given.",
   grant_unreadable: "This Space's table list could not be read, so no figure was given.",
   held_sql_not_served:
     "The confirmed query did not run through the governed path, so no figure was given.",
@@ -58,6 +60,7 @@ export const REASON_COPY: Record<string, string> = {
   insights_bearer_missing:
     "No credentials were available for the analysis service, so no figure was given.",
   insights_call_cap: "The analysis used its allowed calls, so no figure was given.",
+  insights_no_sql: "The model was asked for a query and returned none, so no figure was given.",
   insights_no_sql_no_ranking:
     "The analysis returned neither a query nor a ranking, so no figure was given.",
   insights_refused: "The analysis service refused the question, so no figure was given.",
@@ -129,6 +132,8 @@ export const REASON_COPY: Record<string, string> = {
   serving_lease_cap: "Every answer slot is in use. Ask again in a moment.",
   serving_lease_queue_full: "The queue for answers is full. Ask again in a moment.",
   shape_misfit: "The query does not match the shape of the question, so no figure was given.",
+  space_catalog:
+    "No approved measure for this Space answered the question, so no figure was given.",
   sql_column_not_granted: "This Space is not allowed to read that column, so no figure was given.",
   sql_dialect_unknown: "The database dialect is unknown, so no figure was given.",
   sql_not_analyzable: "The query could not be read, so no figure was given.",

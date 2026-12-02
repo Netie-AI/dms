@@ -248,6 +248,13 @@ def suggestions_for(catalog: Mapping[str, Any]) -> list[str]:
     return out
 
 
+#: HANDOFF-REASON-01: the customer's named reason for each handoff text. The
+#: text leads with it, but "code. prose" is not a code the envelope can read,
+#: so without these the reconfirm read ``unspecified``.
+NO_DECLARED_MEASURE = "no_declared_measure"
+SPACE_CATALOG = "space_catalog"
+
+
 def handoff_reason(catalog: Mapping[str, Any]) -> str:
     """Typed reason. Names only this catalog's tables and measures."""
     tables_raw = catalog.get("granted_tables")
@@ -256,11 +263,10 @@ def handoff_reason(catalog: Mapping[str, Any]) -> str:
     names = suggestions_for(catalog)
     if not names:
         return (
-            "no_declared_measure. This Space has no approved measure. "
-            f"Granted tables: {listed}."
+            f"{NO_DECLARED_MEASURE}. This Space has no approved measure. Granted tables: {listed}."
         )
     return (
-        "space_catalog. Approved measures on this Space: "
+        f"{SPACE_CATALOG}. Approved measures on this Space: "
         f"{', '.join(names)}. Granted tables: {listed}."
     )
 
@@ -308,6 +314,14 @@ def generate_miss_reason(payload: Mapping[str, Any] | None) -> str | None:
         f"{INSIGHTS_NO_SQL}. The model was asked for SQL ({ran} {noun}) and Cortex "
         f"Insights returned none: {why}."
     )
+
+
+def handoff_code(catalog: Mapping[str, Any], generate_miss: str | None = None) -> str:
+    """The named reason that matches ``handoff_reconfirm``'s text. Never ``unspecified``."""
+    head = str(generate_miss or "").split(".", 1)[0].strip()
+    if head in {INSIGHTS_NO_SQL, GENERATED_SQL_NOT_SERVED}:
+        return head
+    return SPACE_CATALOG if suggestions_for(catalog) else NO_DECLARED_MEASURE
 
 
 def stamp_manifest(manifest: Any, catalog: Mapping[str, Any], signature: str) -> Any:
@@ -366,6 +380,7 @@ def handoff_reconfirm(
         closest_question=question,
         space_id=space_id,
         session_id=session_id,
+        named_reason=handoff_code(catalog, generate_miss),
     )
     env["suggestions"] = suggestions_for(catalog)
     return env
