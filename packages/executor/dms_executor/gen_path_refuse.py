@@ -62,6 +62,8 @@ GAP_REASONS = frozenset(
         "no_sql",
         "multi_statement",
         "warehouse_missing",
+        # FIG-FIDELITY-01 (dms#508): E14, rendered figures do not read back to rows.
+        "figure_fidelity",
     }
 )
 

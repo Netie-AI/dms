@@ -9,6 +9,7 @@ include / exclude / unsure on every envelope; missing or COMPLETE is illegal.
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -876,6 +877,119 @@ def _close(a: float, b: float) -> bool:
     return abs(a - b) < 0.011 or abs(a - b) / max(abs(b), 1e-9) < 1e-4
 
 
+# FIG-FIDELITY-01 (dms#508). A float within this relative gap of a shorter
+# decimal is binary noise around it: SUM over DOUBLE gives 1610511.0500000012.
+_FLOAT_NOISE = 1e-12
+_LISTING_CAP = 12
+
+#: E14's named reason on an answer whose rendered figures do not read back to
+#: its rows. Listed in ``gen_path_refuse.GAP_REASONS``.
+FIGURE_FIDELITY = "figure_fidelity"
+
+_FOUND_ROWS = re.compile(r"\bFound (\d+) row\(s\)\.")
+_SHOWING_ROWS = re.compile(r"\bShowing (\d+) of (\d+)\.")
+_LISTED = "  - "
+_MASK_IN_NUMBER = re.compile(r"\d\.DMSMASK_")
+_PLAIN_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def render_cell(value: Any) -> str:
+    """One cell the way a reader expects to read it.
+
+    A float carrying binary noise prints at its natural precision: the fewest
+    places that ROUND to it within ``_FLOAT_NOISE``, so 1610511.0500000012 is
+    1610511.05. That never adds a digit the cell does not have, and it reads
+    back to the cell within ``_close``. Every other value, a clean float
+    included, prints as ``str()`` did, so the masker still finds a masked
+    cell's text in the answer.
+    """
+    if isinstance(value, float) and math.isfinite(value) and value:
+        for places in range(16):
+            near = round(value, places)
+            if abs(near - value) <= abs(value) * _FLOAT_NOISE:
+                if near != value:
+                    return f"{near:.{max(places, 1)}f}"
+                break
+    return str(value)
+
+
+def render_rows(rows: list[dict[str, Any]], *, limit: int = _LISTING_CAP) -> str:
+    """``Found N row(s).`` and up to ``limit`` ``k=v`` lines. E14 reads this shape back.
+
+    A listing shorter than the result says so: ``Showing 12 of 20.``
+    """
+    shown = rows[:limit]
+    head = f"Found {len(rows)} row(s)."
+    if len(shown) < len(rows):
+        head += f" Showing {len(shown)} of {len(rows)}."
+    lines = [
+        _LISTED + ", ".join(f"{k}={render_cell(v)}" for k, v in row.items()) for row in shown
+    ]
+    return "\n".join([head, *lines])
+
+
+def _listed_pairs(line: str, keys: list[str]) -> list[tuple[str, str]]:
+    """``(column, rendered value)`` for each ``k=v`` of one listed row line."""
+    names = sorted(keys, key=len, reverse=True)
+    if not names:
+        return []
+    key_at = re.compile(r"(?:^|, )(" + "|".join(re.escape(k) for k in names) + r")=")
+    hits = list(key_at.finditer(line))
+    out: list[tuple[str, str]] = []
+    for i, hit in enumerate(hits):
+        end = hits[i + 1].start() if i + 1 < len(hits) else len(line)
+        out.append((hit.group(1), line[hit.end() : end]))
+    return out
+
+
+def figure_fidelity_gaps(text: str, rows: list[dict[str, Any]]) -> list[str]:
+    """E14: why the rendered figures do not read back to ``rows``. Empty when they do.
+
+    (a) no DMSMASK_ token sits inside a numeric literal;
+    (b) every listed ``k=v`` number, bare integers included, equals a cell of
+        column ``k`` within ``_close``;
+    (c) ``Found N row(s).`` is ``len(rows)``, and a shorter listing says ``of N``.
+
+    Only the shapes ``render_rows`` writes are read. Prose this cannot parse
+    is never a gap.
+    """
+    body = text or ""
+    gaps: list[str] = []
+    if _MASK_IN_NUMBER.search(body):
+        gaps.append("E14(a): a mask token sits inside a numeric literal")
+    found = _FOUND_ROWS.search(body)
+    if found is None:
+        return gaps
+    count = int(found.group(1))
+    if count != len(rows):
+        gaps.append(f"E14(c): text says Found {count} row(s), the result has {len(rows)}")
+    listed: list[str] = []
+    for line in body[found.end() :].split("\n")[1:]:
+        if not line.startswith(_LISTED):
+            break
+        listed.append(line[len(_LISTED) :])
+    if listed and len(listed) < count:
+        showing = _SHOWING_ROWS.search(body)
+        if showing is None or (int(showing.group(1)), int(showing.group(2))) != (
+            len(listed),
+            count,
+        ):
+            gaps.append(f"E14(c): {len(listed)} of {count} rows listed without saying so")
+    keys = list(dict.fromkeys(str(k) for row in rows for k in row))
+    for line in listed:
+        for key, raw in _listed_pairs(line, keys):
+            if not _PLAIN_NUMBER.fullmatch(raw):
+                continue
+            shown = float(raw)
+            cells = [row.get(key) for row in rows if key in row]
+            if any(
+                (num := _cell_float(cell)) is not None and _close(shown, num) for cell in cells
+            ) or any(isinstance(cell, str) and cell.strip() == raw for cell in cells):
+                continue
+            gaps.append(f"E14(b): {key}= shows a figure no cell of that column holds")
+    return gaps
+
+
 def _value_nums(values: list[dict[str, Any]] | None) -> list[float]:
     out: list[float] = []
     for v in values or []:
@@ -1667,6 +1781,26 @@ def build_answer_envelope(
     chart = masked["chart"]
     sql_used = masked["sql_used"]
 
+    # E14 (FIG-FIDELITY-01, dms#508) — after the mask, because the mask is what
+    # turned 1610511.0500000012 into 1610511.DMSMASK_phone_01 under a green
+    # badge. Before E4, so the customer reads this reason rather than E4's.
+    abstain_reason_out: str | None = None
+    if not abstained:
+        fidelity = figure_fidelity_gaps(text or "", rows_out)
+        if fidelity:
+            badge_out = "ABSTAIN"
+            abstained = True
+            abstain_reason_out = FIGURE_FIDELITY
+            text = (
+                f"I could not render this result faithfully (gap: {FIGURE_FIDELITY}). "
+                "The figures in my text would not match the rows the query "
+                "returned, so rather than show them, I'm stopping here."
+            )
+            checks = ", ".join(dict.fromkeys(g.split(":", 1)[0] for g in fidelity))
+            assumptions_list.append(
+                f"{FIGURE_FIDELITY}: rendered figures do not read back to the rows ({checks})"
+            )
+
     # E4 (ENV-E4 / dms#28) — money-like prose must be citeable from the result.
     # ``assert_envelope_valid`` raises on orphans → customer 500 on the ask path.
     # Promote figures grounded in row cells or same-row |a−b| (shortfall); if any
@@ -1762,6 +1896,8 @@ def build_answer_envelope(
     }
     if trace_out is not None:
         env["constraint_trace"] = trace_out
+    if abstain_reason_out is not None:
+        env["abstain_reason"] = abstain_reason_out
     if demo_fallback_banner is not None:
         env["demo_fallback_banner"] = bool(demo_fallback_banner)
     masked = mask_unknown_keys(env)
@@ -1913,7 +2049,7 @@ def reserved_as_of_abstain(
 
 
 def assert_envelope_valid(envelope: dict[str, Any]) -> None:
-    """E1–E9 property assertions. Raises AssertionError on violation."""
+    """E1–E14 property assertions. Raises AssertionError on violation."""
     badge = envelope.get("badge")
     abstained = bool(envelope.get("abstained"))
     values = envelope.get("values") or []
@@ -1954,6 +2090,11 @@ def assert_envelope_valid(envelope: dict[str, Any]) -> None:
             f"E4: orphan number {orphans[0]} in text not in "
             f"values[]={_value_nums(values if isinstance(values, list) else [])}"
         )
+
+    # E14 (FIG-FIDELITY-01) — the rendered listing reads back to its rows.
+    if not abstained:
+        fidelity = figure_fidelity_gaps(text, envelope.get("rows") or [])
+        assert not fidelity, f"E14: {fidelity[0]}"
 
     # E6
     if envelope.get("demo_fallback_used") is True:
@@ -2048,15 +2189,19 @@ def assert_envelope_valid(envelope: dict[str, Any]) -> None:
 __all__ = [
     "ALLOWED_BADGES",
     "DOCUMENT_ROUTE",
+    "FIGURE_FIDELITY",
     "asked_calendar_years",
     "assert_envelope_valid",
     "build_answer_envelope",
     "build_audit_receipt",
     "chart_from_rows",
     "competing_category_scopes",
+    "figure_fidelity_gaps",
     "invented_totals",
     "normalize_badge",
     "normalize_contributing_sources",
     "orphan_money_figures",
+    "render_cell",
+    "render_rows",
     "unbacked_numbers",
 ]
