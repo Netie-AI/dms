@@ -1,3 +1,4 @@
+PREFLIGHT for HARNESS-BAKEOFF-01: PARTIAL. eval-heldout-vault is on file. No prior LangGraph bake-off.
 PREFLIGHT for GENERALITY-HARNESS-01: PARTIAL. r1-eval-01 and bench-matrix-01 are on file. No prior generality scoreboard.
 PREFLIGHT for this goal: MISS. No prior finding for ident_safe, CJK headers, or source_name.
 PREFLIGHT for ADJUST-SQL-VQ-01: HIT. DEF-VALIDATE-01 was on file. GRADE-AO-01 is on main `6bbc372e`.
@@ -7,6 +8,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-02 | harness-bakeoff | bakeoff, RCA, langgraph, one-by-one, stop-on-fail, frozen 60 | Per-question RCA on WRONG/abstain. Parallel dms / plain / langgraph on one OpenVault role. Stub CI. Live needs OPENVAULT_URL and OPENVAULT_API_KEY. Not PASS. | `2026-12-02_harness-bakeoff.md` |
 | 2026-12-02 | nl61-askback-choices | NL61, DMS_ASKBACK_CHOICES, offer_choices, unverified_join, output_columns, choice-progress | Flag default off, digit 1 only. On, an unchecked ask-back is one OpenVault offer_choices call (2-4 readings, connect, or define). A pick runs the stored plan and does not call the model. The three join gates stay gates; their codes are the earlier attempt. output_columns is a repair reason, not a strip. Stub 52 not remeasured. Armed 37-pack not remeasured here. Not PASS. | `2026-12-02_nl61-askback-choices.md` |
 | 2026-12-02 | onto-alias-model-01 | DMS_ONTO_MODEL_ALIASES, onto_propose, _alias_names, status, statu, analisis, grain | Flag default off, exact digit 1 only. On, grain aliases are the draft's aliases plus the main_/public_ strip. Off, the English singular stays, so status becomes statu. A recorded reply keeps statuses, analisis and pesanan, and does not write statu or analisi. Steward confirm and ambiguous drop stay. Not PASS. | `2026-12-02_onto-alias-model-01.md` |
 | 2026-12-02 | eval-heldout-vault | EVAL-01, EVAL-02, EVAL-05, DMS_HELDOUT_VAULT, bird-nightly, generality-live, Wilson, sealed | Nightly bird job skipped because the job `if` required repo variable DMS_BIRD_HARNESS=1 (bird-nightly.yml:32 on that revision). generality-live had no schedule. The vault scores five OpenVault arms on held-out gold. A missing secret fails by name. The learn log never stores the sealed split. Not a live score. Not PASS. | `2026-12-02_eval-heldout-vault.md` |

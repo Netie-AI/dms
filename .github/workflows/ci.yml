@@ -995,6 +995,7 @@ jobs:
 
       - name: Held-out vault self-check (no download, no model call)
         # EVAL-01/02/05. Synthetic sqlite. Gold stays under evals/heldout.
+        # Includes the harness bake-off stub (DMS / plain / LangGraph).
         run: python scripts/verify/heldout_vault.py self-check
 
       - name: Scale smoke (scratch DuckDB, small N)

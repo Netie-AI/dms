@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - HARNESS-BAKEOFF-01: one-by-one RCA and LangGraph vs DMS vs plain
+
+- **Why.** Founder: test each frozen question, RCA on fail, then compare harnesses in parallel (DMS loop, DeepSeek-style one-shot, LangGraph).
+- **What.** `evals.heldout bakeoff` runs dms / plain / langgraph on the same OpenVault role and the frozen model-free scorer. `--one-by-one` writes `rca/<arm>/<qid>.md` plus JSONL on WRONG or abstain. `--stop-on-fail` halts that arm. `frozen --one-by-one` does the same for Claude/DeepSeek/Qwen. LangGraph is pinned `langgraph==1.2.25` in the evals extra (not the product). Stub only in CI. WRONG is never rounded up.
+- **Tests.** `tests/test_harness_bakeoff_01.py` and held-out self-check. No network.
+
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices
 
 - **Added.** `DMS_ASKBACK_CHOICES` default off. Only the exact digit 1 turns it on. A padded or word value stays off. Off, `offer_reconfirm` returns before the new module is imported, and the SQL-writer question is the same string.

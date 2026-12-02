@@ -16,6 +16,9 @@ from typing import Any
 PLAIN_ARMS = ("claude", "deepseek", "qwen")
 DMS_ARMS = ("dms_off", "dms_on")
 ARMS = PLAIN_ARMS + ("dbgpt",) + DMS_ARMS
+# Bake-off isolates the harness. The same OpenVault role is used for each arm.
+HARNESS_ARMS = ("dms", "plain", "langgraph")
+BAKEOFF_SECRETS = ("OPENVAULT_URL", "OPENVAULT_API_KEY")
 # Digit-1 keys of grade52.AI_FIRST_FLAGS. The flags-on server is started with these.
 DMS_FLAGS_ON = (
     "DMS_AI_FIRST",
@@ -117,6 +120,11 @@ def dms_body(question: str, space_id: str) -> dict[str, Any]:
     return body
 
 
+def reject_route_fields(value: Any) -> None:
+    """Refuse a body that names a model, provider, or key."""
+    _reject(value)
+
+
 def sql_from_reply(payload: Any) -> str:
     """SQL text from one completion. A fence is unwrapped. The question is not read."""
     text = _content(payload).strip()
@@ -129,6 +137,33 @@ def sql_from_reply(payload: Any) -> str:
             inner.append(line)
         text = "\n".join(inner).strip()
     return text
+
+
+def parse_reply(payload: Any) -> dict[str, str]:
+    """SQL and decision from a completion. JSON keys win. Raw SQL is an answer."""
+    if isinstance(payload, dict):
+        direct_sql = payload.get("sql")
+        direct_decision = payload.get("decision")
+        sql = direct_sql.strip() if isinstance(direct_sql, str) else ""
+        decision = direct_decision.strip().lower() if isinstance(direct_decision, str) else ""
+        if sql or decision:
+            text = sql or _content(payload)
+            return {"sql": sql, "decision": decision, "text": text}
+    text = sql_from_reply(payload)
+    decision = ""
+    sql = text
+    blob = text.strip()
+    if blob.startswith("{") and blob.endswith("}"):
+        try:
+            parsed = json.loads(blob)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict):
+            if isinstance(parsed.get("sql"), str):
+                sql = parsed["sql"].strip()
+            if isinstance(parsed.get("decision"), str):
+                decision = parsed["decision"].strip().lower()
+    return {"sql": sql, "decision": decision, "text": text}
 
 
 def _content(payload: Any) -> str:
