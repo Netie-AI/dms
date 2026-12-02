@@ -1852,7 +1852,13 @@ def test_when_cortex_does_report_a_count_the_count_rules_apply(
 
 
 def test_an_adversarial_question_does_not_stall_the_ask() -> None:
+    """STALL-BOUND-01 (F-TBD-97): each question is timed against a plain question of the same
+    length on the same stack, in the same loop, so a slow runner is not read as a stall. The
+    scrub on b426b53 still fails: 1 s at 33 backslashes against a control of a few ms breaks
+    the ratio, and 7.8 s at 44 breaks the backstop."""
     client, _app = _stub_stack(_envelope())
+    # warm the stack so the first request's imports and lazy setup are not counted
+    assert _ask(client, "How many units?").status_code == 200
     adversarial = [
         'password="' + chr(92) * 33,  # about 1 s of scrub on b426b53, x2.7 per two more
         'password="' + chr(92) * 44,  # 7.8 s on b426b53
@@ -1863,10 +1869,16 @@ def test_an_adversarial_question_does_not_stall_the_ask() -> None:
     ]
     for q in adversarial:
         t0 = time.perf_counter()
+        assert _ask(client, _rep("How many units? ", len(q))).status_code == 200
+        control = time.perf_counter() - t0
+        t0 = time.perf_counter()
         r = _ask(client, q)
         took = time.perf_counter() - t0
         assert r.status_code == 200
-        assert took < 1.0, f"a {len(q)}-char question took {took:.1f}s"
+        assert took < 3.0, f"a {len(q)}-char question took {took:.1f}s"
+        assert took <= 3 * control + 0.5, (
+            f"a {len(q)}-char question took {took:.2f}s, its control {control:.2f}s"
+        )
     benign = time.perf_counter()
     assert _ask(client, "How many units?").status_code == 200
     assert time.perf_counter() - benign < 2.0
