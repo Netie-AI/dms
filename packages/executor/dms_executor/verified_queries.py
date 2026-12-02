@@ -8,6 +8,7 @@ match). Leading underscore hides the table from Library listings.
 from __future__ import annotations
 
 import json
+import logging
 import re
 import threading
 import uuid
@@ -27,6 +28,10 @@ from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
 #: Leading underscore keeps this out of list_bronze_tables / Library tree.
 _TABLE = "main._verified_queries"
 _LOCK = threading.Lock()
+_ENSURE_LOCK = threading.Lock()
+#: Above this a table's content digest is skipped (shape + row count still pin).
+_DIGEST_ROW_LIMIT = 2_000_000
+_log = logging.getLogger(__name__)
 _IDENT = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 _KNOWN = frozenset(DEMO_TABLES)
 _COMPANY = "company-default"
@@ -62,19 +67,113 @@ def _sql_outside_space(sql: str, grantable: set[str]) -> set[str]:
 
 
 def _ensure(con: duckdb.DuckDBPyConnection) -> None:
-    con.execute(
-        f"""
-        CREATE TABLE IF NOT EXISTS {_TABLE} (
-          asset_id VARCHAR PRIMARY KEY,
-          space_id VARCHAR NOT NULL,
-          question VARCHAR NOT NULL,
-          question_norm VARCHAR NOT NULL,
-          sql_text VARCHAR NOT NULL,
-          synonyms_json VARCHAR NOT NULL,
-          created_at TIMESTAMPTZ
+    # Two ALTER ADD COLUMN on one catalog 500s (bronze.py hit it on /tree), and
+    # list / lookup both call this unlocked, so the widen is serialised here.
+    with _ENSURE_LOCK:
+        con.execute(
+            f"""
+            CREATE TABLE IF NOT EXISTS {_TABLE} (
+              asset_id VARCHAR PRIMARY KEY,
+              space_id VARCHAR NOT NULL,
+              question VARCHAR NOT NULL,
+              question_norm VARCHAR NOT NULL,
+              sql_text VARCHAR NOT NULL,
+              synonyms_json VARCHAR NOT NULL,
+              created_at TIMESTAMPTZ
+            )
+            """
         )
+        cols = {
+            r[0]
+            for r in con.execute(
+                """
+                SELECT column_name FROM information_schema.columns
+                WHERE table_schema = 'main' AND table_name = '_verified_queries'
+                """
+            ).fetchall()
+        }
+        if "deps_json" not in cols:
+            # NULL on rows registered before the pin existed: "unpinned", served as before.
+            con.execute(f"ALTER TABLE {_TABLE} ADD COLUMN deps_json VARCHAR")
+
+
+def data_pin(con: duckdb.DuckDBPyConnection, sql: str) -> dict[str, dict[str, Any]]:
+    """What the lake tables named in ``sql`` looked like: columns, row count, content.
+
+    A steward certifies a question against the data as it was that day. Nothing
+    tied the certification to that data, so a re-upload that recoded a value
+    (``KL`` to ``Kuala Lumpur``) or repurposed a column kept the green L0 badge
+    on a different answer. The digest is order-independent and ignores ``_``
+    lineage columns (``_ingest_id`` changes on every upload of an identical
+    file). Past ``_DIGEST_ROW_LIMIT`` rows it is skipped: the shape and the count
+    still pin, a same-size value edit does not, and that limit is stated rather
+    than hidden.
+    """
+    tokens = {t.casefold() for t in _IDENT.findall(sql or "")}
+    pin: dict[str, dict[str, Any]] = {}
+    tables = con.execute(
         """
-    )
+        SELECT table_schema, table_name FROM information_schema.tables
+        WHERE table_type = 'BASE TABLE'
+          AND table_schema IN ('main', 'bronze', 'silver', 'gold')
+        """
+    ).fetchall()
+    for schema, name in tables:
+        if name.startswith("_") or name.casefold() not in tokens:
+            continue
+        cols = [
+            (str(c), str(t))
+            for c, t in con.execute(
+                """
+                SELECT column_name, data_type FROM information_schema.columns
+                WHERE table_schema = ? AND table_name = ?
+                ORDER BY column_name
+                """,
+                [schema, name],
+            ).fetchall()
+            if not str(c).startswith("_")
+        ]
+        qual = f'"{schema}"."{name}"'
+        row_n = int(con.execute(f"SELECT COUNT(*) FROM {qual}").fetchone()[0])  # type: ignore[index]
+        digest: str | None = None
+        if cols and 0 < row_n <= _DIGEST_ROW_LIMIT:
+            row_expr = ", ".join('"' + c.replace('"', '""') + '"' for c, _ in cols)
+            got = con.execute(
+                f"SELECT CAST(SUM(hash(ROW({row_expr}))::HUGEINT) AS VARCHAR) FROM {qual}"
+            ).fetchone()
+            digest = got[0] if got else None
+        pin[f"{schema}.{name}"] = {"cols": [list(c) for c in cols], "rows": row_n, "digest": digest}
+    return pin
+
+
+def pin_drift(stored: dict[str, dict[str, Any]], current: dict[str, dict[str, Any]]) -> list[str]:
+    """Named reasons the data under a certified query is no longer what was certified."""
+    out: list[str] = []
+    for table, was in sorted(stored.items()):
+        now = current.get(table)
+        if now is None:
+            out.append(f"{table}: table is gone")
+        elif now["cols"] != was["cols"]:
+            out.append(f"{table}: columns changed")
+        elif was.get("digest") and now.get("digest") and now["digest"] != was["digest"]:
+            out.append(f"{table}: content changed")
+        elif now["rows"] != was["rows"]:
+            out.append(f"{table}: row count {was['rows']} -> {now['rows']}")
+    return out
+
+
+def _pin_status(
+    con: duckdb.DuckDBPyConnection, sql_text: str, deps_json: str | None
+) -> tuple[str, list[str]]:
+    """``current`` / ``stale`` / ``unpinned`` plus the named reasons."""
+    if deps_json is None:
+        return "unpinned", []
+    try:
+        stored = json.loads(deps_json)
+    except ValueError:
+        return "stale", ["pin is unreadable"]
+    drift = pin_drift(stored, data_pin(con, sql_text))
+    return ("stale", drift) if drift else ("current", [])
 
 
 def _connect(path: Path | None) -> duckdb.DuckDBPyConnection:
@@ -157,6 +256,7 @@ def register_verified_query(
         con = _connect(db)
         try:
             _ensure(con)
+            pin = data_pin(con, sql_text)
             con.execute(
                 f"DELETE FROM {_TABLE} WHERE space_id = ? AND question_norm = ?",
                 [sid, qn],
@@ -164,10 +264,11 @@ def register_verified_query(
             con.execute(
                 f"""
                 INSERT INTO {_TABLE}
-                  (asset_id, space_id, question, question_norm, sql_text, synonyms_json, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                  (asset_id, space_id, question, question_norm, sql_text, synonyms_json,
+                   created_at, deps_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                [asset_id, sid, q, qn, sql_text, json.dumps(syn), created],
+                [asset_id, sid, q, qn, sql_text, json.dumps(syn), created, json.dumps(pin)],
             )
         finally:
             con.close()
@@ -189,16 +290,21 @@ def list_verified_queries(*, space_id: str, path: Path | None = None) -> list[di
         _ensure(con)
         rows = con.execute(
             f"""
-            SELECT asset_id, space_id, question, question_norm, sql_text, synonyms_json, created_at
+            SELECT asset_id, space_id, question, question_norm, sql_text, synonyms_json,
+                   created_at, deps_json
             FROM {_TABLE}
             WHERE space_id = ?
             ORDER BY created_at DESC
             """,
             [sid],
         ).fetchall()
+        out = []
+        for r in rows:
+            status, why = _pin_status(con, str(r[4]), r[7])
+            out.append({**_row_out(r), "pin_status": status, "stale_reasons": why})
     finally:
         con.close()
-    return [_row_out(r) for r in rows]
+    return out
 
 
 def _hit(question: str, row: tuple[Any, ...]) -> bool:
@@ -219,7 +325,12 @@ def lookup_verified_query(
     grantable: set[str] | None = None,
     tables: list[str] | None = None,
 ) -> dict[str, str] | None:
-    """Return ``{asset_id, sql}`` for a Space hit. Never executes SQL."""
+    """Return ``{asset_id, sql}`` for a Space hit. Never executes SQL.
+
+    A hit whose data moved since the steward certified it is a miss, not a
+    green L0: the question falls through to the routes that carry their own
+    badge. ``list_verified_queries`` names the drift so a steward can re-verify.
+    """
     if tables:
         return None
     sid = scope_key(space_id)
@@ -229,24 +340,29 @@ def lookup_verified_query(
         _ensure(con)
         rows = con.execute(
             f"""
-            SELECT asset_id, space_id, question, question_norm, sql_text, synonyms_json, created_at
+            SELECT asset_id, space_id, question, question_norm, sql_text, synonyms_json,
+                   created_at, deps_json
             FROM {_TABLE}
             WHERE space_id = ?
             """,
             [sid],
         ).fetchall()
+        match = next((r for r in rows if _hit(question, r)), None)
+        if match is None:
+            return None
+        sql_text = str(match[4])
+        status, why = _pin_status(con, sql_text, match[7])
     finally:
         con.close()
-    match = next((r for r in rows if _hit(question, r)), None)
-    if match is None:
-        return None
-    sql_text = str(match[4])
     allowed = grantable if grantable is not None else _grantable(space_id, db)
     if _sql_outside_space(sql_text, allowed):
         return None
     try:
         reject_hostile_chat_sql(sql_text)
     except SecurityEvent:
+        return None
+    if status == "stale":
+        _log.warning("verified query %s not served: %s", match[0], "; ".join(why))
         return None
     return {"asset_id": str(match[0]), "sql": sql_text}
 
