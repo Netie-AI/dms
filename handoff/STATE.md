@@ -124,24 +124,25 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 13:06 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 14:02 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `7f988e72` fix(rule16): demo Spaces and the judge's fixed SQL run the join rule; two derived-table shapes read 
+main: `c051e5ae` ci: split pytest into four shards by measured duration (CI-SHARD-BALANCE-01) (#803)
 
-open PRs: 12 (cap 60)
+open PRs: 13 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #798 | n | `278118c7` | - | 10 ok, 3 running | fix(vq): a replayed verified query on a demo Space meets the demo join rule (DEM |
-| #797 | n | `7199a8bf` | - | 11 ok, 2 running | fix(askback): cards after an ungranted read say the table is not granted (F-TBD- |
-| #790 | n | `e0220ce0` | - | 11 ok, 2 running | fix(ov): five reasoning-role calls bind one output budget (F-TBD-89 callers) |
-| #786 | n | `c7a21a17` | - | 16 ok, 1 running | feat(verify): armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces |
-| #783 | n | `7692ca6f` | - | 12 ok, 1 running | fix(ask): the ask-back names "Insights returned no SQL", not no_declared_measure |
+| #802 | n | `5f2bd09b` | - | 1 ok, 8 running | fix(cortex_client): a Cortex refusal sent as 422 raises UnexpectedStatus (SUBMIT |
+| #801 | n | `750a7e3a` | - | 12 ok, 1 running | feat(askback): one surviving reading also offers "Neither" (F-TBD-81) |
+| #800 | n | `86df4518` | - | 1 ok, 8 running | fix(executor): a pack metric Insights ranked is not a non-demo Space's gap (F-TB |
+| #790 | n | `c43cff8a` | - | 3 ok, 6 running | fix(ov): five reasoning-role calls bind one output budget (F-TBD-89 callers) |
+| #786 | n | `74fa1255` | - | 14 ok, 3 running | feat(verify): armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces |
+| #783 | n | `8ed1ca05` | - | 3 ok, 6 running | fix(ask): the ask-back names "Insights returned no SQL", not no_declared_measure |
 | #772 | n | `45c38a5b` | - | 18 ok | fix(connect): the Postgres and MySQL landing verify TLS by default and name the  |
 | #770 | n | `bf6390a2` | - | 18 ok | fix(envelope): a cut-off landing is never answered as whole, and as_of is the pu |
-| #739 | n | `6ca279c4` | tier:fast | 14 ok | handoff: state refresh |
+| #739 | n | `d2f17fae` | tier:fast | 14 ok | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
