@@ -93,7 +93,7 @@ def cascade_enabled() -> bool:
     """Is the ask-path hook on? Read per call so a test can flip it."""
     from dms_core.env_flag import env_flag_on
 
-    return env_flag_on(_ENABLE_ENV, default="0")
+    return env_flag_on(_ENABLE_ENV)
 
 
 #: Stages this module settles, in cascade order. ``segment`` and ``asset_class``

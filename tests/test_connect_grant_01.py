@@ -626,7 +626,7 @@ def test_connect_api_flag_on_tokens(raw: str, monkeypatch: pytest.MonkeyPatch) -
     settings_mod.get_settings.cache_clear()
 
 
-@pytest.mark.parametrize("raw", ["true", "yes", "on", "TRUE", "On"])
+@pytest.mark.parametrize("raw", ["true", "yes", "on", "TRUE", "On", " 1", "1 ", "1\n"])
 def test_connect_api_truthy_aliases_stay_off(raw: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DMS_CONNECT_API", raw)
     from dms_api import settings as settings_mod

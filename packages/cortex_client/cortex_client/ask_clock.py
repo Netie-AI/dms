@@ -25,7 +25,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
 
-from dms_core.env_flag import env_flag_on, env_flag_raw
+from dms_core.env_flag import env_flag_on
 LEAN_ENV = "DMS_ASK_LEAN"
 LEAN_CANCEL = "DMS_ASK_LEAN_CANCEL"
 LEAN_DEFER = "DMS_ASK_LEAN_DEFER"
@@ -51,9 +51,8 @@ STAGE_NAMES = (
 
 
 def _on(name: str) -> bool:
-    raw = os.environ.get(name)
-    if raw is not None and raw.strip() != "":
-        return env_flag_raw(raw)
+    if name in os.environ:
+        return os.environ.get(name) == "1"
     return env_flag_on(LEAN_ENV)
 
 

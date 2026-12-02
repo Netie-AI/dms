@@ -69,7 +69,7 @@ def _now() -> str:
 
 def sql_source_bind_enabled() -> bool:
     """``DMS_SQL_SOURCE_BIND`` default off. On, a studio SQL land is a Space source."""
-    return env_flag_on(_FLAG, default="0")
+    return env_flag_on(_FLAG)
 
 
 def clean_tables(tables: list[str] | tuple[str, ...]) -> tuple[str, ...]:

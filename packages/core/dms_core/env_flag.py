@@ -1,6 +1,7 @@
-"""DMS env feature flags: on only for the exact string ``1`` after strip.
+"""DMS env feature flags: on only when the env value is exactly the string ``1``.
 
-Unset, empty, ``true``, ``yes``, ``on``, and every other value stay off.
+No strip, no case fold. Unset, ``true``, ``yes``, ``on``, whitespace around
+``1``, and every other value stay off.
 """
 
 from __future__ import annotations
@@ -8,24 +9,17 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 
-_ON_SAMPLE = "1"
-
 
 def env_flag_raw(raw: object) -> bool:
-    """Interpret one env value. Only the digit ``1`` (after strip) is on."""
-    if isinstance(raw, bool):
-        return raw
-    if raw is None:
-        return False
-    return str(raw).strip() == _ON_SAMPLE
+    """Interpret one value. Only the literal ``"1"`` is on (no strip)."""
+    return raw == "1"
 
 
 def env_flag_on(
     name: str,
     *,
     source: Mapping[str, str] | None = None,
-    default: str = "",
 ) -> bool:
-    """Read ``name`` from ``source`` or ``os.environ``. Default applies when unset."""
+    """``source.get(name) == "1"`` (or ``os.environ``). Missing is off."""
     src = os.environ if source is None else source
-    return env_flag_raw(src.get(name, default))
+    return src.get(name) == "1"

@@ -386,7 +386,7 @@ def served_attribution(payload: dict[str, Any] | None) -> str:
 def served_diag_enabled() -> bool:
     """Swap: a prove run turns on ``DMS_SERVED_ATTR_DIAG`` to see which side
     dropped ``served_*``; customer deploys never set it. Read per call."""
-    return env_flag_on(SERVED_ATTR_DIAG_ENV, default="0")
+    return env_flag_on(SERVED_ATTR_DIAG_ENV)
 
 
 #: Origins of SQL DMS compiled itself (multi-grain where-paths, ranking slots).

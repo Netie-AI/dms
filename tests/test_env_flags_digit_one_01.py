@@ -40,7 +40,26 @@ _TOKEN_CASES: tuple[tuple[str, bool], ...] = (
   ("true", False),
   ("yes", False),
   ("on", False),
+  (" 1", False),
+  ("1 ", False),
+  ("1\n", False),
 )
+
+
+def test_env_flag_on_exact_digit_only() -> None:
+  from dms_core.env_flag import env_flag_on
+
+  assert env_flag_on("DMS_X", source={"DMS_X": "1"}) is True
+  for raw in (" 1", "1 ", "1\n", "true", "yes", "on", "01", "  1  "):
+    assert env_flag_on("DMS_X", source={"DMS_X": raw}) is False
+
+
+def test_env_flag_raw_exact_string_only() -> None:
+  from dms_core.env_flag import env_flag_raw
+
+  assert env_flag_raw("1") is True
+  for raw in (None, "", "0", True, False, " 1", "1\n", "true"):
+    assert env_flag_raw(raw) is False
 
 _SETTINGS_BOOLS: tuple[tuple[str, str], ...] = (
   ("DMS_DEMO_FALLBACK", "dms_demo_fallback"),

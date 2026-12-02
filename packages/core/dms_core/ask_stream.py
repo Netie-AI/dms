@@ -78,7 +78,7 @@ def stream_enabled() -> bool:
     """
     if env_flag_on(FLAG):
         return True
-    if env_flag_on("DMS_DEADLINE_ADAPTIVE", default="0"):
+    if env_flag_on("DMS_DEADLINE_ADAPTIVE"):
         return True
     if env_flag_on("DMS_AI_FLOOR"):
         return True
