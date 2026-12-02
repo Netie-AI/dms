@@ -10,11 +10,12 @@ Hosting for this deployment: Netie's hosted VM (8 CPU, 30 GB, Malaysia region), 
 
 ## How to read the status column
 
-Every step was checked against `main` at `90f37dfc` (2 Dec 2026, lane 8 refresh of the playbook from dms#806). Status flips since `ab66c6c` use merged-PR evidence only:
+Every step was checked against `main` at `520eb711` (2 Dec 2026, lane 8 refresh of the playbook from dms#806). Status flips since `ab66c6c` use merged-PR evidence only:
 
 - dms#772 (`77584994`): TLS mode named (`tls_mode` on the connector). Step 2.4 READY.
 - dms#828 (`af9e2d48`): Ontology / Amend / Audit / Runs empty first-step copy. No dedicated step row here; Chat already had a first step.
 - dms#820 (`f4210bc9`): output budget test on main. No dedicated step row here.
+- dms#823 (`520eb711`): C7 plausibility abstain maps to ABSTAIN on the envelope. Tests only. No step status flip.
 
 - **READY**: the route, script or doc exists on main and does what the step needs. It may sit behind a flag that defaults off; the flag is named.
 - **PARTIAL**: exists, but a measured gap, an open PR, or an API-only surface means the FDE must cover the gap by hand. The gap is named.
