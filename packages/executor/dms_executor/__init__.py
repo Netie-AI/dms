@@ -1648,6 +1648,10 @@ class Executor:
                         event_type="ask.governed_metric",
                     ),
                     dialect=self.dialect,
+                    # F-TBD-118: rule 16 and the value probe read the lakes the
+                    # generative and VQ doors read.
+                    warehouse=self._warehouse,
+                    value_lake=self._engine_lake(),
                 )
                 if pack_env is not None and not (
                     armed_product and pack_env.get("abstained") is True
