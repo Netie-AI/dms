@@ -58,8 +58,34 @@ def test_env_flag_raw_exact_string_only() -> None:
   from dms_core.env_flag import env_flag_raw
 
   assert env_flag_raw("1") is True
-  for raw in (None, "", "0", True, False, " 1", "1\n", "true"):
+  assert env_flag_raw(True) is True
+  assert env_flag_raw(False) is False
+  for raw in (None, "", "0", " 1", "1\n", "true", "yes"):
     assert env_flag_raw(raw) is False
+
+
+def test_settings_honours_bool_constructor_and_exact_env_only(
+  monkeypatch: pytest.MonkeyPatch,
+) -> None:
+  from dms_api.settings import Settings
+
+  settings_mod.get_settings.cache_clear()
+  assert (
+    Settings(_env_file=None, dms_harness_ask_paths=True).dms_harness_ask_paths  # type: ignore[call-arg]
+    is True
+  )
+  assert (
+    Settings(_env_file=None, dms_harness_ask_paths=False).dms_harness_ask_paths  # type: ignore[call-arg]
+    is False
+  )
+  monkeypatch.delenv("DMS_HARNESS_ASK_PATHS", raising=False)
+  assert Settings(_env_file=None).dms_harness_ask_paths is False  # type: ignore[call-arg]
+  monkeypatch.setenv("DMS_HARNESS_ASK_PATHS", "1")
+  assert Settings(_env_file=None).dms_harness_ask_paths is True  # type: ignore[call-arg]
+  for raw in ("true", " 1", "yes"):
+    monkeypatch.setenv("DMS_HARNESS_ASK_PATHS", raw)
+    assert Settings(_env_file=None).dms_harness_ask_paths is False  # type: ignore[call-arg]
+  settings_mod.get_settings.cache_clear()
 
 _SETTINGS_BOOLS: tuple[tuple[str, str], ...] = (
   ("DMS_DEMO_FALLBACK", "dms_demo_fallback"),
