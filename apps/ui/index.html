@@ -23,6 +23,8 @@
   </head>
   <body>
     <div id="root"></div>
+    <!-- Classic script, not a module, so it runs during parse before the deferred bundle. -->
+    <script src="/env.js"></script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

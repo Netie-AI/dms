@@ -3,8 +3,11 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import "./index.css";
 import "./lib/tapPad";
+import { installApiBaseFetch } from "./lib/publicEnv";
 import { installSessionFetch } from "./lib/session";
 
+// Public prefix from window.__ENV, then Vite. Unset stays same-origin /api.
+installApiBaseFetch();
 // STUDIO-SIGNIN-01: every same-origin /api call carries the signed-in person's session.
 installSessionFetch();
 

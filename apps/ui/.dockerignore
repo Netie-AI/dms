@@ -1,0 +1,7 @@
+# Applies only when the build context is apps/ui.
+# `docker build -f apps/ui/Dockerfile .` from the repo root uses the root
+# .dockerignore, which excludes the same kinds of files.
+.env*
+node_modules
+.git
+dist
