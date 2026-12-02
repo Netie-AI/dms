@@ -4486,7 +4486,16 @@ def _maybe_generative_ask_impl(
     if kind == "miss" and ranked_slots is None:
         # GEN-PATH-REFUSE-01: Cortex ranked the intended metric, DMS cannot
         # compile it. Named ABSTAIN — do not bind_plan or Cortex.ask a guess.
-        gap = ranking_missing_metric_gap(q, payload, onto=onto)
+        # F-TBD-94 (hr09): Insights ranks its own pack metrics even for a
+        # source=space body. On a non-demo Space a ranked id the Space lacks
+        # is that noise, not the intended metric: fall through to the ladder.
+        from dms_executor.demo_grants import is_demo_space
+
+        gap = (
+            ranking_missing_metric_gap(q, payload, onto=onto)
+            if is_demo_space(space_id)
+            else None
+        )
         if gap:
             if measure_from_schema_enabled() and handoff_head(gap):
                 return _stamp(_schema_gap(gap))
