@@ -13,7 +13,6 @@ before DMS runs more than one worker.
 
 from __future__ import annotations
 
-import os
 import re
 import threading
 import time
@@ -208,7 +207,7 @@ def safe_detail(value: object) -> str | None:
 
 
 def _big_steps() -> bool:
-    return os.environ.get("DMS_BIG_SCHEMA", "").strip() == "1"
+    return env_flag_on("DMS_BIG_SCHEMA")
 
 
 def note_picked(names: object) -> None:

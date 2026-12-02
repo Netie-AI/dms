@@ -17,11 +17,13 @@ from cortex_client.compute import (
   gen01_rules_enabled,
   ontology_ranked_lane_enabled,
   schema_retry_enabled,
+  stage_budget_enabled,
+  tie_projection_enabled,
 )
 from cortex_client.insights import schema_context_enabled
 from cortex_client.runtime_check import runtime_selfcheck_enabled
 from dms_api import settings as settings_mod
-from dms_core.ask_stream import stream_enabled
+from dms_core.ask_stream import _big_steps, stream_enabled
 from dms_core.control_plane.connect_grants import sql_source_bind_enabled
 from dms_executor.ai_first import ai_first_enabled
 from dms_executor.arbiter import arbiter_enabled
@@ -40,6 +42,7 @@ _TOKEN_CASES: tuple[tuple[str, bool], ...] = (
   ("true", False),
   ("yes", False),
   ("on", False),
+  ("01", False),
   (" 1", False),
   ("1 ", False),
   ("1\n", False),
@@ -132,6 +135,9 @@ READERS: tuple[tuple[str, Callable[[], bool]], ...] = (
   ("DMS_ASK_LEAN_SINGLE", ask_lean_single),
   ("DMS_CONNECT_GAUSS", lambda: flag_on("DMS_CONNECT_GAUSS")),
   ("DMS_CONNECT_ORACLE", lambda: flag_on("DMS_CONNECT_ORACLE")),
+  ("DMS_STAGE_BUDGET", stage_budget_enabled),
+  ("DMS_TIE_PROJECTION", tie_projection_enabled),
+  ("DMS_BIG_SCHEMA", _big_steps),
   *((env, _settings_reader(field)) for env, field in _SETTINGS_BOOLS),
 )
 

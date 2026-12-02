@@ -244,8 +244,7 @@ def cloop_b_enabled(env: Mapping[str, str] | None = None) -> bool:
 
 def stage_budget_enabled(env: Mapping[str, str] | None = None) -> bool:
     """True only when ``DMS_STAGE_BUDGET`` is the digit 1. Unset is off."""
-    src = os.environ if env is None else env
-    return str(src.get(STAGE_BUDGET_ENV) or "").strip() == "1"
+    return _flag_on(env, STAGE_BUDGET_ENV)
 
 
 def stage_budget_active() -> bool:
@@ -1335,7 +1334,7 @@ _TIE_WRITER_SUFFIX = (
 
 def tie_projection_enabled() -> bool:
     """True only when ``DMS_TIE_PROJECTION`` is the digit 1."""
-    return os.environ.get(TIE_PROJECTION_ENV, "0").strip() == "1"
+    return env_flag_on(TIE_PROJECTION_ENV)
 
 
 def question_for_sql_writer(question: str) -> str:
