@@ -43,5 +43,7 @@ describe("ReadyGuide", () => {
     expect(html).toContain("Try these 5 questions");
     expect(html).toContain("How many orders are there?");
     expect(html).toContain('data-testid="ready-demo"');
+    expect(html).toContain('data-testid="replay-tour"');
+    expect(html).toContain("Replay tour");
   });
 });

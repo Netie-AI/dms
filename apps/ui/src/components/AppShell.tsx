@@ -3,6 +3,7 @@ import { ActivityToast } from "@/components/ActivityToast";
 import { ReportProblem } from "@/components/FeedbackLoop";
 import { ApiOfflineBanner } from "@/components/ApiOfflineBanner";
 import { DemoFallbackBanner } from "@/components/DemoFallbackBanner";
+import { FirstRunTour } from "@/components/FirstRunTour";
 import { LeftNav } from "@/components/LeftNav";
 import { SourcePanel } from "@/components/SourcePanel";
 import { TabBar } from "@/components/TabBar";
@@ -44,6 +45,7 @@ export function AppShell() {
         ) : null}
       </div>
       <TabBar inert={overlay} />
+      <FirstRunTour />
       <ActivityToast />
       <ReportProblem />
     </div>

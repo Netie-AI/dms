@@ -5,6 +5,7 @@ import { SqlSourcePanel } from "@/components/SqlSourcePanel";
 import { CreateDocsPanel, seedsFromMessages } from "@/components/studio/CreateDocsPanel";
 import { CatalogPanel } from "@/components/studio/CatalogPanel";
 import { GovConsole } from "@/components/studio/GovConsole";
+import { ReplayTourButton } from "@/components/FirstRunTour";
 import { ReadyGuide } from "@/components/studio/ReadyGuide";
 import { ChatTurn } from "@/components/studio/ChatTurn";
 import { CreateSurface } from "@/components/studio/CreateSurface";
@@ -385,6 +386,9 @@ export function StudioPage() {
           </h1>
           <p className="mt-3 max-w-xl text-[var(--color-ink-muted)]">
             Bring files and databases in, see what was made of them, and start a question from here.
+          </p>
+          <p className="mt-2">
+            <ReplayTourButton />
           </p>
         </div>
 
