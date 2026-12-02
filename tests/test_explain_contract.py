@@ -47,8 +47,12 @@ def test_schema_validates_a_snapshot() -> None:
     rec.tables(["inventory", "products"])
     rec.attempt(
         sql="SELECT 1 FROM inventory",
-        gate="join_verifier",
         result="refused",
+        reason_code="unverified_join:cte_over_join",
+    )
+    rec.note_check(
+        "join_verifier",
+        "refused",
         reason_code="unverified_join:cte_over_join",
     )
     rec.stop("unverified_join:cte_over_join")
@@ -61,6 +65,7 @@ def test_schema_validates_a_snapshot() -> None:
     assert isinstance(block["next"], dict) and block["next"]
     assert block["stopped_because"]["code"] == "unverified_join:cte_over_join"
     assert block["stopped_because"]["text"].strip()
+    assert block["attempts"][0]["gate"] == "join_verifier"
     extra = set(block) - set(schema["properties"])
     assert not extra, extra
 

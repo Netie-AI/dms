@@ -9,6 +9,7 @@ Append-only. Never edited, only added to. Newest first.
 - EXPL-05: `REASON_SENTENCES` in `gen_path_refuse.py` maps every `build_abstain` code to a plain sentence. Unknown codes fail the test, not the user. Flag off keeps the generic fallthrough.
 - EXPL-02: a demote moves `sql_used` and `constraint_trace` into `explain.attempts` instead of discarding them. `hide_echo` still removes only ungranted names and lists the count in `explain.redacted`.
 - Tests: `tests/test_explain_contract.py`, `tests/test_explain_reasons.py`, `tests/test_explain_demote.py`. Stub 52 not remeasured. Not PASS.
+- **Fix.** `ExplainRecorder.note_check` records the Cortex check on the latest attempt. It is not named `gate`: `tests/invariants/test_boundaries.py` bans that def outside `packages/cortex_client`. JSON field `attempts[].gate` is unchanged.
 
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 

@@ -5,8 +5,11 @@ without writing, so envelope bytes match main. On, every answer and every
 abstain carries an ``explain`` block from ``ExplainRecorder.snapshot``.
 
 Per-turn, like ``note_turn_grants`` and ``ask_stream.note_stage``. Lanes call
-``understood``, ``ontology``, ``attempt``, ``gate``. ``build_abstain`` and
-``build_answer_envelope`` attach the snapshot before the name scrub.
+``understood``, ``ontology``, ``attempt``, ``note_check``. ``build_abstain`` and
+``build_answer_envelope`` attach the snapshot before the name scrub. ``note_check``
+is not a local policy gate: it records which Cortex check ran. The method is not
+named ``gate`` because ``tests/invariants/test_boundaries.py`` bans that def
+outside ``packages/cortex_client``.
 
 No question-text matching. No model call.
 """
@@ -113,7 +116,7 @@ class ExplainRecorder:
             item["constraint_trace"] = list(constraint_trace)
         self.attempts.append(item)
 
-    def gate(
+    def note_check(
         self,
         name: str,
         result: str,
@@ -121,7 +124,7 @@ class ExplainRecorder:
         reason_code: str | None = None,
         reason_text: str | None = None,
     ) -> None:
-        """Stamp the latest attempt's gate, or open a no-SQL attempt."""
+        """Stamp the latest attempt's check name, or open a no-SQL attempt."""
         status = result if result in _RESULTS else "refused"
         if self.attempts:
             last = self.attempts[-1]
