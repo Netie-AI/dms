@@ -443,7 +443,11 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
         </div>
       )}
       {running || stages.length > 0 ? (
-        <AskStages stages={stages} onCancel={running ? () => askAbort.current?.abort() : undefined} />
+        <AskStages
+          stages={stages}
+          inFlight={running}
+          onCancel={running ? () => askAbort.current?.abort() : undefined}
+        />
       ) : null}
       {result && result.sell_profile ? (
         <SellAnswerCard

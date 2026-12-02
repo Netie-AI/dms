@@ -502,14 +502,12 @@ def _drop_token(block: Any) -> None:
         take_pending(token)
 
 
-def _time_left_s() -> float | None:
-    """Seconds left on this ask's deadline. None when the ask names none."""
+def _ask_deadline() -> float | None:
+    """This ask's deadline on the monotonic clock. None when the ask names none."""
     from cortex_client.ask_clock import current_clock
 
     deadline = getattr(current_clock(), "deadline", None)
-    if deadline is None:
-        return None
-    return float(deadline) - time.monotonic()
+    return None if deadline is None else float(deadline)
 
 
 def _model_budget() -> tuple[float, float] | None | bool:
@@ -523,14 +521,16 @@ def _model_budget() -> tuple[float, float] | None | bool:
     """
     from dms_executor.qualifier_ai import UPSTREAM_S
 
-    left = _time_left_s()
-    if left is None:
+    deadline = _ask_deadline()
+    if deadline is None:
         return None
-    usable = left - _DELIVER_S
+    usable = deadline - time.monotonic() - _DELIVER_S
     model_s = min(float(UPSTREAM_S), usable - _QUEUE_S)
     if model_s < _MIN_MODEL_S:
         return False
-    return model_s, time.monotonic() + usable - model_s
+    # From the deadline itself, not a second clock read: the queue wait plus
+    # the model time end exactly the delivery margin before the ask deadline.
+    return model_s, deadline - _DELIVER_S - model_s
 
 
 def readings_reply() -> Reply:

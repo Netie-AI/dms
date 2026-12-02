@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { AskStages, type AskStageEvent } from "./AskStages";
 import "./createSurface.css";
 
 const STATUS_PATH = "/api/v1/studio/apps/status";
@@ -49,9 +50,10 @@ function CreateAppStudio({ spaceId }: { spaceId: string | null }) {
   const [approval, setApproval] = useState("");
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  const [seed, setSeed] = useState<AskStageEvent[]>([]);
 
-  function headers(extra?: Record<string, string>): Record<string, string> {
-    const out: Record<string, string> = { "Content-Type": "application/json", ...(extra ?? {}) };
+  function headers(): Record<string, string> {
+    const out: Record<string, string> = { "Content-Type": "application/json" };
     if (dmsKey.trim()) out.Authorization = `Bearer ${dmsKey.trim()}`;
     if (ovKey.trim()) out["X-OpenVault-Key"] = ovKey.trim();
     return out;
@@ -60,20 +62,27 @@ function CreateAppStudio({ spaceId }: { spaceId: string | null }) {
   async function generate() {
     setError("");
     setNote("");
-    const res = await fetch("/api/v1/studio/apps", {
-      method: "POST",
-      headers: headers(),
-      body: JSON.stringify({ space_id: spaceId || "space", goal }),
-    });
-    const body = (await res.json().catch(() => ({}))) as AppView & { detail?: string };
-    if (!res.ok) {
-      setError(typeof body.detail === "string" ? body.detail : "create_app_failed");
-      return;
+    setSeed([{ stage: "app", t_ms: 0, status: "started" }]);
+    try {
+      const res = await fetch("/api/v1/studio/apps", {
+        method: "POST",
+        headers: headers(),
+        body: JSON.stringify({ space_id: spaceId || "space", goal }),
+      });
+      const body = (await res.json().catch(() => ({}))) as AppView & { detail?: string };
+      if (!res.ok) {
+        setError(typeof body.detail === "string" ? body.detail : "create_app_failed");
+        return;
+      }
+      setApp(body);
+      if (!body.app_id) return;
+      const view = await fetch(`/api/v1/studio/apps/${body.app_id}/preview`, { headers: headers() });
+      if (view.ok) setPreview(await view.text());
+    } catch {
+      setError("create_app_failed");
+    } finally {
+      setSeed([]);
     }
-    setApp(body);
-    if (!body.app_id) return;
-    const view = await fetch(`/api/v1/studio/apps/${body.app_id}/preview`, { headers: headers() });
-    if (view.ok) setPreview(await view.text());
   }
 
   async function confirm() {
@@ -144,10 +153,18 @@ function CreateAppStudio({ spaceId }: { spaceId: string | null }) {
         OpenVault key
         <input value={ovKey} onChange={(event) => setOvKey(event.target.value)} />
       </label>
-      <button type="button" className="create-action" onClick={() => void generate()}>
+      <button type="button" className="create-action" onClick={() => void generate()} disabled={seed.length > 0}>
         Generate
       </button>
-      {error ? <p className="create-thinking">{error}</p> : null}
+      {seed.length > 0 ? (
+        <AskStages
+          stages={seed}
+          inFlight
+          heading="Create progress"
+          testId="create-stages"
+        />
+      ) : null}
+      {error ? <p className="create-note">{error}</p> : null}
       {judge ? <p className="create-lede">{judge}</p> : null}
       {preview ? (
         <iframe title="App preview" sandbox="" srcDoc={preview} className="create-surface" />

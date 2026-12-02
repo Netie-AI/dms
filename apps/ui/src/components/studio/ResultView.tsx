@@ -89,10 +89,11 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
   }, [envelope]);
   const stageList = stages ?? [];
   if (!envelope) {
-    if (stageList.length === 0) return null;
+    const pending = Boolean(onCancel);
+    if (stageList.length === 0 && !pending) return null;
     return (
       <section data-testid="studio-result" className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4">
-        <AskStages stages={stageList} onCancel={onCancel} />
+        <AskStages stages={stageList} onCancel={onCancel} inFlight={pending} />
       </section>
     );
   }
