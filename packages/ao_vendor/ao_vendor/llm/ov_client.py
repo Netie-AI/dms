@@ -32,8 +32,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from contextvars import ContextVar, Token
 from email.utils import parsedate_to_datetime
 from typing import Any, TypeVar
@@ -109,20 +108,15 @@ Transport = Callable[[str, dict[str, str], dict[str, Any]], Any]
 _BOUND: ContextVar[OpenVaultOntologyClient | None] = ContextVar("ao_ov_client", default=None)
 #: Monotonic deadline the caller passed. None means the caller set no cap.
 _DEADLINE: ContextVar[float | None] = ContextVar("ao_compile_deadline", default=None)
-#: Output tokens the caller asks for. None sends no ``max_tokens``, and OpenVault
-#: then holds its default (1024), which cut the ontology draft at
-#: finish_reason=length (A2 / lane G, 2026-12-02).
-_OUTPUT_BUDGET: ContextVar[int | None] = ContextVar("ao_output_budget", default=None)
 
 
-@contextmanager
-def output_budget(max_tokens: int) -> Iterator[None]:
-    """Send ``max_tokens`` on every call made inside the block. Bounded 1..32000."""
-    token = _OUTPUT_BUDGET.set(max(1, min(int(max_tokens), 32000)))
+def _output_budget() -> int | None:
+    """``dms_core.ov_chat.output_budget``'s value, when one is bound (F-TBD-89)."""
     try:
-        yield
-    finally:
-        _OUTPUT_BUDGET.reset(token)
+        from dms_core.ov_chat import current_output_budget
+    except ImportError:
+        return None
+    return current_output_budget()
 
 
 class AoLlmError(RuntimeError):
@@ -395,7 +389,7 @@ def build_request_body(
         "messages": [{"role": message.role, "content": message.content} for message in messages],
         "schema": schema.__name__,
     }
-    budget = _OUTPUT_BUDGET.get()
+    budget = _output_budget()
     if budget is not None:
         body["max_tokens"] = budget
     if response_format_enabled():

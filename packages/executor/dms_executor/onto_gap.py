@@ -336,7 +336,8 @@ def _propose_one(record: Mapping[str, Any], client: Any) -> dict[str, Any]:
 
 def _complete(client: Any, record: Mapping[str, Any]) -> tuple[MeasureGapProposal | None, bool]:
     from ao_vendor.llm.messages import HumanMessage, SystemMessage
-    from ao_vendor.llm.ov_client import AoLlmError, output_budget
+    from ao_vendor.llm.ov_client import AoLlmError
+    from dms_core.ov_chat import output_budget
 
     catalog = _catalog(str(record.get("warehouse") or ""), list(record.get("grantable") or []))
     if catalog is None:

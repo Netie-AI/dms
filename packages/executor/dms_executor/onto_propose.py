@@ -405,7 +405,8 @@ def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[OntologyDraft |
     import json
 
     from ao_vendor.llm.messages import HumanMessage, SystemMessage
-    from ao_vendor.llm.ov_client import AoLlmError, get_llm_client, output_budget
+    from ao_vendor.llm.ov_client import AoLlmError, get_llm_client
+    from dms_core.ov_chat import output_budget
 
     llm = client or get_llm_client()
     system = (

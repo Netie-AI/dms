@@ -220,7 +220,8 @@ def test_the_draft_asks_for_an_output_budget_and_fits_in_one_call(
 
 def test_output_budget_is_sent_only_inside_its_block() -> None:
     from ao_vendor.llm.messages import HumanMessage
-    from ao_vendor.llm.ov_client import build_request_body, output_budget
+    from ao_vendor.llm.ov_client import build_request_body
+    from dms_core.ov_chat import output_budget
     from dms_executor.onto_propose import OntologyDraft
 
     msgs = [HumanMessage(content="ping")]
