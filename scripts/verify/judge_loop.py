@@ -15,7 +15,8 @@ Stub (no OpenVault), from the repo root::
     DMS_JUDGE_LOOP=1 python scripts/verify/judge_loop.py --self-check
 
 Live, on a machine that has OpenVault and a running DMS API. The key is
-already in the environment. Do not paste it into the command::
+already in the environment. Do not paste it into the command. Each company
+keeps its own space id. One ``--space-id`` is refused when the pack has two::
 
     DMS_JUDGE_LOOP=1 DMS_JUDGE_MODEL='<judge model, not the serving model>' \\
     DMS_API_URL='http://127.0.0.1:8000' \\
@@ -32,6 +33,7 @@ import difflib
 import hashlib
 import json
 import os
+import sqlite3
 import sys
 import tempfile
 import uuid
@@ -39,6 +41,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
+from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -111,6 +114,17 @@ class LoopError(Exception):
         super().__init__(code)
 
 
+class InfraError(Exception):
+    """A transport or hop failure. Not a wrong answer and not an abstain."""
+
+    def __init__(self, code: str) -> None:
+        self.code = code
+        super().__init__(code)
+
+
+STRICT_HEADER = "X-OpenVault-Strict"
+
+
 def exact_digit_1(value: str | None) -> bool:
     """True only for the exact digit 1. Spaces, ``01``, and ``true`` stay off."""
     return value == "1"
@@ -154,6 +168,23 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def fde_space_id(company: str) -> str:
+    """The Space id ``fde_scenarios._space_id`` mints for this company."""
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"netie-fde-scenario/{company}"))
+
+
+def _gold_pair(raw: Any) -> tuple[list[Any] | None, list[str]]:
+    """Rows and column names from a frozen answer or an oracle block."""
+    if not isinstance(raw, Mapping):
+        return None, []
+    rows = raw.get("rows") if isinstance(raw.get("rows"), list) else None
+    if rows is None and isinstance(raw.get("gold_rows"), list):
+        rows = raw["gold_rows"]
+    named = raw.get("columns") if isinstance(raw.get("columns"), list) else raw.get("gold_columns")
+    columns = [str(col) for col in named if isinstance(col, str)] if isinstance(named, list) else []
+    return rows, columns
+
+
 def _item(
     *,
     qid: str,
@@ -165,6 +196,9 @@ def _item(
     ontology: str,
     company: str = "",
     db: str = "",
+    space_id: str = "",
+    gold_rows: list[Any] | None = None,
+    gold_columns: Sequence[str] | None = None,
     extra: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     row: dict[str, Any] = {
@@ -177,32 +211,60 @@ def _item(
         "ontology": ontology,
         "company": company,
         "db": db,
-        "space_id": "",
+        "space_id": space_id,
+        "gold_rows": gold_rows,
+        "gold_columns": [col for col in (gold_columns or []) if isinstance(col, str)],
     }
     if extra:
-        for key in ("gold_rows", "script", "judge", "db_path"):
+        for key in ("script", "judge", "db_path"):
             if key in extra:
                 row[key] = extra[key]
+        if row["gold_rows"] is None:
+            rows, columns = _gold_pair(extra)
+            if rows is not None:
+                row["gold_rows"] = rows
+            if columns and not row["gold_columns"]:
+                row["gold_columns"] = columns
+        own = extra.get("space_id")
+        if isinstance(own, str) and own.strip() and not row["space_id"]:
+            row["space_id"] = own.strip()
     return row
 
 
 def load_fde(root: Path = ROOT) -> list[dict[str, Any]]:
-    """The hr + retail FDE pack. Other companies are not this 37."""
+    """The hr + retail FDE pack. Other companies are not this 37.
+
+    Each company keeps its own space id. Gold rows come from that company's
+    frozen ``answers.json``, with the column names beside them.
+    """
     items: list[dict[str, Any]] = []
     for company in FDE_COMPANIES:
         path = root / "tests" / "fde_scenarios" / company / "questions.yaml"
         data = _read_yaml(path)
+        answers_path = root / "tests" / "fde_scenarios" / company / "answers.json"
+        answers: dict[str, Any] = {}
+        if answers_path.is_file():
+            loaded = json.loads(answers_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                answers = loaded
         glossary = data.get("glossary") if isinstance(data.get("glossary"), dict) else {}
         ontology = "\n".join(f"{key}: {glossary[key]}" for key in glossary)
+        company_space = data.get("space_id")
+        if not isinstance(company_space, str) or not company_space.strip():
+            company_space = fde_space_id(company)
         questions = data.get("questions")
         if not isinstance(questions, list):
             raise LoopError("fde_questions")
         for question in questions:
             if not isinstance(question, dict):
                 continue
+            qid = str(question.get("id") or "")
+            gold_rows, gold_columns = _gold_pair(answers.get(qid))
+            named = question.get("space_id")
+            space = named.strip() if isinstance(named, str) and named.strip() else company_space
             items.append(
                 _item(
-                    qid=str(question.get("id") or ""),
+                    qid=qid,
                     question=str(question.get("question") or ""),
                     expect=str(question.get("expect") or "answer"),
                     ordered=bool(question.get("ordered")),
@@ -210,6 +272,9 @@ def load_fde(root: Path = ROOT) -> list[dict[str, Any]]:
                     schema="",
                     ontology=ontology,
                     company=company,
+                    space_id=space,
+                    gold_rows=gold_rows,
+                    gold_columns=gold_columns,
                 )
             )
     if len(items) != FDE_N:
@@ -237,19 +302,27 @@ def load_52(root: Path = ROOT) -> list[dict[str, Any]]:
         oracle = oracles.get(qid) if isinstance(oracles.get(qid), dict) else {}
         gold = oracle.get("sql") if isinstance(oracle, dict) else ""
         named = question.get("space")
-        space_id = spaces.get(named) if isinstance(named, str) else ""
-        row = _item(
-            qid=qid,
-            question=str(question.get("question") or ""),
-            expect=str(question.get("expect") or "answer"),
-            ordered=bool(question.get("ordered")),
-            gold_sql=gold if isinstance(gold, str) else "",
-            schema="",
-            ontology="",
-            company=named if isinstance(named, str) else "",
+        mapped = spaces.get(named) if isinstance(named, str) else ""
+        space_id = mapped if isinstance(mapped, str) else ""
+        own = question.get("space_id")
+        if isinstance(own, str) and own.strip():
+            space_id = own.strip()
+        gold_rows, gold_columns = _gold_pair(oracle if isinstance(oracle, dict) else None)
+        items.append(
+            _item(
+                qid=qid,
+                question=str(question.get("question") or ""),
+                expect=str(question.get("expect") or "answer"),
+                ordered=bool(question.get("ordered")),
+                gold_sql=gold if isinstance(gold, str) else "",
+                schema="",
+                ontology="",
+                company=named if isinstance(named, str) else "",
+                space_id=space_id,
+                gold_rows=gold_rows,
+                gold_columns=gold_columns,
+            )
         )
-        row["space_id"] = space_id if isinstance(space_id, str) else ""
-        items.append(row)
     if len(items) != PACK_52_N:
         raise LoopError(f"pack52_n:{len(items)}")
     return items
@@ -327,6 +400,18 @@ def load_pack(name: str, root: Path = ROOT) -> list[dict[str, Any]]:
     return load_bird(path)
 
 
+def stamp_space(items: Sequence[Mapping[str, Any]], space_id: str) -> None:
+    """Fill a blank space id. Two companies never share the one id."""
+    if not space_id:
+        return
+    named = {str(item.get("company") or "") for item in items if str(item.get("company") or "")}
+    if len(named) > 1:
+        raise LoopError("space_id_not_per_company")
+    for item in items:
+        if isinstance(item, dict) and not item.get("space_id"):
+            item["space_id"] = space_id
+
+
 def attach_databases(
     items: Sequence[Mapping[str, Any]], db_root: Path | None
 ) -> list[dict[str, Any]]:
@@ -345,6 +430,15 @@ def attach_databases(
             row["schema"] = schema_block(Path(db_path), sample_rows=0)
         out.append(row)
     return out
+
+
+def empty_suggested(env: Mapping[str, Any]) -> bool:
+    """An empty Yes is a pipeline defect. The judge does not click it."""
+    reconfirm = env.get("reconfirm")
+    if not isinstance(reconfirm, Mapping) or "suggested_question" not in reconfirm:
+        return False
+    suggested = reconfirm.get("suggested_question")
+    return not isinstance(suggested, str) or not suggested.strip()
 
 
 def is_askback(env: Mapping[str, Any]) -> bool:
@@ -385,7 +479,9 @@ def askback_parts(env: Mapping[str, Any]) -> tuple[str, list[dict[str, str]]]:
     if isinstance(reconfirm, Mapping) and "suggested_question" in reconfirm:
         suggested = reconfirm.get("suggested_question")
         text = suggested if isinstance(suggested, str) else ""
-        return text, [{"id": "yes", "text": text or "Yes"}]
+        if not text.strip():
+            return "", []
+        return text, [{"id": "yes", "text": text}]
     shown = env.get("text") if isinstance(env.get("text"), str) else ""
     return shown, []
 
@@ -434,46 +530,129 @@ def rows_match(gold: Sequence[Any], served: Sequence[Any], *, ordered: bool) -> 
     return eval_pack.grade_rows(spec, _lists(served), "answer") in {"correct", "correct_alt"}
 
 
+def _project(rows: Sequence[Any], columns: Sequence[str]) -> list[list[Any]]:
+    """Asked columns only. A list of cells is zipped onto those names in order."""
+    if not columns:
+        return _lists(rows)
+    projected: list[list[Any]] = []
+    for row in rows:
+        if isinstance(row, Mapping):
+            projected.append([row.get(col) for col in columns])
+            continue
+        values = list(row)
+        projected.append([values[i] if i < len(values) else None for i in range(len(columns))])
+    return projected
+
+
+def rows_match_on_asked_columns(
+    gold: Sequence[Any],
+    served: Sequence[Any],
+    columns: Sequence[str],
+    *,
+    ordered: bool,
+) -> bool:
+    """The strict grade's sibling. Extra served columns are not cells here."""
+    names = [col for col in columns if isinstance(col, str) and col]
+    if names:
+        return rows_match(_project(gold, names), _project(served, names), ordered=ordered)
+    gold_rows = _lists(gold)
+    width = len(gold_rows[0]) if gold_rows else 0
+    return rows_match(gold_rows, [row[:width] for row in _lists(served)], ordered=ordered)
+
+
+def _read_sql(db_path: str, sql: str) -> tuple[list[list[Any]] | None, list[str]]:
+    """One read-only statement. ``(None, [])`` when it does not return rows."""
+    statement = sql.strip() if isinstance(sql, str) else ""
+    if not statement:
+        return None, []
+    try:
+        con = sqlite3.connect(f"file:{quote(str(Path(db_path).resolve()))}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None, []
+    try:
+        try:
+            con.execute("PRAGMA query_only = ON")
+            cur = con.execute(statement)
+        except sqlite3.Error:
+            return None, []
+        if cur.description is None:
+            return None, []
+        columns = [str(item[0]) for item in cur.description]
+        return [list(row) for row in cur.fetchall()], columns
+    finally:
+        con.close()
+
+
+def _flags(
+    gold: Sequence[Any],
+    served: Sequence[Any],
+    columns: Sequence[str],
+    *,
+    ordered: bool,
+) -> dict[str, bool]:
+    return {
+        "rows_match": rows_match(gold, served, ordered=ordered),
+        "rows_match_on_asked_columns": rows_match_on_asked_columns(
+            gold, served, columns, ordered=ordered
+        ),
+    }
+
+
+def executed_flags(
+    db_path: str, gold_sql: str, served_sql: str, *, ordered: bool
+) -> dict[str, bool]:
+    """Run both statements read-only. The SQL text is not compared."""
+    gold_rows, gold_columns = _read_sql(db_path, gold_sql)
+    served_rows, _served_columns = _read_sql(db_path, served_sql)
+    if gold_rows is None or served_rows is None:
+        return {"rows_match": False, "rows_match_on_asked_columns": False}
+    return _flags(gold_rows, served_rows, gold_columns, ordered=ordered)
+
+
 def executed_match(db_path: str, gold_sql: str, served_sql: str, *, ordered: bool) -> bool:
-    """Run both statements read-only and compare their rows. The SQL text is not compared."""
-    from bird.gold import execute_readonly
-
-    gold_rows, gold_err = execute_readonly(Path(db_path), gold_sql)
-    served_rows, served_err = execute_readonly(Path(db_path), served_sql)
-    if gold_err or served_err or gold_rows is None or served_rows is None:
-        return False
-    return rows_match(gold_rows, served_rows, ordered=ordered)
+    """The strict grade. Extra served columns do not match."""
+    return executed_flags(db_path, gold_sql, served_sql, ordered=ordered)["rows_match"]
 
 
-def compare_results(item: Mapping[str, Any], env: Mapping[str, Any]) -> bool | None:
+def _no_rows() -> dict[str, bool | None]:
+    return {"rows_match": None, "rows_match_on_asked_columns": None}
+
+
+def compare_results(item: Mapping[str, Any], env: Mapping[str, Any]) -> dict[str, bool | None]:
+    ordered = bool(item.get("ordered"))
+    columns = item.get("gold_columns") if isinstance(item.get("gold_columns"), list) else []
     db_path = item.get("db_path")
     gold_sql = item.get("gold_sql") if isinstance(item.get("gold_sql"), str) else ""
     served_sql = env.get("sql_used") if isinstance(env.get("sql_used"), str) else ""
-    ordered = bool(item.get("ordered"))
     if isinstance(db_path, str) and db_path and gold_sql.strip() and served_sql.strip():
-        return executed_match(db_path, gold_sql, served_sql, ordered=ordered)
+        return executed_flags(db_path, gold_sql, served_sql, ordered=ordered)
     gold_rows = item.get("gold_rows")
     if not isinstance(gold_rows, list):
-        return None
+        return _no_rows()
     served = env.get("rows")
     if not isinstance(served, list):
         served = env.get("values")
     if not isinstance(served, list):
-        return False
-    return rows_match(gold_rows, served, ordered=ordered)
+        return {"rows_match": False, "rows_match_on_asked_columns": False}
+    return _flags(gold_rows, served, columns, ordered=ordered)
 
 
-def grade_final(item: Mapping[str, Any], env: Mapping[str, Any]) -> str:
+def verdict_from(
+    item: Mapping[str, Any], env: Mapping[str, Any], flags: Mapping[str, bool | None]
+) -> str:
     expect = str(item.get("expect") or "answer")
     confident = is_confident(env)
     if expect in TRAP_EXPECT:
         return "WRONG" if confident else "correct"
     if is_askback(env) or not confident:
         return "abstain"
-    compared = compare_results(item, env)
-    if compared is None:
+    if flags.get("rows_match") is None:
         return "ungraded"
-    return "correct" if compared else "WRONG"
+    return "correct" if flags["rows_match"] else "WRONG"
+
+
+def grade_final(item: Mapping[str, Any], env: Mapping[str, Any]) -> str:
+    return verdict_from(item, env, compare_results(item, env))
 
 
 def message_text(raw: Mapping[str, Any]) -> str:
@@ -492,26 +671,57 @@ def _whole(value: Any) -> int:
     return value
 
 
+def _first_int(*values: Any) -> int:
+    for value in values:
+        if isinstance(value, int) and not isinstance(value, bool):
+            return value
+    return 0
+
+
+def _money(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
 def usage_of(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Tokens and USD from one OpenVault reply or one ask envelope.
+
+    OpenVault stamps ``est_cost_usd``, ``tokens_in`` and ``tokens_out`` on the
+    reply itself. ``usage.cost_usd`` still counts when the top-level stamp is
+    absent. An ask envelope's ``cost_v1`` is the same shape.
+    """
     usage = raw.get("usage") if isinstance(raw.get("usage"), Mapping) else {}
-    cost = None
-    for key in ("cost_usd", "usd", "cost"):
-        raw_cost = usage.get(key)
-        if isinstance(raw_cost, (int, float)) and not isinstance(raw_cost, bool):
-            cost = float(raw_cost)
-            break
+    cost_v1 = raw.get("cost_v1") if isinstance(raw.get("cost_v1"), Mapping) else {}
+    cost = _money(raw.get("est_cost_usd"))
+    if cost is None:
+        for key in ("cost_usd", "usd", "cost"):
+            cost = _money(usage.get(key))
+            if cost is not None:
+                break
+    if cost is None:
+        cost = _money(cost_v1.get("est_usd"))
+        if cost is None:
+            cost = _money(cost_v1.get("est_cost_usd"))
     return {
-        "prompt_tokens": _whole(usage.get("prompt_tokens")),
-        "completion_tokens": _whole(usage.get("completion_tokens")),
+        "prompt_tokens": _first_int(
+            raw.get("tokens_in"), usage.get("prompt_tokens"), cost_v1.get("tokens_in")
+        ),
+        "completion_tokens": _first_int(
+            raw.get("tokens_out"), usage.get("completion_tokens"), cost_v1.get("tokens_out")
+        ),
         "cost_usd": cost,
     }
 
 
 def model_of(raw: Mapping[str, Any]) -> str:
-    for key in ("model", "served_model"):
-        value = raw.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+    """The hop that answered. ``served_model`` wins when both stamps are present."""
+    served = raw.get("served_model")
+    if isinstance(served, str) and served.strip():
+        return served.strip()
+    model = raw.get("model")
+    if isinstance(model, str) and model.strip():
+        return model.strip()
     return ""
 
 
@@ -534,9 +744,11 @@ def parse_reply(raw: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def judge_request(view: Mapping[str, Any], *, model: str, role: str) -> dict[str, Any]:
+    """One pinned hop. ``strict`` is the JSON boolean OpenVault requires."""
     return {
         "role": role,
         "model": model,
+        "strict": True,
         "messages": [
             {"role": "system", "content": JUDGE_SYSTEM},
             {
@@ -642,11 +854,15 @@ def _http_post(url: str, payload: Mapping[str, Any], headers: Mapping[str, str])
     request = Request(url, data=data, headers=dict(headers), method="POST")
     try:
         with urlopen(request, timeout=120) as response:  # noqa: S310
-            return json.loads(response.read().decode("utf-8"))
+            raw = response.read().decode("utf-8")
     except HTTPError as exc:
-        raise LoopError(f"http_{exc.code}") from None
-    except URLError:
-        raise LoopError("http_unreachable") from None
+        raise InfraError(f"http_{exc.code}") from None
+    except (URLError, TimeoutError, OSError):
+        raise InfraError("http_unreachable") from None
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        raise InfraError("http_unreadable") from None
 
 
 class HttpAsk:
@@ -716,13 +932,17 @@ class HttpAsk:
 
 
 def openvault_transport(body: Mapping[str, Any]) -> Any:
-    from dms_core.ov_chat import Egress, Sends, post_chat
+    from dms_core.ov_chat import Egress, OvCallError, Sends, post_chat
 
     role = str(body.get("role") or "")
-    return post_chat(
-        body,
-        egress=Egress(role=role, sends=frozenset({Sends.QUESTION, Sends.SCHEMA})),
-    )
+    try:
+        return post_chat(
+            body,
+            egress=Egress(role=role, sends=frozenset({Sends.QUESTION, Sends.SCHEMA})),
+            extra_headers={STRICT_HEADER: "true"},
+        )
+    except OvCallError as exc:
+        raise InfraError(exc.code) from None
 
 
 def live_judge(model: str, role: str, transport: Callable[[Mapping[str, Any]], Any]) -> JudgeFn:
@@ -747,6 +967,17 @@ def _add_usage(total: dict[str, Any], usage: Mapping[str, Any]) -> None:
         total["cost_usd"] = float(total["cost_usd"] or 0) + float(cost)
 
 
+def _blank_usage() -> dict[str, Any]:
+    return {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": None}
+
+
+def _combined(serving: Mapping[str, Any], judge: Mapping[str, Any]) -> dict[str, Any]:
+    total = _blank_usage()
+    _add_usage(total, serving)
+    _add_usage(total, judge)
+    return total
+
+
 def _finish(
     item: Mapping[str, Any],
     *,
@@ -761,6 +992,9 @@ def _finish(
     judge_model: str,
     judge_served: str,
     usage: Mapping[str, Any],
+    serving_usage: Mapping[str, Any],
+    judge_usage: Mapping[str, Any],
+    flags: Mapping[str, bool | None],
     explore: list[dict[str, str]],
     ask_back_text: str,
     edits: list[dict[str, str]],
@@ -780,6 +1014,14 @@ def _finish(
         "prompt_tokens": usage["prompt_tokens"],
         "completion_tokens": usage["completion_tokens"],
         "cost_usd": usage["cost_usd"],
+        "serving_prompt_tokens": serving_usage["prompt_tokens"],
+        "serving_completion_tokens": serving_usage["completion_tokens"],
+        "serving_cost_usd": serving_usage["cost_usd"],
+        "judge_prompt_tokens": judge_usage["prompt_tokens"],
+        "judge_completion_tokens": judge_usage["completion_tokens"],
+        "judge_cost_usd": judge_usage["cost_usd"],
+        "rows_match": flags.get("rows_match"),
+        "rows_match_on_asked_columns": flags.get("rows_match_on_asked_columns"),
         "explore": explore,
         "ask_back_text": ask_back_text,
         "prompt_edits": edits,
@@ -800,7 +1042,6 @@ def run_one(
     max_turns: int,
     judge_model: str,
 ) -> dict[str, Any]:
-    env = ask.start(item)
     turns = 0
     picked: str | None = None
     rationale = ""
@@ -810,8 +1051,11 @@ def run_one(
     edits: list[dict[str, str]] = []
     explore: list[dict[str, str]] = []
     did_explore = False
-    usage: dict[str, Any] = {"prompt_tokens": 0, "completion_tokens": 0, "cost_usd": None}
+    serving_usage = _blank_usage()
+    judge_usage = _blank_usage()
+    flags: dict[str, bool | None] = _no_rows()
     serving_model = ""
+    pinned = judge_model.strip()
 
     def stop(verdict: str, reason: str, *, model: str) -> dict[str, Any]:
         return _finish(
@@ -826,14 +1070,30 @@ def run_one(
             serving_model=model,
             judge_model=judge_model,
             judge_served=judge_served,
-            usage=usage,
+            usage=_combined(serving_usage, judge_usage),
+            serving_usage=serving_usage,
+            judge_usage=judge_usage,
+            flags=flags,
             explore=explore,
             ask_back_text=ask_back_text,
             edits=edits,
         )
 
+    def note(bucket: dict[str, Any], payload: Mapping[str, Any]) -> None:
+        _add_usage(bucket, usage_of(payload))
+
+    try:
+        env = ask.start(item)
+    except InfraError as exc:
+        return stop("infra_error", exc.code, model="")
+    if isinstance(env, Mapping):
+        note(serving_usage, env)
+
     while is_askback(env) and turns < max_turns:
         turns += 1
+        if empty_suggested(env):
+            serving_model = str(env.get("served_model") or serving_model).strip()
+            return stop("failure", "empty_suggested_question", model=serving_model)
         ask_back_text, options = askback_parts(env)
         serving_model = str(env.get("served_model") or "").strip()
         if explore_all and options and not did_explore:
@@ -843,13 +1103,16 @@ def run_one(
             for option in options:
                 try:
                     branched = ask.branch(item, option["id"])
+                except InfraError:
+                    explore.append({"option_id": option["id"], "verdict": "infra_error"})
+                    continue
                 except (KeyError, LoopError):
                     explore.append({"option_id": option["id"], "verdict": "ungraded"})
                     continue
                 explore.append({"option_id": option["id"], "verdict": grade_final(item, branched)})
         if not serving_model:
             return stop("abstain", "serving_model_unknown", model="")
-        if _same(serving_model, judge_model.strip()):
+        if _same(serving_model, pinned):
             return stop("abstain", "same_model", model=serving_model)
         view = judge_view(
             str(item.get("question") or ""),
@@ -857,10 +1120,19 @@ def run_one(
             schema=str(item.get("schema") or ""),
             ontology=str(item.get("ontology") or ""),
         )
-        reply = judge(view)
-        _add_usage(usage, reply.get("usage") if isinstance(reply.get("usage"), Mapping) else {})
-        judge_served = str(reply.get("model") or judge_served)
-        if _same(judge_served, serving_model):
+        try:
+            reply = judge(view)
+        except InfraError as exc:
+            return stop("infra_error", exc.code, model=serving_model)
+        if not isinstance(reply, Mapping):
+            return stop("abstain", "judge_unusable", model=serving_model)
+        note(judge_usage, reply)
+        served_judge = str(reply.get("model") or "").strip()
+        if served_judge:
+            judge_served = served_judge
+        if not served_judge or served_judge != pinned:
+            return stop("infra_error", "judge_pin_miss", model=serving_model)
+        if _same(served_judge, serving_model):
             return stop("abstain", "same_model", model=serving_model)
         if isinstance(reply.get("rationale"), str):
             rationale = reply["rationale"]
@@ -873,25 +1145,34 @@ def run_one(
                 if isinstance(proposed, str):
                     edits.append({"prompt": str(edit["prompt"]), "proposed": proposed})
         action = reply.get("action")
-        if action == "pick":
-            option_id = reply.get("option_id")
-            known = {option["id"] for option in options}
-            if not isinstance(option_id, str) or option_id not in known:
+        try:
+            if action == "pick":
+                option_id = reply.get("option_id")
+                known = {option["id"] for option in options}
+                if not isinstance(option_id, str) or option_id not in known:
+                    return stop("abstain", "judge_unusable", model=serving_model)
+                picked = option_id
+                env = ask.pick(env, option_id)
+            elif action == "answer":
+                text = reply.get("text")
+                if not isinstance(text, str) or not text.strip():
+                    return stop("abstain", "judge_unusable", model=serving_model)
+                env = ask.say(env, text)
+            elif action == "abstain":
+                break
+            else:
                 return stop("abstain", "judge_unusable", model=serving_model)
-            picked = option_id
-            env = ask.pick(env, option_id)
+        except InfraError as exc:
+            return stop("infra_error", exc.code, model=serving_model)
+        if action in {"pick", "answer"} and isinstance(env, Mapping):
+            note(serving_usage, env)
             continue
-        if action == "answer":
-            text = reply.get("text")
-            if not isinstance(text, str) or not text.strip():
-                return stop("abstain", "judge_unusable", model=serving_model)
-            env = ask.say(env, text)
-            continue
-        if action == "abstain":
-            break
-        return stop("abstain", "judge_unusable", model=serving_model)
 
-    verdict = grade_final(item, env)
+    measured = compare_results(item, env)
+    verdict = verdict_from(item, env, measured)
+    expect = str(item.get("expect") or "answer")
+    if expect not in TRAP_EXPECT and verdict in {"correct", "WRONG"}:
+        flags.update(measured)
     reason = "" if verdict == "correct" else (stage_of(env) if verdict == "abstain" else "rows")
     right = _right(explore)
     if not right and verdict == "correct" and picked:
@@ -908,7 +1189,10 @@ def run_one(
         serving_model=serving_model or str(env.get("served_model") or ""),
         judge_model=judge_model,
         judge_served=judge_served,
-        usage=usage,
+        usage=_combined(serving_usage, judge_usage),
+        serving_usage=serving_usage,
+        judge_usage=judge_usage,
+        flags=flags,
         explore=explore,
         ask_back_text=ask_back_text,
         edits=edits,
@@ -916,7 +1200,7 @@ def run_one(
 
 
 def lesson_for(case: Mapping[str, Any]) -> dict[str, Any] | None:
-    if case["verdict"] == "correct":
+    if case["verdict"] in {"correct", "infra_error"}:
         return None
     return {
         "question_id": case["id"],
@@ -936,12 +1220,31 @@ def append_lesson(path: Path, lesson: Mapping[str, Any]) -> None:
         handle.write(line + "\n")
 
 
+def _sum_cost(cases: Sequence[Mapping[str, Any]], key: str) -> float | None:
+    cost: float | None = None
+    for case in cases:
+        value = case.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            cost = float(cost or 0) + float(value)
+    return cost
+
+
 def summarise(cases: Sequence[Mapping[str, Any]], *, label: str) -> dict[str, Any]:
-    counts = {"correct": 0, "WRONG": 0, "abstain": 0, "ungraded": 0}
+    counts = {
+        "correct": 0,
+        "WRONG": 0,
+        "abstain": 0,
+        "ungraded": 0,
+        "infra_error": 0,
+        "failure": 0,
+    }
     askback = 0
     prompt_tokens = 0
     completion_tokens = 0
-    cost: float | None = None
+    serving_prompt = 0
+    serving_completion = 0
+    judge_prompt = 0
+    judge_completion = 0
     for case in cases:
         verdict = str(case["verdict"])
         if verdict in counts:
@@ -950,22 +1253,33 @@ def summarise(cases: Sequence[Mapping[str, Any]], *, label: str) -> dict[str, An
             askback += 1
         prompt_tokens += int(case["prompt_tokens"])
         completion_tokens += int(case["completion_tokens"])
-        if isinstance(case["cost_usd"], (int, float)):
-            cost = float(cost or 0) + float(case["cost_usd"])
+        serving_prompt += int(case.get("serving_prompt_tokens") or 0)
+        serving_completion += int(case.get("serving_completion_tokens") or 0)
+        judge_prompt += int(case.get("judge_prompt_tokens") or 0)
+        judge_completion += int(case.get("judge_completion_tokens") or 0)
     total = len(cases)
+    scored = total - counts["infra_error"]
     return {
         "label": label,
         "correct": counts["correct"],
         "WRONG": counts["WRONG"],
         "abstain": counts["abstain"],
         "ungraded": counts["ungraded"],
+        "infra_error": counts["infra_error"],
+        "failure": counts["failure"],
         "total": total,
-        "accuracy": f"{counts['correct']}/{total}",
+        "accuracy": f"{counts['correct']}/{scored}",
         "askback": askback,
         "applied": False,
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
-        "cost_usd": cost,
+        "cost_usd": _sum_cost(cases, "cost_usd"),
+        "serving_prompt_tokens": serving_prompt,
+        "serving_completion_tokens": serving_completion,
+        "serving_cost_usd": _sum_cost(cases, "serving_cost_usd"),
+        "judge_prompt_tokens": judge_prompt,
+        "judge_completion_tokens": judge_completion,
+        "judge_cost_usd": _sum_cost(cases, "judge_cost_usd"),
     }
 
 
@@ -1038,14 +1352,36 @@ def run(
                 ask_factory=ask_factory,
                 judge_factory=judge_factory,
             )
-            case = run_one(
-                item,
-                ask,
-                judge,
-                explore_all=explore_all,
-                max_turns=max_turns,
-                judge_model=judge_model,
-            )
+            try:
+                case = run_one(
+                    item,
+                    ask,
+                    judge,
+                    explore_all=explore_all,
+                    max_turns=max_turns,
+                    judge_model=judge_model,
+                )
+            except InfraError as exc:
+                case = _finish(
+                    item,
+                    verdict="infra_error",
+                    reason=exc.code,
+                    turns=0,
+                    picked=None,
+                    right=[],
+                    rationale="",
+                    better=None,
+                    serving_model="",
+                    judge_model=judge_model,
+                    judge_served="",
+                    usage=_blank_usage(),
+                    serving_usage=_blank_usage(),
+                    judge_usage=_blank_usage(),
+                    flags=_no_rows(),
+                    explore=[],
+                    ask_back_text="",
+                    edits=[],
+                )
             lesson = lesson_for(case)
             if lesson is not None:
                 append_lesson(lessons, lesson)
@@ -1086,6 +1422,7 @@ def format_summary(report: Mapping[str, Any]) -> str:
     after = "unmeasured" if report.get("after") is None else report["after"]["accuracy"]
     return (
         f"correct={last['accuracy']} WRONG={last['WRONG']} abstain={last['abstain']} "
+        f"infra_error={last['infra_error']} failure={last['failure']} "
         f"ungraded={last['ungraded']} askback={last['askback']} "
         f"label={last['label']} applied=false after={after}"
     )
@@ -1169,10 +1506,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     try:
         items = attach_databases(load_pack(args.pack), args.db_root)
-        if args.space_id:
-            for item in items:
-                if not item.get("space_id"):
-                    item["space_id"] = args.space_id
+        stamp_space(items, args.space_id)
         model, role = _models()
         report = run(
             items,
