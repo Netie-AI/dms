@@ -731,9 +731,22 @@ _HOLES = {
     ),
     "case_operand": "SELECT SUM(CASE status WHEN '{}' THEN 1 ELSE 0 END) AS n FROM shipments",
     "filter": "SELECT COUNT(*) FILTER (WHERE status = '{}') AS n FROM shipments",
+    # A list inside CASE WHEN is probed per member too, as in WHERE (Grok review of
+    # ebd3773f): only a declared alias group is excused, and this one is not declared.
+    "case_in_member": (
+        "SELECT SUM(CASE WHEN status IN ('{}', 'DELAYED') THEN 1 ELSE 0 END) AS n "
+        "FROM shipments"
+    ),
+    "case_not_in_member": (
+        "SELECT SUM(CASE WHEN status NOT IN ('{}', 'DELAYED') THEN 1 ELSE 0 END) AS n "
+        "FROM shipments"
+    ),
 }
 #: The written value per shape, and the stored one the question meant.
-_WRITTEN = {"not_in_member": ("Cancelled", "CANCELLED")}
+_WRITTEN = {
+    "not_in_member": ("Cancelled", "CANCELLED"),
+    "case_not_in_member": ("Cancelled", "CANCELLED"),
+}
 _DEFAULT_WRITTEN = ("In Transit", "IN_TRANSIT")
 
 
@@ -768,7 +781,7 @@ def test_a_value_inside_a_list_or_condition_that_is_not_stored_is_not_served(
     assert "value_not_found" in text and "shipments.status" in text, text
     # One value among others: the figure is wrong, not empty. A Title-Case value is
     # withheld by the mask (it could be a name); the stored values are listed.
-    verb = "removes no row" if shape == "not_in_member" else "matches no row"
+    verb = "removes no row" if shape.endswith("not_in_member") else "matches no row"
     assert f"shipments.status {verb} for one of its values" in text, text
     assert written not in text, text
     assert "Stored values of status: CANCELLED, DELAYED, DELIVERED, IN_TRANSIT." in text, text
@@ -808,38 +821,6 @@ def test_an_or_branch_repair_is_served(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert any("matches no row for one of its values" in s for s in asked.seen), asked.seen
 
 
-def test_a_masked_columns_written_value_is_withheld(tmp_path: Path) -> None:
-    """A personal column's written value stays out of the sentence, as its stored ones do."""
-    from dms_executor.stated_values import filter_value_misses
-
-    db = tmp_path / "people.duckdb"
-    con = duckdb.connect(str(db))
-    con.execute("CREATE TABLE contacts (email VARCHAR, tier VARCHAR)")
-    con.execute("INSERT INTO contacts VALUES ('a@x.my', 'gold'), ('b@x.my', 'silver')")
-    con.close()
-    misses = filter_value_misses(
-        "SELECT COUNT(*) FROM contacts WHERE email IN ('c@x.my', 'a@x.my')",
-        db,
-        grantable={"contacts"},
-        dialect="duckdb",
-    )
-    assert misses is not None and len(misses) == 1
-    assert misses[0].part and misses[0].value is None
-    sentence = misses[0].sentence()
-    assert "c@x.my" not in sentence and "a@x.my" not in sentence, sentence
-    assert "contacts.email matches no row for one of its values" in sentence
-
-    # A value the mask leaves raw is named, so the customer sees which member missed.
-    raw = filter_value_misses(
-        "SELECT COUNT(*) FROM contacts WHERE tier IN ('GOLD', 'silver')",
-        db,
-        grantable={"contacts"},
-        dialect="duckdb",
-    )
-    assert raw is not None and [m.value for m in raw] == ["GOLD"]
-    assert "contacts.tier matches no row for 'GOLD'" in raw[0].sentence()
-
-
 @pytest.mark.parametrize(
     "sql",
     [
@@ -866,16 +847,88 @@ def test_a_true_zero_from_stored_values_inside_a_condition_is_served(
     assert asked.executed == [sql]
 
 
-def test_a_governed_measures_encoding_list_inside_case_is_served(
+def _people(_client: TestClient, db: Path) -> None:
+    """A personal column and a plain one on the granted shipments relation."""
+    con = duckdb.connect(str(db))
+    try:
+        con.execute("ALTER TABLE shipments ADD COLUMN IF NOT EXISTS customer_email VARCHAR")
+        con.execute("ALTER TABLE shipments ADD COLUMN IF NOT EXISTS tier VARCHAR")
+        con.execute(
+            "UPDATE shipments SET customer_email = CASE WHEN shipment_id < 'SH-024' "
+            "THEN 'a@x.my' ELSE 'b@x.my' END, tier = CASE WHEN shipment_id < 'SH-024' "
+            "THEN 'gold' ELSE 'silver' END"
+        )
+    finally:
+        con.close()
+
+
+def test_a_masked_columns_written_value_is_withheld(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Ontology measures list one concept in each lake's encoding inside CASE WHEN
-    (``outbound_kg``: IN ('OUT', 'outbound')). Only one is stored on any lake, and the
-    list still serves: a CASE WHEN IN list is probed whole."""
-    sql = (
-        "SELECT SUM(CASE WHEN status IN ('IN_TRANSIT', 'IN TRANSIT') THEN 1 ELSE 0 END) "
-        "AS n FROM shipments"
-    )
+    """A personal column's written value stays out of the text, as its stored ones do."""
+    sql = "SELECT COUNT(*) AS n FROM shipments WHERE customer_email IN ('c@x.my', 'a@x.my')"
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql], before=_people)
+    env = asked.env
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
+    assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+    text = str(env.get("text") or "")
+    assert "shipments.customer_email matches no row for one of its values" in text, text
+    assert "c@x.my" not in text and "a@x.my" not in text and "b@x.my" not in text, text
+    assert sql not in asked.executed
+
+
+def test_a_raw_written_value_is_named(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A value the mask leaves raw is named, so the customer sees which member missed."""
+    sql = "SELECT COUNT(*) AS n FROM shipments WHERE tier IN ('GOLD', 'silver')"
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql], before=_people)
+    env = asked.env
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
+    assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+    text = str(env.get("text") or "")
+    assert "shipments.tier matches no row for 'GOLD'" in text, text
+    assert "Stored values of tier: gold, silver." in text, text
+    assert sql not in asked.executed
+
+
+# -- Declared alias groups (amendment 2026-12-03d) --
+#
+# A measure may declare, as data, that two spellings name one concept on a column
+# (demo ``outbound_kg``: txn_type ('OUT', 'outbound'), one per lake). An IN list whose
+# literals are exactly a union of declared groups needs one stored member per group.
+# Any other list is probed per member, in WHERE and CASE alike, whoever wrote it.
+
+_GROUP = ("IN_TRANSIT", "In Transit")
+_GROUP_SUM = "SUM(CASE WHEN status IN ('IN_TRANSIT', 'In Transit') THEN 1 ELSE 0 END)"
+
+
+def _declare(monkeypatch: pytest.MonkeyPatch, groups: dict[str, Any], expression: str) -> Any:
+    """A shipments measure declaring ``groups``; the registry is this test's own."""
+    from dms_executor import stated_values
+    from dms_executor.ontology import Ontology
+
+    monkeypatch.setattr(stated_values, "_DECLARED_GROUPS", {})
+    onto = Ontology()
+    onto.add_object("shipment", "shipments", ["shipment_id"])
+    onto.add_measure("in_transit", "shipment", expression, value_groups=groups)
+    return onto.measures["in_transit"]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        f"SELECT {_GROUP_SUM} AS n FROM shipments",
+        "SELECT COUNT(*) AS n FROM shipments WHERE status IN ('In Transit', 'IN_TRANSIT')",
+        "SELECT COUNT(*) AS n FROM shipments "
+        "WHERE status IN ('In Transit', 'DELAYED', 'IN_TRANSIT')",
+    ],
+    ids=["case", "where_model_order", "union_of_two_groups"],
+)
+def test_a_declared_alias_group_serves_with_one_member_stored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sql: str
+) -> None:
+    expression = f"{_GROUP_SUM} + SUM(CASE WHEN status = 'DELAYED' THEN 1 ELSE 0 END)"
+    measure = _declare(monkeypatch, {"status": [_GROUP, ("DELAYED",)]}, expression)
+    assert measure.value_groups == (("status", (_GROUP, ("DELAYED",))),)
     asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql])
     truth = _one(asked.db, sql)
     assert truth > 0
@@ -883,19 +936,135 @@ def test_a_governed_measures_encoding_list_inside_case_is_served(
     assert env["abstained"] is False, (env.get("text"), env.get("assumptions"))
     assert env["badge"] == "L2_VALIDATED", env["badge"]
     assert env["rows"] == [{"n": truth}]
+    assert asked.executed == [sql]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-TBD-110 PR1c residual: a CASE WHEN IN list is probed whole, so a dead "
-    "member beside a live one is not refused (the governed-measure encoding lists need it)",
+@pytest.mark.parametrize(
+    ("groups", "expression", "sql", "verb"),
+    [
+        # Every member of a declared group absent: still asks back.
+        (
+            {"status": [("In Transit", "In-Transit")]},
+            "SUM(CASE WHEN status IN ('In Transit', 'In-Transit') THEN 1 ELSE 0 END)",
+            "SELECT SUM(CASE WHEN status IN ('In Transit', 'In-Transit') THEN 1 ELSE 0 END) "
+            "AS n FROM shipments",
+            "matches no row",
+        ),
+        # Part of a group with another group: not an exact union, probed per member.
+        (
+            {"status": [_GROUP, ("DELAYED",)]},
+            f"{_GROUP_SUM} + SUM(CASE WHEN status = 'DELAYED' THEN 1 ELSE 0 END)",
+            "SELECT COUNT(*) AS n FROM shipments WHERE status IN ('In Transit', 'DELAYED')",
+            "matches no row",
+        ),
+        # No declaration: the same encoding list inside CASE is probed per member.
+        (
+            {},
+            _GROUP_SUM,
+            f"SELECT {_GROUP_SUM} AS n FROM shipments",
+            "matches no row",
+        ),
+        # A declaration the expression does not bear out is ignored.
+        (
+            {"status": [_GROUP]},
+            "SUM(CASE WHEN status = 'IN_TRANSIT' THEN 1 ELSE 0 END)",
+            f"SELECT {_GROUP_SUM} AS n FROM shipments",
+            "matches no row",
+        ),
+        # NOT IN of a partial union: the dead member excludes nothing.
+        (
+            {"status": [_GROUP, ("DELAYED",)]},
+            f"{_GROUP_SUM} + SUM(CASE WHEN status = 'DELAYED' THEN 1 ELSE 0 END)",
+            "SELECT COUNT(*) AS n FROM shipments WHERE status NOT IN ('In Transit', 'DELAYED')",
+            "removes no row",
+        ),
+    ],
+    ids=["group_all_absent", "partial_union", "undeclared", "declaration_ignored", "not_in"],
 )
-def test_residual_a_dead_member_in_a_case_when_list(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+def test_a_list_that_is_not_an_exact_declared_union_is_not_served(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    groups: dict[str, Any],
+    expression: str,
+    sql: str,
+    verb: str,
 ) -> None:
-    sql = (
-        "SELECT SUM(CASE WHEN status IN ('In Transit', 'DELAYED') THEN 1 ELSE 0 END) AS n "
-        "FROM shipments"
-    )
+    _declare(monkeypatch, groups, expression)
     asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql])
-    assert asked.env["abstained"] is True, asked.env.get("text")
+    env = asked.env
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
+    assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+    assert not env.get("drillthrough_token")
+    text = str(env.get("text") or "")
+    assert f"shipments.status {verb} for one of its values" in text, text
+    assert "Stored values of status: CANCELLED, DELAYED, DELIVERED, IN_TRANSIT." in text, text
+    assert sql not in asked.executed
+
+
+@pytest.mark.parametrize(
+    ("groups", "expression"),
+    [
+        ({"status": [_GROUP]}, "SUM(CASE WHEN status = 'IN_TRANSIT' THEN 1 ELSE 0 END)"),
+        ({"status": [_GROUP, ("IN_TRANSIT",)]}, _GROUP_SUM),
+        ({"status": [_GROUP, ()]}, _GROUP_SUM),
+        ({"carrier": [_GROUP]}, _GROUP_SUM),
+        ({"status": "IN_TRANSIT"}, _GROUP_SUM),
+    ],
+    ids=["member_not_in_expression", "member_in_two_groups", "empty_group", "wrong_column",
+         "not_a_list"],
+)
+def test_the_load_check_ignores_a_declaration_the_expression_does_not_bear_out(
+    monkeypatch: pytest.MonkeyPatch, groups: dict[str, Any], expression: str
+) -> None:
+    from dms_executor import stated_values
+
+    measure = _declare(monkeypatch, groups, expression)
+    assert measure.value_groups == ()
+    assert stated_values._DECLARED_GROUPS == {}
+
+
+def test_the_demo_measures_declare_their_encoding_groups(tmp_path: Path) -> None:
+    """outbound_kg serves on the thin seed (outbound only). net_movement_kg declares
+    WRITE_OFF as its own concept, which the thin seed does not store: it asks back."""
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+    from dms_executor.ontology import demo_ontology
+    from dms_executor.stated_values import filter_value_misses
+
+    db = ensure_demo_warehouse(tmp_path / "seed.duckdb")
+    onto = demo_ontology(db)
+    out = onto.measures["outbound_kg"]
+    assert out.value_groups == (("txn_type", (("OUT", "outbound"),)),)
+    net = onto.measures["net_movement_kg"]
+    assert net.value_groups == (
+        ("txn_type", (("IN", "inbound"), ("OUT", "outbound"), ("WRITE_OFF",))),
+    )
+    sql = f"SELECT {out.expression} AS v FROM transactions f"
+    assert filter_value_misses(sql, db, dialect="duckdb") == []
+    misses = filter_value_misses(
+        f"SELECT {net.expression} AS v FROM transactions f", db, dialect="duckdb"
+    )
+    assert misses is not None and [(m.column, m.value) for m in misses] == [
+        ("txn_type", "WRITE_OFF")
+    ]
+
+
+def test_an_or_with_a_sibling_column_stays_protected() -> None:
+    """Minor 2: after a miss on status, an OR that also filters carrier is not freed."""
+    from dms_executor.stated_values import repair_protected_sql
+
+    reason = (
+        "value_not_found:The filter on shipments.status matches no row for one of its "
+        "values, so the figure would leave out what you asked for."
+    )
+    mixed = (
+        "SELECT COUNT(*) FROM shipments "
+        "WHERE (status = 'In Transit' OR carrier = 'DHL MY') AND sku = 'SKU-ALPHA'"
+    )
+    kept = repair_protected_sql(mixed, reason, "duckdb")
+    assert "carrier = 'DHL MY'" in kept and "status = 'In Transit'" in kept, kept
+    only = (
+        "SELECT COUNT(*) FROM shipments "
+        "WHERE (status = 'In Transit' OR status = 'DELAYED') AND sku = 'SKU-ALPHA'"
+    )
+    freed = repair_protected_sql(only, reason, "duckdb")
+    assert "status" not in freed and "sku = 'SKU-ALPHA'" in freed, freed
