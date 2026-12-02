@@ -15,6 +15,8 @@ import os
 from typing import Any
 
 from cortex_client import compliance_gate
+from dms_core.create_progress import read as read_create_progress
+from dms_core.create_progress import valid_token as valid_create_token
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -216,6 +218,32 @@ def create_status(cortex: CortexDep, settings: SettingsDep) -> dict[str, bool]:
     if create_context_enabled():
         return {"enabled": True, "context": True}
     return {"enabled": True}
+
+
+@status_router.get("/live/{token}")
+def create_live(token: str, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
+    """Follow an in-flight Create generate. Empty when nothing is running."""
+    del settings
+    if not valid_create_token(token):
+        raise HTTPException(status_code=404, detail="create_not_found")
+    enforce(
+        compliance_gate(
+            action="studio.create_live",
+            actor="status",
+            metadata={"task_id": "studio.create_live", "space_id": ""},
+            client=cortex,
+        ),
+        mutation=False,
+    )
+    slot = read_create_progress(token)
+    if slot is None:
+        return {"step": None, "label": None, "status": None, "t_ms": 0}
+    return {
+        "step": slot.get("step"),
+        "label": slot.get("label"),
+        "status": slot.get("status"),
+        "t_ms": slot.get("t_ms") or 0,
+    }
 
 
 @router.get("/guide")

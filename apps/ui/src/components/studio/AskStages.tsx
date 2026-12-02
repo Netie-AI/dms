@@ -25,7 +25,24 @@ const LABELS: Record<string, string> = {
   check: "Checking result",
   answer: "Answer",
   escalate: "Retrying with stronger model",
+  schema: "Reading the schema",
+  opening: "Opening",
+  edit: "Editing",
+  restore: "Restoring",
+  save: "Saving",
+  draft: "Waiting for confirmation",
+  app: "Writing the app",
 };
+
+/** Shown the moment an ask or Create run starts, before any SSE event. */
+export const SEED_STAGE: AskStageEvent = {
+  stage: "understand",
+  t_ms: 0,
+  status: "started",
+};
+
+const SEED_LIST: AskStageEvent[] = [SEED_STAGE];
+const EMPTY_STAGES: AskStageEvent[] = [];
 
 function tableName(value: string | undefined): string | null {
   if (!value || value.length > 64) return null;
@@ -70,38 +87,49 @@ export function stageLabel(event: AskStageEvent): string {
 type Props = {
   stages: AskStageEvent[];
   onCancel?: () => void;
+  /** Empty stages still render the seed ladder while work is in flight. */
+  inFlight?: boolean;
+  heading?: string;
+  testId?: string;
 };
 
 /**
- * Stage list for one in-flight ask. Elapsed seconds come from `t_ms`.
+ * Stage list for one in-flight ask or Create run. Elapsed seconds come from `t_ms`.
  * The open stage ticks once a second on the client clock.
  * Cancel calls the caller's abort, which is the existing ask disconnect.
  */
-export function AskStages({ stages, onCancel }: Props) {
+export function AskStages({
+  stages,
+  onCancel,
+  inFlight = false,
+  heading = "Ask progress",
+  testId = "ask-stages",
+}: Props) {
+  const shown = stages.length > 0 ? stages : inFlight ? SEED_LIST : EMPTY_STAGES;
   const [tick, setTick] = useState(0);
-  const last = stages.length > 0 ? stages[stages.length - 1] : null;
+  const last = shown.length > 0 ? shown[shown.length - 1] : null;
   const open = last != null && last.status === "started";
   useEffect(() => {
     if (!open) return;
     setTick(0);
     const id = window.setInterval(() => setTick((n) => n + 1), 1000);
     return () => window.clearInterval(id);
-  }, [open, stages]);
-  if (stages.length === 0) return null;
+  }, [open, stages, inFlight]);
+  if (shown.length === 0) return null;
   // One row per step. Started then done is the same step, not two lines.
   // A fetch keeps one row per table.
   const rows: AskStageEvent[] = [];
-  for (const event of stages) {
+  for (const event of shown) {
     const at = rows.findIndex((row) => row.stage === event.stage && row.table === event.table);
     if (at >= 0) rows[at] = event;
     else rows.push(event);
   }
 
   return (
-    <div data-testid="ask-stages" className="mt-3 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3">
+    <div data-testid={testId} className="mt-3 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3">
       <div className="flex items-center justify-between gap-2">
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
-          Ask progress
+          {heading}
         </p>
         {onCancel ? (
           <button
@@ -147,18 +175,16 @@ export function AskStages({ stages, onCancel }: Props) {
   );
 }
 
-let streamOff = false;
-
-/** Flag off sends this and no stages. It is not an error. */
+/** Flag off sends this and no stages. It is not an error. The ladder stays seeded. */
 export function isDisabledStreamEvent(body: unknown): boolean {
   return !!body && typeof body === "object" && (body as { enabled?: unknown }).enabled === false;
 }
 
-/** Subscribe to stage events for one ask id. Flag off closes quietly. */
+/** Subscribe to stage events for one ask id. A 404 or flag-off frame keeps the seed. */
 export function useAskStages(askId: string | null): AskStageEvent[] {
   const [stages, setStages] = useState<AskStageEvent[]>([]);
   useEffect(() => {
-    if (!askId || streamOff) {
+    if (!askId) {
       setStages([]);
       return;
     }
@@ -174,7 +200,6 @@ export function useAskStages(askId: string | null): AskStageEvent[] {
         return;
       }
       if (isDisabledStreamEvent(body)) {
-        streamOff = true;
         source.close();
         return;
       }
@@ -192,12 +217,6 @@ export function useAskStages(askId: string | null): AskStageEvent[] {
     };
     source.onerror = () => {
       source.close();
-      if (!closed) {
-        setStages((prev) => {
-          if (prev.length === 0) streamOff = true;
-          return prev;
-        });
-      }
     };
     return () => {
       closed = true;
@@ -205,4 +224,44 @@ export function useAskStages(askId: string | null): AskStageEvent[] {
     };
   }, [askId]);
   return stages;
+}
+
+type CreateLiveBody = {
+  step?: string | null;
+  t_ms?: number;
+  status?: string | null;
+};
+
+/** Poll Create generate progress. Empty when the slot has not been bound yet. */
+export function useCreateLive(token: string | null, active: boolean): AskStageEvent[] {
+  const [live, setLive] = useState<AskStageEvent[]>([]);
+  useEffect(() => {
+    if (!token || !active) {
+      setLive([]);
+      return;
+    }
+    let stopped = false;
+    const pull = () => {
+      void fetch(`/api/v1/studio/create/live/${encodeURIComponent(token)}`)
+        .then((res) => (res.ok ? (res.json() as Promise<CreateLiveBody>) : null))
+        .then((body) => {
+          if (stopped || !body?.step) return;
+          setLive([
+            {
+              stage: body.step,
+              t_ms: typeof body.t_ms === "number" ? body.t_ms : 0,
+              status: typeof body.status === "string" && body.status ? body.status : "started",
+            },
+          ]);
+        })
+        .catch(() => undefined);
+    };
+    pull();
+    const id = window.setInterval(pull, 1000);
+    return () => {
+      stopped = true;
+      window.clearInterval(id);
+    };
+  }, [token, active]);
+  return live;
 }

@@ -181,7 +181,10 @@ def generate_artifact(
     if inputs is not None:
         session["inputs"] = list(inputs)
     session["repaired"] = False
-    return _governed(session, api_key, role="generate", instruction=None)
+    from dms_core.create_progress import bound
+
+    with bound(session_id, "generate"):
+        return _governed(session, api_key, role="generate", instruction=None)
 
 
 def improve_artifact(
@@ -196,13 +199,16 @@ def improve_artifact(
     if not section_id:
         raise CreateProblem("section_missing")
     session["repaired"] = False
-    return _governed(
-        session,
-        api_key,
-        role="improve",
-        instruction=instruction,
-        section_id=section_id,
-    )
+    from dms_core.create_progress import bound
+
+    with bound(session_id, "edit"):
+        return _governed(
+            session,
+            api_key,
+            role="improve",
+            instruction=instruction,
+            section_id=section_id,
+        )
 
 
 def restore_version(*, session_id: str, version_id: int, actor: str) -> dict[str, Any]:
