@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests"><testsuite name="pytest" errors="0" failures="1" skipped="1" tests="43" time="21.811" timestamp="2026-11-06T02:54:17.867401+08:00" hostname="MSI"><testcase classname="tests.test_value_mask_01" name="test_yn_values_do_not_shred_descriptions" time="0.020" /><testcase classname="tests.test_value_mask_01" name="test_substring_of_a_longer_word_is_not_masked_but_a_whole_token_is" time="0.002" /><testcase classname="tests.test_value_mask_01" name="test_short_digit_values_do_not_shred_digits_in_a_description" time="0.002" /><testcase classname="tests.test_vq01_ask_envelope" name="test_chat_ask_post_categoty_certified_oracle_ranks[show top 3 category sales]" time="0.568" /><testcase classname="tests.test_vq01_ask_envelope" name="test_chat_ask_post_categoty_certified_oracle_ranks[top 3 category sales]" time="0.391" /><testcase classname="tests.test_vq01_ask_envelope" name="test_exact_categoty_pack_miss_does_not_fall_through_to_query_skill" time="0.193" /><testcase classname="tests.test_vq01_ask_envelope" name="test_vq01_oracle_rejects_l2_fallthrough" time="0.029" /><testcase classname="tests.test_vq01_ask_envelope" name="test_vq01_oracle_rejects_inflated_fanout" time="0.027" /><testcase classname="tests.test_vq01_ask_envelope" name="test_vq01_oracle_rejects_wide_fill_class_under_l0" time="0.024" /><testcase classname="tests.test_vq01_ask_envelope" name="test_map_certified_oracle_ranks_stay_l0" time="0.030" /><testcase classname="tests.test_vq01_ask_envelope" name="test_map_governed_metric_oracle_ranks_count_as_l1" time="0.031" /><testcase classname="tests.test_vq01_ask_envelope" name="test_live_chat_ask_categoty_hits_oracle_envelope" time="0.000"><skipped type="pytest.skip" message="DMS HTTP not reachable (CI has no Cortex engine). Set DMS_VQ01_LIVE=1 against a live stack. Pack/match: Cortex#125; DISTINCT sku,category SQL is on Cortex main.">C:\netie-wt\dms-integration\tests\test_vq01_ask_envelope.py:385: DMS HTTP not reachable (CI has no Cortex engine). Set DMS_VQ01_LIVE=1 against a live stack. Pack/match: Cortex#125; DISTINCT sku,category SQL is on Cortex main.</skipped></testcase><testcase classname="tests.test_vq02_verified_register" name="test_register_calls_gate_with_configured_actor" time="0.573" /><testcase classname="tests.test_vq02_verified_register" name="test_denied_gate_does_not_persist" time="0.464" /><testcase classname="tests.test_vq02_verified_register" name="test_list_does_not_leak_across_spaces" time="0.820" /><testcase classname="tests.test_vq02_verified_register" name="test_hostile_sql_is_refused" time="0.527" /><testcase classname="tests.test_vq02_verified_register" name="test_ops_cannot_register_finance_table" time="0.500" /><testcase classname="tests.test_vq02_verified_register" name="test_ask_in_space_is_l0_foreign_space_misses" time="1.064" /><testcase classname="tests.test_vq02_verified_register" name="test_match_without_cortex_submit_does_not_stamp_l0" time="0.627" /><testcase classname="tests.test_vq02_verified_register" name="test_bind_shaped_submit_does_not_stamp_local_l0" time="1.001" /><testcase classname="tests.test_vq02_verified_register" name="test_ledger_without_hash_does_not_stamp_l0" time="0.988" /><testcase classname="tests.test_vq_rag_01" name="test_replay_does_not_serve_when_flag_on" time="0.720" /><testcase classname="tests.test_vq_rag_01" name="test_save_on_yes_writes_one_record" time="0.665" /><testcase classname="tests.test_vq_rag_01" name="test_vote_agreement_writes_one_record" time="0.645" /><testcase classname="tests.test_vq_rag_01" name="test_reconfirm_yes_writes_one_record" time="0.669" /><testcase classname="tests.test_vq_rag_01" name="test_revoked_examples_are_not_retrieved" time="0.689" /><testcase classname="tests.test_vq_rag_01" name="test_pack_question_is_not_stored" time="0.442" /><testcase classname="tests.test_vq_rag_01" name="test_embedding_overrides_lexical_similarity" time="0.797" /><testcase classname="tests.test_vq_rag_01" name="test_examples_stay_off_the_insights_body" time="0.000" /><testcase classname="tests.test_walk_buyer_studio" name="test_self_check_ok" time="0.351" /><testcase classname="tests.test_walk_buyer_studio" name="test_unset_env_is_config_not_pass" time="0.308" /><testcase classname="tests.test_walk_buyer_studio" name="test_judges_ontology_or_honest_abstain" time="0.000" /><testcase classname="tests.test_walk_buyer_studio" name="test_xlsx_detects_real_workbook_only" time="0.000" /><testcase classname="tests.test_walk_buyer_studio" name="test_no_invented_claims_in_pack_and_studio" time="0.005" /><testcase classname="tests.test_walk_buyer_studio" name="test_walk_script_does_not_touch_ontology_compile" time="0.001" /><testcase classname="tests.test_warehouse_browse" name="test_list_and_preview" time="0.472" /><testcase classname="tests.test_warehouse_browse" name="test_preview_rejects_unknown" time="0.382" /><testcase classname="tests.test_warehouse_browse" name="test_library_preview_route" time="0.577" /><testcase classname="tests.test_warehouse_browse" name="test_every_tree_leaf_previews" time="2.568"><failure message="psycopg.errors.ConnectionTimeout: connection timeout expired">tests\test_warehouse_browse.py:79: in test_every_tree_leaf_previews
+    tree = client.get("/v1/library/tree").json()
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_client.py:1053: in get
+    return self.request(
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\testclient.py:518: in request
+    return super().request(
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_client.py:825: in request
+    return self.send(request, auth=auth, follow_redirects=follow_redirects)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_client.py:928: in send
+    raise exc
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_client.py:922: in send
+    response.read()
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_models.py:881: in read
+    self._content = b"".join(self.iter_bytes())
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_models.py:897: in iter_bytes
+    for raw_bytes in self.iter_raw():
+                     ^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_models.py:951: in iter_raw
+    for raw_stream_bytes in self.stream:
+                            ^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\httpx\_client.py:153: in __iter__
+    for chunk in self._stream:
+                 ^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\testclient.py:384: in iter_body
+    exit_stack.close()
+C:\Users\oojia\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\contextlib.py:618: in close
+    self.__exit__(None, None, None)
+C:\Users\oojia\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\contextlib.py:610: in __exit__
+    raise exc_details[1]
+C:\Users\oojia\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\contextlib.py:595: in __exit__
+    if cb(*exc_details):
+       ^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\testclient.py:399: in close_app
+    raise exception
+C:\netie-run\dms\.venv\Lib\site-packages\anyio\from_thread.py:265: in _call_func
+    retval = await retval_or_awaitable
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\testclient.py:366: in run_app
+    await self.app(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\applications.py:1194: in __call__
+    await super().__call__(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\applications.py:96: in __call__
+    await self.middleware_stack(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\errors.py:186: in __call__
+    raise exc
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\errors.py:164: in __call__
+    await self.app(scope, receive, _send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\telemetry\_asgi.py:151: in __call__
+    await self.app(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\base.py:203: in __call__
+    response = await self.dispatch_func(request, call_next)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+apps\api\dms_api\middleware_actor.py:55: in dispatch
+    return await call_next(request)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\base.py:179: in call_next
+    raise app_exc from app_exc.__cause__ or app_exc.__context__
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\base.py:149: in coro
+    await self.app(scope, receive_or_disconnect, send_no_error)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\cors.py:91: in __call__
+    await self.simple_response(scope, receive, send, request_headers=headers)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\cors.py:149: in simple_response
+    await self.app(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\middleware\exceptions.py:63: in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\_exception_handler.py:53: in wrapped_app
+    raise exc
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\_exception_handler.py:42: in wrapped_app
+    await app(scope, receive, sender)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\middleware\asyncexitstack.py:18: in __call__
+    await self.app(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\routing.py:683: in __call__
+    await self.middleware_stack(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:2811: in app
+    await route.handle(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:1839: in handle
+    await self.original_router.handle(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:2894: in handle
+    await included_router._handle_selected(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:1865: in _handle_selected
+    await original_route.handle(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:1328: in handle
+    await effective_context.app(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:166: in app
+    await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\_exception_handler.py:53: in wrapped_app
+    raise exc
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\_exception_handler.py:42: in wrapped_app
+    await app(scope, receive, sender)
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:152: in app
+    response = await f(request)
+               ^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:745: in app
+    raw_response = await run_endpoint_function(
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\routing.py:374: in run_endpoint_function
+    return await run_in_threadpool(
+C:\netie-run\dms\.venv\Lib\site-packages\starlette\concurrency.py:34: in run_in_threadpool
+    return await anyio.to_thread.run_sync(func)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\anyio\to_thread.py:65: in run_sync
+    return await get_async_backend().run_sync_in_worker_thread(
+C:\netie-run\dms\.venv\Lib\site-packages\anyio\_backends\_asyncio.py:2706: in run_sync_in_worker_thread
+    return await future
+           ^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\anyio\_backends\_asyncio.py:1100: in run
+    result = context.run(func, *args)
+             ^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\fastapi\telemetry\_api.py:244: in _run_sync_endpoint
+    return function(**arguments)
+           ^^^^^^^^^^^^^^^^^^^^^
+apps\api\dms_api\routes\library.py:192: in library_tree_route
+    sources = _list_sources(settings, space_id=space_id)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+apps\api\dms_api\routes\library.py:69: in _list_sources
+    with psycopg.connect(settings.database_url) as conn:
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+C:\netie-run\dms\.venv\Lib\site-packages\psycopg\connection.py:126: in connect
+    raise last_ex.with_traceback(None)
+E   psycopg.errors.ConnectionTimeout: connection timeout expired</failure></testcase><testcase classname="tests.test_warehouse_browse" name="test_preview_allows_digit_leading_bronze_names" time="0.540" /><testcase classname="tests.test_warehouse_browse" name="test_preview_pagination_total_is_table_size" time="0.510" /><testcase classname="tests.test_warehouse_browse" name="test_data_map_notes_missing_database" time="0.480" /><testcase classname="tests.test_warehouse_browse" name="test_parallel_library_lists_same_file" time="0.575" /></testsuite></testsuites>

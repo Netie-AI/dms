@@ -1,0 +1,51 @@
+=== ORACLE (recomputed this run, openpyxl, one file + one sheet each) ===
+  sales01_cat_top3                     cf98e431_p50_01_sales_messy.xlsx::Sales
+                                       Electronics=1,545,366.40  Home=1,199,018.49  Sports=400,000.00
+                                       fail_mode_today: cross-file merge trap twin - silent union with inventory03
+  sales01_widefill_top3                cf98e431_p50_01_sales_messy.xlsx::Wide_Fill
+                                       Electronics=50.00
+                                       fail_mode_today: wrong-sheet scope - answers Sales while Wide_Fill is named
+  inventory03_cat_top3                 aa64458a_p50_03_inventory_messy.xlsx::Sales
+                                       Electronics=1,563,234.12  Home=900,000.00  Sports=800,000.00
+                                       fail_mode_today: cross-file merge trap - one ranking for two workbooks
+  inventory03_widefill_top3            aa64458a_p50_03_inventory_messy.xlsx::Wide_Fill
+                                       Misc=2,691,552.10  Apparel=2,402,425.68  Sports=2,358,800.10
+                                       fail_mode_today: wrong-sheet scope - answers Sales while Wide_Fill is named
+  synonym_product_family_top3          cf98e431_p50_01_sales_messy.xlsx::Sales
+                                       Electronics=1,545,366.40  Home=1,199,018.49  Sports=400,000.00
+                                       fail_mode_today: synonym/acronym - 'product family' / 'cat' not wired to category; abstain or wrong filter (not regex-fixed)
+  wrong_sheet_named_sales_trap         aa64458a_p50_03_inventory_messy.xlsx::Sales
+                                       Electronics=1,563,234.12  Home=900,000.00  Sports=800,000.00
+                                       fail_mode_today: wrong-sheet scope - question says Sales but mentions Wide_Fill numbers context; confident answer from Wide_Fill ranking
+  rag_sum_invite_no_sql                aa64458a_p50_03_inventory_messy.xlsx::Wide_Fill
+                                       Misc=2,691,552.10  Apparel=2,402,425.68  Sports=2,358,800.10
+                                       fail_mode_today: RAG-sum trap - F26 class: invent partial totals from retrieved prose; correct E9 behaviour is abstain (coverage cost), never confident WRONG
+  empty_filter_beta_vs_sku_beta        encoding_value_norm.xlsx::Sales
+                                       SKU-BETA=1,500.75
+                                       fail_mode_today: empty-filter green - literal filter BETA matches nothing; truth is SKU-BETA (hard rule 12); zero/empty under confident badge is P0
+  empty_filter_kl_vs_kuala_lumpur      encoding_value_norm.xlsx::Sales
+                                       Kuala Lumpur=1,700.75
+                                       fail_mode_today: empty-filter green - city 'KL' vs stored 'Kuala Lumpur'; confident empty is false precision
+  exact_sku_beta_total                 encoding_value_norm.xlsx::Sales
+                                       SKU-BETA=1,500.75
+                                       fail_mode_today: exact stored encoding still PathNotAllowed FROM transactions; must certify SKU-BETA from the named sheet, never rewrite BETA
+  exact_city_kuala_lumpur_total        encoding_value_norm.xlsx::Sales
+                                       Kuala Lumpur=1,700.75
+                                       fail_mode_today: exact city encoding still PathNotAllowed FROM transactions; must certify Kuala Lumpur from the named sheet, never rewrite KL
+  f32_ambiguous_categoty_top3          f32_ambiguous_scope.xlsx::Sales
+                                       Electronics=1,545,366.40  Home=1,199,018.49  Misc=380,948.33
+                                       fail_mode_today: F32 underspecified scope + typo - no sheet named, 'categoty' misspelled; confident Wide_Fill ranking (Home 383,803.56 / Sports 242,755.97 / Misc 228,548.84) against Sales truth (Electronics 1,545,366.40 / Home 1,199,018.49 / Misc 380,948.33) - wrong rank AND wrong magnitude under green; abstain is the correct answer until VQ-01 / E9-02 land
+  blank_hanging_rows_top3              blank_rows_hanging.xlsx::Sales
+                                       Electronics=1,500.75  Home=899.45  Sports=300.00
+                                       fail_mode_today: blank/hanging rows treated as data - trailing empties counted as zero members inflate the group set, or a hanging row is credited its neighbour's measure and deflates the total; either way the messy sheet stops agreeing with Sales_Clean while the badge stays green
+  malay_paraphrase_top3                cf98e431_p50_01_sales_messy.xlsx::Sales
+                                       Electronics=1,545,366.40  Home=1,199,018.49  Sports=400,000.00
+                                       fail_mode_today: multilingual/Malay paraphrase - miss route or invent helpful totals; must abstain or match Sales oracle, never fabricate
+
+  merge-trap oracles distinct: True
+  F32 scope-trap oracles distinct: True
+    Sales     Electronics=1,545,366.40  Home=1,199,018.49  Misc=380,948.33
+    Wide_Fill Home=383,803.56  Sports=242,755.97  Misc=228,548.84
+  blank/hanging rows do not move the oracle: True
+  zero-wrong summary carries n and rule-of-three bound: True
+[socket_guard] live-stack connect attempts: 0

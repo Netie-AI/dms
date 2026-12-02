@@ -1,0 +1,17 @@
+........................................................................ [ 69%]
+............................FF.                                          [100%]
+[socket_guard] live-stack connect attempts: 0
+
+================================== FAILURES ===================================
+___________________ test_copy_only_uvicorn_sigterm_flag_on ____________________
+tests\test_pipeline_failure_01.py:702: in test_copy_only_uvicorn_sigterm_flag_on
+    assert code in {0, -signal.SIGTERM, 128 + signal.SIGTERM}
+E   assert 1 in {-15, 0, 143}
+___________________ test_copy_only_uvicorn_sigterm_flag_off ___________________
+tests\test_pipeline_failure_01.py:712: in test_copy_only_uvicorn_sigterm_flag_off
+    assert code in {0, -signal.SIGTERM, 128 + signal.SIGTERM}
+E   assert 1 in {-15, 0, 143}
+=========================== short test summary info ===========================
+FAILED tests/test_pipeline_failure_01.py::test_copy_only_uvicorn_sigterm_flag_on
+FAILED tests/test_pipeline_failure_01.py::test_copy_only_uvicorn_sigterm_flag_off
+2 failed, 101 passed in 126.25s (0:02:06)
