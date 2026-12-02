@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AskStages, useCreateLive, type AskStageEvent } from "./AskStages";
+import { AskStages, type AskStageEvent } from "./AskStages";
 import "./createSurface.css";
 
 const STATUS_PATH = "/api/v1/studio/apps/status";
@@ -51,27 +51,22 @@ function CreateAppStudio({ spaceId }: { spaceId: string | null }) {
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
   const [seed, setSeed] = useState<AskStageEvent[]>([]);
-  const [createId, setCreateId] = useState<string | null>(null);
-  const live = useCreateLive(createId, seed.length > 0);
-  const stages = live.length > 0 ? live : seed;
 
-  function headers(extra?: Record<string, string>): Record<string, string> {
-    const out: Record<string, string> = { "Content-Type": "application/json", ...(extra ?? {}) };
+  function headers(): Record<string, string> {
+    const out: Record<string, string> = { "Content-Type": "application/json" };
     if (dmsKey.trim()) out.Authorization = `Bearer ${dmsKey.trim()}`;
     if (ovKey.trim()) out["X-OpenVault-Key"] = ovKey.trim();
     return out;
   }
 
   async function generate() {
-    const id = crypto.randomUUID();
     setError("");
     setNote("");
-    setCreateId(id);
     setSeed([{ stage: "app", t_ms: 0, status: "started" }]);
     try {
       const res = await fetch("/api/v1/studio/apps", {
         method: "POST",
-        headers: headers({ "X-Dms-Create-Id": id }),
+        headers: headers(),
         body: JSON.stringify({ space_id: spaceId || "space", goal }),
       });
       const body = (await res.json().catch(() => ({}))) as AppView & { detail?: string };
@@ -87,7 +82,6 @@ function CreateAppStudio({ spaceId }: { spaceId: string | null }) {
       setError("create_app_failed");
     } finally {
       setSeed([]);
-      setCreateId(null);
     }
   }
 
@@ -162,10 +156,10 @@ function CreateAppStudio({ spaceId }: { spaceId: string | null }) {
       <button type="button" className="create-action" onClick={() => void generate()} disabled={seed.length > 0}>
         Generate
       </button>
-      {seed.length > 0 || stages.length > 0 ? (
+      {seed.length > 0 ? (
         <AskStages
-          stages={stages}
-          inFlight={seed.length > 0}
+          stages={seed}
+          inFlight
           heading="Create progress"
           testId="create-stages"
         />

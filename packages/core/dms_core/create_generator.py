@@ -27,7 +27,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from dms_core.create_progress import note_poll
 from dms_core.freeroute import redact_text
 from dms_core.pii import mask_payload
 
@@ -744,7 +743,6 @@ def _poll_run(
             return payload
         if status not in _CURSOR_ACTIVE:
             raise GeneratorError("model_unreadable")
-        note_poll(status)
         time.sleep(1.0)
 
 

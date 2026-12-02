@@ -96,15 +96,19 @@ async function mockApi(
       });
       return;
     }
-    if (url.includes("/v1/studio/create/live/")) {
+    if (url.includes("/v1/studio/create/sessions/") && url.includes("/progress")) {
       await route.fulfill({
         status: 200,
         contentType: "application/json",
         body: JSON.stringify({
+          session_id: "sessionliveprogress01",
           step: "generate",
           label: "Asking the generator",
           status: "started",
-          t_ms: 800,
+          ticks: [
+            { step: "schema", label: "Reading the schema", status: "done", t_ms: 120 },
+            { step: "generate", label: "Asking the generator", status: "started", t_ms: 800 },
+          ],
         }),
       });
       return;

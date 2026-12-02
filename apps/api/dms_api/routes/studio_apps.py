@@ -162,19 +162,15 @@ def generate(
         mutation=True,
     )
     try:
-        from dms_core.create_progress import bound
-
-        token = request.headers.get("x-dms-create-id") or ""
-        with bound(token, "app"):
-            return create_app_generate(
-                space_id=body.space_id,
-                goal=body.goal,
-                actor=actor,
-                api_key=_key(request),
-                grants=body.grants,
-                catalog=body.catalog,
-                context=body.context.model_dump() if body.context is not None else None,
-            )
+        return create_app_generate(
+            space_id=body.space_id,
+            goal=body.goal,
+            actor=actor,
+            api_key=_key(request),
+            grants=body.grants,
+            catalog=body.catalog,
+            context=body.context.model_dump() if body.context is not None else None,
+        )
     except Exception as exc:  # noqa: BLE001 - mapped to HTTP
         raise _http(exc) from None
 

@@ -69,6 +69,10 @@ describe("AskStages", () => {
     expect(markup).toContain('data-testid="ask-breath"');
     expect(stageLabel({ stage: "app", t_ms: 1, status: "started" })).toBe("Writing the app");
     expect(stageLabel({ stage: "opening", t_ms: 1, status: "started" })).toBe("Opening");
+    expect(stageLabel({ stage: "open", t_ms: 1, status: "started" })).toBe("Opening");
+    expect(stageLabel({ stage: "cursor", t_ms: 1, status: "started" })).toBe(
+      "The Cursor agent is working",
+    );
   });
 
   it("names the live floor steps and breathes on the open one", () => {

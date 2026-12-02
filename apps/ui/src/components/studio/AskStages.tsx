@@ -32,6 +32,8 @@ const LABELS: Record<string, string> = {
   save: "Saving",
   draft: "Waiting for confirmation",
   app: "Writing the app",
+  open: "Opening",
+  cursor: "The Cursor agent is working",
 };
 
 /** Shown the moment an ask or Create run starts, before any SSE event. */
@@ -226,33 +228,75 @@ export function useAskStages(askId: string | null): AskStageEvent[] {
   return stages;
 }
 
-type CreateLiveBody = {
-  step?: string | null;
+type CreateTick = {
+  step?: string;
+  label?: string;
+  status?: string;
   t_ms?: number;
-  status?: string | null;
 };
 
-/** Poll Create generate progress. Empty when the slot has not been bound yet. */
-export function useCreateLive(token: string | null, active: boolean): AskStageEvent[] {
+type CreateProgressBody = {
+  step?: string | null;
+  label?: string | null;
+  status?: string | null;
+  ticks?: CreateTick[];
+};
+
+function tickToEvent(tick: CreateTick): AskStageEvent | null {
+  if (typeof tick.step !== "string" || !tick.step) return null;
+  return {
+    stage: tick.step,
+    t_ms: typeof tick.t_ms === "number" ? tick.t_ms : 0,
+    status: typeof tick.status === "string" && tick.status ? tick.status : "started",
+    detail: typeof tick.label === "string" ? tick.label : undefined,
+  };
+}
+
+/**
+ * Poll dms#833 GET /v1/studio/create/sessions/{id}/progress.
+ * 404 or empty ticks keep the seeded ladder. Ask serving is not this path.
+ */
+export function useCreateLive(
+  sessionId: string | null,
+  active: boolean,
+  dmsKey = "",
+  ovKey = "",
+): AskStageEvent[] {
   const [live, setLive] = useState<AskStageEvent[]>([]);
   useEffect(() => {
-    if (!token || !active) {
+    if (!sessionId || !active) {
       setLive([]);
       return;
     }
     let stopped = false;
+    const headers: Record<string, string> = {};
+    if (dmsKey.trim()) headers.Authorization = `Bearer ${dmsKey.trim()}`;
+    if (ovKey.trim()) headers["X-OpenVault-Key"] = ovKey.trim();
     const pull = () => {
-      void fetch(`/api/v1/studio/create/live/${encodeURIComponent(token)}`)
-        .then((res) => (res.ok ? (res.json() as Promise<CreateLiveBody>) : null))
+      void fetch(`/api/v1/studio/create/sessions/${encodeURIComponent(sessionId)}/progress`, {
+        headers,
+      })
+        .then((res) => (res.ok ? (res.json() as Promise<CreateProgressBody>) : null))
         .then((body) => {
-          if (stopped || !body?.step) return;
-          setLive([
-            {
-              stage: body.step,
-              t_ms: typeof body.t_ms === "number" ? body.t_ms : 0,
-              status: typeof body.status === "string" && body.status ? body.status : "started",
-            },
-          ]);
+          if (stopped || !body) return;
+          const ticks = Array.isArray(body.ticks) ? body.ticks : [];
+          const fromTicks = ticks
+            .map(tickToEvent)
+            .filter((event): event is AskStageEvent => event !== null);
+          if (fromTicks.length > 0) {
+            setLive(fromTicks);
+            return;
+          }
+          if (typeof body.step === "string" && body.step && body.step !== "idle") {
+            setLive([
+              {
+                stage: body.step,
+                t_ms: 0,
+                status: typeof body.status === "string" && body.status ? body.status : "started",
+                detail: typeof body.label === "string" ? body.label : undefined,
+              },
+            ]);
+          }
         })
         .catch(() => undefined);
     };
@@ -262,6 +306,6 @@ export function useCreateLive(token: string | null, active: boolean): AskStageEv
       stopped = true;
       window.clearInterval(id);
     };
-  }, [token, active]);
+  }, [sessionId, active, dmsKey, ovKey]);
   return live;
 }

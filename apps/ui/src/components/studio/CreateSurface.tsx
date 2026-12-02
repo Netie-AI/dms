@@ -113,7 +113,7 @@ export function CreateStudio({
   const [session, setSession] = useState<Session | null>(null);
   const [seed, setSeed] = useState<AskStageEvent[]>([]);
   const [error, setError] = useState("");
-  const live = useCreateLive(session?.session_id ?? null, seed.length > 0);
+  const live = useCreateLive(session?.session_id ?? null, seed.length > 0, dmsKey, ovKey);
   const stages = live.length > 0 ? live : seed;
 
   function headers(): Record<string, string> {
