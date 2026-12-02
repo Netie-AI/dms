@@ -179,6 +179,9 @@ def read_health_engine_clock() -> dict[str, str]:
 
 DEFAULT_REL = Path("data") / "dms_demo.duckdb"
 SCHEMA_VERSION = 5
+# Seeder-only marker table; never a customer ``meta`` row (SCALE-11 spoof guard).
+DEMO_SEED_MARKER_TABLE = "_dms_demo_seed"
+DEMO_SEED_MARKER_ROW = "dms_demo_warehouse"
 DEMO_SEED_META_KEY = "demo_seed"
 REFUSE_UNMARKED_OPERATOR_FILE = "demo_warehouse_refuse:unmarked_operator_file"
 
@@ -251,18 +254,19 @@ def _main_table_count(con: duckdb.DuckDBPyConnection) -> int:
 
 def _has_demo_seed_marker(con: duckdb.DuckDBPyConnection) -> bool:
     try:
-        has_meta = con.execute(
+        has_marker = con.execute(
             """
             SELECT 1 FROM information_schema.tables
-             WHERE table_schema = 'main' AND lower(table_name) = 'meta'
-            """
+             WHERE table_schema = 'main' AND lower(table_name) = ?
+            """,
+            [DEMO_SEED_MARKER_TABLE.lower()],
         ).fetchone()
-        if not has_meta:
+        if not has_marker:
             return False
         return (
             con.execute(
-                "SELECT 1 FROM meta WHERE key = ?",
-                [DEMO_SEED_META_KEY],
+                f"SELECT 1 FROM {DEMO_SEED_MARKER_TABLE} WHERE seeder = ?",
+                [DEMO_SEED_MARKER_ROW],
             ).fetchone()
             is not None
         )
@@ -282,7 +286,7 @@ def ensure_demo_warehouse(path: Path | None = None) -> Path:
     """Thin-reseed the DMS local demo file. Idempotent within one process.
 
     Seeds only when the file is missing, has no tables, or carries the
-    ``meta.demo_seed`` marker this seeder wrote. Never DROP tables in an
+    ``_dms_demo_seed`` marker table this seeder wrote. Never DROP tables in an
     operator file without that marker; logs ``REFUSE_UNMARKED_OPERATOR_FILE``.
     A missing path, including a missing ``DMS_WAREHOUSE_DB``, is created.
     The ask path does not use this for a real lake. It uses ``ask_lake``.
@@ -293,14 +297,27 @@ def ensure_demo_warehouse(path: Path | None = None) -> Path:
         return db
     db.parent.mkdir(parents=True, exist_ok=True)
     existed_before = db.is_file()
+
+    def _refuse() -> Path:
+        logger.warning(REFUSE_UNMARKED_OPERATOR_FILE)
+        _SEEDED.add(key)
+        return db
+
+    if existed_before:
+        con_ro = connect_serving(db)
+        try:
+            if not _may_seed_demo_file(con_ro, existed_before=True):
+                return _refuse()
+        finally:
+            con_ro.close()
+
     # Exclusive lease so a concurrent reader does not see a half-seeded file.
     con = connect_file(db, write=True)
     try:
         if key in _SEEDED and db.is_file():
             return db
         if not _may_seed_demo_file(con, existed_before=existed_before):
-            logger.warning(REFUSE_UNMARKED_OPERATOR_FILE)
-            return db
+            return _refuse()
         _seed(con)
         _SEEDED.add(key)
         return db
@@ -309,7 +326,7 @@ def ensure_demo_warehouse(path: Path | None = None) -> Path:
 
 
 def _seed(con: duckdb.DuckDBPyConnection) -> None:
-    for table in (*DEMO_TABLES, "meta"):
+    for table in (*DEMO_TABLES, "meta", DEMO_SEED_MARKER_TABLE):
         con.execute(f"DROP TABLE IF EXISTS {table}")
 
     con.execute("CREATE TABLE meta (key VARCHAR PRIMARY KEY, value VARCHAR)")
@@ -320,6 +337,13 @@ def _seed(con: duckdb.DuckDBPyConnection) -> None:
     con.execute(
         "INSERT INTO meta VALUES (?, '1')",
         [DEMO_SEED_META_KEY],
+    )
+    con.execute(
+        f"CREATE TABLE {DEMO_SEED_MARKER_TABLE} (seeder VARCHAR PRIMARY KEY)"
+    )
+    con.execute(
+        f"INSERT INTO {DEMO_SEED_MARKER_TABLE} VALUES (?)",
+        [DEMO_SEED_MARKER_ROW],
     )
 
     con.execute(
