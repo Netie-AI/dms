@@ -10,7 +10,6 @@ construct this store.
 
 from __future__ import annotations
 
-import os
 import re
 from threading import Lock
 from typing import Any

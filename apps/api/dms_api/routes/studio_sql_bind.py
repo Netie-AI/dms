@@ -10,10 +10,10 @@ not grant on its own: the body is the steward's table list.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from cortex_client import compliance_gate
+from dms_core.control_plane.connect_grants import sql_source_bind_enabled
 from dms_core.control_plane.onto_data import ontology_data_store
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,7 +21,6 @@ from pydantic import BaseModel, ConfigDict, Field
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.wiring import grant_connected_tables
-from dms_core.control_plane.connect_grants import sql_source_bind_enabled
 
 FLAG = "DMS_SQL_SOURCE_BIND"
 

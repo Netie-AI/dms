@@ -6,10 +6,9 @@ from functools import lru_cache
 from typing import Literal
 from urllib.parse import unquote
 
+from dms_core.env_flag import env_flag_raw
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-
-from dms_core.env_flag import env_flag_raw
 
 AskMode = Literal["demo", "live"]
 

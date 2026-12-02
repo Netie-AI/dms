@@ -11,6 +11,8 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+from dms_core.env_flag import env_flag_on
+
 from cortex_client.compute import insights_timeout_s
 from cortex_client.insights import is_published_demo_key
 
@@ -23,7 +25,6 @@ _CALLER_SERVICE = "service"
 _CALLER_LOOPBACK = "loopback"
 _CALLER_UNKNOWN = "unknown"
 _SERVICE_KEY_PREFIX = "ov_"
-from dms_core.env_flag import env_flag_on
 
 
 def _flag_on(env: Mapping[str, str] | None, name: str) -> bool:

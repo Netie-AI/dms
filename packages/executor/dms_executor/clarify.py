@@ -23,6 +23,7 @@ from typing import Any
 
 from dms_core.env_flag import env_flag_on
 from dms_core.ids import mint_id
+
 CLARIFY_ENV = "DMS_AI_CLARIFY"
 ROLE_REASON = "reason"
 _CATEGORIES = frozenset({"answerable", "ambiguous", "unanswerable"})

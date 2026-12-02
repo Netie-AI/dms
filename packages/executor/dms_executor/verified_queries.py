@@ -37,8 +37,8 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
-
 from dms_core.env_flag import env_flag_on
+
 from dms_executor.demo_ask import normalize_ask_question
 from dms_executor.demo_grants import canonical_space_id
 from dms_executor.demo_warehouse import (

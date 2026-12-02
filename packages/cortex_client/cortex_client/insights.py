@@ -16,7 +16,6 @@ from typing import Any
 from urllib.parse import urlparse
 
 import httpx
-
 from dms_core.env_flag import env_flag_on
 
 INSIGHTS_PATH = "/v1/insights"
