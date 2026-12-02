@@ -72,6 +72,11 @@ PACKS = ("fde",)
 ONBOARD_LABEL = "AI-draft, steward-confirmed (simulated)"
 ONBOARD_FLAGS = ("DMS_ONTO_PROPOSE_AI", "DMS_ONTO_CONFIRM")
 ONBOARD_READ_FLAG = "DMS_ONTO_FROM_DATA"
+# Written line by line as the run goes, next to grade52.json: one "onboard" line per
+# company, then one "case" line per answered question (its capture record included).
+# grade52.json is written only at the end, so a run stopped by a spend guard or an
+# interrupt still leaves what it finished here.
+PROGRESS = "foreign_armed.progress.jsonl"
 
 
 def _flag(name: str) -> bool:
@@ -91,7 +96,8 @@ def onboard_spaces(client: Any, spaces: Mapping[str, str], warehouse: Path) -> d
     (``POST /v1/ontology/data/versions/{id}/approve``, ONTO-CONFIRM-01). Nothing is
     edited: what the drafter kept is what serves. ``t0``/``t1`` bound the draft spend.
     ``items`` keeps each approved item's kind and payload, ``dropped_items`` what the
-    checks dropped: the ontology store is in memory and dies with the run.
+    checks dropped, ``provenance`` the draft's prompt and ``link_hints`` count: the
+    ontology store is in memory and dies with the run.
     """
     out: dict[str, Any] = {}
     with grade52._env_value("DMS_WAREHOUSE_DB", str(warehouse)):
@@ -114,6 +120,12 @@ def onboard_spaces(client: Any, spaces: Mapping[str, str], warehouse: Path) -> d
                 # links a refusal is about. The store is in memory for this run.
                 "items": [{"kind": i.get("kind"), "payload": i.get("payload")} for i in items],
                 "dropped_items": [d for d in body.get("dropped") or [] if isinstance(d, Mapping)],
+                # The draft's provenance (prompt, link_hints, model_calls) as the store
+                # copies it onto each item; the reply has no top-level copy.
+                "provenance": next(
+                    (i["provenance"] for i in items if isinstance(i.get("provenance"), Mapping)),
+                    None,
+                ),
             }
             if row["version_id"]:
                 ok = client.post(f"/v1/ontology/data/versions/{row['version_id']}/approve")
@@ -164,6 +176,13 @@ def _case(company: str, record: Mapping[str, Any], judged: Mapping[str, Any]) ->
         "served_route": grade52.served_route(env, model_sql),
         "served_n": len(env.get("rows") or []),
     }
+
+
+def _append(path: Path, line: Mapping[str, Any]) -> None:
+    """One JSON line, flushed before return, so a hard stop keeps it."""
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(line, sort_keys=True, default=str) + "\n")
+        fh.flush()
 
 
 def by_company(cases: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
@@ -280,6 +299,8 @@ def run_fde(
     if onboard and not _flag(ONBOARD_READ_FLAG):
         print(f"foreign_armed: REFUSED onboarding with {ONBOARD_READ_FLAG} off serves no draft")
         return EXIT_CONFIG
+    progress = art / PROGRESS
+    progress.write_text("", encoding="utf-8")  # this run's lines only
 
     def on_ask(
         company: str, q: dict[str, Any], record: dict[str, Any], judged: dict[str, Any]
@@ -295,6 +316,13 @@ def run_fde(
                 company, record, {"expect": judged["expect"], "verdict": verdict, "reason": reason}
             )
         )
+        _append(progress, {"kind": "case", **cases[-1], "record": record})
+
+    def on_onboard(client: Any, sp: dict[str, str]) -> None:
+        got = onboard_spaces(client, sp, wh)
+        onboarded.update(got)
+        for company, row in got.items():
+            _append(progress, {"kind": "onboard", "company": company, **row})
 
     with tempfile.TemporaryDirectory(prefix="foreign-armed-") as tmp:
         wh, spaces = land_fde(companies, Path(tmp))
@@ -316,11 +344,7 @@ def run_fde(
                     packs=packs,
                     landed=(wh, spaces),
                     on_ask=on_ask,
-                    before_asks=(
-                        (lambda client, sp: onboarded.update(onboard_spaces(client, sp, wh)))
-                        if onboard
-                        else None
-                    ),
+                    before_asks=on_onboard if onboard else None,
                 )
         except SystemExit as exc:
             if "REFUSED" not in str(exc):
