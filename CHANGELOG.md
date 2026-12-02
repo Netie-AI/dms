@@ -2,6 +2,21 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - SUBMIT-STATUS-01: a refused submit says which refusal it was (#647 AI-FLOOR-01)
+
+- **Fixed.** In A2's FDE arm (c) at 18d15fc1, 9 answers passed every DMS check and then abstained as a bare `submit_failed`. Cortex's journal showed 9 HTTP 403s on `POST /v1/contract/submit`, and its body names the cause. Cortex maps `sql_gate_abstain` and every other unlisted status to 403.
+- What dropped the cause:
+  - the generated client raises `UnexpectedStatus(status_code, content)`;
+  - `classify_submit_error` matched only known words in its text, so it said `submit_failed`;
+  - `generative_ask` dropped the exception.
+- Now:
+  - `classify_submit_error` reads the body's `{"detail": {"code", "message"}}` and keeps the code and HTTP status. `SubmitError` gains `status`.
+  - The abstain keeps `GEN-01: submit_failed` and adds the assumption `submit_status: HTTP 403, sql_gate_abstain`. The pipeline-failure ticket reason carries the same line.
+  - A side effect: `manifest_expired` sent over HTTP now reaches the existing one-time re-mint, and `path_not_allowed` reaches the security-event log. Both were text matches that never saw the body.
+- Tests: `tests/test_submit_status_01.py`.
+  - Envelope via `POST /v1/chat/ask` with a Cortex that refuses the SQL submit with the generated client's real `UnexpectedStatus(403, ...)`. Nothing executes, the abstain reason is unchanged, and the status note is present.
+  - Classifier cases: a Cortex code in the body, a listed code in the body, a non-JSON body, and plain errors.
+
 ## 2026-12-02 - DEMO-JOIN-RULE-01: rule 16 runs on the demo Spaces and on the judge's fixed SQL, and reads two derived-table shapes (F-TBD-74, #520)
 
 - **Bug.** On the Ops and Finance demo Spaces no join rule ran: `space_onto` was None there and `no_ontology_join_reason` returned None for a demo Space. "What is the total warehouse capacity?" with `SUM(l.capacity_kg) FROM locations l JOIN inventory i` served 630,000 at `L2_VALIDATED`; the truth is 450,000. The derived-table and CTE forms served 630,000 too.
