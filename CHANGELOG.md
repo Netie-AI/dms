@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - NL62 judge loop harness: cost, space, infra, pin, empty Yes
+
+- **Fixed.** The judge loop reads OpenVault's top-level `est_cost_usd` and records serving and judge tokens and cost per case. FDE questions carry frozen gold rows and a per-company space id. One `--space-id` is refused when the pack has two companies. HTTP 4xx, 5xx, transport errors, and `OvCallError` are `infra_error` and stay out of the accuracy denominator. The judge hop is pinned with `strict: true`. An empty Yes is a failure and is not clicked. The strict row grade stays, and `rows_match_on_asked_columns` is reported beside it.
+- Tests: `tests/test_judge_loop_01.py`. No live paid run.
+
+
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
