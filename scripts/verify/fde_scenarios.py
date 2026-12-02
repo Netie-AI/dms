@@ -708,6 +708,7 @@ def armed(
     packs: dict[str, tuple[list[dict[str, Any]], dict[str, Any]]] | None = None,
     landed: tuple[Path, dict[str, str]] | None = None,
     on_ask: Callable[[str, dict[str, Any], dict[str, Any], dict[str, Any]], None] | None = None,
+    before_asks: Callable[[Any, dict[str, str]], None] | None = None,
 ) -> int:
     """In-process DMS app on the real ask path, as ``grade52 --armed`` builds it.
 
@@ -725,6 +726,9 @@ def armed(
     question (never on an ERROR). ``record`` is grade52's capture line shape
     (``id``, ``env``, ``served``, ``timings`` when the ask returned any);
     ``judged`` is ``{expect, verdict, reason}`` from ``judge_live``.
+
+    ``before_asks(client, spaces)`` runs once on the in-process app after the
+    Spaces exist and before the first question (the armed FDE onboarding step).
     """
     sys.path.insert(0, str(ROOT / "scripts" / "verify"))
     import grade52
@@ -813,6 +817,8 @@ def armed(
         app.dependency_overrides[get_settings] = lambda: settings
         client = TestClient(app)
         try:
+            if before_asks is not None:
+                before_asks(client, dict(spaces))
             for c in companies:
                 if packs is not None:
                     questions, frozen = packs[c]
