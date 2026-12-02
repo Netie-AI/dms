@@ -13,6 +13,11 @@ offline (default): both model turns are replayed from this file. No OpenVault ca
     Two runs: "designed" (a good design ships) and "invented" (the design invents a figure,
     is sent back once, and the engine's own layout ships instead).
 
+relay (--turns DIR): each model turn is written to DIR/turn-N.prompt.md (exactly what OpenVault
+would get), and DIR/turn-N.reply.txt is played back as the model's answer. A missing reply stops
+the run and names the file. A person or another model answers the prompt, then the run is repeated.
+No OpenVault call, no key. With --demo the data is DMS's own demo warehouse.
+
 live: both turns go to OpenVault with your customer key and the Create role. Set the key in
 your own shell; this script reads it from the environment and never prints it:
 
@@ -49,6 +54,9 @@ GRANTS = "monthly_sales,region_sales,channel_mix"
 GOAL = "向经营管理团队汇报前十个月经营洞察，并提出下一步建议"
 AUDIENCE = "经营管理团队"
 SOURCE = "Netie DMS 受治理查询结果。示例数据，非真实数据。"
+
+DEMO_GOAL = "向运营管理层汇报仓库容量、库存补货与供应商风险，并提出本月需要拍板的行动"
+DEMO_AUDIENCE = "运营管理层"
 
 SQL_MONTHS = "SELECT month, revenue_wan, orders FROM monthly_sales ORDER BY month"
 SQL_TREND = "SELECT month, revenue_wan FROM monthly_sales ORDER BY month"
@@ -236,6 +244,46 @@ def design(invent: bool) -> dict[str, Any]:
     return spec
 
 
+def demo_lake(path: Path) -> str:
+    """DMS's own demo warehouse (the data the laptop app serves). Returns the grant list."""
+    from dms_executor.demo_warehouse import DEMO_TABLES, ensure_demo_warehouse
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    ensure_demo_warehouse(path)
+    return ",".join(DEMO_TABLES)
+
+
+class NeedReply(BaseException):
+    """Not an Exception, so Create's own error handling cannot swallow it."""
+
+
+class Relay:
+    """Writes each model turn to a file and plays back the reply file next to it."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self.calls = 0
+
+    def __call__(self, body: dict[str, Any], api_key: str) -> Any:
+        del api_key
+        self.calls += 1
+        stem = self.folder / f"turn-{self.calls}"
+        self.folder.mkdir(parents=True, exist_ok=True)
+        lines = [f"# turn {self.calls}, role {body.get('role')}", ""]
+        for message in body.get("messages") or []:
+            lines += [f"## {message.get('role')}", "", str(message.get("content")), ""]
+        stem.with_suffix(".prompt.md").write_text("\n".join(lines), encoding="utf-8")
+        reply = stem.with_suffix(".reply.txt")
+        if not reply.is_file():
+            raise NeedReply(str(reply))
+        text = reply.read_text(encoding="utf-8")
+        usage = {"prompt_tokens": len("\n".join(lines)) // 3, "completion_tokens": len(text) // 3}
+        usage["total_tokens"] = usage["prompt_tokens"] + usage["completion_tokens"]
+        return {"choices": [{"message": {"role": "assistant", "content": text}}], "usage": usage}
+
+
 class Replay:
     """Offline stand-in for OpenVault: the draft, then the design (twice for a repair)."""
 
@@ -258,7 +306,14 @@ class Replay:
         }
 
 
-def run(name: str, out: Path, key: str, transport: Any | None) -> dict[str, Any]:
+def run(
+    name: str,
+    out: Path,
+    key: str,
+    transport: Any | None,
+    goal: str = GOAL,
+    audience: str = AUDIENCE,
+) -> dict[str, Any]:
     from dms_core import create_generator, deck_engine
     from dms_executor import create_surface
     from dms_executor.lake_registry import close_lakes
@@ -270,8 +325,8 @@ def run(name: str, out: Path, key: str, transport: Any | None) -> dict[str, Any]
     opened = create_surface.start_session(
         space_id="space-e2e",
         kind="slides",
-        goal=GOAL,
-        audience=AUDIENCE,
+        goal=goal,
+        audience=audience,
         api_key=key,
         actor="e2e",
     )
@@ -305,13 +360,22 @@ def main() -> int:
     warnings.filterwarnings("ignore", message="Glyph .* missing from font")
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--live", action="store_true", help="call OpenVault with NETIE_OV_KEY")
+    parser.add_argument("--turns", help="relay folder: prompts out, reply files in")
+    parser.add_argument("--demo", action="store_true", help="use DMS's own demo warehouse")
+    parser.add_argument("--goal", default="")
     parser.add_argument("--out", default="out/create-deck-e2e")
     parser.add_argument("--engine", default="http://127.0.0.1:8790")
     parser.add_argument("--openvault", default="http://127.0.0.1:5000")
     args = parser.parse_args()
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    lake(out / "lake.duckdb")
+    grants = GRANTS
+    if args.demo:
+        grants = demo_lake(out / "lake.duckdb")
+    else:
+        lake(out / "lake.duckdb")
+    goal = args.goal or (DEMO_GOAL if args.demo else GOAL)
+    audience = DEMO_AUDIENCE if args.demo else AUDIENCE
     os.environ.update(
         {
             "DMS_CREATE": "1",
@@ -319,18 +383,26 @@ def main() -> int:
             "DECK_ENGINE_URL": args.engine,
             "DMS_CREATE_STORE": str(out / "store"),
             "DMS_CREATE_WAREHOUSE": str(out / "lake.duckdb"),
-            "DMS_CREATE_GRANTS": GRANTS,
+            "DMS_CREATE_GRANTS": grants,
             "DMS_CREATE_GENERATOR": "claude_api",
             "OPENVAULT_URL": args.openvault,
         }
     )
     results = []
-    if args.live:
+    if args.turns:
+        try:
+            results.append(
+                run("relay", out, "ov_relay_no_call", Relay(Path(args.turns)), goal, audience)
+            )
+        except NeedReply as missing:
+            print(f"need a reply: write the model's answer to {missing} and run again")
+            return 3
+    elif args.live:
         key = os.environ.get("NETIE_OV_KEY", "").strip()
         if not key.startswith("ov_"):
             print("Set NETIE_OV_KEY to your OpenVault customer key (ov_...) in this shell first.")
             return 2
-        results.append(run("live", out, key, None))
+        results.append(run("live", out, key, None, goal, audience))
     else:
         offline = "ov_offline_replay_no_call"
         results.append(run("designed", out, offline, Replay(invent=False)))

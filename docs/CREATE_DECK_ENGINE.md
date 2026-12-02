@@ -68,6 +68,26 @@ python scripts\create_deck_engine_e2e.py --out out\create-deck-e2e
 Expected: `designed` ships the model spec (source model, 0 fails); `invented` claims two figures the
 data does not have, is sent back once, and the engine baseline ships (source engine).
 
+Relay check, no key: answer the real prompts yourself (or with any model) and replay them through
+the real code. `--demo` uses DMS's own demo warehouse (locations, inventory, suppliers, shipments,
+alerts, transactions):
+
+```
+python scripts\create_deck_engine_e2e.py --demo --turns out\relay\turns --out out\relay\run
+```
+
+The run stops at each model turn and writes `turn-N.prompt.md` (exactly what OpenVault would get).
+Write the answer to `turn-N.reply.txt` and run the same command again. Turn 1 is the draft (JSON
+with SQL), turn 2 the design (an engine spec). A refused draft shows up as a second draft prompt
+with the judge's issues in it.
+
+Whole app on a laptop, beside the live stack: run this checkout's API on :8091 with
+`DMS_CREATE=1`, `DMS_CREATE_DECK_ENGINE=1`, `DECK_ENGINE_URL`, `DMS_CREATE_WAREHOUSE` (a copy of
+the demo warehouse, not the file the live :8090 holds), `DMS_CREATE_GRANTS` and
+`DMS_CREATE_STORE`, then the UI with `VITE_API_TARGET=http://127.0.0.1:8091` (Vite takes the next
+free port, e.g. :3001). Studio, Create, slides; the DMS key is one of `DMS_API_KEYS`, the
+OpenVault key is your `ov_` customer key.
+
 ## BYOK: let Claude design the decks
 
 Keys stay in OpenVault. DMS holds only the customer `ov_` key it is given per request.
@@ -88,6 +108,10 @@ Keys stay in OpenVault. DMS holds only the customer `ov_` key it is given per re
    `"caps": {"callers": {"<ov key id>": {"daily_usd": 5}}}`.
    Without it the Claude hop is refused and the role walks on to the free hops, so the deck is
    designed by a free model. The Create log shows the served model; check it.
+   Laptop: `C:\netie-run\policy\route_policy.laptop.json` (founder 2026-11-30) marks Claude free,
+   so no cap is needed there. On 2026-11-30 the laptop vault held no Anthropic key at all (groq,
+   openrouter, google, nvidia, cerebras only), so every "Claude first" role was served by a free
+   model. `GET /api/freeroute/status` lists the pooled providers without any key value.
 4. DMS: `DMS_CREATE=1`, `DMS_CREATE_DECK_ENGINE=1`, `DECK_ENGINE_URL=http://127.0.0.1:8790`.
 5. Live check, in your own shell (the script reads the key from the environment and never prints
    it):
@@ -104,8 +128,15 @@ list that DMS uses.
 
 - The shared Create judge (`create_generator._NUM`) treats CJK as word characters, so a figure glued
   to Chinese text (`收入9999万元`) is never matched in the draft judge. The deck guard splits digits
-  from CJK before checking, so the design turn is covered; the draft judge is not. Fixing the
-  shared pattern changes default-path behaviour and belongs in its own change.
+  from CJK before checking, so the design turn is covered. The draft judge fix is its own change
+  (CREATE-JUDGE-CJK, branch `claude/create-judge-cjk`).
+- The Create screen does not show the deck yet: no `deck.status`, source, score, contact sheet or
+  download links, and Confirm gives no visible result. The API returns all of it; the files are in
+  the session folder.
+- Fixed here, found by the relay run: a query with tied rows (`GROUP BY status ORDER BY n DESC`)
+  failed the rerun check about half the time (`rerun_mismatch`), because tied rows come back in
+  either order; the rerun now compares rows as a set. A DATE or TIMESTAMP column crashed the draft
+  (`date is not JSON serializable`); rows now carry dates as text.
 - The draft turn sends no `max_tokens` (CREATE-01 design). OpenVault's Anthropic adapter then
   uses its default of 4096, which can cut a long slides draft. The design turn sends 8000.
 - The built-in renderer draws charts with matplotlib, which has no CJK font here (warnings, boxes

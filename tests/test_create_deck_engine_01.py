@@ -21,6 +21,7 @@ from cortex_client.gate import ComplianceDecision
 from dms_api.app import create_app
 from dms_api.settings import get_settings
 from dms_core import deck_design, deck_engine
+from dms_executor import create_surface
 from dms_executor.lake_registry import close_lakes
 from fastapi.testclient import TestClient
 
@@ -617,3 +618,27 @@ def test_engine_refusals_keep_the_engine_words(monkeypatch: pytest.MonkeyPatch) 
     with pytest.raises(deck_engine.DeckEngineError) as missing:
         deck_engine.check({"kind": "deck", "slides": []})
     assert missing.value.code == "engine_url_missing"
+
+
+def test_tied_rows_in_another_order_are_the_same_rerun() -> None:
+    # GROUP BY status ORDER BY count DESC with a tie: DuckDB returns the tied rows in either order.
+    first = [
+        {"status": "delayed", "n": 2},
+        {"status": "in_transit", "n": 2},
+        {"status": "done", "n": 1},
+    ]
+    second = [first[1], first[0], first[2]]
+    assert create_surface._canon(first) == create_surface._canon(second)
+    changed = [first[0], {"status": "in_transit", "n": 3}, first[2]]
+    assert create_surface._canon(first) != create_surface._canon(changed)
+    assert create_surface._canon([first[0], first[0]]) != create_surface._canon([first[0]])
+
+
+def test_date_columns_are_plain_text_rows() -> None:
+    import datetime as dt
+
+    row = create_surface._json_row(
+        {"sku": "SKU-1", "expiry": dt.date(2020, 1, 15), "ts": dt.datetime(2026, 7, 18, 12, 0)}
+    )
+    assert row == {"sku": "SKU-1", "expiry": "2020-01-15", "ts": "2026-07-18 12:00:00"}
+    json.dumps(row)

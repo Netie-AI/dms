@@ -7,6 +7,7 @@ judge, and shows live cost. Confirm writes the pptx, pdf, and html. It does not 
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import os
 import re
@@ -1682,13 +1683,19 @@ def _json_row(row: Mapping[str, Any]) -> dict[str, Any]:
             out[str(key)] = float(value)
         elif isinstance(value, float) and value.is_integer():
             out[str(key)] = int(value)
+        elif isinstance(value, (_dt.date, _dt.time)):
+            # DATE, TIMESTAMP and TIME columns, written the way the data context shows them.
+            out[str(key)] = str(value)
         else:
             out[str(key)] = value
     return out
 
 
 def _canon(rows: list[Any]) -> str:
-    return json.dumps(rows, sort_keys=True, default=str)
+    """The rows as a multiset. Tied rows under ORDER BY (or a GROUP BY with no
+    ORDER BY) come back in any order, and that is not a different answer. A row
+    that changes, appears or disappears between the two runs still differs."""
+    return json.dumps(sorted(json.dumps(row, sort_keys=True, default=str) for row in rows))
 
 
 def _as_int(value: Any) -> int | None:
