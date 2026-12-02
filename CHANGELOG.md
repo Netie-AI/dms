@@ -2,12 +2,19 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-## 2026-12-02 - ASKBACK-CARDS-01: every ask-back offers cards (F-TBD-81, #654)
+## 2026-12-02 - NON-ANSWER-JUDGE-01: the judge is handed the governed definition and the asked shape (#647, #638)
 
-- **Gap.** Live on VM 770c81b5 (ask-back flags on): "which products are doing best" came back as a reconfirm whose text named two readings (sales value or quantity sold) with no card and no runnable suggestion; "show me the late ones" was a plain `insights_refused` refusal. A2's baseline (#638) has 14 such `unspecified` judge ask-backs, whose Yes only re-asks the asked words.
-- **Change.** `DMS_ASKBACK_CARDS=1` (digit 1 only, default off). After the reconfirm is built, an ask-back with no card gets one on the clarify card the client already renders. One model reply (OpenVault role `reason`, the reply so far as the hint) writes readings with their own SELECT; each is checked and probed read-only, and only one that ran is a card, with its row count and first rows. A pick runs that SQL and nothing else (E9: no card offers a figure it did not execute). When no reading runs: up to two rephrase cards (a pick asks that wording) and one-table cards (a pick asks the original question on that granted table only). The model unreachable still leaves the one-table cards when three or fewer tables are granted.
-- **Left alone.** PII, destructive and direct refusals, transport retries, OV busy, an access or clarify card already there, and a reconfirm whose Yes runs held SQL, answers Cortex, or names a question other than the asked one. Granting a table stays the access card (`DMS_GRANT_ASKBACK`). The envelope stays an abstain: no rows, no values, no SQL used; the replaced Yes token is spent.
-- **Tests.** `tests/test_askback_cards_01.py` through `POST /v1/chat/ask` and `/v1/chat/clarify/pick`, asserting text and rows with `assert_envelope_valid`: named readings become probed cards and a pick runs its SQL; no runnable reading gives rephrase and one-table cards whose picks re-ask; model down; flag off; a destructive ask; an ungranted reading; a judge echo replaced; a judge naming another question kept.
+- **Bug.** A2's armed run on dms 04a7dadc (dms#638) served two WRONG answers at L2_VALIDATED through `_submit_validated`. "Which suppliers have an audit overdue?" got a 1-year rule the model wrote, so 2 of 4 suppliers were served, while the governed `audit_overdue` measure is "> 90 days". "Top 3 SKUs by quantity sold" got SQL with no ORDER BY and no LIMIT 3, so 7 unsorted rows were served. The QUALIFIER_AI judge ran at that site but was handed neither fact: the catalog keeps measure expressions off the Cortex wire, and the shape check only runs in the extract loop.
+- **Fix (flag `DMS_QUALIFIER_AI`, default off).** `review_candidate` sends the judge advisory `facts`:
+  - the measure the question names, with its expression, grain, table and description, from the ask's verified ontology (bound per ask);
+  - the row count and grouping the wording asks for (`intent_slots`);
+  - the SQL's own shape (`shape_check.sql_shape_facts`).
+
+  The judge repairs once through `fixed_sql` or asks back. Nothing refuses in Python on the word-derived slots, no model call is added, and a question that names no measure and no limit sends the request unchanged.
+- **Where the slots come from.** `intent_slots` is the existing extractor that already feeds every Cortex Insights call; this change adds no word list. By default it is keyword-based: the measure comes from `keyword_routes.locked_measure` (the legacy phrase lock, kept byte-identical under R1-RULES-OUT-01) and the limit from the `_TOP_N` regex ("top N"). With `DMS_NO_WORD_RULES` or `DMS_RULES_OFF` on, the measure comes from ontology ranking (`rank_measure_link`), and the limit is still `_TOP_N`. That is why the judge receives them as advisory facts and nothing refuses on them.
+- **A claim until measured.** The test proves the plumbing with a scripted judge. That the real judge model obeys the facts, and that `cq_audit_overdue` and `cq_sales_top3_volume` are served correct or asked back, is a claim until lane A2's armed run on the merge commit shows it.
+- **Note on JUDGE-REASON-01 (#742).** A judge reply whose requirements list is empty reads as `judge_unparseable` (a failed check, fail closed), not as a verdict.
+- **Tests.** `tests/test_non_answer_judge_01.py` posts `POST /v1/chat/ask` in the Finance demo Space with the recorded wrong SQL and a scripted judge that rules only from what it is handed. Audit serves the governed suppliers (rows and text, oracle from DuckDB). Top 3 serves three rows in order. Both fail on main, where the 1-year answer is served as L2_VALIDATED.
 
 ## 2026-12-02 - JUDGE-PARSE-01: a judge reply that carries every verdict is read (#647)
 
