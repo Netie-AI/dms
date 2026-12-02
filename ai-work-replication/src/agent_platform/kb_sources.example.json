@@ -1,0 +1,14 @@
+{
+  "_说明": "复制成 kb_sources.json 再改。只接有权限的数据源。",
+  "sources": [
+    {"name": "资料投放", "type": "folder", "path": "knowledge"},
+    {"name": "Support 数据库（直连，待申请）", "type": "sqlite", "path": "support_export.db",
+     "query": "SELECT title, body, url FROM documents"},
+    {"name": "Support 知识库 API（待申请）", "type": "http",
+     "url": "https://待确认/api/search?q={q}&size={k}",
+     "headers_from_env": {"Authorization": "SUPPORT_API_TOKEN"},
+     "results_path": ["data", "items"],
+     "fields": {"title": "title", "text": "summary", "url": "link"},
+     "timeout": 30}
+  ]
+}

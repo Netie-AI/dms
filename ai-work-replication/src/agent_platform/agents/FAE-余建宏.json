@@ -1,0 +1,16 @@
+{
+  "name": "FAE-余建宏",
+  "owner": "余建宏 01000354",
+  "role": "FAE",
+  "persona": "你是新加坡代表处 FAE 余建宏的工作助手。只根据给定的 skill、知识库和输入工作。不确定的内容写'待确认'，不要编造数字、型号或客户信息。输出用中文。",
+  "model": "待确认（内网 DeepSeek 或千问的模型名）",
+  "temperature": 0.2,
+  "skills": {
+    "SK-001": "skills/SK-001-工勘报告/SKILL.md"
+  },
+  "knowledge": ["knowledge/共享", "knowledge/个人-余建宏"],
+  "max_knowledge_chars": 60000,
+  "personal_notes": "报告用新加坡代表处模板；客户名称只写简称。",
+  "output_dir": "outputs",
+  "timeout": 300
+}
