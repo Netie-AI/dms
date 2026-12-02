@@ -272,7 +272,7 @@ FIXED_BY: dict[str, str] = {
     "D-065": "F-TBD-118 PACK-DOOR-RECHECK-01 then F-TBD-117 VALUE-VARIANT-GROUP-01",
 }
 VARIANT_GROUP_HOLDS: tuple[str, ...] = ()  # F-TBD-117
-PACK_DOOR_HOLDS: tuple[str, ...] = ()  # F-TBD-118
+PACK_DOOR_HOLDS: tuple[str, ...] = ("D-062", "D-063", "D-064")  # F-TBD-118 (#900)
 FLAG_SPELLING_HOLDS: tuple[str, ...] = ()  # F-TBD-120
 
 # Regression guards: cases main already handles safely, held so no later change can turn

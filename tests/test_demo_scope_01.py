@@ -122,8 +122,9 @@ def test_demo_space_still_answers_the_same_question(
     assert_envelope_valid(env)
 
 
-def test_customer_space_does_not_get_a_curated_pack_answer() -> None:
+def test_customer_space_does_not_get_a_curated_pack_answer(tmp_path: Path) -> None:
     submitted: list[str] = []
+    lake = ensure_demo_warehouse(tmp_path / "wh.duckdb")  # F-TBD-118: the checked file
 
     def _submit(sql: str) -> object:
         submitted.append(sql)
@@ -139,6 +140,7 @@ def test_customer_space_does_not_get_a_curated_pack_answer() -> None:
         submit=_submit,
         ledger_append=_ledger,
         dialect="duckdb",
+        lake=lake,
     )
     assert missed is None
     assert submitted == []
@@ -149,6 +151,7 @@ def test_customer_space_does_not_get_a_curated_pack_answer() -> None:
         submit=_submit,
         ledger_append=_ledger,
         dialect="duckdb",
+        lake=lake,
     )
     assert served is not None
     assert submitted
