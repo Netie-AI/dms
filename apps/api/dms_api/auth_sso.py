@@ -66,6 +66,8 @@ ALLOWED_GET_PATHS = frozenset(
 )
 
 _ANALYST_POST = "/v1/chat"
+#: Any signed-in role may end its own session.
+_LOGOUT_POST = "/v1/auth/logout"
 
 _DUMMY_SALT = b"dms-sso-dummy-salt"
 
@@ -479,6 +481,8 @@ def role_allows(principal: Principal, method: str, path: str) -> bool:
         return True
     if principal.role in {"admin", "steward"}:
         return True
+    if method == "POST" and path == _LOGOUT_POST:
+        return True
     if principal.role == "analyst" and method == "POST":
         return path == _ANALYST_POST or path.startswith(_ANALYST_POST + "/")
     return False
@@ -796,6 +800,15 @@ def finish_oidc(provider: str, code: str, state: str) -> dict[str, str]:
     tenant_id = _tenant_from_claims(claims)
     user = _upsert_sso(email, tenant_id, role)
     return _issue(user, tenant_id, role)
+
+
+def logout(headers: Mapping[str, str]) -> None:
+    """Drop the session this request's bearer names. The service bearer has none."""
+    token = _bearer(headers)
+    if token is None:
+        return
+    digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    _sessions.pop(digest, None)
 
 
 def me() -> dict[str, str]:

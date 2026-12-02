@@ -9,12 +9,14 @@ card the client already renders:
 * Readings. One model reply (OpenVault role ``reason``) writes readings of the
   question on the granted schema, each with its own SELECT. The reply so far
   is the hint, so readings it already named get SQL. Each SELECT is checked
-  and probed read-only; only one that ran is a card, with its row count and
-  first rows. A pick runs that SQL and nothing else.
-* Actions, when no reading ran. A reading the model wrote that did not run is
-  a rephrase card; a pick asks that wording on the normal path. A granted
-  table the readings named (or every granted table when there are three or
-  fewer) is a card that asks the original question on that table only.
+  and probed read-only; only one that ran and returned rows is a card, with
+  its row count and first rows (rule 12: a probe that matched nothing is not
+  offered as a run). A pick runs that SQL and nothing else.
+* Actions, when no reading ran. A reading the model wrote that did not run,
+  or ran and matched nothing, is a rephrase card; a pick asks that wording on
+  the normal path. A granted table the readings named (or every granted table
+  when there are three or fewer) is a card that asks the original question on
+  that table only.
 
 The envelope stays an abstain: no rows, no values, no SQL used, nothing
 certified. A closed refusal (PII, a destructive statement, a direct code),
@@ -145,7 +147,13 @@ def _carded(
             items = _items(reply(_prompt(question, schema_block(turn), _hint(env))))
         except Exception:
             items = []
-    runnable = _probe(turn, [item for item in items if item.get("sql")])
+    # Rule 12: a reading whose probe matched nothing is not offered as a run.
+    # Its wording can still be a rephrase card below.
+    runnable = [
+        item
+        for item in _probe(turn, [item for item in items if item.get("sql")])
+        if int(item.get("row_count") or 0) > 0
+    ]
     out = dict(env)
     block = out.pop("reconfirm", None)
     assumptions = list(out.get("assumptions") or [])

@@ -2,9 +2,23 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - STUDIO-SIGNIN-01: a person signs in to Studio, and a SQL connect is theirs (F-TBD-87)
+
+- **Why.** With `DMS_CONNECT_AUTH=1` (#774) an anonymous `POST /v1/studio/sources/sql` is 401, and the Studio form sent no `Authorization`, so nobody could connect a source from Studio. The fix is never to put the OpenVault service bearer in browser code.
+- **Sign-in.** Uses the existing `DMS_SSO=1` login. The UI asks `GET /v1/auth/me`: 404 means sign-in is off and nothing changes; 401 shows a sign-in screen, and nothing else loads until a person signs in. One fetch wrapper (`lib/session.ts`) adds that person's session bearer to same-origin `/api` calls. It never adds it to another origin, and never overrides an `Authorization` the caller set. A 401 ends the session in the UI and brings the sign-in screen back. The TopBar (and, on phones, the menu) shows who is signed in, with Sign out.
+- **Server.** On the SQL connect and on derive with a source, the gate actor is the signed-in user (`connect_actor`), so the F5 event names the person. The service bearer keeps the deployment actor. New `POST /v1/auth/logout` (gated; any signed-in role) drops the session.
+- **Persistence.** People come from `DMS_SSO_BOOTSTRAP_FILE`, so they survive a restart. Sessions are in memory, so a restart signs everyone out. No Postgres needed.
+- **Tests.** `tests/test_studio_signin_01.py`: signed-in steward connects and the gate names them; signed out is 401 with no gate call and no connection; Sign out revokes the token; an analyst may sign out but not connect; the service bearer keeps the deployment actor; signed-in chat answers with a valid envelope (abstention text, no figure). `apps/ui/e2e/signin.spec.ts`: the sign-in screen alone when signed out; a wrong password in words; the SQL connect and every later call carry the person's bearer; Sign out ends it; a server-ended session brings sign-in back; chat asks carry the bearer. Unit: `session.test.ts`, `SignInGate.test.tsx`.
+
 ## 2026-12-02 - GATE-CARRY-01 follow-up: the F5 event names the calling service bearer (#778)
 
 - fix(connect): the F5 event names the calling service bearer (#778, GATE-CARRY-01 follow-up, F-TBD-70 under #267). #766 drops metadata keys that match the secret rule, and `token_id` matched it, so connect.* events lost which service bearer called. The five connect gate sites now send the bearer's hash-prefix id as `service_principal`; an AST test fails if any connect gate key would be dropped as a secret.
+
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: a reading that matched nothing is not offered as a run (F-TBD-81, rule 12)
+
+- **Defect.** Armed 52 on dms#780's head (7c17515f): the `cq_spend_by_country` card offered a reading whose probe ran and returned 0 rows (a `txn_type IN ('purchase', 'receipt')` filter on values the column does not hold), next to readings with rows. A pick would serve a plausible empty result: the rule-12 failure.
+- **Fix.** Under `DMS_ASKBACK_CARDS=1`, a probed reading with no rows is not a run card. Its wording can still be a rephrase card, whose pick asks it on the normal path. When every reading is empty, the card offers actions, not runs.
+- **Tests.** `tests/test_askback_cards_01.py` through `POST /v1/chat/ask`: a 0-row reading next to a 2-row one leaves only the 2-row card and the text names only it; a lone 0-row reading becomes a rephrase card with no row count. 12 pass.
 
 ## 2026-12-02 - webhooks: the secret resolver reads the OpenVault token deployments set (F-TBD-73 second site, Refs #267, dms#777)
 

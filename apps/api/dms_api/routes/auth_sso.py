@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import NoReturn
 
 from cortex_client import compliance_gate
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from dms_api.auth_sso import AuthError, begin_oidc, finish_oidc, login, me
+from dms_api.auth_sso import AuthError, begin_oidc, finish_oidc, login, logout, me
 from dms_api.deps import CortexDep
 from dms_api.gatekeeping import enforce
 
@@ -45,6 +45,21 @@ def auth_login(body: LoginIn, cortex: CortexDep) -> dict[str, str]:
         return login(email=body.email, password=body.password, company=body.company)
     except AuthError as exc:
         _raise(exc)
+
+
+@router.post("/logout")
+def auth_logout(request: Request, cortex: CortexDep) -> dict[str, bool]:
+    # STUDIO-SIGNIN-01: Sign out ends the session on the server too, so a copied
+    # token stops working. Ending a session is a write, so the gate sees it first.
+    decision = compliance_gate(
+        action="auth.logout",
+        resource="/v1/auth/logout",
+        metadata={"task_id": "auth.logout"},
+        client=cortex,
+    )
+    enforce(decision)
+    logout(request.headers)
+    return {"ok": True}
 
 
 @router.get("/me")

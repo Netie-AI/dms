@@ -13,7 +13,7 @@ from cortex_client import compliance_gate
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from dms_api.connect_auth import require_connect_caller
+from dms_api.connect_auth import connect_actor, require_connect_caller
 from dms_api.deps import CortexDep, SettingsDep, SpaceStoreDep, StoreBindingDep
 from dms_api.gatekeeping import enforce
 from dms_api.wiring import (
@@ -209,7 +209,7 @@ def derive_space_ontology(
         raise HTTPException(status_code=404, detail="space not found")
     decision = compliance_gate(
         action="spaces.ontology.derive",
-        actor=settings.dms_actor_user_id,
+        actor=connect_actor(settings),
         metadata={"task_id": "spaces.ontology.derive", "space_id": space_id},
         client=cortex,
     )
