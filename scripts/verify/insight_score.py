@@ -532,6 +532,12 @@ def _default_post(body: Mapping[str, Any]) -> Mapping[str, Any]:
     )
 
 
+def model_key(name: str) -> str:
+    """One name per model across label forms: ``groq/openai/gpt-oss-120b``, ``openai/gpt-oss-120b``
+    and ``gpt-oss-120b`` are the same model; ``:free`` is a tier, not a model."""
+    return str(name).strip().lower().rsplit("/", 1)[-1].split(":", 1)[0]
+
+
 def judge_claims(
     scored: Mapping[str, Any],
     gold: Mapping[str, Any],
@@ -541,13 +547,13 @@ def judge_claims(
     max_calls: int = 60,
 ) -> list[dict[str, Any]]:
     post = post or _default_post
-    banned = {str(m).lower() for m in scored["models"].values() if m}
+    banned = {model_key(m) for m in scored["models"].values() if m}
     if not model or _CLAUDE_BILLED.search(model):
         raise SystemExit(
             f"insight_score: judge model {model!r} must be named and must be a free model, "
             "never Claude (founder rule 2026-12-02); refusing"
         )
-    if model.lower() in banned:
+    if model_key(model) in banned:
         raise SystemExit(
             f"insight_score: judge model {model} wrote or verified this report; refusing"
         )
@@ -555,8 +561,9 @@ def judge_claims(
     for c in scored["_claims"]:
         if c.status != "OK" or len(out) >= max_calls:
             continue
+        # No "role" in the body: OpenVault routes a named role over the model pin
+        # (seen on the VM 2026-12-02: role "reason" served groq gpt-oss-120b, the writer).
         body: dict[str, Any] = {
-            "role": JUDGE_ROLE,
             "temperature": 0,
             "max_tokens": 300,
             "messages": [
@@ -577,8 +584,12 @@ def judge_claims(
             raise SystemExit(
                 f"insight_score: the router answered with {used}; no Claude spend, stopping"
             )
-        if used.lower() in banned:
+        if model_key(used) in banned:
             row["refused"] = "same_model_as_writer_or_verifier"
+            out.append(row)
+            continue
+        if model_key(used) != model_key(model):
+            row["refused"] = "router_served_another_model"
             out.append(row)
             continue
         content = str(((reply.get("choices") or [{}])[0].get("message") or {}).get("content") or "")

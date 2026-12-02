@@ -349,7 +349,7 @@ def test_judge_is_blind_and_must_be_a_different_model(toy: dict) -> None:
     assert "Q4 | 700.0" in prompt
     for leak in ("r1", "writer-model-a", "verifier-model-b", "c0ffee", "d00d", "cortex", "DMS"):
         assert leak not in json.dumps(seen[0])
-    assert seen[0]["role"] == "reason" and seen[0]["model"] == "judge-model-c"
+    assert "role" not in seen[0] and seen[0]["model"] == "judge-model-c"
 
     def same(body):
         return {"model": "writer-model-a", "choices": [{"message": {"content": "{}"}}]}
@@ -482,3 +482,46 @@ def test_single_figure_questions_right_wrong_abstain_missing(toy: dict) -> None:
                 str(out),
             ]
         )
+
+
+def test_judge_model_names_compare_across_label_forms(toy: dict) -> None:
+    gold = yaml.safe_load(toy["gold"].read_text(encoding="utf-8"))
+    data = {
+        **toy["data"],
+        "models": {
+            "writer": "groq/openai/gpt-oss-120b",
+            "verifier": "google/gemini-3.1-flash-lite",
+        },
+    }
+    scored = isc.score_report(data, gold, isc.Pack(toy["pack"]))
+    judge = "nvidia/nemotron-3-ultra-550b-a55b:free"
+
+    def served(name):
+        return lambda body: {
+            "model": name,
+            "choices": [
+                {
+                    "message": {
+                        "content": '{"relevant": 4, "explained": 4, "actionable": 4, "why": "ok"}'
+                    }
+                }
+            ],
+        }
+
+    with pytest.raises(SystemExit, match="wrote or verified"):
+        isc.judge_claims(scored, gold, model="openai/gpt-oss-120b", post=served("x"))
+    # the router fell back to the writer's model: refused, never scored
+    rows = isc.judge_claims(scored, gold, model=judge, post=served("openai/gpt-oss-120b"))
+    assert {r["refused"] for r in rows} == {"same_model_as_writer_or_verifier"}
+    # the router served some other model than the pinned judge: refused
+    rows = isc.judge_claims(scored, gold, model=judge, post=served("meta-llama/llama-4-scout"))
+    assert {r["refused"] for r in rows} == {"router_served_another_model"}
+    rows = isc.judge_claims(scored, gold, model="openrouter/" + judge, post=served(judge))
+    assert rows[0] == {
+        "claim_id": "c1",
+        "judge_model": judge,
+        "relevant": 4,
+        "explained": 4,
+        "actionable": 4,
+        "why": "ok",
+    }
