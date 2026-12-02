@@ -169,6 +169,30 @@ def test_i1_a_malformed_cortex_value_refuses(tmp_path: Path, lake: Path) -> None
         _refused(_run_raw(tmp_path, _good(lake), text), "cortex_lake_malformed")
 
 
+@pytest.mark.parametrize("spelled", ["$PWD/{name}", "$(pwd)/{name}", "${{HOME:-{root}}}/{name}"])
+def test_i1_a_cortex_value_that_depends_on_where_it_is_sourced_refuses(
+    tmp_path: Path, lake: Path, spelled: str
+) -> None:
+    """start-cortex.sh sources cortex.env in Cortex's directory with systemd's HOME; a
+    value built from either names a file this check cannot see. Literal, or refused."""
+    root, name = _posix(lake.parent), lake.name
+    text = "DMS_WAREHOUSE_DB=" + spelled.format(root=root, name=name) + "\n"
+    got = _run_raw(tmp_path, _good(lake), text.encode(), cwd=lake.parent)
+    _refused(got, "cortex_lake_not_literal")
+
+
+def test_i1_an_unset_variable_in_cortex_env_refuses(tmp_path: Path, lake: Path) -> None:
+    """set -u, as start-cortex.sh: an unset variable stops the source."""
+    text = "DMS_WAREHOUSE_DB=$NETIE_NOT_SET" + _posix(lake) + "\n"
+    _refused(_run_raw(tmp_path, _good(lake), text.encode()), "cortex_env_unreadable")
+
+
+@pytest.mark.parametrize("bad", ["{lake}\r", " {lake}", "{lake} "])
+def test_i1_a_malformed_dms_value_refuses(tmp_path: Path, lake: Path, bad: str) -> None:
+    dms = {**_good(lake), "CORTEX_WAREHOUSE_DB": bad.format(lake=lake)}
+    _refused(_run(tmp_path, dms, {"DMS_WAREHOUSE_DB": str(lake)}), "engine_lake_malformed")
+
+
 def test_i1_cortex_env_reads_as_bash_reads_it(tmp_path: Path, lake: Path) -> None:
     """export, a repeated key (the last wins) and $ expansion, as start-cortex.sh sources."""
     root, name = _posix(lake.parent), lake.name
@@ -217,6 +241,35 @@ def test_i1_env_file_mode_sources_dms_env(tmp_path: Path, lake: Path) -> None:
         check=False,
     )
     assert got.returncode == 0, got
+
+
+def _env_file_run(tmp_path: Path, lake: Path, dms_text: bytes) -> subprocess.CompletedProcess[str]:
+    env_file = tmp_path / "dms.env"
+    env_file.write_bytes(dms_text)
+    cortex_env = tmp_path / "cortex.env"
+    cortex_env.write_text(f"DMS_WAREHOUSE_DB={_posix(lake)}\n", encoding="utf-8", newline="\n")
+    cmd = [sys.executable, "-I", str(SCRIPT), "--env-file", str(env_file)]
+    return subprocess.run(
+        [*cmd, "--cortex-env", str(cortex_env)],
+        env=_clean_env({}),
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
+def test_i1_env_file_mode_refuses_a_dms_value_that_is_not_literal(
+    tmp_path: Path, lake: Path
+) -> None:
+    text = "DMS_ASK_ENGINE_LAKE=1\nCORTEX_WAREHOUSE_DB=$PWD/" + lake.name + "\n"
+    _refused(_env_file_run(tmp_path, lake, text.encode()), "engine_lake_not_literal")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Git Bash drops the CR; Linux bash keeps it")
+def test_i1_env_file_mode_refuses_a_crlf_dms_env(tmp_path: Path, lake: Path) -> None:
+    text = "DMS_ASK_ENGINE_LAKE=1\r\nCORTEX_WAREHOUSE_DB=" + _posix(lake) + "\r\n"
+    _refused(_env_file_run(tmp_path, lake, text.encode()), "engine_lake_malformed")
 
 
 # --- start-dms.sh itself ------------------------------------------------------------------

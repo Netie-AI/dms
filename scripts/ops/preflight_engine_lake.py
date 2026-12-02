@@ -16,12 +16,18 @@ So the start is refused, with a named reason, unless all of these hold:
 
 - ``engine_lake_not_named``: ``CORTEX_WAREHOUSE_DB`` is set (the scorer alias
   ``DMS_ORACLE_WAREHOUSE`` names nothing);
+- ``engine_lake_malformed``: it has no carriage return or surrounding whitespace
+  (a CRLF ``dms.env``);
 - ``engine_lake_relative``: it is an absolute path, and so is Cortex's value. The two
   services start in different directories, so ``data/x.duckdb`` on both sides is two
   files;
 - ``engine_lake_missing``: it is an existing file;
 - ``engine_lake_flag_off``: ``DMS_ASK_ENGINE_LAKE`` is exactly ``1``;
-- ``cortex_env_unreadable``: ``cortex.env`` exists and bash can source it;
+- ``cortex_env_unreadable``: ``cortex.env`` exists and bash can source it under
+  ``set -euo pipefail``;
+- ``cortex_lake_not_literal``: its value does not depend on where or as whom it is
+  sourced (``$PWD``, ``$(pwd)``, ``${HOME:-...}``): ``start-cortex.sh`` sources it in
+  Cortex's directory with systemd's environment, which this check cannot copy;
 - ``cortex_lake_not_named``: it sets ``DMS_WAREHOUSE_DB`` (without it Cortex uses a
   default DMS cannot see);
 - ``cortex_lake_malformed``: that value has no carriage return or surrounding
@@ -29,9 +35,11 @@ So the start is refused, with a named reason, unless all of these hold:
 - ``engine_lake_mismatch``: both values resolve (``os.path.realpath``) to one path.
 
 ``cortex.env`` is not parsed here. It is sourced the way ``start-cortex.sh`` sources it
-(``set -a; . cortex.env``) by a bash with an empty environment, so ``export``,
-repeated keys, quoting and ``$`` expansion read exactly as Cortex reads them. With
-``--env-file`` the DMS side is read the same way.
+(``set -euo pipefail; set -a; . cortex.env``), so ``export``, repeated keys and quoting
+read as Cortex reads them. It is sourced twice, each time by a bash with only ``HOME``
+set, in a different empty directory with a different ``HOME``; two different values
+mean the value is not literal and is refused. With ``--env-file`` the DMS side is read
+the same way (``engine_lake_not_literal``).
 
 This is the deploy's claim checked at start. It is not Cortex reporting its own
 file; that is F-TBD-123 part c (parked).
@@ -50,6 +58,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -60,10 +69,13 @@ CORTEX_ENV = Path("/etc/netie/cortex.env")
 
 _HINT = {
     "engine_lake_not_named": f"set {KEY} in dms.env to the serving file",
+    "engine_lake_malformed": f"{KEY} in dms.env has a CR or stray whitespace",
+    "engine_lake_not_literal": f"{KEY} in dms.env must be a literal path, not $PWD or $HOME",
     "engine_lake_relative": f"{KEY} (dms.env) and {CORTEX_KEY} (cortex.env) must be absolute",
     "engine_lake_missing": f"{KEY} must name an existing file",
     "engine_lake_flag_off": f"set {FLAG}=1 in dms.env",
     "cortex_env_unreadable": "cortex.env is missing, unreadable, or bash cannot source it",
+    "cortex_lake_not_literal": f"{CORTEX_KEY} in cortex.env must be a literal path",
     "cortex_lake_not_named": f"set {CORTEX_KEY} in cortex.env to the same serving file",
     "cortex_lake_malformed": f"{CORTEX_KEY} in cortex.env has a CR, stray whitespace or non-UTF-8",
     "engine_lake_mismatch": f"{KEY} (dms.env) and {CORTEX_KEY} (cortex.env) must be one file",
@@ -74,20 +86,22 @@ class EnvUnreadable(Exception):
     """The env file could not be read or sourced."""
 
 
-def source_env(path: Path, keys: tuple[str, ...]) -> dict[str, bytes]:
-    """The values bash gives ``keys`` after ``set -a; . path``, from an empty environment.
+class EnvNotLiteral(Exception):
+    """The env file gave different values from two directories and two HOMEs."""
 
-    Values are bytes as bash holds them; a key the file does not set is absent.
-    """
-    bash = shutil.which("bash")
-    if bash is None or not path.is_file() or not os.access(path, os.R_OK):
-        raise EnvUnreadable(str(path))
-    script = 'set -a; . "$1" >/dev/null 2>&1 || exit 3; shift; for k; do '
-    script += 'if [ "${!k+x}" = x ]; then printf "%s=%s\\0" "$k" "${!k}"; fi; done'
+
+_SOURCE = (
+    'set -euo pipefail; exec 3>&1 >/dev/null 2>&1; set -a; . "$1"; set +a; shift; '
+    'for k; do if [ "${!k+x}" = x ]; then printf "%s=%s\\0" "$k" "${!k}" >&3; fi; done'
+)
+
+
+def _source_once(bash: str, path: Path, keys: tuple[str, ...], where: str) -> dict[str, bytes]:
     try:
         got = subprocess.run(
-            [bash, "--noprofile", "--norc", "-c", script, "preflight", str(path), *keys],
-            env={},
+            [bash, "--noprofile", "--norc", "-c", _SOURCE, "preflight", str(path), *keys],
+            env={"HOME": where},
+            cwd=where,
             capture_output=True,
             timeout=30,
             check=False,
@@ -104,6 +118,26 @@ def source_env(path: Path, keys: tuple[str, ...]) -> dict[str, bytes]:
     return out
 
 
+def source_env(path: Path, keys: tuple[str, ...]) -> dict[str, bytes]:
+    """The values bash gives ``keys`` after ``set -euo pipefail; set -a; . path``.
+
+    Sourced twice, each in its own empty directory with that directory as ``HOME``
+    and nothing else in the environment. Values are bytes as bash holds them; a key
+    the file does not set is absent. Raises ``EnvUnreadable`` when either run fails,
+    ``EnvNotLiteral`` when the two runs give different values.
+    """
+    bash = shutil.which("bash")
+    if bash is None or not path.is_file() or not os.access(path, os.R_OK):
+        raise EnvUnreadable(str(path))
+    path = path.resolve()
+    with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+        first = _source_once(bash, path, keys, one)
+        second = _source_once(bash, path, keys, two)
+    if first != second:
+        raise EnvNotLiteral(str(path))
+    return first
+
+
 def _cortex_value(raw: bytes | None) -> tuple[str | None, str | None]:
     """(value, refusal code) for Cortex's DMS_WAREHOUSE_DB as bash sourced it."""
     if raw is None or raw == b"":
@@ -117,22 +151,24 @@ def _cortex_value(raw: bytes | None) -> tuple[str | None, str | None]:
     return text, None
 
 
-def check(dms: Mapping[str, str], cortex: Mapping[str, bytes] | None) -> str | None:
+def check(dms: Mapping[str, str], cortex: Mapping[str, bytes] | str) -> str | None:
     """None when DMS and Cortex name one existing serving file, else the refusal code.
 
-    ``cortex`` None means the Cortex env file could not be read or sourced.
+    ``cortex`` is the sourced Cortex env, or the refusal code reading it gave.
     """
     text = str(dms.get(KEY) or "")
     if not text.strip():
         return "engine_lake_not_named"
+    if "\r" in text or text != text.strip():
+        return "engine_lake_malformed"
     if not os.path.isabs(text):
         return "engine_lake_relative"
     if not Path(text).is_file():
         return "engine_lake_missing"
     if str(dms.get(FLAG) or "") != "1":
         return "engine_lake_flag_off"
-    if cortex is None:
-        return "cortex_env_unreadable"
+    if isinstance(cortex, str):
+        return cortex
     other, code = _cortex_value(cortex.get(CORTEX_KEY))
     if code or other is None:
         return code or "cortex_lake_not_named"
@@ -157,14 +193,20 @@ def main(argv: list[str] | None = None) -> int:
         except EnvUnreadable:
             print(f"preflight_engine_lake: {args.env_file} not readable", file=sys.stderr)
             return 1
+        except EnvNotLiteral:
+            code = "engine_lake_not_literal"
+            print(f"preflight_engine_lake: {code}: {_HINT[code]}", file=sys.stderr)
+            return 1
         dms = {k: v.decode("utf-8", "replace") for k, v in raw.items()}
     else:
         dms = os.environ
-    cortex: dict[str, bytes] | None
+    cortex: dict[str, bytes] | str
     try:
         cortex = source_env(args.cortex_env, (CORTEX_KEY,))
     except EnvUnreadable:
-        cortex = None
+        cortex = "cortex_env_unreadable"
+    except EnvNotLiteral:
+        cortex = "cortex_lake_not_literal"
     code = check(dms, cortex)
     if code:
         print(f"preflight_engine_lake: {code}: {_HINT[code]}", file=sys.stderr)
