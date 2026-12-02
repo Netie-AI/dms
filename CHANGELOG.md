@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - LANE 11: figure-to-rows, refusal evidence, and a compact path (UI)
+
+- **Added.** Behind GET `/v1/features` `figure_drill` (`DMS_FIGURE_DRILL` digit 1). Off, Chat answer text, the abstain stamp, and AskStages SSR stay as they were. On: a figure with `figure_drill` is a button that opens paged rows (`POST /v1/chat/drillthrough` with `{token, figure_ref, offset, limit}`, never `filter`); `refusal_evidence` lists API sentences; every answer shows a linear path from existing AskStages events. Lane 10 shapes (dms#852). Studio ResultView / ChatTurn untouched. React Flow not added. Draft. Not PASS.
+
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.

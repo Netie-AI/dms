@@ -37,6 +37,7 @@ describe("AskStages", () => {
     expect(done).not.toContain("ask-stages-cancel");
     const empty = renderToStaticMarkup(createElement(AskStages, { stages: [] }));
     expect(empty).toBe("");
+    expect(done).not.toContain("answer-path");
   });
 
   it("seeds Understanding your question with a breath while in flight and empty", () => {

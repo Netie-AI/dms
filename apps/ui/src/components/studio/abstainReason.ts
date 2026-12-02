@@ -15,6 +15,8 @@ import type {
   GrantedSpace,
 } from "@/lib/types";
 
+export { formatRefusalEvidence, readRefusalEvidence } from "@/lib/drillApi";
+
 const DEMOTION =
   /\((?:E\d|hard rule|ONTOLOGY-AUDIT|F32|E9-0|FF-0|ANS-0)|withheld|mismatch|\bpad\b|scope conflict|polarity/i;
 

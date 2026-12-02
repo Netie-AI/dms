@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { PathView } from "@/components/path/PathView";
+import { useFeature } from "@/lib/features";
 
 /** One ladder event. `stage` is a public token. `status` is started, done, failed, cancelled, or rungN. */
 export type AskStageEvent = {
@@ -107,6 +109,7 @@ export function AskStages({
   heading = "Ask progress",
   testId = "ask-stages",
 }: Props) {
+  const figureDrillOn = useFeature("figure_drill");
   const shown = stages.length > 0 ? stages : inFlight ? SEED_LIST : EMPTY_STAGES;
   const [tick, setTick] = useState(0);
   const last = shown.length > 0 ? shown[shown.length - 1] : null;
@@ -173,6 +176,7 @@ export function AskStages({
           );
         })}
       </ol>
+      {figureDrillOn && !open ? <PathView events={rows} /> : null}
     </div>
   );
 }

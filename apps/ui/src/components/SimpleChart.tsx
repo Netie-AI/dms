@@ -4,9 +4,18 @@ import type { ModelChartSpec } from "@/components/studio/chartSpec";
 import type { ChartSpec } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
 
+export type ChartPointClick = {
+  index: number;
+  row: Record<string, unknown>;
+  name: string;
+  value: number;
+};
+
 type Props = {
   chart: ChartSpec | ModelChartSpec;
   rows: Record<string, unknown>[];
+  /** Flag off: omit. Chart bars and points call the same figure-rows handler. */
+  onPointClick?: (point: ChartPointClick) => void;
 };
 
 function num(v: unknown): number {
@@ -93,16 +102,28 @@ function Readout({ point, hint }: { point: Point | null; hint: ReactNode }) {
  * component of its own so the hooks below never run for a pie, stacked, multi-line or scatter chart
  * (a hook count that changed with the kind would be a React error).
  */
-export function SimpleChart({ chart, rows }: Props) {
+export function SimpleChart({ chart, rows, onPointClick }: Props) {
   if (chart.kind === "pie") return <PieChart chart={chart} rows={rows} />;
   if (chart.kind === "stacked") return <StackedChart chart={chart} rows={rows} />;
   if (chart.kind === "multi_line") return <MultiLineChart chart={chart} rows={rows} />;
-  if (chart.kind === "scatter") return <ScatterChart chart={chart} rows={rows} />;
-  return <BarLineChart chart={chart} rows={rows} />;
+  if (chart.kind === "scatter") return <ScatterChart chart={chart} rows={rows} onPointClick={onPointClick} />;
+  return <BarLineChart chart={chart} rows={rows} onPointClick={onPointClick} />;
+}
+
+function firePoint(
+  onPointClick: Props["onPointClick"],
+  rows: Record<string, unknown>[],
+  points: Point[],
+  i: number,
+) {
+  const row = rows[i];
+  const point = points[i];
+  if (!onPointClick || !row || !point) return;
+  onPointClick({ index: i, row, name: point.name, value: point.value });
 }
 
 /** Bar, hbar, line and bignum: the phone columns, the readout and the desktop SVG. */
-function BarLineChart({ chart, rows }: Props) {
+function BarLineChart({ chart, rows, onPointClick }: Props) {
   const isLg = useIsLg();
   const [selected, setSelected] = useState<number | null>(null);
   const [more, setMore] = useState(false);
@@ -169,6 +190,10 @@ function BarLineChart({ chart, rows }: Props) {
   });
   const picked = selected != null && selected < count ? selected : null;
   const toggle = (i: number) => setSelected((s) => (s === i ? null : i));
+  const hit = (i: number) => {
+    toggle(i);
+    firePoint(onPointClick, rows, points, i);
+  };
   const current = picked != null ? points[picked] : null;
   const barHint = "Tap a bar to read its exact value.";
 
@@ -191,7 +216,7 @@ function BarLineChart({ chart, rows }: Props) {
                   type="button"
                   aria-label={p.aria}
                   aria-pressed={on}
-                  onClick={() => toggle(i)}
+                  onClick={() => hit(i)}
                   className={`grid w-full grid-cols-[7rem_1fr_4.5rem] items-center gap-2 text-left max-lg:min-h-11 ${FOCUS} ${
                     on ? "bg-[var(--color-accent-soft)]" : ""
                   }`}
@@ -272,7 +297,7 @@ function BarLineChart({ chart, rows }: Props) {
                     type="button"
                     aria-label={p.aria}
                     aria-pressed={on}
-                    onClick={() => toggle(i)}
+                    onClick={() => hit(i)}
                     className={`flex min-w-12 flex-1 flex-col ${FOCUS} ${
                       on ? "bg-[var(--color-accent-soft)]" : ""
                     }`}
@@ -366,11 +391,11 @@ function BarLineChart({ chart, rows }: Props) {
               aria-label={p.aria}
               aria-pressed={on}
               className={`cursor-pointer ${FOCUS}`}
-              onClick={() => toggle(i)}
+              onClick={() => hit(i)}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
-                  toggle(i);
+                  hit(i);
                 }
               }}
             >
@@ -650,14 +675,22 @@ function lineSeries(chart: ModelChartSpec, rows: Record<string, unknown>[]): { n
   }));
 }
 
-function ScatterChart({ chart, rows }: { chart: ModelChartSpec; rows: Record<string, unknown>[] }) {
+function ScatterChart({
+  chart,
+  rows,
+  onPointClick,
+}: {
+  chart: ModelChartSpec;
+  rows: Record<string, unknown>[];
+  onPointClick?: Props["onPointClick"];
+}) {
   const yKey = chart.y[0];
   if (!chart.x || !yKey) return null;
-  const points = rows.flatMap((row) => {
+  const points = rows.flatMap((row, index) => {
     const x = finiteCell(row, chart.x);
     const y = finiteCell(row, yKey);
     if (x == null || y == null) return [];
-    return [{ x, y }];
+    return [{ x, y, row, index }];
   });
   if (!points.length) return null;
   const xs = points.map((point) => point.x);
@@ -679,6 +712,19 @@ function ScatterChart({ chart, rows }: { chart: ModelChartSpec; rows: Record<str
           cy={sy(point.y)}
           r="4"
           fill="var(--color-accent)"
+          {...(onPointClick
+            ? {
+                role: "button" as const,
+                tabIndex: 0,
+                onClick: () =>
+                  onPointClick({
+                    index: point.index,
+                    row: point.row,
+                    name: String(point.x),
+                    value: point.y,
+                  }),
+              }
+            : {})}
         />
       ))}
     </Frame>
