@@ -434,9 +434,12 @@ def test_a_picked_reading_whose_value_is_not_stored_is_not_served(
         assert env["badge"] == "ABSTAIN"
         assert env["rows"] == [] and env["values"] == []
         assert env["sql_used"] is None
-        assert "0" not in str(env["text"])
-        assert any("value_not_found" in str(a) for a in env["assumptions"]), env
-        assert any("lots.sku" in str(a) for a in env["assumptions"]), env
+        text = str(env["text"])
+        assert "0" not in text
+        # The customer text names the column and lists its stored values.
+        assert "lots.sku" in text and "value_not_found" in text, text
+        assert "Stored values of sku: a, b, c, d." in text, text
+        assert "did not pass the check" not in text, text
         assert spy.ran == []
     else:
         assert env["abstained"] is False, (env["text"], env.get("assumptions"))
@@ -444,3 +447,168 @@ def test_a_picked_reading_whose_value_is_not_stored_is_not_served(
         assert env["rows"] == [{"lots": 1}]
         assert env["sql_used"] == _PICK_HIT
         assert spy.ran == [_PICK_HIT]
+
+
+# -- the agreeing-readings door (DMS_ASKBACK_SPECIFIC=1, DMS_ASKBACK_DIFF=1, on the VM) --
+
+
+def test_readings_that_agree_on_an_impossible_zero_are_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """ASKBACK-DIFF serves readings that agree at L2. Two zeros from a value the
+    column does not store agree too: refused with the stored values instead.
+
+    The card is built the way ``test_askback_pick_01`` builds it: a bound Turn and
+    ``empty_sql_askback``, the call the extract loop makes when the writer returns
+    no SQL (``sql_loop`` with ``DMS_SCALE_MISS=1``)."""
+    from dms_executor.clarify import _PENDING
+    from dms_executor.envelope import assert_envelope_valid
+    from dms_executor.scale_miss import Turn, bind_turn, empty_sql_askback, reset_turn
+    from test_askback_pick_01 import _db
+
+    for name in ("DMS_ASKBACK_SPECIFIC", "DMS_ASKBACK_DIFF"):
+        monkeypatch.setenv(name, "1")
+    for name in ("DMS_ASKBACK_PICK", "DMS_PICK_MEMORY", "DMS_AI_CLARIFY", "DMS_ASK_LADDER"):
+        monkeypatch.delenv(name, raising=False)
+    _PENDING.clear()
+    db = _db(tmp_path)
+    question = "How many lots of sku z are on hand"
+    agreeing = (
+        "SELECT count(*) AS lots FROM lots WHERE sku = 'Z'",
+        "SELECT count(*) AS lots FROM lots WHERE UPPER(sku) = 'Z'",
+    )
+    assert [_count(db, sql) for sql in agreeing] == [0, 0]
+    turn = Turn()
+    turn.question = question
+    turn.compute = lambda _ctx: {
+        "readings": [
+            {"text": "Lots of sku Z", "sql": agreeing[0]},
+            {"text": "Lots of sku z, any case", "sql": agreeing[1]},
+        ]
+    }
+    turn.warehouse = db
+    turn.grantable = {"lots"}
+    turn.dialect = "duckdb"
+    turn.space_id = "sp_fz"
+    token = bind_turn(turn)
+    try:
+        env = empty_sql_askback(question)
+    finally:
+        reset_turn(token)
+        _PENDING.clear()
+    assert_envelope_valid(env)
+    assert env["abstained"] is True, (env["badge"], env["rows"], env.get("text"))
+    assert env["badge"] == "ABSTAIN"
+    assert env["rows"] == [] and env["values"] == []
+    assert env.get("sql_used") is None
+    assert not env.get("drillthrough_token")
+    text = str(env.get("text") or "")
+    assert "value_not_found" in text and "lots.sku" in text, text
+    assert "Stored values of sku: a, b, c, d." in text, text
+    assert "The readings I considered all return this same result." not in text
+    assert "lots=0" not in text and "There are 0" not in text, text
+
+
+# -- the remembered-pick replay (DMS_PICK_MEMORY=1) -----------------------------
+
+_A_LOTS = "SELECT count(*) AS lots FROM lots WHERE sku = 'a'"
+
+
+def test_a_remembered_pick_whose_value_has_left_the_lake_is_not_replayed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """LEARN-PICKS-01 replays the Space's earlier pick at L2. When the picked value is
+    gone from the lake (rows deleted, a re-upload recoded it), the replay would
+    serve 0: it abstains with the stored values instead."""
+    from dms_core.control_plane.onto_data import reset_ontology_data_store
+    from dms_executor.clarify import _PENDING
+    from dms_executor.envelope import assert_envelope_valid
+    from dms_executor.reconfirm import _reset_reconfirm
+    from dms_executor.scale_miss import Turn, bind_turn, empty_sql_askback, reset_turn
+    from test_askback_pick_01 import _client, _db, _executor
+
+    for name in ("DMS_ASKBACK_DIFF", "DMS_AI_CLARIFY", "DMS_ASK_LADDER", "DMS_VQ_RAG"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("DMS_ASKBACK_SPECIFIC", "DMS_ASKBACK_PICK", "DMS_PICK_MEMORY"):
+        monkeypatch.setenv(name, "1")
+    reset_ontology_data_store()
+    _reset_reconfirm()
+    _PENDING.clear()
+    db = _db(tmp_path)
+    question = "How many lots of sku a are on hand"
+
+    def _card() -> dict[str, Any]:
+        turn = Turn()
+        turn.question = question
+        turn.compute = lambda _ctx: {
+            "readings": [
+                {"text": "Lots of sku a", "sql": _A_LOTS},
+                {"text": "Count the lots", "sql": "SELECT count(*) AS lots FROM lots"},
+            ]
+        }
+        turn.warehouse = db
+        turn.grantable = {"lots"}
+        turn.dialect = "duckdb"
+        turn.space_id = "sp_fz"
+        token = bind_turn(turn)
+        try:
+            return empty_sql_askback(question)
+        finally:
+            reset_turn(token)
+
+    try:
+        card = _card()["clarify"]
+        reading_id = next(r["reading_id"] for r in card["readings"] if r["text"] == "Lots of sku a")
+        executor, _spy = _executor(db, monkeypatch)
+        picked = _client(executor, monkeypatch, tmp_path).post(
+            "/v1/chat/clarify/pick",
+            json={"clarify_id": card["clarify_id"], "reading_id": reading_id},
+        )
+        assert picked.status_code == 200, picked.text
+        assert picked.json()["rows"] == [{"lots": 1}]  # the pick ran and was kept
+
+        con = duckdb.connect(str(db))
+        con.execute("DELETE FROM lots WHERE sku = 'a'")
+        con.close()
+        assert _count_lots(db) == 0
+
+        again = _card()
+        assert_envelope_valid(again)
+        assert again["abstained"] is True, (again["badge"], again["rows"], again["text"])
+        assert again["badge"] == "ABSTAIN"
+        assert again["rows"] == [] and again["values"] == []
+        assert again.get("sql_used") is None
+        text = str(again["text"])
+        assert "lots.sku" in text and "Stored values of sku: b, c, d." in text, text
+        assert "pick_memory:remembered" in again["assumptions"]
+    finally:
+        _PENDING.clear()
+        _reset_reconfirm()
+        reset_ontology_data_store()
+
+
+def _count_lots(db: Path) -> int:
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        return int(con.execute(_A_LOTS).fetchone()[0])
+    finally:
+        con.close()
+
+
+def test_cte_repair_of_the_renamed_column_is_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The miss names shipments.carrier; the CTE calls it courier. The writer may change
+    that value; the CTE's own status exclusion stays protected."""
+    monkeypatch.setenv("DMS_INSIGHTS_CALL_CAP", "3")  # repair + second reading
+    fixed = CTE.replace("UPPER(s.courier) = 'DHL'", "s.courier = 'DHL MY'")
+    asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[CTE, fixed], door="loop")
+    truth = _count(asked.db, fixed)
+    assert truth > 0
+    env = asked.env
+    assert env["abstained"] is False, (env.get("text"), env.get("assumptions"))
+    assert env["badge"] == "L2_VALIDATED", env["badge"]
+    assert env["rows"] == [{"n": truth}]
+    assert str(truth) in str(env["text"]), env["text"]
+    assert asked.executed[-1] == fixed
+    assert CTE not in asked.executed

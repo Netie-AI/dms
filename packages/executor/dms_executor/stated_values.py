@@ -939,8 +939,9 @@ def repair_protected_sql(sql: str, reason: str, dialect: str | None = None) -> s
 
     The extract loop refuses a retry that drops a filter of the refused statement
     (``filter_dropped``). After this refusal the writer must change the named column's
-    value, so that column's string filters leave the protected statement; every other
-    filter stays protected. Any other reason, or SQL this cannot rebuild, is ``sql``.
+    value, so that column's string filters leave the protected statement, under any name
+    a CTE or derived table gives it; every other filter stays protected. Any other
+    reason, or SQL this cannot rebuild, is ``sql``.
     """
     head, _, body = str(reason or "").partition(":")
     if head != REASON_VALUE_NOT_FOUND:
@@ -949,10 +950,24 @@ def repair_protected_sql(sql: str, reason: str, dialect: str | None = None) -> s
     if named is None:
         return sql
     column = named.group("col").lower()
+    relation = named.group("rel").lower()
     read = dialect or SERVING_DIALECT
+
+    def _names_the_miss(col: exp.Column, scope: Scope) -> bool:
+        # A CTE or derived column renamed from the missed one (courier -> carrier)
+        # is the same filter: resolve it to its base column first.
+        based = _base_column(col, scope)
+        if based is None:
+            return col.name.lower() == column
+        table = based[0].name.lower()
+        return based[1].lower() == column and relation in (table, table.removeprefix(_LAKE_ALIAS))
+
     try:
         tree = sqlglot.parse_one(sql, read=read)
-        for select in list(tree.find_all(exp.Select)):
+        for scope in traverse_scope(tree):
+            select = scope.expression
+            if not isinstance(select, exp.Select):
+                continue
             for holder in (
                 select.args.get("where"),
                 select.args.get("having"),
@@ -966,7 +981,7 @@ def repair_protected_sql(sql: str, reason: str, dialect: str | None = None) -> s
                 kept = []
                 for part in parts:
                     shaped = _string_conjunct(part)
-                    if shaped is not None and shaped[1].name.lower() == column:
+                    if shaped is not None and _names_the_miss(shaped[1], scope):
                         continue
                     kept.append(part.copy())
                 if len(kept) == len(parts):
