@@ -1,3 +1,4 @@
+PREFLIGHT for HARNESS-BAKEOFF-01: PARTIAL. eval-heldout-vault is on file. No prior LangGraph bake-off.
 PREFLIGHT for GENERALITY-HARNESS-01: PARTIAL. r1-eval-01 and bench-matrix-01 are on file. No prior generality scoreboard.
 PREFLIGHT for this goal: MISS. No prior finding for ident_safe, CJK headers, or source_name.
 PREFLIGHT for ADJUST-SQL-VQ-01: HIT. DEF-VALIDATE-01 was on file. GRADE-AO-01 is on main `6bbc372e`.
@@ -7,6 +8,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-02 | harness-bakeoff | bakeoff, RCA, langgraph, one-by-one, stop-on-fail, frozen 60 | Per-question RCA on WRONG/abstain. Parallel dms / plain / langgraph on one OpenVault role. Stub CI. Live needs OPENVAULT_URL and OPENVAULT_API_KEY. Not PASS. | `2026-12-02_harness-bakeoff.md` |
 | 2026-12-02 | floor-cache-layout | NL-67a, cache_control, ephemeral, ai_floor, floor_cache, InsightsAskIn, ov_chat | Caller breakpoints on the last stable floor block. Question, date, attempts, examples after the mark. Insights has no parts field so messages are stripped; sell-profile and the direct floor post them through ov_chat. Bake-off not on main. Not PASS. | `2026-12-02_floor-cache-layout.md` |
 | 2026-12-02 | ux-empty-guide-01 | empty state, first step, Ontology, Amend, Audit, Runs, failed is not empty | Successful empty loads say what to do first and link a real route. A failed load is not that empty sentence. No ask-path change. Not PASS. | `2026-12-02_ux-empty-guide-01.md` |
 | 2026-12-02 | nl61-askback-choices | NL61, DMS_ASKBACK_CHOICES, offer_choices, unverified_join, output_columns, choice-progress | Flag default off, digit 1 only. On, an unchecked ask-back is one OpenVault offer_choices call (2-4 readings, connect, or define). A pick runs the stored plan and does not call the model. The three join gates stay gates; their codes are the earlier attempt. output_columns is a repair reason, not a strip. Stub 52 not remeasured. Armed 37-pack not remeasured here. Not PASS. | `2026-12-02_nl61-askback-choices.md` |

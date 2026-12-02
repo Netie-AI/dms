@@ -21,6 +21,7 @@ from typing import Any
 from evals.heldout.arms import PLAIN_ARMS
 from evals.heldout.cost import cost_run, split_cost
 from evals.heldout.gold import calculate_ex, execute_readonly, locate_db, schema_map
+from evals.heldout.rca import FAIL_LABELS, classify_stage, write_rca
 from evals.heldout.report import show_rate, wilson
 
 _CLAUSE = frozenset({"where", "group", "order", "limit", "having", "union", "intersect", "except"})
@@ -207,6 +208,9 @@ def _arm(
     items: Sequence[Mapping[str, Any]],
     db_root: Path,
     reply: Reply,
+    *,
+    stop_on_fail: bool = False,
+    rca_dir: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, float | None]]]:
     rows: list[dict[str, Any]] = []
     parts: list[tuple[str, float | None]] = []
@@ -218,6 +222,7 @@ def _arm(
         produced = payload.get("sql")
         sql = produced.strip() if isinstance(produced, str) else ""
         executed = None
+        err = ""
         if sql and decision not in {"refusal", "ask_back"}:
             try:
                 db_path = locate_db(db_root, str(item.get("db_id") or ""))
@@ -227,14 +232,43 @@ def _arm(
             if err:
                 executed = None
         label = grade_frozen(item, sql or None, decision, executed)
+        gold = [tuple(row) for row in item.get("rows") or []]
+        match = executed is not None and calculate_ex(list(executed), gold) == 1
+        stage = ""
+        if label in FAIL_LABELS:
+            stage = classify_stage(
+                {
+                    "schema": schema,
+                    "sql": sql,
+                    "exec_error": err or "",
+                    "repair_used": False,
+                    "rows_match": match,
+                },
+                label,
+            )
+            if rca_dir is not None:
+                write_rca(
+                    rca_dir,
+                    arm=arm,
+                    qid=str(item.get("id")),
+                    label=label,
+                    stage=stage,
+                    sql=sql,
+                    rows=executed,
+                    expected=item.get("rows") or [],
+                    exec_error=err or "",
+                )
         rows.append(
             {
                 "id": item.get("id"),
                 "arm": arm,
                 "label": label,
+                "stage": stage,
                 "cost": payload.get("est_cost_usd"),
             }
         )
+        if stop_on_fail and label in FAIL_LABELS:
+            break
     return rows, parts
 
 
@@ -242,11 +276,25 @@ def run_parallel(
     items: Sequence[Mapping[str, Any]],
     db_root: Path,
     reply: Reply,
+    *,
+    stop_on_fail: bool = False,
+    rca_dir: Path | None = None,
 ) -> dict[str, Any]:
     """One thread per plain arm. The scorer is the same for each."""
     found: dict[str, tuple[list[dict[str, Any]], list[tuple[str, float | None]]]] = {}
     with ThreadPoolExecutor(max_workers=len(PLAIN_ARMS)) as pool:
-        futures = {pool.submit(_arm, arm, items, db_root, reply): arm for arm in PLAIN_ARMS}
+        futures = {
+            pool.submit(
+                _arm,
+                arm,
+                items,
+                db_root,
+                reply,
+                stop_on_fail=stop_on_fail,
+                rca_dir=rca_dir,
+            ): arm
+            for arm in PLAIN_ARMS
+        }
         for future, arm in futures.items():
             found[arm] = future.result()
     arms: dict[str, Any] = {}
@@ -286,6 +334,9 @@ def score_stub(
     db_root: Path,
     stub_path: Path,
     dest: Path,
+    *,
+    stop_on_fail: bool = False,
+    one_by_one: bool = False,
 ) -> int:
     """Score a stub file. No network."""
     items = load_frozen(questions_path, questions_sha, reference_path, reference_sha, db_root)
@@ -298,7 +349,13 @@ def score_stub(
             raise FreezeError("stub_row")
         return row
 
-    report = run_parallel(items, db_root, reply)
+    report = run_parallel(
+        items,
+        db_root,
+        reply,
+        stop_on_fail=stop_on_fail,
+        rca_dir=dest if one_by_one else None,
+    )
     dest.mkdir(parents=True, exist_ok=True)
     (dest / "frozen.json").write_text(
         json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2),

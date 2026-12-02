@@ -180,6 +180,87 @@ def _frozen_case() -> int:
     return 0
 
 
+def _bakeoff_case() -> int:
+    """Stub harness bake-off. No network. WRONG stays WRONG."""
+    import urllib.request
+
+    from evals.heldout.arms import HARNESS_ARMS
+    from evals.heldout.bakeoff import (
+        build_shop,
+        missing_bakeoff_secrets,
+        render_bakeoff,
+        run_bakeoff,
+        stub_replies,
+    )
+    from evals.heldout.frozen import file_sha256, load_frozen
+    from evals.heldout.harness import stub_complete
+
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("paid call")
+
+    orig = urllib.request.urlopen
+    urllib.request.urlopen = _boom  # type: ignore[method-assign]
+    try:
+        try:
+            import langgraph  # noqa: F401
+        except ImportError:
+            return _fail("langgraph pin")
+        planted = "ov_should_not_appear"
+        names = missing_bakeoff_secrets({"OPENVAULT_API_KEY": planted})
+        if "OPENVAULT_URL" not in names or planted in " ".join(names):
+            return _fail("bakeoff secrets")
+        with tempfile.TemporaryDirectory(prefix="heldout-bakeoff-") as tmp:
+            root = Path(tmp)
+            paths = build_shop(root, 5)
+            items = load_frozen(
+                paths["questions"],
+                file_sha256(paths["questions"]),
+                paths["reference"],
+                file_sha256(paths["reference"]),
+                paths["db_root"],
+            )
+            canned = stub_replies(items, plant_wrong="q01")
+            completes = {arm: stub_complete(canned, arm) for arm in HARNESS_ARMS}
+            dest = root / "out"
+            dest.mkdir()
+            report = run_bakeoff(
+                items,
+                paths["db_root"],
+                completes,
+                role="claude",
+                stop_on_fail=False,
+                rca_dir=dest,
+            )
+            stats = report["arms"]["plain"]
+            if stats["wrong"] != 1 or stats["counted_correct"] != 4:
+                return _fail("bakeoff wrong")
+            if stats["counted_correct"] + stats["wrong"] + stats["abstain"] != stats["n"]:
+                return _fail("bakeoff roundup")
+            if not (dest / "rca" / "plain" / "q01.md").is_file():
+                return _fail("rca md")
+            jsonl = (dest / "rca.jsonl").read_text(encoding="utf-8")
+            if "q01" not in jsonl or planted in jsonl:
+                return _fail("rca jsonl")
+            text = render_bakeoff(report)
+            if "plain" not in text or "langgraph" not in text or "dms" not in text:
+                return _fail("table")
+            if "q01" not in text:
+                return _fail("diff")
+            stopped = run_bakeoff(
+                items,
+                paths["db_root"],
+                {arm: stub_complete(canned, arm) for arm in HARNESS_ARMS},
+                role="claude",
+                stop_on_fail=True,
+                rca_dir=root / "stop",
+            )
+            if stopped["arms"]["dms"]["n"] != 1:
+                return _fail("stop-on-fail")
+    finally:
+        urllib.request.urlopen = orig  # type: ignore[method-assign]
+    return 0
+
+
 def self_check() -> int:
     off = (
         enabled({})
@@ -408,6 +489,8 @@ def self_check() -> int:
             return _fail("tie")
 
     if _frozen_case() != 0:
+        return 1
+    if _bakeoff_case() != 0:
         return 1
     probe = Path(tempfile.mkdtemp(prefix="heldout-probe-")) / "apps" / "api" / "probe.py"
     probe.parent.mkdir(parents=True)
