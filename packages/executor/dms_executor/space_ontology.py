@@ -775,8 +775,14 @@ _Node = tuple[int, str]
 
 
 def _sources(scope: Scope) -> dict[str, Any]:
-    """Scope sources by lower-cased alias (DuckDB binds aliases case-insensitively)."""
-    return {str(k).lower(): v for k, v in scope.sources.items()}
+    """FROM and JOIN sources by lower-cased alias.
+
+    ``scope.sources`` also lists every CTE visible here, used or not. A join
+    check that walked those would treat an unused CTE as a second row source.
+    ``selected_sources`` is the FROM and JOIN list. A constant row has none.
+    """
+    selected = scope.selected_sources
+    return {str(name).lower(): pair[1] for name, pair in selected.items()}
 
 
 def _chain(scope: Scope) -> list[Scope]:
@@ -786,6 +792,55 @@ def _chain(scope: Scope) -> list[Scope]:
         out.append(cur)
         cur = cur.parent
     return out
+
+
+def _under_with(node: exp.Expression, stop: exp.Expression) -> bool:
+    """True when ``node`` sits in a WITH of ``stop``, not in ``stop`` itself."""
+    parent = node.parent
+    while parent is not None and parent is not stop:
+        if isinstance(parent, (exp.With, exp.CTE)):
+            return True
+        parent = parent.parent
+    return False
+
+
+def _find_outside_with(select: exp.Select, kind: type[exp.Expression]) -> bool:
+    """True when ``kind`` occurs in this SELECT, ignoring its CTE bodies."""
+    return any(not _under_with(node, select) for node in select.find_all(kind))
+
+
+def _scope_depth(scope: Scope) -> int:
+    depth = 0
+    cur: Scope | None = scope
+    while cur is not None and cur.parent is not None:
+        cur = cur.parent
+        depth += 1
+    return depth
+
+
+def _join_scope(scope: Scope) -> bool:
+    """A SELECT whose own FROM is checked, not a WHERE or scalar subquery.
+
+    CTE bodies, set-operation branches, and the root SELECT are each a scope.
+    A derived table in FROM stays on ``_derived_shape``. EXISTS, IN and a
+    scalar subquery stay inside the SELECT that contains them.
+    """
+    expr = scope.expression
+    if not isinstance(expr, exp.Select):
+        return False
+    parent = expr.parent
+    while isinstance(parent, exp.Paren):
+        parent = parent.parent
+    if parent is None or isinstance(parent, (exp.CTE, exp.SetOperation)):
+        return True
+    if isinstance(parent, exp.Subquery):
+        host = parent.parent
+        while isinstance(host, exp.Paren):
+            host = host.parent
+        # A derived table in FROM stays on ``_derived_shape``. Only a CTE body
+        # or a set-operation branch wrapped in a subquery is its own scope.
+        return isinstance(host, (exp.CTE, exp.SetOperation))
+    return False
 
 
 def _local(node: exp.Expression, scope: Scope) -> bool:
@@ -1149,17 +1204,59 @@ class _Derived:
     ``grouped``: ``SELECT k..., AGG(...) FROM t GROUP BY k...``. One row per ``k``.
     """
 
-    def __init__(self, kind: str, base: str, outputs: set[str], keys: dict[str, str]) -> None:
+    def __init__(
+        self,
+        kind: str,
+        base: str,
+        outputs: set[str],
+        keys: dict[str, str],
+        *,
+        open_outputs: bool = False,
+    ) -> None:
         self.kind = kind
         self.base = base
         self.outputs = outputs
         self.keys = keys
+        # A star whose columns could not be listed. ``node`` still resolves
+        # through ``_real``; an unknown name does not pass a link by itself.
+        self.open_outputs = open_outputs
 
     @property
     def label(self) -> str:
         if self.kind == "whole":
             return self.base
         return f"{self.base} grouped by {', '.join(sorted(set(self.keys.values())))}"
+
+
+class _Fact:
+    """What one checked scope exposes to the query that reads it.
+
+    ``joined`` is a join or a set operation ``_derived_shape`` cannot see
+    through. ``repeated`` are output names that still occur once per child
+    row. ``outputs`` is None when a star could not be expanded.
+    """
+
+    def __init__(
+        self,
+        joined: bool,
+        repeated: set[str],
+        outputs: set[str] | None,
+        grain: str,
+    ) -> None:
+        self.joined = joined
+        self.repeated = repeated
+        self.outputs = outputs
+        self.grain = grain
+
+    def as_derived(self) -> _Derived:
+        names = set(self.outputs or ())
+        return _Derived(
+            "whole",
+            self.grain or "checked",
+            names,
+            {},
+            open_outputs=self.outputs is None,
+        )
 
 
 def _only(node: exp.Expression, allowed: tuple[type, ...]) -> bool:
@@ -1254,14 +1351,19 @@ class _JoinRule:
     and asks back. A join does not take the shortcut. A CTE joined to itself,
     a second multi-row FROM item, a CTE that names itself, or a scalar total
     multiplied by ``COUNT(*)`` takes the same checks as any other join. SQL
-    reading two or more base tables must be ONE flat SELECT over base tables:
+    that reads two or more base tables is checked per sqlglot scope. Each CTE
+    body and each branch of a set operation takes these same checks. A scope
+    that passed is one source to the query outside it. A parent column that
+    still repeats is a fan trap when an outer aggregate reads it. A filter in
+    a LEFT JOIN ON asks back with the SQL (``left_join_reconfirm``).
 
-    * no set operation, no CTE, no subquery outside the top-level WHERE
-      conjuncts; a derived table in FROM only as one of two shapes over ONE
-      base table with no filter, join, DISTINCT, LIMIT or sample inside:
+    * no subquery outside the top-level WHERE conjuncts of the scope being
+      checked. A derived table in FROM is one of two shapes over ONE base
+      table with no filter, join, DISTINCT, LIMIT or sample inside:
       ``SELECT *[, per-row extras]`` (read as that table), or ``SELECT k...,
       AGG(...) GROUP BY k...`` (one row per ``k``: joined on exactly ``k`` it
-      is a parent with no declared link; joined otherwise it needs one);
+      is a parent with no declared link; joined otherwise it needs one).
+      A scope these checks already passed is one source instead;
     * joins are inner, or LEFT onto the parent of a link; nothing else;
     * every top-level ON/WHERE conjunct relating two tables is a plain column
       equality, and the equalities between two tables spell exactly one
@@ -1297,6 +1399,8 @@ class _JoinRule:
         self.columns_of = columns_of
         self.scope_of = {id(s.expression): s for s in scopes}
         self.scopes = scopes
+        #: A scope that already passed, so an outer query can read it as one source.
+        self.facts: dict[int, _Fact] = {}
         self.by_pair: dict[frozenset[str], list[tuple[str, Any]]] = {}
         #: The top-level FROM items that are derived tables, by alias.
         self.derived: dict[str, _Derived] = {}
@@ -1343,7 +1447,7 @@ class _JoinRule:
         shape = self.shape((id(sc), alias))
         if shape is None:
             return self.col(c, scope)[0]
-        if c.name.lower() not in shape.outputs:
+        if not shape.open_outputs and c.name.lower() not in shape.outputs:
             raise _Refuse("column_unresolved")
         return id(sc), alias
 
@@ -1479,23 +1583,38 @@ class _JoinRule:
         # A scalar reread and a one-row constant are not joins.
         if len(tables) <= 1 and _one_base_read(root_expr):
             return
-        # UNION ALL SELECT 0 changes the rows and can be wrong. Show the SQL.
-        if len(tables) <= 1 and _rowset_reconfirm(root_expr):
+        # A set operation on one base table changes the row set. Show the SQL.
+        # The same table named in each branch is still one base table.
+        if _rowset_reconfirm(root_expr):
             raise _Refuse("rowset_reconfirm")
-        if not isinstance(root_expr, exp.Select) or root_expr.find(*_SET_OPS):
+        # Inner scopes first, so a CTE or a set-operation branch is judged
+        # before the query that reads it. A statement with no SELECT (DELETE)
+        # still refuses.
+        scopes = [scope for scope in self.scopes if _join_scope(scope)]
+        if not scopes:
             raise _Refuse("set_operation")
-        if root_expr.find(exp.With):
-            raise _Refuse("cte_over_join")
-        root = self.scope_of.get(id(root_expr))
-        if root is None:
-            raise _Refuse("scope")
+        for scope in sorted(scopes, key=_scope_depth, reverse=True):
+            self._check_select(scope)
+            self._note_completed_sets()
+        self._refuse_unjoined_union(root_expr)
+
+    def _check_select(self, root: Scope) -> None:
+        root_expr = root.expression
+        if not isinstance(root_expr, exp.Select):
+            raise _Refuse("set_operation")
+        self.derived = {}
         own = _sources(root)
         self.root_id = rid = id(root)
+        # A constant row (SELECT 0, a UNION branch with no FROM) is not a join.
+        if not own:
+            self._reject_stray_subqueries(root_expr, [])
+            self._remember(root, root_expr, own, set())
+            return
         for alias, src in own.items():
             if not isinstance(src, exp.Table):
                 if not isinstance(src, Scope):
                     raise _Refuse("derived_table_over_join")
-                self.derived[alias] = _derived_shape(src, self.columns_of)
+                self.derived[alias] = self._checked_source(src)
         order = {a: i for i, a in enumerate(own)}
 
         left_joined: set[str] = set()
@@ -1514,14 +1633,15 @@ class _JoinRule:
             on = _conjuncts(join.args.get("on"))
             if side == "LEFT":
                 # A filter in a LEFT JOIN's ON keeps every left row and only
-                # blanks the right side: it filters nothing (round 3).
+                # blanks the right side. Show the SQL and ask back. Do not
+                # serve it, and do not dead-end as a bare refusal.
                 for c in on:
                     if not (
                         isinstance(c, exp.EQ)
                         and isinstance(c.this, exp.Column)
                         and isinstance(c.expression, exp.Column)
                     ):
-                        raise _Refuse("left_join_filter")
+                        raise _Refuse("left_join_reconfirm")
             conj.extend(on)
         where = root_expr.args.get("where")
         where_conj = _conjuncts(where.this if where is not None else None)
@@ -1552,14 +1672,7 @@ class _JoinRule:
             accepted.add(id(c))
 
         # No subquery anywhere else (SELECT list, FILTER, HAVING, QUALIFY, ORDER BY).
-        allowed_ids = {id(s) for s in allowed_subs}
-        for q in root_expr.find_all(exp.Select):
-            if q is root_expr:
-                continue
-            if id(q) not in allowed_ids and not any(
-                p is not None and id(p) in allowed_ids for p in _ancestors(q)
-            ):
-                raise _Refuse("subquery_shape")
+        self._reject_stray_subqueries(root_expr, allowed_subs)
 
         # No other predicate relates two tables.
         outputs = {str(p.alias).lower() for p in root_expr.expressions if isinstance(p, exp.Alias)}
@@ -1613,7 +1726,244 @@ class _JoinRule:
         if len({find(n) for n in mine}) != 1:
             named = sorted({self.label(n, root) for n in mine})
             raise _Refuse(f"cross_product ({', '.join(named)} not joined by a verified link)")
-        self._fan_trap(root_expr, root, set(parent_of_child))
+        parents = set(parent_of_child)
+        self._fan_trap(root_expr, root, parents)
+        self._carried_fan(root_expr, root, own)
+        self._remember(root, root_expr, own, parents)
+
+    def _checked_source(self, src: Scope) -> _Derived:
+        """``_derived_shape``, or one already-checked join or set operation."""
+        try:
+            return _derived_shape(src, self.columns_of)
+        except _Refuse as why:
+            if str(why) != "derived_table_over_join":
+                raise
+            fact = self.facts.get(id(src))
+            # A filter or a sample inside a one-table derived table still
+            # refuses. Only a scope that passed with a join or a set operation
+            # is one source.
+            if fact is None or not fact.joined:
+                raise
+            return fact.as_derived()
+
+    def _reject_stray_subqueries(
+        self, select: exp.Select, allowed: list[exp.Expression]
+    ) -> None:
+        """No subquery in the SELECT list, FILTER, HAVING, QUALIFY or ORDER BY.
+
+        A CTE body is its own scope. A derived table and a WHERE subquery are
+        allowed when this SELECT already accepted them.
+        """
+        allowed_ids = {id(item) for item in allowed}
+        for query in select.find_all(exp.Select):
+            if query is select or _under_with(query, select):
+                continue
+            if id(query) in allowed_ids or any(
+                parent is not None and id(parent) in allowed_ids for parent in _ancestors(query)
+            ):
+                continue
+            raise _Refuse("subquery_shape")
+
+    def _note_completed_sets(self) -> None:
+        """A set operation whose branches have all passed is one joined source.
+
+        ponytail: overlapping UNION ALL branches are not a detected fan-out.
+        Upgrade: prove the branches disjoint on the grain key, still structural.
+        """
+        sets = [scope for scope in self.scopes if isinstance(scope.expression, exp.SetOperation)]
+        for scope in sorted(sets, key=_scope_depth, reverse=True):
+            if id(scope) in self.facts:
+                continue
+            branches = list(scope.union_scopes)
+            if not branches or any(id(branch) not in self.facts for branch in branches):
+                continue
+            repeated: set[str] = set()
+            outputs: set[str] | None = None
+            grain = ""
+            for branch in branches:
+                fact = self.facts[id(branch)]
+                repeated |= fact.repeated
+                if outputs is None:
+                    outputs = None if fact.outputs is None else set(fact.outputs)
+                if not grain and fact.grain:
+                    grain = fact.grain
+            self.facts[id(scope)] = _Fact(True, repeated, outputs, grain)
+
+    def _refuse_unjoined_union(self, root_expr: exp.Expression) -> None:
+        """A UNION of two tables that were never joined is still two tables.
+
+        Each branch of a verified join may pass on its own. Branches that are
+        each one base table, and not the same table, have no verified link.
+        """
+        if root_expr.find(*_SET_OPS) is None:
+            return
+        bases: set[str] = set()
+        bare = False
+        for scope in self.scopes:
+            if not isinstance(scope.expression, exp.Select):
+                continue
+            if scope.expression.parent is None or not isinstance(
+                scope.expression.parent, exp.SetOperation
+            ):
+                continue
+            fact = self.facts.get(id(scope))
+            if fact is None or not fact.joined:
+                bare = True
+            for src in _sources(scope).values():
+                if isinstance(src, exp.Table):
+                    label = _source_label(src)
+                    if label:
+                        bases.add(label)
+        if bare and len(bases) > 1:
+            named = ", ".join(sorted(bases))
+            raise _Refuse(f"cross_product ({named} not joined by a verified link)")
+
+    def _remember(
+        self,
+        scope: Scope,
+        select: exp.Select,
+        own: dict[str, Any],
+        parents: set[_Node],
+    ) -> None:
+        outputs = self._output_names(select, scope)
+        grain = ""
+        mine = {(id(scope), alias) for alias in own}
+        grain_nodes = [node for node in mine if node not in parents]
+        if len(grain_nodes) == 1:
+            grain = self.label(grain_nodes[0], scope)
+        repeated: set[str] = set()
+        # DISTINCT does not drop the fan. ``SELECT DISTINCT sku, qty, txn_type``
+        # still repeats qty once per txn_type, and an outer SUM of qty is wrong.
+        # GROUP BY was already policed by the fan trap in this scope.
+        if not (
+            select.args.get("group")
+            or _find_outside_with(select, exp.AggFunc)
+            or _find_outside_with(select, exp.Window)
+        ):
+            repeated = self._repeated_outputs(select, scope, own, parents)
+        joined = bool(parents)
+        self.facts[id(scope)] = _Fact(joined, repeated, outputs, grain)
+
+    def _output_names(self, select: exp.Select, scope: Scope) -> set[str] | None:
+        names: set[str] = set()
+        for proj in select.expressions:
+            if isinstance(proj, exp.Star):
+                expanded = self._star_columns(scope)
+                if expanded is None:
+                    return None
+                names |= expanded
+                continue
+            names.add(str(proj.alias_or_name).lower())
+        return names
+
+    def _star_columns(self, scope: Scope) -> set[str] | None:
+        names: set[str] = set()
+        for src in _sources(scope).values():
+            if isinstance(src, exp.Table):
+                label = _source_label(src)
+                cols = self.columns_of.get(label) if label else None
+                if cols is None:
+                    return None
+                names |= set(cols)
+                continue
+            if isinstance(src, Scope):
+                fact = self.facts.get(id(src))
+                if fact is None or fact.outputs is None:
+                    return None
+                names |= set(fact.outputs)
+                continue
+            return None
+        return names
+
+    def _repeated_outputs(
+        self,
+        select: exp.Select,
+        scope: Scope,
+        own: dict[str, Any],
+        parents: set[_Node],
+    ) -> set[str]:
+        """Output names that occur once per child row after this scope's joins."""
+        repeated: set[str] = set()
+        parent_aliases = {node[1] for node in parents if node[0] == id(scope)}
+        for proj in select.expressions:
+            if isinstance(proj, exp.Star):
+                for alias, src in own.items():
+                    if alias in parent_aliases and isinstance(src, exp.Table):
+                        label = _source_label(src)
+                        cols = self.columns_of.get(label) if label else None
+                        if cols:
+                            repeated |= set(cols)
+                    elif isinstance(src, Scope):
+                        fact = self.facts.get(id(src))
+                        if fact is not None:
+                            repeated |= set(fact.repeated)
+                continue
+            inner = _unwrap(proj)
+            if not isinstance(inner, exp.Column):
+                continue
+            try:
+                node = self.node(inner, scope)
+            except _Refuse:
+                continue
+            name = str(proj.alias_or_name).lower()
+            if node in parents:
+                repeated.add(name)
+                continue
+            src = own.get(node[1])
+            fact = self.facts.get(id(src)) if isinstance(src, Scope) else None
+            if fact is not None and inner.name.lower() in fact.repeated:
+                repeated.add(name)
+        return repeated
+
+    def _is_repeated(self, col: exp.Column, scope: Scope, own: dict[str, Any]) -> bool:
+        try:
+            owner, alias = _owner(col, scope, self.columns_of)
+        except _Refuse:
+            return False
+        if owner is not scope:
+            return False
+        src = own.get(alias)
+        fact = self.facts.get(id(src)) if isinstance(src, Scope) else None
+        return fact is not None and col.name.lower() in fact.repeated
+
+    def _carried_fan(self, select: exp.Select, scope: Scope, own: dict[str, Any]) -> None:
+        """An outer aggregate of a column a checked scope still repeats is a fan trap."""
+        if not any(
+            isinstance(src, Scope)
+            and (fact := self.facts.get(id(src))) is not None
+            and fact.repeated
+            for src in own.values()
+        ):
+            return
+        grouped = bool(
+            select.args.get("group")
+            or select.args.get("distinct")
+            or _find_outside_with(select, exp.AggFunc)
+            or _find_outside_with(select, exp.Window)
+        )
+        if not grouped:
+            projected: list[exp.Column] = []
+            for proj in select.expressions:
+                if isinstance(proj, exp.Star):
+                    projected = []
+                    break
+                projected.extend(col for col in proj.find_all(exp.Column) if _local(col, scope))
+            if projected and all(self._is_repeated(col, scope, own) for col in projected):
+                names = ", ".join(sorted({col.name.lower() for col in projected}))
+                raise _Refuse(f"parent_rows_repeat ({names})")
+        for col in select.find_all(exp.Column):
+            if not _local(col, scope) or not self._is_repeated(col, scope, own):
+                continue
+            try:
+                _owner_scope, alias = _owner(col, scope, self.columns_of)
+            except _Refuse:
+                continue
+            if self._safe_position(col, select, scope, (id(scope), alias)):
+                continue
+            raise _Refuse(
+                f"fan_trap ({col.name.lower()} repeats across the join; aggregate it "
+                "before joining, or count its key with COUNT(DISTINCT key))"
+            )
 
     def _node_or_alias(self, c: exp.Column, root: Scope, outputs: set[str]) -> _Node | None:
         """A column's table, or None for a bare output alias (``HAVING n > 1``).
@@ -1676,8 +2026,8 @@ class _JoinRule:
         if not (
             select.args.get("group")
             or select.args.get("distinct")
-            or select.find(exp.AggFunc)
-            or select.find(exp.Window)
+            or _find_outside_with(select, exp.AggFunc)
+            or _find_outside_with(select, exp.Window)
         ):
             projected = {
                 self._node_or_alias(c, root, outputs)
