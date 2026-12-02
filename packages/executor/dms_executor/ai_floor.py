@@ -730,7 +730,7 @@ def run_floor(
     started = time.perf_counter()
     spoken = dialect or SERVING_DIALECT
 
-    def _gate(statement: str) -> str | None:
+    def _vet_sql(statement: str) -> str | None:
         """The generative path's SQL checks, then TOTAL-GUARD-01 (F-TBD-104).
 
         A statement that can read one input value twice into an aggregate is a
@@ -797,7 +797,7 @@ def run_floor(
     if action == "run" and remembered:
         # One confirmed intent for this exact question: re-run it live. The
         # stored SQL is gated again; stored rows do not exist.
-        why = _gate(remembered)
+        why = _vet_sql(remembered)
         rerun: Any = None
         if not why:
             note_stage("run", "started")
@@ -870,7 +870,7 @@ def run_floor(
                 _vote_context(schema, ontology, examples),
                 compute=compute,
                 submit=submit,
-                validate=_gate,
+                validate=_vet_sql,
                 rows_of=rows_from_submit_result,
                 dialect=spoken,
                 grantable=set(grantable),
@@ -1012,7 +1012,7 @@ def run_floor(
             if capped:
                 sql = capped
         tick = time.perf_counter()
-        why = _gate(sql)
+        why = _vet_sql(sql)
         _lap("check", tick)
         if why:
             note_stage("check", "failed")
