@@ -297,9 +297,13 @@ UNLINKED_BADGE = "L2_ANOMALOUS"
 
 
 class _JoinCheck:
-    """Rule 16 for one floor ask. ``unlinked`` holds the joins served unchecked."""
+    """Rule 16 for one floor ask.
 
-    def __init__(self, reason: Callable[[str], str | None], unlinked: set[str]) -> None:
+    ``unlinked`` maps each join served on a Space with no declared links (its
+    measured keys passed JOIN-PROBE-01) to the probe's milliseconds.
+    """
+
+    def __init__(self, reason: Callable[[str], str | None], unlinked: dict[str, int]) -> None:
         self._reason = reason
         self.unlinked = unlinked
 
@@ -307,11 +311,13 @@ class _JoinCheck:
         return self._reason(statement)
 
 
-def _cap_unlinked(env: dict[str, Any], sql: str | None, unlinked: set[str]) -> dict[str, Any]:
+def _cap_unlinked(env: dict[str, Any], sql: str | None, unlinked: dict[str, int]) -> dict[str, Any]:
     """A served join on a Space with no declared links: amber badge, receipt, one line.
 
     F-TBD-104 check 4, Main's option A: the floor keeps serving it (q04 and the
-    wide Spaces need joins), never under a confident badge.
+    wide Spaces need joins), never under a confident badge. Only a join whose
+    measured keys passed JOIN-PROBE-01 gets here; the receipt says so
+    (``join_probe=passed`` and its milliseconds).
     """
     if not sql or sql not in unlinked or env.get("abstained") is True:
         return env
@@ -323,11 +329,28 @@ def _cap_unlinked(env: dict[str, Any], sql: str | None, unlinked: set[str]) -> d
     floor = env.get("ai_floor")
     if isinstance(floor, dict):
         floor["join_rule"] = "unlinked"
+        floor["join_probe"] = "passed"
+        floor["join_probe_ms"] = unlinked[sql]
     assumptions = [str(item) for item in (env.get("assumptions") or [])]
     assumptions.append("ai_floor: join_rule=unlinked")
+    assumptions.append("ai_floor: join_probe=passed")
     env["assumptions"] = assumptions
     assert_envelope_valid(env)
     return env
+
+
+_CAP_WRAP = re.compile(r"\ASELECT \* FROM \((?P<inner>.*)\) AS _dms_bounded LIMIT \d+\Z", re.S)
+
+
+def _uncapped(statement: str) -> str:
+    """The model's statement inside the floor's own row cap (``big_schema.prepare_sql``).
+
+    The cap is ``SELECT * FROM (<sql>) AS _dms_bounded LIMIT n``: it changes no join,
+    so rule 16 reads the statement it wraps. Read as written, the wrapper is a
+    derived table over a join and every capped join would refuse.
+    """
+    m = _CAP_WRAP.match(statement.strip())
+    return m.group("inner") if m else statement
 
 
 def _join_rule(
@@ -347,13 +370,17 @@ def _join_rule(
 
     A customer Space with no stored ontology has no link to check a join
     against. On the generative path that refuses (``unverified_join:no_ontology``).
-    On the floor (Main, option A) the join is served, recorded in ``unlinked``
-    and capped by ``_cap_unlinked``: amber badge, ``join_rule=unlinked``, one
-    visible line. Fan-trap detection from the lake's keys is PRD intake.
+    On the floor (Main, option A) the join is measured first (JOIN-PROBE-01,
+    F-TBD-114): ``join_probe_reason`` builds a per-statement ontology from the
+    lake's keys and runs the same rule. A refusal (fan trap, chasm trap, no
+    unique side, orphan keys, an unanalysable shape) goes back to the writer
+    like any other. A pass is served, recorded in ``unlinked`` and capped by
+    ``_cap_unlinked``: amber badge, ``join_rule=unlinked``, one visible line.
     """
     from dms_executor.demo_grants import is_demo_space
     from dms_executor.demo_warehouse import connect_serving
     from dms_executor.generative_ask import join_check_unavailable, no_ontology_join_reason
+    from dms_executor.join_probe import join_probe_reason, last_probe_ms
     from dms_executor.ontology import Ontology
     from dms_executor.space_ontology import (
         load_space_ontology,
@@ -362,7 +389,7 @@ def _join_rule(
     )
 
     loaded: dict[str, Any] = {}
-    unlinked: set[str] = set()
+    unlinked: dict[str, int] = {}
 
     def _space() -> Any:
         if not space_id or is_demo_space(space_id):
@@ -379,7 +406,8 @@ def _join_rule(
             con.close()
         return onto, violations, relation_columns(onto, warehouse, sorted(grantable))
 
-    def _reason(statement: str) -> str | None:
+    def _reason(capped: str) -> str | None:
+        statement = _uncapped(capped)
         if "space" not in loaded:
             try:
                 loaded["space"] = _space()
@@ -389,14 +417,19 @@ def _join_rule(
         if isinstance(space, Exception):
             return join_check_unavailable(space)
         if space is None and space_id and not is_demo_space(space_id):
-            # No stored ontology: zero declared links. A join is served capped.
+            # No stored ontology: zero declared links. A join is measured
+            # (JOIN-PROBE-01); one that passes is served capped.
             try:
                 empty = Ontology()
                 cols = relation_columns(empty, warehouse, sorted(grantable))
-                if unverified_join_reason(statement, empty, [], columns_of=cols):
-                    unlinked.add(statement)
+                if not unverified_join_reason(statement, empty, [], columns_of=cols):
+                    return None  # nothing joined
+                why = join_probe_reason(statement, warehouse, columns_of=cols, dialect=dialect)
             except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
                 return join_check_unavailable(exc)
+            if why:
+                return why
+            unlinked[capped] = last_probe_ms() or 0
             return None
         if space is None:
             return no_ontology_join_reason(
