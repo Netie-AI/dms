@@ -124,41 +124,41 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-03 00:01 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-03 01:00 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `a6d8e06c` feat(executor): AI floor gives an ungranted statement one named retry (F-TBD-104 N3) (#866)
+main: `694fe781` fix(executor): a string filter that matches no row is not served as a confident 0 (F-TBD-110) (#884)
 
 open PRs: 52 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #890 | y | `f1bd205d` | - | 8 ok, 5 running | feat(executor): the floor measures a join's keys on a Space with no declared lin |
-| #889 | n | `424aae62` | - | 16 ok, 2 running | Add the AI work-replication proposal and research notes |
+| #891 | y | `a9291149` | - | 8 ok, 10 running | fix(executor): agreeing readings and a remembered pick probe the filter value (F |
+| #890 | y | `0c7eb99c` | - | 18 ok, 1 running | feat(executor): the floor measures a join's keys on a Space with no declared lin |
+| #889 | n | `424aae62` | - | 19 ok | Add the AI work-replication proposal and research notes |
 | #888 | y | `7b4815ee` | - | 19 ok | feat(ui): Studio live explain steps and How I got here (EXPL-09) |
 | #887 | y | `afa77a5e` | - | 19 ok | feat(core): replay provider so the agent can play the model |
 | #886 | y | `81116748` | - | 1 ok | EXPL-01/05/02: explain block on every answer and abstain (`DMS_EXPLAIN`) |
-| #885 | y | `da4dfb53` | - | 6 ok, 7 running | feat(executor): AI floor runs rule 16; an unlinked join is served amber, never g |
-| #884 | n | `7915935c` | - | 15 ok, 3 running | fix(executor): a string filter that matches no row is not served as a confident  |
+| #885 | y | `5ce18078` | - | 7 ok, 11 running | feat(executor): AI floor runs rule 16; an unlinked join is served amber, never g |
 | #883 | n | `41b07bb8` | - | 19 ok | Add the FDE AI wave workbook and generic scaffolding |
 | #882 | n | `7a842a9a` | - | 19 ok | docs: strike P-DMS-27 and record parking-lot locks |
 | #881 | y | `1423c7d0` | - | 19 ok | fix(executor): refuse unmarked operator DuckDB in ensure_demo_warehouse (SCALE-1 |
 | #880 | n | `d3377ca5` | - | 19 ok | docs: branch and issue maintenance snapshot 2026-12-02 |
 | #877 | y | `24530601` | - | 23 ok | fix(bronze): one file name in two Spaces keeps two tables (BRONZE-SPACE-NAME-01) |
-| #873 | n | `b5aef1f4` | - | 10 ok, 8 running | feat(executor): AI floor refuses SQL that leaves a stated qualifier open (F-TBD- |
+| #873 | n | `b5aef1f4` | - | 19 ok | feat(executor): AI floor refuses SQL that leaves a stated qualifier open (F-TBD- |
 | #872 | y | `86ac8ff1` | tier:full | 17 ok, 1 FAIL | feat(studio): steward approval screen (ONBOARD-WIZARD-01 slice) |
 | #871 | y | `9da02cdd` | tier:full | 18 ok, 1 FAIL | fix(ui): Create opens a panel; Spaces drops Mock wording (STUDIO-UI-03) |
 | #870 | y | `39794ce3` | tier:full | 19 ok | fix(ui): Studio tree, radios, and pager meet 32px (STUDIO-UI-02) |
 | #869 | y | `8877bf58` | tier:full | 19 ok | fix(ui): collapsed rail uses icons and names, not letters (STUDIO-UI-01) |
 | #868 | y | `eed01a6f` | tier:full | 18 ok, 1 FAIL | fix(ui): skip 404 feature probes until GET /v1/features says on (STUDIO-UI-04) |
-| #867 | y | `11b4d608` | - | 14 ok, 4 running | feat(ui): figure-to-rows, refusal evidence, and a compact path (LANE 11) |
+| #867 | y | `11b4d608` | - | 19 ok | feat(ui): figure-to-rows, refusal evidence, and a compact path (LANE 11) |
 | #864 | y | `43bc48d0` | tier:full | 18 ok | fix(executor): demo seed marker in reserved schema dms_internal (follow-up #808) |
 | #863 | y | `90987f3c` | tier:full | 18 ok | test(ask): C7 mapping must-fail without AskResponse or E9-03 (follow-up #823) |
 | #862 | y | `db9a2a2b` | tier:full | 23 ok | fix(flags): leftover strip readers use env_flag_on (follow-up #815) |
 | #860 | y | `1b2e66f3` | tier:full | 19 ok | feat(eval): add official DeepSeek Harness as bake-off dsh arm (rebase of #839) |
 | #859 | y | `99570ca9` | tier:fast | 19 ok | docs: park stale PRs and refresh the two-week FDE playbook statuses |
-| #858 | y | `aaba0b7a` | tier:full | 14 ok, 4 running | feat(ui): proof panel behind DMS_PROOF_PANEL |
+| #858 | y | `aaba0b7a` | tier:full | 19 ok | feat(ui): proof panel behind DMS_PROOF_PANEL |
 | #857 | y | `72373e7d` | tier:full | 19 ok | Harness bake-off: Wilson ranges, --max-wrong abort, per-question RCA (rebase of  |
 | #856 | y | `7341397d` | tier:full | 19 ok | UX-CREATE-PREMIUM-01: Cursor v1 Create, live progress, premium Studio preview (r |
 | #855 | y | `074b0b02` | tier:full | 17 ok, 2 FAIL | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 (rebase of #825) |
@@ -171,7 +171,7 @@ open PRs: 52 (cap 60)
 | #834 | y | `860f8ca7` | - | 15 ok | Harness bake-off: Wilson ranges, --max-wrong abort, per-question RCA |
 | #833 | y | `9ca2c934` | - | no checks | UX-CREATE-PREMIUM-01: Cursor v1 Create, live progress, premium Studio preview |
 | #827 | y | `e63a41b3` | - | 19 ok | feat(ui): first-run tour for Chat, Library, Trust, and Create |
-| #826 | y | `29785898` | - | 21 ok, 1 FAIL, 1 running | Publish dms-api and dms-ui images and pin Postgres 18 |
+| #826 | y | `821c7043` | - | 26 ok | Publish dms-api and dms-ui images and pin Postgres 18 |
 | #825 | y | `454c426f` | - | no checks | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 |
 | #821 | y | `d80e4f81` | - | no checks | Held-out vault: OpenVault arms scored on gold the runtime cannot import |
 | #819 | y | `5a04ed77` | - | 15 ok | AUD-02/AUD-03: eval leak gate and result provenance |
@@ -182,7 +182,7 @@ open PRs: 52 (cap 60)
 | #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
 | #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #739 | n | `c1a21ec3` | tier:fast | 19 ok | handoff: state refresh |
+| #739 | n | `0d1a4df2` | tier:fast | 19 ok | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
