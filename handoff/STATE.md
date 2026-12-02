@@ -124,25 +124,28 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 11:04 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 12:04 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `109bab5b` docs(changelog): lane D batch, 20 entries for merged PRs #542 to #778 (#788)
+main: `18bad77e` fix(onto): the drafter proposes grain aliases, so a plan finds objects by the names a question uses 
 
-open PRs: 13 (cap 60)
+open PRs: 16 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #790 | n | `0cb22f64` | - | 10 ok, 3 running | fix(ov): five reasoning-role calls bind one output budget (F-TBD-89 callers) |
-| #789 | n | `96bd5dfb` | - | 10 ok, 3 running | fix(askback): a reading that matched nothing is not offered as a run (ASKBACK-CA |
-| #786 | n | `13138cdc` | - | 2 ok, 11 running | feat(verify): armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces |
-| #784 | n | `d76d822b` | - | 10 ok, 3 running | feat: Studio sign-in; a signed-in person's SQL connect is theirs (STUDIO-SIGNIN- |
-| #783 | n | `7d1df75e` | - | 10 ok, 3 running | fix(ask): the ask-back names "Insights returned no SQL", not no_declared_measure |
-| #779 | n | `a53191b1` | - | 10 ok, 3 running | fix(rule16): demo Spaces and the judge's fixed SQL run the join rule; two derive |
+| #796 | n | `a0d5b1b9` | - | 8 ok, 5 running | fix(askback): an either/or judge Yes and a bare generated refusal get cards (ASK |
+| #795 | n | `73afb979` | - | 10 ok, 3 running | test(bank-02): time each adversarial family against a same-length control (STALL |
+| #794 | n | `7fcd5dce` | - | 13 ok, 1 running | test(bank-02): warm the stack before timing an adversarial question |
+| #792 | n | `01ead7ed` | - | 12 ok, 1 FAIL, 1 running | fix(onto): Cortex's Space catalog holds the approved draft (F-TBD-92) |
+| #791 | n | `dda29809` | - | 10 ok, 3 running | fix(ask): a Space's Insights body names its columns (SPACE-COLUMNS-01, #647) |
+| #790 | n | `19417914` | - | 10 ok, 3 running | fix(ov): five reasoning-role calls bind one output budget (F-TBD-89 callers) |
+| #786 | n | `13138cdc` | - | 16 ok, 1 running | feat(verify): armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces |
+| #783 | n | `678c3061` | - | 10 ok, 3 running | fix(ask): the ask-back names "Insights returned no SQL", not no_declared_measure |
+| #779 | n | `f2141a0a` | - | 11 ok, 2 running | fix(rule16): demo Spaces and the judge's fixed SQL run the join rule; two derive |
 | #772 | n | `45c38a5b` | - | 18 ok | fix(connect): the Postgres and MySQL landing verify TLS by default and name the  |
 | #770 | n | `bf6390a2` | - | 18 ok | fix(envelope): a cut-off landing is never answered as whole, and as_of is the pu |
-| #739 | n | `50956064` | tier:fast | 14 ok | handoff: state refresh |
+| #739 | n | `4f2b0557` | tier:fast | 12 ok, 2 FAIL | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
@@ -152,10 +155,11 @@ open PRs: 13 (cap 60)
 
 main: `2fb29cac` docs(findings): DMS iPhone PWA, fixed phone button covered the demo banner (#472)
 
-open PRs: 1 (cap 60)
+open PRs: 2 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
+| #498 | y | `c58d0151` | - | 4 ok, 1 running | fix(space-catalog): a catalog that does not bind names why (SPACE-CATALOG-UNBOUN |
 | #497 | y | `202f1503` | - | 6 ok | fix(insights): a reasoning preamble no longer hides the model's SQL (INSIGHTS-NO |
 
 ### Netie-AI/OpenVault
