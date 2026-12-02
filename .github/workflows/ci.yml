@@ -227,6 +227,8 @@ jobs:
           # NL61-ASKBACK-CHOICES: tests/test_askback_choices_01.py runs here. No skip.
           # DEF-VALIDATE-01: tests/test_def_validate_01.py runs here. No skip.
           # HARNESS-SEC-01: tests/test_harness_sec_01.py runs here. No skip.
+          # EXPL-01/02/05: tests/test_explain_contract.py, test_explain_reasons.py,
+          # test_explain_demote.py run here. No skip.
           bash scripts/ci_pytest_shard.sh files ${{ matrix.shard }} 4 > "$RUNNER_TEMP/shard_files.txt"
           echo "shard ${{ matrix.shard }} of 4: $(wc -l < "$RUNNER_TEMP/shard_files.txt") test files"
           xargs -a "$RUNNER_TEMP/shard_files.txt" python -m pytest -q --tb=short
