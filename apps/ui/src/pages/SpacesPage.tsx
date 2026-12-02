@@ -11,11 +11,7 @@ import {
 import { SpaceOntologyCard } from "@/components/SpaceOntologyCard";
 import { useIsLg } from "@/lib/viewport";
 import { useApp } from "@/context/AppContext";
-import {
-  MOCK_STOCK_ASK,
-  MOCK_WAREHOUSE_OPS_ID,
-  shareSpacePayload,
-} from "@/lib/answerDelivery";
+import { shareSpacePayload } from "@/lib/answerDelivery";
 import { createSpace, fetchSpaceSources } from "@/lib/api";
 import { copyText } from "@/lib/copilotPrompts";
 import { ceoSafeHref } from "@/lib/productMode";
@@ -95,7 +91,6 @@ export function SpaceRows({
   onSelect,
   onOpenChat,
   onShare,
-  onMockStock,
 }: {
   spaces: SpaceSummary[];
   activeSpaceId: string | null;
@@ -106,7 +101,6 @@ export function SpaceRows({
   onSelect: (spaceId: string) => void;
   onOpenChat: (spaceId: string) => void;
   onShare: (space: SpaceSummary) => void;
-  onMockStock: (spaceId: string) => void;
 }) {
   if (spaces.length === 0) {
     return (
@@ -154,7 +148,7 @@ export function SpaceRows({
                   disabled={active}
                   className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)] disabled:opacity-40"
                 >
-                  {active ? "In scope" : "Ask in this Space"}
+                  Ask here
                 </button>
                 <button
                   type="button"
@@ -165,18 +159,8 @@ export function SpaceRows({
                     ? "Copied"
                     : shareFlash === `fail:${space.id}`
                       ? "Copy failed"
-                      : "Share Space"}
+                      : "Share"}
                 </button>
-                {space.id === MOCK_WAREHOUSE_OPS_ID && (
-                  <button
-                    type="button"
-                    onClick={() => onMockStock(space.id)}
-                    className="border border-[var(--color-line)] px-2.5 py-1 text-xs hover:border-[var(--color-accent)]"
-                    title={MOCK_STOCK_ASK}
-                  >
-                    Mock stock ask
-                  </button>
-                )}
                 <button
                   type="button"
                   onClick={() => onOpenChat(space.id)}
@@ -236,7 +220,6 @@ export function SpacesPage() {
     spacesPersisted,
     spacesStorageHint,
     productMode,
-    ask,
   } = useApp();
   const navigate = useNavigate();
   const [sourceState, setSourceState] = useState<Record<string, SourceState>>({});
@@ -408,11 +391,6 @@ export function SpacesPage() {
               setShareFlash(ok ? space.id : `fail:${space.id}`);
               window.setTimeout(() => setShareFlash(null), 1600);
             });
-          }}
-          onMockStock={(id) => {
-            setActiveSpaceId(id);
-            navigate("/");
-            void ask(MOCK_STOCK_ASK);
           }}
         />
       </Section>

@@ -30,7 +30,6 @@ function rows(spaces: SpaceSummary[], sourceState: Record<string, SourceState>, 
       onSelect: () => undefined,
       onOpenChat: () => undefined,
       onShare: () => undefined,
-      onMockStock: () => undefined,
     }),
   );
 }
@@ -117,6 +116,23 @@ describe("SPACES-P0 one failed lookup does not hide the list", () => {
     expect(html).toContain("Alpha Ops");
     expect(html).toContain("Beta Finance");
     expect(html).not.toContain("Sources unavailable");
+    expect(html).toContain("Ask here");
+    expect(html).toContain("Share");
+    expect(html).toContain("Open chat");
+    expect(html).not.toContain("Mock");
+  });
+
+  it("does not show a demo ask on a warehouse-shaped Space", () => {
+    const warehouse: SpaceSummary = {
+      id: "dddddddd-dddd-dddd-dddd-dddddddddddd",
+      name: "Warehouse Ops",
+      source_count: 1,
+      member_count: 1,
+    };
+    const html = rows([warehouse], {}, null);
+    expect(html).toContain("Warehouse Ops");
+    expect(html).not.toContain("Mock");
+    expect(html).not.toContain("Mock stock ask");
   });
 
   it("retry looks up only that Space", async () => {
