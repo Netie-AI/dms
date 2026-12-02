@@ -10,7 +10,7 @@ So your job on site is **not** to make questions pass. It is to build what the m
 
 1. a working install (DMS, Cortex, OpenVault) that a health check proves is live;
 2. read-only sources, landed and granted to the right Space;
-3. an ontology the customer's steward has approved: objects, links, measures, descriptions in their words;
+3. an ontology the customer's steward has approved: objects, links, measures, descriptions in their words. The confirm surface is [the Palantir map](../palantir-ontology-map.md). A Singapore tenant reads [the SG checklist](../compliance/SG.md);
 4. steward definitions and verified examples for the questions they ask every week;
 5. a measured tenant pack with WRONG = 0, and a handover the customer can run without you.
 

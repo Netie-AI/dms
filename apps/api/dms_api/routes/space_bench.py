@@ -74,7 +74,12 @@ def product_ask(ask: Any, question: str, space_id: str) -> dict[str, Any]:
     """The product ask. OpenVault still picks the model. No provider id here."""
     env = ask.live_ask(question, space_id=space_id)
     if isinstance(env, dict):
-        return env
+        from dms_core.compliance.region import apply_answer_mask
+
+        from dms_api.settings import get_settings
+
+        masked = apply_answer_mask(env, tenant_id=get_settings().dms_tenant_id)
+        return masked if isinstance(masked, dict) else env
     return bench_ask_failed()
 
 

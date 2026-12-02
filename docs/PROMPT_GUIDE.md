@@ -23,7 +23,7 @@ When the model gets something wrong, fix what it was given: the ontology descrip
 Use this order. Long material goes first and the question goes last, as the official best-practices page recommends for long context.
 
 1. **System prompt: the job.** Two to six sentences, written the way you would brief a capable analyst who is new to this company: who the user is, what they need, what a good answer looks like. Add the limits it must keep and the reason for each ("Use only the tables below. DMS will not run a query on any other table, and the user would get an error instead of an answer.").
-2. **Context, each in its own XML tag.** `<schema>`, `<ontology>`, `<definitions>`, `<examples>` with one `<example>` per verified query, `<documents>`, `<earlier_attempts>`, `<rows>`. Name tags for what they hold and refer to them by name in the instructions.
+2. **Context, each in its own XML tag.** `<schema>`, `<ontology>`, `<definitions>`, `<examples>` with one `<example>` per verified query, `<documents>`, `<earlier_attempts>`, `<rows>`. Name tags for what they hold and refer to them by name in the instructions. When `DMS_ONTO_CUSTOMER_CONFIRM` is the digit 1, `<ontology>` also carries the confirmed objects, links, and measures, each with who confirmed it and the version. That block is context. It is not a SQL template. Flag off, the block is absent.
 3. **The user's words last**, in `<question>`, unedited. Pass today's date and the user's language as context.
 4. **The output shape.** Prefer a tool call with `strict: true` or a structured output schema over "reply in a sql block". Say what to do when the model cannot answer: ask back with two to four concrete readings, or say which data is missing. Never ask it to guess.
 

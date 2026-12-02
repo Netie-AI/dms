@@ -8,12 +8,14 @@ from contextlib import asynccontextmanager
 from cortex_client import CortexClient
 from cortex_client.compute import log_effective_insights_timeout
 from cortex_client.runtime_check import log_runtime_selfcheck
+from dms_core.compliance.region import enabled as compliance_region_enabled
 from dms_core.control_plane.ask_audit import (
     AskAuditStorePort,
     InMemoryAskAuditStore,
     PostgresAskAuditStore,
 )
 from dms_core.governance import enabled as gov_enabled
+from dms_core.ontology_confirm import enabled as onto_confirm_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from dms_core.skills.flag import enabled as skills_enabled
 from dms_core.skills.web_insight import enabled as web_insight_enabled
@@ -266,7 +268,15 @@ def create_app() -> FastAPI:
     app.include_router(amend.router)
     app.include_router(audit.router)
     app.include_router(library.router)
+    if onto_confirm_enabled():
+        from dms_api.routes import ontology_confirm
+
+        app.include_router(ontology_confirm.router)
     app.include_router(ontology.router)
+    if compliance_region_enabled():
+        from dms_api.routes import compliance
+
+        app.include_router(compliance.router)
     app.include_router(insights.router)
     app.include_router(freeroute.router)
     app.include_router(trust.router)

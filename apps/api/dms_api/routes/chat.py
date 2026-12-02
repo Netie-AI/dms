@@ -437,6 +437,7 @@ def chat_ask(
             )
             raise
         if isinstance(env, dict):
+            env = _mask_region_answer(env, settings)
             attach_timings(env)
         executed = take_executed(ask)
         record_ask(
@@ -460,6 +461,23 @@ def chat_ask(
     finally:
         finish_ask(stream_token)
         release_clock(clock_token)
+
+
+def _mask_region_answer(env: dict[str, Any], settings: Settings) -> dict[str, Any]:
+    """SG masks PII in the answer. Flag off returns the same dict."""
+    from dms_core.compliance.region import apply_answer_mask
+
+    masked = apply_answer_mask(env, tenant_id=settings.dms_tenant_id)
+    return masked if isinstance(masked, dict) else env
+
+
+def _mask_held_envelope(envelope: Any) -> Any:
+    """An envelope the caller already holds. Flag off returns the same object."""
+    if not isinstance(envelope, dict):
+        return envelope
+    from dms_api.settings import get_settings
+
+    return _mask_region_answer(envelope, get_settings())
 
 
 def _pipeline_notify(request: Request, env: dict[str, Any] | None, space_id: str | None) -> None:
@@ -763,6 +781,7 @@ def chat_clarify_pick(
             detail={"code": "clarify_pick", "message": "empty clarify pick"},
         )
     space = env.get("space_id") if isinstance(env.get("space_id"), str) else None
+    env = _mask_region_answer(env, get_settings())
     _pipeline_notify(request, env, space)
     return env
 
@@ -872,6 +891,8 @@ def chat_ask_confirm(
                 error=exc,
             )
             raise
+        if isinstance(env, dict):
+            env = _mask_region_answer(env, settings)
         executed = take_executed(ask)
         record_ask(
             audit,
@@ -920,7 +941,8 @@ def chat_drillthrough(
         from cortex_client.models import DrillthroughRequest
 
         resp = cortex.drillthrough(DrillthroughRequest(token=body.token))
-        return resp.model_dump(mode="json")
+        dumped = resp.model_dump(mode="json")
+        return _mask_region_answer(dumped, settings)
     except Exception as exc:  # noqa: BLE001
         logger.warning("drillthrough failed: %s", exc)
         raise HTTPException(
@@ -947,7 +969,7 @@ def chat_export_xlsx(
     # Serializer of bytes the caller already holds — not a lake write.
     enforce(decision, mutation=False)
     try:
-        data, filename = export_envelope_xlsx(body.envelope)
+        data, filename = export_envelope_xlsx(_mask_held_envelope(body.envelope))
     except EnvelopeExportError as exc:
         raise HTTPException(
             status_code=400,
@@ -979,7 +1001,7 @@ def chat_export_bi(
     # Serializer of the caller envelope — not a lake write or live BI connector.
     enforce(decision, mutation=False)
     try:
-        return export_envelope_bi(body.envelope, target=body.target)
+        return export_envelope_bi(_mask_held_envelope(body.envelope), target=body.target)
     except EnvelopeExportError as exc:
         raise HTTPException(
             status_code=400,
@@ -1010,7 +1032,7 @@ def chat_grant_askback(
     from dms_api.wiring import apply_grant_askback
 
     try:
-        return apply_grant_askback(
+        result = apply_grant_askback(
             token=body.token,
             action=body.action,
             allow=body.allow,
@@ -1028,3 +1050,6 @@ def chat_grant_askback(
         raise HTTPException(status_code=404, detail="grant_askback_unknown") from None
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    if isinstance(result, dict):
+        return _mask_region_answer(result, settings)
+    return result

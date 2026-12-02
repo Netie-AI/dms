@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import os
 
+from dms_core.compliance.region import enabled as compliance_region_enabled
 from dms_core.control_plane.action_types import actions_enabled
 from dms_core.control_plane.ready_flow import guide_enabled
 from dms_core.governance import enabled as gov_enabled
+from dms_core.ontology_confirm import enabled as onto_confirm_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from fastapi import APIRouter
 
@@ -34,4 +36,6 @@ def read_features() -> dict[str, bool]:
         "insight_proof": _digit(_INSIGHT_PROOF),
         "gov_console": gov_enabled(),
         "actions": actions_enabled(),
+        "onto_customer_confirm": onto_confirm_enabled(),
+        "compliance_region": compliance_region_enabled(),
     }
