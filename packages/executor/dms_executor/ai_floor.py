@@ -44,7 +44,7 @@ _SCHEMA_TOKENS = 4000
 # longer cap when a measured pack shows the third call still helps.
 _MAX_CALLS = 3
 _DEADLINE_MARGIN_S = 0.25
-_CHECKS = ("grant", "read_only", "explain", "shape")
+_CHECKS = ("grant", "read_only", "explain", "total_guard", "shape")
 _ROLE = (
     "You are the analyst for this Space. "
     "The harness executes SQL, caps the rows, and checks the grant. "
@@ -724,10 +724,24 @@ def run_floor(
     from dms_executor.generative_ask import validate_compiled_sql
     from dms_executor.lake_registry import SERVING_ERRORS
     from dms_executor.manifest import OpenVaultTokenError
+    from dms_executor.total_guard import repeated_input_reason
     from dms_executor.verified_queries import rows_from_submit_result
 
     started = time.perf_counter()
     spoken = dialect or SERVING_DIALECT
+
+    def _gate(statement: str) -> str | None:
+        """The generative path's SQL checks, then TOTAL-GUARD-01 (F-TBD-104).
+
+        A statement that can read one input value twice into an aggregate is a
+        miss the model may repair, never a figure (dms#531).
+        """
+        return validate_compiled_sql(
+            statement,
+            grantable=set(grantable),
+            warehouse=warehouse,
+            dialect=spoken,
+        ) or repeated_input_reason(statement, spoken)
     calls = 0
     executes = 0
     stage = "generate"
@@ -783,12 +797,7 @@ def run_floor(
     if action == "run" and remembered:
         # One confirmed intent for this exact question: re-run it live. The
         # stored SQL is gated again; stored rows do not exist.
-        why = validate_compiled_sql(
-            remembered,
-            grantable=set(grantable),
-            warehouse=warehouse,
-            dialect=spoken,
-        )
+        why = _gate(remembered)
         rerun: Any = None
         if not why:
             note_stage("run", "started")
@@ -861,12 +870,7 @@ def run_floor(
                 _vote_context(schema, ontology, examples),
                 compute=compute,
                 submit=submit,
-                validate=lambda statement: validate_compiled_sql(
-                    statement,
-                    grantable=set(grantable),
-                    warehouse=warehouse,
-                    dialect=spoken,
-                ),
+                validate=_gate,
                 rows_of=rows_from_submit_result,
                 dialect=spoken,
                 grantable=set(grantable),
@@ -1008,12 +1012,7 @@ def run_floor(
             if capped:
                 sql = capped
         tick = time.perf_counter()
-        why = validate_compiled_sql(
-            sql,
-            grantable=set(grantable),
-            warehouse=warehouse,
-            dialect=spoken,
-        )
+        why = _gate(sql)
         _lap("check", tick)
         if why:
             note_stage("check", "failed")

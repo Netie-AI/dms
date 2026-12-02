@@ -174,7 +174,7 @@ def test_floor_serves_checked_model_sql_in_one_call(
     assert "generate" in env["ai_floor"]["stages_ms"]
     assert "check" in env["ai_floor"]["stages_ms"]
     assert "run" in env["ai_floor"]["stages_ms"]
-    assert env["ai_floor"]["checks"] == ["grant", "read_only", "explain", "shape"]
+    assert env["ai_floor"]["checks"] == ["grant", "read_only", "explain", "total_guard", "shape"]
     assert len(cortex.insights) == 1
     prompt = cortex.insights[0]
     assert prompt.index("<tools>") < prompt.index("<question>")
