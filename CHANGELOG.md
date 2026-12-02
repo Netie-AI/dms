@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - SCALE-11: `ensure_demo_warehouse` refuses unmarked operator DuckDB files
+
+- **What.** Seed only when the file is missing, empty, or carries the seeder-only `dms_internal.seed_marker` table. A customer `meta` or `_dms_demo_seed` table in main cannot authorize DROP. Unmarked operator lakes log `demo_warehouse_refuse:unmarked_operator_file`, stay byte-identical, and are cached in `_SEEDED` without taking a write lease again. Tests in `tests/test_demo_warehouse_reseed.py`.
+
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices

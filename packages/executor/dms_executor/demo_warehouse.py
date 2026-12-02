@@ -8,12 +8,15 @@ Cortex's duckdb file). Uploaded bronze is copied to the engine file by
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import duckdb
+
+logger = logging.getLogger(__name__)
 
 # Product SQL may not bind this. Oracle and scorer calls may.
 RESERVED_PARAM_AS_OF = "reserved_param:as_of"
@@ -176,6 +179,8 @@ def read_health_engine_clock() -> dict[str, str]:
 
 DEFAULT_REL = Path("data") / "dms_demo.duckdb"
 SCHEMA_VERSION = 5
+DEMO_SEED_META_KEY = "demo_seed"
+REFUSE_UNMARKED_OPERATOR_FILE = "demo_warehouse_refuse:unmarked_operator_file"
 
 # Tables allowlisted on demo/live manifests
 DEMO_TABLES = (
@@ -234,12 +239,51 @@ def connect_serving(path: Path) -> duckdb.DuckDBPyConnection:
     return open_lake(path, write=False)  # type: ignore[return-value]
 
 
+def _main_table_count(con: duckdb.DuckDBPyConnection) -> int:
+    row = con.execute(
+        """
+        SELECT COUNT(*) FROM information_schema.tables
+         WHERE table_schema NOT IN ('information_schema', 'pg_catalog')
+        """
+    ).fetchone()
+    return int(row[0]) if row else 0
+
+
+def _has_demo_seed_marker(con: duckdb.DuckDBPyConnection) -> bool:
+    try:
+        has_meta = con.execute(
+            """
+            SELECT 1 FROM information_schema.tables
+             WHERE table_schema = 'main' AND lower(table_name) = 'meta'
+            """
+        ).fetchone()
+        if not has_meta:
+            return False
+        return (
+            con.execute(
+                "SELECT 1 FROM meta WHERE key = ?",
+                [DEMO_SEED_META_KEY],
+            ).fetchone()
+            is not None
+        )
+    except duckdb.Error:
+        return False
+
+
+def _may_seed_demo_file(con: duckdb.DuckDBPyConnection, *, existed_before: bool) -> bool:
+    if not existed_before:
+        return True
+    if _main_table_count(con) == 0:
+        return True
+    return _has_demo_seed_marker(con)
+
+
 def ensure_demo_warehouse(path: Path | None = None) -> Path:
     """Thin-reseed the DMS local demo file. Idempotent within one process.
 
-    First call this process always ``_seed``s (DROP the six demo tables, write
-    the small fixture). That is by design: the rich founder lake lives on the
-    Cortex path, not here. Do not point ``DMS_WAREHOUSE_DB`` at the Cortex file.
+    Seeds only when the file is missing, has no tables, or carries the
+    ``meta.demo_seed`` marker this seeder wrote. Never DROP tables in an
+    operator file without that marker; logs ``REFUSE_UNMARKED_OPERATOR_FILE``.
     A missing path, including a missing ``DMS_WAREHOUSE_DB``, is created.
     The ask path does not use this for a real lake. It uses ``ask_lake``.
     """
@@ -248,10 +292,14 @@ def ensure_demo_warehouse(path: Path | None = None) -> Path:
     if key in _SEEDED and db.is_file():
         return db
     db.parent.mkdir(parents=True, exist_ok=True)
+    existed_before = db.is_file()
     # Exclusive lease so a concurrent reader does not see a half-seeded file.
     con = connect_file(db, write=True)
     try:
         if key in _SEEDED and db.is_file():
+            return db
+        if not _may_seed_demo_file(con, existed_before=existed_before):
+            logger.warning(REFUSE_UNMARKED_OPERATOR_FILE)
             return db
         _seed(con)
         _SEEDED.add(key)
@@ -268,6 +316,10 @@ def _seed(con: duckdb.DuckDBPyConnection) -> None:
     con.execute(
         "INSERT INTO meta VALUES ('schema_version', ?)",
         [str(SCHEMA_VERSION)],
+    )
+    con.execute(
+        "INSERT INTO meta VALUES (?, '1')",
+        [DEMO_SEED_META_KEY],
     )
 
     con.execute(
