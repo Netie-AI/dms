@@ -113,6 +113,7 @@ def _client(
     first: dict[str, Any],
     cortex: _Cortex,
     reasks: list[dict[str, Any]] | None = None,
+    grants: list[str] | None = None,
 ) -> Any:
     from dms_api import deps
     from dms_api.app import create_app
@@ -132,7 +133,8 @@ def _client(
     monkeypatch.setenv("DMS_WAREHOUSE_DB", str(db))
     get_settings.cache_clear()
     executor = Executor(warehouse_path=db, dialect="duckdb")
-    executor.grantable_tables = lambda space_id=None: ["sales"]  # type: ignore[method-assign]
+    names = list(grants or ["sales"])
+    executor.grantable_tables = lambda space_id=None: names  # type: ignore[method-assign]
     executor._cortex = cortex
 
     def _live(question: str, **kwargs: Any) -> dict[str, Any]:
@@ -147,18 +149,44 @@ def _client(
     return TestClient(app)
 
 
-def _ask(client: Any, question: str) -> dict[str, Any]:
-    resp = client.post("/v1/chat/ask", json={"question": question})
+def _ask(
+    client: Any,
+    question: str,
+    *,
+    session_id: str | None = None,
+    space_id: str | None = None,
+) -> dict[str, Any]:
+    body: dict[str, Any] = {"question": question}
+    if session_id:
+        body["session_id"] = session_id
+    if space_id:
+        body["space_id"] = space_id
+    resp = client.post("/v1/chat/ask", json=body)
     assert resp.status_code == 200, resp.text
     return resp.json()
 
 
-def _pick(client: Any, env: dict[str, Any], reading_id: str) -> dict[str, Any]:
-    resp = client.post(
-        "/v1/chat/clarify/pick",
-        json={"clarify_id": env["clarify"]["clarify_id"], "reading_id": reading_id},
-    )
-    assert resp.status_code == 200, resp.text
+def _pick(
+    client: Any,
+    env: dict[str, Any],
+    reading_id: str,
+    *,
+    session_id: str | None = None,
+    space_id: str | None = None,
+    status: int = 200,
+) -> Any:
+    body: dict[str, Any] = {
+        "clarify_id": env["clarify"]["clarify_id"],
+        "reading_id": reading_id,
+    }
+    if session_id:
+        body["session_id"] = session_id
+    if space_id:
+        body["space_id"] = space_id
+    resp = client.post("/v1/chat/clarify/pick", json=body)
+    assert resp.status_code == status, resp.text
+    if status != 200:
+        return resp.json()
     return resp.json()
 
 
@@ -345,6 +373,97 @@ def test_output_contract_is_a_repair_reason_not_a_rewrite(
     assert output_contract_reason(matched) is None
     blob = json.dumps({"sql": matched, "output_columns": ["city"]})
     assert note_output_contract({"query_sql": blob}, blob) == matched
+
+
+_SPACE = "33333333-3333-3333-3333-333333333333"
+_JOIN = "SELECT p.name FROM sales s JOIN products p ON s.sku = p.sku"
+
+
+def _join_db(tmp_path: Path) -> Path:
+    path = tmp_path / "joined.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute("CREATE TABLE sales (sku VARCHAR, amount DOUBLE)")
+    con.execute("CREATE TABLE products (sku VARCHAR, name VARCHAR)")
+    con.execute("INSERT INTO sales VALUES ('m', 10.0)")
+    con.execute("INSERT INTO products VALUES ('m', 'mug')")
+    con.close()
+    return path
+
+
+def test_a_stored_plan_with_an_unverified_join_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.askback_specific import _probe
+    from dms_executor.clarify import save_choice_plan
+    from dms_executor.envelope import assert_envelope_valid
+    from dms_executor.ontology import Ontology
+
+    onto = Ontology()
+    onto.add_object("sales", "sales", ["sku"])
+    onto.add_object("products", "products", ["sku"])
+    monkeypatch.setattr(
+        "dms_executor.space_ontology.load_space_ontology", lambda *_a, **_k: onto
+    )
+    db = _join_db(tmp_path)
+    turn = SimpleNamespace(
+        warehouse=db,
+        grantable={"sales", "products"},
+        dialect="duckdb",
+        space_id=_SPACE,
+    )
+    assert _probe(turn, [{"text": "product names", "sql": _JOIN}]) == []
+    save_choice_plan(
+        "clr_join",
+        question="which products sold",
+        plan_id="pln_join",
+        readings=[
+            {
+                "id": "r1",
+                "kind": "reading",
+                "text": "Product names",
+                "uses": "products.name",
+                "sql": _JOIN,
+            }
+        ],
+        space_id=_SPACE,
+        session_id="ses-join",
+        warehouse=str(db),
+    )
+    client = _client(
+        db,
+        monkeypatch,
+        first=_abstain("which products sold", reason="unverified_join", text="held"),
+        cortex=_Cortex([]),
+        grants=["sales", "products"],
+    )
+    ran = _pick(
+        client,
+        {"clarify": {"clarify_id": "clr_join"}},
+        "r1",
+        session_id="ses-join",
+        space_id=_SPACE,
+    )
+    assert_envelope_valid(ran)
+    assert ran["abstained"] is True and ran["badge"] == "ABSTAIN"
+    assert ran["rows"] == [] and ran["values"] == [] and ran["sql_used"] is None
+    assert ran["badge"] != "L2_VALIDATED"
+    blob = " ".join(str(item) for item in ran["assumptions"])
+    assert "unverified_join" in blob
+    assert "has no declared link" in blob
+
+
+def test_a_choice_pick_from_another_session_is_rejected(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    first = _abstain(_Q, reason="unverified_join:cte_over_join", text="I cannot certify that.")
+    client = _client(_db(tmp_path), monkeypatch, first=first, cortex=_Cortex(_model_choices()))
+    env = _ask(client, _Q, session_id="ses-owner-a")
+    assert env["clarify"]["readings"]
+    missing = _pick(client, env, "r1", session_id="ses-owner-b", status=404)
+    assert missing["detail"]["code"] == "clarify_unknown"
+    ran = _pick(client, env, "r2", session_id="ses-owner-a")
+    assert ran["text"] == "The reading you picked ran."
+    assert ran["rows"]
 
 
 def test_choices_do_not_branch_on_the_three_gate_names() -> None:

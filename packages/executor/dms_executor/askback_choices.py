@@ -385,7 +385,12 @@ def _attach(
     from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
 
     readings = [item for item in choices if item["kind"] == "reading" and item["sql"]]
-    turn = SimpleNamespace(warehouse=warehouse, grantable=grantable, dialect=dialect or "")
+    turn = SimpleNamespace(
+        warehouse=warehouse,
+        grantable=grantable,
+        dialect=dialect or "",
+        space_id=space_id,
+    )
     ran = {
         item["sql"]: item for item in _probe(turn, readings) if int(item.get("row_count") or 0) > 0
     }

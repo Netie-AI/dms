@@ -2442,11 +2442,27 @@ class Executor:
 
         if not sql or not question:
             return abstain("reading_missing")
+        from dms_executor.generative_ask import stored_select_join_reason
+
+        lake = warehouse if isinstance(warehouse, Path) else None
+        joined, onto, violations, columns = stored_select_join_reason(
+            sql,
+            space_id=space_id,
+            warehouse=lake,
+            grantable=grantable,
+            dialect=self.dialect,
+        )
+        if joined:
+            return abstain(joined)
         gate = validated_sql_reason(
             sql,
             question=question,
             warehouse=warehouse,
             grantable=grantable,
+            space_onto=onto,
+            declared_violations=violations,
+            columns_of=columns,
+            dialect=self.dialect,
         )
         compiled = validate_compiled_sql(
             sql,

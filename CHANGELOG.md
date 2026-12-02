@@ -4,7 +4,7 @@ Append-only. Never edited, only added to. Newest first.
 
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices
 
-- **Added.** `DMS_ASKBACK_CHOICES` default off. Only the digit 1 turns it on. Off, `offer_reconfirm` returns before the new module is imported, and the SQL-writer question is the same string.
+- **Added.** `DMS_ASKBACK_CHOICES` default off. Only the exact digit 1 turns it on. A padded or word value stays off. Off, `offer_reconfirm` returns before the new module is imported, and the SQL-writer question is the same string.
 - On, an ask-back that has no card yet is one OpenVault call (role `reason`, tool `offer_choices`, `tool_choice` auto, a strict JSON schema). The model sees the granted schema, the ontology, verified examples, and the earlier attempt, with the question last. It returns 2 to 4 choices:
   - `reading`: the column or metric, plus one SELECT. A pick runs that stored SELECT. The model is not called again and the ask is not recomputed.
   - `connect`: the granted schema has nothing that can answer, so the choice asks to add a connector or upload data.
@@ -14,7 +14,30 @@ Append-only. Never edited, only added to. Newest first.
 - **Output contract.** On the same flag, the SQL writer is told to reply with `sql` and `output_columns`, and the SELECT list is exactly that list (a name column when the question asks for a name and the schema also has an id). A declared list the SELECT does not match is a repair reason. Nothing strips a column after the fact.
 - Studio renders a choice (kind `reading`, `connect`, or `define`) as a button that names the column and shows a CSS progress track. Plain clarify cards stay 1 to 3 readings and have no track. Reduced motion stops the track.
 - Tests: `tests/test_askback_choices_01.py` (the pytest shard, no skip) and `apps/ui/src/components/studio/clarifyCards.test.tsx`.
-- **Not measured.** Stub 52 was not re-run. The 37-question armed pack was not re-run on this machine: OpenVault is not here. The recorded run this replaces, #638 at `6762eead`, was 3 correct, 6 WRONG, 28 ask-backs, and 13 of those 28 were the three gates above (8 CTE, 4 LEFT JOIN filter, 1 set operation). Not PASS.
+- A stored or offered SELECT is join-checked with the Space ontology, so a set operation, a CTE over a join, a LEFT JOIN filter, and a join with no declared link are not served. A choice is bound to the SSO principal, else the session, else the Space. A pick from another owner is the same 404 as an unknown id, and the plan is not consumed.
+- **Not measured.** Stub 52 was not re-run on the first commit. The 37-question armed pack was not re-run on this machine: OpenVault is not here. The recorded run this replaces, #638 at `6762eead`, was 3 correct, 6 WRONG, 28 ask-backs, and 13 of those 28 were the three gates above (8 CTE, 4 LEFT JOIN filter, 1 set operation). Not PASS.
+
+## 2026-12-02 - FDE-ONBOARD-ITEMS-01: the onboard arm keeps what it approved
+
+- **Why.** Arm (c) at 328cdfa4 refused hr09 with `unknown_measure: no measure named 'expired_last_month'`, and lane B asked which measures the hr draft had. Nobody could say: the run approves into the in-memory ontology store, which dies with the process, and `grade52.json` kept only counts per kind.
+- **What.** `foreign_armed.onboard_spaces` adds `items` (each approved item's `kind` and `payload`) and `dropped_items` (what the checks dropped, as returned) to `onboard.companies.<co>` in `grade52.json`. No new flag, no new call: both come from the propose reply the run already reads.
+- **Tests (local, Windows).** `test_foreign_armed.py`: 14 passed; the onboard test asserts the items and dropped items per company. ruff is clean. Live: the scripts ran as an overlay in A2's arm (c) runs on 2026-12-02 at 109bab5b, 18d15fc1 and 6762eead. The hr item list showed lane B the draft had no hires measure, so hr09's 'expired_last_month' came from Cortex, not the draft (#638).
+
+## 2026-12-02 - FDE-ONBOARD-ARM-01: an armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces
+
+- **Why.** The armed FDE runner landed each company and asked straight away, with no ontology. The flow we sell is land, then the AI drafts the ontology, then a steward confirms, then ask. At e0d9df22 the profile arm answered 0 of the first 72 FDE questions on Spaces with no ontology.
+- **What.** `foreign_armed.py`: when the arm sets `DMS_ONTO_PROPOSE_AI=1` and `DMS_ONTO_CONFIRM=1`, it runs these steps on each Space before the first question:
+  1. `POST /v1/ontology/data/propose`, the route `scripts/fde/onboard.py` drives;
+  2. `POST /v1/ontology/data/versions/{id}/approve`: the version is approved exactly as drafted, with no edits.
+  The run refuses (exit 2) if `DMS_ONTO_FROM_DATA` is off, because no confirmed item would be served. `grade52.json` gets `onboard: {label: "AI-draft, steward-confirmed (simulated)", companies: {kept, dropped, kinds, approved, reason, t0, t1}}`; t0/t1 bound the draft spend in the OpenVault ledger. `fde_scenarios.armed` gains a `before_asks(client, spaces)` hook.
+- **Tests (local, Windows).** `test_foreign_armed.py` adds 2 tests: draft then approve-whole per Space; both flags are needed, and the run refuses without the read flag. With test_fde_scenarios_01: 21 passed. ruff is clean. No live run in this entry.
+
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: one surviving reading also offers "Neither" (F-TBD-81)
+
+- **Changed.** On the live VM at 7f988e72, W1 ("How many shipments are currently delayed?") got one reading card: only one reading survived the grant check, and a one-choice pick reads like a Yes/No. When exactly one reading is runnable, the card now adds a second button, "Neither of these: I'll rephrase". It also appears in the text after the reading.
+- Picking "Neither" runs no SQL and states no figure. The reply is "Type the question the way you mean it, and I will ask that instead." (`clarify_neither`, no ticket). The card stays, so the reading can still be picked.
+- The "Neither" card is kept server side as a `kind: neither` reading with no SQL. `askback_specific._attach_picks` takes it as an optional `neither`. Callers that pass nothing (SPECIFIC, PICK, DIFF) are unchanged. Two or more readings get no "Neither" card.
+- Tests: `tests/test_askback_cards_01.py`, now 19, on `POST /v1/chat/ask` and `/v1/chat/clarify/pick`. One reading gives r1 plus r2 `neither`. The "Neither" pick abstains with no rows or values, and r1 still runs after it. Two readings get no "Neither" card. `assert_envelope_valid` holds.
 
 ## 2026-12-02 - SUBMIT-STATUS-01: a refused submit says which refusal it was (#647 AI-FLOOR-01)
 

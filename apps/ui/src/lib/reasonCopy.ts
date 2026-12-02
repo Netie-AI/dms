@@ -24,6 +24,7 @@ export const REASON_COPY: Record<string, string> = {
   budget_askback: "There is a choice to continue or to narrow the question before a figure is given.",
   checker: "A result check did not pass, so no figure was given.",
   clarify_ambiguous: "More than one reading fits, so no figure was given until you choose.",
+  clarify_neither: "You chose neither reading, so nothing ran. Ask it again in your own words.",
   column_class_unsure: "A column's sensitivity could not be decided, so no figure was given.",
   compile_without_ai: "There is no checked model query to agree with, so no figure was given.",
   compute_unsure: "The calculation could not be checked, so no figure was given.",

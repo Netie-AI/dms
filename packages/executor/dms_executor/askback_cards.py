@@ -44,6 +44,9 @@ _REPHRASE_CAP = 2
 _EMPTY = frozenset({"", "none", "null", "n/a", "no"})
 _READINGS_LEAD = "Which reading should I run?"
 _ACTIONS_LEAD = "Pick one of these to try next."
+#: The second button when only one reading survives: a one-choice pick reads
+#: as a Yes/No. It runs nothing; the reply asks the user to type the question.
+_NEITHER = "Neither of these: I'll rephrase"
 #: Said first on every card offered after an ungranted read. It names no table:
 #: the asked-for table is not shown, and no granted one stands in for it.
 _UNGRANTED_LEAD = (
@@ -192,7 +195,9 @@ def _carded(
     from dms_executor.askback_specific import _attach_picks, _probe, schema_block
     from dms_executor.envelope import assert_envelope_valid
 
-    turn = SimpleNamespace(warehouse=warehouse, grantable=grantable, dialect=dialect or "")
+    turn = SimpleNamespace(
+        warehouse=warehouse, grantable=grantable, dialect=dialect or "", space_id=space_id
+    )
     ungranted = _ungranted(env)
     items: list[dict[str, str]] = []
     if callable(reply) and grantable:
@@ -226,8 +231,11 @@ def _carded(
             space_id=space_id,
             session_id=session_id,
             warehouse=str(warehouse) if warehouse is not None else "",
+            neither=_NEITHER if len(runnable) == 1 else None,
         )
         kind = "readings"
+        if len(runnable) == 1:
+            texts.append(_NEITHER)
         lead = f"{_READINGS_LEAD} " + " | ".join(texts)
         if ungranted:
             lead = f"{_UNGRANTED_LEAD} {lead}"

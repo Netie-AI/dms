@@ -275,6 +275,15 @@ def resolve_pick(
             )
         raise ValueError("unknown choice")
     if snapshot.get("sql_readings") is True:
+        if chosen.get("kind") == "neither":
+            # Nothing runs. The card stays, so a reading can still be picked.
+            return Pick(
+                envelope=_neither(
+                    str(snapshot.get("question") or ""),
+                    space_id=_str_or_none(snapshot.get("space_id")),
+                    session_id=_str_or_none(snapshot.get("session_id")),
+                )
+            )
         sql = str(chosen.get("sql") or "")
         if not sql or sql_hash(sql) != str(chosen.get("sql_hash") or ""):
             raise ValueError("reading sql changed")
@@ -500,6 +509,36 @@ def _not_in_data(
         "suggested_question": "",
         "available": available,
     }
+    assert_envelope_valid(env)
+    return env
+
+
+def _neither(
+    question: str,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """The reply to a "neither" pick. No SQL ran and no figure is stated."""
+    from dms_executor.abstain import build_abstain
+    from dms_executor.envelope import assert_envelope_valid
+
+    env = build_abstain(
+        reason="clarify_neither",
+        question=question,
+        stage="generative",
+        answer_id="ans_clarify_neither",
+        text="Type the question the way you mean it, and I will ask that instead.",
+        abstain_reason="clarify_neither",
+        rows=[],
+        sql_used=None,
+        assumptions=["clarify_neither"],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="abstain",
+        log_ticket=False,
+    )
     assert_envelope_valid(env)
     return env
 
@@ -773,6 +812,15 @@ def save_choice_plan(
             "free_text_ok": False,
         },
     )
+    from dms_core.request_owner import choice_owner
+
+    owner = choice_owner(space_id, session_id)
+    if owner is None:
+        return
+    with _LOCK:
+        pending = _PENDING.get(clarify_id)
+        if isinstance(pending, dict):
+            pending["owner"] = owner
 
 
 def sql_hash(sql: str) -> str:
@@ -797,16 +845,7 @@ def save_sql_readings(
         clarify_id,
         {
             "question": question,
-            "readings": [
-                {
-                    "id": str(item.get("id") or ""),
-                    "text": str(item.get("text") or ""),
-                    "sql": str(item.get("sql") or ""),
-                    "sql_hash": sql_hash(str(item.get("sql") or "")),
-                }
-                for item in readings
-                if isinstance(item, dict)
-            ],
+            "readings": [_stored_reading(item) for item in readings if isinstance(item, dict)],
             "space_id": space_id,
             "session_id": session_id,
             "tables": None,
@@ -815,6 +854,19 @@ def save_sql_readings(
             "free_text_ok": True,
         },
     )
+
+
+def _stored_reading(item: dict[str, Any]) -> dict[str, Any]:
+    sql = str(item.get("sql") or "")
+    out = {
+        "id": str(item.get("id") or ""),
+        "text": str(item.get("text") or ""),
+        "sql": sql,
+        "sql_hash": sql_hash(sql),
+    }
+    if item.get("kind") == "neither":
+        out["kind"] = "neither"  # ASKBACK-CARDS-01: runs nothing
+    return out
 
 
 def _save(clarify_id: str, pending: dict[str, Any]) -> None:

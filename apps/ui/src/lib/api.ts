@@ -268,7 +268,12 @@ export async function postClarifyPick(
   const res = await fetch("/api/v1/chat/clarify/pick", {
     method: "POST",
     headers,
-    body: JSON.stringify({ clarify_id: body.clarify_id, reading_id: body.reading_id }),
+    body: JSON.stringify({
+      clarify_id: body.clarify_id,
+      reading_id: body.reading_id,
+      session_id: body.session_id ?? undefined,
+      space_id: body.space_id ?? undefined,
+    }),
     signal,
   });
   if (!res.ok) {

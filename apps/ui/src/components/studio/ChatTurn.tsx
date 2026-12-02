@@ -249,7 +249,11 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
     setCardError(null);
     try {
       const env = await postClarifyPick(
-        clarifyPickBody(clarify, reading, { question: plannedQuestion, space_id: spaceId }),
+        clarifyPickBody(clarify, reading, {
+          question: plannedQuestion,
+          space_id: spaceId,
+          session_id: sessionId,
+        }),
       );
       setResult(env);
     } catch {

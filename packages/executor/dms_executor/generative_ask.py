@@ -552,6 +552,56 @@ def no_ontology_join_reason(
     return f"{REASON_UNVERIFIED_JOIN}:no_ontology" if refused else None
 
 
+def stored_select_join_reason(
+    sql: str,
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str] | Sequence[str],
+    dialect: str | None = None,
+) -> tuple[str | None, Ontology | None, list[Any], dict[str, set[str]] | None]:
+    """Load the Space ontology and run the join rule on one stored SELECT.
+
+    The tuple is ``(reason, ontology, violations, columns)``. A reason means
+    the SELECT is refused. The ontology and columns are what
+    ``validated_sql_reason`` needs so the same gates run inside that call.
+    A Space with no stored ontology leaves the ontology None and the reason
+    is ``no_ontology_join_reason``. No Space id stays ungated.
+    """
+    from dms_executor.space_ontology import (
+        check_sql_against_space,
+        load_space_ontology,
+        relation_columns,
+    )
+
+    if not space_id:
+        return None, None, [], None
+    try:
+        onto = load_space_ontology(space_id)
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+        return join_check_unavailable(exc), None, [], None
+    if onto is None:
+        return (
+            no_ontology_join_reason(
+                sql,
+                space_id=space_id,
+                warehouse=warehouse,
+                grantable=grantable,
+                dialect=dialect,
+            ),
+            None,
+            [],
+            None,
+        )
+    reason = check_sql_against_space(sql, onto, warehouse, sorted(grantable))
+    columns: dict[str, set[str]] | None = None
+    try:
+        columns = relation_columns(onto, warehouse, sorted(grantable))
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+        return join_check_unavailable(exc), onto, [], None
+    return reason, onto, [], columns
+
+
 def demo_join_reason(
     sql: str,
     *,
