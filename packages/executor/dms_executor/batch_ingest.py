@@ -366,14 +366,19 @@ def ingest_batch(
                         continue
                     fates = _grid_fates(sheet_grid, tr.header_row)
                     csv_bytes = _grid_to_csv_bytes(sheet_grid, tr.header_row)
-                    stem = f"{Path(filename).stem}_{tr.sheet or 'sheet'}"
+                    sheet = tr.sheet or "sheet"
+                    stem = f"{Path(filename).stem}_{sheet}"
+                    # BRONZE-SPACE-NAME-01 (F-TBD-111): the sheet name is a
+                    # proposal that goes through the Space-aware claim. A fixed
+                    # table_name skipped the claim, so the same workbook stem and
+                    # sheet from another Space, or from another folder, DROPped
+                    # the earlier table.
                     receipt = ingest_csv_bytes(
                         filename=f"{stem}.csv",
                         data=csv_bytes,
                         path=db_path,
-                        table_name=bronze_table_for_sheet(filename, tr.sheet or "sheet").split(
-                            ".", 1
-                        )[-1],
+                        claim_name=bronze_table_for_sheet(filename, sheet).split(".", 1)[-1],
+                        owner=f"{filename}#{sheet}",
                         space_id=space_id,
                     )
                 else:
@@ -407,6 +412,13 @@ def ingest_batch(
                     tr.ingested = True
                     tr.table = receipt.table
                     ingested_count += 1
+                    # BRONZE-SPACE-NAME-01: a name another file or Space holds is
+                    # stored under a suffixed name. The receipt says so (R-0011),
+                    # instead of reporting the table as if nothing collided.
+                    for note in receipt.reasons or ():
+                        text = str(note.get("reason") or "")
+                        if text.startswith("name ") and text.endswith("stored separately"):
+                            tr.reason = f"{tr.reason}+{text}"
                     if tr.classification in (
                         SheetClass.TABULAR_DIRTY,
                         SheetClass.MULTI_TABLE,

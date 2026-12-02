@@ -695,8 +695,23 @@ def ingest_csv_bytes(
     path: Path | None = None,
     table_name: str | None = None,
     space_id: str | None = None,
+    claim_name: str | None = None,
+    owner: str | None = None,
 ) -> IngestReceipt:
-    """Write CSV into bronze.<table> with _src array provenance."""
+    """Write CSV into bronze.<table> with _src array provenance.
+
+    ``table_name`` is a fixed name that skips the name claim. ``claim_name`` is a
+    proposed name that still goes through it, and ``owner`` is the key the claim
+    and the registry record (default ``filename``). A workbook sheet passes
+    ``claim_name={stem}_{sheet}`` and ``owner=f"{workbook}#{sheet}"``.
+
+    BRONZE-SPACE-NAME-01 (F-TBD-111, dms#874): the claim is Space-scoped, as the
+    SQL-source claim has been since F-d (#316). Keyed on the file name alone, a
+    second Space's ``customers.csv`` was "mine", so the swap below DROPped the
+    first Space's table and moved its registry row to the second Space. Now the
+    same Space re-uploading keeps its name; another Space gets a suffixed name
+    and the receipt says so.
+    """
     ingest_id = str(uuid.uuid4())
     ref_id = str(uuid.uuid4())
     files_seen = 1
@@ -704,7 +719,10 @@ def ingest_csv_bytes(
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
 
-    refused = table_name_refusal(table_name) if table_name is not None else None
+    fixed_or_proposed = table_name if table_name is not None else claim_name
+    refused = (
+        table_name_refusal(fixed_or_proposed) if fixed_or_proposed is not None else None
+    )
     if refused:
         return IngestReceipt(
             files_seen=1,
@@ -752,7 +770,9 @@ def ingest_csv_bytes(
 
     db = ensure_demo_warehouse(path or warehouse_path())
     digest = _sha256(data)
-    safe = table_name or _safe_table_stem(filename)
+    safe = table_name or claim_name or _safe_table_stem(filename)
+    owner_key = owner or filename
+    canon_space = _canonical_space(space_id)
     collision_note: str | None = None
     column_sources: dict[str, str] = {}
     table_source: str | None = None
@@ -781,7 +801,12 @@ def ingest_csv_bytes(
         _ensure_registry(con)
         if table_name is None:
             safe, collision_note = _claim_table_name(
-                con, stem=safe, filename=filename, digest=digest
+                con,
+                stem=safe,
+                filename=owner_key,
+                digest=digest,
+                space_scoped=True,
+                space_id=canon_space,
             )
             table_qual = f"bronze.{safe}"
         # Build beside the existing table, then swap. The DROP used to run
@@ -832,13 +857,16 @@ def ingest_csv_bytes(
         try:
             con.execute(f'DROP TABLE IF EXISTS bronze."{safe}"')
             con.execute(f'ALTER TABLE bronze."{staging}" RENAME TO "{safe}"')
+            # The canonical Space id: the one the claim compares and
+            # _list_bronze_rows filters on. An alias id recorded raw was
+            # listed under neither.
             _record_ingest(
                 con,
                 table_name=safe,
-                filename=filename,
+                filename=owner_key,
                 digest=digest,
                 ingest_id=ingest_id,
-                space_id=space_id,
+                space_id=canon_space,
             )
             if unicode_ident_enabled():
                 _write_source_names(con, safe, table_source, column_sources)
