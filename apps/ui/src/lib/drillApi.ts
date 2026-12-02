@@ -101,6 +101,11 @@ export function figureDrillForValue(
   );
 }
 
+/** `qty:warehouse_id=1` -> ["qty", "warehouse_id=1"]. Exact tokens, not substrings. */
+function figureRefTokens(ref: string): string[] {
+  return ref.split(/[:|,;\s]+/).filter(Boolean);
+}
+
 export function figureDrillForPoint(
   drills: readonly FigureDrillEntry[],
   row: Record<string, unknown> | undefined,
@@ -108,7 +113,10 @@ export function figureDrillForPoint(
   if (!row) return null;
   for (const [key, value] of Object.entries(row)) {
     const needle = `${key}=${String(value)}`;
-    const hit = drills.find((entry) => entry.figure_ref.includes(needle));
+    const hit = drills.find((entry) => {
+      if (entry.figure_ref === needle) return true;
+      return figureRefTokens(entry.figure_ref).includes(needle);
+    });
     if (hit) return hit;
   }
   return null;

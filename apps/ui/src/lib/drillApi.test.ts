@@ -34,6 +34,18 @@ describe("drillApi lane 10 shapes", () => {
     expect(figureDrillForPoint(drills, { warehouse_id: 2, qty: 4 })).toBeNull();
     expect(
       figureDrillForPoint(
+        [{ figure_ref: "qty:warehouse_id=10", token: "dt_w10" }],
+        { warehouse_id: 1, qty: 8 },
+      ),
+    ).toBeNull();
+    expect(
+      figureDrillForPoint(
+        [{ figure_ref: "qty:warehouse_id=10", token: "dt_w10" }],
+        { warehouse_id: 10, qty: 8 },
+      )?.token,
+    ).toBe("dt_w10");
+    expect(
+      figureDrillForPoint(
         [
           { figure_ref: "qty:warehouse_id=1", token: "dt_w1" },
           { figure_ref: "qty:warehouse_id=2", token: "dt_w2" },

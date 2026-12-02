@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - LANE 11 follow-up: chart figure_ref is an exact key=value token
+
+- `warehouse_id=1` does not match `qty:warehouse_id=10`. Match is a whole `key=value` token, not a substring.
+
 ## 2026-12-02 - LANE 11 follow-up: no unmatched chart rows, no token in inspector JSON, no invented total
 
 - Chart click opens rows only when `figure_ref` matches the point. A lone drill is not used as a fallback.
