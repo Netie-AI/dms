@@ -106,14 +106,14 @@ def _land_draft_confirm(
     assert res.status_code == 200, res.text
     proposal = res.json()
     assert proposal["status"] == "proposed", proposal
-    kinds = sorted(i["kind"] for i in proposal["items"] if i["kind"] != "grain")
+    kinds = sorted(i["kind"] for i in proposal["items"])
     assert kinds == ["link", "measure", "object", "object"], proposal.get("dropped")
     assert "ontology.propose" in seen
 
     # One call, by the deployment steward identity, confirms the whole draft.
     ok = client.post(f"/v1/ontology/data/versions/{proposal['version_id']}/approve")
     assert ok.status_code == 200, ok.text
-    assert ok.json()["approved"] == len(proposal["items"])  # grain aliases included
+    assert ok.json()["approved"] == 4
     assert "ontology.approve_version" in seen
     approved = {i["payload"]["name"] for i in ontology_data_store().approved_items(space_id)}
     assert "revenue" in approved

@@ -466,62 +466,6 @@ def _check(
             continue
         measures.add(measure.name)
         items.append({"kind": "measure", "payload": payload})
-    aliases, ambiguous = _alias_items(draft, objects)
-    items.extend(aliases)
-    dropped.extend(ambiguous)
-    return items, dropped
-
-
-#: The SQL-source landing prefixes (``bronze.main_<t>`` SQLite, ``bronze.public_<t>``
-#: Postgres). A question names ``products``, not ``main_products``.
-_LANDING_PREFIXES = ("main_", "public_")
-_ALIAS_CHARS = re.compile(r"[^a-z0-9]+")
-
-
-def _alias_names(table: str, label: str) -> list[str]:
-    """Names a question uses for ``table``: its label, bare stem, and singular."""
-    stem = table.rsplit(".", 1)[-1].lower()
-    for prefix in _LANDING_PREFIXES:
-        if stem.startswith(prefix) and len(stem) > len(prefix):
-            stem = stem[len(prefix) :]
-            break
-    out = [_ALIAS_CHARS.sub("_", label.lower()).strip("_"), stem]
-    if stem.endswith("ies") and len(stem) > 4:
-        out.append(stem[:-3] + "y")
-    elif stem.endswith("s") and not stem.endswith("ss") and len(stem) > 3:
-        out.append(stem[:-1])
-    seen: list[str] = []
-    for name in out:
-        if name and name not in seen and name != table.lower():
-            seen.append(name)
-    return seen
-
-
-def _alias_items(
-    draft: OntologyDraft, objects: Mapping[str, list[str]]
-) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
-    """``grain`` items mapping the names a question uses onto each kept object.
-
-    F-TBD-79 (A2, rt11): objects are stored under the landed table name
-    (``bronze.main_products``), so a plan that grouped by ``product`` was
-    ``unknown_object``. The steward confirms these with the draft. A name two
-    objects would claim is dropped and named, never resolved to either.
-    """
-    claims: dict[str, set[str]] = {}
-    labels = {obj.table: obj.label for obj in draft.objects}
-    for table in objects:
-        for name in _alias_names(table, labels.get(table, "")):
-            claims.setdefault(name, set()).add(table)
-    items: list[dict[str, Any]] = []
-    dropped: list[dict[str, str]] = []
-    for name in sorted(claims):
-        owners = claims[name]
-        if name in objects:
-            continue
-        if len(owners) > 1:
-            dropped.append({"kind": "grain", "item": name, "reason": "ambiguous_alias"})
-            continue
-        items.append({"kind": "grain", "payload": {"name": name, "object": next(iter(owners))}})
     return items, dropped
 
 

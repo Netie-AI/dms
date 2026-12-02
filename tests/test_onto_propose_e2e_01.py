@@ -382,15 +382,7 @@ def test_fresh_csv_to_model_ontology_to_confirmed_answer(
     assert ("link", "coverage_below_floor") in dropped
     assert ("measure", "column_unknown") in dropped
     assert ("measure", "function_not_allowed") in dropped
-    grains = {i["payload"]["name"]: i["payload"]["object"] for i in proposal["items"]
-              if i["kind"] == "grain"}
-    assert grains == {  # F-TBD-79: the names a question uses for each object
-        "orders": "bronze.orders",
-        "order": "bronze.orders",
-        "customers": "bronze.customers",
-        "customer": "bronze.customers",
-    }, grains
-    kept = {(i["kind"], i["payload"]["name"]) for i in proposal["items"] if i["kind"] != "grain"}
+    kept = {(i["kind"], i["payload"]["name"]) for i in proposal["items"]}
     assert kept == {
         ("object", "bronze.orders"),
         ("object", "bronze.customers"),
@@ -420,7 +412,7 @@ def test_fresh_csv_to_model_ontology_to_confirmed_answer(
     assert rej.status_code == 200, rej.text
     ok = client.post(f"/v1/ontology/data/versions/{version_id}/approve")
     assert ok.status_code == 200, ok.text
-    assert ok.json()["approved"] == len(proposal["items"]) - 1  # one revoked; grains included
+    assert ok.json()["approved"] == 4
     assert "ontology.approve_version" in seen_gates
     approved = {i["payload"]["name"] for i in ontology_data_store().approved_items(space_id)}
     assert "order_count" not in approved
