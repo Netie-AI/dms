@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -221,9 +222,7 @@ def run_questions(
     seed: int = 0,
     reps: int = 2000,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    rows: list[dict[str, Any]] = []
     schemas: dict[str, str] = {}
-    parts: list[tuple[str, float | None]] = []
     for question in questions:
         db_id = str(question.get("db_id") or "")
         if db_id not in schemas:
@@ -231,10 +230,15 @@ def run_questions(
                 schemas[db_id] = schema_map(locate_db(db_root, db_id))
             except Exception:
                 schemas[db_id] = ""
-        for arm in ARMS:
+
+    def _one(arm: str) -> tuple[list[dict[str, Any]], list[tuple[str, float | None]]]:
+        arm_rows: list[dict[str, Any]] = []
+        arm_parts: list[tuple[str, float | None]] = []
+        for question in questions:
+            db_id = str(question.get("db_id") or "")
             sql, path, ms, cost, call_parts = live_reply(arm, question, schemas[db_id], env, post)
-            parts.extend(call_parts)
-            rows.append(
+            arm_parts.extend(call_parts)
+            arm_rows.append(
                 score_reply(
                     question,
                     arm=arm,
@@ -246,6 +250,21 @@ def run_questions(
                     cost=cost,
                 )
             )
+        return arm_rows, arm_parts
+
+    by_arm: dict[str, tuple[list[dict[str, Any]], list[tuple[str, float | None]]]] = {}
+    with ThreadPoolExecutor(max_workers=len(ARMS)) as pool:
+        futures = {pool.submit(_one, arm): arm for arm in ARMS}
+        for future, arm in futures.items():
+            by_arm[arm] = future.result()
+    rows: list[dict[str, Any]] = []
+    parts: list[tuple[str, float | None]] = []
+    cost_by_arm: dict[str, dict[str, str]] = {}
+    for arm in ARMS:
+        arm_rows, arm_parts = by_arm[arm]
+        rows.extend(arm_rows)
+        parts.extend(arm_parts)
+        cost_by_arm[arm] = cost_run(arm_parts)
     summary = summarize_set(dataset, rows, seed=seed, reps=reps)
     report = {
         "sets": {dataset: {"arms": summary["arms"]}},
@@ -254,6 +273,7 @@ def run_questions(
         "missing_secrets": [],
         "pass": False,
         "cost_run": cost_run(parts),
+        "cost_by_arm": cost_by_arm,
     }
     return report, rows
 

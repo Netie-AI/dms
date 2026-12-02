@@ -307,8 +307,19 @@ def render(report: Mapping[str, Any]) -> str:
         if row.get("improved") is True:
             text += " improved"
         lines.append(text)
-    spent = report.get("cost_run") or {}
-    if spent:
+    per_arm = report.get("cost_by_arm") or {}
+    if per_arm:
+        for arm, spent in per_arm.items():
+            lines.append(
+                "cost_run {arm} serving={serving} judge={judge} total={total}".format(
+                    arm=arm,
+                    serving=spent.get("serving"),
+                    judge=spent.get("judge"),
+                    total=spent.get("total"),
+                )
+            )
+    elif report.get("cost_run"):
+        spent = report["cost_run"]
         lines.append(
             "cost_run serving={serving} judge={judge} total={total}".format(
                 serving=spent.get("serving"),

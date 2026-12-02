@@ -18,6 +18,10 @@ bird-nightly runs 46202558805, 46326725658, and 46607604046 were skipped. The jo
 
 A scheduled run of bird-nightly or generality-live spends only when the repo variable `DMS_LIVE_EVAL_ARMED` is the exact digit `1`. Otherwise the job prints `live eval disarmed (founder cost freeze)` and exits 0, before checkout. An armed run with a missing secret still exits 1 and prints the name. Each armed run prints `cost_run serving= judge= total=` from OpenVault `est_cost_usd`. A judge step is a `cost_v1` step whose role or name contains judge. Display rounds toward zero. A missing stamp is `n/a`.
 
+## Frozen plain arms
+
+F-TBD-104 N1-N3 is accepted. `frozen` scores Claude, DeepSeek, and Qwen on any question file plus a separate reference file, both pinned by sha256. The scorer executes SQL. Buckets are correct, policy_refusal, wrong, missed, and ask_back. A policy refusal of an ungranted table counts as correct. SQL that names an ungranted table is wrong. The three arms run together. Each arm has its own `est_cost_usd` line. Without `--stub` the command prints the cost-freeze line and does not call a model.
+
 ## Ceiling
 
 `OPENVAULT_URL` and `OPENVAULT_API_KEY` were unset here, so the prior 98-question comparison is `not_reproduced`. Spider sqlite stays `hash_unpinned` and is not downloaded. The sector slot is empty until an FDE lands a pack.
