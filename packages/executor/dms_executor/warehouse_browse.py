@@ -6,6 +6,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+import duckdb
+
 from dms_executor.bronze import list_bronze_tables
 from dms_executor.demo_warehouse import (
     DEMO_TABLES,
@@ -163,7 +165,11 @@ def preview_warehouse_table(
     else:
         con = connect_serving(engine)
     try:
-        total = scalar_int(con.execute(f"SELECT COUNT(*) FROM {name}").fetchone())
+        try:
+            total = scalar_int(con.execute(f"SELECT COUNT(*) FROM {name}").fetchone())
+        except duckdb.CatalogException as exc:
+            # Listed, then gone from the file: the route's 404, not a 500.
+            raise ValueError(f"Table not in this warehouse: {table!r}") from exc
         rel = con.execute(f"SELECT * FROM {name} LIMIT {lim} OFFSET {off}")
         cols = [d[0] for d in rel.description]
         rows = [dict(zip(cols, row, strict=True)) for row in rel.fetchall()]

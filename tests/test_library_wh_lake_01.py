@@ -232,3 +232,17 @@ def test_flag_off_keeps_the_fixture_for_seeded_spaces_and_the_company_default(
     assert _multiset(preview["rows"]) == _multiset(_rows(fixture, "SELECT * FROM inventory"))
     company = {t["table"] for t in _get(client, "/v1/library/warehouse/tables")}
     assert {"transactions", "shipments", "inventory"} <= company
+
+
+def test_a_table_gone_from_the_lake_previews_as_404_not_500(
+    files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Listed, then dropped before the preview: a named 404, never a server error."""
+    from dms_executor.warehouse_browse import preview_warehouse_table
+
+    _fixture, engine = files
+    monkeypatch.setenv("DMS_ASK_ENGINE_LAKE", "1")
+    with pytest.raises(ValueError, match="not in this warehouse"):
+        preview_warehouse_table("suppliers")
+    assert preview_warehouse_table("inventory")["row_count"] == len(ENGINE_INVENTORY)
+    assert _rows(engine, "SELECT COUNT(*) AS n FROM inventory")[0]["n"] == 3
