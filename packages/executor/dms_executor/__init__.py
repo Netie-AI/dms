@@ -44,7 +44,12 @@ from dms_executor.demo_ask import (
     normalize_ask_question,
     with_grounded_scope,
 )
-from dms_executor.demo_grants import DemoSessionStore, ingested_bronze_tables
+from dms_executor.demo_grants import (
+    DemoSessionStore,
+    default_readable_names,
+    ingested_bronze_tables,
+    sql_sourced_labels,
+)
 from dms_executor.demo_pack import (
     is_uncertified_paraphrase,
     maybe_pack_ask,
@@ -114,6 +119,27 @@ logger = logging.getLogger(__name__)
 #: Postgres control plane (P-DMS-2); until then every session is this user.
 DEMO_TENANT_ID = "tenant_demo"
 DEMO_USER_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+
+def _file_grounded_selection(
+    tables: list[str] | None,
+    warehouse: Path | None,
+) -> bool:
+    """True when the user grounded a file, not a demo or SQL-source table.
+
+    ``maybe_generative_ask`` skips whenever ``tables`` is set. That skip is
+    for spreadsheets. A selected SQL table is the schema generation should use.
+    """
+    if not tables:
+        return False
+    sql_names = sql_sourced_labels(warehouse)
+    demo = set(DEMO_TABLES)
+    for name in tables:
+        bare = name.split(".")[-1]
+        if name in sql_names or bare in sql_names or name in demo or bare in demo:
+            continue
+        return True
+    return False
 
 
 def _insights_compute_seam(
@@ -304,8 +330,12 @@ class Executor:
             raise GroundingRefused(ungrantable=ungrantable, grantable=grantable)
         # An upload is grantable on request but is not part of the default
         # readable set: asking with nothing ticked must not quietly widen the
-        # manifest to every file anyone has ever uploaded.
-        default_readable = [t for t in grantable if t in DEMO_TABLES]
+        # manifest to every file anyone has ever uploaded. A SQL source is
+        # the Space's data, so it is the default when one has landed.
+        default_readable = default_readable_names(
+            grantable,
+            sql_sourced_labels(self._warehouse, space_id=space_id),
+        )
         readable = selection or default_readable
         # A different manifest must be a different bound session — reusing the id
         # would serve the question under whatever manifest happened to be bound
@@ -455,6 +485,29 @@ class Executor:
         allow_follow = ladder == "product"
         allow_bronze = ladder == "product"
 
+        if allow_bronze:
+            from dms_executor.pipeline_shop import maybe_shop_envelope, read_table_rows, shop_lane
+
+            if shop_lane(question) != "insight":
+                loaded = None
+                catalog = None
+                selected = bool(tables)
+                if selected and self._warehouse is not None:
+                    loaded = read_table_rows(self._warehouse, tables[0])
+                    if len(tables) > 1:
+                        catalog = read_table_rows(self._warehouse, tables[1])
+                shop_env = maybe_shop_envelope(
+                    question,
+                    rows=loaded,
+                    catalog=catalog,
+                    table_selected=selected,
+                    space_id=space_id,
+                    session_id=session_id,
+                )
+                if shop_env is not None:
+                    self._store_turn(session_id, space_id, shop_env)
+                    return shop_env
+
         # CCA-05 - settle the ambiguous filters before anything executes.
         #
         # "Rental across SEA, commercial only" against a warehouse with no
@@ -569,7 +622,10 @@ class Executor:
             granted = []
         selection = [t for t in (tables or []) if t]
         requested = [t for t in selection if t in set(granted)]
-        default_readable = [t for t in granted if t in DEMO_TABLES]
+        default_readable = default_readable_names(
+            granted,
+            sql_sourced_labels(self._warehouse, space_id=space_id),
+        )
         readable = requested or default_readable
         cascade = (
             run_cascade(
@@ -610,7 +666,7 @@ class Executor:
                 session_id=session_id,
                 warehouse=self._warehouse,
                 grantable=set(readable),
-                tables=tables,
+                tables=tables if _file_grounded_selection(tables, self._warehouse) else None,
                 compute=lambda catalog: _insights_compute_seam(
                     self._cortex,
                     question,

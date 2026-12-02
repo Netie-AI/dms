@@ -122,6 +122,51 @@ def ingested_bronze_tables(
         return ()
 
 
+def sql_sourced_labels(
+    path: Path | None = None,
+    *,
+    space_id: str | None = None,
+) -> frozenset[str]:
+    """Bare and qualified names of SQL-source bronze in this warehouse.
+
+    File uploads are not included. Asking with nothing selected must not open
+    every spreadsheet, and it must open a database the Space just ingested.
+    """
+    from dms_executor.bronze import list_bronze_tables
+
+    try:
+        rows = list_bronze_tables(
+            path=path,
+            space_id=canonical_space_id(space_id) if space_id else None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("could not list sql-source tables: %s", exc)
+        return frozenset()
+    labels: set[str] = set()
+    for row in rows:
+        if row.get("source_kind") != "sql":
+            continue
+        label = str(row.get("table") or "")
+        if not label:
+            continue
+        labels.add(label)
+        labels.add(label.split(".")[-1])
+    return frozenset(labels)
+
+
+def default_readable_names(granted: list[str], sql_labels: frozenset[str]) -> list[str]:
+    """SQL-source grants are the default. Demo tables are the default otherwise."""
+    from dms_executor.demo_warehouse import DEMO_TABLES
+
+    sql_readable = [
+        t for t in granted if t in sql_labels or t.split(".")[-1] in sql_labels
+    ]
+    if sql_readable:
+        return sql_readable
+    demo = set(DEMO_TABLES)
+    return [t for t in granted if t in demo or t.split(".")[-1] in demo]
+
+
 @dataclass(frozen=True)
 class DemoSessionStore:
     """``SessionStore`` over the DR-0002 seed, plus whatever has been uploaded."""
@@ -141,9 +186,13 @@ class DemoSessionStore:
         return entry[1] if entry else ()
 
     def is_space_member(self, space_id: str, user_id: str) -> bool:
-        # The demo has one steward who belongs to every seeded Space. An id that
-        # is not seeded is not a Space you are a member of.
-        return canonical_space_id(space_id) in DEMO_SPACE_GRANTS
+        # The demo has one steward who belongs to every seeded Space. A Space
+        # created for a SQL source is a member once its bronze landed; an id
+        # with no seed and no bronze is not a Space and must not widen.
+        sid = canonical_space_id(space_id)
+        if sid in DEMO_SPACE_GRANTS:
+            return True
+        return bool(ingested_bronze_tables(self.warehouse, space_id=sid))
 
     def list_space_source_ids(self, space_id: str) -> list[uuid.UUID]:
         sid = canonical_space_id(space_id)

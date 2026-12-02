@@ -18,7 +18,7 @@ from typing import Any
 from cortex_client.compute import pack_id_shape
 from dms_core.pii import column_is_pii, sanitize_retrieve_parts
 
-from dms_executor.demo_warehouse import connect_file
+from dms_executor.demo_warehouse import DEMO_TABLES, connect_file
 from dms_executor.ontology import Ontology
 
 MAX_CONTEXT_CHARS = 2400
@@ -181,19 +181,29 @@ def _safe_ident(name: str) -> str | None:
     return name if _IDENT.match(name) else None
 
 
+def _bare_table(name: str) -> str:
+    return name.split(".")[-1]
+
+
 def retrieve_schema_sql(
     warehouse: Path | None,
     grantable: set[str],
     toks: set[str],
 ) -> list[dict[str, Any]]:
     """SQL-filter: granted tables/columns from information_schema, scored in Python."""
-    tables = sorted(t for t in grantable if _safe_ident(t))
+    qualified: dict[str, str] = {}
+    for raw in sorted(grantable):
+        bare = _bare_table(raw)
+        if _safe_ident(bare):
+            qualified.setdefault(bare, raw if "." in raw else bare)
+    tables = sorted(qualified)
     if warehouse is None or not Path(warehouse).is_file() or not tables:
         return []
     listed = ", ".join("'" + t.replace("'", "''") + "'" for t in tables)
     sql = (
         "SELECT table_name, column_name FROM information_schema.columns "
-        f"WHERE table_name IN ({listed})"
+        f"WHERE table_name IN ({listed}) "
+        "AND column_name NOT LIKE '\\_%' ESCAPE '\\'"
     )
     con = connect_file(Path(warehouse))
     try:
@@ -221,8 +231,40 @@ def retrieve_schema_sql(
     out: list[dict[str, Any]] = []
     for table in ranked:
         cols = by_table.get(table) or []
-        out.append({"table": table, "columns": cols[:MAX_COLS], "score": table_score[table]})
-    return out
+        out.append(
+            {
+                "table": qualified.get(table, table),
+                "columns": cols[:MAX_COLS],
+                "score": table_score[table],
+            }
+        )
+    if out:
+        return out
+    # No token hit. A SQL-source Space still has to show its tables, or
+    # generation refuses with an empty schema. Demo tables stay token-gated.
+    # ``rows`` is the same information_schema read; the connection is closed.
+    foreign = [t for t in tables if t not in DEMO_TABLES]
+    if not foreign:
+        return []
+    picked = foreign[:MAX_TABLES]
+    cols_by: dict[str, list[str]] = {}
+    for table_name, column_name in rows:
+        table = _safe_ident(str(table_name))
+        col = _safe_ident(str(column_name))
+        if not table or not col:
+            continue
+        bucket = cols_by.setdefault(table, [])
+        if col not in bucket and len(bucket) < MAX_COLS:
+            bucket.append(col)
+    return [
+        {
+            "table": qualified.get(table, table),
+            "columns": cols_by.get(table) or [],
+            "score": 0,
+        }
+        for table in picked
+        if cols_by.get(table)
+    ]
 
 
 def retrieve_value_encodings(

@@ -551,6 +551,22 @@ def cited_relations(sql: str) -> set[str]:
     return {_relation_bare(n) for n in _sql_cited_labels(sql) if _relation_bare(n)}
 
 
+def _grant_covers(table: str, grantable: set[str]) -> bool:
+    """True when ``table`` is the bare or schema-qualified form of a grant.
+
+    SQL pulls land as ``bronze.<stem>``. The compiler cites the stem. Both
+    names are the same table.
+    """
+    if table in grantable or f"warehouse_{table}" in grantable:
+        return True
+    stem = table.split(".")[-1]
+    for name in grantable:
+        bare = name.split(".")[-1]
+        if bare == table or bare == stem or name == table:
+            return True
+    return False
+
+
 def validate_compiled_sql(
     sql: str,
     *,
@@ -563,7 +579,7 @@ def validate_compiled_sql(
     except SecurityEvent as exc:
         return f"hostile_sql:{exc.code}"
     named = cited_relations(sql)
-    missing = {t for t in named if t not in grantable and f"warehouse_{t}" not in grantable}
+    missing = {t for t in named if not _grant_covers(t, grantable)}
     if missing:
         return f"ungranted:{','.join(sorted(missing))}"
     if warehouse is None or not Path(warehouse).is_file():

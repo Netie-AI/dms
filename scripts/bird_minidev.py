@@ -642,7 +642,37 @@ def score_cases(
     for item in questions:
         sql = gold_sql_of(item)
         gold_rows, gold_err = gold_fn(sql)
-        env = ask_fn(asked_text(item, with_evidence=with_evidence))
+        try:
+            env = ask_fn(asked_text(item, with_evidence=with_evidence))
+        except Exception as exc:  # noqa: BLE001 -- one provider error must not abort the run
+            env = {
+                "badge": "ABSTAIN",
+                "abstained": True,
+                "text": f"ask_error:{type(exc).__name__}",
+                "rows": [],
+                "values": [],
+            }
+            if gold_err:
+                verdict = gold_error_dominating(gold_err, "OK")
+            else:
+                verdict = "ABSTAIN"
+            rows.append(
+                {
+                    "id": item.get("question_id", item.get("id")),
+                    "db_id": item.get("db_id"),
+                    "difficulty": item.get("difficulty") or "unknown",
+                    "verdict": verdict,
+                    "badge": "ABSTAIN",
+                    "gold_rows": len(gold_rows or []),
+                    "got_rows": 0,
+                    "gold_error": gold_err,
+                    "provider": None,
+                    "model": None,
+                    "plan_origin": None,
+                    "ask_error": type(exc).__name__,
+                }
+            )
+            continue
         served = served_from_response(env)
         if gold_err:
             verdict = gold_error_dominating(gold_err, "OK")

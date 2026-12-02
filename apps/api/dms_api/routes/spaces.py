@@ -19,6 +19,21 @@ from dms_api.gatekeeping import enforce
 router = APIRouter(prefix="/v1/spaces", tags=["spaces"])
 
 
+def _sql_source_rows(space_id: str) -> list[dict[str, Any]]:
+    """SQL pulls recorded on this Space. Empty when the lake cannot be read."""
+    from dms_executor.bronze import list_bronze_tables
+
+    try:
+        rows = list_bronze_tables(space_id=space_id)
+    except Exception:  # noqa: BLE001
+        return []
+    return [row for row in rows if row.get("source_kind") == "sql"]
+
+
+def _sql_source_count(space_id: str) -> int:
+    return len(_sql_source_rows(space_id))
+
+
 class SpaceOut(BaseModel):
     id: str
     name: str
@@ -95,7 +110,7 @@ def get_space(space_id: str, store: SpaceStoreDep) -> SpaceOut:
     return SpaceOut(
         id=s.id,
         name=s.name,
-        source_count=s.source_count,
+        source_count=max(s.source_count, _sql_source_count(space_id)),
         member_count=s.member_count,
     )
 
@@ -107,5 +122,25 @@ def space_sources(space_id: str, store: SpaceStoreDep, settings: SettingsDep) ->
         raise HTTPException(status_code=404, detail="space_not_found")
     from dms_api.routes.library import list_sources
 
-    sources = [s for s in list_sources(settings) if s.get("space_id") == space_id]
+    try:
+        sources = [s for s in list_sources(settings) if s.get("space_id") == space_id]
+    except Exception:  # noqa: BLE001 -- postgres sources must not 500 the Space
+        sources = []
+    seen = {str(s.get("ref") or "") for s in sources}
+    for row in _sql_source_rows(space_id):
+        ref = str(row.get("source") or row.get("table") or "")
+        if ref in seen:
+            continue
+        sources.append(
+            {
+                "id": str(row.get("table") or ""),
+                "kind": "sql",
+                "ref": ref,
+                "scope": "space",
+                "space_id": space_id,
+                "space_name": None,
+                "row_count": row.get("row_count"),
+                "truncated": row.get("truncated"),
+            }
+        )
     return {"space_id": space_id, "sources": sources, "count": len(sources)}
