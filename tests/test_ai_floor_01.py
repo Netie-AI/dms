@@ -190,6 +190,9 @@ def test_floor_serves_checked_model_sql_in_one_call(
     assert "sql_feedback" not in cortex.kwargs[0]
     posted = json.dumps(cortex.kwargs[0].get("ontology") or {})
     assert "floor_cache" not in posted
+    assert "sql_vote_messages" not in posted
+    assert "sql_vote_system" not in posted
+    assert "cache_control" not in posted
     assert "floor_timeout_s" not in posted
     assert cortex.asks == []
     assert "route_hint" not in cortex.kwargs[0]
@@ -625,7 +628,10 @@ def test_static_prefix_does_not_change_with_the_question() -> None:
     assert one["sql_vote_prompt"].split("<question>", 1)[0] == two[
         "sql_vote_prompt"
     ].split("<question>", 1)[0]
-    assert one["floor_cache"] == {"type": "ephemeral"}
+    assert "floor_cache" not in one
+    assert one["sql_vote_messages"][0]["content"][0]["cache_control"] == {
+        "type": "ephemeral"
+    }
     assert one["sql_vote_prompt"].index("<tools>") < one["sql_vote_prompt"].index("<question>")
 
 

@@ -4,7 +4,7 @@ On, the ask does not run the fixed lanes (follow-up, verified query, pack,
 compile, ranking, second reading, qualifier or join holds, contract ask).
 The model is the analyst. This module is the harness:
 
-  a role, then <schema>, <ontology>, <examples>, <question>
+  a role, then <schema>, <ontology>, <tools>, then <examples>, <question>
   the model thinks and calls the run_sql tool once
   the harness executes on the lake that serves the query, then checks
   grant, one read-only SELECT, PII and injection, and a row shape
@@ -129,8 +129,7 @@ def _sentence(reason: str) -> str:
         )
     if head in _READ_ONLY_HEADS:
         return (
-            "I can't answer this: that statement is not a read-only query. "
-            "No figure was returned."
+            "I can't answer this: that statement is not a read-only query. No figure was returned."
         )
     return "I don't have a checked answer for that yet, so I am not stating a figure."
 
@@ -500,10 +499,10 @@ def _catalog(
     escalate: bool,
     timeout: float | None,
 ) -> dict[str, Any]:
-    # Static prefix, then the question. Anthropic prompt caching marks the
-    # prefix ephemeral and leaves the question after the breakpoint. The
-    # Insights body has no cache_control field on this pin, so the marker
-    # stays on the catalog and is not posted.
+    # Stable prefix, then volatile fields. OpenVault keeps caller
+    # cache_control on the first content part. InsightsAskIn has no parts or
+    # system field, so sql_vote_prompt stays the concatenated question Cortex
+    # already accepts, and sql_vote_messages is stripped before that POST.
     static = "\n".join(
         [
             _ROLE,
@@ -516,28 +515,48 @@ def _catalog(
             _xml(ontology),
             "</ontology>",
             "",
-            "<examples>",
-            _xml(examples),
-            "</examples>",
-            "",
             "<tools>",
             _TOOL_SCHEMA,
             "</tools>",
         ]
     )
-    asked = static + "\n\n<question>\n" + _xml(question.strip()) + "\n</question>"
+    asked_user = "\n".join(
+        [
+            "<examples>",
+            _xml(examples),
+            "</examples>",
+            "",
+            "<question>",
+            _xml(question.strip()),
+            "</question>",
+        ]
+    )
     if tool_result:
-        asked = f"{asked}\n\n{tool_result}"
+        asked_user = f"{asked_user}\n\n{tool_result}"
         if _big_on():
             from dms_executor.big_schema import repair_schema
 
             extra = repair_schema().strip()
             if extra:
-                asked = f"{asked}\n\n<repair_schema>\n{_xml(extra)}\n</repair_schema>"
+                asked_user = f"{asked_user}\n\n<repair_schema>\n{_xml(extra)}\n</repair_schema>"
+    asked = static + "\n\n" + asked_user
     catalog: dict[str, Any] = {
         "sql_vote_prompt": asked,
         "sql_vote_kind": "escalate" if escalate else "direct",
-        "floor_cache": {"type": "ephemeral"},
+        "sql_vote_system": static,
+        "sql_vote_messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": static,
+                        "cache_control": {"type": "ephemeral"},
+                    },
+                    {"type": "text", "text": asked_user},
+                ],
+            }
+        ],
     }
     if escalate:
         catalog["route_hint"] = "escalate"
@@ -576,9 +595,7 @@ def _stamp(
         "stages_ms": dict(stages_ms or {}),
     }
     assumptions = [str(item) for item in (env.get("assumptions") or [])]
-    assumptions.append(
-        f"ai_floor: ms={ms} calls={calls} executes={executes} stage={stage}"
-    )
+    assumptions.append(f"ai_floor: ms={ms} calls={calls} executes={executes} stage={stage}")
     if checks:
         assumptions.append("ai_floor: checks=" + ",".join(checks))
     env["assumptions"] = assumptions

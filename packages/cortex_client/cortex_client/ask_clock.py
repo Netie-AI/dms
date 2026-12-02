@@ -506,25 +506,20 @@ def note_prompt_ctx(ctx: Mapping[str, Any] | None) -> None:
         note_prompt_text("insights_generate", "")
         return
     parts: list[str] = []
-    for key in (
+    counted = (
         "schema_context",
         "governed_definitions",
         "vq_examples",
         "sql_vote_prompt",
         "space_knowledge",
         "skill_context",
-    ):
+    )
+    hidden = counted + ("sql_vote_system", "sql_vote_messages", "floor_cache")
+    for key in counted:
         raw = ctx.get(key)
         if isinstance(raw, str):
             parts.append(raw)
-    rest = {key: value for key, value in ctx.items() if key not in {
-        "schema_context",
-        "governed_definitions",
-        "vq_examples",
-        "sql_vote_prompt",
-        "space_knowledge",
-        "skill_context",
-    }}
+    rest = {key: value for key, value in ctx.items() if key not in hidden}
     try:
         parts.append(json.dumps(rest, default=str, sort_keys=True))
     except TypeError:
