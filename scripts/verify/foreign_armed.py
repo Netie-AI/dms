@@ -35,11 +35,12 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-for _p in (str(HERE), str(ROOT / "scripts")):
+for _p in (str(HERE), str(ROOT / "scripts"), str(ROOT / "scripts" / "fde")):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
 import ablate  # noqa: E402
+import eval_pack  # noqa: E402
 import fde_scenarios as fs  # noqa: E402
 import grade52  # noqa: E402
 
@@ -64,7 +65,7 @@ PACKS = ("fde",)
 
 
 def bucket_for(expect: str, verdict: str, env: Mapping[str, Any]) -> str:
-    """The grade52 bucket for one FDE case. ``verdict`` is judge_live's (never ERROR)."""
+    """The grade52 bucket for one FDE case. ``verdict`` is ``eval_pack.grade_envelope``'s."""
     trap = expect in fs.REFUSE_EXPECT
     if verdict == "WRONG":
         return "REFUSAL_WRONG" if trap else "WRONG"
@@ -100,6 +101,24 @@ def _case(company: str, record: Mapping[str, Any], judged: Mapping[str, Any]) ->
     }
 
 
+def by_company(cases: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """Per company: n, served (correct + WRONG), correct, wrong (incl. a served trap), ask-back."""
+    out: dict[str, dict[str, int]] = {}
+    for c in cases:
+        row = out.setdefault(
+            str(c.get("company") or ""),
+            {"n": 0, "served": 0, "correct": 0, "wrong": 0, "askback": 0, "abstain": 0},
+        )
+        bucket = c["bucket"]
+        row["n"] += 1
+        row["correct"] += bucket == grade52.BUCKET_CORRECT
+        row["wrong"] += bucket in ("WRONG", "REFUSAL_WRONG")
+        row["served"] += bucket in (grade52.BUCKET_CORRECT, "WRONG", "REFUSAL_WRONG")
+        row["askback"] += bucket in (grade52.BUCKET_RECONFIRM, grade52.BUCKET_CLARIFY)
+        row["abstain"] += bucket in (grade52.BUCKET_ABSTAIN, grade52.BUCKET_REFUSAL_OK)
+    return dict(sorted(out.items()))
+
+
 def build_report(
     cases: Sequence[Mapping[str, Any]], *, dms_sha: str, cortex_sha: str, pack: str
 ) -> dict[str, Any]:
@@ -118,6 +137,7 @@ def build_report(
         "wrong": count("WRONG") + refusal_wrong,
         "refusal_wrong": refusal_wrong,
         "refusal_ok": count("REFUSAL_OK"),
+        "by_company": by_company(cases),
         "reconfirm": count("RECONFIRM"),
         "clarify": count("CLARIFY"),
         "abstain": count("ABSTAIN"),
@@ -192,10 +212,19 @@ def run_fde(
     cases: list[dict[str, Any]] = []
 
     def on_ask(
-        company: str, _q: dict[str, Any], record: dict[str, Any], judged: dict[str, Any]
+        company: str, q: dict[str, Any], record: dict[str, Any], judged: dict[str, Any]
     ) -> None:
+        # Graded again by eval_pack's grader (envelope E1-E14 + tie-aware rows), the
+        # one K5 uses, so a figure invented in the text is WRONG here too.
+        verdict, reason = eval_pack.grade_envelope(
+            q, record["env"], packs[company][1].get(str(q["id"]))
+        )
         records.append(record)
-        cases.append(_case(company, record, judged))
+        cases.append(
+            _case(
+                company, record, {"expect": judged["expect"], "verdict": verdict, "reason": reason}
+            )
+        )
 
     with tempfile.TemporaryDirectory(prefix="foreign-armed-") as tmp:
         wh, spaces = land_fde(companies, Path(tmp))

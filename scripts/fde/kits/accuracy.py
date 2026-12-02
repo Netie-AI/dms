@@ -3,10 +3,15 @@
     DMS_FDE_KIT=1 python scripts/fde/kit.py accuracy --engagement acme/ [--split heldout]
 
 Every question goes to ``POST {DMS}/v1/chat/ask``, the customer's ask path,
-and the envelope is graded by ``judge_live`` in ``scripts/verify/fde_scenarios.py``.
-That is the same judge the FDE scenario packs use. A confident answer whose rows
-differ from gold is WRONG, a demo fallback is WRONG, and a confident answer to a
-question the pack marks ``clarify`` or ``refuse`` is WRONG.
+and the envelope is graded by ``eval_pack.grade_envelope`` (FDE-EVAL-PACK-01's
+grader, #612), the one the armed FDE runner uses too:
+
+* an envelope that fails ``assert_envelope_valid`` (E1-E14) is WRONG, so a figure
+  the rendered text invents is caught, not only a wrong row;
+* a demo fallback is WRONG, and a confident answer to a question the pack marks
+  ``clarify`` or ``refuse`` is WRONG;
+* a confident answer is graded tie-aware against gold (``LIMIT n`` ties, ``alt``
+  readings as ``correct_alt``), cells to the cent. Anything else served is WRONG.
 
 engagement.yaml::
 
@@ -30,7 +35,6 @@ kit does not project from it.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import os
 import sys
 from collections.abc import Callable
@@ -57,6 +61,8 @@ CATALOGUE: tuple[tuple[str, str, str], ...] = (
 _SEVERITY = {cid: sev for cid, _t, sev in CATALOGUE}
 _TITLE = {cid: title for cid, title, _s in CATALOGUE}
 VERDICTS = ("CORRECT", "WRONG", "ABSTAIN", "RECONFIRM", "ERROR")
+# (question, envelope, gold or None) -> (verdict, reason).
+Grader = Callable[[dict[str, Any], dict[str, Any], dict[str, Any] | None], tuple[str, str]]
 
 # (url, json body, headers, timeout) -> (status code, JSON body or {}). 0 means no answer.
 Poster = Callable[[str, dict[str, Any], dict[str, str], float], tuple[int, dict[str, Any]]]
@@ -80,14 +86,10 @@ def _check(cid: str, status: str, evidence: dict[str, Any], fix: str = "") -> di
     )
 
 
-def _judge_module() -> Any:
-    path = ROOT / "scripts" / "verify" / "fde_scenarios.py"
-    spec = importlib.util.spec_from_file_location("fde_scenarios_judge", path)
-    if spec is None or spec.loader is None:
-        raise ImportError("fde_scenarios")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def _grader() -> Any:
+    import eval_pack
+
+    return eval_pack
 
 
 def http_post(
@@ -192,7 +194,7 @@ def run(
     *,
     post: Poster | None = None,
     split: str = "",
-    judge: Any = None,
+    grade: Grader | None = None,
 ) -> dict[str, Any]:
     """One accuracy report. Writes nothing; ``main`` writes the run folder."""
     data = _engagement(ctx)
@@ -206,8 +208,9 @@ def run(
     )
     doc["cost"] = {"ov_calls": 0, "usd": 0.0, "source": UNMEASURED}
     section = section_for(data, split or str(getattr(ctx, "split", "") or ""))
-    judge = judge or _judge_module()
-    questions, gold, problems = load_pack(directory, section, judge.REFUSE_EXPECT)
+    grader = _grader()
+    grade = grade or grader.grade_envelope
+    questions, gold, problems = load_pack(directory, section, grader.REFUSE_EXPECT)
     if problems == ["pack_unset"]:
         report.add_check(
             doc,
@@ -252,6 +255,7 @@ def run(
     if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
         timeout = 120.0
     tally = dict.fromkeys(VERDICTS, 0)
+    correct_alt = 0
     cases: list[dict[str, Any]] = []
     send = post or http_post
     for q in questions:
@@ -264,7 +268,8 @@ def run(
         if status == 0 or (status >= 400 and not env.get("badge")):
             verdict, why = "ERROR", f"http_{status}" if status else str(env.get("error") or "")
         else:
-            verdict, why = judge.judge_live(q, env, gold.get(str(q["id"])))
+            verdict, why = grade(q, env, gold.get(str(q["id"])))
+        correct_alt += verdict == "CORRECT" and why == "correct_alt"
         tally[verdict] += 1
         cases.append({"id": str(q["id"]), "verdict": verdict, "reason": str(why)[:120]})
 
@@ -273,6 +278,7 @@ def run(
         "questions": len(questions),
         "answered": answered,
         "correct": tally["CORRECT"],
+        "correct_alt": correct_alt,
         "wrong": tally["WRONG"],
         "abstain": tally["ABSTAIN"],
         "reconfirm": tally["RECONFIRM"],

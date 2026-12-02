@@ -217,7 +217,32 @@ def _pack(eng: Path, *, gold_for_b: bool = True) -> dict[str, Any]:
 
 
 def _env(rows: list[list[Any]] | None, badge: str = "L2_VALIDATED", **extra: Any) -> dict[str, Any]:
-    env: dict[str, Any] = {"badge": badge, "rows": rows or []}
+    """A wire envelope from the product builder, so ``assert_envelope_valid`` holds."""
+    from dms_executor.envelope import build_answer_envelope
+
+    as_of = "2026-12-01T00:00:00Z"
+    if badge == "ABSTAIN":
+        extra.pop("abstained", None)
+        env = build_answer_envelope(
+            answer_id="a0", text="Cannot answer.", badge="ABSTAIN", abstained=True, as_of=as_of
+        )
+    else:
+        cells = [{f"c{i}": v for i, v in enumerate(r)} for r in rows or []]
+        env = build_answer_envelope(
+            answer_id="a1",
+            text=f"Found {len(cells)} row(s).",
+            badge=badge,
+            sql_used="SELECT 1",
+            audit_id="aud1",
+            rows=cells,
+            values=[
+                {"label": k, "value": v}
+                for k, v in (cells[0] if cells else {}).items()
+                if isinstance(v, (int, float))
+            ]
+            or [{"label": "c0", "value": cells[0]["c0"] if cells else 0}],
+            as_of=as_of,
+        )
     env.update(extra)
     return env
 
@@ -429,3 +454,46 @@ def test_kit_refuses_options_a_module_cannot_take(
     assert "upgrade needs --phase" in err
     assert "scan needs no --only" in err
     assert not (eng / "runs").exists()
+
+
+def test_k5_grader_is_eval_pack_and_catches_a_figure_invented_in_the_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Right rows, but the rendered text states a figure the rows do not hold: WRONG."""
+    import eval_pack
+
+    monkeypatch.setenv("DMS_API_BASE", "http://dms.test")
+    data = _pack(tmp_path)
+    invented = _env([["north", 10.0]])
+    invented["text"] = "North sold RM 1,250.75 in total."
+    post = _poster(
+        {
+            "a": (200, invented),
+            "b": (200, _env([[1], [2]])),
+            "c": (200, _env([], badge="ABSTAIN")),
+        }
+    )
+    doc = accuracy.run(_Ctx(tmp_path, data), post=post)
+    reasons = {c["id"]: (c["verdict"], c["reason"]) for c in doc["metrics"]["cases"]}
+    assert reasons["qa"] == ("WRONG", "envelope:E4")
+    assert reasons["qb"] == ("CORRECT", "")
+    assert doc["metrics"]["wrong"] == 1
+    assert _rows(doc)["K5.03"]["status"] == "FAIL"
+    assert accuracy._grader() is eval_pack
+
+
+def test_k5_a_tie_at_the_limit_and_an_alt_reading_are_correct_not_wrong() -> None:
+    import eval_pack
+
+    q = {"id": "top2", "expect": "answer"}
+    tied = {
+        "rows": [["a", 9], ["b", 5], ["c", 5]],
+        "ordered": True,
+        "tie_expanded": True,
+        "limit_n": 2,
+        "head_count": 1,
+    }
+    assert eval_pack.grade_envelope(q, _env([["a", 9], ["c", 5]]), tied) == ("CORRECT", "")
+    assert eval_pack.grade_envelope(q, _env([["b", 5], ["c", 5]]), tied)[0] == "WRONG"
+    alt = {"rows": [[10.0]], "alt": [{"rows": [[12.5]]}]}
+    assert eval_pack.grade_envelope({"id": "x"}, _env([[12.5]]), alt) == ("CORRECT", "correct_alt")
