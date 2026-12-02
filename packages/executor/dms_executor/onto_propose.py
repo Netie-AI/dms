@@ -208,7 +208,8 @@ def draft_space_ontology(
         dropped.extend(
             {"kind": "table", "item": table, "reason": f"draft_{part['reason']}"}
             for part in parts
-            if part["reason"]
+            # a split part's tables are named by its halves
+            if part["reason"] and part["reason"] != "split"
             for table in part["tables"]
         )
     finally:

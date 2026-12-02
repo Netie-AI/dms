@@ -131,6 +131,8 @@ def test_a_capped_reply_is_drafted_in_parts_and_the_join_answers(
     assert ("measure", "revenue") in kept
     dropped = {(d["kind"], d["item"], d["reason"]) for d in proposal["dropped"]}
     assert ("table", "bronze.suppliers", "draft_output_invalid") in dropped
+    named = {item for kind, item, _r in dropped if kind == "table"}
+    assert named == {"bronze.suppliers"}, dropped  # only the cut is named, not the split
 
     ok = client.post(f"/v1/ontology/data/versions/{proposal['version_id']}/approve")
     assert ok.status_code == 200, ok.text
