@@ -261,7 +261,10 @@ def test_onboard_drafts_then_approves_each_space_as_drafted(tmp_path: Path) -> N
             "s-hr": {
                 "status": "proposed",
                 "version_id": "v1",
-                "items": [{"kind": "link"}, {"kind": "measure"}],
+                "items": [
+                    {"kind": "link", "payload": {"name": "emp_dept"}, "status": "proposed"},
+                    {"kind": "measure", "payload": {"name": "headcount", "grain": "emp"}},
+                ],
                 "dropped": [{"reason": "no_match"}],
             },
             "s-rt": {"status": "refused", "reason": "nothing_survived_checks", "items": []},
@@ -270,6 +273,13 @@ def test_onboard_drafts_then_approves_each_space_as_drafted(tmp_path: Path) -> N
     got = fa.onboard_spaces(fake, {"hr": "s-hr", "retail": "s-rt"}, tmp_path / "wh.duckdb")
     assert got["hr"]["kept"] == 2 and got["hr"]["dropped"] == 1 and got["hr"]["approved"] == 2
     assert got["hr"]["kinds"] == {"link": 1, "measure": 1}
+    # The approved items survive the in-memory store: kind and payload, nothing else.
+    assert got["hr"]["items"] == [
+        {"kind": "link", "payload": {"name": "emp_dept"}},
+        {"kind": "measure", "payload": {"name": "headcount", "grain": "emp"}},
+    ]
+    assert got["hr"]["dropped_items"] == [{"reason": "no_match"}]
+    assert got["retail"]["items"] == [] and got["retail"]["dropped_items"] == []
     assert got["retail"]["approved"] == 0 and got["retail"]["reason"] == "nothing_survived_checks"
     # The version is approved whole, never edited item by item.
     assert [u for u, _ in fake.calls] == [

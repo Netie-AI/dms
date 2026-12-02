@@ -177,6 +177,9 @@ def _pick(client: Any, env: dict[str, Any], reading_id: str) -> dict[str, Any]:
     return resp.json()
 
 
+_NEITHER = "Neither of these: I'll rephrase"
+
+
 def _labels(env: dict[str, Any]) -> list[str]:
     return [item["label"] for item in env["clarify"]["readings"]]
 
@@ -332,8 +335,8 @@ def test_an_ungranted_reading_is_not_a_card(
     first = _abstain(_Q, reason="unspecified", text=_NAMED)
     client = _client(_db(tmp_path), monkeypatch, first=first, cortex=cortex, grants=("sales",))
     env = _ask(client, _Q)
-    assert _labels(env) == ["Products ranked by sales value"]
-    assert env["text"] == "Which reading should I run? Products ranked by sales value"
+    assert _labels(env) == ["Products ranked by sales value", _NEITHER]
+    assert env["text"] == f"Which reading should I run? Products ranked by sales value | {_NEITHER}"
 
 
 def _judge(
@@ -477,9 +480,11 @@ def test_a_bare_generated_refusal_gets_reading_cards(
     env = _ask(client, _Q)
     assert_envelope_valid(env)
     assert env["askback_cards"] == "readings"
-    assert _labels(env) == ["Products ranked by sales value"], "an ungranted reading is not a card"
+    assert _labels(env) == ["Products ranked by sales value", _NEITHER], (
+        "an ungranted reading is not a card"
+    )
     assert env["text"] == (
-        f"{_NOT_GRANTED} Which reading should I run? Products ranked by sales value"
+        f"{_NOT_GRANTED} Which reading should I run? Products ranked by sales value | {_NEITHER}"
     )
     assert "catalogue" not in env["text"], "the asked-for table is not named"
     assert env["rows"] == [] and env["values"] == []
@@ -519,9 +524,9 @@ def test_an_ungranted_ask_drops_a_reading_that_only_repeats_the_question(
     client = _client(_db(tmp_path), monkeypatch, first=_model_read_ungranted(_Q), cortex=cortex)
     env = _ask(client, _Q)
     assert_envelope_valid(env)
-    assert _labels(env) == ["Products ranked by sales value"]
+    assert _labels(env) == ["Products ranked by sales value", _NEITHER]
     assert env["text"] == (
-        f"{_NOT_GRANTED} Which reading should I run? Products ranked by sales value"
+        f"{_NOT_GRANTED} Which reading should I run? Products ranked by sales value | {_NEITHER}"
     )
     assert env["rows"] == [] and env["values"] == []
 
@@ -583,9 +588,9 @@ def test_a_reading_that_matched_nothing_is_not_offered_as_a_run(
     client = _client(_db(tmp_path), monkeypatch, first=first, cortex=cortex)
     env = _ask(client, _Q)
     assert_envelope_valid(env)
-    assert _labels(env) == ["Products ranked by sales value"]
-    assert [item["row_count"] for item in env["clarify"]["readings"]] == [2]
-    assert env["text"] == "Which reading should I run? Products ranked by sales value"
+    assert _labels(env) == ["Products ranked by sales value", _NEITHER]
+    assert [item.get("row_count") for item in env["clarify"]["readings"]] == [2, None]
+    assert env["text"] == f"Which reading should I run? Products ranked by sales value | {_NEITHER}"
 
 
 def test_only_empty_readings_become_rephrase_cards(
@@ -604,3 +609,50 @@ def test_only_empty_readings_become_rephrase_cards(
     assert env["clarify"]["readings"][0]["kind"] == "rephrase"
     assert "row_count" not in env["clarify"]["readings"][0]
     assert env["rows"] == []
+
+
+def test_one_surviving_reading_also_offers_neither_and_neither_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """W1 live at 7f988e72: one reading survived the grant check, one lone card."""
+    from dms_executor.envelope import assert_envelope_valid
+
+    cortex = _Cortex(
+        [
+            {"text": "Products ranked by sales value", "sql": _BY_VALUE},
+            {"text": "Shipments by due date", "sql": "SELECT ref FROM shipments"},
+        ]
+    )
+    first = _abstain(_Q, reason="unspecified", text=_NAMED)
+    client = _client(_db(tmp_path), monkeypatch, first=first, cortex=cortex, grants=("sales",))
+    env = _ask(client, _Q)
+    assert_envelope_valid(env)
+    readings = env["clarify"]["readings"]
+    kinds = [(item["id"], item.get("kind")) for item in readings]
+    assert kinds == [("r1", None), ("r2", "neither")]
+    assert readings[1]["sql_preview"] == "" and "row_count" not in readings[1]
+    neither = _pick(client, env, "r2")
+    assert_envelope_valid(neither)
+    assert neither["text"] == "Type the question the way you mean it, and I will ask that instead."
+    assert neither["abstained"] is True
+    assert neither["rows"] == [] and neither["values"] == [] and not neither.get("sql_used")
+    ran = _pick(client, env, "r1")  # the card stays: the reading can still be picked
+    assert_envelope_valid(ran)
+    assert ran["sql_used"] == _BY_VALUE
+    assert ran["rows"] and ran["values"] is not None
+
+
+def test_two_surviving_readings_get_no_neither_card(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    cortex = _Cortex(
+        [
+            {"text": "Products ranked by sales value", "sql": _BY_VALUE},
+            {"text": "Products ranked by quantity sold", "sql": _BY_QTY},
+        ]
+    )
+    first = _abstain(_Q, reason="unspecified", text=_NAMED)
+    client = _client(_db(tmp_path), monkeypatch, first=first, cortex=cortex)
+    env = _ask(client, _Q)
+    assert _NEITHER not in _labels(env)
+    assert _NEITHER not in env["text"]
