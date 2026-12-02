@@ -124,28 +124,25 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 09:59 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 11:04 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `fc3c05f9` feat(onto): measured link candidates reach the drafting model (DMS_ONTO_PROPOSE_HINTS) (#781)
+main: `109bab5b` docs(changelog): lane D batch, 20 entries for merged PRs #542 to #778 (#788)
 
-open PRs: 16 (cap 60)
+open PRs: 13 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #788 | n | `8d5551d4` | - | 7 ok, 6 running | docs(changelog): lane D batch for merged PRs #542 to #778 |
-| #787 | n | `f15d020e` | - | 10 ok, 3 running | fix(ov): send an output budget; the drafter drafts a cut-off reply in parts (F-T |
-| #786 | n | `4d3529c8` | - | 16 ok, 1 running | feat(verify): armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces |
-| #785 | n | `4ecd09de` | - | 13 ok, 1 running | fix(qualifier-ai): the judge names its output budget, so its verdict is not cut  |
-| #784 | n | `ba4b2cee` | - | 12 ok, 1 running | feat: Studio sign-in; a signed-in person's SQL connect is theirs (STUDIO-SIGNIN- |
-| #783 | n | `7856eea4` | - | 11 ok, 2 running | fix(ask): the ask-back names "Insights returned no SQL", not no_declared_measure |
-| #782 | n | `662482db` | - | 12 ok, 1 FAIL, 1 running | test(onto): a fresh database reaches a first answer with one confirm (ONTO-JOURN |
-| #780 | n | `7c17515f` | - | 10 ok, 3 running | feat(askback): every ask-back offers cards (ASKBACK-CARDS-01, F-TBD-81) |
-| #779 | n | `db85ecd3` | - | 10 ok, 4 FAIL | fix(rule16): demo Spaces and the judge's fixed SQL run the join rule; two derive |
+| #790 | n | `0cb22f64` | - | 10 ok, 3 running | fix(ov): five reasoning-role calls bind one output budget (F-TBD-89 callers) |
+| #789 | n | `96bd5dfb` | - | 10 ok, 3 running | fix(askback): a reading that matched nothing is not offered as a run (ASKBACK-CA |
+| #786 | n | `13138cdc` | - | 2 ok, 11 running | feat(verify): armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces |
+| #784 | n | `d76d822b` | - | 10 ok, 3 running | feat: Studio sign-in; a signed-in person's SQL connect is theirs (STUDIO-SIGNIN- |
+| #783 | n | `7d1df75e` | - | 10 ok, 3 running | fix(ask): the ask-back names "Insights returned no SQL", not no_declared_measure |
+| #779 | n | `a53191b1` | - | 10 ok, 3 running | fix(rule16): demo Spaces and the judge's fixed SQL run the join rule; two derive |
 | #772 | n | `45c38a5b` | - | 18 ok | fix(connect): the Postgres and MySQL landing verify TLS by default and name the  |
 | #770 | n | `bf6390a2` | - | 18 ok | fix(envelope): a cut-off landing is never answered as whole, and as_of is the pu |
-| #739 | n | `1185a3ae` | tier:fast | 14 ok | handoff: state refresh |
+| #739 | n | `50956064` | tier:fast | 14 ok | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
