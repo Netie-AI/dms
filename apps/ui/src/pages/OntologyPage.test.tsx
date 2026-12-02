@@ -49,6 +49,8 @@ describe("ontology empty first step", () => {
     expect(page).toContain("steward confirms the draft");
     expect(page).toContain('href="/studio"');
     expect(page).toContain('data-testid="ontology-first-step"');
+    expect(page).not.toContain('data-testid="steward-approval"');
+    expect(page).not.toContain('data-testid="steward-knowledge"');
     expect(page).not.toContain("Loading…");
   });
 
