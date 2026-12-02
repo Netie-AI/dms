@@ -124,23 +124,22 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-03 01:00 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-03 02:08 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `694fe781` fix(executor): a string filter that matches no row is not served as a confident 0 (F-TBD-110) (#884)
+main: `939ac5ef` fix(executor): agreeing readings and a remembered pick probe the filter value (F-TBD-110 PR1b) (#891
 
-open PRs: 52 (cap 60)
+open PRs: 51 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #891 | y | `a9291149` | - | 8 ok, 10 running | fix(executor): agreeing readings and a remembered pick probe the filter value (F |
-| #890 | y | `0c7eb99c` | - | 18 ok, 1 running | feat(executor): the floor measures a join's keys on a Space with no declared lin |
+| #890 | y | `0c7eb99c` | - | 19 ok | feat(executor): the floor measures a join's keys on a Space with no declared lin |
 | #889 | n | `424aae62` | - | 19 ok | Add the AI work-replication proposal and research notes |
 | #888 | y | `7b4815ee` | - | 19 ok | feat(ui): Studio live explain steps and How I got here (EXPL-09) |
 | #887 | y | `afa77a5e` | - | 19 ok | feat(core): replay provider so the agent can play the model |
 | #886 | y | `81116748` | - | 1 ok | EXPL-01/05/02: explain block on every answer and abstain (`DMS_EXPLAIN`) |
-| #885 | y | `5ce18078` | - | 7 ok, 11 running | feat(executor): AI floor runs rule 16; an unlinked join is served amber, never g |
+| #885 | y | `5ce18078` | - | 19 ok | feat(executor): AI floor runs rule 16; an unlinked join is served amber, never g |
 | #883 | n | `41b07bb8` | - | 19 ok | Add the FDE AI wave workbook and generic scaffolding |
 | #882 | n | `7a842a9a` | - | 19 ok | docs: strike P-DMS-27 and record parking-lot locks |
 | #881 | y | `1423c7d0` | - | 19 ok | fix(executor): refuse unmarked operator DuckDB in ensure_demo_warehouse (SCALE-1 |
@@ -182,7 +181,7 @@ open PRs: 52 (cap 60)
 | #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
 | #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #739 | n | `0d1a4df2` | tier:fast | 19 ok | handoff: state refresh |
+| #739 | n | `788e869a` | tier:fast | 19 ok | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
