@@ -360,7 +360,7 @@ def tls_mode(cfg: SourceConfig) -> str | None:
     return "unverified" if cfg.trust_server_certificate else "verified"
 
 
-def _pg_tls_kwargs(cfg: SourceConfig) -> dict[str, str]:
+def _pg_tls_kwargs(cfg: SourceConfig) -> dict[str, Any]:
     mode = tls_mode(cfg) or "verified"
     kwargs = {"sslmode": _PG_SSLMODE[mode]}
     if mode == "verified":
