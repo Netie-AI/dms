@@ -54,6 +54,9 @@ ASYNC_FLAG = "DMS_ONTO_GAP_ASYNC"
 LOG_ENV = "DMS_ONTO_GAP_LOG"
 ROLE = "ontology"
 SCHEMA_NAME = "MeasureGapProposal"
+#: Output tokens asked for. Without it OpenVault holds 1024 for the ontology
+#: role (ONTO-DRAFT-CAP-01); one measure is short, the budget is headroom.
+GAP_MAX_TOKENS = 2048
 # Not the settings default actor. store_proposal does not approve.
 _WRITER = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 _GAP_HEADS = frozenset({"unknown_measure", "ungrounded_measure"})
@@ -333,7 +336,7 @@ def _propose_one(record: Mapping[str, Any], client: Any) -> dict[str, Any]:
 
 def _complete(client: Any, record: Mapping[str, Any]) -> tuple[MeasureGapProposal | None, bool]:
     from ao_vendor.llm.messages import HumanMessage, SystemMessage
-    from ao_vendor.llm.ov_client import AoLlmError
+    from ao_vendor.llm.ov_client import AoLlmError, output_budget
 
     catalog = _catalog(str(record.get("warehouse") or ""), list(record.get("grantable") or []))
     if catalog is None:
@@ -358,7 +361,8 @@ def _complete(client: Any, record: Mapping[str, Any]) -> tuple[MeasureGapProposa
         HumanMessage(json.dumps(body, sort_keys=True, default=str)),
     ]
     try:
-        parsed = client.complete_structured(messages, MeasureGapProposal)
+        with output_budget(GAP_MAX_TOKENS):
+            parsed = client.complete_structured(messages, MeasureGapProposal)
     except AoLlmError as exc:
         if exc.code == "ao_ov_http_422" or str(exc.code).endswith("_422"):
             return None, True

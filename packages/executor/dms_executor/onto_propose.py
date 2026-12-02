@@ -53,6 +53,10 @@ SCHEMA_NAME = "OntologyDraft"
 PROMPT_VERSION = "onto-propose-02/v1"
 PROMPT_VERSION_HINTS = "onto-propose-02/v2-hints"
 MAX_HINTS = 60
+#: Output tokens asked for each draft call. Without it OpenVault holds 1024 and
+#: a draft of a few tables stops at finish_reason=length. A reply that is still
+#: cut off is drafted in parts (:func:`_draft_in_parts`).
+DRAFT_MAX_TOKENS = 8192
 #: Share of a child's distinct non-null values that must exist in the parent key.
 LINK_COVERAGE_MIN = 0.95
 MAX_TABLES = 40
@@ -77,6 +81,14 @@ SYSTEM_PROMPT = (
     "description says what it means and its unit if known.\n"
     "Use only the tables and columns given. Do not invent a column. If you are "
     "not sure, leave the item out. Do not name a model or a provider."
+)
+
+#: Appended when the context is one part of a split draft (``other_tables`` set).
+PART_PROMPT = (
+    "\nThis is one part of a larger set of tables. Draft objects and measures only "
+    "for the tables under tables. other_tables lists the rest by name and columns "
+    "so a link from one of your tables may point at one of them; draft no object "
+    "or measure for other_tables."
 )
 
 #: Appended to SYSTEM_PROMPT only when ``link_candidates`` is in the context.
@@ -187,10 +199,18 @@ def draft_space_ontology(
         if not schema:
             return _refused("no_readable_tables")
         context = _context(con, schema)
-        draft, reason = _ask_model(context, client)
+        draft, reason, parts = _draft_in_parts(context, client)
         if draft is None:
-            return _refused(reason or "model_unavailable")
+            out = _refused(reason or "model_unavailable")
+            out["parts"] = parts
+            return out
         items, dropped = _check(con, schema, draft)
+        dropped.extend(
+            {"kind": "table", "item": table, "reason": f"draft_{part['reason']}"}
+            for part in parts
+            if part["reason"]
+            for table in part["tables"]
+        )
     finally:
         con.close()
     if not items:
@@ -209,6 +229,7 @@ def draft_space_ontology(
             "model_stamp": {"role": "ontology", "schema": SCHEMA_NAME},
             "prompt": prompt_version,
             "link_hints": len(context.get("link_candidates") or []),
+            "model_calls": len(parts),
             "custody": "schema+counts+masked_samples" if samples_enabled() else "schema+counts",
             "tables": sorted(schema),
             "dropped": dropped,
@@ -328,20 +349,76 @@ def _masked_samples(con: Any, table: str, column: str) -> list[str]:
     return [str(v)[:40] for v in values]
 
 
+def _draft_in_parts(
+    context: Mapping[str, Any], client: Any
+) -> tuple[OntologyDraft | None, str, list[dict[str, Any]]]:
+    """Draft every table; on an unreadable reply, halve the tables and retry.
+
+    The ``ontology`` hop's output cap is OpenVault's to set. A reply cut off
+    at that cap does not parse (``output_invalid``), so a large Space drafted
+    in one call returned nothing (A2, FDE hr: 6 tables, cut off at 1604
+    characters). Halving until a part fits makes the draft independent of
+    the cap. Each part still sees the other tables by name and columns, so a
+    link across parts is proposed, and :func:`_check` measures every link
+    against the merged objects. ``parts`` records each call: its tables and
+    the reason it failed (empty when it drafted).
+    """
+    tables = [t["table"] for t in context.get("tables") or []]
+    draft, reason = _ask_model(context, client)
+    if draft is not None:
+        return draft, "", [{"tables": tables, "reason": ""}]
+    parts: list[dict[str, Any]] = [{"tables": tables, "reason": reason or "model_unavailable"}]
+    if reason != "output_invalid" or len(tables) < 2:
+        return None, reason, parts
+    parts[0]["reason"] = "split"
+    mid = len(tables) // 2
+    merged = OntologyDraft()
+    for half in (tables[:mid], tables[mid:]):
+        sub, _why, sub_parts = _draft_in_parts(_part_context(context, set(half)), client)
+        parts.extend(sub_parts)
+        if sub is not None:
+            merged.objects.extend(sub.objects)
+            merged.links.extend(sub.links)
+            merged.measures.extend(sub.measures)
+    if not (merged.objects or merged.links or merged.measures):
+        return None, "output_invalid", parts
+    return merged, "", parts
+
+
+def _part_context(context: Mapping[str, Any], keep: set[str]) -> dict[str, Any]:
+    """The tables in ``keep`` in full; every other table by name and columns."""
+    full = [t for t in context.get("tables") or [] if t["table"] in keep]
+    others = [
+        {"table": t["table"], "columns": [c["name"] for c in t.get("columns") or []]}
+        for t in context.get("tables") or []
+        if t["table"] not in keep
+    ]
+    others.extend(context.get("other_tables") or [])
+    out: dict[str, Any] = {"tables": full, "other_tables": others}
+    if "link_candidates" in context:
+        out["link_candidates"] = [h for h in context["link_candidates"] if h.get("child") in keep]
+    return out
+
+
 def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[OntologyDraft | None, str]:
     import json
 
     from ao_vendor.llm.messages import HumanMessage, SystemMessage
-    from ao_vendor.llm.ov_client import AoLlmError, get_llm_client
+    from ao_vendor.llm.ov_client import AoLlmError, get_llm_client, output_budget
 
     llm = client or get_llm_client()
-    system = SYSTEM_PROMPT + (HINTS_PROMPT if "link_candidates" in context else "")
+    system = (
+        SYSTEM_PROMPT
+        + (HINTS_PROMPT if "link_candidates" in context else "")
+        + (PART_PROMPT if "other_tables" in context else "")
+    )
     messages = [
         SystemMessage(system),
         HumanMessage(json.dumps(context, sort_keys=True, default=str)),
     ]
     try:
-        return llm.complete_structured(messages, OntologyDraft), ""
+        with output_budget(DRAFT_MAX_TOKENS):
+            return llm.complete_structured(messages, OntologyDraft), ""
     except AoLlmError as exc:
         return None, str(exc.code or "model_unavailable")
     except ValueError:
