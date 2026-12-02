@@ -576,6 +576,39 @@ def demo_join_reason(
         return join_check_unavailable(exc)
 
 
+#: The check SQL DMS did not write or check on the generate path takes before it
+#: runs: the judge's ``fixed_sql`` and a scale-miss replacement. It is the
+#: generate path's own checker (rule 16 or the no-ontology rule, then the total
+#: guard), bound per ask by ``_maybe_generative_ask_impl``. No new gate.
+_REWRITE_CHECK: ContextVar[Callable[[str], str | None] | None] = ContextVar(
+    "dms_rewrite_check", default=None
+)
+
+
+def rewritten_sql_reason(
+    sql: str,
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str] | None,
+) -> str | None:
+    """Why a rewritten statement may not run, or None. The ask's checker when bound.
+
+    Unbound (a caller outside the generate ask) is zero verified links: the
+    no-ontology rule, then the total guard. It never passes a join on trust.
+    """
+    check = _REWRITE_CHECK.get()
+    try:
+        if check is not None:
+            return check(sql)
+        why = no_ontology_join_reason(
+            sql, space_id=space_id, warehouse=warehouse, grantable=grantable
+        )
+        return why or repeated_input_reason(sql, SERVING_DIALECT)
+    except Exception as exc:  # noqa: BLE001 - a check we cannot finish proves nothing
+        return join_check_unavailable(exc)
+
+
 def demo_join_ontology(warehouse: Path) -> tuple[Ontology, list[Violation]]:
     """The demo ontology as rule 16 reads it: one object per base table.
 
@@ -1458,8 +1491,13 @@ def _submit_validated(
     hint: str = "",
     qualifier_notes: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    def _sql_checks(statement: str) -> dict[str, Any] | None:
-        """Qualifier, currency, and numeric checks. None means the SQL may be served."""
+    def _sql_checks(statement: str, *, rewritten: bool = False) -> dict[str, Any] | None:
+        """Qualifier, currency, and numeric checks. None means the SQL may be served.
+
+        ``rewritten``: the statement is not the one the caller checked (the
+        judge's fix, a scale-miss replacement). It also takes the generate
+        path's join rule and total guard (``rewritten_sql_reason``).
+        """
         from dms_executor.value_match import value_match_enabled, value_not_found_reconfirm
 
         if value_match_enabled():
@@ -1483,6 +1521,10 @@ def _submit_validated(
         blocked = validated_sql_reason(
             statement, question=question, warehouse=warehouse, grantable=grantable
         )
+        if not blocked and rewritten:
+            blocked = rewritten_sql_reason(
+                statement, space_id=space_id, warehouse=warehouse, grantable=grantable
+            )
         if blocked == RESERVED_PARAM_AS_OF:
             return reserved_as_of_abstain(
                 space_id=space_id,
@@ -1573,7 +1615,7 @@ def _submit_validated(
             plan_origin = PLAN_ORIGIN_GENERATE_SQL
             notes = (*tuple(notes), "scale_miss:ai_over_compile")
             # Same checks as the first SQL. A failed replacement is not served.
-            stopped = _sql_checks(sql)
+            stopped = _sql_checks(sql, rewritten=True)
             if stopped is not None:
                 return stopped
     if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
@@ -1609,7 +1651,7 @@ def _submit_validated(
                 served_route = ROUTE_MODEL
                 if not plan_origin:
                     plan_origin = PLAN_ORIGIN_GENERATE_SQL
-            stopped = _sql_checks(sql)
+            stopped = _sql_checks(sql, rewritten=True)
             if stopped is not None:
                 return stopped
     try:
@@ -3704,6 +3746,24 @@ def _maybe_generative_ask_impl(
     # A Space ontology (never the demo one). Compile serves run the same
     # join rule the AI lane runs, so this is known before the rank window.
     space_onto = (declared or onto) if not demo_ontology_allowed else None
+
+    def _rewrite_check(statement: str) -> str | None:
+        why = ai_lane_sql_check(
+            statement,
+            question=q,
+            grantable=set(allowed),
+            warehouse=lake,
+            dialect=dialect,
+            space_id=space_id,
+            session_id=session_id,
+            space_onto=space_onto,
+            declared=declared,
+            declared_violations=declared_violations,
+        )
+        return why or repeated_input_reason(statement, dialect)
+
+    # maybe_generative_ask resets it.
+    _REWRITE_CHECK.set(_rewrite_check)
     if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1":
         from dms_executor.join_flags import bind_serve_ontology
 
@@ -5231,6 +5291,7 @@ def maybe_generative_ask(
     token = ensure_clock()
     climb = bind_climb(None)
     turn_token = bind_turn(None)
+    rewrite_token = _REWRITE_CHECK.set(None)
     honour_tokens = _reset_honour_state()
     repair_token = None
     judge_onto_token = None
@@ -5270,5 +5331,6 @@ def maybe_generative_ask(
         _release_honour_state(honour_tokens)
         reset_session(schema_token)
         reset_turn(turn_token)
+        _REWRITE_CHECK.reset(rewrite_token)
         reset_climb(climb)
         release_clock(token)

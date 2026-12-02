@@ -610,7 +610,11 @@ def _decide(
             if not isinstance(candidate, str) or candidate.strip() in {"", sql.strip()}:
                 continue
             structural = _structural_reason(
-                candidate, asked=asked, warehouse=warehouse, grantable=grantable
+                candidate,
+                asked=asked,
+                warehouse=warehouse,
+                grantable=grantable,
+                space_id=space_id,
             )
             if not structural:
                 rewritten = candidate.strip()
@@ -717,8 +721,14 @@ def _structural_reason(
     asked: str,
     warehouse: Path | None,
     grantable: set[str] | None,
+    space_id: str | None = None,
 ) -> str | None:
-    from dms_executor.generative_ask import validate_compiled_sql, validated_sql_reason
+    """Why a fix may not run. The generate path's own checks, joins and totals included."""
+    from dms_executor.generative_ask import (
+        rewritten_sql_reason,
+        validate_compiled_sql,
+        validated_sql_reason,
+    )
 
     why = validate_compiled_sql(
         sql,
@@ -728,7 +738,10 @@ def _structural_reason(
     )
     if why:
         return why
-    return validated_sql_reason(sql, question=asked, warehouse=warehouse, grantable=grantable)
+    why = validated_sql_reason(sql, question=asked, warehouse=warehouse, grantable=grantable)
+    if why:
+        return why
+    return rewritten_sql_reason(sql, space_id=space_id, warehouse=warehouse, grantable=grantable)
 
 
 def _direct(reason: str) -> bool:
