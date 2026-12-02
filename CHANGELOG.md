@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - STEWARD-APPROVAL-01: steward approve/revoke screen in Studio (ONBOARD-WIZARD-01 slice)
+
+- **Added.** Studio Ontology, behind existing `DMS_READY_GUIDE=1` (`ready_guide` on GET `/v1/features`). Lists proposed objects, measures, and links from `GET /v1/ontology/data/diff` with evidence (`child_distinct`, coverage, matched keys, `max_fanout`) as the API returns them. Approve and Revoke per item, and approve version, call the existing ontology routes. A link that is still unverified (many-to-one, dirty key, or bridge) shows the decision it needs. Nothing is auto-approved. Every item shows who and when.
+- Ready-join confirm uses `POST /v1/ready/joins/confirm` (`DMS_READY_JOINS`). Guided setup (`ReadyGuide`) links to the screen and lists joins that still need confirm.
+- Notes panel uses `DMS_SPACE_KNOWLEDGE` as it already is: the knowledge router 404s when off, so the panel is absent. On, a steward proposes and approves plain-sentence definitions.
+- No new config key, no new route, no nav edit (`LeftNav.tsx` untouched). Flag off, the screen is not reachable.
+- Tests: vitest on the steward components and `ontologyApi.ts`; Playwright against a fake API (approve one link, see the audit line; flag-off nav unchanged); `tests/test_steward_grant_refuse_01.py` asserts a viewer is 403 on approve, revoke, knowledge, and join confirm. Not PASS.
+
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices

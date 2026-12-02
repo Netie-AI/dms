@@ -8,8 +8,11 @@ import {
   Section,
   StatTile,
 } from "@/components/PageShell";
+import { KnowledgeNotes } from "@/components/steward/KnowledgeNotes";
+import { StewardApproval } from "@/components/steward/StewardApproval";
 import { useApp } from "@/context/AppContext";
 import { fetchOntology } from "@/lib/api";
+import { useFeature } from "@/lib/features";
 import { neighbourhood } from "@/lib/spaceOntology";
 import {
   ONTOLOGY_PAGE,
@@ -425,6 +428,7 @@ function MetricRow({ metric }: { metric: OntologyMetric }) {
 
 export function OntologyPage() {
   const { activeSpaceId } = useApp();
+  const readyOn = useFeature("ready_guide");
   const { data, error, loading, reload } = useAsync<OntologyBundle>(
     (signal) => fetchOntology(activeSpaceId, signal),
     [activeSpaceId],
@@ -490,6 +494,9 @@ export function OntologyPage() {
           </button>
         }
       />
+
+      {readyOn ? <StewardApproval spaceId={activeSpaceId} enabled={readyOn} /> : null}
+      <KnowledgeNotes spaceId={activeSpaceId} />
 
       {loading && !view ? (
         <p
