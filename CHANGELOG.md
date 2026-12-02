@@ -2,6 +2,28 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - FDE-ONBOARD-ITEMS-01: the onboard arm keeps what it approved
+
+- **Why.** Arm (c) at 328cdfa4 refused hr09 with `unknown_measure: no measure named 'expired_last_month'`, and lane B asked which measures the hr draft had. Nobody could say: the run approves into the in-memory ontology store, which dies with the process, and `grade52.json` kept only counts per kind.
+- **What.** `foreign_armed.onboard_spaces` adds `items` (each approved item's `kind` and `payload`) and `dropped_items` (what the checks dropped, as returned) to `onboard.companies.<co>` in `grade52.json`. No new flag, no new call: both come from the propose reply the run already reads.
+- **Tests (local, Windows).** `test_foreign_armed.py`: 14 passed; the onboard test asserts the items and dropped items per company. ruff is clean. Live: the scripts ran as an overlay in A2's arm (c) runs on 2026-12-02 at 109bab5b, 18d15fc1 and 6762eead. The hr item list showed lane B the draft had no hires measure, so hr09's 'expired_last_month' came from Cortex, not the draft (#638).
+
+## 2026-12-02 - FDE-ONBOARD-ARM-01: an armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces
+
+- **Why.** The armed FDE runner landed each company and asked straight away, with no ontology. The flow we sell is land, then the AI drafts the ontology, then a steward confirms, then ask. At e0d9df22 the profile arm answered 0 of the first 72 FDE questions on Spaces with no ontology.
+- **What.** `foreign_armed.py`: when the arm sets `DMS_ONTO_PROPOSE_AI=1` and `DMS_ONTO_CONFIRM=1`, it runs these steps on each Space before the first question:
+  1. `POST /v1/ontology/data/propose`, the route `scripts/fde/onboard.py` drives;
+  2. `POST /v1/ontology/data/versions/{id}/approve`: the version is approved exactly as drafted, with no edits.
+  The run refuses (exit 2) if `DMS_ONTO_FROM_DATA` is off, because no confirmed item would be served. `grade52.json` gets `onboard: {label: "AI-draft, steward-confirmed (simulated)", companies: {kept, dropped, kinds, approved, reason, t0, t1}}`; t0/t1 bound the draft spend in the OpenVault ledger. `fde_scenarios.armed` gains a `before_asks(client, spaces)` hook.
+- **Tests (local, Windows).** `test_foreign_armed.py` adds 2 tests: draft then approve-whole per Space; both flags are needed, and the run refuses without the read flag. With test_fde_scenarios_01: 21 passed. ruff is clean. No live run in this entry.
+
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: one surviving reading also offers "Neither" (F-TBD-81)
+
+- **Changed.** On the live VM at 7f988e72, W1 ("How many shipments are currently delayed?") got one reading card: only one reading survived the grant check, and a one-choice pick reads like a Yes/No. When exactly one reading is runnable, the card now adds a second button, "Neither of these: I'll rephrase". It also appears in the text after the reading.
+- Picking "Neither" runs no SQL and states no figure. The reply is "Type the question the way you mean it, and I will ask that instead." (`clarify_neither`, no ticket). The card stays, so the reading can still be picked.
+- The "Neither" card is kept server side as a `kind: neither` reading with no SQL. `askback_specific._attach_picks` takes it as an optional `neither`. Callers that pass nothing (SPECIFIC, PICK, DIFF) are unchanged. Two or more readings get no "Neither" card.
+- Tests: `tests/test_askback_cards_01.py`, now 19, on `POST /v1/chat/ask` and `/v1/chat/clarify/pick`. One reading gives r1 plus r2 `neither`. The "Neither" pick abstains with no rows or values, and r1 still runs after it. Two readings get no "Neither" card. `assert_envelope_valid` holds.
+
 ## 2026-12-02 - SUBMIT-STATUS-01: a refused submit says which refusal it was (#647 AI-FLOOR-01)
 
 - **Fixed.** In A2's FDE arm (c) at 18d15fc1, 9 answers passed every DMS check and then abstained as a bare `submit_failed`. Cortex's journal showed 9 HTTP 403s on `POST /v1/contract/submit`, and its body names the cause. Cortex maps `sql_gate_abstain` and every other unlisted status to 403.

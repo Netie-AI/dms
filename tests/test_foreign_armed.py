@@ -230,3 +230,79 @@ def test_by_company_counts_served_wrong_and_askback_per_company() -> None:
         "hr": {"n": 4, "served": 2, "correct": 1, "wrong": 1, "askback": 1, "abstain": 1},
         "retail": {"n": 3, "served": 1, "correct": 0, "wrong": 1, "askback": 1, "abstain": 1},
     }
+
+
+class _FakeOnto:
+    """POST /v1/ontology/data/propose then /versions/{id}/approve, as the app answers."""
+
+    def __init__(self, drafts: dict[str, dict[str, Any]]) -> None:
+        self.drafts = drafts
+        self.calls: list[tuple[str, Any]] = []
+
+    def post(self, url: str, params: dict[str, str] | None = None) -> Any:
+        self.calls.append((url, params))
+
+        class _R:
+            def __init__(self, code: int, body: dict[str, Any]) -> None:
+                self.status_code, self._b = code, body
+
+            def json(self) -> dict[str, Any]:
+                return self._b
+
+        if url.endswith("/propose"):
+            return _R(200, self.drafts[params["space_id"]])
+        vid = url.split("/versions/")[1].split("/")[0]
+        return _R(200, {"version_id": vid, "approved": 2})
+
+
+def test_onboard_drafts_then_approves_each_space_as_drafted(tmp_path: Path) -> None:
+    fake = _FakeOnto(
+        {
+            "s-hr": {
+                "status": "proposed",
+                "version_id": "v1",
+                "items": [
+                    {"kind": "link", "payload": {"name": "emp_dept"}, "status": "proposed"},
+                    {"kind": "measure", "payload": {"name": "headcount", "grain": "emp"}},
+                ],
+                "dropped": [{"reason": "no_match"}],
+            },
+            "s-rt": {"status": "refused", "reason": "nothing_survived_checks", "items": []},
+        }
+    )
+    got = fa.onboard_spaces(fake, {"hr": "s-hr", "retail": "s-rt"}, tmp_path / "wh.duckdb")
+    assert got["hr"]["kept"] == 2 and got["hr"]["dropped"] == 1 and got["hr"]["approved"] == 2
+    assert got["hr"]["kinds"] == {"link": 1, "measure": 1}
+    # The approved items survive the in-memory store: kind and payload, nothing else.
+    assert got["hr"]["items"] == [
+        {"kind": "link", "payload": {"name": "emp_dept"}},
+        {"kind": "measure", "payload": {"name": "headcount", "grain": "emp"}},
+    ]
+    assert got["hr"]["dropped_items"] == [{"reason": "no_match"}]
+    assert got["retail"]["items"] == [] and got["retail"]["dropped_items"] == []
+    assert got["retail"]["approved"] == 0 and got["retail"]["reason"] == "nothing_survived_checks"
+    # The version is approved whole, never edited item by item.
+    assert [u for u, _ in fake.calls] == [
+        "/v1/ontology/data/propose",
+        "/v1/ontology/data/versions/v1/approve",
+        "/v1/ontology/data/propose",
+    ]
+
+
+def test_onboard_needs_both_flags_and_refuses_without_the_read_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (*fa.ONBOARD_FLAGS, fa.ONBOARD_READ_FLAG):
+        monkeypatch.delenv(name, raising=False)
+    assert not fa.onboard_on()
+    monkeypatch.setenv("DMS_ONTO_PROPOSE_AI", "1")
+    assert not fa.onboard_on()
+    monkeypatch.setenv("DMS_ONTO_CONFIRM", "1")
+    assert fa.onboard_on()
+    monkeypatch.setattr(fa.grade52, "armed_config", lambda: argparse.Namespace(cortex_sha="c"))
+    monkeypatch.setattr(fa.grade52, "product_sha", lambda: _SHA)
+    monkeypatch.setattr(fa.grade52, "_artifact_dir", lambda: Path("unused"))
+    ns = argparse.Namespace(all_flags=False, timeout=1.0)
+    assert fa.run_fde(["hr"], ns, packs={"hr": ([{"id": "q", "question": "x"}], {})}) == (
+        fa.EXIT_CONFIG
+    )
