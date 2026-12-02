@@ -258,11 +258,12 @@ def resolve_pick(
         )
     if snapshot.get("question_readings") is True:
         _drop(clarify_id)
+        # ASKBACK-CARDS-01: an action card names its own question and tables.
         return Pick(
-            question=str(chosen.get("text") or ""),
+            question=str(chosen.get("ask_question") or chosen.get("text") or ""),
             space_id=_str_or_none(snapshot.get("space_id")),
             session_id=_str_or_none(snapshot.get("session_id")),
-            tables=_tables(snapshot.get("tables")),
+            tables=_tables(chosen.get("ask_tables", snapshot.get("tables"))),
         )
     gap = _static_gap(str(chosen.get("sql_preview") or ""), grantable, dialect)
     if gap:
