@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
 import { useApp, type ChatMessage } from "@/context/AppContext";
+import { AskStages, useCreateLive, type AskStageEvent } from "./AskStages";
 import "./createSurface.css";
+
+const LABEL_STAGE: Record<string, string> = {
+  Opening: "opening",
+  "Asking the generator": "generate",
+  Editing: "edit",
+  Restoring: "restore",
+  Saving: "save",
+};
 
 const STATUS_PATH = "/api/v1/studio/create/status";
 
@@ -102,8 +111,10 @@ export function CreateStudio({
   const [projectSummary, setProjectSummary] = useState("");
   const { messages } = useApp();
   const [session, setSession] = useState<Session | null>(null);
-  const [thinking, setThinking] = useState("");
+  const [seed, setSeed] = useState<AskStageEvent[]>([]);
   const [error, setError] = useState("");
+  const live = useCreateLive(session?.session_id ?? null, seed.length > 0, dmsKey, ovKey);
+  const stages = live.length > 0 ? live : seed;
 
   function headers(): Record<string, string> {
     const out: Record<string, string> = { "Content-Type": "application/json" };
@@ -126,14 +137,14 @@ export function CreateStudio({
   }
 
   async function run(label: string, work: () => Promise<Session>) {
-    setThinking(label);
+    setSeed([{ stage: LABEL_STAGE[label] ?? "generate", t_ms: 0, status: "started" }]);
     setError("");
     try {
       setSession(await work());
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : "create_failed");
     } finally {
-      setThinking("");
+      setSeed([]);
     }
   }
 
@@ -207,7 +218,14 @@ export function CreateStudio({
       <p className="create-lede">
         The provider writes the {kind}. DMS checks the result. Your OpenVault key routes the model.
       </p>
-      {thinking ? <p className="create-thinking">{thinking}</p> : null}
+      {seed.length > 0 || stages.length > 0 ? (
+        <AskStages
+          stages={stages}
+          inFlight={seed.length > 0}
+          heading="Create progress"
+          testId="create-stages"
+        />
+      ) : null}
       <div className="create-actions">
         {FORMATS.map((item) => (
           <button

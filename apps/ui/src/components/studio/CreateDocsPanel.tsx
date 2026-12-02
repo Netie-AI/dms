@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ChatMessage } from "@/context/AppContext";
 import type { AnswerEnvelope } from "@/lib/types";
+import { AskStages } from "./AskStages";
 
 export type CreateDocsSeed = {
   question: string;
@@ -354,6 +355,14 @@ export function CreateDocsPanel({
           Confirm and generate
         </button>
       </div>
+      {busy ? (
+        <AskStages
+          stages={[{ stage: "generate", t_ms: 0, status: "started" }]}
+          inFlight
+          heading="Create progress"
+          testId="create-stages"
+        />
+      ) : null}
       {error ? <p className="mt-2 text-xs text-[var(--color-danger)]">{error}</p> : null}
       {run ? (
         <div className="mt-3 text-xs">

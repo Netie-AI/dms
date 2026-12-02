@@ -165,6 +165,22 @@ describe("Studio result view", () => {
     expect(markup).not.toContain('data-testid="studio-rows"');
   });
 
+  it("seeds the ladder while the envelope is empty and no SSE has arrived", () => {
+    const markup = renderToStaticMarkup(
+      createElement(ResultView, {
+        envelope: null,
+        stages: [],
+        onCancel: () => undefined,
+      }),
+    );
+    expect(markup).toContain('data-testid="ask-stages"');
+    expect(markup).toContain("Understanding your question");
+    expect(markup).toContain('data-testid="ask-breath"');
+    expect(markup).toContain('data-testid="ask-stages-cancel"');
+    const idle = renderToStaticMarkup(createElement(ResultView, { envelope: null, stages: [] }));
+    expect(idle).toBe("");
+  });
+
   it("shows ask stages and cancel while the envelope is still empty", () => {
     const stages: AskStageEvent[] = [
       { stage: "retrieve", t_ms: 1500, status: "done" },
