@@ -106,6 +106,27 @@ def _assert_serves(env: dict[str, Any], rig: od._Space, sql: str) -> None:
     assert shown in str(env.get("text") or ""), env.get("text")
 
 
+def test_single_use_grouped_cte_serves_the_district_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CTE the allowlist already accepts as a subquery serves those rows."""
+    sql = (
+        "WITH x AS (SELECT district_id, COUNT(*) AS n FROM bronze.public_schools "
+        "GROUP BY district_id) "
+        "SELECT d.name, x.n FROM bronze.public_districts d "
+        "JOIN x ON x.district_id = d.district_id"
+    )
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        env = rig.ask(
+            "How many schools are in each district?",
+            {"query_sql": sql, "plan_source": "ontology_plan"},
+        )
+        _assert_serves(env, rig, sql)
+    finally:
+        set_ontology_store(prev)
+
+
 def test_cte_self_join_abstains_on_generate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

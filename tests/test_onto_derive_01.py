@@ -836,6 +836,44 @@ def test_join_rule_units(
     assert why(grouped.format(where=" WHERE school_id IS NOT NULL")) == (
         "unverified_join:derived_table_over_join"
     )
+    # The same grouped shape written as a single-use CTE is that subquery.
+    # A filter, a window, or a second use of the CTE stays cte_over_join.
+    cte_grouped = (
+        "WITH x AS (SELECT district_id, COUNT(*) AS n FROM bronze.public_schools "
+        "GROUP BY district_id) "
+        "SELECT d.name, x.n FROM bronze.public_districts d "
+        "JOIN x ON x.district_id = d.district_id"
+    )
+    assert why(cte_grouped) is None
+    assert (
+        why(
+            "WITH x AS (SELECT district_id, COUNT(*) AS n FROM bronze.public_schools "
+            "WHERE school_id IS NOT NULL GROUP BY district_id) "
+            "SELECT d.name, x.n FROM bronze.public_districts d "
+            "JOIN x ON x.district_id = d.district_id"
+        )
+        == "unverified_join:cte_over_join"
+    )
+    assert (
+        why(
+            "WITH c AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY district_id "
+            "ORDER BY school_id) AS rn FROM bronze.public_schools) "
+            "SELECT COUNT(*) FROM c JOIN bronze.public_districts d "
+            "ON c.district_id = d.district_id WHERE c.rn = 1"
+        )
+        == "unverified_join:cte_over_join"
+    )
+    assert why(
+        "WITH s AS (SELECT * FROM bronze.public_schools) "
+        "SELECT COUNT(*) AS school_count FROM s "
+        "JOIN bronze.public_districts d ON s.district_id = d.district_id "
+        "WHERE d.name = 'North'"
+    ) is None
+    assert (why(
+        "WITH s AS (SELECT * FROM bronze.public_schools) "
+        "SELECT SUM(CAST(d.district_id AS INTEGER)) AS total FROM s "
+        "JOIN bronze.public_districts d ON s.district_id = d.district_id"
+    ) or "").startswith("unverified_join:fan_trap")
     assert (
         why(
             "SELECT COUNT(*) FROM bronze.public_districts d WHERE EXISTS (SELECT 1 FROM "
