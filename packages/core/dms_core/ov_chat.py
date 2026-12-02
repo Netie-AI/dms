@@ -437,6 +437,13 @@ def post_chat(
     named = body.get("role") if isinstance(body, Mapping) else None
     if named is not None and named != egress.role:
         raise ValueError("egress_role_mismatch")
+    # Replay is tests/dry-runs only (DMS_REPLAY_PROVIDER=1). It never leaves
+    # the machine and never reads a key. Serving does not set the flag.
+    from dms_core.replay_provider import maybe_replay
+
+    replayed = maybe_replay(body, egress)
+    if replayed is not None:
+        return replayed
     fixed: dict[str, str] = {"Content-Type": "application/json"}
     if auth:
         key = api_key if api_key is not None else load_api_key()
