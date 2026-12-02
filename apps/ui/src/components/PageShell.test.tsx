@@ -18,6 +18,22 @@ describe("AsyncBoundary keeps last good UI", () => {
     expect(html).not.toContain("kept-list");
   });
 
+  it("a failed refetch is the error, not the last list as current", () => {
+    const html = renderToStaticMarkup(
+      createElement(AsyncBoundary, {
+        loading: false,
+        error: "Could not load",
+        keepLast: true,
+        onRetry: () => undefined,
+        children: list,
+      }),
+    );
+    expect(html).toContain("Could not load");
+    expect(html).toContain("Try again");
+    expect(html).not.toContain("kept-list");
+    expect(html).not.toContain("Alpha Ops");
+  });
+
   it("a refetch keeps the previous list instead of a blank Loading… page", () => {
     const html = renderToStaticMarkup(
       createElement(AsyncBoundary, {

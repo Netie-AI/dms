@@ -106,6 +106,22 @@ describe("library tree error view", () => {
     expect(html).not.toContain("No nodes");
   });
 
+  it("a failed refetch is the error, not the last tree as current", () => {
+    const html = render(
+      createElement(TreePaneNotice, {
+        loading: false,
+        failure: describeLoadFailure(new ApiHttpError("/v1/library/tree", 500, null)),
+        empty: false,
+        hasTree: true,
+        onRetry: () => {},
+      }),
+    );
+    expect(html).toContain("Could not load your files.");
+    expect(html).toContain("Try again");
+    expect(html).not.toContain("Refreshing…");
+    expect(html).not.toContain("Loading tree…");
+  });
+
   it("a refetch keeps the last tree instead of a blank Loading tree pane", () => {
     const notice = render(
       createElement(TreePaneNotice, {

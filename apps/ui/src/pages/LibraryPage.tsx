@@ -116,7 +116,7 @@ export function TreePaneNotice({
   if (loading && !hasTree) {
     return <p className="px-3 py-3 text-xs text-[var(--color-ink-muted)]">Loading tree…</p>;
   }
-  if (failure && !hasTree) {
+  if (failure) {
     return <TreeFailure failure={failure} onRetry={onRetry} />;
   }
   if (loading && hasTree) {
@@ -125,9 +125,6 @@ export function TreePaneNotice({
         Refreshing…
       </p>
     );
-  }
-  if (failure && hasTree) {
-    return <TreeFailure failure={failure} onRetry={onRetry} />;
   }
   if (!empty) return null;
   return (
@@ -484,7 +481,7 @@ export function LibraryPage() {
               productMode={productMode}
               onRetry={() => setTreeTry((n) => n + 1)}
             />
-            {filteredNodes.length > 0 && (
+            {filteredNodes.length > 0 && !err && (
               <div
                 className={loading ? "opacity-70" : undefined}
                 data-testid="library-tree-body"

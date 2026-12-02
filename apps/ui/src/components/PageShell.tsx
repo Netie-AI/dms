@@ -147,14 +147,16 @@ export function AsyncBoundary({
   empty?: boolean;
   emptyMessage?: ReactNode;
   onRetry?: () => void;
-  /** When true, a reload keeps children on screen instead of replacing them with Loading… */
+  /** When true, a reload keeps children on screen instead of replacing them with Loading… An error still replaces children. */
   keepLast?: boolean;
   children: ReactNode;
 }) {
   if (loading && !keepLast) {
     return <LoadingCopy />;
   }
-  if (error && !keepLast) {
+  if (error) {
+    // An error is the current state. Last rows stay in memory for a retry overlay,
+    // but they are not shown as the live list under the banner.
     return <ErrorCopy error={error} onRetry={onRetry} />;
   }
   if (empty && !loading) {
@@ -173,7 +175,6 @@ export function AsyncBoundary({
       {loading && keepLast ? (
         <p className="mb-2 text-xs text-[var(--color-ink-muted)]">Refreshing…</p>
       ) : null}
-      {error && keepLast ? <ErrorCopy error={error} onRetry={onRetry} /> : null}
       {children}
     </div>
   );

@@ -61,6 +61,8 @@ export function useAsync<T>(
       })
       .catch((err: unknown) => {
         if (ctrl.signal.aborted) return;
+        // Leave data for a retry overlay. Callers must not render it as current
+        // while error is set (AsyncBoundary hides children on error).
         setError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {

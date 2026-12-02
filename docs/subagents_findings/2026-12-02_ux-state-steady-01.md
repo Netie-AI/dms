@@ -12,7 +12,7 @@ The scope chip treated a missing source count as 0. A Library (and other list) r
 
 ## Review
 
-A null or undefined count must not match `0 sources`. A refetch with `keepLast` still contains the previous list. A poll list that gains Harmoni does not add that row. Create still appends. One failed sources lookup still shows both Space names.
+A null or undefined count must not match `0 sources`. A refetch with `keepLast` still contains the previous list. A failed refetch is the error only: last rows are not shown as current (`keepLast` does not paint children under `ErrorCopy`; Library hides `TreeRows` when `err` is set). A poll list that gains Harmoni does not add that row. Create still appends. One failed sources lookup still shows both Space names.
 
 ## Not a word rule
 
