@@ -11,11 +11,16 @@ import {
 } from "@/lib/api";
 import { useFeature } from "@/lib/features";
 
+export const AMEND_EMPTY =
+  "No proposals yet. Type a correction above and Propose it.";
+
 export type AmendPageProps = {
   /** Seeds for a server render or a test; the browser starts from null / []. */
   initialActionsAvailable?: ActionsAvailability | null;
   initialProposals?: AmendProposal[];
   initialActionProposals?: ActionProposal[];
+  /** Test seed: a failed list load. The browser starts unset. */
+  initialLoadError?: string | null;
 };
 
 function isActionRow(p: AmendProposal): boolean {
@@ -26,9 +31,13 @@ export function AmendPage({
   initialActionsAvailable = null,
   initialProposals,
   initialActionProposals,
+  initialLoadError,
 }: AmendPageProps = {}) {
   const { activeSpaceId } = useApp();
   const [list, setList] = useState<AmendProposal[]>(initialProposals ?? []);
+  const [loadState, setLoadState] = useState<"loading" | "ok" | "error">(
+    initialLoadError != null ? "error" : initialProposals !== undefined ? "ok" : "loading",
+  );
   // Governed actions (ACT-03) render only when GET /v1/features says `actions`
   // (DMS_ACTIONS=1) and the ACT-02 registry then answers 200. While the flag is
   // off nothing under /v1/amend/actions is requested, so the page sends no 404.
@@ -43,9 +52,16 @@ export function AmendPage({
   const reload = () => {
     // Clear first so a Space switch cannot leave another Space's diffs on screen.
     setList([]);
+    setLoadState("loading");
     void fetchAmendProposals(activeSpaceId)
-      .then((body) => setList(Array.isArray(body) ? body : []))
-      .catch(() => setList([]));
+      .then((body) => {
+        setList(Array.isArray(body) ? body : []);
+        setLoadState("ok");
+      })
+      .catch(() => {
+        setList([]);
+        setLoadState("error");
+      });
   };
 
   useEffect(() => {
@@ -134,12 +150,31 @@ export function AmendPage({
       </div>
       {msg && <p className="mt-3 text-sm text-[var(--color-ink-muted)]">{msg}</p>}
       <ul className="mt-8 divide-y divide-[var(--color-line)] border border-[var(--color-line)] bg-[var(--color-surface)]/70">
-        {list.length === 0 && (
-          <li className="px-3 py-4 text-sm text-[var(--color-ink-muted)]">
-            No proposals yet.
+        {loadState === "loading" && (
+          <li className="px-3 py-4 text-sm text-[var(--color-ink-muted)]">Loading…</li>
+        )}
+        {loadState === "error" && (
+          <li className="px-3 py-4 text-sm text-[var(--color-danger)]">
+            Could not load proposals.{" "}
+            <button
+              type="button"
+              onClick={reload}
+              className="ml-2 border border-[var(--color-line)] px-2 py-1 text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+            >
+              Try again
+            </button>
           </li>
         )}
-        {list.map((p) => (
+        {loadState === "ok" && list.length === 0 && (
+          <li
+            data-testid="amend-empty"
+            className="px-3 py-4 text-sm text-[var(--color-ink-muted)]"
+          >
+            {AMEND_EMPTY}
+          </li>
+        )}
+        {loadState === "ok" &&
+          list.map((p) => (
           <li key={p.id} className="flex items-center justify-between gap-3 px-3 py-3 text-sm">
             <div>
               <p className="font-medium">{p.diff?.summary || p.id}</p>

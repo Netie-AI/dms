@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import {
   DependencyNotice,
   Page,
@@ -28,6 +29,26 @@ import type {
 } from "@/lib/types";
 
 type Tab = "objects" | "map" | "metrics" | "actions" | "functions";
+
+export const ONTOLOGY_FIRST_STEP =
+  "Ingest a source in Studio, then a steward confirms the draft so objects and measures appear here.";
+
+function StudioLink() {
+  return (
+    <Link to="/studio" className="text-[var(--color-accent)] hover:underline">
+      Studio
+    </Link>
+  );
+}
+
+export function OntologyFirstStep() {
+  return (
+    <p data-testid="ontology-first-step" className="mt-3 text-sm text-[var(--color-ink-muted)]">
+      Ingest a source in <StudioLink />, then a steward confirms the draft so objects and measures
+      appear here.
+    </p>
+  );
+}
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "objects", label: "Objects" },
@@ -528,6 +549,16 @@ export function OntologyPage() {
           hint={honest.hint}
         />
       )}
+      {honest?.reason === "empty_store" ? <OntologyFirstStep /> : null}
+      {honest?.reason === "space_required" ? (
+        <p data-testid="ontology-first-step" className="mt-3 text-sm text-[var(--color-ink-muted)]">
+          Open{" "}
+          <Link to="/spaces" className="text-[var(--color-accent)] hover:underline">
+            Spaces
+          </Link>{" "}
+          to pick one. Ontology is not read from a default Space.
+        </p>
+      ) : null}
       {unread && (
         <button
           type="button"
@@ -595,8 +626,18 @@ export function OntologyPage() {
                 />
               ))}
               {!objects.length && (
-                <li className="border border-[var(--color-line)] px-3 py-6 text-sm text-[var(--color-ink-muted)]">
-                  No object type matches “{query}”.
+                <li
+                  data-testid="ontology-empty-objects"
+                  className="border border-[var(--color-line)] px-3 py-6 text-sm text-[var(--color-ink-muted)]"
+                >
+                  {q ? (
+                    `No object type matches “${query}”.`
+                  ) : (
+                    <>
+                      No object types yet. Ingest a source in <StudioLink />, then a steward confirms
+                      the draft so they appear here.
+                    </>
+                  )}
                 </li>
               )}
             </ul>
@@ -651,8 +692,18 @@ export function OntologyPage() {
                 <MetricRow key={m.id} metric={m} />
               ))}
               {!metrics.length && (
-                <li className="border border-[var(--color-line)] px-3 py-6 text-sm text-[var(--color-ink-muted)]">
-                  No metric matches “{query}”.
+                <li
+                  data-testid="ontology-empty-metrics"
+                  className="border border-[var(--color-line)] px-3 py-6 text-sm text-[var(--color-ink-muted)]"
+                >
+                  {q ? (
+                    `No metric matches “${query}”.`
+                  ) : (
+                    <>
+                      No governed metrics yet. Ingest a source in <StudioLink />, then a steward
+                      confirms the draft so they appear here.
+                    </>
+                  )}
                 </li>
               )}
             </ul>
@@ -690,7 +741,8 @@ export function OntologyPage() {
                 ))}
                 {!tools.length && (
                   <li className="border border-[var(--color-line)] px-3 py-6 text-sm text-[var(--color-ink-muted)]">
-                    No invocable action registered.
+                    No invocable action registered. A steward confirms write paths after a source is
+                    ingested in <StudioLink />.
                   </li>
                 )}
               </ul>
