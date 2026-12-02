@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - STUDIO-SIGNIN-01: a person signs in to Studio, and a SQL connect is theirs (F-TBD-87)
+
+- **Why.** With `DMS_CONNECT_AUTH=1` (#774) an anonymous `POST /v1/studio/sources/sql` is 401, and the Studio form sent no `Authorization`, so nobody could connect a source from Studio. The fix is never to put the OpenVault service bearer in browser code.
+- **Sign-in.** Uses the existing `DMS_SSO=1` login. The UI asks `GET /v1/auth/me`: 404 means sign-in is off and nothing changes; 401 shows a sign-in screen, and nothing else loads until a person signs in. One fetch wrapper (`lib/session.ts`) adds that person's session bearer to same-origin `/api` calls. It never adds it to another origin, and never overrides an `Authorization` the caller set. A 401 ends the session in the UI and brings the sign-in screen back. The TopBar (and, on phones, the menu) shows who is signed in, with Sign out.
+- **Server.** On the SQL connect and on derive with a source, the gate actor is the signed-in user (`connect_actor`), so the F5 event names the person. The service bearer keeps the deployment actor. New `POST /v1/auth/logout` (gated; any signed-in role) drops the session.
+- **Persistence.** People come from `DMS_SSO_BOOTSTRAP_FILE`, so they survive a restart. Sessions are in memory, so a restart signs everyone out. No Postgres needed.
+- **Tests.** `tests/test_studio_signin_01.py`: signed-in steward connects and the gate names them; signed out is 401 with no gate call and no connection; Sign out revokes the token; an analyst may sign out but not connect; the service bearer keeps the deployment actor; signed-in chat answers with a valid envelope (abstention text, no figure). `apps/ui/e2e/signin.spec.ts`: the sign-in screen alone when signed out; a wrong password in words; the SQL connect and every later call carry the person's bearer; Sign out ends it; a server-ended session brings sign-in back; chat asks carry the bearer. Unit: `session.test.ts`, `SignInGate.test.tsx`.
+
 ## 2026-12-02 - NON-ANSWER-JUDGE-01: the judge is handed the governed definition and the asked shape (#647, #638)
 
 - **Bug.** A2's armed run on dms 04a7dadc (dms#638) served two WRONG answers at L2_VALIDATED through `_submit_validated`. "Which suppliers have an audit overdue?" got a 1-year rule the model wrote, so 2 of 4 suppliers were served, while the governed `audit_overdue` measure is "> 90 days". "Top 3 SKUs by quantity sold" got SQL with no ORDER BY and no LIMIT 3, so 7 unsorted rows were served. The QUALIFIER_AI judge ran at that site but was handed neither fact: the catalog keeps measure expressions off the Cortex wire, and the shape check only runs in the extract loop.
