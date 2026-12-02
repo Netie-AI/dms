@@ -68,10 +68,12 @@ DEFAULT_SERVING_LEASE_RESERVE_S = 0.55
 #: so the interrupt fires by about 7.15s, before 7.3s. The same probes with
 #: the margin put back to 0.2s: p50=7.867s p95=7.917s max=7.973s, over 7.5s.
 DEFAULT_SERVING_DEADLINE_DELIVER_S = 0.90
-#: Whole-ask clock. Not the per-leg HTTP timeout (that stays 8s).
+#: Whole-ask clock. Not the per-leg HTTP timeout.
 #: ``DMS_SERVING_DEADLINE_S``. Default is call-cap generates plus one
-#: ontology GET, each at the 8s leg, plus the 0.55s local reserve:
-#: (2 + 1) * 8.0 + 0.55 = 24.55. Invalid values fall back. Ceiling 120s.
+#: ontology GET, each at the per-leg Insights timeout
+#: (``DMS_INSIGHTS_TIMEOUT_S``, 8s unset), plus the 0.55s local reserve:
+#: (2 + 1) * 8.0 + 0.55 = 24.55 unset. Invalid values fall back. Ceiling 120s,
+#: for the explicit value and the derived default alike.
 SERVING_DEADLINE_CEILING_S = 120.0
 
 _INGEST_WAIT_ENV = "DMS_LAKE_INGEST_WAIT_S"
@@ -185,25 +187,35 @@ def serving_lease_reserve_s() -> float:
 def default_serving_deadline_s() -> float:
     """Ladder plus two readings: cap generates, one ontology GET, local reserve.
 
+    Each leg is priced at the resolved per-leg Insights timeout
+    (``insights_timeout_s()``: ``DMS_INSIGHTS_TIMEOUT_S``, 8.0 unset, at most
+    60), so a raised leg timeout raises the whole-ask clock with it. Unset,
+    this is (2 + 1) * 8.0 + 0.55 = 24.55. Clamped to
+    ``SERVING_DEADLINE_CEILING_S``.
+
+    SERVE-DEADLINE-01 (F135): pricing the legs at the 8s constant refused,
+    with ``serving_deadline_reserve``, SQL Cortex had already returned once an
+    operator raised the leg timeout.
+
     The per-question call cap is not an input. A raised cap does not stretch
     this default, and this default does not raise the cap.
     """
-    from cortex_client.compute import (
-        INSIGHTS_ASK_TIMEOUT_SECONDS,
-        INSIGHTS_CALL_CAP_DEFAULT,
-    )
+    from cortex_client.compute import INSIGHTS_CALL_CAP_DEFAULT, insights_timeout_s
 
-    return (
-        (INSIGHTS_CALL_CAP_DEFAULT + 1) * INSIGHTS_ASK_TIMEOUT_SECONDS
+    ladder = (
+        (INSIGHTS_CALL_CAP_DEFAULT + 1) * insights_timeout_s()
         + DEFAULT_SERVING_LEASE_RESERVE_S
     )
+    return min(ladder, SERVING_DEADLINE_CEILING_S)
 
 
 def serving_deadline_s() -> float:
     """``DMS_SERVING_DEADLINE_S``. Unset, empty, or not a positive number uses the default.
 
-    Above ``SERVING_DEADLINE_CEILING_S`` clamps to the ceiling. The per-leg
-    Insights timeout and the call cap are separate.
+    Precedence: an explicit valid ``DMS_SERVING_DEADLINE_S`` wins over the
+    default derived from ``DMS_INSIGHTS_TIMEOUT_S``, even when it is shorter.
+    Above ``SERVING_DEADLINE_CEILING_S`` clamps to the ceiling. The call cap
+    is not an input.
     """
     default = default_serving_deadline_s()
     raw = os.environ.get(_SERVING_DEADLINE_ENV)

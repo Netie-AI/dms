@@ -44,6 +44,37 @@ def test_serving_deadline_default_is_the_ladder_and_does_not_move_the_cap(
     assert serving_deadline_s() == SERVING_DEADLINE_CEILING_S
 
 
+def test_serving_deadline_default_follows_the_insights_leg_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """SERVE-DEADLINE-01 (F135): legs are priced at ``DMS_INSIGHTS_TIMEOUT_S``.
+
+    Must-fail on ebe65ccd, where the default stays 24.55 at any leg timeout.
+    """
+    monkeypatch.delenv("DMS_SERVING_DEADLINE_S", raising=False)
+    monkeypatch.delenv("DMS_INSIGHTS_CALL_CAP", raising=False)
+    monkeypatch.delenv("DMS_INSIGHTS_TIMEOUT_S", raising=False)
+    assert default_serving_deadline_s() == pytest.approx(24.55)
+    monkeypatch.setenv("DMS_INSIGHTS_TIMEOUT_S", "nope")
+    assert default_serving_deadline_s() == pytest.approx(24.55)
+    monkeypatch.setenv("DMS_INSIGHTS_TIMEOUT_S", "20")
+    assert default_serving_deadline_s() == pytest.approx(3 * 20 + 0.55)
+    assert serving_deadline_s() == pytest.approx(60.55)
+    # 3 * 45 + 0.55 = 135.55 is above the ceiling.
+    monkeypatch.setenv("DMS_INSIGHTS_TIMEOUT_S", "45")
+    assert default_serving_deadline_s() == SERVING_DEADLINE_CEILING_S == 120.0
+    assert serving_deadline_s() == SERVING_DEADLINE_CEILING_S
+    # The call cap is still not an input.
+    monkeypatch.setenv("DMS_INSIGHTS_TIMEOUT_S", "20")
+    monkeypatch.setenv("DMS_INSIGHTS_CALL_CAP", "4")
+    assert default_serving_deadline_s() == pytest.approx(60.55)
+    # An explicit DMS_SERVING_DEADLINE_S wins over the derived default, either way.
+    monkeypatch.setenv("DMS_SERVING_DEADLINE_S", "10")
+    assert serving_deadline_s() == 10.0
+    monkeypatch.setenv("DMS_SERVING_DEADLINE_S", "90")
+    assert serving_deadline_s() == 90.0
+
+
 def test_product_client_ask_is_not_gated_by_demo_pack(tmp_path: Any) -> None:
     """A CortexClient ask falls through the planted refuse. A fake still stops."""
     from pathlib import Path
