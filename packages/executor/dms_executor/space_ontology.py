@@ -979,6 +979,34 @@ def _unwrap(proj: exp.Expression) -> exp.Expression:
     return proj.this if isinstance(proj, exp.Alias) else proj
 
 
+def _bare(node: exp.Expression) -> exp.Expression:
+    while isinstance(node, exp.Paren):
+        node = node.this
+    return node
+
+
+def _eq_column_literal(node: exp.Expression) -> tuple[exp.Column, exp.Literal] | None:
+    """``col = literal`` or ``literal = col``, or None."""
+    if not isinstance(node, exp.EQ):
+        return None
+    left, right = _bare(node.this), _bare(node.expression)
+    if isinstance(left, exp.Column) and isinstance(right, exp.Literal):
+        return left, right
+    if isinstance(right, exp.Column) and isinstance(left, exp.Literal):
+        return right, left
+    return None
+
+
+def _literal_text(lit: exp.Literal) -> str:
+    """Literal text, so ``'1'`` and ``1`` are not the same pin.
+
+    ponytail: compared as written, not under a collation. Upgrade: fold
+    case and trim only when the column's collation says they are equal.
+    """
+    kind = "str" if lit.is_string else "num"
+    return f"{kind}:{lit.this}"
+
+
 def _under_predicate(node: exp.Expression, stop: exp.Expression) -> bool:
     parent = node.parent
     while parent is not None and parent is not stop:
@@ -1768,8 +1796,11 @@ class _JoinRule:
     def _note_completed_sets(self) -> None:
         """A set operation whose branches have all passed is one joined source.
 
-        ponytail: overlapping UNION ALL branches are not a detected fan-out.
-        Upgrade: prove the branches disjoint on the grain key, still structural.
+        UNION ALL of joins repeats a shared row. It passes only when every
+        branch pins one column to literals that do not overlap. UNION already
+        drops duplicate rows.
+        ponytail: the proof is top-level ``col = literal`` conjuncts. OR, IN
+        and ranges are not a proof. Upgrade: those predicates on the grain key.
         """
         sets = [scope for scope in self.scopes if isinstance(scope.expression, exp.SetOperation)]
         for scope in sorted(sets, key=_scope_depth, reverse=True):
@@ -1778,6 +1809,15 @@ class _JoinRule:
             branches = list(scope.union_scopes)
             if not branches or any(id(branch) not in self.facts for branch in branches):
                 continue
+            expr = scope.expression
+            joined = all(self.facts[id(branch)].joined for branch in branches)
+            if (
+                isinstance(expr, exp.Union)
+                and expr.args.get("distinct") is False
+                and joined
+                and not self._union_all_literals_disjoint(branches)
+            ):
+                raise _Refuse("union_all_overlap")
             repeated: set[str] = set()
             outputs: set[str] | None = None
             grain = ""
@@ -1789,6 +1829,56 @@ class _JoinRule:
                 if not grain and fact.grain:
                     grain = fact.grain
             self.facts[id(scope)] = _Fact(True, repeated, outputs, grain)
+
+    def _union_all_literals_disjoint(self, branches: list[Scope]) -> bool:
+        """True when one column is pinned to pairwise-disjoint literal sets."""
+        pinned: list[dict[tuple[str, str], set[str]]] = []
+        for branch in branches:
+            select = branch.expression
+            if not isinstance(select, exp.Select):
+                return False
+            pinned.append(self._where_eq_literals(branch, select))
+        if len(pinned) < 2:
+            return False
+        shared = set(pinned[0])
+        for item in pinned[1:]:
+            shared &= set(item)
+        for key in shared:
+            sets = [item[key] for item in pinned]
+            if not all(sets):
+                continue
+            overlap = False
+            for i, left in enumerate(sets):
+                for right in sets[i + 1 :]:
+                    if left & right:
+                        overlap = True
+                        break
+                if overlap:
+                    break
+            if not overlap:
+                return True
+        return False
+
+    def _where_eq_literals(
+        self, scope: Scope, select: exp.Select
+    ) -> dict[tuple[str, str], set[str]]:
+        where = select.args.get("where")
+        found: dict[tuple[str, str], set[str]] = {}
+        body = where.this if where is not None else None
+        for conj in _conjuncts(body):
+            pair = _eq_column_literal(conj)
+            if pair is None:
+                continue
+            col, lit = pair
+            try:
+                node = self.node(col, scope)
+            except _Refuse:
+                continue
+            label = _source_label(_sources(scope).get(node[1]))
+            if not label:
+                continue
+            found.setdefault((label, col.name.lower()), set()).add(_literal_text(lit))
+        return found
 
     def _refuse_unjoined_union(self, root_expr: exp.Expression) -> None:
         """A UNION of two tables that were never joined is still two tables.

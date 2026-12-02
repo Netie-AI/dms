@@ -62,6 +62,33 @@ def _unjoined_union(op: str, layers: int) -> str:
     return f"{left} {op} {right}"
 
 
+def _distinct_parent_fan() -> str:
+    return (
+        "WITH c AS ("
+        f"SELECT DISTINCT d.district_id, s.school_id FROM {od.SCHOOLS} s "
+        f"JOIN {od.DISTRICTS} d ON s.district_id = d.district_id) "
+        "SELECT SUM(CAST(district_id AS INTEGER)) AS total FROM c"
+    )
+
+
+def _distinct_grain_only() -> str:
+    return (
+        "WITH c AS ("
+        f"SELECT DISTINCT s.school_id FROM {od.SCHOOLS} s "
+        f"JOIN {od.DISTRICTS} d ON s.district_id = d.district_id "
+        "WHERE d.name = 'North') "
+        "SELECT COUNT(*) AS school_count FROM c"
+    )
+
+
+def _overlapping_union() -> str:
+    one = (
+        f"SELECT COUNT(*) AS n FROM {od.SCHOOLS} s "
+        f"JOIN {od.DISTRICTS} d ON s.district_id = d.district_id WHERE d.name = 'North'"
+    )
+    return f"{one} UNION ALL {one}"
+
+
 def _left_filter() -> str:
     return (
         f"SELECT COUNT(*) AS n FROM {od.SCHOOLS} s "
@@ -137,6 +164,50 @@ def test_cte_and_union_scopes_keep_the_join_checks(
         assert why(_left_filter()) == "unverified_join:left_join_reconfirm"
         parenthesized = f"({_safe_union().replace(' UNION ALL ', ') UNION ALL (')})"
         assert why(parenthesized) is None, why(parenthesized)
+    finally:
+        set_ontology_store(prev)
+
+
+def test_overlapping_union_all_of_verified_joins_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        one = (
+            f"SELECT COUNT(*) AS n FROM {od.SCHOOLS} s "
+            f"JOIN {od.DISTRICTS} d ON s.district_id = d.district_id WHERE d.name = 'North'"
+        )
+        sql = _overlapping_union()
+        assert (_why(rig)(sql) or "").startswith("unverified_join:union_all_overlap")
+        assert od._oracle(rig.lake, sql) != od._oracle(rig.lake, one)
+    finally:
+        set_ontology_store(prev)
+
+
+def test_distinct_keeps_a_repeated_parent_column_and_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        sql = _distinct_parent_fan()
+        reason = _why(rig)(sql) or ""
+        assert reason.startswith("unverified_join:fan_trap") or reason.startswith(
+            "unverified_join:parent_rows_repeat"
+        ), reason
+        once = f"SELECT SUM(CAST(district_id AS INTEGER)) AS total FROM {od.DISTRICTS}"
+        assert od._oracle(rig.lake, sql) != od._oracle(rig.lake, once)
+    finally:
+        set_ontology_store(prev)
+
+
+def test_distinct_on_the_grain_key_only_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        sql = _distinct_grain_only()
+        assert _why(rig)(sql) is None
+        assert od._oracle(rig.lake, sql) == od._oracle(rig.lake, od.VERIFIED_SQL)
     finally:
         set_ontology_store(prev)
 

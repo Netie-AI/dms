@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - JOIN-VERIFIER-CTE-SCOPE: UNION ALL of joins must be disjoint
+
+- **Fixed.** Two verified joins stacked with UNION ALL passed even when they shared rows, so a count could be doubled. UNION ALL of joins now refuses (`union_all_overlap`) unless each branch pins the same column to literals that do not overlap. North against South still passes. UNION still drops duplicates. A DISTINCT list that still carries a parent column stays a fan.
+- **Tests.** `test_overlapping_union_all_of_verified_joins_refuses`. `test_distinct_keeps_a_repeated_parent_column_and_refuses`. `test_distinct_on_the_grain_key_only_passes`.
+
 ## 2026-12-02 - JOIN-VERIFIER-CTE-SCOPE: parentheses do not hide an unjoined UNION
 
 - **Fixed.** `(SELECT ...) UNION (SELECT ...)` and `((SELECT ...)) UNION ALL ((SELECT ...))` were not `cross_product`. sqlglot wraps each branch in Subquery nodes, and the unjoined-union check looked only at a direct UNION parent. Wrappers are walked until the UNION. A parenthesized UNION of two verified joins still passes.
