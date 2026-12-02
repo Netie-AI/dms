@@ -32,6 +32,7 @@ No live model: the model SQL is planted.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -124,6 +125,7 @@ def _ask(
     asked: str,
     planted: list[str],
     door: str = "generate",
+    before: Callable[[TestClient, Path], None] | None = None,
 ) -> _Asked:
     """POST /v1/chat/ask in the Ops Space, judge off. Each model call takes the next SQL."""
     from cortex_client import CortexClient
@@ -142,10 +144,15 @@ def _ask(
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("DMS_PIPELINE_FAILURE_JSONL", str(tmp_path / "failures.jsonl"))
     monkeypatch.setenv("DMS_QUALIFIER_AI", "0")
-    if door == "loop":
+    if door in ("loop", "readings"):
         monkeypatch.setenv("DMS_CLOOP_B", "1")
         monkeypatch.setenv("DMS_LANE_ONTOLOGY_RANKED", "0")
-    else:
+    if door == "readings":
+        # SCALE-MISS on: a vague question asks back before any SQL (scale_miss.begin).
+        # DMS_AI_INTENT off, so the rule decides vagueness, as on the VM.
+        monkeypatch.setenv("DMS_SCALE_MISS", "1")
+        monkeypatch.delenv("DMS_AI_INTENT", raising=False)
+    elif door != "loop":
         monkeypatch.delenv("DMS_CLOOP_B", raising=False)
     db = ensure_demo_warehouse(tmp_path / "warehouse.duckdb")
     _live_encodings(db)
@@ -176,9 +183,20 @@ def _ask(
 
     class _Product(CortexClient):
         def compute_insights(self, _question: str, **kwargs: Any) -> dict[str, Any]:
-            seen.append(json.dumps(kwargs, default=str))
+            seen.append(json.dumps({**kwargs, "_asked": _question}, default=str))
             if door == "contract":
                 return {}
+            if door == "readings":
+                # A vague question asks back for readings (scale_miss.begin); the
+                # readings prompt replaces the question before the POST.
+                if "The key readings is an array." in _question:
+                    return {
+                        "readings": [
+                            {"text": f"Reading {i + 1}", "sql": sql}
+                            for i, sql in enumerate(planted)
+                        ]
+                    }
+                return {"answer": "I could not write that query."}
             sql = queue.pop(0) if len(queue) > 1 else queue[0]
             return {"query_sql": sql, "plan_source": "ontology_plan"}
 
@@ -249,7 +267,10 @@ def _ask(
             dms_ask_mode="live",
             dms_demo_fallback=False,
         )
-        response = TestClient(app).post(
+        client = TestClient(app)
+        if before is not None:
+            before(client, db)
+        response = client.post(
             "/v1/chat/ask",
             json={"question": asked, "session_id": "ses_fz", "space_id": OPS},
         )
@@ -509,7 +530,84 @@ def test_readings_that_agree_on_an_impossible_zero_are_not_served(
     assert "lots=0" not in text and "There are 0" not in text, text
 
 
+#: A vague ask (the rule's "just give me") asks back with readings before any SQL.
+VAGUE_Q = "just give me how many shipments are in transit with DHL"
+
+
+def test_agreeing_readings_through_the_ask_route_are_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The same door through POST /v1/chat/ask (rule 10a). A vague question asks back
+    with the model's readings; both filter on a carrier value that is not stored and
+    agree on 0. ASKBACK-DIFF served that 0 at L2, and no second reading follows."""
+    for name in ("DMS_ASKBACK_SPECIFIC", "DMS_ASKBACK_DIFF"):
+        monkeypatch.setenv(name, "1")
+    for name in ("DMS_ASKBACK_PICK", "DMS_PICK_MEMORY", "DMS_AI_CLARIFY", "DMS_ASK_LADDER"):
+        monkeypatch.delenv(name, raising=False)
+    agreeing = [
+        "SELECT COUNT(*) AS n FROM shipments WHERE carrier = 'DHL'",
+        "SELECT COUNT(*) AS n FROM shipments WHERE UPPER(carrier) = 'DHL'",
+    ]
+    asked = _ask(monkeypatch, tmp_path, asked=VAGUE_Q, planted=agreeing, door="readings")
+    assert [_count(asked.db, sql) for sql in agreeing] == [0, 0]
+    asks = [str(json.loads(x)["_asked"]) for x in asked.seen]
+    assert any("The key readings is an array." in a for a in asks), "the readings call was made"
+    text = _not_served(asked.env, figure=0, column="carrier", listed="DHL MY")
+    assert "The readings I considered all return this same result." not in text
+    assert not any(sql in asked.executed for sql in agreeing)
+
+
 # -- the remembered-pick replay (DMS_PICK_MEMORY=1) -----------------------------
+
+
+def test_a_remembered_pick_through_the_ask_route_is_not_replayed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The replay door through POST /v1/chat/ask (rule 10a). The customer picks the
+    GDEX reading from the vague ask's card; a re-upload then recodes GDEX. The same
+    question again replays that pick, which now filters on a value the lake does not
+    store."""
+    for name in ("DMS_ASKBACK_DIFF", "DMS_AI_CLARIFY", "DMS_ASK_LADDER"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("DMS_ASKBACK_SPECIFIC", "DMS_ASKBACK_PICK", "DMS_PICK_MEMORY"):
+        monkeypatch.setenv(name, "1")
+    gdex = "SELECT COUNT(*) AS n FROM shipments WHERE carrier = 'GDEX'"
+    every = "SELECT COUNT(*) AS n FROM shipments"
+    picked: list[dict[str, Any]] = []
+
+    def _pick_then_recode(client: TestClient, db: Path) -> None:
+        first = client.post(
+            "/v1/chat/ask", json={"question": VAGUE_Q, "session_id": "ses_fz", "space_id": OPS}
+        )
+        assert first.status_code == 200, first.text
+        card = first.json()["clarify"]
+        reading = next(r for r in card["readings"] if r["label"] == "Reading 1")  # gdex
+        chosen = client.post(
+            "/v1/chat/clarify/pick",
+            json={"clarify_id": card["clarify_id"], "reading_id": reading["reading_id"]},
+        )
+        assert chosen.status_code == 200, chosen.text
+        picked.append(chosen.json())
+        con = duckdb.connect(str(db))
+        try:
+            con.execute("UPDATE shipments SET carrier = 'GDEX Express' WHERE carrier = 'GDEX'")
+        finally:
+            con.close()
+
+    asked = _ask(
+        monkeypatch,
+        tmp_path,
+        asked=VAGUE_Q,
+        planted=[gdex, every],
+        door="readings",
+        before=_pick_then_recode,
+    )
+    assert picked and picked[0]["rows"] and picked[0]["rows"][0]["n"] > 0  # the pick served
+    assert _count(asked.db, gdex) == 0
+    text = _not_served(asked.env, figure=0, column="carrier", listed="GDEX Express")
+    assert "pick_memory:remembered" in asked.env["assumptions"], asked.env["assumptions"]
+    assert "You picked this reading" not in text
+
 
 _A_LOTS = "SELECT count(*) AS lots FROM lots WHERE sku = 'a'"
 
