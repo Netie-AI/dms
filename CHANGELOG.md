@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - SUBMIT-422-01: a Cortex refusal sent as 422 reaches DMS with its status and body
+
+- **Bug.** The generated submit parser reads every 422 as FastAPI's validation list. On Cortex's named refusal, `{"detail": {"code", "message"}}`, it raised a bare `ValueError` ("dictionary update sequence element #0 has length 1"), so the status and code were lost. A 403 with the same body raises `UnexpectedStatus(403, body)`. This blocked moving `sql_gate_abstain` / `sql_runtime_error` from 403 (which reads as an auth failure) to 422 on the Cortex side.
+- **Fix.** `CortexClient.submit` sends the generated request itself, and a 422 whose `detail` is an object with a string `code` raises `UnexpectedStatus(422, body)`. Every other response goes through the generated parser unchanged, including FastAPI validation 422s. `generated/` is untouched.
+- **Tests (local, Windows).** `tests/test_submit_422_01.py`, 5 passed. A refusal 422 and a refusal 403 each raise `UnexpectedStatus` with the status and the body intact. The generated path alone still loses the 422 status (the before). A validation 422 still parses as `HTTPValidationError` and fails as before. A 200 serves unchanged. Every test file that builds a real `CortexClient` passes. ruff and mypy clean.
+- **Order.** The Cortex 403 -> 422 change ships only after this is merged and deployed on the VM.
+
 ## 2026-12-02 - FDE-ONBOARD-ITEMS-01: the onboard arm keeps what it approved
 
 - **Why.** Arm (c) at 328cdfa4 refused hr09 with `unknown_measure: no measure named 'expired_last_month'`, and lane B asked which measures the hr draft had. Nobody could say: the run approves into the in-memory ontology store, which dies with the process, and `grade52.json` kept only counts per kind.
