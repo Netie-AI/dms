@@ -25,7 +25,7 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from typing import Any
 
-_TRUE = frozenset({"1", "true", "yes", "on"})
+from dms_core.env_flag import env_flag_on, env_flag_raw
 LEAN_ENV = "DMS_ASK_LEAN"
 LEAN_CANCEL = "DMS_ASK_LEAN_CANCEL"
 LEAN_DEFER = "DMS_ASK_LEAN_DEFER"
@@ -53,8 +53,8 @@ STAGE_NAMES = (
 def _on(name: str) -> bool:
     raw = os.environ.get(name)
     if raw is not None and raw.strip() != "":
-        return raw.strip().lower() in _TRUE
-    return os.environ.get(LEAN_ENV, "").strip().lower() in _TRUE
+        return env_flag_raw(raw)
+    return env_flag_on(LEAN_ENV)
 
 
 def ask_lean_cancel() -> bool:
@@ -75,7 +75,7 @@ def ask_lean_single() -> bool:
 
 def ask_timings_enabled() -> bool:
     """Envelope key only. Does not follow ``DMS_ASK_LEAN``."""
-    return os.environ.get(TIMINGS_ENV, "").strip().lower() in _TRUE
+    return env_flag_on(TIMINGS_ENV)
 
 
 def trim_token_budget() -> int:

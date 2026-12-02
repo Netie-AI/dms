@@ -9,6 +9,8 @@ from urllib.parse import unquote
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from dms_core.env_flag import env_flag_raw
+
 AskMode = Literal["demo", "live"]
 
 # ENV-EXAMPLE-SENTINEL (#388). The one definition of a placeholder: the word the
@@ -79,10 +81,10 @@ class Settings(BaseSettings):
     # FEAT-MCP-SERVER-01. Swap: a standards MCP host (Claude, Cursor, Cortex
     # Agents, Genie) on /mcp. Off = that route is not mounted. DMS_MCP is unchanged.
     dms_mcp_v2: bool = False
-    # CONNECT-GRANT-01. On only for 1/true/yes/on. Grants are process memory
+    # CONNECT-GRANT-01. On only for the digit 1. Grants are process memory
     # unless DMS_CONNECT_V2 is also on.
     dms_connect_api: bool = False
-    # R2-CONNECT-CORE-01. Off unless 1/true/yes/on. On persists the connection
+    # R2-CONNECT-CORE-01. Off unless the digit 1. On persists the connection
     # in Postgres, probes it before save, and serves a read-only live SELECT.
     # Off leaves the connect routes and the ask path byte-identical.
     dms_connect_v2: bool = False
@@ -102,6 +104,20 @@ class Settings(BaseSettings):
     cortex_contract_major: int = 1
     cortex_contract_version: str = "1.9.0"
     cortex_engine_image: str = "ghcr.io/netie/cortex:2.5.0-core"
+
+    @field_validator(
+        "dms_demo_fallback",
+        "dms_mcp",
+        "dms_mcp_v2",
+        "dms_connect_api",
+        "dms_connect_v2",
+        "dms_harness_ask_paths",
+        "dms_runtime_selfcheck",
+        mode="before",
+    )
+    @classmethod
+    def _digit_one_bool(cls, value: object) -> bool:
+        return env_flag_raw(value)
 
     @field_validator("cortex_api_key", mode="before")
     @classmethod

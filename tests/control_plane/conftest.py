@@ -36,7 +36,9 @@ _CONNECT_ERROR = _connect_error()
 # Default is now a hard failure naming the cause. Genuinely have no Postgres?
 # Say so out loud with DMS_SKIP_CONTROL_PLANE_TESTS=1, so the skip is a decision
 # somebody made rather than a silence nobody noticed.
-_SKIP_OPT_OUT = os.environ.get("DMS_SKIP_CONTROL_PLANE_TESTS", "").lower() in {"1", "true", "yes"}
+from dms_core.env_flag import env_flag_on
+
+_SKIP_OPT_OUT = env_flag_on("DMS_SKIP_CONTROL_PLANE_TESTS")
 
 pytestmark = pytest.mark.usefixtures("_require_postgres")
 

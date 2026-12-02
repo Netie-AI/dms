@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from dms_core.env_flag import env_flag_on
+
 from kits._boot import boot
 
 boot()
@@ -47,8 +49,8 @@ def kit_enabled() -> bool:
 
 
 def product_enabled(name: str) -> bool:
-    """Match the connect route: 1, true, yes, or on. Anything else is off."""
-    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+    """On only for the digit 1. Anything else is off."""
+    return env_flag_on(name)
 
 
 @dataclass

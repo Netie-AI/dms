@@ -21,9 +21,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from dms_core.env_flag import env_flag_on
 from dms_core.ids import mint_id
-
-_ON = frozenset({"1", "true", "yes", "on"})
 CLARIFY_ENV = "DMS_AI_CLARIFY"
 ROLE_REASON = "reason"
 _CATEGORIES = frozenset({"answerable", "ambiguous", "unanswerable"})
@@ -44,9 +43,9 @@ _ORDER: list[str] = []
 
 
 def ai_clarify_enabled(env: os._Environ[str] | None = None) -> bool:
-    """``DMS_AI_CLARIFY``: off unless set to a true token."""
+    """``DMS_AI_CLARIFY``: off unless the digit 1."""
     source = os.environ if env is None else env
-    return source.get(CLARIFY_ENV, "").strip().lower() in _ON
+    return env_flag_on(CLARIFY_ENV, source=source)
 
 
 @dataclass

@@ -7,13 +7,14 @@ psycopg nor oracledb.
 
 from __future__ import annotations
 
-import os
 from typing import Any
+
+from dms_core.env_flag import env_flag_on
 
 
 def flag_on(name: str) -> bool:
     """On only for the digit 1. ``true``, ``yes``, and ``on`` stay off."""
-    return os.environ.get(name, "").strip() == "1"
+    return env_flag_on(name)
 
 
 class DriverError(Exception):

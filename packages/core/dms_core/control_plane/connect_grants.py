@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Lock
 
+from dms_core.env_flag import env_flag_on
+
 _FLAG = "DMS_SQL_SOURCE_BIND"
-_ON = frozenset({"1", "true", "yes", "on"})
 
 _TABLE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
 
@@ -68,7 +69,7 @@ def _now() -> str:
 
 def sql_source_bind_enabled() -> bool:
     """``DMS_SQL_SOURCE_BIND`` default off. On, a studio SQL land is a Space source."""
-    return os.environ.get(_FLAG, "0").strip().lower() in _ON
+    return env_flag_on(_FLAG, default="0")
 
 
 def clean_tables(tables: list[str] | tuple[str, ...]) -> tuple[str, ...]:

@@ -21,16 +21,16 @@ from pydantic import BaseModel, ConfigDict, Field
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.wiring import grant_connected_tables
+from dms_core.control_plane.connect_grants import sql_source_bind_enabled
 
 FLAG = "DMS_SQL_SOURCE_BIND"
-_ON = frozenset({"1", "true", "yes", "on"})
 
 router = APIRouter(prefix="/v1/studio", tags=["studio"])
 
 
 def enabled() -> bool:
-    """``DMS_SQL_SOURCE_BIND`` on for 1/true/yes/on. Unset is off."""
-    return os.environ.get(FLAG, "0").strip().lower() in _ON
+    """``DMS_SQL_SOURCE_BIND`` on for the digit 1. Unset is off."""
+    return sql_source_bind_enabled()
 
 
 class SqlBindGrantIn(BaseModel):

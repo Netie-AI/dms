@@ -17,6 +17,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+from dms_core.env_flag import env_flag_on
+
 INSIGHTS_PATH = "/v1/insights"
 #: sha256 of Cortex's published demo viewer key. The key is not a secret, but
 #: KEY-01 (dms#273) keeps its text out of apps/ and packages/ entirely: DMS has
@@ -265,7 +267,7 @@ def insights_get(
 
 def schema_context_enabled() -> bool:
     """True when the schema prompt may leave on the Insights POST."""
-    return os.environ.get(SCHEMA_CONTEXT_ENV, "").strip().lower() in {"1", "true", "yes"}
+    return env_flag_on(SCHEMA_CONTEXT_ENV)
 
 
 _SCHEMA_SECTIONS = frozenset({"SCHEMA", "JOINS", "FILTER HINTS", "MEASURES"})

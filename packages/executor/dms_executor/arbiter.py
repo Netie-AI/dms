@@ -24,6 +24,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
+from dms_core.env_flag import env_flag_on
 from dms_executor.route_stamp import (
     ROUTE_AI,
     ROUTE_AI_EXAMPLE,
@@ -33,7 +34,6 @@ from dms_executor.route_stamp import (
 )
 
 ARBITER_ENV = "DMS_AI_ARBITER"
-_ON = frozenset({"1", "true", "yes", "on"})
 _AI_ROUTES = frozenset({"model", "ai", "ai_with_example"})
 _AI_ORIGINS = frozenset({"generate_sql", "model_sql", "ai"})
 _COMPILE_ORIGINS = frozenset({"ontology_compile", "ontology_ranking", "ontology_plan"})
@@ -53,9 +53,9 @@ class ResultSet:
 
 
 def arbiter_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """True only when ``DMS_AI_ARBITER`` is a true token. Unset is off."""
+    """True only when ``DMS_AI_ARBITER`` is the digit 1. Unset is off."""
     src = os.environ if env is None else env
-    return str(src.get(ARBITER_ENV) or "").strip().lower() in _ON
+    return env_flag_on(ARBITER_ENV, source=src)
 
 
 @contextmanager

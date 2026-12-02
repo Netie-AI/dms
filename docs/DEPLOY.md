@@ -502,7 +502,7 @@ DMS `/health` also probes Cortex, and OpenVault at `/api/healthz` (then `/health
 | 402 or `budget_exceeded` | A hard cap was hit, by design. Raising it is a key and cap change: follow the approval process. |
 | 403 `vault is sealed`, or nothing answers a model call after a reboot | Unseal. |
 | 409 `tenant_not_provisioned` on `POST /v1/spaces` | Provision the tenant (step 7). |
-| `connect_api_disabled`, or a source kind rejected as unknown | The flag is off. Engine flags (`DMS_CONNECT_ORACLE`, `DMS_CONNECT_GAUSS`) take only the digit `1`; `DMS_CONNECT_API` and `DMS_CONNECT_V2` also take `true`, `yes` and `on`. |
+| `connect_api_disabled`, or a source kind rejected as unknown | The flag is off. Every DMS env flag is on only for the exact digit `1`, including `DMS_CONNECT_API`, `DMS_CONNECT_V2`, and the engine flags (`DMS_CONNECT_ORACLE`, `DMS_CONNECT_GAUSS`, and the rest). |
 | Connections and grants gone after a restart | `DMS_CONNECT_V2` is off, so they lived in process memory. |
 | `auth_method_unsupported` on Gauss | openGauss SHA-256 auth with stock libpq: use the openGauss driver or an MD5 user. |
 | 502 from nginx on long asks | Keep `proxy_buffering off` and a long `proxy_read_timeout`. |
