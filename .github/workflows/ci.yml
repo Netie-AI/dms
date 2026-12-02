@@ -1139,16 +1139,14 @@ jobs:
           esac
 
   # Images build only after the main gate (lint-type-test), the appliance
-  # smoke, and the migration job are green. Push tags `main` and the full
-  # SHA only on a main-branch push. Pull requests build and smoke, and do
-  # not publish.
+  # smoke, and the migration job are green. This job has no packages write.
+  # Pull requests build and smoke, and do not publish.
   images:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     needs: [lint-type-test, compose-tls-smoke, alembic-upgrade]
     permissions:
       contents: read
-      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -1235,19 +1233,56 @@ jobs:
           assert_uid dms-ui-smoke
           curl -fsS http://127.0.0.1:18080/v1/ready
           echo
-          curl -fsS http://127.0.0.1:18081/healthz
+          curl -fsS http://127.0.0.1:18081/ | grep -q 'name="dms-shell"'
           echo
 
       - name: Stop smoke containers
         if: always()
         run: docker rm -f dms-api-smoke dms-ui-smoke || true
 
-      - name: Push images
+      - name: Save smoked images
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          sha="${{ github.sha }}"
+          docker save \
+            "ghcr.io/netie-ai/dms-api:${sha}" \
+            "ghcr.io/netie-ai/dms-api:main" \
+            "ghcr.io/netie-ai/dms-ui:${sha}" \
+            "ghcr.io/netie-ai/dms-ui:main" \
+            | gzip -1 > /tmp/dms-images.tar.gz
+
+      - name: Upload smoked images
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dms-images
+          path: /tmp/dms-images.tar.gz
+          retention-days: 1
+
+  # This job does not run on pull requests, so a PR token never has
+  # packages: write. It pushes the images the smoke job already ran.
+  publish-images:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [images]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download smoked images
+        uses: actions/download-artifact@v4
+        with:
+          name: dms-images
+          path: /tmp
+
+      - name: Push images
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          gzip -dc /tmp/dms-images.tar.gz | docker load
           echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
           sha="${{ github.sha }}"
           for name in dms-api dms-ui; do

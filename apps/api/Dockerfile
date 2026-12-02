@@ -76,12 +76,16 @@ RUN groupadd --gid ${APP_GID} --system dms \
     && useradd --uid ${APP_UID} --gid ${APP_GID} --system --create-home --home-dir /home/dms --shell /usr/sbin/nologin dms
 
 WORKDIR /app
-COPY --from=build --chown=${APP_UID}:${APP_GID} /opt/venv /opt/venv
-COPY --from=build --chown=${APP_UID}:${APP_GID} /app /app
+# Source and the venv stay root, mode as installed, with group/other write
+# removed. uid 1200 can read and execute them. It cannot rewrite the API.
+COPY --from=build /opt/venv /opt/venv
+COPY --from=build /app /app
 
-# Writable by the process. The default warehouse file is /app/data/dms_demo.duckdb
+# Writable by the process: the warehouse directory and the home directory.
+# The default warehouse file is /app/data/dms_demo.duckdb
 # (demo_warehouse.demo_fixture_path). A mounted volume replaces this directory.
-RUN mkdir -p /app/data /home/dms \
+RUN find /opt/venv /app -perm /022 -exec chmod go-w {} + \
+    && mkdir -p /app/data \
     && chown -R ${APP_UID}:${APP_GID} /app/data /home/dms
 
 ENV PATH="/opt/venv/bin:${PATH}" \
