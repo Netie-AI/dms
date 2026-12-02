@@ -8,6 +8,8 @@ import { splitInsights } from "@/lib/splitInsights";
 import { plainShownReason, visibleReason } from "@/lib/reasonCopy";
 import { isAbstain, namedAbstainReason, type AbstainFields } from "./abstainReason";
 import { AskStages, type AskStageEvent } from "./AskStages";
+import { resolveChart } from "@/components/proof/resolveChart";
+import { useFeature } from "@/lib/features";
 import { chartFromRows } from "./chartShape";
 import {
   chooseChart,
@@ -73,6 +75,7 @@ type Props = {
  * chart already in the UI. No chart package is added.
  */
 export function ResultView({ envelope, stages, onCancel, question, spaceId, role }: Props) {
+  const proofOn = useFeature("proof_panel");
   const [page, setPage] = useState(0);
   const [copied, setCopied] = useState(false);
   const [follow, setFollow] = useState<StudioAskEnvelope | null>(null);
@@ -121,7 +124,10 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
   const rows = abstained || reconfirm ? [] : listRows(shown.rows);
   const adjust = abstained || reconfirm ? null : readAdjust(shown.chart_adjust, rows);
   const proposal = abstained || reconfirm ? null : validateModelSpec(shown.chart_spec, rows);
-  const spec = abstained || reconfirm ? null : pick ?? proposal ?? chartFromRows(rows);
+  const spec =
+    abstained || reconfirm
+      ? null
+      : pick ?? (proofOn ? resolveChart(shown, rows) : (proposal ?? chartFromRows(rows)));
   const currentY = Array.isArray(spec?.y) ? spec.y : spec?.y ? [spec.y] : [];
   const currentSeries = spec && "series" in spec ? (spec.series ?? null) : null;
   const activeKind =

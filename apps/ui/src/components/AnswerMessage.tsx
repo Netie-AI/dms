@@ -3,6 +3,9 @@ import { Link } from "react-router-dom";
 import { Badge } from "@/components/Badge";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
+import { ProofChart } from "@/components/proof/chartAdapter";
+import { ProofPanel } from "@/components/proof/ProofPanel";
+import { resolveMainChart } from "@/components/proof/resolveChart";
 import { SimpleChart } from "@/components/SimpleChart";
 import { AccessCard } from "@/components/AccessCard";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
@@ -32,6 +35,7 @@ import {
 } from "@/lib/biExport";
 import { COPILOT_PROMPTS, copilotClipboard, copyText } from "@/lib/copilotPrompts";
 import { describeApiError, postAskConfirm, postClarifyPick } from "@/lib/api";
+import { useFeature } from "@/lib/features";
 import { downloadDocx, downloadPptx, downloadXlsx } from "@/lib/officeExport";
 import {
   csvDownloadName,
@@ -231,6 +235,7 @@ export function AnswerMessage({
     spacesFromApi,
   } = useApp();
   const isLg = useIsLg();
+  const proofOn = useFeature("proof_panel");
   const [follow, setFollow] = useState<AnswerEnvelope | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [confirmError, setConfirmError] = useState<string | null>(null);
@@ -861,9 +866,10 @@ export function AnswerMessage({
     )}
     </>
   );
+  const proofSpec = proofOn ? resolveMainChart(envelope, rows) : null;
   const rowsAndChart = (
     <>
-    {rows.length > 0 && <AnswerRowsTable rows={rows} />}
+    {rows.length > 0 && !proofOn && <AnswerRowsTable rows={rows} />}
     {showApp && (
       <section data-testid="answer-app" className="mt-4 border border-[var(--color-line)] bg-[var(--color-paper)] p-3">
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
@@ -876,11 +882,16 @@ export function AnswerMessage({
         {envelope.chart && rows.length > 0 ? <SimpleChart chart={envelope.chart} rows={rows} /> : null}
       </section>
     )}
-    {envelope.chart && rows.length > 0 && (
+    {!proofOn && envelope.chart && rows.length > 0 && (
       <div data-answer-chart>
         <SimpleChart chart={envelope.chart} rows={rows} />
       </div>
     )}
+    {proofOn && proofSpec && rows.length > 0 ? (
+      <div data-answer-chart data-testid="answer-chart-main" data-chart-kind={proofSpec.kind}>
+        <ProofChart chart={proofSpec} rows={rows} />
+      </div>
+    ) : null}
     </>
   );
   const createDocs = (
@@ -1047,7 +1058,9 @@ export function AnswerMessage({
     ) : null}
     </>
   );
-  const detailsPanel = (
+  const detailsPanel = proofOn ? (
+    <ProofPanel envelope={envelope} showChart={false} />
+  ) : (
     <AnswerDetails envelope={envelope}>
       <ResultView envelope={envelope} question={question} spaceId={activeSpaceId} role={role} />
     </AnswerDetails>

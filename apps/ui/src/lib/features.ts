@@ -30,7 +30,7 @@ function snapshot(): FeatureMap | null {
 }
 
 export function useFeatures(): FeatureMap | null {
-  return useSyncExternalStore(subscribe, snapshot, () => null);
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 /** True only after the features read has landed and that flag is on. */
