@@ -20,6 +20,7 @@ The generative doors are PR-b; the VQ door is never rewritten (case V).
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +105,7 @@ def _pick(
     sql: str,
     *,
     extra: bool = False,
+    prepare: Callable[[TestClient, Path], None] | None = None,
 ) -> _Picked:
     """The vague ask's card offers ``sql`` as Reading 1; the customer picks it."""
     from dms_executor.envelope import assert_envelope_valid
@@ -114,6 +116,8 @@ def _pick(
     def _card_then_pick(client: TestClient, db: Path) -> None:
         if extra:
             _extra(client, db)
+        if prepare is not None:
+            prepare(client, db)
         first = client.post(
             "/v1/chat/ask", json={"question": VAGUE_Q, "session_id": "ses_ln", "space_id": OPS}
         )
@@ -439,6 +443,24 @@ def test_refused_as_today(
         assert "Stored values of" in text or "values" in text, text
 
 
+def test_a_column_with_two_spellings_of_one_value_reads_nothing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Rule 4 alone: 'in transit' folds to IN_TRANSIT only, but the column also stores
+    DELAYED and 'Delayed' (redteam B-057's shape). Nothing in it is read."""
+
+    def _variant(_client: TestClient, db: Path) -> None:
+        con = duckdb.connect(str(db))
+        try:
+            con.execute("UPDATE shipments SET status = 'Delayed' WHERE shipment_id = 'SH-003'")
+        finally:
+            con.close()
+
+    sql = "SELECT COUNT(*) AS n FROM shipments WHERE status = 'in transit'"
+    picked = _pick(monkeypatch, tmp_path, sql, prepare=_variant)
+    _refused(picked.env, column="status", listed=("IN_TRANSIT",))
+
+
 def test_m_two_misses_refuse_on_the_one_that_does_not_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -550,3 +572,26 @@ def test_a_held_yes_reads_the_literal(monkeypatch: pytest.MonkeyPatch, tmp_path:
     text = _served(env, _one(asked.db, ref))
     assert "I read 'cancelled' as CANCELLED, the value stored in shipments.status." in text
     assert _normalised(env) == ["value_normalised:shipments.status:cancelled->CANCELLED"]
+
+
+def test_the_ask_binding_does_not_outlive_its_ask() -> None:
+    """A bound ontology's groups and tags are gone once the ask's binding closes."""
+    from dms_executor.ontology import Ontology
+    from dms_executor.stated_values import (
+        _ASK_GROUPS,
+        _ASK_TAGS,
+        bind_ask_values,
+        bind_value_groups,
+        reset_ask_values,
+    )
+
+    onto = Ontology()
+    onto.non_personal = [  # type: ignore[attr-defined]
+        {"table": "shipments", "column": "carrier", "source": "steward", "field": "carrier"}
+    ]
+    before = (_ASK_GROUPS.get(), _ASK_TAGS.get())
+    tokens = bind_ask_values()
+    bind_value_groups(onto)
+    assert ("shipments", "carrier") in _ASK_TAGS.get()
+    reset_ask_values(tokens)
+    assert (_ASK_GROUPS.get(), _ASK_TAGS.get()) == before

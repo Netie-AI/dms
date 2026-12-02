@@ -315,9 +315,11 @@ from dms_executor.sql_currency import tables_read as tables_read_by_sql
 from dms_executor.sql_currency import tables_read_checked as tables_read_checked_by_sql
 from dms_executor.sql_loop import apply_sql_credit, extract_dialect
 from dms_executor.stated_values import (
+    bind_ask_values,
     bind_value_groups,
     missing_filter_value_reason,
     normalise_filter_values,
+    reset_ask_values,
 )
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
@@ -1117,6 +1119,7 @@ class Executor:
         from dms_executor.sql_parse import bind_ask_parse, reset_ask_parse
 
         parse_token = bind_ask_parse()
+        values_tokens = bind_ask_values()
         try:
             from dms_executor.ai_first import ai_first_enabled, begin_example_turn
             from dms_executor.arbiter import arbiter_enabled
@@ -1341,6 +1344,7 @@ class Executor:
             if own_control and control_token is not None:
                 reset_ask_control(control_token)
             reset_ask_parse(parse_token)
+            reset_ask_values(values_tokens)
             reset_ask_deadline(deadline_tokens)
             reset_ov_deadline(ov_deadline_token)
             release_clock(clock_token)
@@ -2604,8 +2608,12 @@ class Executor:
         lake = warehouse if isinstance(warehouse, Path) else None
         # F-TBD-115: the pick reads a literal as the stored value it spells, under the
         # ontology the ask bound (its groups and non_personal tags), and says so.
-        bind_value_groups(self._turn_ontology(space_id))
-        norm = normalise_filter_values(sql, lake, grantable=grantable, dialect=self.dialect)
+        values_tokens = bind_ask_values()
+        try:
+            bind_value_groups(self._turn_ontology(space_id))
+            norm = normalise_filter_values(sql, lake, grantable=grantable, dialect=self.dialect)
+        finally:
+            reset_ask_values(values_tokens)
         sql = norm.sql
         joined, onto, violations, columns = stored_select_join_reason(
             sql,
@@ -2981,10 +2989,14 @@ class Executor:
         )
         provenance = f"yes:definition:{code}"
         # F-TBD-115: as the pick door, a literal is read as the stored value it spells.
-        bind_value_groups(self._turn_ontology(space_id))
-        norm = normalise_filter_values(
-            sql, self._warehouse, grantable=grantable, dialect=self.dialect
-        )
+        values_tokens = bind_ask_values()
+        try:
+            bind_value_groups(self._turn_ontology(space_id))
+            norm = normalise_filter_values(
+                sql, self._warehouse, grantable=grantable, dialect=self.dialect
+            )
+        finally:
+            reset_ask_values(values_tokens)
         sql = norm.sql
 
         def abstain(reason: str) -> dict[str, Any]:

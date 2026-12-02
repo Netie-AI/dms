@@ -42,7 +42,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable, Mapping
-from contextvars import ContextVar
+from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1106,6 +1106,21 @@ def bind_value_groups(onto: Any) -> None:
         except Exception:  # noqa: BLE001 - doubt: no column is tagged
             tags = set()
     _ASK_TAGS.set(frozenset(tags))
+
+
+def bind_ask_values() -> tuple[Token[Any], Token[Any]]:
+    """Open this ask's clause-1 binding with nothing bound; ``reset_ask_values`` closes it.
+
+    ``live_ask`` and the pick and held-Yes doors pair the two, so no declared group or
+    tag outlives the ask that bound it, in a server thread or in one test process.
+    """
+    return _ASK_GROUPS.set(None), _ASK_TAGS.set(frozenset())
+
+
+def reset_ask_values(tokens: tuple[Token[Any], Token[Any]]) -> None:
+    groups, tags = tokens
+    _ASK_TAGS.reset(tags)
+    _ASK_GROUPS.reset(groups)
 
 
 def _declared_cover(relation: str, column: str, members: list[str]) -> list[list[str]] | None:
