@@ -419,7 +419,10 @@ def test_pack_counts_stay_unchanged(
     gen = report["generative"]
     keys = ("ok", "layer", "abstain", "wrong", "oracle_error")
     assert [exact[key] for key in keys] == [0, 16, 36, 0, 0]
-    assert [gen[key] for key in keys] == [0, 26, 11, 15, 0]
+    # DEMO-JOIN-RULE-01: cq_low_stock_wh_a and ops_low_stock_wh_a were WRONG at
+    # L2_VALIDATED (2 rows for 1, a join duplicate); rule 16 on the demo Spaces
+    # abstains them. Was 0/26/11/15/0.
+    assert [gen[key] for key in keys] == [0, 26, 13, 13, 0]
     assert exact["invalid"] == 0
     assert gen["invalid"] == 0
     assert exact["n"] == 52

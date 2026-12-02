@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -519,7 +520,10 @@ def no_ontology_join_reason(
 ) -> str | None:
     """CONNECT-ASK-03: the Space join rule for a Space that has no ontology.
 
-    A demo Space (seeded, or no Space id) is not gated here and returns None.
+    A seeded demo Space is checked with the demo ontology's own links
+    (DEMO-JOIN-RULE-01, ``demo_join_reason``): a fan-out join there served a
+    WRONG total at ``L2_VALIDATED``. No Space id (benches, BIRD) is not gated
+    here and returns None, as before.
     Any other Space with no verified ontology has zero verified links, so the
     same allowlist decides with an empty ``Ontology()``: one table reference
     passes, anything reading a second table (or a table function) refuses.
@@ -533,8 +537,10 @@ def no_ontology_join_reason(
 
     from dms_executor.demo_grants import is_demo_space
 
-    if is_demo_space(space_id):
+    if space_id is None:
         return None
+    if is_demo_space(space_id):
+        return demo_join_reason(sql, warehouse=warehouse, grantable=grantable)
     if schema_context_enabled() and _no_ontology_file_join(sql, dialect):
         return None
     empty = Ontology()
@@ -544,6 +550,197 @@ def no_ontology_join_reason(
     except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: a check that cannot finish
         return join_check_unavailable(exc)
     return f"{REASON_UNVERIFIED_JOIN}:no_ontology" if refused else None
+
+
+def demo_join_reason(
+    sql: str,
+    *,
+    warehouse: Path | None,
+    grantable: Sequence[str] | set[str],
+) -> str | None:
+    """DEMO-JOIN-RULE-01: rule 16 on a seeded demo Space, with the demo links.
+
+    The same ``unverified_join_reason`` a Space ontology runs, over the demo
+    ontology renamed to the tables the SQL reads (``demo_join_ontology``) and
+    measured by ``verify()`` against this lake. A child-to-parent join along a
+    declared link passes; a parent value summed over its children is a fan
+    trap; two tables no declared link joins refuse. Fail closed.
+    """
+    root = _demo_join_subject(sql, grantable)
+    if root is None:
+        return None
+    if warehouse is None or not Path(warehouse).is_file():
+        return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
+    try:
+        onto, violations = demo_join_ontology(Path(warehouse))
+        cols = relation_columns(onto, warehouse, sorted(grantable))
+        why = unverified_join_reason(sql, onto, violations, columns_of=cols, root=root)
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: a check that cannot finish
+        return join_check_unavailable(exc)
+    if why == f"{REASON_UNVERIFIED_JOIN}:table_function":
+        return None  # the grant and hostile-SQL gates refuse it by name
+    return why
+
+
+#: Cortex cites the demo lake as ``warehouse_<table>`` (name_echo._LAKE_ALIAS).
+_DEMO_LAKE_ALIAS = "warehouse_"
+
+
+def _demo_join_subject(sql: str, grantable: Sequence[str] | set[str]) -> exp.Expression | None:
+    """The statement rule 16 judges on a demo Space, or None when it is not a join of grants.
+
+    None defers to the gates that already refuse by name: a statement that does
+    not parse, several statements, a non-query (``COPY``, ``SET``, ``ALTER``),
+    a read of a relation the Space does not grant, or a ``LATERAL`` table
+    macro. One table read can fan
+    nothing out, so it is None too. Cortex's ``warehouse_<table>`` alias of a
+    granted demo table is read as that table, as the grant gate reads it.
+    """
+    from dms_executor.demo_warehouse import DEMO_TABLES
+    from dms_executor.sql_parse import parse_cached
+
+    try:
+        roots = [r for r in parse_cached(sql, SERVING_DIALECT) if r is not None]
+    except Exception:  # noqa: BLE001 - the parse gate names it
+        return None
+    if len(roots) != 1 or not isinstance(roots[0], exp.Query):
+        return None
+    root = roots[0].copy()
+    if any(isinstance(lat.this, exp.Func) for lat in root.find_all(exp.Lateral)):
+        return None  # a LATERAL table macro: the grant gate reads its arguments
+    lake = {t.casefold() for t in DEMO_TABLES}
+    granted = {str(g).strip().casefold() for g in grantable}
+    ctes = {str(c.alias_or_name).casefold() for c in root.find_all(exp.CTE)}
+    reads = 0
+    for table in root.find_all(exp.Table):
+        name = str(table.name or "").casefold()
+        if not name or table.args.get("db") or table.args.get("catalog"):
+            if name in ctes and not table.args.get("db"):
+                continue
+            return None  # a table function or a qualified name: the grant gate's
+        if name in ctes:
+            continue
+        if name.startswith(_DEMO_LAKE_ALIAS) and name[len(_DEMO_LAKE_ALIAS) :] in lake:
+            bare = name[len(_DEMO_LAKE_ALIAS) :]
+            if bare not in granted and name not in granted:
+                return None
+            table.set("this", exp.to_identifier(bare))
+        elif name not in granted:
+            return None
+        reads += 1
+    return root if reads > 1 else None
+
+
+#: The check SQL DMS did not write or check on the generate path takes before it
+#: runs: the judge's ``fixed_sql`` and a scale-miss replacement. It is the
+#: generate path's own checker (rule 16 or the no-ontology rule, then the total
+#: guard), bound per ask by ``_maybe_generative_ask_impl``. No new gate.
+_REWRITE_CHECK: ContextVar[Callable[[str], str | None] | None] = ContextVar(
+    "dms_rewrite_check", default=None
+)
+
+
+def rewritten_sql_reason(
+    sql: str,
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str] | None,
+) -> str | None:
+    """Why a rewritten statement may not run, or None. The ask's checker when bound.
+
+    Unbound (a caller outside the generate ask) is zero verified links: the
+    no-ontology rule, then the total guard. It never passes a join on trust.
+    """
+    check = _REWRITE_CHECK.get()
+    try:
+        if check is not None:
+            return check(sql)
+        why = no_ontology_join_reason(
+            sql, space_id=space_id, warehouse=warehouse, grantable=set(grantable or ())
+        )
+        return why or repeated_input_reason(sql, SERVING_DIALECT)
+    except Exception as exc:  # noqa: BLE001 - a check we cannot finish proves nothing
+        return join_check_unavailable(exc)
+
+
+def demo_join_ontology(warehouse: Path) -> tuple[Ontology, list[Violation]]:
+    """The demo ontology as rule 16 reads it: one object per base table.
+
+    Rule 16 names objects by the table a query reads. The demo ontology names
+    them by business noun (``lot`` reads ``inventory``) and gives some a
+    derived relation. An object whose relation is a base table, or every row
+    and column of one (``SELECT *, <extra> FROM t``), becomes an object named
+    for that table with the same key. A link carries over only when both ends
+    did. ``verify()`` then measures every link on this lake. Cached per file
+    state, so the lake is measured once per change, not once per ask.
+    """
+    stat = Path(warehouse).stat()
+    return _demo_join_ontology(str(Path(warehouse).resolve()), stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=8)
+def _demo_join_ontology(
+    path: str, _mtime_ns: int, _size: int
+) -> tuple[Ontology, list[Violation]]:
+    demo = demo_ontology(Path(path))
+    out = Ontology()
+    renamed: dict[str, str] = {}
+    for name, obj in demo.objects.items():
+        table = _whole_table(obj.relation)
+        if table is None or table in out.objects:
+            continue
+        out.add_object(table, table, obj.key)
+        renamed[name] = table
+    for name, link in demo.links.items():
+        child, parent = renamed.get(link.from_object), renamed.get(link.to_object)
+        if child is None or parent is None:
+            continue
+        out.add_link(
+            name,
+            child,
+            link.from_columns,
+            parent,
+            link.to_columns,
+            one_to_one=link.one_to_one,
+        )
+    con = connect_serving(Path(path))
+    try:
+        violations = out.verify(con)
+    finally:
+        con.close()
+    return out, violations
+
+
+def _whole_table(relation: str) -> str | None:
+    """The base table a relation reads whole, or None (an aggregate, a filter)."""
+    text = str(relation or "").strip()
+    while text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    if text.isidentifier() and text.isascii():
+        return text.lower()
+    try:
+        tree = sqlglot.parse_one(text, read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - an unreadable relation carries no link
+        return None
+    if isinstance(tree, exp.Table) and isinstance(tree.this, exp.Identifier):
+        return None if tree.args.get("db") or tree.args.get("catalog") else tree.name.lower()
+    if not isinstance(tree, exp.Select):
+        return None
+    if any(
+        tree.args.get(key)
+        for key in ("joins", "where", "group", "having", "qualify", "distinct", "limit", "with")
+    ):
+        return None
+    if not any(isinstance(e, exp.Star) for e in tree.expressions):
+        return None
+    source = tree.args.get("from")
+    table = source.this if source is not None else None
+    if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
+        return None
+    if table.args.get("db") or table.args.get("catalog"):
+        return None
+    return table.name.lower()
 
 
 def join_check_unavailable(exc: Exception) -> str:
@@ -1349,8 +1546,13 @@ def _submit_validated(
     hint: str = "",
     qualifier_notes: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    def _sql_checks(statement: str) -> dict[str, Any] | None:
-        """Qualifier, currency, and numeric checks. None means the SQL may be served."""
+    def _sql_checks(statement: str, *, rewritten: bool = False) -> dict[str, Any] | None:
+        """Qualifier, currency, and numeric checks. None means the SQL may be served.
+
+        ``rewritten``: the statement is not the one the caller checked (the
+        judge's fix, a scale-miss replacement). It also takes the generate
+        path's join rule and total guard (``rewritten_sql_reason``).
+        """
         from dms_executor.value_match import value_match_enabled, value_not_found_reconfirm
 
         if value_match_enabled():
@@ -1374,6 +1576,10 @@ def _submit_validated(
         blocked = validated_sql_reason(
             statement, question=question, warehouse=warehouse, grantable=grantable
         )
+        if not blocked and rewritten:
+            blocked = rewritten_sql_reason(
+                statement, space_id=space_id, warehouse=warehouse, grantable=grantable
+            )
         if blocked == RESERVED_PARAM_AS_OF:
             return reserved_as_of_abstain(
                 space_id=space_id,
@@ -1464,7 +1670,7 @@ def _submit_validated(
             plan_origin = PLAN_ORIGIN_GENERATE_SQL
             notes = (*tuple(notes), "scale_miss:ai_over_compile")
             # Same checks as the first SQL. A failed replacement is not served.
-            stopped = _sql_checks(sql)
+            stopped = _sql_checks(sql, rewritten=True)
             if stopped is not None:
                 return stopped
     if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
@@ -1500,7 +1706,7 @@ def _submit_validated(
                 served_route = ROUTE_MODEL
                 if not plan_origin:
                     plan_origin = PLAN_ORIGIN_GENERATE_SQL
-            stopped = _sql_checks(sql)
+            stopped = _sql_checks(sql, rewritten=True)
             if stopped is not None:
                 return stopped
     try:
@@ -3595,6 +3801,24 @@ def _maybe_generative_ask_impl(
     # A Space ontology (never the demo one). Compile serves run the same
     # join rule the AI lane runs, so this is known before the rank window.
     space_onto = (declared or onto) if not demo_ontology_allowed else None
+
+    def _rewrite_check(statement: str) -> str | None:
+        why = ai_lane_sql_check(
+            statement,
+            question=q,
+            grantable=set(allowed),
+            warehouse=lake,
+            dialect=dialect,
+            space_id=space_id,
+            session_id=session_id,
+            space_onto=space_onto,
+            declared=declared,
+            declared_violations=declared_violations,
+        )
+        return why or repeated_input_reason(statement, dialect)
+
+    # maybe_generative_ask resets it.
+    _REWRITE_CHECK.set(_rewrite_check)
     if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1":
         from dms_executor.join_flags import bind_serve_ontology
 
@@ -5122,6 +5346,7 @@ def maybe_generative_ask(
     token = ensure_clock()
     climb = bind_climb(None)
     turn_token = bind_turn(None)
+    rewrite_token = _REWRITE_CHECK.set(None)
     honour_tokens = _reset_honour_state()
     repair_token = None
     judge_onto_token = None
@@ -5161,5 +5386,6 @@ def maybe_generative_ask(
         _release_honour_state(honour_tokens)
         reset_session(schema_token)
         reset_turn(turn_token)
+        _REWRITE_CHECK.reset(rewrite_token)
         reset_climb(climb)
         release_clock(token)

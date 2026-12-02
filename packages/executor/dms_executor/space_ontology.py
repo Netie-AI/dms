@@ -51,7 +51,7 @@ from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from dms_executor.bronze import has_non_ascii, ident_safe, unicode_ident_enabled
-from dms_executor.demo_warehouse import SERVING_DIALECT, connect_file
+from dms_executor.demo_warehouse import SERVING_DIALECT, connect_file, connect_serving
 from dms_executor.ontology import Ontology, Violation, from_manifest
 
 #: Provenance columns every bronze row carries; not attributes of the object.
@@ -751,7 +751,8 @@ def relation_columns(
     relations = {obj.name.lower(): obj.relation for obj in onto.objects.values()}
     for name in extra:
         relations.setdefault(str(name).lower(), str(name))
-    con = connect_file(Path(warehouse))
+    # Read-only serving cursor: a write lease fails while an ask holds a read.
+    con = connect_serving(Path(warehouse))
     try:
         for label, relation in relations.items():
             try:
@@ -1118,6 +1119,131 @@ def _rowset_reconfirm(root: exp.Expression) -> bool:
     return bases is not None and len(bases) == 1
 
 
+#: Nodes a per-row extra or a grouped aggregate may hold. No set-returning,
+#: window, subquery or unknown function: each can change how many rows exist.
+_ROW_NODES = (
+    exp.Column,
+    exp.Literal,
+    exp.Cast,
+    exp.TryCast,
+    exp.DataType,
+    exp.DataTypeParam,
+    exp.Identifier,
+    exp.Paren,
+    exp.Binary,
+    exp.Neg,
+    exp.Not,
+    exp.Case,
+    exp.If,
+    exp.Boolean,
+    exp.Null,
+    exp.Alias,
+)
+_TABLE_ARGS = {"this", "db", "catalog", "alias"}
+
+
+class _Derived:
+    """A derived table rule 16 can read as a base table or as a parent unique on a key.
+
+    ``whole``: ``SELECT *[, per-row extras] FROM t``. Same rows as ``t``.
+    ``grouped``: ``SELECT k..., AGG(...) FROM t GROUP BY k...``. One row per ``k``.
+    """
+
+    def __init__(self, kind: str, base: str, outputs: set[str], keys: dict[str, str]) -> None:
+        self.kind = kind
+        self.base = base
+        self.outputs = outputs
+        self.keys = keys
+
+    @property
+    def label(self) -> str:
+        if self.kind == "whole":
+            return self.base
+        return f"{self.base} grouped by {', '.join(sorted(set(self.keys.values())))}"
+
+
+def _only(node: exp.Expression, allowed: tuple[type, ...]) -> bool:
+    return all(isinstance(n, allowed) for n in node.walk())
+
+
+def _derived_shape(src: Scope, columns_of: Mapping[str, set[str]]) -> _Derived:
+    """The ``_Derived`` this FROM item is, or ``_Refuse``. One base table, nothing else.
+
+    A filter, a join, DISTINCT, LIMIT, a sample, a window or a second source
+    inside refuses: each changes the rows the outer join counts on.
+    """
+    select = src.expression
+    if not isinstance(select, exp.Select) or len(src.sources) != 1:
+        raise _Refuse("derived_table_over_join")
+    table = next(iter(src.sources.values()))
+    if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
+        raise _Refuse("derived_table_over_join")
+    if {k for k, v in table.args.items() if v} - _TABLE_ARGS:
+        raise _Refuse("derived_table_over_join")
+    base = _source_label(table)
+    if base is None or base not in columns_of:
+        raise _Refuse("derived_table_over_join")
+    base_cols = columns_of[base]
+    used = {k for k, v in select.args.items() if v}
+    alias = str(table.alias_or_name).lower()
+
+    def own_column(c: exp.Column) -> str:
+        qualifier = str(c.table or "").lower()
+        if qualifier and qualifier != alias:
+            raise _Refuse("derived_table_over_join")
+        name = c.name.lower()
+        if name not in base_cols:
+            raise _Refuse("derived_table_over_join")
+        return name
+
+    if used == {"expressions", "from"}:
+        stars = [p for p in select.expressions if isinstance(p, exp.Star)]
+        # A bare star only: * REPLACE / EXCLUDE / RENAME rebind a column name.
+        if len(stars) != 1 or any(v for v in stars[0].args.values()):
+            raise _Refuse("derived_table_over_join")
+        outputs = set(base_cols)
+        for p in select.expressions:
+            if p is stars[0]:
+                continue
+            name = str(p.alias_or_name).lower()
+            if not isinstance(p, exp.Alias) or name in outputs or not _only(p, _ROW_NODES):
+                raise _Refuse("derived_table_over_join")
+            for c in p.find_all(exp.Column):
+                own_column(c)
+            outputs.add(name)
+        return _Derived("whole", base, outputs, {})
+    if used != {"expressions", "from", "group"}:
+        raise _Refuse("derived_table_over_join")
+    group = select.args["group"]
+    if {k for k, v in group.args.items() if v} != {"expressions"}:
+        raise _Refuse("derived_table_over_join")  # ROLLUP, CUBE, GROUPING SETS, ALL
+    if not all(isinstance(g, exp.Column) for g in group.expressions):
+        raise _Refuse("derived_table_over_join")
+    group_cols = {own_column(g) for g in group.expressions}
+    outputs = set()
+    keys: dict[str, str] = {}
+    for p in select.expressions:
+        name = str(p.alias_or_name).lower()
+        inner = _unwrap(p)
+        if name in outputs or isinstance(inner, exp.Star):
+            raise _Refuse("derived_table_over_join")
+        outputs.add(name)
+        if isinstance(inner, exp.Column) and own_column(inner) in group_cols:
+            keys[name] = own_column(inner)
+            continue
+        # DuckDB reads ANY_VALUE(x) as IGNORE NULLS around it.
+        if not _only(inner, (*_ROW_NODES, exp.AggFunc, exp.Distinct, exp.Star, exp.IgnoreNulls)):
+            raise _Refuse("derived_table_over_join")
+        for c in inner.find_all(exp.Column):
+            own_column(c)
+            if not any(isinstance(a, exp.AggFunc) for a in _ancestors(c)):
+                raise _Refuse("derived_table_over_join")
+    # Every grouping column is an output: the rows are unique on those outputs.
+    if set(keys.values()) != group_cols:
+        raise _Refuse("derived_table_over_join")
+    return _Derived("grouped", base, outputs, keys)
+
+
 class _JoinRule:
     """An allowlist, not a blocklist (adversary rounds 1 and 2, ONTO-DERIVE-01).
 
@@ -1130,8 +1256,12 @@ class _JoinRule:
     multiplied by ``COUNT(*)`` takes the same checks as any other join. SQL
     reading two or more base tables must be ONE flat SELECT over base tables:
 
-    * no set operation, no CTE, no derived table, no subquery outside the
-      top-level WHERE conjuncts;
+    * no set operation, no CTE, no subquery outside the top-level WHERE
+      conjuncts; a derived table in FROM only as one of two shapes over ONE
+      base table with no filter, join, DISTINCT, LIMIT or sample inside:
+      ``SELECT *[, per-row extras]`` (read as that table), or ``SELECT k...,
+      AGG(...) GROUP BY k...`` (one row per ``k``: joined on exactly ``k`` it
+      is a parent with no declared link; joined otherwise it needs one);
     * joins are inner, or LEFT onto the parent of a link; nothing else;
     * every top-level ON/WHERE conjunct relating two tables is a plain column
       equality, and the equalities between two tables spell exactly one
@@ -1148,8 +1278,8 @@ class _JoinRule:
       equalities; ``col IN (SELECT col ...)`` uncorrelated on a verified link;
       ``col <op> (SELECT AGG(same col) ...)`` uncorrelated.
 
-    Anything else refuses. Some correct SQL refuses too (a derived table
-    grouped on the key, CAST on both join sides, USING); that is the price of
+    Anything else refuses. Some correct SQL refuses too (``SELECT DISTINCT``
+    as a dimension, CAST on both join sides, USING); that is the price of
     WRONG=0 until each shape is proven on its own.
     """
 
@@ -1168,6 +1298,9 @@ class _JoinRule:
         self.scope_of = {id(s.expression): s for s in scopes}
         self.scopes = scopes
         self.by_pair: dict[frozenset[str], list[tuple[str, Any]]] = {}
+        #: The top-level FROM items that are derived tables, by alias.
+        self.derived: dict[str, _Derived] = {}
+        self.root_id = 0
         for name, link in onto.links.items():
             key = frozenset({link.from_object.lower(), link.to_object.lower()})
             self.by_pair.setdefault(key, []).append((name, link))
@@ -1200,6 +1333,53 @@ class _JoinRule:
     def col(self, c: exp.Column, scope: Scope) -> tuple[_Node, tuple[str, str]]:
         sc, alias = _owner(c, scope, self.columns_of)
         return (id(sc), alias), _real(sc, alias, c.name.lower(), self.columns_of)
+
+    def shape(self, node: _Node) -> _Derived | None:
+        return self.derived.get(node[1]) if node[0] == self.root_id else None
+
+    def node(self, c: exp.Column, scope: Scope) -> _Node:
+        """The source a column reads. A derived table's own outputs count as its columns."""
+        sc, alias = _owner(c, scope, self.columns_of)
+        shape = self.shape((id(sc), alias))
+        if shape is None:
+            return self.col(c, scope)[0]
+        if c.name.lower() not in shape.outputs:
+            raise _Refuse("column_unresolved")
+        return id(sc), alias
+
+    def label(self, node: _Node, root: Scope) -> str:
+        shape = self.shape(node)
+        if shape is not None:
+            return shape.label
+        return _source_label(_sources(root).get(node[1])) or node[1]
+
+    def node_keys(self, node: _Node, root: Scope) -> set[str]:
+        shape = self.shape(node)
+        if shape is None:
+            return self.keys.get(self.label(node, root), {""})
+        if shape.kind == "grouped":
+            return set(shape.keys)
+        return self.keys.get(shape.base, {""})
+
+    def grouped_edge(self, rows: list[tuple[_Node, str, _Node, str]]) -> tuple[_Node, _Node] | None:
+        """(parent, child) when one side is a derived table joined on exactly its key.
+
+        ``GROUP BY k`` makes one row per ``k``: equalities on every ``k`` output,
+        and nothing else, give each other row at most one match. Anything else
+        (part of the key, another column too) is None: the pair must then spell
+        a verified link like any two tables, or it refuses.
+        """
+        na, _a, nb, _b = rows[0]
+        for parent, child in ((na, nb), (nb, na)):
+            shape = self.shape(parent)
+            if shape is None or shape.kind != "grouped":
+                continue
+            names = {pa if np == parent else pb for np, pa, _nq, pb in rows}
+            if names <= set(shape.keys) and {shape.keys[n] for n in names} == set(
+                shape.keys.values()
+            ):
+                return parent, child
+        return None
 
     # -- subqueries allowed in WHERE --------------------------------------
 
@@ -1310,9 +1490,12 @@ class _JoinRule:
         if root is None:
             raise _Refuse("scope")
         own = _sources(root)
-        if any(not isinstance(src, exp.Table) for src in own.values()):
-            raise _Refuse("derived_table_over_join")
-        rid = id(root)
+        self.root_id = rid = id(root)
+        for alias, src in own.items():
+            if not isinstance(src, exp.Table):
+                if not isinstance(src, Scope):
+                    raise _Refuse("derived_table_over_join")
+                self.derived[alias] = _derived_shape(src, self.columns_of)
         order = {a: i for i, a in enumerate(own)}
 
         left_joined: set[str] = set()
@@ -1343,18 +1526,19 @@ class _JoinRule:
         where = root_expr.args.get("where")
         where_conj = _conjuncts(where.this if where is not None else None)
 
-        allowed_subs: list[exp.Select] = []
+        allowed_subs: list[exp.Expression] = [
+            sc.expression for sc in own.values() if isinstance(sc, Scope)
+        ]
         accepted: set[int] = set()
-        edges: dict[frozenset[_Node], list[tuple[_Node, tuple[str, str], _Node, tuple[str, str]]]]
-        edges = {}
+        #: Per joined pair, the equalities as (node, column name as written).
+        edges: dict[frozenset[_Node], list[tuple[_Node, str, _Node, str]]] = {}
         for c in conj + where_conj:
             if _top_queries(c):
                 if c not in where_conj:
                     raise _Refuse("subquery_shape")
                 allowed_subs.append(self.where_subquery(c, root))
                 continue
-            owners = [self.col(x, root) for x in c.find_all(exp.Column)]
-            if len({o[0] for o in owners}) < 2:
+            if len({self.node(x, root) for x in c.find_all(exp.Column)}) < 2:
                 continue
             if not (
                 isinstance(c, exp.EQ)
@@ -1362,8 +1546,9 @@ class _JoinRule:
                 and isinstance(c.expression, exp.Column)
             ):
                 raise _Refuse("non_link_predicate")
-            (na, ra), (nb, rb) = self.col(c.this, root), self.col(c.expression, root)
-            edges.setdefault(frozenset({na, nb}), []).append((na, ra, nb, rb))
+            na, nb = self.node(c.this, root), self.node(c.expression, root)
+            row = (na, c.this.name.lower(), nb, c.expression.name.lower())
+            edges.setdefault(frozenset({na, nb}), []).append(row)
             accepted.add(id(c))
 
         # No subquery anywhere else (SELECT list, FILTER, HAVING, QUALIFY, ORDER BY).
@@ -1393,9 +1578,18 @@ class _JoinRule:
         parent_of_child: dict[_Node, set[_Node]] = {}
         undirected: list[frozenset[_Node]] = []
         for pair, rows in edges.items():
-            link = self.link_for({(ra[0], ra[1], rb[0], rb[1]) for _na, ra, _nb, rb in rows})
-            na, ra, nb, rb = rows[0]
-            parent, child = (na, nb) if ra[0] == link.to_object.lower() else (nb, na)
+            grouped = self.grouped_edge(rows)
+            if grouped is not None:
+                parent, child = grouped
+            else:
+                spelled = []
+                for na, ca, nb, cb in rows:
+                    ra = _real(root, na[1], ca, self.columns_of)
+                    rb = _real(root, nb[1], cb, self.columns_of)
+                    spelled.append((na, ra, nb, rb))
+                link = self.link_for({(ra[0], ra[1], rb[0], rb[1]) for _na, ra, _nb, rb in spelled})
+                na, ra, nb, rb = spelled[0]
+                parent, child = (na, nb) if ra[0] == link.to_object.lower() else (nb, na)
             parent_of_child.setdefault(parent, set()).add(child)
             undirected.append(pair)
             if parent[1] not in left_joined and child[1] in left_joined:
@@ -1405,8 +1599,7 @@ class _JoinRule:
         mine = {(rid, a) for a in own}
         for parent, children in parent_of_child.items():
             if len(children) > 1:
-                label = _source_label(own[parent[1]]) or parent[1]
-                raise _Refuse(f"chasm_trap ({label} joins two child tables)")
+                raise _Refuse(f"chasm_trap ({self.label(parent, root)} joins two child tables)")
         root_of = {n: n for n in mine}
 
         def find(n: _Node) -> _Node:
@@ -1418,7 +1611,7 @@ class _JoinRule:
             a, b = sorted(pair)
             root_of[find(a)] = find(b)
         if len({find(n) for n in mine}) != 1:
-            named = sorted({lbl for src in own.values() if (lbl := _source_label(src))})
+            named = sorted({self.label(n, root) for n in mine})
             raise _Refuse(f"cross_product ({', '.join(named)} not joined by a verified link)")
         self._fan_trap(root_expr, root, set(parent_of_child))
 
@@ -1429,7 +1622,7 @@ class _JoinRule:
         column, so an alias sharing its name must not hide it (round 3).
         """
         try:
-            return self.col(c, root)[0]
+            return self.node(c, root)
         except _Refuse:
             if not c.table and c.name.lower() in outputs:
                 return None
@@ -1451,13 +1644,12 @@ class _JoinRule:
                     return True  # SELECT DISTINCT / DISTINCT ON: listing
                 # DISTINCT drops equal VALUES, not repeated parent ROWS: only
                 # COUNT(DISTINCT <the parent's whole key>) counts parents.
-                label = _source_label(_sources(root)[node[1]]) or ""
                 cols = parent.expressions
                 return (
                     isinstance(agg, exp.Count)
                     and all(isinstance(c, exp.Column) for c in cols)
-                    and all(self.col(c, root)[0] == node for c in cols)
-                    and {c.name.lower() for c in cols} == self.keys.get(label, {""})
+                    and all(self.node(c, root) == node for c in cols)
+                    and {c.name.lower() for c in cols} == self.node_keys(node, root)
                 )
             if isinstance(parent, exp.Window):
                 return cur is not parent.this
@@ -1495,7 +1687,7 @@ class _JoinRule:
             if projected and projected <= parents:
                 # Only parent columns listed: each parent row repeats once per
                 # child row (North x3). Not a list of parents (round 3).
-                named = sorted(_source_label(_sources(root)[n[1]]) or n[1] for n in projected if n)
+                named = sorted(self.label(n, root) for n in projected if n)
                 raise _Refuse(f"parent_rows_repeat ({', '.join(named)})")
         for c in select.find_all(exp.Column):
             if not _local(c, root):
@@ -1503,7 +1695,7 @@ class _JoinRule:
             node = self._node_or_alias(c, root, outputs)
             if node is None or node not in parents or self._safe_position(c, select, root, node):
                 continue
-            label = _source_label(_sources(root)[node[1]]) or node[1]
+            label = self.label(node, root)
             raise _Refuse(
                 f"fan_trap ({label} is the one side of the join; aggregate it "
                 "before joining, or count its key with COUNT(DISTINCT key))"

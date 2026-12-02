@@ -824,15 +824,17 @@ def test_join_rule_units(
         is None
     )
     # Derived table over the key, correlated EXISTS, IN-subquery on the link: all the link.
-    # A derived table over a join is refused wholesale (allowlist); correct
-    # SQL of this shape is the price of WRONG=0 until the shape is proven.
-    assert (
-        why(
-            "SELECT d.name, x.n FROM bronze.public_districts d JOIN (SELECT district_id, "
-            "COUNT(*) AS n FROM bronze.public_schools GROUP BY district_id) x "
-            "ON x.district_id = d.district_id"
-        )
-        == "unverified_join:derived_table_over_join"
+    # A derived table grouped on exactly its join key is one row per key
+    # (DEMO-JOIN-RULE-01): its value listed beside the parent is safe. Summed,
+    # it is still a fan trap; filtered inside, it still refuses.
+    grouped = (
+        "SELECT d.name, x.n FROM bronze.public_districts d JOIN (SELECT district_id, "
+        "COUNT(*) AS n FROM bronze.public_schools{where} GROUP BY district_id) x "
+        "ON x.district_id = d.district_id"
+    )
+    assert why(grouped.format(where="")) is None
+    assert why(grouped.format(where=" WHERE school_id IS NOT NULL")) == (
+        "unverified_join:derived_table_over_join"
     )
     assert (
         why(
