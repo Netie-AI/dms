@@ -145,6 +145,8 @@ describe("image contract", () => {
 
     const dockerfile = readFileSync(join(uiRoot, "Dockerfile"), "utf8");
     expect(dockerfile).toContain("nginxinc/nginx-unprivileged");
+    expect(dockerfile).toMatch(/node:22-alpine@sha256:[a-f0-9]{64}/);
+    expect(dockerfile).toMatch(/nginxinc\/nginx-unprivileged:1\.27-alpine@sha256:[a-f0-9]{64}/);
     expect(dockerfile).toContain("EXPOSE 8080");
     expect(dockerfile).toContain('name="dms-shell"');
     const probe = dockerfile.slice(dockerfile.indexOf("HEALTHCHECK"));
@@ -157,5 +159,16 @@ describe("image contract", () => {
     expect(nginx).toMatch(/location = \/index\.html[\s\S]*no-cache/);
     expect(nginx).toMatch(/location = \/env\.js[\s\S]*no-cache/);
     expect(nginx).toContain("listen 8080");
+    const headers = readFileSync(join(uiRoot, "nginx-security-headers.conf"), "utf8");
+    expect(headers).toContain('X-Content-Type-Options "nosniff" always');
+    expect(headers).toContain('Referrer-Policy "strict-origin-when-cross-origin" always');
+    expect(headers).toContain('X-Frame-Options "DENY" always');
+    expect(headers).toContain("frame-ancestors 'none'");
+    expect(headers).toContain("script-src 'self'");
+    const locationBlocks = nginx.split(/\n(?=    location )/).slice(1);
+    expect(locationBlocks).toHaveLength(4);
+    for (const block of locationBlocks) {
+      expect(block).toContain("include /etc/nginx/security-headers.conf;");
+    }
   });
 });
