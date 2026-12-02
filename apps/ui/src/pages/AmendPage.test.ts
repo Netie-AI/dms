@@ -26,10 +26,9 @@ vi.mock("@/lib/actions", async (importOriginal) => {
 });
 
 const here = dirname(fileURLToPath(import.meta.url));
-// Markup of AmendPage at origin/main daf0632a (empty list), rendered with
-// renderToStaticMarkup from that commit's file unmodified (git show
-// daf0632a:apps/ui/src/pages/AmendPage.tsx), with the same AppContext mock.
-// If main's AmendPage changes, re-render this from the new main commit.
+// Markup of AmendPage flag-off empty list (successful load). Recaptured for
+// UX-EMPTY-GUIDE-01 so the first-step sentence is in the fixture. If AmendPage
+// empty markup changes, re-render this from the new commit.
 const MAIN_EMPTY = readFileSync(
   join(here, "__fixtures__/AmendPage.main-daf0632a.empty.html"),
   "utf8",
@@ -89,10 +88,29 @@ describe("AmendPage flag off", () => {
     }
   });
 
-  it("flag-off markup equals origin/main's AmendPage, byte for byte", async () => {
-    proof("flag off markup === origin/main daf0632a markup", (await page({})) === MAIN_EMPTY);
-    expect(await page({})).toBe(MAIN_EMPTY);
-    expect(await page({ initialActionsAvailable: "off" })).toBe(MAIN_EMPTY);
+  it("flag-off empty markup is captured so Governed actions cannot sneak in", async () => {
+    const empty = { initialProposals: [] as AmendProposal[] };
+    proof("flag off empty markup === captured empty", (await page(empty)) === MAIN_EMPTY);
+    expect(await page(empty)).toBe(MAIN_EMPTY);
+    expect(await page({ initialActionsAvailable: "off", ...empty })).toBe(MAIN_EMPTY);
+  });
+
+  it("a successful empty load says how to propose, a failed load does not", async () => {
+    const empty = await page({ initialProposals: [] });
+    expect(empty).toContain("No proposals yet. Type a correction above and Propose it.");
+    expect(empty).not.toContain("Could not load proposals.");
+    expect(empty).not.toContain("Loading…");
+
+    const failed = await page({ initialLoadError: "boom" });
+    expect(failed).toContain("Could not load proposals.");
+    expect(failed).toContain("Try again");
+    expect(failed).not.toContain("Type a correction above");
+    expect(failed).not.toContain("No proposals yet.");
+
+    const loading = await page({});
+    expect(loading).toContain("Loading…");
+    expect(loading).not.toContain("Type a correction above");
+    expect(loading).not.toContain("No proposals yet.");
   });
 
   it("an action-kind row still shows the legacy Confirm while the flag is off", async () => {

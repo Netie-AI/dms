@@ -187,6 +187,9 @@ class ObjectType:
     #: surrogate can be unique while the business entity is duplicated under
     #: two ids; verify() checks this claim too. Declared, never profiled.
     business_key: tuple[str, ...] = ()
+    #: ID-LABEL-01: the column that names one (``name`` beside ``warehouse_id``).
+    #: Set by a steward-approved object item only. Declared, never inferred.
+    label: str = ""
 
 
 def _same_columns(a: Sequence[str], b: Sequence[str]) -> bool:
@@ -430,6 +433,9 @@ def resolve_grain_object(onto: Ontology, grain: str) -> str | None:
 
 _REL_FROM = re.compile(r"\b(?:from|join)\s+([a-zA-Z_][\w.]*)", re.I)
 
+#: ID-LABEL-01: a declared label is one plain column name.
+_LABEL_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+
 
 def _bare_table(name: str) -> str:
     n = str(name or "").strip().strip('"').strip("`").strip("[]").lower()
@@ -541,8 +547,11 @@ class Ontology:
         *,
         truncated: bool = False,
         business_key: Sequence[str] | None = None,
+        label: str = "",
     ) -> None:
-        self.objects[name] = ObjectType(name, relation, tuple(key), tuple(business_key or ()))
+        self.objects[name] = ObjectType(
+            name, relation, tuple(key), tuple(business_key or ()), label
+        )
         if truncated:
             self.truncated[name] = True
         else:
@@ -2245,11 +2254,15 @@ def _apply_stored_item(onto: Ontology, row: Mapping[str, Any]) -> bool:
         if not name or not relation or not isinstance(key, list) or not key:
             return False
         business = payload.get("business_key")
+        raw_label = payload.get("label")
+        label = raw_label.strip() if isinstance(raw_label, str) else ""
         onto.add_object(
             name,
             relation,
             [str(c) for c in key],
             business_key=[str(c) for c in business] if isinstance(business, list) else None,
+            # A label that is not one plain identifier is not a declaration.
+            label=label if _LABEL_IDENT.fullmatch(label) else "",
         )
         return True
     if kind == "grain":

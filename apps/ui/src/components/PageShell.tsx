@@ -119,7 +119,7 @@ export function AsyncBoundary({
   loading: boolean;
   error: string | null;
   empty?: boolean;
-  emptyMessage?: string;
+  emptyMessage?: ReactNode;
   onRetry?: () => void;
   children: ReactNode;
 }) {

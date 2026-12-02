@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
+import { Link } from "react-router-dom";
 import {
   AsyncBoundary,
   DependencyNotice,
@@ -28,6 +29,19 @@ export function runsEmptyMessage(kind: string, configured: boolean | undefined):
   if (kind === "query") return QUERY_NOT_RECORDED;
   if (configured === false) return "Run history is not being saved in this deployment.";
   return "No runs recorded yet. Ingest a file in Studio and it will appear here with its receipt.";
+}
+
+export function runsEmptyNotice(kind: string, configured: boolean | undefined): ReactNode {
+  if (kind === "query" || configured === false) return runsEmptyMessage(kind, configured);
+  return (
+    <>
+      No runs recorded yet.{" "}
+      <Link to="/studio" className="text-[var(--color-accent)] hover:underline">
+        Ingest a file in Studio
+      </Link>{" "}
+      and it will appear here with its receipt.
+    </>
+  );
 }
 
 function tone(status: string): "ok" | "warn" | "danger" | "neutral" {
@@ -162,7 +176,7 @@ export function RunsPage() {
           error={error}
           onRetry={reload}
           empty={runs.length === 0}
-          emptyMessage={runsEmptyMessage(kind, data?.configured)}
+          emptyMessage={runsEmptyNotice(kind, data?.configured)}
         >
           <ul className="flex flex-col gap-1.5">
             {runs.map((r) => (

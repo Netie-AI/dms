@@ -39,11 +39,13 @@ describe("insights page P0s", () => {
     expect(html).toContain("Could not load approved numbers.");
     expect(html).toContain("Try again");
     expect(html).not.toContain("No pins yet.");
+    expect(html).not.toContain("Approve a proven insight");
   });
 
-  it("an empty successful pin list shows No pins yet", () => {
+  it("an empty successful pin list shows No pins yet and how to pin", () => {
     const html = render(ready({ pins: [], pinsError: false }));
     expect(html).toContain("No pins yet.");
+    expect(html).toContain("Approve a proven insight");
     expect(html).not.toContain("Could not load approved numbers.");
   });
 
