@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: cards after an ungranted read say the table is not granted (F-TBD-81)
+
+- **Fixed.** When the model's SQL read a table this Space is not granted (`validate:ungranted`, `sql_relation_not_granted`), `DMS_ASKBACK_CARDS=1` still offered cards. With `DMS_GRANT_ASKBACK` off that is acceptable only if the card text says the asked-for table is not granted. It did not. The readings lead was "Which reading should I run? ..." with the refusal sentence dropped, and the action lead kept only the generic "I cannot certify ..." sentence.
+- Every card offered after an ungranted read now leads with one fixed sentence: the question needs a table this Space is not granted, so it cannot be answered as asked, and each option answers a narrower question from the tables the Space can see. It names no table. It is on both the readings and the action cards, including the short fallback lead.
+- On that path a reading whose text only repeats the question is dropped, so a granted table is never offered under the asked question's wording. The readings prompt asks the model for the narrower question each SQL answers.
+- Other refusals (an unspecified judge, an either/or Yes) keep their text unchanged.
+- Tests: `tests/test_askback_cards_01.py`, now 17. On `POST /v1/chat/ask` they assert the exact card text for both card kinds after an ungranted read, and that an echo reading is not a card. `assert_envelope_valid` holds, with no rows or values.
+
 ## 2026-12-02 - SPACE-COLUMNS-01: a Space's Insights body names its columns (#647 AI-FLOOR-01)
 
 - **Fixed.** For a Space with its own ontology, `generative_ask._space_insights_body` sent the granted table names and nothing else (`schema: [{"table": t}]`). The column list went only with `DMS_SCHEMA_CONTEXT`, which was off. In A2's arm (c) at 328cdfa4, every join the model wrote named columns the tables do not have (`employee_id` and `department_name` for `emp_id` and `dept_name`). The join rule refused all 24 joins, correctly. 0 correct, 0 WRONG.
