@@ -3631,14 +3631,26 @@ def apply_armed_all_flags_on() -> None:
         os.environ[name] = value
 
 
-def _prepare_armed_flags(*, all_flags: bool) -> None:
-    """Flag-off armed scrub, then the all-flags-on config when requested."""
+def _prepare_armed_flags(*, all_flags: bool, keep_ai_first: bool = False) -> None:
+    """Flag-off armed scrub, then the all-flags-on config when requested.
+
+    ``keep_ai_first`` turns ``DMS_AI_FIRST`` back on after the scrub: an
+    ablation arm that names it (``--keep-ai-first``) runs with it, instead of
+    a label that says on over a run that had it off.
+    """
     os.environ.pop("DMS_ASK_CLARIFY", None)
     os.environ.pop("DMS_CLOOP_B", None)
     os.environ.pop("DMS_AI_FIRST", None)
     os.environ["DMS_DEMO_FALLBACK"] = "0"
+    if keep_ai_first:
+        os.environ["DMS_AI_FIRST"] = "1"
     if all_flags:
         apply_armed_all_flags_on()
+
+
+def flags_on() -> list[str]:
+    """Every ``DMS_*`` flag that is ``1`` in this process, for the capture header."""
+    return sorted(k for k, v in os.environ.items() if k.startswith("DMS_") and v == "1")
 
 
 def armed_replay(
@@ -3648,6 +3660,7 @@ def armed_replay(
     all_flags: bool = False,
     profile: str | None = None,
     also: Sequence[str] = (),
+    keep_ai_first: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Every pack question through the real ask path against a live Cortex.
 
@@ -3660,12 +3673,15 @@ def armed_replay(
     ``profile`` ``ai-first`` applies ``AI_FIRST_FLAGS`` (plus ``also``) for
     this capture only, presses Yes on non-trap offers, and adds the profile's
     header fields. It cannot be combined with ``all_flags``.
+
+    ``keep_ai_first`` keeps ``DMS_AI_FIRST`` on through the flag-off scrub.
+    The header's ``flags_on`` lists every ``DMS_*`` flag that was 1 for the asks.
     """
     if layout not in LAYOUTS:
         raise SystemExit("grade52: layout must be one of " + ", ".join(LAYOUTS))
     profile = _profile_text(profile)
     if profile is None:
-        return _armed_replay(layout, cfg, all_flags=all_flags)
+        return _armed_replay(layout, cfg, all_flags=all_flags, keep_ai_first=keep_ai_first)
     if all_flags:
         raise SystemExit("grade52: --ai-first is its own flag set; it does not take --all-flags")
     touched = (*AI_FIRST_FLAGS, *AI_FIRST_HELD_FLAGS, "DMS_ASK_CLARIFY")
@@ -3680,6 +3696,7 @@ def _armed_replay(
     all_flags: bool = False,
     profile: str | None = None,
     also: Sequence[str] = (),
+    keep_ai_first: bool = False,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     cfg = cfg or armed_config()
     pack = _load_yaml(PACK_PATH)
@@ -3688,9 +3705,10 @@ def _armed_replay(
     _check_pack_size(len(questions))
     traps = trap_ids(questions) if profile else frozenset()
     posture = armed_preflight(cfg)
-    _prepare_armed_flags(all_flags=all_flags)
+    _prepare_armed_flags(all_flags=all_flags, keep_ai_first=keep_ai_first)
     if profile == PROFILE_AI_FIRST:
         apply_ai_first_flags(also)
+    on = flags_on()
     profile_meta = ai_first_meta(cfg) if profile == PROFILE_AI_FIRST else {}
     onto_fields: dict[str, Any] | None = None
     if _onto_from_data_on():
@@ -3716,6 +3734,7 @@ def _armed_replay(
         "layout": layout,
         "cortex": public_url(cfg.cortex_url),
         "ov_calls_by_caller_role": read_ov_calls(cfg.openvault_url, started),
+        "flags_on": on,
         **posture,
         **profile_meta,
     }
@@ -3997,6 +4016,7 @@ def grade_armed(
     profile: str | None = None,
     also: Sequence[str] = (),
     runs: int = 1,
+    keep_ai_first: bool = False,
     **finish: Any,
 ) -> dict[str, Any]:
     """Armed capture of this checkout against a live Cortex, then the grade.
@@ -4015,7 +4035,12 @@ def grade_armed(
     reports: list[dict[str, Any]] = []
     for i in range(1, runs + 1):
         records, meta = armed_replay(
-            layout, cfg=cfg, all_flags=all_flags, profile=profile, also=also
+            layout,
+            cfg=cfg,
+            all_flags=all_flags,
+            profile=profile,
+            also=also,
+            keep_ai_first=keep_ai_first,
         )
         name = "grade52.armed.jsonl" if runs == 1 else f"grade52.armed.run{i}.jsonl"
         capture = write_capture(records, {"dms_sha": sha, **meta}, _artifact_dir() / name)
@@ -4912,6 +4937,11 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--keep-ai-first",
+        action="store_true",
+        help="with --armed, keep DMS_AI_FIRST=1 through the flag-off scrub (an ablation arm)",
+    )
+    parser.add_argument(
         "--ai-floor",
         action="store_true",
         help="with --main, set DMS_AI_FLOOR=1 for the stub replay",
@@ -4978,6 +5008,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("grade52: --ai-floor is the stub switch for --main")
     if args.ai_floor and args.ai_first:
         raise SystemExit("grade52: --ai-floor does not combine with --ai-first")
+    if args.keep_ai_first and not args.armed:
+        raise SystemExit("grade52: --keep-ai-first is for --armed")
     if args.ai_first and not (args.main or args.armed):
         raise SystemExit(
             "grade52: --ai-first is the stub switch for --main or the profile for --armed; "
@@ -5016,7 +5048,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif args.armed:
         report = grade_armed(
-            args.layout or "copy-only", all_flags=bool(args.all_flags), baseline=baseline
+            args.layout or "copy-only",
+            all_flags=bool(args.all_flags),
+            keep_ai_first=bool(args.keep_ai_first),
+            baseline=baseline,
         )
     elif args.main:
         grade_main(

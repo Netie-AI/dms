@@ -339,7 +339,7 @@ def list_connect_audit(
     decision = compliance_gate(
         action="connect.audit.read",
         actor=settings.dms_actor_user_id,
-        metadata={"task_id": "connect.audit.read", "token_id": token_id},
+        metadata={"task_id": "connect.audit.read", "service_principal": token_id},
         client=cortex,
     )
     enforce(decision, mutation=False)
@@ -367,7 +367,7 @@ def list_sources(
     decision = compliance_gate(
         action="connect.sources.list",
         actor=settings.dms_actor_user_id,
-        metadata={"task_id": "connect.sources.list", "token_id": token_id},
+        metadata={"task_id": "connect.sources.list", "service_principal": token_id},
         client=cortex,
     )
     enforce(decision, mutation=False)
@@ -444,7 +444,11 @@ def source_schema(
     decision = compliance_gate(
         action="connect.schema.read",
         actor=settings.dms_actor_user_id,
-        metadata={"task_id": "connect.schema.read", "source_id": source_id, "token_id": token_id},
+        metadata={
+            "task_id": "connect.schema.read",
+            "source_id": source_id,
+            "service_principal": token_id,
+        },
         client=cortex,
     )
     enforce(decision, mutation=False)
@@ -488,7 +492,11 @@ async def query_source(
     decision = compliance_gate(
         action="connect.query",
         actor=settings.dms_actor_user_id,
-        metadata={"task_id": "connect.query", "source_id": source_id, "token_id": token_id},
+        metadata={
+            "task_id": "connect.query",
+            "source_id": source_id,
+            "service_principal": token_id,
+        },
         client=cortex,
     )
     enforce(decision)
@@ -552,7 +560,7 @@ async def cancel_query(
         metadata={
             "task_id": "connect.query.cancel",
             "source_id": source_id,
-            "token_id": token_id,
+            "service_principal": token_id,
         },
         client=cortex,
     )

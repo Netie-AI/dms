@@ -8,7 +8,7 @@ a granted skill. This route does not.
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from cortex_client import compliance_gate
 from dms_core.skills.catalog import preview_catalog, search_catalog
@@ -19,9 +19,10 @@ from dms_core.skills.flag import enabled
 from dms_core.skills.store import SkillLibrary
 from dms_core.skills.web_insight import run as web_insight_run
 from dms_core.skills.web_insight import status as web_insight_status
-from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi import APIRouter, File, Form, Header, HTTPException, Query, Request, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
+from dms_api.connect_auth import require_connect_caller
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 
@@ -189,7 +190,14 @@ def skills_documents(
 
 
 @router.post("/fetch")
-def skills_fetch(body: FetchIn, settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
+def skills_fetch(
+    body: FetchIn,
+    settings: SettingsDep,
+    cortex: CortexDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    # STUDIO-CONNECT-AUTH-01: git fetches from the caller's URL.
+    require_connect_caller(authorization)
     enforce(
         compliance_gate(
             action="skills.fetch",

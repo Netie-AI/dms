@@ -217,14 +217,18 @@ def config_names(env: Mapping[str, str]) -> list[str]:
 
 
 def grade_argv(python: str, checkout: Path, arm: str, pack: str) -> list[str]:
+    # The armed scrub pops DMS_AI_FIRST; an arm that names it keeps it on.
+    keep = ["--keep-ai-first"] if "DMS_AI_FIRST" in arm.split("+") else []
     if pack == PACK_FDE:
         if arm == ARM_AI_FIRST:
             raise SystemExit("ablate: ai-first is a grade52 profile; it does not run on fde")
-        return [python, str(checkout / "scripts" / "verify" / "foreign_armed.py"), "--pack", "fde"]
+        argv = [python, str(checkout / "scripts" / "verify" / "foreign_armed.py"), "--pack", "fde"]
+        return argv + keep
     argv = [python, str(checkout / "scripts" / "verify" / "grade52.py"), "--armed"]
     argv += ["--layout", "copy-only"]
     if arm == ARM_AI_FIRST:
         argv.append("--ai-first")
+    argv += keep
     if pack != PACK_C52:
         argv += ["--pack", pack]
     return argv
