@@ -14,9 +14,10 @@ No question-text matching. No model call.
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
-from typing import Any, Iterator
+from typing import Any
 
 FLAG = "DMS_EXPLAIN"
 _RESULTS = frozenset({"ok", "refused", "error", "skipped"})
@@ -170,7 +171,14 @@ class ExplainRecorder:
                 block["options"] = shown
         self.next_block = block
 
-    def stage(self, name: str, status: str = "done", *, detail: str | None = None, t_ms: int | None = None) -> None:
+    def stage(
+        self,
+        name: str,
+        status: str = "done",
+        *,
+        detail: str | None = None,
+        t_ms: int | None = None,
+    ) -> None:
         row: dict[str, Any] = {"stage": str(name or "").strip(), "status": str(status or "done")}
         if not row["stage"]:
             return
@@ -203,8 +211,11 @@ class ExplainRecorder:
         """Frozen explain object. Fills understood / stop / next / attempt from the call."""
         if not self.understood_text:
             self.understood(question or "The question as asked.")
-        if abstained and self.stopped is None:
-            self.stop(reason or "unspecified")
+        if abstained:
+            if reason:
+                self.stop(reason)
+            elif self.stopped is None:
+                self.stop("unspecified")
         if abstained and not self.attempts and (sql or reason):
             self.attempt(
                 sql=sql if isinstance(sql, str) else None,
@@ -219,6 +230,7 @@ class ExplainRecorder:
                 last["constraint_trace"] = list(constraint_trace)
         if self.next_block is None:
             self.next("retry" if abstained else "done")
+        nxt = self.next_block or {"kind": "retry" if abstained else "done"}
         if row_count is not None:
             self.row_count = row_count
         out: dict[str, Any] = {
@@ -228,7 +240,7 @@ class ExplainRecorder:
             "tables": list(self.tables_named),
             "attempts": [dict(item) for item in self.attempts],
             "missing": list(self.missing_items),
-            "next": dict(self.next_block),
+            "next": dict(nxt),
             "stages": [dict(item) for item in self.stages],
             "redacted": list(self.redacted_notes),
         }
@@ -286,12 +298,17 @@ def attach_explain(
         return
     rec = recorder()
     existing = env.get("explain")
-    if isinstance(existing, dict) and existing.get("attempts") and not rec.attempts:
-        for item in existing["attempts"]:
-            if isinstance(item, dict):
-                rec.attempts.append(dict(item))
+    if isinstance(existing, dict):
         if not rec.understood_text:
             rec.understood(str(existing.get("understood") or ""))
+        if not rec.attempts:
+            for item in existing.get("attempts") or []:
+                if isinstance(item, dict):
+                    rec.attempts.append(dict(item))
+        if not rec.ontology_hits:
+            rec.ontology([h for h in (existing.get("ontology") or []) if isinstance(h, dict)])
+        if not rec.tables_named:
+            rec.tables([str(t) for t in (existing.get("tables") or [])])
         if rec.next_block is None and isinstance(existing.get("next"), dict):
             rec.next_block = dict(existing["next"])
         if rec.stopped is None and isinstance(existing.get("stopped_because"), dict):
@@ -299,6 +316,14 @@ def attach_explain(
                 "code": str(existing["stopped_because"].get("code") or ""),
                 "text": str(existing["stopped_because"].get("text") or ""),
             }
+        if not rec.redacted_notes:
+            rec.redacted_notes = [
+                str(n) for n in (existing.get("redacted") or []) if str(n).strip()
+            ]
+        if not rec.stages:
+            rec.stages = [
+                dict(s) for s in (existing.get("stages") or []) if isinstance(s, dict)
+            ]
     sql_used = sql if isinstance(sql, str) and sql.strip() else env.get("sql_used")
     rows = env.get("rows")
     count = len(rows) if isinstance(rows, list) else None
@@ -329,7 +354,9 @@ def assert_explain_valid(envelope: dict[str, Any]) -> None:
         assert isinstance(stopped, dict), "explain.stopped_because required on abstain"
         assert str(stopped.get("code") or "").strip(), "explain.stopped_because.code required"
         assert str(stopped.get("text") or "").strip(), "explain.stopped_because.text required"
-        assert isinstance(nxt, dict) and nxt, "explain.next required on abstain"
+        assert isinstance(nxt, dict) and nxt, (
+            "empty explain.next is a contract violation"
+        )
         kind = str(nxt.get("kind") or "").strip()
         assert kind, "empty explain.next is a contract violation"
         if kind == "askback":
