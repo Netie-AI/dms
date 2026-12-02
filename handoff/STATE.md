@@ -124,26 +124,23 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 07:58 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 08:59 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `1af84e38` fix(harness): the budget probe reads the token deployments set, and its OV route is pinned (HARNESS-
+main: `23baa623` fix(qualifier-ai): the judge is handed the governed definition and the asked shape (NON-ANSWER-JUDGE
 
-open PRs: 14 (cap 60)
+open PRs: 11 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #777 | y | `cfbe8f50` | - | 8 ok, 5 running | fix(webhooks): the secret resolver reads the OpenVault token deployments set (F- |
-| #776 | n | `cc84f34a` | - | 10 ok, 3 running | fix(envelope): a database's tables are not one workbook's sheets (F-TBD-76) |
-| #775 | n | `796be571` | - | 14 ok, 3 running | fix(verify): an ablation arm that names DMS_AI_FIRST keeps it through the armed  |
-| #774 | y | `dfa7b740` | - | 11 ok, 2 running | fix(studio): a SQL connect needs a caller under DMS_CONNECT_AUTH (STUDIO-CONNECT |
-| #772 | n | `13979565` | - | 14 ok, 3 running | fix(connect): the Postgres and MySQL landing verify TLS by default and name the  |
-| #770 | n | `bf6390a2` | - | 14 ok, 3 running | fix(envelope): a cut-off landing is never answered as whole, and as_of is the pu |
-| #769 | n | `6ed7a9c5` | tier:fast | 16 ok, 1 running | fix(fde): K5 and the armed FDE runner grade with eval_pack's grader plus the env |
-| #763 | n | `291d3609` | - | 13 ok, 1 running | fix(qualifier_ai): read a judge reply that carries every verdict (JUDGE-PARSE-01 |
-| #756 | n | `c49c86ab` | - | 11 ok, 1 FAIL, 1 running | fix(qualifier-ai): the judge is handed the governed definition and the asked sha |
-| #739 | n | `d9dfcde0` | tier:fast | 14 ok | handoff: state refresh |
+| #780 | n | `fa1a66f8` | - | 4 ok, 9 running | feat(askback): every ask-back offers cards (ASKBACK-CARDS-01, F-TBD-81) |
+| #779 | n | `db85ecd3` | - | 10 ok, 3 running | fix(rule16): demo Spaces and the judge's fixed SQL run the join rule; two derive |
+| #776 | n | `510d6ae1` | - | 12 ok, 1 running | fix(envelope): a database's tables are not one workbook's sheets (F-TBD-76) |
+| #772 | n | `13979565` | - | 17 ok, 1 FAIL | fix(connect): the Postgres and MySQL landing verify TLS by default and name the  |
+| #770 | n | `bf6390a2` | - | 16 ok, 2 FAIL | fix(envelope): a cut-off landing is never answered as whole, and as_of is the pu |
+| #769 | n | `e38494c4` | tier:fast | 14 ok, 3 running | fix(fde): K5 and the armed FDE runner grade with eval_pack's grader plus the env |
+| #739 | n | `fc825316` | tier:fast | 14 ok | handoff: state refresh |
 | #713 | y | `3a4c6b76` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
