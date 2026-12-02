@@ -51,7 +51,7 @@ from sqlglot import exp
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from dms_executor.bronze import has_non_ascii, ident_safe, unicode_ident_enabled
-from dms_executor.demo_warehouse import SERVING_DIALECT, connect_file
+from dms_executor.demo_warehouse import SERVING_DIALECT, connect_file, connect_serving
 from dms_executor.ontology import Ontology, Violation, from_manifest
 
 #: Provenance columns every bronze row carries; not attributes of the object.
@@ -751,7 +751,8 @@ def relation_columns(
     relations = {obj.name.lower(): obj.relation for obj in onto.objects.values()}
     for name in extra:
         relations.setdefault(str(name).lower(), str(name))
-    con = connect_file(Path(warehouse))
+    # Read-only serving cursor: a write lease fails while an ask holds a read.
+    con = connect_serving(Path(warehouse))
     try:
         for label, relation in relations.items():
             try:

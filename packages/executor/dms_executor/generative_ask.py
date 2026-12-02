@@ -566,14 +566,69 @@ def demo_join_reason(
     declared link passes; a parent value summed over its children is a fan
     trap; two tables no declared link joins refuse. Fail closed.
     """
+    root = _demo_join_subject(sql, grantable)
+    if root is None:
+        return None
     if warehouse is None or not Path(warehouse).is_file():
         return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
     try:
         onto, violations = demo_join_ontology(Path(warehouse))
         cols = relation_columns(onto, warehouse, sorted(grantable))
-        return unverified_join_reason(sql, onto, violations, columns_of=cols)
+        why = unverified_join_reason(sql, onto, violations, columns_of=cols, root=root)
     except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: a check that cannot finish
         return join_check_unavailable(exc)
+    if why == f"{REASON_UNVERIFIED_JOIN}:table_function":
+        return None  # the grant and hostile-SQL gates refuse it by name
+    return why
+
+
+#: Cortex cites the demo lake as ``warehouse_<table>`` (name_echo._LAKE_ALIAS).
+_DEMO_LAKE_ALIAS = "warehouse_"
+
+
+def _demo_join_subject(sql: str, grantable: Sequence[str] | set[str]) -> exp.Expression | None:
+    """The statement rule 16 judges on a demo Space, or None when it is not a join of grants.
+
+    None defers to the gates that already refuse by name: a statement that does
+    not parse, several statements, a non-query (``COPY``, ``SET``, ``ALTER``),
+    a read of a relation the Space does not grant, or a ``LATERAL`` table
+    macro. One table read can fan
+    nothing out, so it is None too. Cortex's ``warehouse_<table>`` alias of a
+    granted demo table is read as that table, as the grant gate reads it.
+    """
+    from dms_executor.demo_warehouse import DEMO_TABLES
+    from dms_executor.sql_parse import parse_cached
+
+    try:
+        roots = [r for r in parse_cached(sql, SERVING_DIALECT) if r is not None]
+    except Exception:  # noqa: BLE001 - the parse gate names it
+        return None
+    if len(roots) != 1 or not isinstance(roots[0], exp.Query):
+        return None
+    root = roots[0].copy()
+    if any(isinstance(lat.this, exp.Func) for lat in root.find_all(exp.Lateral)):
+        return None  # a LATERAL table macro: the grant gate reads its arguments
+    lake = {t.casefold() for t in DEMO_TABLES}
+    granted = {str(g).strip().casefold() for g in grantable}
+    ctes = {str(c.alias_or_name).casefold() for c in root.find_all(exp.CTE)}
+    reads = 0
+    for table in root.find_all(exp.Table):
+        name = str(table.name or "").casefold()
+        if not name or table.args.get("db") or table.args.get("catalog"):
+            if name in ctes and not table.args.get("db"):
+                continue
+            return None  # a table function or a qualified name: the grant gate's
+        if name in ctes:
+            continue
+        if name.startswith(_DEMO_LAKE_ALIAS) and name[len(_DEMO_LAKE_ALIAS) :] in lake:
+            bare = name[len(_DEMO_LAKE_ALIAS) :]
+            if bare not in granted and name not in granted:
+                return None
+            table.set("this", exp.to_identifier(bare))
+        elif name not in granted:
+            return None
+        reads += 1
+    return root if reads > 1 else None
 
 
 #: The check SQL DMS did not write or check on the generate path takes before it
