@@ -24,7 +24,11 @@ const SHOTS = "/opt/cursor/artifacts";
 
 async function mockApi(
   page: Page,
-  opts: { events?: "delay" | "404" | "ok"; create?: boolean },
+  opts: {
+    events?: "delay" | "404" | "ok";
+    create?: boolean;
+    progress?: "ok" | "404";
+  },
 ): Promise<void> {
   await page.route("**/api/**", async (route) => {
     const url = route.request().url();
@@ -81,6 +85,50 @@ async function mockApi(
       });
       return;
     }
+    if (url.includes("/v1/studio/create/sessions/") && url.includes("/progress")) {
+      if (opts.progress === "ok") {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            session_id: "sessionliveprogress01",
+            step: "generate",
+            label: "Asking the generator",
+            status: "started",
+            ticks: [
+              { step: "schema", label: "Reading the schema", status: "done", t_ms: 120 },
+              { step: "generate", label: "Asking the generator", status: "started", t_ms: 800 },
+            ],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: '{"detail":"create_not_found"}',
+      });
+      return;
+    }
+    if (url.includes("/v1/studio/create/sessions/") && url.includes("/generate")) {
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          session_id: "sessionliveprogress01",
+          step: "generated",
+          shown: true,
+          artifact: {
+            kind: "app",
+            title: "Stock",
+            parts: [{ id: "p1", title: "Stock", body: "ok" }],
+          },
+          issues: [],
+        }),
+      });
+      return;
+    }
     if (url.includes("/v1/studio/create/sessions") && route.request().method() === "POST") {
       await new Promise((resolve) => setTimeout(resolve, 2500));
       await route.fulfill({
@@ -92,23 +140,6 @@ async function mockApi(
           shown: false,
           artifact: null,
           issues: [],
-        }),
-      });
-      return;
-    }
-    if (url.includes("/v1/studio/create/sessions/") && url.includes("/progress")) {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          session_id: "sessionliveprogress01",
-          step: "generate",
-          label: "Asking the generator",
-          status: "started",
-          ticks: [
-            { step: "schema", label: "Reading the schema", status: "done", t_ms: 120 },
-            { step: "generate", label: "Asking the generator", status: "started", t_ms: 800 },
-          ],
         }),
       });
       return;
@@ -155,13 +186,13 @@ async function mockApi(
   });
 }
 
-async function shot(target: Locator, name: string): Promise<Buffer> {
+async function shot(target: Locator, name: string): Promise<void> {
   try {
     mkdirSync(SHOTS, { recursive: true });
+    await target.screenshot({ path: `${SHOTS}/${name}.png` });
   } catch {
-    // The artifacts dir is created by the host when present.
+    // GitHub CI has no /opt/cursor/artifacts. The locator assert already ran.
   }
-  return target.screenshot({ path: `${SHOTS}/${name}.png` });
 }
 
 test.describe("UX-LIVE-PROGRESS-01", () => {
@@ -192,7 +223,7 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
   });
 
   test("a Create run shows animated steps until the session returns", async ({ page }) => {
-    await mockApi(page, { create: true });
+    await mockApi(page, { create: true, progress: "404" });
     await page.goto("/studio");
     await expect(page.getByRole("heading", { name: "Studio", level: 1 })).toBeVisible();
     const surface = page.getByTestId("create-surface");
@@ -206,6 +237,24 @@ test.describe("UX-LIVE-PROGRESS-01", () => {
     await expect(page.getByTestId("ask-breath")).toBeVisible();
     await shot(page.getByTestId("create-stages"), "create-in-flight");
     await expect(page.getByRole("button", { name: "Preview" })).toBeVisible({ timeout: 8_000 });
+  });
+
+  test("a Create generate follows session progress ticks", async ({ page }) => {
+    await mockApi(page, { create: true, progress: "ok" });
+    await page.goto("/studio");
+    await expect(page.getByRole("heading", { name: "Studio", level: 1 })).toBeVisible();
+    const surface = page.getByTestId("create-surface");
+    await expect(surface).toBeVisible();
+    await surface.scrollIntoViewIfNeeded();
+    await surface.getByLabel("Goal", { exact: true }).fill("Show stock by warehouse");
+    await surface.getByLabel("Audience").fill("Founder");
+    await surface.getByRole("button", { name: "Continue" }).click();
+    await expect(page.getByRole("button", { name: "Preview" })).toBeVisible({ timeout: 8_000 });
+    await page.getByRole("button", { name: "Preview" }).click();
+    await expect(page.getByTestId("create-stages")).toBeVisible();
+    await expect(page.getByTestId("ask-breath")).toBeVisible();
+    await expect(page.getByText("Reading the schema")).toBeVisible();
+    await expect(page.getByText("Generate")).toBeVisible();
   });
 
   test("reduced motion keeps the ladder without the breath animation", async ({ page }) => {

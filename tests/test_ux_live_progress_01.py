@@ -37,3 +37,9 @@ def test_create_ui_uses_session_progress_not_a_live_token() -> None:
         encoding="utf-8"
     )
     assert "create_progress" not in surface
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert (
+        "npx playwright test e2e/clarify.spec.ts e2e/space-bench.spec.ts "
+        "e2e/signin.spec.ts e2e/empty-guide.spec.ts e2e/state-steady.spec.ts "
+        "e2e/live-progress.spec.ts"
+    ) in ci
