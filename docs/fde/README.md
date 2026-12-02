@@ -1,6 +1,6 @@
 # FDE guide: land DMS at a customer with an agent
 
-Audience: a Netie forward-deployed engineer (FDE). This page says what an engagement is, which agent you open, what it does on its own, and where a person has to act. The step-by-step reference is [RUNBOOK.md](RUNBOOK.md). Install is [../DEPLOY.md](../DEPLOY.md). Upgrade and rollback is [UPGRADE.md](UPGRADE.md).
+Audience: a Netie forward-deployed engineer (FDE). This page says what an engagement is, which agent you open, what it does on its own, and where a person has to act. The step-by-step reference is [RUNBOOK.md](RUNBOOK.md). Install is [../DEPLOY.md](../DEPLOY.md). Upgrade and rollback is [UPGRADE.md](UPGRADE.md). For a paid two-week deployment, start with [PLAYBOOK_2WEEK.md](PLAYBOOK_2WEEK.md) (day-by-day calendar with READY/PARTIAL/MISSING evidence), [MUST_FIX_BEFORE_CUSTOMER.md](MUST_FIX_BEFORE_CUSTOMER.md), [DATA_ACCESS_REQUEST.md](DATA_ACCESS_REQUEST.md), [HARDWARE_SENSORS.md](HARDWARE_SENSORS.md) and the customer-facing [CUSTOMER_SETUP.md](CUSTOMER_SETUP.md).
 
 ## What you are building at the customer
 
