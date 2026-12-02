@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ReplayTourButton } from "@/components/FirstRunTour";
 import { useFeature } from "@/lib/features";
 
 export type ReadyStep = {
@@ -95,6 +96,9 @@ export function ReadyGuide({ initial }: { initial?: ReadyGuideBody | null }) {
         </button>
       ) : null}
       {demoMsg ? <p className="mt-2 text-xs text-[var(--color-ink-muted)]">{demoMsg}</p> : null}
+      <p className="mt-3">
+        <ReplayTourButton />
+      </p>
     </section>
   );
 }

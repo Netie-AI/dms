@@ -66,6 +66,7 @@ const SOURCE_FILES = [
   "../pages/AmendPage.tsx",
   "../pages/LibraryPage.tsx",
   "../components/studio/ChatTurn.tsx",
+  "../components/FirstRunTour.tsx",
 ];
 
 function render(node: ReactNode): string {

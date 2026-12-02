@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AnswerMessage } from "@/components/AnswerMessage";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
+import { ReplayTourButton } from "@/components/FirstRunTour";
 import { InstallHint } from "@/components/InstallHint";
 import { SimpleChart } from "@/components/SimpleChart";
 import { ResultView } from "@/components/studio/ResultView";
@@ -9,6 +10,7 @@ import { ScopeChip } from "@/components/ScopeChip";
 import { seedsFromMessages } from "@/components/studio/CreateDocsPanel";
 import { SourcesOpenButton } from "@/components/SourcePanel";
 import { useApp, useSourcePanelOpen, type ChatMessage } from "@/context/AppContext";
+import { onTourFill } from "@/lib/firstRunTour";
 import { splitInsights } from "@/lib/splitInsights";
 import { useIsLg, useIsNarrowPhone } from "@/lib/viewport";
 
@@ -70,6 +72,7 @@ export function ChatPage() {
     const el = composerRef.current;
     if (el) fitComposer(el, draft, !isLg);
   }, [draft, isLg, asking, fitComposer]); // `asking` swaps the placeholder, which can wrap
+  useEffect(() => onTourFill((q) => setDraft(q)), []);
   // A rotation changes the width without changing the draft: the same text wraps to a different
   // number of lines, so the height measured for the old width is wrong (clipped, or too tall).
   useEffect(() => {
@@ -226,8 +229,9 @@ export function ChatPage() {
                 Sign-in trust is not ready, so a question may not run.
               </p>
             )}
-            <p className="mt-8 text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
-              Suggested
+            <p className="mt-8 flex items-center justify-between gap-3 text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+              <span>Suggested</span>
+              <ReplayTourButton className="text-[11px] font-medium normal-case tracking-normal text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] hover:underline" />
             </p>
             <ul className="mt-3 grid gap-2 sm:grid-cols-2">
               {suggestions.map((q) => (
@@ -256,13 +260,16 @@ export function ChatPage() {
                   .filter(Boolean)
                   .join(" · ")}
               </p>
-              <button
-                type="button"
-                onClick={clearThread}
-                className="shrink-0 text-sm text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
-              >
-                New chat
-              </button>
+              <span className="flex shrink-0 items-center gap-3">
+                <ReplayTourButton />
+                <button
+                  type="button"
+                  onClick={clearThread}
+                  className="text-sm text-[var(--color-ink-muted)] hover:text-[var(--color-ink)]"
+                >
+                  New chat
+                </button>
+              </span>
             </div>
             {askMode === "demo" && (
               <p className="border border-[var(--color-warn)]/40 bg-[var(--color-warn-soft)] px-3 py-2 text-xs text-[var(--color-warn)] max-lg:hidden">
@@ -388,6 +395,7 @@ export function ChatPage() {
                   if (draft.trim()) submit(draft.trim());
                 }
               }}
+              data-testid="chat-composer"
               placeholder={
                 isLg
                   ? asking
