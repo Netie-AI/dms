@@ -189,7 +189,7 @@ export function SourcePanel() {
                     onClick={() =>
                       setFocusedSourceId(open ? null : src.ref_id)
                     }
-                    className={`w-full border px-3 py-2.5 text-left transition ${
+                    className={`min-h-8 w-full border px-3 py-2.5 text-left transition max-lg:min-h-11 ${
                       open
                         ? "border-[var(--color-accent)] bg-[var(--color-accent-soft)]/40"
                         : "border-[var(--color-line)] bg-[var(--color-surface)]/50 hover:border-[var(--color-ink-muted)]"

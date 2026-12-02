@@ -107,7 +107,7 @@ export function SqlSourcePanel({
       <form data-testid="sql-source-form" className="mt-4" onSubmit={(e) => void onSubmit(e)}>
         <fieldset className="flex flex-wrap gap-4 text-sm text-[var(--color-ink)]">
           <legend className="sr-only">Engine</legend>
-          <label className="inline-flex items-center gap-2">
+          <label className="inline-flex min-h-8 min-w-8 items-center gap-2 max-lg:min-h-11">
             <input
               type="radio"
               name="sql-kind"
@@ -115,10 +115,11 @@ export function SqlSourcePanel({
               checked={kind === "sqlserver"}
               onChange={() => setKind("sqlserver")}
               data-testid="sql-source-kind-sqlserver"
+              className="h-4 w-4 shrink-0"
             />
             SQL Server
           </label>
-          <label className="inline-flex items-center gap-2">
+          <label className="inline-flex min-h-8 min-w-8 items-center gap-2 max-lg:min-h-11">
             <input
               type="radio"
               name="sql-kind"
@@ -126,10 +127,11 @@ export function SqlSourcePanel({
               checked={kind === "mysql"}
               onChange={() => setKind("mysql")}
               data-testid="sql-source-kind-mysql"
+              className="h-4 w-4 shrink-0"
             />
             MySQL
           </label>
-          <label className="inline-flex items-center gap-2">
+          <label className="inline-flex min-h-8 min-w-8 items-center gap-2 max-lg:min-h-11">
             <input
               type="radio"
               name="sql-kind"
@@ -137,6 +139,7 @@ export function SqlSourcePanel({
               checked={kind === "postgresql"}
               onChange={() => setKind("postgresql")}
               data-testid="sql-source-kind-postgresql"
+              className="h-4 w-4 shrink-0"
             />
             PostgreSQL
           </label>

@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - STUDIO-UI-02: 32px desktop targets, 12px text floor
+
+- Tree rows, connector radio labels, and Preview Prev/Next are at least 32px on desktop and 44px on phone widths.
+- `text-[10px]` / `text-[11px]` resolve to 12px. Control height tokens live in `apps/ui/src/index.css`.
+- Tests: `apps/ui/e2e/sizing.spec.ts`. Not PASS.
+
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices

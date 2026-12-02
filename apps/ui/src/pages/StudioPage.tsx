@@ -325,7 +325,8 @@ export function StudioPage() {
     return (
       <li key={node.id}>
         <div
-          className={`flex items-center gap-2 py-1 pr-2 text-sm ${
+          data-testid="studio-tree-row"
+          className={`flex min-h-8 items-center gap-2 py-1 pr-2 text-sm max-lg:min-h-11 ${
             activeId === node.id ? "bg-[var(--color-accent)]/10" : ""
           }`}
           style={{ paddingLeft: `${depth * 0.85 + 0.25}rem` }}
@@ -336,7 +337,7 @@ export function StudioPage() {
               aria-label={`Ground answers in ${node.label}`}
               checked={selected.has(node.id)}
               onChange={() => toggleSelected(node.id)}
-              className="h-3.5 w-3.5 shrink-0 accent-[var(--color-accent)]"
+              className="h-4 w-4 shrink-0 accent-[var(--color-accent)]"
             />
           )}
           <button
@@ -351,7 +352,7 @@ export function StudioPage() {
                   })
                 : openPreview(node)
             }
-            className={`flex-1 truncate text-left hover:text-[var(--color-accent)] ${
+            className={`flex min-h-8 flex-1 items-center truncate text-left hover:text-[var(--color-accent)] max-lg:min-h-11 ${
               isFolder
                 ? "font-medium text-[var(--color-ink)]"
                 : "text-[var(--color-ink-muted)]"
