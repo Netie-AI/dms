@@ -568,6 +568,16 @@ def _seen(
     return payload
 
 
+def _same_file(a: Path, b: Path | None) -> bool:
+    """True when ``a`` and ``b`` name one file (case and separators aside on Windows)."""
+    if b is None:
+        return False
+    try:
+        return os.path.normcase(str(a.resolve())) == os.path.normcase(str(b.resolve()))
+    except OSError:
+        return False
+
+
 class Executor:
     """Serving engine + manifest-aware submit path."""
 
@@ -2191,6 +2201,10 @@ class Executor:
             reason_complete=lambda prompt: reason_completion(cortex, prompt),
             retry=_next_rung,
         )
+        # F-TBD-106: cards and choices use the file this ask resolved, never
+        # the DMS fixture. The prompt's schema, the probes, the stored clarify
+        # entry and the pick all read this one file.
+        lake = self._ask_lake()
         # Flag off does not import the card module or the choice module.
         if os.environ.get("DMS_ASKBACK_CARDS", "0").strip() == "1":
             from dms_executor.askback_cards import attach_cards, readings_reply
@@ -2201,7 +2215,7 @@ class Executor:
                 question=question,
                 space_id=space_id,
                 session_id=session_id,
-                warehouse=self._warehouse or warehouse_path(),
+                warehouse=lake,
                 grantable=set(self.grantable_tables(space_id=space_id)),
                 dialect=self.dialect or SERVING_DIALECT,
                 reply=readings_reply(),
@@ -2216,11 +2230,21 @@ class Executor:
             question=question,
             space_id=space_id,
             session_id=session_id,
-            warehouse=self._warehouse or warehouse_path(),
+            warehouse=lake,
             grantable=set(self.grantable_tables(space_id=space_id)),
             dialect=self.dialect or SERVING_DIALECT,
             reply=choices_reply(),
         )
+
+    def _ask_lake(self) -> Path:
+        """The file an ask reads: this Executor's warehouse, else ``ask_lake_default``.
+
+        F-TBD-106: never ``warehouse_path()`` on its own. With the engine lake on,
+        that is the DMS fixture while the ask ran on the serving file.
+        """
+        from dms_executor.generative_ask import ask_lake_default
+
+        return self._warehouse or ask_lake_default()
 
     def reconfirm_ask_path(self, token: str) -> str | None:
         from dms_executor.reconfirm import peek_pending
@@ -2429,9 +2453,11 @@ class Executor:
             pending.get("session_id") if isinstance(pending.get("session_id"), str) else None
         )
         raw_wh = pending.get("warehouse")
-        warehouse = (
-            Path(raw_wh) if isinstance(raw_wh, str) and raw_wh.strip() else self._warehouse
-        )
+        stored = Path(raw_wh) if isinstance(raw_wh, str) and raw_wh.strip() else None
+        # F-TBD-106: the pick runs only on the file the ask resolves now. A card
+        # stored with no file, or another file, never serves a figure.
+        warehouse: Path | None = self._ask_lake()
+        lake_changed = stored is None or not _same_file(stored, warehouse)
 
         def abstain(reason: str) -> dict[str, Any]:
             env = build_abstain(
@@ -2455,6 +2481,8 @@ class Executor:
 
         if not sql or not question:
             return abstain("reading_missing")
+        if lake_changed:
+            return abstain("reading_lake_changed")
         from dms_executor.generative_ask import stored_select_join_reason
 
         lake = warehouse if isinstance(warehouse, Path) else None
