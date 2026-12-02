@@ -250,6 +250,8 @@ def _bakeoff_case() -> int:
                 return _fail("bakeoff roundup")
             if not (dest / "rca" / "plain" / "q01.md").is_file():
                 return _fail("rca md")
+            if not (dest / "rca" / "dsh" / "q01.md").is_file():
+                return _fail("rca dsh")
             jsonl = (dest / "rca.jsonl").read_text(encoding="utf-8")
             if "q01" not in jsonl or planted in jsonl:
                 return _fail("rca jsonl")
@@ -258,7 +260,7 @@ def _bakeoff_case() -> int:
             if stats.get("correct_range") != format_count_ci(4, 5):
                 return _fail("range")
             text = render_bakeoff(report)
-            if "plain" not in text or "langgraph" not in text or "dms" not in text:
+            if any(name not in text for name in ("plain", "langgraph", "dms", "dsh")):
                 return _fail("table")
             if "q01" not in text:
                 return _fail("diff")
@@ -292,8 +294,12 @@ def _bakeoff_case() -> int:
                 return _fail("max-wrong")
             if aborted["arms"]["plain"]["n"] != 1 or aborted["arms"]["plain"]["wrong"] != 1:
                 return _fail("max-wrong n")
+            if aborted["arms"]["dsh"]["n"] != 1 or aborted["arms"]["dsh"]["wrong"] != 1:
+                return _fail("max-wrong dsh")
             if not (abort_dest / "rca" / "plain" / "q01.md").is_file():
                 return _fail("max-wrong rca")
+            if not (abort_dest / "rca" / "dsh" / "q01.md").is_file():
+                return _fail("max-wrong dsh rca")
             abort_text = render_bakeoff(aborted)
             if "aborted max-wrong=1" not in abort_text:
                 return _fail("max-wrong table")

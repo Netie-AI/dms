@@ -8,6 +8,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-02 | dsh-bakeoff-arm | bakeoff, dsh, deepseek-harness, isolated home, OpenVault translator, SQL MCP, Wilson, max-wrong | Fourth bake-off arm `dsh`. Pin `deepseek-harness-sdk==0.2.3a3`. Isolated DSH_HOME, SQL plugin, session-log off, process-local role translator. Stub CI. Live disarmed. Not PASS. | `2026-12-02_dsh-bakeoff-arm.md` |
 | 2026-12-02 | harness-bakeoff | bakeoff, RCA, langgraph, one-by-one, stop-on-fail, max-wrong, Wilson, pass@k, frozen 60 | Per-question RCA on WRONG/abstain, grouped by 7 stages. Parallel dms / plain / langgraph on one OpenVault role. Wilson 95% ranges, --max-wrong abort. Stub CI. Live needs OPENVAULT_URL and OPENVAULT_API_KEY. Not PASS. | `2026-12-02_harness-bakeoff.md` |
 | 2026-12-02 | floor-cache-layout | NL-67a, cache_control, ephemeral, ai_floor, floor_cache, InsightsAskIn, ov_chat | Caller breakpoints on the last stable floor block. Question, date, attempts, examples after the mark. Insights has no parts field so messages are stripped; sell-profile and the direct floor post them through ov_chat. Bake-off not on main. Not PASS. | `2026-12-02_floor-cache-layout.md` |
 | 2026-12-02 | ux-empty-guide-01 | empty state, first step, Ontology, Amend, Audit, Runs, failed is not empty | Successful empty loads say what to do first and link a real route. A failed load is not that empty sentence. No ask-path change. Not PASS. | `2026-12-02_ux-empty-guide-01.md` |

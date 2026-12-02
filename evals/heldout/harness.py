@@ -1,8 +1,9 @@
-"""Three harnesses, one OpenVault role. The scorer is shared and model-free.
+"""Four harnesses, one OpenVault role. The scorer is shared and model-free.
 
 ``plain`` is the DeepSeek-style one-shot (schema + question, SQL only).
 ``dms`` is the product loop: schema/ontology context, one SQL call, execute,
 one error repair. ``langgraph`` is the same steps as a StateGraph.
+``dsh`` is official DeepSeek Harness in an isolated home.
 """
 
 from __future__ import annotations
@@ -263,6 +264,18 @@ def run_langgraph_arm(
     }
 
 
+def run_dsh_arm(
+    item: Mapping[str, Any],
+    schema: str,
+    complete: Complete,
+    db_root: Any,
+    role: str,
+) -> dict[str, Any]:
+    from evals.heldout.dsh_arm import run_dsh
+
+    return run_dsh(item, schema, complete, db_root, role)
+
+
 def run_harness(
     arm: str,
     item: Mapping[str, Any],
@@ -277,6 +290,8 @@ def run_harness(
         return run_dms(item, schema, complete, db_root)
     if arm == "langgraph":
         return run_langgraph_arm(item, schema, complete, db_root)
+    if arm == "dsh":
+        return run_dsh_arm(item, schema, complete, db_root, role)
     raise ValueError("arm")
 
 

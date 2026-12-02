@@ -17,7 +17,7 @@ PLAIN_ARMS = ("claude", "deepseek", "qwen")
 DMS_ARMS = ("dms_off", "dms_on")
 ARMS = PLAIN_ARMS + ("dbgpt",) + DMS_ARMS
 # Bake-off isolates the harness. The same OpenVault role is used for each arm.
-HARNESS_ARMS = ("dms", "plain", "langgraph")
+HARNESS_ARMS = ("dms", "plain", "langgraph", "dsh")
 BAKEOFF_SECRETS = ("OPENVAULT_URL", "OPENVAULT_API_KEY")
 # Digit-1 keys of grade52.AI_FIRST_FLAGS. The flags-on server is started with these.
 DMS_FLAGS_ON = (
