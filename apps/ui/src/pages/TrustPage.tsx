@@ -390,7 +390,7 @@ export function TrustPage() {
         </Section>
       )}
 
-      <AsyncBoundary loading={loading} error={error} onRetry={reload}>
+      <AsyncBoundary loading={loading} error={error} onRetry={reload} keepLast={data != null}>
         {!empty && claim && (
           <div
             className={`mt-6 border px-4 py-4 ${
@@ -517,7 +517,12 @@ export function TrustPage() {
               </button>
             }
           >
-            <AsyncBoundary loading={detail.loading} error={detail.error} onRetry={detail.reload}>
+            <AsyncBoundary
+              loading={detail.loading}
+              error={detail.error}
+              onRetry={detail.reload}
+              keepLast={detail.data != null}
+            >
               <CaseList items={detail.data?.items ?? []} />
             </AsyncBoundary>
           </Section>

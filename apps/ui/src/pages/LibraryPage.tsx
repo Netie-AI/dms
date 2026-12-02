@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { useApp } from "@/context/AppContext";
@@ -44,6 +44,13 @@ type LibraryTree = {
 
 type Preview = TablePreview & { table: string; row_count: number };
 
+/** Last good tree per Space. Survives the page unmounting on route change. */
+const lastLibraryTree = new Map<string, LibraryTree>();
+
+function libraryTreeKey(spaceId: string | null | undefined): string {
+  return spaceId ?? "company";
+}
+
 function metaField(meta: TreeMeta | Record<string, unknown> | null | undefined, key: string): string {
   const v = meta?.[key as keyof typeof meta];
   return v == null || v === "" ? "—" : String(v);
@@ -73,37 +80,54 @@ function TechnicalDetails({ text }: { text: string }) {
   );
 }
 
+function TreeFailure({ failure, onRetry }: { failure: LoadFailure; onRetry: () => void }) {
+  return (
+    <div role="alert" className="px-3 py-3 text-xs">
+      <p className="text-[var(--color-danger)]">Could not load your files.</p>
+      <button
+        type="button"
+        onClick={onRetry}
+        className="mt-2 border border-[var(--color-line)] px-2.5 py-1 hover:border-[var(--color-accent)]"
+      >
+        Try again
+      </button>
+      <TechnicalDetails text={failure.technical} />
+    </div>
+  );
+}
+
 /** The tree pane's body states. The empty-state advice shows only after a clean, empty load. */
 export function TreePaneNotice({
   loading,
   failure,
   empty,
+  hasTree = false,
   productMode,
   onRetry,
 }: {
   loading: boolean;
   failure: LoadFailure | null;
   empty: boolean;
+  /** A previous tree is on screen. A refetch must not replace it with a blank pane. */
+  hasTree?: boolean;
   productMode?: string;
   onRetry: () => void;
 }) {
-  if (loading) {
+  if (loading && !hasTree) {
     return <p className="px-3 py-3 text-xs text-[var(--color-ink-muted)]">Loading tree…</p>;
   }
-  if (failure) {
+  if (failure && !hasTree) {
+    return <TreeFailure failure={failure} onRetry={onRetry} />;
+  }
+  if (loading && hasTree) {
     return (
-      <div role="alert" className="px-3 py-3 text-xs">
-        <p className="text-[var(--color-danger)]">Could not load your files.</p>
-        <button
-          type="button"
-          onClick={onRetry}
-          className="mt-2 border border-[var(--color-line)] px-2.5 py-1 hover:border-[var(--color-accent)]"
-        >
-          Try again
-        </button>
-        <TechnicalDetails text={failure.technical} />
-      </div>
+      <p className="px-3 py-1 text-xs text-[var(--color-ink-muted)]" data-testid="library-refreshing">
+        Refreshing…
+      </p>
     );
+  }
+  if (failure && hasTree) {
+    return <TreeFailure failure={failure} onRetry={onRetry} />;
   }
   if (!empty) return null;
   return (
@@ -249,8 +273,12 @@ function TreeRows({
 export function LibraryPage() {
   const { databaseConfigured, activeSpaceId, activeSpace, productMode } = useApp();
   const navigate = useNavigate();
-  const [tree, setTree] = useState<LibraryTree | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [tree, setTree] = useState<LibraryTree | null>(
+    () => lastLibraryTree.get(libraryTreeKey(activeSpaceId)) ?? null,
+  );
+  const [loading, setLoading] = useState(
+    () => !lastLibraryTree.has(libraryTreeKey(activeSpaceId)),
+  );
   const [err, setErr] = useState<LoadFailure | null>(null);
   const [treeTry, setTreeTry] = useState(0);
   const [active, setActive] = useState<ActiveRef>(null);
@@ -272,22 +300,28 @@ export function LibraryPage() {
       ]),
   );
   const [filter, setFilter] = useState("");
+  const prevSpaceId = useRef(activeSpaceId);
 
   useEffect(() => {
-    // Drop previous Space's tree/selection/preview before the next fetch lands.
-    setTree(null);
-    setActive(null);
-    setPreview(null);
-    setPreviewErr(null);
-    setPreviewOffset(0);
-    setReceipt(null);
-    setReceiptErr(null);
+    const spaceChanged = prevSpaceId.current !== activeSpaceId;
+    prevSpaceId.current = activeSpaceId;
+    if (spaceChanged) {
+      // Another Space's files must not stay. Reuse this Space's last good tree if we have one.
+      setTree(lastLibraryTree.get(libraryTreeKey(activeSpaceId)) ?? null);
+      setActive(null);
+      setPreview(null);
+      setPreviewErr(null);
+      setPreviewOffset(0);
+      setReceipt(null);
+      setReceiptErr(null);
+    }
     setLoading(true);
     setErr(null);
     const ctrl = new AbortController();
     void fetchLibraryTree(activeSpaceId, ctrl.signal)
       .then((body: LibraryTree) => {
         if (ctrl.signal.aborted) return;
+        lastLibraryTree.set(libraryTreeKey(activeSpaceId), body);
         setTree(body);
         const firstWh = body.nodes
           .find((n) => n.id === "folder:warehouse")
@@ -446,18 +480,24 @@ export function LibraryPage() {
               loading={loading}
               failure={err}
               empty={filteredNodes.length === 0}
+              hasTree={tree != null}
               productMode={productMode}
               onRetry={() => setTreeTry((n) => n + 1)}
             />
-            {!loading && !err && (
-              <TreeRows
-                nodes={filteredNodes}
-                depth={0}
-                expanded={expanded}
-                toggle={toggle}
-                active={active}
-                onSelect={onSelect}
-              />
+            {filteredNodes.length > 0 && (
+              <div
+                className={loading ? "opacity-70" : undefined}
+                data-testid="library-tree-body"
+              >
+                <TreeRows
+                  nodes={filteredNodes}
+                  depth={0}
+                  expanded={expanded}
+                  toggle={toggle}
+                  active={active}
+                  onSelect={onSelect}
+                />
+              </div>
             )}
           </div>
         </aside>

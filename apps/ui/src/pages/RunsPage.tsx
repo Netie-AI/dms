@@ -175,6 +175,7 @@ export function RunsPage() {
           loading={loading}
           error={error}
           onRetry={reload}
+          keepLast={data != null}
           empty={runs.length === 0}
           emptyMessage={runsEmptyNotice(kind, data?.configured)}
         >
