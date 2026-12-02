@@ -1853,6 +1853,9 @@ def test_when_cortex_does_report_a_count_the_count_rules_apply(
 
 def test_an_adversarial_question_does_not_stall_the_ask() -> None:
     client, _app = _stub_stack(_envelope())
+    # warm the stack so the first request's imports and lazy setup are not counted: on CI
+    # that cold start alone cost 1.2 s and was charged to the first (43-char) question
+    assert _ask(client, "How many units?").status_code == 200
     adversarial = [
         'password="' + chr(92) * 33,  # about 1 s of scrub on b426b53, x2.7 per two more
         'password="' + chr(92) * 44,  # 7.8 s on b426b53
