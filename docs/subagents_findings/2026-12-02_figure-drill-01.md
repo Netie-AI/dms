@@ -1,6 +1,6 @@
 # FIGURE-DRILL-01 (LANE 10 DMS API)
 
-**Status:** Not PASS. Offline tests only. Cortex contract PR for `figure_drill` / `refusal_evidence` was not found at write time. Not PASS.
+**Status:** Not PASS. Offline tests only. Cortex contract: Netie-AI/Cortex#533 (1.13.0, additive, `filter.op` eq only). Not PASS.
 
 PREFLIGHT: MISS. No prior finding for figure-to-rows paging, permalink, or refusal_evidence pass-through.
 
