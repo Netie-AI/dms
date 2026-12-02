@@ -3,6 +3,11 @@ import { Link } from "react-router-dom";
 import { Badge } from "@/components/Badge";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
+import { FigureRowsView } from "@/components/drill/FigureRowsView";
+import { FigureText } from "@/components/drill/FigureText";
+import { ProofPanel } from "@/components/drill/ProofPanel";
+import { PathView } from "@/components/path/PathView";
+import { readAskStages } from "@/components/path/pathFromStages";
 import { SimpleChart } from "@/components/SimpleChart";
 import { AccessCard } from "@/components/AccessCard";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
@@ -32,6 +37,12 @@ import {
 } from "@/lib/biExport";
 import { COPILOT_PROMPTS, copilotClipboard, copyText } from "@/lib/copilotPrompts";
 import { describeApiError, postAskConfirm, postClarifyPick } from "@/lib/api";
+import {
+  figureDrillForPoint,
+  readFigureDrill,
+  type FigureDrillEntry,
+} from "@/lib/drillApi";
+import { useFeature } from "@/lib/features";
 import { downloadDocx, downloadPptx, downloadXlsx } from "@/lib/officeExport";
 import {
   csvDownloadName,
@@ -229,7 +240,10 @@ export function AnswerMessage({
     sessionId,
     spaces,
     spacesFromApi,
+    askStages,
   } = useApp();
+  const figureDrillOn = useFeature("figure_drill");
+  const [openFigure, setOpenFigure] = useState<FigureDrillEntry | null>(null);
   const isLg = useIsLg();
   const [follow, setFollow] = useState<AnswerEnvelope | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -257,11 +271,24 @@ export function AnswerMessage({
     setConfirmError(null);
     setCardError(null);
     setCardBusy(false);
+    setOpenFigure(null);
   }, [envelope]);
 
   const rows = envelope.rows ?? [];
   const { prose, insights } = splitInsights(envelope.text);
   const receipt = auditReceiptLines(envelope);
+  const drills = figureDrillOn ? readFigureDrill(envelope as { figure_drill?: unknown }) : [];
+  const pathEvents = (() => {
+    const fromEnvelope = readAskStages(envelope as { ask_stages?: unknown; stages?: unknown });
+    return fromEnvelope.length ? fromEnvelope : askStages;
+  })();
+  const openDrill = (entry: FigureDrillEntry) => setOpenFigure(entry);
+  const chartClick = figureDrillOn
+    ? (pt: { row: Record<string, unknown> }) => {
+        const hit = figureDrillForPoint(drills, pt.row);
+        if (hit) setOpenFigure(hit);
+      }
+    : undefined;
 
   async function fetchDrillRows(): Promise<Record<string, unknown>[] | null> {
     const token = envelope.drillthrough_token;
@@ -784,8 +811,19 @@ export function AnswerMessage({
   );
   const answerText = (
     <>
+    {figureDrillOn ? <PathView events={pathEvents} /> : null}
     <p data-testid="answer-text" className="text-[1.05rem] leading-relaxed text-[var(--color-ink)]">
-      {renderWithValues(prose, envelope.values, selectValue)}
+      {figureDrillOn ? (
+        <FigureText
+          text={prose}
+          values={envelope.values}
+          drills={drills}
+          onFigure={openDrill}
+          onFallback={selectValue}
+        />
+      ) : (
+        renderWithValues(prose, envelope.values, selectValue)
+      )}
     </p>
     {insights.length > 0 && (
       <div className="mt-3" data-answer-insights>
@@ -799,6 +837,12 @@ export function AnswerMessage({
         </ul>
       </div>
     )}
+    {figureDrillOn ? (
+      <ProofPanel envelope={envelope} onFigure={openDrill} />
+    ) : null}
+    {figureDrillOn && openFigure ? (
+      <FigureRowsView entry={openFigure} onClose={() => setOpenFigure(null)} />
+    ) : null}
     </>
   );
   const abstainChips = (
@@ -873,12 +917,14 @@ export function AnswerMessage({
         {rows.length > 0 ? <AnswerRowsTable rows={rows} /> : (
           <p className="mt-2 text-xs text-[var(--color-ink-muted)]">This answer has no rows to show in the app.</p>
         )}
-        {envelope.chart && rows.length > 0 ? <SimpleChart chart={envelope.chart} rows={rows} /> : null}
+        {envelope.chart && rows.length > 0 ? (
+          <SimpleChart chart={envelope.chart} rows={rows} onPointClick={chartClick} />
+        ) : null}
       </section>
     )}
     {envelope.chart && rows.length > 0 && (
       <div data-answer-chart>
-        <SimpleChart chart={envelope.chart} rows={rows} />
+        <SimpleChart chart={envelope.chart} rows={rows} onPointClick={chartClick} />
       </div>
     )}
     </>

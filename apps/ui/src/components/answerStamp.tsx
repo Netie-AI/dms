@@ -1,5 +1,8 @@
 import type { ReactNode } from "react";
+import { RefusalEvidence } from "@/components/drill/RefusalEvidence";
 import { isAbstain, namedAbstainReason, type AbstainFields } from "@/components/studio/abstainReason";
+import { readRefusalEvidence } from "@/lib/drillApi";
+import { useFeature } from "@/lib/features";
 import { isBareCode, plainShownReason, recordedModel } from "@/lib/reasonCopy";
 
 export type StampEnvelope = AbstainFields & {
@@ -31,7 +34,11 @@ export function ServedModelLine({ envelope }: { envelope: StampEnvelope }) {
 }
 
 export function AbstainNote({ envelope }: { envelope: StampEnvelope }) {
+  const figureDrillOn = useFeature("figure_drill");
   if (!isAbstain(envelope)) return null;
+  const evidence = figureDrillOn
+    ? readRefusalEvidence(envelope as AbstainFields & { refusal_evidence?: unknown })
+    : [];
   return (
     <div
       data-testid="abstain-reason"
@@ -40,6 +47,7 @@ export function AbstainNote({ envelope }: { envelope: StampEnvelope }) {
       <p data-testid="abstain-label" className="text-sm text-[var(--color-ink)]">
         {plainShownReason(namedAbstainReason(envelope))}
       </p>
+      {evidence.length ? <RefusalEvidence items={evidence} /> : null}
     </div>
   );
 }

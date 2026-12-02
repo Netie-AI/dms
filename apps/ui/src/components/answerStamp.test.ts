@@ -84,6 +84,27 @@ describe("chat answer stamp", () => {
     expect(html).not.toContain("No plain-language note is stored for this code.");
   });
 
+  it("flag off ignores refusal_evidence so today's abstain text stays", () => {
+    const html = markup({
+      badge: "ABSTAIN",
+      abstained: true,
+      assumptions: ["GEN-01: insights_timeout", "live Cortex ask"],
+      refusal_evidence: [
+        {
+          code: "missing_key",
+          label: "596 of 7,433 rows point at a missing location",
+          numerator: 596,
+          denominator: 7433,
+        },
+      ],
+    } as StampEnvelope);
+    expect(textOf(html, "abstain-label")).toBe(
+      "The analysis took longer than the time limit, so no figure was given.",
+    );
+    expect(html).not.toContain("refusal-evidence");
+    expect(html).not.toContain("7,433");
+  });
+
   it("keeps assumptions collapsed under Details", () => {
     const html = markup({
       badge: "L0_CERTIFIED",
@@ -111,6 +132,8 @@ describe("chat answer stamp", () => {
     expect(src).toContain("<AnswerDetails ");
     expect(src).toContain("<ResultView ");
     expect(src).not.toContain("Assumptions");
+    expect(src).not.toMatch(/fromPoint \?\? fromValue/);
+    expect(src).not.toMatch(/figureDrillForValue\(drills, envelope\.values\[pt\.index\]\)/);
     const stamp = readFileSync(
       join(dirname(fileURLToPath(import.meta.url)), "answerStamp.tsx"),
       "utf8",
