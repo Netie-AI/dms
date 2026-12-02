@@ -39,6 +39,8 @@ from cortex_client.ask_clock import (
     span,
 )
 from cortex_client.compute import (
+    CORTEX_CLIMB_KEY,
+    CORTEX_REASON_KEY,
     INSIGHTS_FAIL_AI_ERROR,
     INSIGHTS_FAIL_TIMEOUT,
     INSIGHTS_FAIL_UNAUTHORIZED,
@@ -51,6 +53,7 @@ from cortex_client.compute import (
     SERVED_REASON_DEADLINE_CUT,
     SERVED_REASON_KEY,
     cloop_b_enabled,
+    cortex_leg_reason,
     gen01_rules_enabled,
     generate_model_called,
     insights_budget_stop,
@@ -299,6 +302,11 @@ def generate_legs_view(
                 reason = item.get(SERVED_REASON_KEY)
                 if isinstance(reason, str) and reason.strip():
                     leg[SERVED_REASON_KEY] = reason.strip()
+                # INSIGHTS-NO-SQL-01: Cortex's own reason for a leg with no SQL.
+                for key in (CORTEX_REASON_KEY, CORTEX_CLIMB_KEY):
+                    said = item.get(key)
+                    if isinstance(said, str) and said.strip():
+                        leg[key] = said.strip()
             legs.append(leg)
         count = int(raw.get("count") or len(legs))
         if not validate_reason:
@@ -318,6 +326,10 @@ def generate_legs_view(
         # The bare timeout payload carries no legs: DMS stopped waiting.
         if str(payload.get("insights_fail") or "").startswith(INSIGHTS_FAIL_TIMEOUT):
             legs[0][SERVED_REASON_KEY] = SERVED_REASON_DEADLINE_CUT
+        elif got == "nothing":
+            said = cortex_leg_reason(payload)
+            if said:
+                legs[0][CORTEX_REASON_KEY] = said
         count = 1
     else:
         legs = []

@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - INSIGHTS-NO-SQL-01: the ask-back names "Insights returned no SQL", not no_declared_measure (#647)
+
+- **Defect.** Seen in A2's arm (b) and live on :8010: OpenVault logged the model answering (174 hops, all 200), Cortex Insights gave back no SQL, and the user was told `no_declared_measure. This Space has no approved measure.` That was not the cause. Cortex names its refusal in `generative.refuse_reason` and in the top-level `served_reason`. `cortex_client.compute._leg` kept neither and wrote `cortex_sent_none`, so the Space-catalog handoff after the contract ask had only the catalog to describe.
+- **Fix.** Each generate leg that returned nothing now carries `cortex_reason` (Cortex's text as received, cut at 300 characters; its "wait for Cortex #272" placeholder is not a reason) and `cortex_climb` (`generative.climb.final`). `generate_legs_view` copies both onto the envelope. When the generate path ran, `space_catalog_after_ask` leads the ask-back with `insights_no_sql. The model was asked for SQL (N legs) and Cortex Insights returned none: <Cortex's reason>.`, or `generated_sql_not_served` when SQL came back and was not served. The granted tables are still listed. With no generate run, the catalog text is unchanged. No figure is stated either way.
+- **Not fixed here.** Which Cortex gate drops the model's SQL. That fix goes in the Cortex repo once a live envelope shows `cortex_reason`. The VM journal logs access lines only.
+- **Tests.** `tests/test_insights_no_sql_01.py` posts `POST /v1/chat/ask` on a file Space with the catalog flag on and a Cortex refusal on the leg: the text names `insights_no_sql` and Cortex's reason, never `no_declared_measure`; no rows, no values, the true total absent from the text, nothing executed. On the parent commit the same test fails with the live text. A second case with no generate run keeps `no_declared_measure`.
+
 ## 2026-12-02 - FDE-ONBOARD-ITEMS-01: the onboard arm keeps what it approved
 
 - **Why.** Arm (c) at 328cdfa4 refused hr09 with `unknown_measure: no measure named 'expired_last_month'`, and lane B asked which measures the hr draft had. Nobody could say: the run approves into the in-memory ontology store, which dies with the process, and `grade52.json` kept only counts per kind.
