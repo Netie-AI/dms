@@ -44,7 +44,7 @@ _SCHEMA_TOKENS = 4000
 # longer cap when a measured pack shows the third call still helps.
 _MAX_CALLS = 3
 _DEADLINE_MARGIN_S = 0.25
-_CHECKS = ("grant", "read_only", "explain", "total_guard", "shape")
+_CHECKS = ("grant", "read_only", "explain", "total_guard", "currency", "shape")
 _ROLE = (
     "You are the analyst for this Space. "
     "The harness executes SQL, caps the rows, and checks the grant. "
@@ -80,6 +80,7 @@ _READ_ONLY_HEADS = frozenset(
         "sql_not_analyzable",
     }
 )
+_CURRENCY_HEAD = "currency_mismatch"
 _GRANT_HEADS = frozenset(
     {
         "ungranted",
@@ -130,6 +131,11 @@ def _sentence(reason: str) -> str:
     if head in _READ_ONLY_HEADS:
         return (
             "I can't answer this: that statement is not a read-only query. No figure was returned."
+        )
+    if head == _CURRENCY_HEAD:
+        return (
+            "I can't answer this in the currency you asked for: the figures are "
+            "not certified in it and no conversion is certified. No figure was returned."
         )
     return "I don't have a checked answer for that yet, so I am not stating a figure."
 
@@ -741,6 +747,7 @@ def run_floor(
     from dms_executor.generative_ask import validate_compiled_sql
     from dms_executor.lake_registry import SERVING_ERRORS
     from dms_executor.manifest import OpenVaultTokenError
+    from dms_executor.sql_currency import currency_mismatch_reason
     from dms_executor.total_guard import repeated_input_reason
     from dms_executor.verified_queries import rows_from_submit_result
 
@@ -748,17 +755,22 @@ def run_floor(
     spoken = dialect or SERVING_DIALECT
 
     def _vet_sql(statement: str) -> str | None:
-        """The generative path's SQL checks, then TOTAL-GUARD-01 (F-TBD-104).
+        """The generative path's SQL checks, TOTAL-GUARD-01, then currency (F-TBD-104).
 
         A statement that can read one input value twice into an aggregate is a
-        miss the model may repair, never a figure (dms#531).
+        miss the model may repair, never a figure (dms#531). So is a figure in
+        a currency the question did not ask for: no FX is certified (dms#261).
         """
-        return validate_compiled_sql(
-            statement,
-            grantable=set(grantable),
-            warehouse=warehouse,
-            dialect=spoken,
-        ) or repeated_input_reason(statement, spoken)
+        return (
+            validate_compiled_sql(
+                statement,
+                grantable=set(grantable),
+                warehouse=warehouse,
+                dialect=spoken,
+            )
+            or repeated_input_reason(statement, spoken)
+            or currency_mismatch_reason(question, statement, warehouse=warehouse)
+        )
     calls = 0
     executes = 0
     stage = "generate"
