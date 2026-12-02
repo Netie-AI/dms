@@ -14,6 +14,12 @@ Append-only. Never edited, only added to. Newest first.
 
 - fix(connect): the F5 event names the calling service bearer (#778, GATE-CARRY-01 follow-up, F-TBD-70 under #267). #766 drops metadata keys that match the secret rule, and `token_id` matched it, so connect.* events lost which service bearer called. The five connect gate sites now send the bearer's hash-prefix id as `service_principal`; an AST test fails if any connect gate key would be dropped as a secret.
 
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: a reading that matched nothing is not offered as a run (F-TBD-81, rule 12)
+
+- **Defect.** Armed 52 on dms#780's head (7c17515f): the `cq_spend_by_country` card offered a reading whose probe ran and returned 0 rows (a `txn_type IN ('purchase', 'receipt')` filter on values the column does not hold), next to readings with rows. A pick would serve a plausible empty result: the rule-12 failure.
+- **Fix.** Under `DMS_ASKBACK_CARDS=1`, a probed reading with no rows is not a run card. Its wording can still be a rephrase card, whose pick asks it on the normal path. When every reading is empty, the card offers actions, not runs.
+- **Tests.** `tests/test_askback_cards_01.py` through `POST /v1/chat/ask`: a 0-row reading next to a 2-row one leaves only the 2-row card and the text names only it; a lone 0-row reading becomes a rephrase card with no row count. 12 pass.
+
 ## 2026-12-02 - webhooks: the secret resolver reads the OpenVault token deployments set (F-TBD-73 second site, Refs #267, dms#777)
 
 - `routes/webhooks.py` `_openvault_resolver` now reads the token through `dms_core.ov_service_token.read_service_token`: the env `DMS_OV_SERVICE_TOKEN`, else the file named by `DMS_OV_SERVICE_TOKEN_FILE`. Before, it read the env only, so a deployment that set only the file sent no bearer and every OpenVault-held webhook secret failed. Only matters with `DMS_PIPELINE_HOOKS=1`.

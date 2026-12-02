@@ -393,3 +393,45 @@ def test_a_rephrase_that_repeats_the_question_is_not_a_card(
     assert_envelope_valid(env)
     assert _labels(env) == ["Answer it from sales only", "Answer it from shipments only"]
     assert env["rows"] == []
+
+
+def test_a_reading_that_matched_nothing_is_not_offered_as_a_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Rule 12: a filter on a value the column does not hold runs and matches nothing."""
+    from dms_executor.envelope import assert_envelope_valid
+
+    empty = (
+        "SELECT product, SUM(amount) AS sales FROM sales WHERE product = 'KETTLE' GROUP BY product"
+    )
+    cortex = _Cortex(
+        [
+            {"text": "Sales of the KETTLE line", "sql": empty},
+            {"text": "Products ranked by sales value", "sql": _BY_VALUE},
+        ]
+    )
+    first = _abstain(_Q, reason="unspecified", text=_NAMED)
+    client = _client(_db(tmp_path), monkeypatch, first=first, cortex=cortex)
+    env = _ask(client, _Q)
+    assert_envelope_valid(env)
+    assert _labels(env) == ["Products ranked by sales value"]
+    assert [item["row_count"] for item in env["clarify"]["readings"]] == [2]
+    assert env["text"] == "Which reading should I run? Products ranked by sales value"
+
+
+def test_only_empty_readings_become_rephrase_cards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.envelope import assert_envelope_valid
+
+    empty = "SELECT ref FROM shipments WHERE delivered > due + INTERVAL 30 DAY"
+    cortex = _Cortex([{"text": "Shipments more than a month late", "sql": empty}])
+    first = _abstain(_LATE, reason="insights_refused", text="I could not answer that.")
+    client = _client(_db(tmp_path), monkeypatch, first=first, cortex=cortex)
+    env = _ask(client, _LATE)
+    assert_envelope_valid(env)
+    assert env["askback_cards"] == "actions"
+    assert _labels(env)[0] == "Shipments more than a month late"
+    assert env["clarify"]["readings"][0]["kind"] == "rephrase"
+    assert "row_count" not in env["clarify"]["readings"][0]
+    assert env["rows"] == []
