@@ -134,6 +134,35 @@ def test_v3_an_exclusion_of_one_spelling_is_not_served(
     assert str(inflated) not in text, text
 
 
+@pytest.mark.parametrize(
+    ("sql", "whole"),
+    [
+        (
+            "SELECT COUNT(*) AS n FROM shipments WHERE carrier IN ('DHL MY', 'GDEX')",
+            "SELECT COUNT(*) AS n FROM shipments WHERE UPPER(TRIM(carrier)) IN ('DHL MY', 'GDEX')",
+        ),
+        (
+            "SELECT SUM(CASE WHEN carrier = 'DHL MY' THEN 1 ELSE 0 END) AS n FROM shipments",
+            "SELECT SUM(CASE WHEN UPPER(TRIM(carrier)) = 'DHL MY' THEN 1 ELSE 0 END) AS n "
+            "FROM shipments",
+        ),
+    ],
+    ids=["partial_in", "case_when"],
+)
+def test_one_spelling_inside_a_list_or_a_case_when_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sql: str, whole: str
+) -> None:
+    """Every value is stored; the list or CASE condition still selects one spelling."""
+    asked = _split_ask(monkeypatch, tmp_path, sql)
+    short, truth = _one(asked.db, sql), _one(asked.db, whole)
+    assert short < truth
+    text = _not_served(asked.env, figure=short)
+    assert "shipments.carrier selects only 'DHL MY'" in text, text
+    assert "'DHL MY ' and 'dhl my' are not counted" in text, text
+    assert str(short) not in text and str(truth) not in text, text
+    assert sql not in asked.executed
+
+
 # -- V4, V5, V7: controls that serve ----------------------------------------------
 
 
