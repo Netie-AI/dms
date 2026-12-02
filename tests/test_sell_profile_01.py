@@ -195,6 +195,7 @@ def test_profile_serves_checked_model_sql(tmp_path: Path, monkeypatch: pytest.Mo
         "explain",
         "total_guard",
         "currency",
+        "stated_values",
         "shape",
     ]
     # The answer text is the executed result. Prose the model wrote before the
