@@ -419,7 +419,10 @@ def _serve_reading(
 
     ASKBACK-DIFF-01 (readings agree) and LEARN-PICKS-01 (the Space's
     remembered pick). None, so the caller shows the card, when the
-    pre-execute gate refuses it.
+    pre-execute gate refuses it. A string filter that matches no row
+    (IMPOSSIBLE-FILTER-ZERO-01, F-TBD-110) is no reading to agree on or
+    replay: two readings that both return 0 from a value the column does not
+    store would otherwise serve that 0. It abstains with the stored values.
     """
     from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
     from dms_executor.generative_ask import validated_sql_reason
@@ -437,6 +440,21 @@ def _serve_reading(
         return None
     if refused:
         return None
+    from dms_executor.stated_values import missing_filter_value_reason
+
+    missing = missing_filter_value_reason(
+        sql,
+        warehouse if isinstance(warehouse, Path) else None,
+        grantable=grantable,
+        dialect=getattr(turn, "dialect", None),
+    )
+    if missing:
+        from dms_executor.generative_ask import path_miss_envelope
+
+        miss = path_miss_envelope(question, missing, space_id=space_id, session_id=session_id)
+        miss["assumptions"] = [*(miss.get("assumptions") or []), *assumptions]
+        assert_envelope_valid(miss)
+        return miss
     env = build_answer_envelope(
         answer_id=answer_id,
         text=text,

@@ -2486,12 +2486,21 @@ class Executor:
         lake_changed = stored is None or not _same_file(stored, warehouse)
 
         def abstain(reason: str) -> dict[str, Any]:
+            from dms_executor.gen_path_refuse import customer_abstain_text
+
+            # F-TBD-110: a filter value that is not stored names the column and
+            # lists its values. Every other refusal keeps the card's sentence.
+            text = (
+                customer_abstain_text(reason)
+                if str(reason or "").startswith("value_not_found:")
+                else "That reading did not pass the check, so I am not running it."
+            )
             env = build_abstain(
                 reason=reason or "reading_rejected",
                 question=question,
                 stage="reconfirm_yes",
                 answer_id="ans_askback_specific_yes",
-                text="That reading did not pass the check, so I am not running it.",
+                text=text,
                 abstain_reason=reason or "reading_rejected",
                 values=[],
                 rows=[],
