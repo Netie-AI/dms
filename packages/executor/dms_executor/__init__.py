@@ -1924,6 +1924,7 @@ class Executor:
             session_id=session_id,
             granted=readable,
             ontology=space_onto,
+            generate_payload=next((p for p in reversed(seen) if isinstance(p, dict)), None),
         )
         if handed is not None:
             env = attach_cascade(handed, cascade)
