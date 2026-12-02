@@ -8,7 +8,7 @@ from cortex_client import compliance_gate
 from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
-from dms_api.connect_auth import require_connect_caller
+from dms_api.connect_auth import connect_actor, require_connect_caller
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_bytes, guard_feature
@@ -289,7 +289,7 @@ def sql_source_ingest_route(
     )
     decision = compliance_gate(
         action="studio.sql_source",
-        actor=settings.dms_actor_user_id,
+        actor=connect_actor(settings),
         metadata={"task_id": "studio.sql_source", "source": label, "kind": body.kind},
         client=cortex,
     )

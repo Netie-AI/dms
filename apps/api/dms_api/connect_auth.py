@@ -26,6 +26,7 @@ Nothing here is on the ask path.
 from __future__ import annotations
 
 import os
+from typing import Any
 
 from dms_core import harness_sec
 from fastapi import HTTPException
@@ -55,3 +56,12 @@ def require_connect_caller(authorization: str | None) -> None:
         detail={"code": REFUSAL},
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+def connect_actor(settings: Any) -> str:
+    """Who the gate names for a connect: the signed-in person, else the deployment.
+
+    STUDIO-SIGNIN-01: with ``DMS_SSO=1`` and a verified user bound, the F5 event
+    names that user. The service bearer and SSO off keep the deployment actor.
+    """
+    return auth_sso.verified_user_actor() or settings.dms_actor_user_id
