@@ -7,6 +7,9 @@
  *
  * Never a service bearer: the only token held here is the one login returned.
  * A call that already sets Authorization (the Create key panels) keeps its own.
+ *
+ * The token lives in sessionStorage: it survives a reload, and closing the tab
+ * ends it in this browser. The server also ends it after 12 hours or on Sign out.
  */
 
 const KEY = "dms-session";
@@ -29,7 +32,7 @@ let memoryToken: string | null = null;
 
 function storage(): Storage | null {
   try {
-    return typeof localStorage === "undefined" ? null : localStorage;
+    return typeof sessionStorage === "undefined" ? null : sessionStorage;
   } catch {
     return null;
   }

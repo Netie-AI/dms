@@ -125,7 +125,7 @@ test.beforeEach(async ({ page }) => {
     if (!sessionStorage.getItem("e2e-seeded")) {
       sessionStorage.setItem("e2e-seeded", "1");
       localStorage.setItem("dms-theme", "graphite");
-      localStorage.removeItem("dms-session");
+      sessionStorage.removeItem("dms-session");
     }
   });
 });
@@ -174,6 +174,7 @@ test("signed in, the SQL connect carries the person's session, and Sign out ends
   await page.getByTestId("sign-out").click();
   await expect(page.getByRole("heading", { name: "Sign in to Netie" })).toBeVisible();
   expect(seen.some((s) => s.path === "/api/v1/auth/logout" && s.auth === `Bearer ${TOKEN}`)).toBe(true);
+  expect(await page.evaluate(() => sessionStorage.getItem("dms-session"))).toBeNull();
   expect(await page.evaluate(() => localStorage.getItem("dms-session"))).toBeNull();
 });
 

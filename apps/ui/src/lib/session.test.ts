@@ -1,3 +1,6 @@
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   apiPath,
@@ -105,5 +108,28 @@ describe("sign-in words", () => {
     for (const text of [signInMessage(401, null), signInMessage(503, "gate_unavailable")]) {
       expect(text).not.toMatch(/auth_required|401|503|gate|token/i);
     }
+  });
+});
+
+describe("no service bearer in browser code", () => {
+  // The OpenVault service bearer is a server secret. Browser code may hold only
+  // the signed-in person's session, never the service token or its variable.
+  const src = join(dirname(fileURLToPath(import.meta.url)), "..");
+  const FORBIDDEN = /OV_SERVICE_TOKEN|ov_service_token|OPENVAULT_SERVICE|VITE_[A-Z_]*(TOKEN|BEARER|SECRET)/;
+
+  function files(dir: string): string[] {
+    return readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) return files(path);
+      return /\.(ts|tsx)$/.test(name) ? [path] : [];
+    });
+  }
+
+  it("no file under apps/ui/src names the service token", () => {
+    const hits = files(src)
+      .filter((path) => !path.endsWith("session.test.ts"))
+      .filter((path) => FORBIDDEN.test(readFileSync(path, "utf8")))
+      .map((path) => relative(src, path));
+    expect(hits).toEqual([]);
   });
 });
