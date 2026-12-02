@@ -90,6 +90,8 @@ def onboard_spaces(client: Any, spaces: Mapping[str, str], warehouse: Path) -> d
     ``scripts/fde/onboard.py`` calls), then the whole version is approved as drafted
     (``POST /v1/ontology/data/versions/{id}/approve``, ONTO-CONFIRM-01). Nothing is
     edited: what the drafter kept is what serves. ``t0``/``t1`` bound the draft spend.
+    ``items`` keeps each approved item's kind and payload, ``dropped_items`` what the
+    checks dropped: the ontology store is in memory and dies with the run.
     """
     out: dict[str, Any] = {}
     with grade52._env_value("DMS_WAREHOUSE_DB", str(warehouse)):
@@ -108,6 +110,11 @@ def onboard_spaces(client: Any, spaces: Mapping[str, str], warehouse: Path) -> d
                 "dropped": len(body.get("dropped") or []),
                 "version_id": body.get("version_id"),
                 "approved": 0,
+                # What was approved, so a later reader can name the measures and
+                # links a refusal is about. The store is in memory for this run.
+                "items": [{"kind": i.get("kind"), "payload": i.get("payload")} for i in items],
+                "dropped_items": [d for d in body.get("dropped") or [] if isinstance(d, Mapping)],
+                "provenance": next((i.get("provenance") for i in items if i.get("provenance")), body.get("provenance")),
             }
             if row["version_id"]:
                 ok = client.post(f"/v1/ontology/data/versions/{row['version_id']}/approve")
@@ -120,6 +127,10 @@ def onboard_spaces(client: Any, spaces: Mapping[str, str], warehouse: Path) -> d
                 f"dropped={row['dropped']} approved={row['approved']} {row['reason'] or ''}"
             )
             out[company] = row
+            import json as _j, os as _o
+            if _o.environ.get("A2_ONBOARD_JSONL"):
+                with open(_o.environ["A2_ONBOARD_JSONL"], "a", encoding="utf-8") as _f:
+                    _f.write(_j.dumps({"company": company, **row}, default=str) + chr(10))
     return out
 
 

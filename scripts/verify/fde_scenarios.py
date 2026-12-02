@@ -863,6 +863,10 @@ def armed(
                         }
                     )
                     print(f"  {c}/{q['id']}: {verdict} {why}", flush=True)
+                    import json as _j, os as _o
+                    if _o.environ.get("A2_CASE_JSONL"):
+                        with open(_o.environ["A2_CASE_JSONL"], "a", encoding="utf-8") as _f:
+                            _f.write(_j.dumps({"company": c, **cases[-1], "assumptions": env.get("assumptions"), "values": env.get("values")}, default=str) + chr(10))
                 answered = tally["CORRECT"] + tally["WRONG"]
                 any_wrong |= tally["WRONG"] > 0
                 any_error |= tally["ERROR"] > 0
