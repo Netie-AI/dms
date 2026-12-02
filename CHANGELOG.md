@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - JUDGE-PARSE-01: a judge reply that carries every verdict is read (#647)
+
+- **Defect.** A2's armed 52 on dms e0d9df22 (judge on, `DMS_SCALE_BUDGET`): 9 of 19 ask-backs were `judge_unparseable` on answerable questions, while OpenVault logged the model returning 200. `parse_qualifier_reply` refused a whole reply for loose wrapping.
+- **Read now.** Prose or a fence around the JSON object (the first object that names `requirements` wins). Content sent as a list of text parts. A bare list of requirements. A number or list where text was asked for (`literal: 5` becomes `"5"`, so the stored-value check still runs). A non-text `suggested_question`. Verdict spellings `Honoured`, `not-honored`. An honored item with no wording is skipped, because it blocks nothing.
+- **Still fail closed.** A missing or unknown verdict (`pass`), a reply cut off mid-object, prose with no object, or an empty requirements list is `judge_unparseable` and serves nothing. A partial pass (`partially honored`) is `not_honored`. A not-honored item with no wording still blocks, under a placeholder sentence.
+- **The replies were not kept.** The envelope carries only the code and the live logs have no reply body, so the tests use the harmless variants above, not the 9 real replies. A failed parse now appends one line to the pipeline failure JSONL: which check failed, the finish reason (`length` is a reply cut at its token cap), and the reply's shape with no text from it (a reply can echo sample rows or cited literals): length, first and last character, fence and brace counts, key names, value types per requirement key, and verdict words. The next armed run shows which shape the 9 were. If it is `finish_reason: length`, the fix is a `max_tokens` on the judge body, not this parser. Until then the recovery on those 9 is a claim.
+- **Tests.** `tests/test_judge_parse_01.py`, through POST /v1/chat/ask: 9 readable shapes serve the executed count, and 7 must-not-serve shapes abstain with their named reason and no rows. A cut-off reply is recorded with `finish_reason: length`.
+
 ## 2026-12-02 - TOTAL-GUARD-01 follow-up: a function the engine cannot bind fails closed; every multiplier pinned (#529, #531)
 
 - **Bug.** A scalar macro stored in the lake (`CREATE MACRO twice(x) AS unnest([x, x])`) is not in DuckDB's own catalog, so total_guard read it as a plain scalar. `SELECT SUM(n) FROM (SELECT n, twice(1) AS u FROM enrollments)` served 214 for a true 107 (lane D's unit probe on #714's head).
