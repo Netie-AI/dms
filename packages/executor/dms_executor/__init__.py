@@ -1864,6 +1864,15 @@ class Executor:
             if gen_env is not None:
                 # GOLD-LEAK-01: the generative envelope stands as returned. No
                 # rewrite keyed on the scoring fixture's questions.
+                # ID-LABEL-01: a served answer grouped by an id whose label this
+                # Space declares, and that left it out, says so. Figure untouched.
+                from dms_executor.id_label import attach_label_note
+
+                gen_env = attach_label_note(
+                    gen_env,
+                    question=question,
+                    onto=data_onto if data_onto is not None else space_onto,
+                )
                 env = attach_cascade(gen_env, cascade)
                 self._store_turn(session_id, space_id, env)
                 return env
