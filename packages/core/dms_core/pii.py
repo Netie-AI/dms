@@ -734,6 +734,8 @@ class Masker:
     def __init__(self) -> None:
         self._seen: dict[tuple[str, str], str] = {}
         self._n: dict[str, int] = {}
+        # Token -> the first raw spelling. Unmask reads this and nothing else.
+        self._raw_by_token: dict[str, str] = {}
         self.untraced: set[str] = set()
         # FIG-FIDELITY-01: masks that rewrote a figure the payload leaves readable.
         self.figure_hits = 0
@@ -753,7 +755,20 @@ class Masker:
         self._n[use] = self._n.get(use, 0) + 1
         token = f"DMSMASK_{use}_{self._n[use]:02d}"
         self._seen[key] = token
+        self._raw_by_token[token] = text
         return token
+
+    def unmask(self, text: str) -> str:
+        """Put the original values back. A token maps to one value, so two values cannot swap.
+
+        Replacement runs on the original text only. A value that itself contains
+        a token string is not scanned again.
+        """
+        if not isinstance(text, str) or "DMSMASK_" not in text or not self._raw_by_token:
+            return text
+        tokens = sorted(self._raw_by_token, key=len, reverse=True)
+        pattern = re.compile("|".join(re.escape(token) for token in tokens))
+        return pattern.sub(lambda match: self._raw_by_token[match.group(0)], text)
 
 
 # Popped off the compute catalog before Insights sees it. Not a wire field.
