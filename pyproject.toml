@@ -79,6 +79,9 @@ mcp = [
 # measured table is done and the LangGraph arm is retired.
 evals = [
   "langgraph==1.2.25",
+  # Bake-off dsh arm only. Bundles its own runtime. Apps/packages must not import it.
+  # Pin matches PyPI 0.2.3a3 / npm 0.2.3-alpha.3 / tag dsh-v0.2.3-alpha.3.
+  "deepseek-harness-sdk==0.2.3a3",
 ]
 dev = [
   "pytest>=8.0",

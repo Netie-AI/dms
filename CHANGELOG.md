@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - HARNESS-BAKEOFF-03: official DeepSeek Harness (`dsh`) bake-off arm
+
+- **Why.** Founder: add official open-source DeepSeek Harness as a fourth arm next to dms / plain / langgraph. Bake-off only. Not a product switch.
+- **What.** `HARNESS_ARMS` is `dms`, `plain`, `langgraph`, `dsh`. Stub CI uses canned replies. Live (disarmed) launches pinned `deepseek-harness-sdk==0.2.3a3` or `dsh` on PATH in an isolated home, with a SQL MCP plugin and a process-local OpenVault role translator. Wilson ranges and `--max-wrong` apply to `dsh`. WRONG is never rounded up.
+- **Tests.** Stub bake-off includes `dsh` RCA, `--stop-on-fail`, `--max-wrong`, shop-60 canned 60/60 (not accuracy). Missing driver names the package, not a secret. No dsh subprocess in CI.
+
 ## 2026-12-02 - HARNESS-BAKEOFF-02: Wilson ranges and --max-wrong abort
 
 - **Why.** Founder: after a full run, report a range per arm, not a point; abort once WRONG hits N so a bad arm does not burn the rest of the shop.

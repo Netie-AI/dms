@@ -7,7 +7,8 @@
 
 ``self-check`` does not download and does not call a model. ``nightly`` and
 ``frozen`` without ``--stub`` stay disarmed. ``bakeoff`` without ``--stub``
-calls OpenVault and names any missing secret without printing its value.
+calls OpenVault (and official dsh for that arm) and names any missing secret
+or dsh driver without printing a value.
 """
 
 from __future__ import annotations
