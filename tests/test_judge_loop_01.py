@@ -374,3 +374,332 @@ def test_prompt_quotes_match_the_source() -> None:
 
 def test_self_check_exits_0() -> None:
     assert judge_loop.self_check() == 0
+
+
+def test_usage_reads_est_cost_usd_and_splits_serving_from_judge() -> None:
+    raw = {
+        "est_cost_usd": 0.4,
+        "tokens_in": 10,
+        "tokens_out": 3,
+        "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost_usd": 0.01},
+    }
+    usage = judge_loop.usage_of(raw)
+    assert usage["cost_usd"] == pytest.approx(0.4)
+    assert usage["prompt_tokens"] == 10
+    assert usage["completion_tokens"] == 3
+    envelope = {
+        "est_cost_usd": 0.25,
+        "tokens_in": 8,
+        "tokens_out": 2,
+        "usage": {"cost_usd": 0.01, "prompt_tokens": 1, "completion_tokens": 1},
+    }
+    assert judge_loop.usage_of(envelope)["cost_usd"] == pytest.approx(0.25)
+    assert judge_loop.usage_of({"cost_v1": {"tokens_in": 4, "tokens_out": 1, "est_usd": 0.05}}) == {
+        "prompt_tokens": 4,
+        "completion_tokens": 1,
+        "cost_usd": pytest.approx(0.05),
+    }
+    pack = judge_loop.load_pack(str(FIXTURE))
+    item = pack[0]
+    item["script"]["first"]["est_cost_usd"] = 0.2
+    item["script"]["first"]["tokens_in"] = 5
+    item["script"]["first"]["tokens_out"] = 2
+    item["script"]["picks"]["r_sum"]["est_cost_usd"] = 0.3
+    item["script"]["picks"]["r_sum"]["tokens_in"] = 7
+    item["script"]["picks"]["r_sum"]["tokens_out"] = 4
+    item["judge"] = [
+        {
+            "action": "pick",
+            "option_id": "r_sum",
+            "model": "anthropic/claude-sonnet-5-5",
+            "est_cost_usd": 0.4,
+            "tokens_in": 10,
+            "tokens_out": 3,
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost_usd": 0.01},
+            "rationale": "the sum",
+        }
+    ]
+    case = judge_loop.run_one(
+        item,
+        judge_loop.ScriptAsk(item["script"]),
+        judge_loop.ScriptJudge(item["judge"]),
+        explore_all=False,
+        max_turns=4,
+        judge_model="anthropic/claude-sonnet-5-5",
+    )
+    assert case["serving_prompt_tokens"] == 12
+    assert case["serving_completion_tokens"] == 6
+    assert case["serving_cost_usd"] == pytest.approx(0.5)
+    assert case["judge_prompt_tokens"] == 10
+    assert case["judge_completion_tokens"] == 3
+    assert case["judge_cost_usd"] == pytest.approx(0.4)
+    assert case["prompt_tokens"] == 22
+    assert case["cost_usd"] == pytest.approx(0.9)
+
+
+def test_fde_and_52_carry_space_and_gold_rows(tmp_path: Path) -> None:
+    import yaml
+
+    fde = judge_loop.load_fde()
+    hr = next(item for item in fde if item["id"] == "hr01_headcount_by_dept")
+    retail = {item["space_id"] for item in fde if item["company"] == "retail"}
+    assert hr["space_id"] == judge_loop.fde_space_id("hr")
+    assert retail == {judge_loop.fde_space_id("retail")}
+    assert hr["space_id"] not in retail
+    assert hr["gold_columns"] == ["dept_name", "headcount"]
+    assert hr["gold_rows"][0] == ["Engineering", 86]
+    with pytest.raises(judge_loop.LoopError) as exc:
+        judge_loop.stamp_space(fde, "one-space")
+    assert exc.value.code == "space_id_not_per_company"
+    blanks = [{"company": "hr", "space_id": ""}, {"company": "hr", "space_id": "kept"}]
+    judge_loop.stamp_space(blanks, "new")
+    assert blanks[0]["space_id"] == "new"
+    assert blanks[1]["space_id"] == "kept"
+
+    folder = tmp_path / "tests" / "fixtures" / "curated_ceo"
+    folder.mkdir(parents=True)
+    questions = []
+    oracles = {}
+    for index in range(52):
+        company = "finance" if index < 26 else "ops"
+        qid = f"q{index}"
+        questions.append(
+            {"id": qid, "space": company, "question": "What?", "expect": "answer", "ordered": False}
+        )
+        oracles[qid] = {"sql": "select 1", "rows": [[index]], "columns": ["n"]}
+    pack = {
+        "spaces": {"finance": "space-fin", "ops": "space-ops"},
+        "questions": questions,
+    }
+    (folder / "questions.yaml").write_text(yaml.safe_dump(pack), encoding="utf-8")
+    (folder / "oracles.yaml").write_text(yaml.safe_dump({"oracles": oracles}), encoding="utf-8")
+    loaded = judge_loop.load_52(tmp_path)
+    assert loaded[0]["space_id"] == "space-fin"
+    assert loaded[0]["gold_rows"] == [[0]]
+    assert loaded[0]["gold_columns"] == ["n"]
+    assert loaded[26]["space_id"] == "space-ops"
+    assert loaded[26]["gold_rows"] == [[26]]
+    real = judge_loop.load_52()
+    finance = {item["space_id"] for item in real if item["company"] == "finance"}
+    ops = {item["space_id"] for item in real if item["company"] == "ops"}
+    assert finance == {"cccccccc-cccc-cccc-cccc-cccccccccccc"}
+    assert ops == {"dddddddd-dddd-dddd-dddd-dddddddddddd"}
+
+
+def test_http_errors_are_infra_and_stay_out_of_accuracy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from email.message import Message
+    from io import BytesIO
+    from urllib.error import HTTPError, URLError
+
+    def status(*_args: object, **_kwargs: object) -> object:
+        raise HTTPError("http://x", 503, "no", Message(), BytesIO(b""))
+
+    monkeypatch.setattr(judge_loop, "urlopen", status)
+    with pytest.raises(judge_loop.InfraError) as http_exc:
+        judge_loop._http_post("http://x", {}, {})
+    assert http_exc.value.code == "http_503"
+
+    def down(*_args: object, **_kwargs: object) -> object:
+        raise URLError("down")
+
+    monkeypatch.setattr(judge_loop, "urlopen", down)
+    with pytest.raises(judge_loop.InfraError) as transport_exc:
+        judge_loop._http_post("http://x", {}, {})
+    assert transport_exc.value.code == "http_unreachable"
+
+    class Boom:
+        def start(self, item: dict) -> dict:
+            if item["id"] == "bad":
+                raise judge_loop.InfraError("http_500")
+            return {
+                "badge": "L2_VALIDATED",
+                "abstained": False,
+                "rows": [[1]],
+                "served_model": "anthropic/claude-haiku-5-5",
+            }
+
+        def pick(self, _env: dict, _option: str) -> dict:
+            raise AssertionError("pick")
+
+        def say(self, _env: dict, _text: str) -> dict:
+            raise AssertionError("say")
+
+        def branch(self, _item: dict, _option: str) -> dict:
+            raise AssertionError("branch")
+
+    def judge(_view: dict) -> dict:
+        raise AssertionError("judge")
+
+    ok = {
+        "id": "ok",
+        "question": "How many?",
+        "expect": "answer",
+        "ordered": False,
+        "gold_rows": [[1]],
+        "space_id": "s",
+    }
+    bad = {**ok, "id": "bad", "question": "bad"}
+    report = judge_loop.run(
+        [ok, bad],
+        stub=False,
+        explore_all=False,
+        iterations=1,
+        max_turns=2,
+        label="before",
+        lessons=tmp_path / "lessons.jsonl",
+        diff_path=tmp_path / "prompt.diff",
+        judge_model="anthropic/claude-sonnet-5-5",
+        role="reason",
+        api_url="",
+        enabled=True,
+        ask_factory=lambda _item: Boom(),
+        judge_factory=lambda _item: judge,
+    )
+    by_id = {case["id"]: case for case in report["cases"]}
+    assert by_id["bad"]["verdict"] == "infra_error"
+    assert by_id["bad"]["reason"] == "http_500"
+    assert by_id["ok"]["verdict"] == "correct"
+    assert report["last"]["infra_error"] == 1
+    assert report["last"]["WRONG"] == 0
+    assert report["last"]["abstain"] == 0
+    assert report["last"]["accuracy"] == "1/1"
+    assert report["last"]["total"] == 2
+
+
+def test_openvault_transport_catches_ov_call_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dms_core.ov_chat import OvCallError
+
+    seen: dict[str, object] = {}
+
+    def boom(body: dict, **kwargs: object) -> dict:
+        seen["strict"] = body.get("strict")
+        seen["header"] = kwargs.get("extra_headers")
+        raise OvCallError("ov_unreachable")
+
+    monkeypatch.setattr("dms_core.ov_chat.post_chat", boom)
+    with pytest.raises(judge_loop.InfraError) as exc:
+        judge_loop.openvault_transport(
+            {"role": "reason", "model": "anthropic/claude-sonnet-5-5", "strict": True}
+        )
+    assert exc.value.code == "ov_unreachable"
+    assert seen["strict"] is True
+    assert seen["header"] == {"X-OpenVault-Strict": "true"}
+
+
+def test_judge_model_is_pinned_and_must_differ() -> None:
+    view = {
+        "question": "What did we bill?",
+        "ask_back": "Which total?",
+        "options": [{"id": "r_sum", "text": "The sum"}],
+        "schema": "orders(amount)",
+        "ontology": "",
+    }
+    body = judge_loop.judge_request(view, model="anthropic/claude-sonnet-5-5", role="reason")
+    assert body["strict"] is True
+    assert body["model"] == "anthropic/claude-sonnet-5-5"
+    raw = {
+        "model": "anthropic/claude-sonnet-5-5",
+        "served_model": "anthropic/claude-opus-5-5",
+        "choices": [{"message": {"content": json.dumps({"action": "abstain"})}}],
+    }
+    assert judge_loop.model_of(raw) == "anthropic/claude-opus-5-5"
+    pack = judge_loop.load_pack(str(FIXTURE))
+    item = pack[0]
+    item["judge"] = [
+        {
+            "action": "pick",
+            "option_id": "r_sum",
+            "model": "anthropic/claude-opus-5-5",
+            "rationale": "wrong hop",
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "cost_usd": 0},
+        }
+    ]
+    ask = judge_loop.ScriptAsk(item["script"])
+    case = judge_loop.run_one(
+        item,
+        ask,
+        judge_loop.ScriptJudge(item["judge"]),
+        explore_all=False,
+        max_turns=4,
+        judge_model="anthropic/claude-sonnet-5-5",
+    )
+    assert case["verdict"] == "infra_error"
+    assert case["reason"] == "judge_pin_miss"
+    assert case["judge_served_model"] == "anthropic/claude-opus-5-5"
+    assert all(call[0] != "pick" for call in ask.calls)
+
+
+def test_empty_yes_is_a_failure_and_is_not_clicked() -> None:
+    script = {
+        "first": {
+            "badge": "ABSTAIN",
+            "abstained": True,
+            "served_model": "anthropic/claude-haiku-5-5",
+            "reconfirm": {"suggested_question": "  ", "token": "tok", "reason_code": "empty"},
+        },
+        "picks": {
+            "yes": {
+                "badge": "L2_VALIDATED",
+                "abstained": False,
+                "rows": [[1]],
+                "served_model": "anthropic/claude-haiku-5-5",
+            }
+        },
+    }
+
+    def boom(_view: dict) -> dict:
+        raise AssertionError("judge called")
+
+    ask = judge_loop.ScriptAsk(script)
+    case = judge_loop.run_one(
+        {"id": "empty", "question": "How are we doing?", "expect": "answer", "gold_rows": [[1]]},
+        ask,
+        boom,
+        explore_all=True,
+        max_turns=4,
+        judge_model="anthropic/claude-sonnet-5-5",
+    )
+    assert case["verdict"] == "failure"
+    assert case["reason"] == "empty_suggested_question"
+    assert ask.calls == [("start", "")]
+    assert judge_loop.askback_parts(script["first"]) == ("", [])
+
+
+def test_extra_columns_fail_strict_and_pass_asked_columns() -> None:
+    gold = [{"dept": "A", "n": 1}]
+    served = [{"dept": "A", "n": 1, "extra": 9}]
+    assert judge_loop.rows_match(gold, served, ordered=False) is False
+    assert (
+        judge_loop.rows_match_on_asked_columns(gold, served, ["dept", "n"], ordered=False) is True
+    )
+    item = {
+        "id": "wide",
+        "question": "Headcount?",
+        "expect": "answer",
+        "ordered": False,
+        "gold_rows": [["A", 1]],
+        "gold_columns": ["dept", "n"],
+    }
+    env = {
+        "badge": "L2_VALIDATED",
+        "abstained": False,
+        "served_model": "anthropic/claude-haiku-5-5",
+        "rows": [{"n": 1, "extra": 9, "dept": "A"}],
+    }
+
+    def boom(_view: dict) -> dict:
+        raise AssertionError("judge")
+
+    case = judge_loop.run_one(
+        item,
+        judge_loop.ScriptAsk({"first": env, "picks": {}}),
+        boom,
+        explore_all=False,
+        max_turns=2,
+        judge_model="anthropic/claude-sonnet-5-5",
+    )
+    assert case["verdict"] == "WRONG"
+    assert case["rows_match"] is False
+    assert case["rows_match_on_asked_columns"] is True

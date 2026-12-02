@@ -56,14 +56,18 @@ environment. Do not paste it into the command.
 DMS_JUDGE_LOOP=1 \
 DMS_JUDGE_MODEL='<judge model id, different from the serving model>' \
 DMS_API_URL='http://127.0.0.1:8000' \
-python scripts/verify/judge_loop.py --pack fde --explore-all --label before \
-  --space-id '<space uuid>'
+python scripts/verify/judge_loop.py --pack fde --explore-all --label before
 ```
 
-The role sent to OpenVault defaults to `reason`, which is a route it already
-accepts. `DMS_JUDGE_ROLE` overrides it. The model id is `DMS_JUDGE_MODEL`.
-If the hop comes back as the serving model, that question is abstain
-`same_model` and the reply is not used.
+Each company keeps the space id on its own questions. One `--space-id` is
+refused when the pack names two companies. The judge request sends that
+model with `strict: true` and `X-OpenVault-Strict: true`. If the hop that
+answers is not that model, the question is `infra_error` `judge_pin_miss`
+and the reply is not used. If the hop is the serving model, the question is
+abstain `same_model`. A 4xx, a 5xx, or a transport failure is `infra_error`
+and is left out of the accuracy denominator. An empty Yes is a `failure`,
+not a click. The role sent to OpenVault defaults to `reason`.
+`DMS_JUDGE_ROLE` overrides the role. It does not choose the model.
 
 The 52 pack is `--pack 52`. A BIRD-style file is `--pack heldout.jsonl
 --db-root <sqlite root>`. After a reviewed diff is applied by hand, rerun
