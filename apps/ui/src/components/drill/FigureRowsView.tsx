@@ -76,12 +76,13 @@ export function FigureRowsView({ entry, pageData, onClose }: Props) {
     };
   }, [entry.token, entry.figure_ref, offset, pageData]);
 
-  const total = data?.total ?? 0;
+  const knownTotal = typeof data?.total === "number";
+  const total = data?.total;
   const size = data?.limit ?? DRILL_PAGE_SIZE;
   const shown = data ? labeledRows(data) : [];
   const title = entry.figure_ref || "Rows for this figure";
   const pageNum = Math.floor(offset / size) + 1;
-  const pageCount = Math.max(1, Math.ceil(total / size));
+  const pageCount = knownTotal && total !== undefined ? Math.max(1, Math.ceil(total / size)) : 0;
 
   return (
     <div
@@ -104,9 +105,15 @@ export function FigureRowsView({ entry, pageData, onClose }: Props) {
             >
               {title}
             </h2>
-            <p data-testid="figure-rows-total" className="mt-1 text-xs text-[var(--color-ink-muted)]">
-              {busy ? "Loading rows" : `${total.toLocaleString("en-US")} rows`}
-            </p>
+            {busy ? (
+              <p data-testid="figure-rows-total" className="mt-1 text-xs text-[var(--color-ink-muted)]">
+                Loading rows
+              </p>
+            ) : knownTotal && total !== undefined ? (
+              <p data-testid="figure-rows-total" className="mt-1 text-xs text-[var(--color-ink-muted)]">
+                {total.toLocaleString("en-US")} rows
+              </p>
+            ) : null}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {data?.permalink_token ? (
@@ -141,15 +148,16 @@ export function FigureRowsView({ entry, pageData, onClose }: Props) {
           ) : shown.length ? (
             <AnswerRowsTable
               rows={shown}
-              totalRows={total}
+              totalRows={knownTotal ? total : undefined}
               pageOffset={offset}
               pageSize={size}
               onPageChange={(next) => setOffset(next)}
+              hideRange={!knownTotal}
             />
           ) : (
             <p className="mt-3 text-sm text-[var(--color-ink-muted)]">No rows for this figure.</p>
           )}
-          {!busy && shown.length > 0 ? (
+          {!busy && shown.length > 0 && knownTotal ? (
             <p data-testid="figure-rows-page" className="mt-2 text-xs text-[var(--color-ink-muted)]">
               Page {pageNum} of {pageCount}
             </p>

@@ -35,7 +35,8 @@ export type LabelColumn = {
 
 export type DrillPage = {
   rows: Record<string, unknown>[];
-  total: number;
+  /** Present only when the API sent it. Never inferred from this page's rows. */
+  total?: number;
   offset: number;
   limit: number;
   columns?: string[];
@@ -103,19 +104,14 @@ export function figureDrillForValue(
 export function figureDrillForPoint(
   drills: readonly FigureDrillEntry[],
   row: Record<string, unknown> | undefined,
-  index: number,
 ): FigureDrillEntry | null {
-  if (row) {
-    for (const [key, value] of Object.entries(row)) {
-      const needle = `${key}=${String(value)}`;
-      const hit = drills.find((entry) => entry.figure_ref.includes(needle));
-      if (hit) return hit;
-      const byKey = drills.find((entry) => entry.figure_ref === key);
-      if (byKey && drills.length === 1) return byKey;
-    }
+  if (!row) return null;
+  for (const [key, value] of Object.entries(row)) {
+    const needle = `${key}=${String(value)}`;
+    const hit = drills.find((entry) => entry.figure_ref.includes(needle));
+    if (hit) return hit;
   }
-  if (drills.length === 1) return drills[0];
-  return drills[index] ?? null;
+  return null;
 }
 
 /** Parse refusal_evidence. Missing counts stay missing. */
@@ -201,13 +197,13 @@ export function parseDrillPage(body: unknown, requested: DrillPageRequest): Dril
   const rows = asRows(row.rows);
   const limit = asFinite(row.limit) ?? requested.limit ?? (rows.length || DRILL_PAGE_SIZE);
   const offset = asFinite(row.offset) ?? requested.offset ?? 0;
-  const total = asFinite(row.total) ?? asFinite(row.total_count) ?? rows.length;
   const parsed: DrillPage = {
     rows,
-    total,
     offset: offset >= 0 ? offset : 0,
     limit: limit >= 1 ? limit : DRILL_PAGE_SIZE,
   };
+  const total = asFinite(row.total) ?? asFinite(row.total_count);
+  if (total !== undefined && total >= 0) parsed.total = total;
   const columns = asStringList(row.columns);
   if (columns) parsed.columns = columns;
   const labels = asLabelColumns(row.label_columns);

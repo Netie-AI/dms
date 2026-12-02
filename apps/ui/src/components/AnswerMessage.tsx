@@ -286,7 +286,7 @@ export function AnswerMessage({
   const openDrill = (entry: FigureDrillEntry) => setOpenFigure(entry);
   const chartClick = figureDrillOn
     ? (pt: { index: number; row: Record<string, unknown> }) => {
-        const fromPoint = figureDrillForPoint(drills, pt.row, pt.index);
+        const fromPoint = figureDrillForPoint(drills, pt.row);
         const fromValue = envelope.values[pt.index]
           ? figureDrillForValue(drills, envelope.values[pt.index])
           : null;

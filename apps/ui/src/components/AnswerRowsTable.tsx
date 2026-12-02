@@ -11,6 +11,8 @@ type Props = {
   pageOffset?: number;
   pageSize?: number;
   onPageChange?: (offset: number) => void;
+  /** When true, do not print "N of M". Use when the API sent no total. */
+  hideRange?: boolean;
 };
 
 /** Ranked / tabular answer body — architecture wants numbers you can scan, not only prose. */
@@ -21,6 +23,7 @@ export function AnswerRowsTable({
   pageOffset = 0,
   pageSize,
   onPageChange,
+  hideRange = false,
 }: Props) {
   const isLg = useIsLg();
   const scroller = useRef<HTMLDivElement>(null);
@@ -135,7 +138,9 @@ export function AnswerRowsTable({
         />
       )}
       </div>
+      {(!hideRange || serverPaging) && (
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-line)] px-2 py-1.5 text-[var(--color-ink-muted)] max-lg:text-xs lg:text-[11px]">
+        {hideRange ? null : (
         <p>
           {isLg ? "Showing " : "Rows "}
           {start}
@@ -146,6 +151,7 @@ export function AnswerRowsTable({
             ? " — Download CSV for the full set."
             : ""}
         </p>
+        )}
         {serverPaging && (
           <div className="flex items-center gap-1">
             <button
@@ -167,6 +173,7 @@ export function AnswerRowsTable({
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - LANE 11 follow-up: no unmatched chart rows, no token in inspector JSON, no invented total
+
+- Chart click opens rows only when `figure_ref` matches the point. A lone drill is not used as a fallback.
+- Proof inspector JSON keeps `figure_ref` (and `row_count` when sent). It does not print `token` or `permalink_token`.
+- A drillthrough body with no `total` does not display a count or a page-of-N.
+
 ## 2026-12-02 - LANE 11: figure-to-rows, refusal evidence, and a compact path (UI)
 
 - **Added.** Behind GET `/v1/features` `figure_drill` (`DMS_FIGURE_DRILL` digit 1). Off, Chat answer text, the abstain stamp, and AskStages SSR stay as they were. On: a figure with `figure_drill` is a button that opens paged rows (`POST /v1/chat/drillthrough` with `{token, figure_ref, offset, limit}`, never `filter`); `refusal_evidence` lists API sentences; every answer shows a linear path from existing AskStages events. Lane 10 shapes (dms#852). Studio ResultView / ChatTurn untouched. React Flow not added. Draft. Not PASS.

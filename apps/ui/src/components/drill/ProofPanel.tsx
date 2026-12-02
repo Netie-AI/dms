@@ -2,6 +2,23 @@ import { useState } from "react";
 import { ProofDataTab } from "./ProofDataTab";
 import { readFigureDrill, type FigureDrillEntry } from "@/lib/drillApi";
 
+/** Inspector payload: figure_ref only. Never a drillthrough or permalink token. */
+export function proofInspectorJson(
+  drills: readonly FigureDrillEntry[],
+  rowCount: number,
+  sourceCount: number,
+): Record<string, unknown> {
+  return {
+    figure_drill: drills.map((drill) => {
+      const row: { figure_ref: string; row_count?: number } = { figure_ref: drill.figure_ref };
+      if (drill.row_count !== undefined) row.row_count = drill.row_count;
+      return row;
+    }),
+    row_count: rowCount,
+    source_count: sourceCount,
+  };
+}
+
 type Envelope = {
   values?: { id: string; value: number; label: string }[];
   sql_used?: string | null;
@@ -37,11 +54,7 @@ export function ProofPanel({ envelope, onFigure }: Props) {
   const sourceCount = Array.isArray(envelope.contributing_sources)
     ? envelope.contributing_sources.length
     : 0;
-  const jsonBody = {
-    figure_drill: drills,
-    row_count: rowCount,
-    source_count: sourceCount,
-  };
+  const jsonBody = proofInspectorJson(drills, rowCount, sourceCount);
 
   return (
     <section

@@ -30,8 +30,8 @@ describe("drillApi lane 10 shapes", () => {
 
   it("matches a chart point by column=value in figure_ref", () => {
     const drills = [{ figure_ref: "qty:warehouse_id=1", token: "dt_w1" }];
-    expect(figureDrillForPoint(drills, { warehouse_id: 1, qty: 8 }, 0)?.token).toBe("dt_w1");
-    expect(figureDrillForPoint(drills, { warehouse_id: 2, qty: 4 }, 1)?.token).toBe("dt_w1");
+    expect(figureDrillForPoint(drills, { warehouse_id: 1, qty: 8 })?.token).toBe("dt_w1");
+    expect(figureDrillForPoint(drills, { warehouse_id: 2, qty: 4 })).toBeNull();
     expect(
       figureDrillForPoint(
         [
@@ -39,7 +39,6 @@ describe("drillApi lane 10 shapes", () => {
           { figure_ref: "qty:warehouse_id=2", token: "dt_w2" },
         ],
         { warehouse_id: 9, qty: 4 },
-        3,
       ),
     ).toBeNull();
   });
@@ -81,13 +80,13 @@ describe("drillApi lane 10 shapes", () => {
     expect(cellDisplay(page.rows[0], "location_id", parsed?.label_columns)).toBe("Site 26");
   });
 
-  it("parses today's rows-only body without inventing paging fields beyond the rows", () => {
+  it("parses today's rows-only body without inventing a total", () => {
     const parsed = parseDrillPage({ rows: [{ a: 1 }] }, { token: "dt" });
     expect(parsed).toEqual({
       rows: [{ a: 1 }],
-      total: 1,
       offset: 0,
       limit: 1,
     });
+    expect(parsed).not.toHaveProperty("total");
   });
 });
