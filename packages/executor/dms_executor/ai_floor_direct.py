@@ -333,7 +333,7 @@ def _extract_sql(text: str) -> str:
 
 
 # ---------------------------------------------------------------- model call
-def ov_chat(role: str, messages: list[dict[str, str]], *, timeout: float) -> dict[str, Any]:
+def ov_chat(role: str, messages: list[dict[str, Any]], *, timeout: float) -> dict[str, Any]:
     """OpenVault chat through ``dms_core.ov_chat``. Routing stays in OpenVault.
 
     Only the role is sent. ``timeout`` is the model time once OpenVault has a
@@ -361,8 +361,10 @@ def _prompt(
     dialect: str,
     attempts: Sequence[Mapping[str, Any]],
     today: str | None = None,
-) -> list[dict[str, str]]:
-    system = (
+) -> list[dict[str, Any]]:
+    # Rules then DATABASE, marked. Date, question, and attempts sit after the
+    # breakpoint so a 5-minute prefix read is not paid as a write on every ask.
+    rules = (
         f"You write one read-only {_quote(dialect)} SELECT that answers the "
         f"user's question from the database below. "
         "Let the database do every count, sum, average and grouping. Use only "
@@ -374,9 +376,12 @@ def _prompt(
         "ASK: <one clarifying question> if it can be read in more than one "
         "materially different way."
     )
+    database = f"DATABASE ({_quote(dialect)}):\n{schema}"
+    user: list[str] = []
     if today:
-        system += f" Today is {today}."
-    user = [f"DATABASE ({_quote(dialect)}):\n{schema}", "", f"QUESTION: {question}"]
+        user.append(f"Today is {today}.")
+        user.append("")
+    user.append(f"QUESTION: {question}")
     failed = [a for a in attempts if a.get("error")]
     if failed:
         user.append("")
@@ -398,7 +403,15 @@ def _prompt(
                 f"-- returned {pv['row_count']} row(s), columns {pv['columns']}, first "
                 f"rows {pv['rows']}"
             )
-    return [{"role": "system", "content": system}, {"role": "user", "content": "\n".join(user)}]
+    return [
+        {"role": "system", "content": rules},
+        {
+            "role": "system",
+            "content": database,
+            "cache_control": {"type": "ephemeral"},
+        },
+        {"role": "user", "content": "\n".join(user)},
+    ]
 
 
 def run_direct(
