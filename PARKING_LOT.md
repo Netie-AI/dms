@@ -162,6 +162,8 @@ Editable classify, join keys, connectors, folder watches.
 
 Add working Claude/OpenAI/DeepSeek/Groq in OpenVault; re-run bake-off.
 
+**Condition:** for measurement, the F-TBD-105 S1 DeepSeek arm report is posted on #638. For any serving use, the founder gives the F-TBD-105 S3 words that reopen the 2026-08-22 DeepSeek exclusion for serving.
+
 ## P-DMS-16 — Snowflake / Databricks exceed (north star)
 
 Governed SQL + provenance + abstain + amend — not Instant RAG clone.  

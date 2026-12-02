@@ -15,6 +15,11 @@ Arms:
                      it is a profile row, not a single-flag row, and is labelled so.
   ``DMS_A+DMS_B``    a profile: every named flag set to 1 together. The live
                      launcher is ``DMS_AI_FIRST+DMS_ASK_ENGINE_LAKE+DMS_QUALIFIER_AI``.
+  ``DMS_NAME=0``     that flag set to the digit 0, alone or inside a profile
+                     (``DMS_AI_FIRST+DMS_RULES_LEGACY=0``). A flag that is on
+                     unless it is 0 (``DMS_RULES_LEGACY``) can only be measured
+                     off this way: the scrub unsets it, which leaves it on.
+                     ``=0`` is the only value accepted; ``=1`` is the bare name.
 
 Eval exclusion (MEASURE-ARMED-01, dms#716): a scored run must not see its own
 questions as saved examples. ``DMS_EVAL_QUESTION_HASHES_FILE`` must name a
@@ -77,28 +82,38 @@ Usage = Callable[[float], dict[str, Any]]
 
 
 def arm_env(base: Mapping[str, str], arm: str) -> dict[str, str]:
-    """Every DMS_* flag unset, then ``arm`` set to the digit 1. Config is kept."""
+    """Every DMS_* flag unset, then each of ``arm``'s flags set (1, or 0 when
+    written ``NAME=0``). Config is kept."""
     env = {
         name: value
         for name, value in base.items()
         if not (name.upper().startswith("DMS_") and FLAG_VALUE.match(value.strip()))
     }
-    for name in arm_flags(arm):
-        env[name] = "1"
+    for name, value in arm_settings(arm):
+        env[name] = value
     return env
 
 
-def arm_flags(arm: str) -> list[str]:
-    """The flags an arm sets. ``off`` and ``ai-first`` set none here."""
+def arm_settings(arm: str) -> list[tuple[str, str]]:
+    """(name, value) per flag an arm sets: ``DMS_NAME`` is 1, ``DMS_NAME=0`` is 0.
+    ``off`` and ``ai-first`` set none here."""
     if arm in (ARM_OFF, ARM_AI_FIRST):
         return []
-    names = arm.split("+")
-    for name in names:
-        if not _FLAG_NAME.fullmatch(name):
-            raise SystemExit(f"ablate: not a flag name: {name}")
+    out: list[tuple[str, str]] = []
+    for token in arm.split("+"):
+        name, sep, value = token.partition("=")
+        if not _FLAG_NAME.fullmatch(name) or (sep and value != "0"):
+            raise SystemExit(f"ablate: not a flag name or NAME=0: {token}")
+        out.append((name, "0" if sep else "1"))
+    names = [name for name, _ in out]
     if len(set(names)) != len(names):
         raise SystemExit(f"ablate: a flag is named twice: {arm}")
-    return names
+    return out
+
+
+def arm_flags(arm: str) -> list[str]:
+    """The flag names an arm sets, whatever their value."""
+    return [name for name, _ in arm_settings(arm)]
 
 
 def arm_kind(arm: str) -> str:
@@ -180,8 +195,9 @@ def _checkout_hasher(checkout: Path, python: str) -> Callable[[Mapping[str, str]
     return run
 
 
-def pack_questions(checkout: Path, pack: str) -> dict[str, str]:
-    """id -> question text for c52, fde (every company), or an external questions.yaml dir."""
+def pack_questions(checkout: Path, pack: str, companies: Sequence[str] = ()) -> dict[str, str]:
+    """id -> question text for c52, fde (every company, or only ``companies``), or an
+    external questions.yaml dir."""
     import yaml
 
     if pack == PACK_FDE:
@@ -189,6 +205,12 @@ def pack_questions(checkout: Path, pack: str) -> dict[str, str]:
         files = sorted((checkout / FDE_DIR).glob("*/questions.yaml"))
         if not files:
             raise SystemExit(f"ablate: no FDE packs under {checkout / FDE_DIR}")
+        if companies:
+            have = {file.parent.name for file in files}
+            unknown = sorted(set(companies) - have)
+            if unknown:
+                raise SystemExit(f"ablate: unknown FDE company {unknown}; have {sorted(have)}")
+            files = [file for file in files if file.parent.name in companies]
         for file in files:
             for qid, text in _questions(yaml.safe_load(file.read_text(encoding="utf-8"))).items():
                 if qid in out:
@@ -216,13 +238,17 @@ def config_names(env: Mapping[str, str]) -> list[str]:
     return sorted(n for n in env if n.upper().startswith("DMS_") and not FLAG_VALUE.match(env[n]))
 
 
-def grade_argv(python: str, checkout: Path, arm: str, pack: str) -> list[str]:
-    # The armed scrub pops DMS_AI_FIRST; an arm that names it keeps it on.
+def grade_argv(
+    python: str, checkout: Path, arm: str, pack: str, companies: Sequence[str] = ()
+) -> list[str]:
+    # The armed scrub pops DMS_AI_FIRST; an arm that sets it to 1 keeps it on.
     keep = ["--keep-ai-first"] if "DMS_AI_FIRST" in arm.split("+") else []
     if pack == PACK_FDE:
         if arm == ARM_AI_FIRST:
             raise SystemExit("ablate: ai-first is a grade52 profile; it does not run on fde")
         argv = [python, str(checkout / "scripts" / "verify" / "foreign_armed.py"), "--pack", "fde"]
+        if companies:
+            argv += ["--companies", ",".join(companies)]
         return argv + keep
     argv = [python, str(checkout / "scripts" / "verify" / "grade52.py"), "--armed"]
     argv += ["--layout", "copy-only"]
@@ -467,6 +493,7 @@ def run(
     runs: int = 1,
     exclusion: Mapping[str, Any] | None = None,
     asks_by_pack: Mapping[str, int] | None = None,
+    companies: Sequence[str] = (),
 ) -> dict[str, Any]:
     """``exclusion`` is ``exclusion_check``'s stamp. None means a dry run: unquotable."""
     started = time.time()
@@ -497,13 +524,13 @@ def run(
         if done:
             code = 0  # resume: this arm already ran; its artifact is reused
         else:
-            code = runner(grade_argv(python, checkout, arm, pack), env, checkout)
+            code = runner(grade_argv(python, checkout, arm, pack, companies), env, checkout)
             for _ in range(preflight_retries):
                 # A refused preflight asked nothing. A flapping stack gets two more tries.
                 if not preflight_refused(arm_dir):
                     break
                 sleep(retry_wait_s)
-                code = runner(grade_argv(python, checkout, arm, pack), env, checkout)
+                code = runner(grade_argv(python, checkout, arm, pack, companies), env, checkout)
             if not (art / "grade52.json").is_file():
                 regrade_ai_refusal(art, checkout, python, n_asks)
         after = usage(t0)
@@ -641,9 +668,14 @@ def render_md(body: Mapping[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
-    parser.add_argument("--flags", required=True, help="comma list: off, DMS_NAME, ai-first")
+    parser.add_argument(
+        "--flags", required=True, help="comma list: off, DMS_NAME, DMS_NAME=0, A+B, ai-first"
+    )
     parser.add_argument("--packs", default=PACK_C52, help="c52, fde and/or external pack dirs")
     parser.add_argument("--runs", type=int, default=1, help="repeats per arm (noise band)")
+    parser.add_argument(
+        "--companies", default="", help="fde only: comma list of companies (default: all)"
+    )
     parser.add_argument(
         "--dry-run-no-exclusion",
         action="store_true",
@@ -670,9 +702,12 @@ def main(argv: list[str] | None = None) -> int:
     packs = [item.strip() for item in args.packs.split(",") if item.strip()]
     if PACK_FDE in packs and ARM_AI_FIRST in arms:
         raise SystemExit("ablate: ai-first is a grade52 profile; it does not run on fde")
+    companies = [item.strip() for item in args.companies.split(",") if item.strip()]
+    if companies and PACK_FDE not in packs:
+        raise SystemExit("ablate: --companies needs the fde pack")
     checkout = args.checkout.resolve()
     exclusion: dict[str, Any] | None = None
-    by_pack = {pack: pack_questions(checkout, pack) for pack in packs}
+    by_pack = {pack: pack_questions(checkout, pack, companies) for pack in packs}
     if not args.dry_run_no_exclusion:
         questions = {qid: text for qs in by_pack.values() for qid, text in qs.items()}
         exclusion = exclusion_check(os.environ, questions, checkout=checkout, python=args.python)
@@ -688,6 +723,7 @@ def main(argv: list[str] | None = None) -> int:
         runs=args.runs,
         exclusion=exclusion,
         asks_by_pack={pack: len(qs) for pack, qs in by_pack.items()},
+        companies=companies,
     )
     print(render_md(body))
     return 0 if not body.get("stopped") else 3
