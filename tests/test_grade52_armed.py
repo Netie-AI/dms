@@ -716,3 +716,20 @@ def test_a_dms_multi_grain_compile_is_never_graded_ai(
     assert grade52.serve_path(stale, _ONE_GRAIN_MODEL_SQL) == "unattributed"
     # Control: those stamps over SQL the model did write are ai.
     assert grade52.serve_path(stale, env["sql_used"]) == "ai"
+
+
+def test_the_armed_scrub_pops_ai_first_unless_the_arm_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Plain --armed runs flags-off; --keep-ai-first keeps DMS_AI_FIRST and the header says so."""
+    monkeypatch.setenv("DMS_AI_FIRST", "1")
+    monkeypatch.setenv("DMS_SCALE_BUDGET", "1")
+    monkeypatch.setenv("DMS_DEMO_FALLBACK", "1")
+    grade52._prepare_armed_flags(all_flags=False)
+    assert "DMS_AI_FIRST" not in grade52.flags_on()
+    assert "DMS_SCALE_BUDGET" in grade52.flags_on()
+    assert "DMS_DEMO_FALLBACK" not in grade52.flags_on()
+    grade52._prepare_armed_flags(all_flags=False, keep_ai_first=True)
+    assert "DMS_AI_FIRST" in grade52.flags_on()
+    with pytest.raises(SystemExit, match="--keep-ai-first is for --armed"):
+        grade52.main(["--keep-ai-first"])
