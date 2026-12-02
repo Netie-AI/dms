@@ -124,24 +124,29 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 08:59 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 09:59 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `23baa623` fix(qualifier-ai): the judge is handed the governed definition and the asked shape (NON-ANSWER-JUDGE
+main: `fc3c05f9` feat(onto): measured link candidates reach the drafting model (DMS_ONTO_PROPOSE_HINTS) (#781)
 
-open PRs: 11 (cap 60)
+open PRs: 16 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #780 | n | `fa1a66f8` | - | 4 ok, 9 running | feat(askback): every ask-back offers cards (ASKBACK-CARDS-01, F-TBD-81) |
-| #779 | n | `db85ecd3` | - | 10 ok, 3 running | fix(rule16): demo Spaces and the judge's fixed SQL run the join rule; two derive |
-| #776 | n | `510d6ae1` | - | 12 ok, 1 running | fix(envelope): a database's tables are not one workbook's sheets (F-TBD-76) |
-| #772 | n | `13979565` | - | 17 ok, 1 FAIL | fix(connect): the Postgres and MySQL landing verify TLS by default and name the  |
-| #770 | n | `bf6390a2` | - | 16 ok, 2 FAIL | fix(envelope): a cut-off landing is never answered as whole, and as_of is the pu |
-| #769 | n | `e38494c4` | tier:fast | 14 ok, 3 running | fix(fde): K5 and the armed FDE runner grade with eval_pack's grader plus the env |
-| #739 | n | `fc825316` | tier:fast | 14 ok | handoff: state refresh |
-| #713 | y | `3a4c6b76` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
+| #788 | n | `8d5551d4` | - | 7 ok, 6 running | docs(changelog): lane D batch for merged PRs #542 to #778 |
+| #787 | n | `f15d020e` | - | 10 ok, 3 running | fix(ov): send an output budget; the drafter drafts a cut-off reply in parts (F-T |
+| #786 | n | `4d3529c8` | - | 16 ok, 1 running | feat(verify): armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces |
+| #785 | n | `4ecd09de` | - | 13 ok, 1 running | fix(qualifier-ai): the judge names its output budget, so its verdict is not cut  |
+| #784 | n | `ba4b2cee` | - | 12 ok, 1 running | feat: Studio sign-in; a signed-in person's SQL connect is theirs (STUDIO-SIGNIN- |
+| #783 | n | `7856eea4` | - | 11 ok, 2 running | fix(ask): the ask-back names "Insights returned no SQL", not no_declared_measure |
+| #782 | n | `662482db` | - | 12 ok, 1 FAIL, 1 running | test(onto): a fresh database reaches a first answer with one confirm (ONTO-JOURN |
+| #780 | n | `7c17515f` | - | 10 ok, 3 running | feat(askback): every ask-back offers cards (ASKBACK-CARDS-01, F-TBD-81) |
+| #779 | n | `db85ecd3` | - | 10 ok, 4 FAIL | fix(rule16): demo Spaces and the judge's fixed SQL run the join rule; two derive |
+| #772 | n | `45c38a5b` | - | 18 ok | fix(connect): the Postgres and MySQL landing verify TLS by default and name the  |
+| #770 | n | `bf6390a2` | - | 18 ok | fix(envelope): a cut-off landing is never answered as whole, and as_of is the pu |
+| #739 | n | `1185a3ae` | tier:fast | 14 ok | handoff: state refresh |
+| #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
@@ -150,12 +155,15 @@ open PRs: 11 (cap 60)
 
 main: `2fb29cac` docs(findings): DMS iPhone PWA, fixed phone button covered the demo banner (#472)
 
-open PRs: 0 (cap 60)
+open PRs: 1 (cap 60)
 
+| PR | draft | head | tier | CI on head | title |
+|---|---|---|---|---|---|
+| #497 | y | `202f1503` | - | 6 ok | fix(insights): a reasoning preamble no longer hides the model's SQL (INSIGHTS-NO |
 
 ### Netie-AI/OpenVault
 
-main: `1139743e` fix(mesh): a handshake cannot change the URL OpenVault advertises (#189) (#210)
+main: `e225c936` feat(proxy): name the output cap OpenVault wrote (OV-CAP-STAMP-01) (#212)
 
 open PRs: 2 (cap 60)
 
