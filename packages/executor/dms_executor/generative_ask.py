@@ -1912,14 +1912,16 @@ def path_miss_envelope(
 def _offer_rowset_sql(
     env: dict[str, Any], question: str, reason: str, sql: str | None
 ) -> None:
-    """One-table set operation: show the generated SQL and ask back.
+    """Show the generated SQL and ask back. Do not serve it.
 
-    The badge stays the abstain envelope every reconfirm card uses. The SQL
-    is the card definition, so the customer sees the statement. A fan-out
+    One-table set operations (``rowset_reconfirm``) and a filter in a LEFT
+    JOIN ON (``left_join_reconfirm``). The badge stays the abstain envelope
+    every reconfirm card uses. The SQL is the card definition. A fan-out
     join does not come here.
     """
     statement = str(sql or "").strip()
-    if not statement or "rowset_reconfirm" not in str(reason or ""):
+    text = str(reason or "")
+    if not statement or ("rowset_reconfirm" not in text and "left_join_reconfirm" not in text):
         return
     block = env.get("reconfirm")
     if not isinstance(block, dict):

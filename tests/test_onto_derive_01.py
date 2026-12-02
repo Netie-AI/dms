@@ -244,7 +244,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _SCHOOL_TOTAL,
         "wrong": 24,
         "true": 10,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:bronze.public_schools has no declared link",
     },
     "s2_cte_comma": {
         "sql": (
@@ -254,7 +254,10 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _ENROLL_TOTAL,
         "wrong": 428,
         "true": 107,
-        "reason": "unverified_join:cte_over_join",
+        "reason": (
+            "unverified_join:cross_product "
+            "(bronze.public_enrollments not joined by a verified link)"
+        ),
     },
     "s2b_cte_comma_three": {
         "sql": (
@@ -264,7 +267,10 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _ENROLL_TOTAL,
         "wrong": 1712,
         "true": 107,
-        "reason": "unverified_join:cte_over_join",
+        "reason": (
+            "unverified_join:cross_product "
+            "(bronze.public_enrollments not joined by a verified link)"
+        ),
     },
     "s3_cte_cross_join": {
         "sql": (
@@ -274,7 +280,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _ENROLL_TOTAL,
         "wrong": 428,
         "true": 107,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:join_kind",
     },
     "s4_recursive_cte": {
         "sql": (
@@ -284,7 +290,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _ENROLL_TOTAL,
         "wrong": 321,
         "true": 107,
-        "reason": "unverified_join:set_operation",
+        "reason": "unverified_join:derived_table_over_join",
     },
     "s5_cte_using": {
         "sql": (
@@ -295,7 +301,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _SCHOOL_TOTAL,
         "wrong": 24,
         "true": 10,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:join_kind",
     },
     "s6_cte_scalar_reread": {
         "sql": (
@@ -305,7 +311,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _SCHOOL_TOTAL,
         "wrong": 40,
         "true": 10,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:subquery_shape",
     },
     "s7_cross_join_union": {
         "sql": (
@@ -315,7 +321,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _ENROLL_TOTAL,
         "wrong": 214,
         "true": 107,
-        "reason": "unverified_join:set_operation",
+        "reason": "unverified_join:join_kind",
     },
     "s8_values_cte": {
         "sql": (
@@ -325,7 +331,7 @@ JOIN_HOLE_SHAPES: dict[str, dict[str, Any]] = {
         "true_sql": _ENROLL_TOTAL,
         "wrong": 214,
         "true": 107,
-        "reason": "unverified_join:cte_over_join",
+        "reason": "unverified_join:derived_table_over_join",
     },
 }
 #: One read of one base table. Same outcome as the parent: the join rule allows it.

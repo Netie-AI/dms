@@ -2,6 +2,22 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - JOIN-VERIFIER-CTE-SCOPE: UNION ALL of joins must be disjoint
+
+- **Fixed.** Two verified joins stacked with UNION ALL passed even when they shared rows, so a count could be doubled. UNION ALL of joins now refuses (`union_all_overlap`) unless each branch pins the same column to literals that do not overlap. North against South still passes. UNION still drops duplicates. A DISTINCT list that still carries a parent column stays a fan.
+- **Tests.** `test_overlapping_union_all_of_verified_joins_refuses`. `test_distinct_keeps_a_repeated_parent_column_and_refuses`. `test_distinct_on_the_grain_key_only_passes`.
+
+## 2026-12-02 - JOIN-VERIFIER-CTE-SCOPE: parentheses do not hide an unjoined UNION
+
+- **Fixed.** `(SELECT ...) UNION (SELECT ...)` and `((SELECT ...)) UNION ALL ((SELECT ...))` were not `cross_product`. sqlglot wraps each branch in Subquery nodes, and the unjoined-union check looked only at a direct UNION parent. Wrappers are walked until the UNION. A parenthesized UNION of two verified joins still passes.
+- **Tests.** `test_parenthesized_union_of_unjoined_tables_refuses`: UNION and UNION ALL, one pair of parentheses and two.
+
+## 2026-12-02 - JOIN-VERIFIER-CTE-SCOPE: check each CTE and set-operation branch
+
+- **Why.** Armed run dms#638 at 6762eead was 3/37 right, 6 strict WRONG, 28 ask-backs. 13 of those ask-backs were blanket refusals: any CTE over a join (`cte_over_join`), any UNION/INTERSECT/EXCEPT (`set_operation`), and any filter in a LEFT JOIN ON (`left_join_filter`).
+- **What.** `space_ontology._JoinRule` runs the existing FK, fan-out and double-count checks on each sqlglot scope: each CTE body and each set-operation branch. A scope that passed is one source to the outer query. A parent column that still repeats refuses when an outer aggregate reads it, including when the inner projection is DISTINCT. A UNION of two tables that were never joined still refuses. A set operation on one base table asks back. A LEFT JOIN ON filter asks back with the SQL (`left_join_reconfirm`) and serves nothing. A real fan-out or a non-SELECT still refuses. No new flag and no phrase rule.
+- **Tests.** `tests/test_join_verifier_cte_scope_01.py`: a CTE over a verified link passes and matches the flat count; a self-join CTE and a carried parent sum refuse; a UNION of two safe branches passes; a LEFT JOIN ON filter reconfirms with that SQL on the card. Stub 52 flag-off before (ab66c6c) and after (this change): correct=43 wrong=0 ai=0 rule=43. Rules did not grow. WRONG stayed 0.
+
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
