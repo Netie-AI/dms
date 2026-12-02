@@ -27,7 +27,7 @@
 | 主题 | 文件 A 怎么写 | 文件 B 怎么写 | 要问什么 | 谁来定 |
 |---|---|---|---|---|
 | 90 天是否扩到 3 个角色 | `docs/00-overview.md` 90 天: 扩到 3 个角色, 形成 skill 库和模式库 | `docs/09-scaling.md` 的路径是先 1 个角色做深, 再同角色扩到 APAC, 最后才扩角色. L3 进入条件是 L2 稳定 1 个月, 且有使用指南. L4 (3-5 个角色) 的表格原文只写: 每个新角色有业务专家和作业逻辑 | 90 天的 3 个角色, 是否必须先做完 L3. L4 表格没有写 L3 已完成 | 张清涛（清涛总）. FDE 不选哪句为准 |
-| 试点期间开第 2、3 个场景 | `docs/10-roadmap.md` 第 9-12 周: 试点的同时, 第 2、3 个场景开始开发, 并写复用模式. ROI 报告在第 12 周. `templates/00-implementation-master.md` 第 641 行把这件事写成"没过不推广", 并标 `[待验证]` | `docs/03-workflow.md`: 没过 Gate 不进下一阶段. Phase 5 写的是全部满足才推广. 下一个场景在 Phase 6 回到 Phase 2. `docs/09-scaling.md`: L2 要 L1 周活 >= 60%, 且有 ROI 数据 | 试点 Gate 未过时, 能否开发第 2、3 个场景. 开发是不是"推广" | 张清涛（清涛总）定是否破例. FDE 不先改 Gate |
+| 试点期间开第 2、3 个场景 | `docs/10-roadmap.md` 第 9-12 周: 试点的同时, 第 2、3 个场景开始开发, 并写复用模式. ROI 报告在第 12 周. `templates/00-implementation-master.md` 组织一节写: 可以准备资料和模式卡, 不能在 L1 Gate 通过前对用户推广. 该冲突仍标 `[待验证]` | `docs/03-workflow.md`: 没过 Gate 不进下一阶段. Phase 5 写的是全部满足才推广. 下一个场景在 Phase 6 回到 Phase 2. `docs/09-scaling.md`: L2 要 L1 周活 >= 60%, 且有 ROI 数据 | 试点 Gate 未过时, 能否开发第 2、3 个场景. 开发是不是"推广" | 张清涛（清涛总）定是否破例. FDE 不先改 Gate |
 | 第 12 周是否进入 L3 | `docs/10-roadmap.md`: 第 12 周向张清涛（清涛总）汇报, 决定是否进入 L2 或 L3 | `docs/09-scaling.md`: L2 要周活 >= 60% 和 ROI. L3 要 L2 稳定 1 个月, 且有使用指南 | 第 12 周若 L2 刚具备入口, 能否同时决定进入 L3 | 张清涛（清涛总） |
 | Gate 与重叠周次 | `docs/03-workflow.md` 开头: 没过 Gate 不进下一阶段. 写明可以并行的只有 Phase 2 和 Phase 3 | 同一文件: 第 2 周是 Phase 0 和 Phase 1. 第 3 周是 Phase 1 和 Phase 3. 第 4 周同时有 Phase 1、Phase 2、Phase 3. 第 5 周是 Phase 3 和 Phase 4. 第 7 周和第 10 周分别是 Phase 4/5、Phase 5/6 | 重叠的那一周, 上一阶段的 Gate 是否必须先关闭 | FDE 写清规则. 不在确认前改周次 |
 | 30 / 60 / 90 天和第几周 | `docs/00-overview.md`: 30 天要选定 1 个角色和 1 个场景, 跑通第一个 skill, 并完成选型. 60 天要第一个场景进入试点并有量化数据. 90 天要扩到 3 个角色 | `docs/03-workflow.md` 的 Skill 从第 5 周开始. `docs/10-roadmap.md` 的选型在第 5 周, Skill 从第 6 周开始. 两份文件都没有写 30 天、60 天、90 天各等于第几周 | 30 天的"跑通"指哪个 Gate. 60 天的量化数据是试点中途的数, 还是试点结束的 ROI | 张清涛（清涛总）定目标. FDE 补对照, 不自行换算成已定周次 |
@@ -40,7 +40,7 @@
 | 打分表缺平台列 | `docs/05-platform-selection.md` 列出 9 个候选, 并要求用打分表 | `templates/platform-scorecard.csv` 只有 6 列平台: GDE Claw, 智能体创建平台, 员工助手, 服务智能体, 机灵平台, openJiuwen. 没有 weiknow, 3MS 知识库, 华为云码道 / CodeArts | 缺的三列是补上, 还是这三家不进打分表 | FDE. 不在这里写这三家能做什么 |
 | 合规项是不是 1-5 分 | `docs/05-platform-selection.md` 开头写每项 1-5 分, 再乘权重 | 同一文件的表: 信息安全合规是"必须通过", 不通过就淘汰. `templates/platform-scorecard.csv` 写填通过或不通过 | 加权分里包不包括合规项 | FDE |
 | 试点报告里的 ROI 用哪句 | `docs/03-workflow.md` 和 `docs/10-roadmap.md` 要求试点报告含量化 ROI. `docs/08-evaluation.md` 的指标是周活、单次节省时间、月节省工时、采纳率、错误率、推荐意愿, 没有 ROI 公式 | `docs/09-scaling.md`: ROI = 节省工时价值 / 平台资源成本. 同段写平台消耗 `[待验证：平台是否提供]` | 汇报用的 ROI 是哪一个定义. 平台若没有消耗数据, 报告写什么 | 张清涛（清涛总）定汇报口径. 平台接口人回答有没有消耗数据. 消耗仍保持 `[待验证]` |
-| 部分通过和 85% 能不能调低 | `docs/08-evaluation.md`: 每条是通过、部分通过或失败. 通过率 = 通过数 / 总数. 没写部分通过算不算. 进试点建议 >= 85%, 业务专家可调整 | `templates/00-implementation-master.md`: 部分通过不算通过. 0.85 可以调高, 不能为了通过而调低. `templates/eval-cases.yaml` 有 pass_threshold 0.85, 没有部分通过这一档 | 这两句要不要写回 `docs/08-evaluation.md`. 调整是双向, 还是只能调高 | 业务专家按 docs 可以调整. 模板写了不能调低. 这里不选 |
+| 部分通过和 85% 怎么算 | `docs/08-evaluation.md`: 每条是通过、部分通过或失败. 通过率 = 通过数 / 总数. 没写部分通过算不算. 进试点建议 >= 85%, 业务专家可调整 | `templates/00-implementation-master.md` 把"部分通过算不算"标成 [待验证]. 脚本只做通过或失败: 要点、引用、禁止项少一项即失败. `templates/eval-cases.yaml` 的 pass_threshold 是 0.85, 没有部分通过这一档 | 部分通过要不要计入通过率. 阈值调整是双向, 还是只能调高 | 业务专家按 docs 可以调整. 未写入 docs 之前, 部分通过的算法保持 [待验证] |
 
 ## skill 规范
 
@@ -63,8 +63,8 @@
 
 | 主题 | 文件 A 怎么写 | 文件 B 怎么写 | 要问什么 | 谁来定 |
 |---|---|---|---|---|
-| Phase 6 有没有 Gate | `docs/03-workflow.md` 的 Phase 6 没有单独的 Gate | `templates/00-implementation-master.md` 第 6 节给了三条: 有模式卡; 按 L1 到 L5 不跳级; L1 Gate 通过前不对用户推广 | 这三条是不是 Phase 6 的 Gate | 张清涛（清涛总）定推广. FDE 不把模板句写成 `docs/03` 已有的 Gate |
-| 模板怎么转述 L4 | `templates/00-implementation-master.md` 第 639 行: `docs/09` 写 L4 之前要先过 L3, 同角色 APAC 且稳定 1 个月, 并标 `[待验证]` | `docs/09-scaling.md` 的 L4 格原文只写: 每个新角色有业务专家和作业逻辑. "稳定 1 个月"写在 L3 的进入条件里, 主语是 L2 | 模板这句能不能当作 L4 的进入条件 | 张清涛（清涛总）. 模板写决定人是 Sponsor, 决定栏仍空 |
+| Phase 6 有没有 Gate | `docs/03-workflow.md` 的 Phase 6 没有单独的 Gate | `templates/00-implementation-master.md` 第 6 节写明这三条不是 docs 的 Gate: 有模式卡; 按 L1 到 L5 不跳级; L1 Gate 通过前不对用户推广 | 要不要把这三条补成 Phase 6 的 Gate | 张清涛（清涛总）定推广. 未写入 `docs/03` 之前, 不把模板检查叫 Gate |
+| 90 天的 3 个角色和 L4 原文 | `docs/09-scaling.md` 的图是 L1 到 L5. L3 进入条件是 L2 稳定 1 个月且有使用指南. L4 格原文只写: 每个新角色有业务专家和作业逻辑 | `docs/00-overview.md` 写 90 天扩到 3 个角色. `templates/00-implementation-master.md` 把"要不要先做完 L3"标成 [待验证], 不把 L3 的条件写进 L4 那一格 | 90 天的 3 个角色是否必须先做完 L3 | 张清涛（清涛总）. 决定栏仍空 |
 | 周活是否一定有平台日志 | `docs/08-evaluation.md`: 周活率的采集方式写成平台日志 | `templates/00-implementation-master.md` 第 498 和 535 行: 平台能不能提供日志、能不能另行提供周活, 都是 `[待验证]` | 没有日志时周活怎么记 | 平台接口人回答有没有日志. 标记保持 `[待验证]` |
 
 ## 引用和外部 AI

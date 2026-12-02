@@ -144,7 +144,7 @@
 |---|---|---|---|
 | 张向向; Chua Boon Hoe; 南非团队; 晁彦德（彦德总） | 实施总模板里这 4 人的约谈日期还是空的. 状态列只复述 `docs/11-stakeholders.md` | `templates/00-implementation-master.md` | `[TBD]` |
 | 信息安全接口人; 平台接口人; HRBP | 这 3 个约谈日期也是空的. 文档没有给出姓名 | `templates/00-implementation-master.md` | `[TBD]` |
-| 张清涛（清涛总） | 模板第 636 到 641 行把四条时间冲突都标成 `[待验证]`, 决定人写成 Sponsor. 第 649 行写决定没填之前保持 `[TBD]`. 其中第 639 行对 L4 的转述, 和 `docs/09-scaling.md` 的 L4 格原文不是同一句, 见 `questions/consistency.md` | `templates/00-implementation-master.md` | `[待验证]` 与 `[TBD]` |
+| 张清涛（清涛总） | 实施总模板把四条时间冲突标成 `[待验证]`, 决定人写成 Sponsor. 决定没填之前保持 `[TBD]`. L4 那一格不改写, 见 `questions/consistency.md` | `templates/00-implementation-master.md` | `[待验证]` 与 `[TBD]` |
 
 ## D. 本周可发出的问题
 

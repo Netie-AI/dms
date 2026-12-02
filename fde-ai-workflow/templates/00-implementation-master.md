@@ -376,7 +376,7 @@ Phase 3：首个场景能在选定平台上跑通最小版本。平台名留空�
 
 ### 4.6 `templates/prioritization-matrix.csv` 的列
 
-优先分单元格保留表内公式。
+模板 csv 的优先分单元格保留表内公式。`registry/scenarios.csv` 的优先分由 `tools/score_scenarios.py` 写成数字，不手改。
 
 | 字段 | 填什么 | 不要填什么 |
 |---|---|---|
@@ -436,12 +436,12 @@ Phase 3：首个场景能在选定平台上跑通最小版本。平台名留空�
 
 ### 4.9 `templates/eval-cases.yaml`
 
-总数 >= 30 才进试点。配比是 60% normal、20% boundary、10% confusing、10% regression。30 条时是 18、6、3、3。多写可以，配比保持这个比例。少于 300 条不宣称零错误。通过率 = 通过数 / 总数。部分通过不算通过。跳过等于失败。
+总数 >= 30 才进试点。配比是 60% normal、20% boundary、10% confusing、10% regression。30 条时是 18、6、3、3。多写可以，配比保持这个比例。少于 300 条不宣称零错误。通过率 = 通过数 / 总数。跳过等于失败。`docs/08-evaluation.md` 有通过、部分通过、失败三档。部分通过算不算进通过率，标 [待验证]。本包脚本只把要点、引用、禁止项全部命中算通过，少一项算失败。
 
 | 字段 | 填什么 | 不要填什么 |
 |---|---|---|
 | skill_id、version | 与 SKILL.md 一致。version 用 semver | 不要各写各的号 |
-| pass_threshold | 0.85。业务专家可以调高 | 不要为了通过而调低 |
+| pass_threshold | 建议 0.85。业务专家可以调整，调整写进评估记录 | 不要为了让一次运行过关而临时改线 |
 | id、type | type 只用 normal、boundary、confusing、regression | 不要用别的类型名凑配比 |
 | input | 一条具体输入 | 不要写内部链接或客户资料 |
 | expected_points | 要点 | 不要写一字不差的标准答案 |
@@ -501,7 +501,7 @@ Phase 3：首个场景能在选定平台上跑通最小版本。平台名留空�
 
 ### 过关：Phase 4 Gate
 
-评估通过率 >= 85%。业务专家可以把线调高，不能为了通过而调低。所有回答有来源引用。severity=critical 失败一次，整体不通过。
+评估通过率建议 >= 85%。业务专家可以调整，调整写进评估记录，不要为了让一次运行过关而临时改线。所有回答有来源引用。severity=critical 失败一次，整体不通过。
 
 上线检查清单 6 项都勾。原文来自 `docs/07-skill-and-agent-spec.md`。
 
@@ -636,7 +636,7 @@ ROI = 节省工时价值 / 平台资源成本。平台消耗能否取出是 [待
 下面四条原样并列，都标 [待验证]。决定人是 Sponsor。本文件不选边。
 
 - `docs/00-overview.md` 写 90 天扩到 3 个角色。[待验证]
-- `docs/09-scaling.md` 写 L4 之前要先过 L3（同角色 APAC 且稳定 1 个月）。[待验证]
+- `docs/09-scaling.md` 的图是 L1 -> L2 -> L3 -> L4 -> L5。L3 的进入条件是 L2 稳定 1 个月且有使用指南。L4 那一格的原文只写：每个新角色有业务专家和作业逻辑。90 天扩到 3 个角色要不要先做完 L3，标 [待验证]。
 - `docs/03-workflow.md` 的阶段周次和 `docs/10-roadmap.md` 的周计划不完全重合。Phase 4 是第 5-7 周，路线图技能开发是第 6-8 周。Phase 5 是第 7-10 周，路线图试点是第 9-12 周。[待验证]
 - `docs/10-roadmap.md` 第 9-12 周写着试点期间开始第 2、3 个场景。Gate 规定没过不推广。[待验证]
 
@@ -650,7 +650,7 @@ Sponsor 决定：________ 日期：________
 
 ### 过关
 
-见第 6 节"组织 Phase 6"那一行。
+见第 6 节。`docs/03-workflow.md` 的 Phase 6 没有单独 Gate。那一行是本模板的检查，不是 docs 里的 Gate。
 
 ## 6. 过关总表
 
@@ -661,9 +661,9 @@ Sponsor 决定：________ 日期：________
 | 调研 Phase 1 | Phase 1 | 至少 3 个角色有完整作业逻辑；候选场景 >= 10 | 作业逻辑、`templates/work-log.csv`、候选清单 | | |
 | 结构化 Phase 2 | Phase 2 | Sponsor 和业务专家同意首个场景 | `templates/scenario-card.md`、`templates/prioritization-matrix.csv`、签名 | | |
 | 结构化 Phase 3 | Phase 3 | 首个场景在选定平台上跑通最小版本；能力描述保持 [待验证] | `templates/platform-scorecard.csv` | | |
-| 填写 Phase 4 | Phase 4 | 评估通过率 >= 85%（可调高，不能为了通过调低）；所有回答有来源；severity=critical 失败一次即整体不通过；上线检查清单 6 项都勾；评估用例 >= 30 | `templates/skill/SKILL.md`、`templates/eval-cases.yaml` | | |
+| 填写 Phase 4 | Phase 4 | 评估通过率建议 >= 85%（业务专家可调整，并写进评估记录）；所有回答有来源；severity=critical 失败一次即整体不通过；上线检查清单 6 项都勾；评估用例 >= 30 | `templates/skill/SKILL.md`、`templates/eval-cases.yaml` | | |
 | 试点 Phase 5 | Phase 5 | 周活 >= 60%；单次节省时间有实测；严重错误 0；种子用户愿意推荐。四条缺一不可 | `templates/pilot-report.md` | | |
-| 组织 Phase 6 | Phase 6 | 有模式卡；按 L1 到 L5 扩展，不跳级；L1 Gate 通过前不对用户推广 | `templates/pattern-card.md`、本文件第 5 节 | | |
+| 组织 Phase 6 | Phase 6 | `docs/03-workflow.md` 没有单独 Gate。本模板只检查三件事，不算 docs 的 Gate：有模式卡；扩展不跳级；L1 Gate 通过前不对用户推广 | `templates/pattern-card.md`、本文件第 5 节 | | |
 
 ## 7. 失败时
 
