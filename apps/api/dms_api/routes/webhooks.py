@@ -133,10 +133,13 @@ def _openvault_resolver(secret_ref: str) -> bytes:
     key_id = ref_key_id(secret_ref)
     if key_id is None:
         raise WebhookSecretError()
+    from dms_core.ov_service_token import read_service_token
+
     from dms_api.settings import get_settings
 
     settings = get_settings()
-    token = os.environ.get("DMS_OV_SERVICE_TOKEN", "").strip()
+    # HARNESS-BUDGET-01 (F-TBD-73): the env token, else the file deployments set.
+    token = read_service_token()
     headers = {"X-OpenVault-Reveal": "intentional"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
