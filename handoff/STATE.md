@@ -1,8 +1,12 @@
 # handoff/STATE.md
 
-Netie Lead and Claude Code share this file. Read RULES.md and LESSONS.md first, then this file, then CLAUDE_CONTINUE.md.
+Netie Lead and Claude Code share this file. Read NORTHSTAR.md, CONTRACT.md, RULES.md and LESSONS.md first, then this file, then CLAUDE_CONTINUE.md.
 The block between the MACHINE markers is generated: `python scripts/handoff/update_state.py`. Run it before you write.
 Everything else is hand-kept. Update it in the same PR as the work. No secret values anywhere in this file.
+
+> **GOAL = build connectors and a harness shell so the FDE and the customer together reach correct business insights, then generate apps, decks, docs and research on top. Correct SQL fetch is the core: correctness first. Keep improving the harness by learning from DeepSeek and from the founder's existing harness files.**
+>
+> **STALE hand part:** last refreshed 2026-11-27. The Mains and Box stack sections below are history, not current, and the box paths are legacy (scrubbed in a follow-up PR). Rewrite the hand part from [STATE_TEMPLATE.md](STATE_TEMPLATE.md) at the next handoff. Takeover protocol: [CONTRACT.md](CONTRACT.md).
 
 **Hand part last updated:** 2026-11-27 17:51 SGT by lead (founder decisions on t1846u, plus t1847u-t1850u facts)
 
