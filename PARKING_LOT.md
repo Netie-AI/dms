@@ -56,7 +56,7 @@ https://github.com/Netie-AI/dms/pull/805. Open. North star, Grok/Claude contract
 
 https://github.com/Netie-AI/dms/pull/806. Open. Playbook, must-fix list, access letter, sensor guide, customer setup.
 
-**Why parked:** the playbook file is refreshed on the lane 8 docs PR against `520eb711`. The rest of the pack (MUST_FIX, DATA_ACCESS, HARDWARE_SENSORS, CUSTOMER_SETUP, README links) still lives only on #806.
+**Why parked:** the playbook file is refreshed on the lane 8 docs PR against `0b8fbc0b`. The rest of the pack (MUST_FIX, DATA_ACCESS, HARDWARE_SENSORS, CUSTOMER_SETUP, README links) still lives only on #806.
 
 **Unlock:** land the remaining #806 files after the docs PR, or close #806 if the docs PR fully supersedes the playbook file and the founder files the rest as new PRs.
 
