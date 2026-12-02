@@ -124,17 +124,18 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-03 03:07 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-03 04:03 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `c2104193` test(redteam): pin nine dirty-value wrong figures as strict xfails, guard D-032 (#899)
+main: `756ca57e` fix(bronze): one file name in two Spaces keeps two tables (BRONZE-SPACE-NAME-01) (#877)
 
 open PRs: 53 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #900 | y | `21862911` | - | no checks | fix(executor): the demo-pack door re-checks rule 16 and clause 1 before it stamp |
+| #901 | y | `ebd3773f` | - | 18 ok, 1 FAIL | fix(executor): clause 1 probes each list member and each condition under OR, CAS |
+| #900 | y | `cb1609a6` | - | 15 ok, 2 FAIL, 1 running | fix(executor): the demo-pack door re-checks rule 16 and clause 1 before it stamp |
 | #898 | y | `63cc15db` | - | 19 ok | docs(parking): F-TBD-119 JOIN-KEY-VARIANT-01 and general value synonyms |
 | #890 | y | `0c7eb99c` | - | 19 ok | feat(executor): the floor measures a join's keys on a Space with no declared lin |
 | #889 | n | `424aae62` | - | 19 ok | Add the AI work-replication proposal and research notes |
@@ -146,7 +147,6 @@ open PRs: 53 (cap 60)
 | #882 | n | `7a842a9a` | - | 19 ok | docs: strike P-DMS-27 and record parking-lot locks |
 | #881 | y | `1423c7d0` | - | 19 ok | fix(executor): refuse unmarked operator DuckDB in ensure_demo_warehouse (SCALE-1 |
 | #880 | n | `d3377ca5` | - | 19 ok | docs: branch and issue maintenance snapshot 2026-12-02 |
-| #877 | y | `24530601` | - | 23 ok | fix(bronze): one file name in two Spaces keeps two tables (BRONZE-SPACE-NAME-01) |
 | #873 | n | `b5aef1f4` | - | 19 ok | feat(executor): AI floor refuses SQL that leaves a stated qualifier open (F-TBD- |
 | #872 | y | `86ac8ff1` | tier:full | 17 ok, 1 FAIL | feat(studio): steward approval screen (ONBOARD-WIZARD-01 slice) |
 | #871 | y | `9da02cdd` | tier:full | 18 ok, 1 FAIL | fix(ui): Create opens a panel; Spaces drops Mock wording (STUDIO-UI-03) |
@@ -183,7 +183,7 @@ open PRs: 53 (cap 60)
 | #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
 | #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #739 | n | `a1180c99` | tier:fast | 19 ok | handoff: state refresh |
+| #739 | n | `0a1c8bd8` | tier:fast | 19 ok | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
