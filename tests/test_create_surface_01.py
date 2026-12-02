@@ -2398,6 +2398,15 @@ def _cursor_record() -> dict[str, Any]:
     return loaded
 
 
+def _no_stream(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    def stream(*_args: Any, **_kwargs: Any) -> Any:
+        raise httpx.ConnectError("no stream")
+
+    monkeypatch.setattr(httpx, "stream", stream)
+
+
 def test_cursor_v1_launches_polls_and_reads_the_artifact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2405,6 +2414,7 @@ def test_cursor_v1_launches_polls_and_reads_the_artifact(
 
     monkeypatch.setenv("CURSOR_AGENTS_URL", "https://cursor.example")
     monkeypatch.setattr("dms_core.create_generator.time.sleep", lambda _seconds: None)
+    _no_stream(monkeypatch)
     recorded = _cursor_record()
     seen: dict[str, list[tuple[str, float | None, Any]]] = {"post": [], "get": []}
     run_gets = {"n": 0}
@@ -2471,6 +2481,7 @@ def test_cursor_v1_follow_up_posts_a_run(monkeypatch: pytest.MonkeyPatch) -> Non
 
     monkeypatch.setenv("CURSOR_AGENTS_URL", "https://cursor.example")
     monkeypatch.setattr("dms_core.create_generator.time.sleep", lambda _seconds: None)
+    _no_stream(monkeypatch)
     recorded = _cursor_record()
     agent = "bc-00000000-0000-0000-0000-000000000001"
     posted: list[str] = []
@@ -2531,6 +2542,7 @@ def test_cursor_retries_a_503(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setenv("CURSOR_AGENTS_URL", "https://cursor.example")
     monkeypatch.setattr("dms_core.create_generator.time.sleep", lambda _seconds: None)
+    _no_stream(monkeypatch)
     recorded = _cursor_record()
     posts = {"n": 0}
 

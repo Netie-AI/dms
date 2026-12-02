@@ -723,8 +723,161 @@ def default_cursor(body: dict[str, Any], api_key: str) -> Any:
         run_id = agent.get("latestRunId")
     if not isinstance(run_id, str) or _AGENT_ID.fullmatch(run_id) is None:
         raise GeneratorError("model_unreadable")
-    finished = _poll_run(httpx, base, auth, agent_id, str(run_id), timeout)
+    from dms_core.create_progress import cursor_label, tick
+
+    tick("cursor", cursor_label("CREATING"), "started")
+    finished = _wait_run(httpx, base, auth, agent_id, str(run_id), timeout)
     return _finish_cursor(httpx, base, auth, agent_id, finished, timeout)
+
+
+def _run_status(payload: Mapping[str, Any]) -> str:
+    status = payload.get("status")
+    if isinstance(status, str) and status.strip():
+        return status.strip().upper()
+    nested = payload.get("run")
+    if isinstance(nested, dict):
+        found = nested.get("status")
+        if isinstance(found, str) and found.strip():
+            return found.strip().upper()
+    return ""
+
+
+def _wait_run(
+    httpx: Any,
+    base: str,
+    auth: tuple[str, str],
+    agent_id: str,
+    run_id: str,
+    timeout: float,
+) -> dict[str, Any]:
+    """Prefer the v1 run stream. A miss falls back to GET polling."""
+    streamed = _stream_run(httpx, base, auth, agent_id, run_id, timeout)
+    if streamed is not None:
+        return streamed
+    return _poll_run(httpx, base, auth, agent_id, run_id, timeout)
+
+
+def _stream_run(
+    httpx: Any,
+    base: str,
+    auth: tuple[str, str],
+    agent_id: str,
+    run_id: str,
+    timeout: float,
+) -> dict[str, Any] | None:
+    """Read ``GET /v1/agents/{id}/runs/{runId}/stream``. None means poll instead."""
+    from dms_core.create_progress import assistant_label, cursor_label, tick, tool_label
+
+    url = f"{base}/v1/agents/{agent_id}/runs/{run_id}/stream"
+    stream = getattr(httpx, "stream", None)
+    if stream is None:
+        return None
+    try:
+        timeout_cfg = httpx.Timeout(
+            connect=min(timeout, 15.0), read=None, write=timeout, pool=timeout
+        )
+        with stream(
+            "GET",
+            url,
+            auth=auth,
+            timeout=timeout_cfg,
+            headers={"Accept": "text/event-stream"},
+        ) as response:
+            response.raise_for_status()
+            last: dict[str, Any] | None = None
+            for event, data in _iter_sse(response.iter_lines()):
+                payload = _sse_payload(data)
+                if event == "status":
+                    status = _run_status(payload)
+                    if status:
+                        tick("cursor", cursor_label(status), "started")
+                        last = {
+                            "id": run_id,
+                            "agentId": agent_id,
+                            "status": status,
+                            **{
+                                k: v
+                                for k, v in payload.items()
+                                if k in {"result", "git", "durationMs"}
+                            },
+                        }
+                    continue
+                if event == "assistant":
+                    text = payload.get("text")
+                    if isinstance(text, str):
+                        label = assistant_label(text)
+                        if label:
+                            tick("cursor", label, "started")
+                    continue
+                if event == "thinking":
+                    tick("cursor", "Thinking", "started")
+                    continue
+                if event == "tool_call":
+                    name = payload.get("name")
+                    if isinstance(name, str):
+                        tick("cursor", tool_label(name), "started")
+                    continue
+                if event == "error":
+                    raise GeneratorError("cursor_failed")
+                if event == "result":
+                    status = _run_status(payload) or "FINISHED"
+                    tick("cursor", cursor_label(status), "started")
+                    text = payload.get("text")
+                    return {
+                        "id": payload.get("runId") or run_id,
+                        "agentId": agent_id,
+                        "status": status,
+                        "result": text if isinstance(text, str) else "",
+                        "durationMs": payload.get("durationMs"),
+                        "git": payload.get("git") if isinstance(payload.get("git"), dict) else {},
+                    }
+                if event == "done":
+                    break
+            if last is not None and _run_status(last) in _CURSOR_DONE:
+                return last
+    except GeneratorError:
+        raise
+    except httpx.HTTPStatusError as exc:
+        status = exc.response.status_code
+        if status in (401, 403):
+            raise GeneratorError("cursor_unauthorized") from None
+        return None
+    except (httpx.HTTPError, OSError, ValueError, AttributeError, TypeError):
+        return None
+    return None
+
+
+def _iter_sse(lines: Any) -> Any:
+    event = "message"
+    data: list[str] = []
+    for raw in lines:
+        line = raw.decode("utf-8", "replace") if isinstance(raw, (bytes, bytearray)) else str(raw)
+        if line.endswith("\r"):
+            line = line[:-1]
+        if line == "":
+            if data:
+                yield event, "\n".join(data)
+            event = "message"
+            data = []
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            event = line[6:].strip() or "message"
+        elif line.startswith("data:"):
+            data.append(line[5:].lstrip())
+    if data:
+        yield event, "\n".join(data)
+
+
+def _sse_payload(data: str) -> dict[str, Any]:
+    if not data or data[0] not in "{[":
+        return {}
+    try:
+        loaded = json.loads(data)
+    except ValueError:
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
 
 
 def _poll_run(
@@ -735,10 +888,14 @@ def _poll_run(
     run_id: str,
     timeout: float,
 ) -> dict[str, Any]:
+    from dms_core.create_progress import cursor_label, tick
+
     url = f"{base}/v1/agents/{agent_id}/runs/{run_id}"
     while True:
         payload = _cursor_json(httpx, "get", url, auth, timeout)
-        status = str(payload.get("status") or "").upper()
+        status = _run_status(payload)
+        if status:
+            tick("cursor", cursor_label(status), "started")
         if status in _CURSOR_DONE:
             return payload
         if status not in _CURSOR_ACTIVE:
@@ -754,9 +911,12 @@ def _finish_cursor(
     run_payload: dict[str, Any],
     timeout: float,
 ) -> dict[str, Any]:
-    status = str(run_payload.get("status") or "").upper()
+    from dms_core.create_progress import cursor_label, tick
+
+    status = _run_status(run_payload)
     if status != "FINISHED":
         raise GeneratorError("cursor_failed")
+    tick("cursor", cursor_label("FINISHED"), "started")
     text = run_payload.get("result") if isinstance(run_payload.get("result"), str) else ""
     found = _as_artifact(text)
     paths = _artifact_paths(httpx, base, auth, agent_id, timeout)

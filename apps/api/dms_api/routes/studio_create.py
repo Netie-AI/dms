@@ -15,6 +15,9 @@ import os
 from typing import Any
 
 from cortex_client import compliance_gate
+from dms_core.create_progress import bind as bind_progress
+from dms_core.create_progress import snapshot as progress_snapshot
+from dms_core.create_progress import tick as progress_tick
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
@@ -181,6 +184,29 @@ def _busy(retry_after_s: float | None) -> HTTPException:
     return HTTPException(status_code=503, detail="ov_busy", headers=headers)
 
 
+_PLAIN = {
+    "cursor_repo_missing": "The Create repo is not set, so nothing was sent to Cursor.",
+    "cursor_direct_refused": "Direct Cursor Create is refused while the harness lock is on.",
+    "cursor_failed": "The Cursor run failed, so no file was made.",
+    "cursor_unauthorized": "Cursor rejected the credentials.",
+    "cursor_key_missing": "Cursor is not configured.",
+    "cursor_unreachable": "Cursor could not be reached.",
+    "cursor_key_leaked": "Create stopped because a secret was about to leave the machine.",
+    "generator_unknown": "Create is not configured for this generator.",
+}
+
+
+def _plain(detail: str) -> str:
+    """A sentence the Create surface can print. Never the provider body or a key."""
+    if detail in _PLAIN:
+        return _PLAIN[detail]
+    if detail.startswith("cursor_http_"):
+        return _PLAIN["cursor_failed"]
+    if "{" in detail or "CURSOR_" in detail or "Bearer " in detail:
+        return "Create could not finish."
+    return detail
+
+
 def _http(exc: BaseException) -> HTTPException:
     name = type(exc).__name__
     if name == "CreateDisabled":
@@ -192,9 +218,9 @@ def _http(exc: BaseException) -> HTTPException:
         if code == "ov_busy":
             # DMS-OV-WAIT-01: busy is not a caller error and not unreachable.
             return _busy(getattr(exc, "retry_after_s", None))
-        return HTTPException(status_code=400, detail=code)
+        return HTTPException(status_code=400, detail=_plain(code))
     if name == "CreateError" and exc.args and isinstance(exc.args[0], str):
-        return HTTPException(status_code=400, detail=exc.args[0])
+        return HTTPException(status_code=400, detail=_plain(exc.args[0]))
     raise exc
 
 
@@ -439,11 +465,17 @@ def generate_session(
     )
     guard_feature(settings, "create")
     try:
-        return create_generate(
-            session_id=session_id,
-            api_key=_key(request),
-            inputs=None if body is None else body.inputs,
-        )
+        with bind_progress(session_id):
+            progress_tick("schema", "Reading the schema", "started")
+            progress_tick("schema", "Reading the schema", "done")
+            progress_tick("generate", "Asking the generator", "started")
+            view = create_generate(
+                session_id=session_id,
+                api_key=_key(request),
+                inputs=None if body is None else body.inputs,
+            )
+            progress_tick("check", "Checking", "done")
+            return view
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from None
 
@@ -467,12 +499,14 @@ def run_session(
 
     def frames():
         try:
-            for event in create_events(session_id=session_id, api_key=key):
-                yield _frame(event)
+            with bind_progress(session_id):
+                progress_tick("schema", "Reading the schema", "started")
+                for event in create_events(session_id=session_id, api_key=key):
+                    yield _frame(event)
         except Exception as exc:  # noqa: BLE001
             http = _http(exc)
-            detail = http.detail if isinstance(http.detail, str) else "create_failed"
-            yield _frame({"step": "error", "label": detail, "status": "fail"})
+            detail = http.detail if isinstance(http.detail, str) else "Create could not finish."
+            yield _frame({"step": "error", "label": _plain(str(detail)), "status": "fail"})
 
     return StreamingResponse(frames(), media_type="text/event-stream")
 
@@ -553,6 +587,29 @@ def confirm_file(
         return create_confirm_final(session_id=session_id, actor=actor or "api_viewer")
     except Exception as exc:  # noqa: BLE001
         raise _http(exc) from None
+
+
+@router.get("/sessions/{session_id}/progress")
+def session_progress(
+    session_id: str, request: Request, cortex: CortexDep, settings: SettingsDep
+) -> dict[str, Any]:
+    """Live Create ticks. Not the ask serving path."""
+    actor = _actor(request, settings)
+    _key(request)
+    enforce(
+        compliance_gate(
+            action="studio.create_read",
+            actor=actor,
+            metadata={"task_id": "studio.create_progress", "space_id": ""},
+            client=cortex,
+        ),
+        mutation=False,
+    )
+    try:
+        create_read(session_id=session_id)
+    except Exception as exc:  # noqa: BLE001
+        raise _http(exc) from None
+    return progress_snapshot(session_id)
 
 
 @router.get("/sessions/{session_id}")

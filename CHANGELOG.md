@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - UX-CREATE-PREMIUM-01: Cursor v1 Create, live progress, premium preview
+
+- **Create UX.** Studio Create stays on Cursor Cloud Agents v1 (`POST /v1/agents`, follow-up `/v1/agents/{id}/runs`, poll `/v1/agents/{id}/runs/{runId}`, artifacts download). The adapter now reads the v1 run stream when it is there, and falls back to GET polling. Live ticks land on `GET /v1/studio/create/sessions/{id}/progress` (Create only, not `/v1/chat/ask`). The surface shows format picker, ask-breath progress, and a designed app/doc/slides preview from the existing chart helpers. Failures are sentences. `DMS_HARNESS_SEC` still refuses direct Cursor. No paid Cursor run. Not PASS.
+
 ## 2026-12-02 - ONTO-ALIAS-MODEL-01: grain aliases come from the draft (`DMS_ONTO_MODEL_ALIASES`)
 
 - `DMS_ONTO_MODEL_ALIASES` defaults off and turns on only for the exact digit 1. On, grain aliases are the names in the ontology draft plus the `main_` / `public_` landing-prefix strip. Off, the English singular rule stays, including `status` -> `statu`.
