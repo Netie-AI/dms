@@ -108,6 +108,11 @@ SERVE = (
     "WITH c AS (WITH d AS (SELECT * FROM orders) SELECT * FROM d) SELECT * FROM c",
     "SELECT * FROM (SELECT note FROM orders) s",
     "SELECT o.note FROM orders o",
+)
+#: Granted, but two reads of ``orders`` with no declared link. DEMO-JOIN-RULE-01
+#: runs rule 16 on the demo Spaces, so the grant gate passes these and the join
+#: rule names the refusal (a self-join repeats rows). Served before it.
+GRANTED_JOINS = (
     "SELECT a.note FROM orders a JOIN orders b ON a.note = b.note",
     "SELECT * FROM orders WHERE EXISTS (SELECT 1 FROM orders o2 WHERE o2.note = orders.note)",
     "SELECT note FROM orders UNION SELECT note FROM orders",
@@ -382,6 +387,32 @@ def _grant_orders(monkeypatch: pytest.MonkeyPatch) -> None:
         return base
 
     monkeypatch.setattr(pkg.Executor, "grantable_tables", _grants)
+
+
+@pytest.mark.parametrize("sql", GRANTED_JOINS)
+def test_granted_unlinked_joins_pass_the_grant_and_meet_the_join_rule(
+    sql: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "orders.duckdb"
+    ensure_demo_warehouse(db)
+    con = duckdb.connect(str(db))
+    try:
+        con.execute("CREATE TABLE orders (note VARCHAR)")
+        con.execute("INSERT INTO orders VALUES ('a;b')")
+    finally:
+        con.close()
+    _grant_orders(monkeypatch)
+    model = _Gen(sql)
+    exe = Executor(cortex=model, minter=_minter(monkeypatch), warehouse_path=db)  # type: ignore[arg-type]
+    env = exe.live_ask(Q, space_id=OPS, session_id="ses_g2_join")
+    assert_envelope_valid(env)
+    assert env["abstained"] is True, sql
+    assert env["rows"] == [] and env["values"] == [], sql
+    assert _sql_submits(model.submits) == [], sql
+    why = _reason(env)
+    assert "unverified_join" in why, (sql, why)
+    for grant_code in ("sql_relation_not_granted", "hostile_sql", "ungranted"):
+        assert grant_code not in why, (sql, why)
 
 
 @pytest.mark.parametrize("sql", SERVE)
