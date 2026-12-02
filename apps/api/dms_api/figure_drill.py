@@ -184,7 +184,8 @@ def masked_columns(space_id: str | None) -> set[str]:
     for row in items:
         if str(row.get("kind") or "") != "pii":
             continue
-        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        raw_payload = row.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
         for key in ("name", "column"):
             val = payload.get(key)
             if not isinstance(val, str) or not val.strip():
@@ -206,7 +207,8 @@ def label_columns(space_id: str | None, present: list[str]) -> list[dict[str, st
     for row in items:
         if str(row.get("kind") or "") != "object":
             continue
-        payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+        raw_payload = row.get("payload")
+        payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
         raw_label = payload.get("label")
         if not isinstance(raw_label, str) or not _LABEL_IDENT.fullmatch(raw_label.strip()):
             continue
