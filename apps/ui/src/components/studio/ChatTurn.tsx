@@ -108,7 +108,11 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
     setAskId(id);
     setRunning(true);
     try {
-      const env = await postAsk({ question: asked, space_id: nextSpace }, ctrl.signal, id);
+      const env = await postAsk(
+        { question: asked, space_id: nextSpace, session_id: sessionId },
+        ctrl.signal,
+        id,
+      );
       setResult(env);
     } catch (e) {
       if (askAbort.current?.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
@@ -218,6 +222,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
         {
           question: gate.question,
           space_id: spaceId,
+          session_id: sessionId,
         },
         ctrl.signal,
         id,

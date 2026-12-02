@@ -247,10 +247,10 @@ export async function postAskConfirm(
 }
 
 /**
- * One tap on a clarify reading: POST /v1/chat/clarify/pick with the ids only.
- * The server holds the question, Space and the reading's SQL with the clarify
- * id and runs that reading. /v1/chat/ask has no clarify fields, so sending the
- * pick there dropped it and re-asked the original question.
+ * One tap on a clarify reading: POST /v1/chat/clarify/pick with the ids and
+ * the session and Space that own the stored choice. The server holds the
+ * question and the reading's SQL. /v1/chat/ask has no clarify fields, so
+ * sending the pick there dropped it and re-asked the original question.
  */
 export async function postClarifyPick(
   body: {

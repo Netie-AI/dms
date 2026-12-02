@@ -53,7 +53,7 @@ describe("ask body flag off", () => {
 });
 
 describe("clarify pick", () => {
-  it("posts only the ids to /v1/chat/clarify/pick, never to the ask route", async () => {
+  it("posts the ids and the owner to /v1/chat/clarify/pick, never to the ask route", async () => {
     const calls: { url: string; body: string }[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), body: String(init?.body ?? "") });
