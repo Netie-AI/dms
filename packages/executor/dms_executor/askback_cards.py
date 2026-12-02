@@ -261,7 +261,8 @@ def _items(reply: Any) -> list[dict[str, str]]:
         if not text or text in canned or text.casefold() in seen:
             continue
         seen.add(text.casefold())
-        out.append({"text": text, "sql": str(item.get("sql") or "").strip()})
+        sql = str(item.get("sql") or "").strip().rstrip(";").rstrip()
+        out.append({"text": text, "sql": sql})
         if len(out) == _CAP:
             break
     return out
@@ -275,15 +276,20 @@ def _actions(
     dialect: str | None,
 ) -> list[dict[str, Any]]:
     """Rephrase cards, then one-table cards, three at most."""
+    # A card that asks the asked words again is not an option.
+    asked = " ".join(str(question or "").split()).casefold()
     rephrase: list[str] = []
-    for item in items:
-        if item["text"] not in rephrase:
-            rephrase.append(item["text"])
+    candidates = [item["text"] for item in items]
     if isinstance(block, dict):
-        for key in ("closest_question", "suggested_question"):
-            named = " ".join(str(block.get(key) or "").split())
-            if named.casefold() not in _EMPTY and named not in rephrase:
-                rephrase.append(named)
+        candidates += [
+            " ".join(str(block.get(key) or "").split())
+            for key in ("closest_question", "suggested_question")
+        ]
+    for text in candidates:
+        folded = text.casefold()
+        if folded in _EMPTY or folded == asked or text in rephrase:
+            continue
+        rephrase.append(text)
     actions: list[dict[str, Any]] = [
         {"kind": "rephrase", "text": text, "ask_question": text, "ask_tables": None}
         for text in rephrase[:_REPHRASE_CAP]
@@ -380,14 +386,26 @@ def _drop_token(block: Any) -> None:
         take_pending(token)
 
 
-def readings_reply(cortex: Any) -> Reply | None:
-    """One OpenVault ``reason`` call per prompt. None when there is no client."""
-    fn = getattr(cortex, "compute_insights", None)
-    if not callable(fn):
-        return None
+def readings_reply() -> Reply:
+    """One OpenVault chat call (role ``reason``) per prompt; the reply text.
+
+    Not ``compute_insights``: that is Cortex's governed planner, which
+    abstains on a readings prompt before any model runs. This is the judge's
+    transport, so the key, the egress declaration, and the busy handling are
+    the ones that call already has.
+    """
+    from dms_executor.qualifier_ai import ROLE_ALIAS, default_transport
 
     def _reply(prompt: str) -> Any:
-        return fn(prompt, route_hint="reason")
+        reply = default_transport(
+            {"role": ROLE_ALIAS, "messages": [{"role": "user", "content": prompt}]}
+        )
+        if isinstance(reply, dict) and isinstance(reply.get("choices"), list) and reply["choices"]:
+            first = reply["choices"][0]
+            message = first.get("message") if isinstance(first, dict) else None
+            content = message.get("content") if isinstance(message, dict) else None
+            return content if isinstance(content, str) else None
+        return reply
 
     return _reply
 

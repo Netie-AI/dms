@@ -52,7 +52,7 @@ def _db(tmp_path: Path) -> Path:
 
 
 class _Cortex:
-    """The OpenVault ``reason`` role, stubbed. Records every prompt it is sent."""
+    """Cortex, plus the OpenVault ``reason`` chat stubbed. Records every readings prompt."""
 
     def __init__(self, readings: list[dict[str, str]] | None, *, fail: bool = False) -> None:
         self.readings = readings
@@ -60,17 +60,19 @@ class _Cortex:
         self.prompts: list[str] = []
 
     def compute_insights(self, question: str, **kwargs: Any) -> dict[str, Any] | None:
-        if kwargs.get("route_hint") != "reason":
-            return None
-        self.prompts.append(question)
-        if self.fail:
-            raise RuntimeError("model unreachable")
-        if self.readings is None:
-            return None
-        return {"text": json.dumps({"readings": self.readings})}
+        return None
 
     def complete(self, prompt: str) -> str:
         return ""
+
+    def transport(self, body: dict[str, Any]) -> dict[str, Any]:
+        """``qualifier_ai.default_transport``: one chat completion."""
+        assert body["role"] == "reason"
+        self.prompts.append(body["messages"][-1]["content"])
+        if self.fail:
+            raise RuntimeError("model unreachable")
+        content = "" if self.readings is None else json.dumps({"readings": self.readings})
+        return {"choices": [{"message": {"content": content}}]}
 
 
 def _abstain(question: str, *, reason: str, text: str) -> dict[str, Any]:
@@ -115,6 +117,7 @@ def _client(
         lambda **_kwargs: SimpleNamespace(allowed=True, reason="allowed"),
     )
     monkeypatch.setattr(chat, "_answer_ask", lambda *_a, **_k: dict(first))
+    monkeypatch.setattr("dms_executor.qualifier_ai.default_transport", cortex.transport)
     monkeypatch.setattr("dms_executor.generative_ask.validated_sql_reason", lambda *_a, **_k: None)
     monkeypatch.setattr("dms_executor.maybe_save_checked_sql", lambda **_k: None)
     monkeypatch.setenv("DMS_WAREHOUSE_DB", str(db))
@@ -179,7 +182,7 @@ def test_named_readings_become_probed_cards_and_a_pick_runs_its_sql(
     cortex = _Cortex(
         [
             {"text": "Products ranked by sales value", "sql": _BY_VALUE},
-            {"text": "Products ranked by quantity sold", "sql": _BY_QTY},
+            {"text": "Products ranked by quantity sold", "sql": _BY_QTY + ";"},
         ]
     )
     first = _abstain(_Q, reason="unspecified", text=_NAMED)
@@ -377,3 +380,16 @@ def test_a_judge_that_names_another_question_keeps_its_yes(
     assert env["reconfirm"]["token"]
     assert env["rows"] == []
     assert cortex.prompts == []
+
+
+def test_a_rephrase_that_repeats_the_question_is_not_a_card(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.envelope import assert_envelope_valid
+
+    cortex = _Cortex([{"text": "Show me the late ones", "sql": ""}])
+    client = _client(_db(tmp_path), monkeypatch, first=_judge(_LATE, suggested=""), cortex=cortex)
+    env = _ask(client, _LATE)
+    assert_envelope_valid(env)
+    assert _labels(env) == ["Answer it from sales only", "Answer it from shipments only"]
+    assert env["rows"] == []

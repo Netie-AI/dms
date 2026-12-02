@@ -2192,7 +2192,7 @@ class Executor:
             warehouse=self._warehouse or warehouse_path(),
             grantable=set(self.grantable_tables(space_id=space_id)),
             dialect=self.dialect or SERVING_DIALECT,
-            reply=readings_reply(cortex),
+            reply=readings_reply(),
         )
 
     def reconfirm_ask_path(self, token: str) -> str | None:
