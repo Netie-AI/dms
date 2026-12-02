@@ -46,9 +46,13 @@ from dms_executor.demo_warehouse import SERVING_DIALECT
 
 FLAG = "DMS_ONTO_PROPOSE_AI"
 SAMPLES_FLAG = "DMS_ONTO_PROPOSE_SAMPLES"
+#: Measured link candidates (#731 ``inclusion_candidates``) go in the context.
+HINTS_FLAG = "DMS_ONTO_PROPOSE_HINTS"
 SOURCE = "onto-propose-ai"
 SCHEMA_NAME = "OntologyDraft"
 PROMPT_VERSION = "onto-propose-02/v1"
+PROMPT_VERSION_HINTS = "onto-propose-02/v2-hints"
+MAX_HINTS = 60
 #: Share of a child's distinct non-null values that must exist in the parent key.
 LINK_COVERAGE_MIN = 0.95
 MAX_TABLES = 40
@@ -73,6 +77,15 @@ SYSTEM_PROMPT = (
     "description says what it means and its unit if known.\n"
     "Use only the tables and columns given. Do not invent a column. If you are "
     "not sure, leave the item out. Do not name a model or a provider."
+)
+
+#: Appended to SYSTEM_PROMPT only when ``link_candidates`` is in the context.
+HINTS_PROMPT = (
+    "\nlink_candidates: pairs DMS measured on the data. A child column's distinct "
+    "values (total) were found in another table's unique column (matched of them). "
+    "tier uncertain means both columns are row ids and may overlap by accident. "
+    "These are evidence, not answers: propose a link only when the names and "
+    "meaning agree as well as the counts. A pair not listed can still be a link."
 )
 
 
@@ -111,6 +124,10 @@ class OntologyDraft(BaseModel):
 
 def enabled() -> bool:
     return os.environ.get(FLAG, "").strip() == "1"
+
+
+def hints_enabled() -> bool:
+    return os.environ.get(HINTS_FLAG, "").strip() == "1"
 
 
 def samples_enabled() -> bool:
@@ -182,14 +199,16 @@ def draft_space_ontology(
         return out
     from dms_core.control_plane.onto_data import store_proposal
 
+    prompt_version = PROMPT_VERSION_HINTS if "link_candidates" in context else PROMPT_VERSION
     body = {
         "status": "proposed",
         "served": False,
         "source": SOURCE,
-        "vendor_sha": PROMPT_VERSION,
+        "vendor_sha": prompt_version,
         "provenance": {
             "model_stamp": {"role": "ontology", "schema": SCHEMA_NAME},
-            "prompt": PROMPT_VERSION,
+            "prompt": prompt_version,
+            "link_hints": len(context.get("link_candidates") or []),
             "custody": "schema+counts+masked_samples" if samples_enabled() else "schema+counts",
             "tables": sorted(schema),
             "dropped": dropped,
@@ -268,7 +287,27 @@ def _context(con: Any, schema: Mapping[str, Mapping[str, str]]) -> dict[str, Any
                 info["samples"] = _masked_samples(con, table, col)
             columns.append(info)
         tables.append({"table": table, "rows": rows, "columns": columns})
-    return {"tables": tables}
+    out: dict[str, Any] = {"tables": tables}
+    if hints_enabled():
+        out["link_candidates"] = _link_hints(con, list(schema))
+    return out
+
+
+def _link_hints(con: Any, tables: list[str]) -> list[dict[str, Any]]:
+    """Measured inclusion candidates, as counts. No value leaves DMS.
+
+    A table or column a hint names is one the context already lists. The
+    model still proposes each link; :func:`_check_link` re-measures it.
+    """
+    from dms_executor.link_inclusion import inclusion_candidates
+
+    try:
+        found = inclusion_candidates(con, tables)
+    except Exception:  # noqa: BLE001 - no hints is the v1 prompt, not a failure
+        return []
+    keep = ("child", "column", "parent", "parent_column", "key_type", "matched", "total", "tier")
+    found.sort(key=lambda c: (c["tier"] != "strong", -c["matched"] / max(c["total"], 1)))
+    return [{k: c[k] for k in keep} for c in found[:MAX_HINTS]]
 
 
 def _masked_samples(con: Any, table: str, column: str) -> list[str]:
@@ -296,8 +335,9 @@ def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[OntologyDraft |
     from ao_vendor.llm.ov_client import AoLlmError, get_llm_client
 
     llm = client or get_llm_client()
+    system = SYSTEM_PROMPT + (HINTS_PROMPT if "link_candidates" in context else "")
     messages = [
-        SystemMessage(SYSTEM_PROMPT),
+        SystemMessage(system),
         HumanMessage(json.dumps(context, sort_keys=True, default=str)),
     ]
     try:
