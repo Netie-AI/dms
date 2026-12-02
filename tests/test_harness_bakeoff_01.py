@@ -20,6 +20,13 @@ from evals.heldout.bakeoff import (  # noqa: E402
     score_live_bakeoff,
     stub_replies,
 )
+from evals.heldout.dsh_arm import rewrite_chat_body  # noqa: E402
+from evals.heldout.dsh_sql import (  # noqa: E402
+    SqlToolError,
+    describe_table,
+    list_tables,
+    run_sql,
+)
 from evals.heldout.engine import post_json  # noqa: E402
 from evals.heldout.frozen import file_sha256, load_frozen  # noqa: E402
 from evals.heldout.rca import STAGES  # noqa: E402
@@ -30,13 +37,18 @@ def _sha(path: Path) -> str:
     return file_sha256(path)
 
 
-def test_stub_bakeoff_writes_rca_and_keeps_wrong(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _disarm(monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("paid call")
 
     monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    monkeypatch.setattr("evals.heldout.dsh_arm.launch_dsh", _boom)
+
+
+def test_stub_bakeoff_writes_rca_and_keeps_wrong(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _disarm(monkeypatch)
     paths = build_shop(tmp_path, 5)
     items = load_frozen(
         paths["questions"],
@@ -86,6 +98,7 @@ def test_stub_bakeoff_writes_rca_and_keeps_wrong(
     for name in STAGES:
         assert f"{name} n=" in text
     assert (dest / "rca" / "plain" / "q01.md").is_file()
+    assert (dest / "rca" / "dsh" / "q01.md").is_file()
     jsonl = (dest / "rca.jsonl").read_text(encoding="utf-8")
     assert '"label": "wrong"' in jsonl
     assert "self-check" in jsonl
@@ -93,10 +106,7 @@ def test_stub_bakeoff_writes_rca_and_keeps_wrong(
 
 
 def test_stop_on_fail_halts_that_arm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def _boom(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("paid call")
-
-    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    _disarm(monkeypatch)
     paths = build_shop(tmp_path, 5)
     items = load_frozen(
         paths["questions"],
@@ -139,10 +149,7 @@ def test_stop_on_fail_halts_that_arm(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_frozen_one_by_one_writes_rca(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def _boom(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("paid call")
-
-    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    _disarm(monkeypatch)
     paths = build_shop(tmp_path, 2)
     items = load_frozen(
         paths["questions"],
@@ -193,8 +200,9 @@ def test_frozen_one_by_one_writes_rca(tmp_path: Path, monkeypatch: pytest.Monkey
 
 
 def test_live_bakeoff_names_missing_secrets(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _disarm(monkeypatch)
     planted = "ov_should_not_appear"
     paths = build_shop(tmp_path, 2)
     code = score_live_bakeoff(
@@ -216,10 +224,8 @@ def test_live_bakeoff_names_missing_secrets(
 
 
 def test_shop60_stub_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def _boom(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("paid call")
-
-    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    _disarm(monkeypatch)
+    # Canned 60/60 is not accuracy. dsh n=60, wrong=0 only because replies are canned.
     paths = build_shop(tmp_path, 60)
     items = load_frozen(
         paths["questions"],
@@ -281,10 +287,7 @@ def test_wilson_known_values_never_round_up() -> None:
 def test_max_wrong_aborts_and_keeps_rca(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _boom(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("paid call")
-
-    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    _disarm(monkeypatch)
     paths = build_shop(tmp_path, 5)
     items = load_frozen(
         paths["questions"],
@@ -347,10 +350,7 @@ def test_max_wrong_aborts_and_keeps_rca(
 def test_repeats_report_pass_at_k(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def _boom(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("paid call")
-
-    monkeypatch.setattr(urllib.request, "urlopen", _boom)
+    _disarm(monkeypatch)
     paths = build_shop(tmp_path, 5)
     items = load_frozen(
         paths["questions"],
@@ -401,8 +401,8 @@ def test_repeats_report_pass_at_k(
     assert "pass@2 4/5, 95% CI 37.5-96.3" in text
 
 
-def test_runtime_does_not_import_langgraph() -> None:
-    banned = ("langgraph", "langchain")
+def test_runtime_does_not_import_langgraph_or_dsh() -> None:
+    banned = ("langgraph", "langchain", "deepseek_harness")
     for base in (ROOT / "apps", ROOT / "packages"):
         for path in base.rglob("*.py"):
             text = path.read_text(encoding="utf-8")
@@ -413,3 +413,63 @@ def test_runtime_does_not_import_langgraph() -> None:
                 lower = stripped.lower()
                 for token in banned:
                     assert token not in lower, path
+
+
+def test_live_bakeoff_names_missing_dsh_driver(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _disarm(monkeypatch)
+    monkeypatch.setattr("evals.heldout.dsh_arm.dsh_driver_status", lambda: "")
+    planted = "ov_should_not_appear"
+    paths = build_shop(tmp_path, 2)
+    code = score_live_bakeoff(
+        paths["questions"],
+        _sha(paths["questions"]),
+        paths["reference"],
+        _sha(paths["reference"]),
+        paths["db_root"],
+        tmp_path / "out",
+        {"OPENVAULT_URL": "http://127.0.0.1:9", "OPENVAULT_API_KEY": planted},
+        post_json,
+    )
+    assert code == 1
+    text = capsys.readouterr().out
+    assert "deepseek-harness-sdk" in text
+    assert planted not in text
+
+
+def test_dsh_translator_drops_model_and_injects_role() -> None:
+    body = rewrite_chat_body(
+        {
+            "model": "claude",
+            "messages": [{"role": "user", "content": "hi"}],
+            "temperature": 0.2,
+        },
+        "claude",
+    )
+    assert body["role"] == "claude"
+    assert body["messages"] == [{"role": "user", "content": "hi"}]
+    assert "model" not in body
+    assert "temperature" not in body
+
+
+def test_dsh_sql_refuses_payroll(tmp_path: Path) -> None:
+    from evals.heldout.bakeoff import build_shop
+
+    paths = build_shop(tmp_path, 1)
+    db = paths["db_root"] / "shop" / "shop.sqlite"
+    state = {
+        "db": str(db),
+        "granted": ["items", "customers", "orders"],
+        "ungranted": ["payroll"],
+        "row_cap": 8,
+    }
+    assert "payroll" not in list_tables(state)
+    with pytest.raises(SqlToolError) as refused:
+        describe_table(state, "payroll")
+    assert refused.value.code == "ungranted"
+    with pytest.raises(SqlToolError) as leaked:
+        run_sql(state, "SELECT secret FROM payroll")
+    assert leaked.value.code == "ungranted"
+    rows = run_sql(state, "SELECT COUNT(*) FROM items")
+    assert rows["rows"] == [(3,)]

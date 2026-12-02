@@ -1,4 +1,4 @@
-"""Harness bake-off: DMS loop, DeepSeek-style one-shot, and LangGraph.
+"""Harness bake-off: DMS loop, one-shot, LangGraph, and official dsh.
 
 Arms run concurrently on the same frozen questions and the same OpenVault role.
 The scorer is model-free. WRONG is never rounded up.
@@ -250,6 +250,15 @@ def stub_replies(
                     "repair": dict(row),
                     "answer": {"decision": row["decision"], "est_cost_usd": 0.0001},
                 }
+            elif arm == "dsh":
+                stages = [
+                    {"stage": "plan"},
+                    {"stage": "tool", "name": "list_tables"},
+                ]
+                if row["sql"]:
+                    stages.extend([{"stage": "sql"}, {"stage": "execute"}])
+                stages.append({"stage": "answer"})
+                canned[arm][qid] = {**dict(row), "stages": stages}
             else:
                 canned[arm][qid] = dict(row)
     return canned
@@ -572,20 +581,38 @@ def score_live_bakeoff(
     if missing:
         print("FAIL missing secrets: " + " ".join(missing))
         return 1
+    from evals.heldout.dsh_arm import (
+        DSH_SDK_PIN,
+        DshMissing,
+        close_live_dsh,
+        dsh_driver_status,
+        live_dsh_complete,
+    )
+
+    if not dsh_driver_status():
+        print(f"FAIL missing dsh driver: deepseek-harness-sdk=={DSH_SDK_PIN} or dsh on PATH")
+        return 1
     items = load_frozen(questions_path, questions_sha, reference_path, reference_sha, db_root)
     complete = live_complete(role, env, post)
-    completes = {arm: complete for arm in HARNESS_ARMS}
+    dsh_complete = live_dsh_complete(role, env, post)
+    completes = {arm: (dsh_complete if arm == "dsh" else complete) for arm in HARNESS_ARMS}
     dest.mkdir(parents=True, exist_ok=True)
-    report = run_bakeoff(
-        items,
-        db_root,
-        completes,
-        role=role,
-        stop_on_fail=stop_on_fail,
-        rca_dir=dest,
-        max_wrong=max_wrong,
-        repeats=repeats,
-    )
+    try:
+        report = run_bakeoff(
+            items,
+            db_root,
+            completes,
+            role=role,
+            stop_on_fail=stop_on_fail,
+            rca_dir=dest,
+            max_wrong=max_wrong,
+            repeats=repeats,
+        )
+    except DshMissing as exc:
+        print(str(exc))
+        return 1
+    finally:
+        close_live_dsh(dsh_complete)
     (dest / "bakeoff.json").write_text(
         json.dumps(report, ensure_ascii=True, sort_keys=True, indent=2),
         encoding="utf-8",
