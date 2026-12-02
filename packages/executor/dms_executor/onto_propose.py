@@ -22,6 +22,13 @@ evidence in the payload, through the same ``store_proposal`` path the AO
 compile uses. Nothing is served until a steward approves it
 (``POST /v1/ontology/data/items/{id}/approve`` or the version route).
 
+``DMS_ONTO_MODEL_ALIASES`` defaults off. Only the exact digit 1 turns it on
+(``true``, ``yes``, ``on`` and `` 1`` stay off). Off, a grain alias is the
+label, the table stem with a ``main_`` or ``public_`` landing prefix removed,
+and an English singular. On, that singular is not invented: the draft lists
+``aliases`` and only the landing-prefix strip stays. A name two objects would
+claim is still dropped.
+
 Custody (dms#282 / dms#272): the context is table names, column names and
 types, row counts, null counts and distinct counts. Sample values are sent only
 when ``DMS_ONTO_PROPOSE_SAMPLES`` is also the digit 1, and then only through
@@ -39,7 +46,7 @@ from pathlib import Path
 from typing import Any
 
 import sqlglot
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlglot import exp
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -48,10 +55,14 @@ FLAG = "DMS_ONTO_PROPOSE_AI"
 SAMPLES_FLAG = "DMS_ONTO_PROPOSE_SAMPLES"
 #: Measured link candidates (#731 ``inclusion_candidates``) go in the context.
 HINTS_FLAG = "DMS_ONTO_PROPOSE_HINTS"
+#: Grain aliases from the draft. Exact digit 1. ``true``, ``yes``, ``on``, `` 1`` are off.
+ALIAS_FLAG = "DMS_ONTO_MODEL_ALIASES"
 SOURCE = "onto-propose-ai"
 SCHEMA_NAME = "OntologyDraft"
 PROMPT_VERSION = "onto-propose-02/v1"
 PROMPT_VERSION_HINTS = "onto-propose-02/v2-hints"
+PROMPT_VERSION_ALIASES = "onto-propose-02/v3-aliases"
+PROMPT_VERSION_HINTS_ALIASES = "onto-propose-02/v3-hints-aliases"
 MAX_HINTS = 60
 #: Output tokens asked for each draft call. Without it OpenVault holds 1024 and
 #: a draft of a few tables stops at finish_reason=length. A reply that is still
@@ -100,6 +111,15 @@ HINTS_PROMPT = (
     "meaning agree as well as the counts. A pair not listed can still be a link."
 )
 
+#: Appended only when ``DMS_ONTO_MODEL_ALIASES`` is the exact digit 1.
+ALIASES_PROMPT = (
+    "\naliases: on each object, other names a person would use for that table, "
+    "in the language of the table name. One token each, written the way that "
+    "person writes it. When the language has a singular and a plural, give both. "
+    "When you are not sure of a form, copy the table name and leave the other "
+    "form out."
+)
+
 
 class DraftObject(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -134,8 +154,35 @@ class OntologyDraft(BaseModel):
     measures: list[DraftMeasure] = Field(default_factory=list)
 
 
+class DraftObjectWithAliases(DraftObject):
+    """Same object, plus the names the draft itself proposes.
+
+    Used only when ``DMS_ONTO_MODEL_ALIASES`` is on, so the flag-off schema
+    stays the v1 ``OntologyDraft``. A missing or unusable ``aliases`` value
+    is an empty list: the rest of the draft is still checked.
+    """
+
+    aliases: list[str] = Field(default_factory=list)
+
+    @field_validator("aliases", mode="before")
+    @classmethod
+    def _alias_list(cls, value: object) -> list[object]:
+        if isinstance(value, list):
+            return [item for item in value if isinstance(item, str)]
+        return []
+
+
+class OntologyDraftWithAliases(OntologyDraft):
+    objects: list[DraftObjectWithAliases] = Field(default_factory=list)  # type: ignore[assignment]
+
+
 def enabled() -> bool:
     return os.environ.get(FLAG, "").strip() == "1"
+
+
+def model_aliases_enabled() -> bool:
+    """True only for the exact digit 1. Unset, ``true``, ``yes``, ``on`` and `` 1`` are off."""
+    return os.environ.get(ALIAS_FLAG) == "1"
 
 
 def hints_enabled() -> bool:
@@ -220,7 +267,7 @@ def draft_space_ontology(
         return out
     from dms_core.control_plane.onto_data import store_proposal
 
-    prompt_version = PROMPT_VERSION_HINTS if "link_candidates" in context else PROMPT_VERSION
+    prompt_version = _prompt_version(context)
     body = {
         "status": "proposed",
         "served": False,
@@ -401,6 +448,25 @@ def _part_context(context: Mapping[str, Any], keep: set[str]) -> dict[str, Any]:
     return out
 
 
+def _prompt_version(context: Mapping[str, Any]) -> str:
+    hints = "link_candidates" in context
+    aliases = model_aliases_enabled()
+    if hints and aliases:
+        return PROMPT_VERSION_HINTS_ALIASES
+    if aliases:
+        return PROMPT_VERSION_ALIASES
+    if hints:
+        return PROMPT_VERSION_HINTS
+    return PROMPT_VERSION
+
+
+def _draft_model() -> type[OntologyDraft]:
+    """Flag off keeps the v1 schema. Flag on asks the draft for ``aliases``."""
+    if model_aliases_enabled():
+        return OntologyDraftWithAliases
+    return OntologyDraft
+
+
 def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[OntologyDraft | None, str]:
     import json
 
@@ -411,6 +477,7 @@ def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[OntologyDraft |
     llm = client or get_llm_client()
     system = (
         SYSTEM_PROMPT
+        + (ALIASES_PROMPT if model_aliases_enabled() else "")
         + (HINTS_PROMPT if "link_candidates" in context else "")
         + (PART_PROMPT if "other_tables" in context else "")
     )
@@ -420,7 +487,7 @@ def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[OntologyDraft |
     ]
     try:
         with output_budget(DRAFT_MAX_TOKENS):
-            return llm.complete_structured(messages, OntologyDraft), ""
+            return llm.complete_structured(messages, _draft_model()), ""
     except AoLlmError as exc:
         return None, str(exc.code or "model_unavailable")
     except ValueError:
@@ -478,18 +545,44 @@ _LANDING_PREFIXES = ("main_", "public_")
 _ALIAS_CHARS = re.compile(r"[^a-z0-9]+")
 
 
-def _alias_names(table: str, label: str) -> list[str]:
-    """Names a question uses for ``table``: its label, bare stem, and singular."""
+def _bare_stem(table: str) -> str:
+    """Table name with a ``main_`` or ``public_`` landing prefix removed."""
     stem = table.rsplit(".", 1)[-1].lower()
     for prefix in _LANDING_PREFIXES:
         if stem.startswith(prefix) and len(stem) > len(prefix):
-            stem = stem[len(prefix) :]
-            break
-    out = [_ALIAS_CHARS.sub("_", label.lower()).strip("_"), stem]
-    if stem.endswith("ies") and len(stem) > 4:
-        out.append(stem[:-3] + "y")
-    elif stem.endswith("s") and not stem.endswith("ss") and len(stem) > 3:
-        out.append(stem[:-1])
+            return stem[len(prefix) :]
+    return stem
+
+
+def _clean_alias(raw: object) -> str:
+    """One token the draft wrote. No letters are dropped or rewritten."""
+    if not isinstance(raw, str):
+        return ""
+    name = raw.strip().casefold()
+    if not name or len(name) > 64 or any(ch.isspace() for ch in name) or "." in name:
+        return ""
+    return name
+
+
+def _alias_names(table: str, label: str, extra: Sequence[str] = ()) -> list[str]:
+    """Names a question uses for ``table``.
+
+    The landing-prefix strip is structural and always applied. The English
+    singular (``ies`` to ``y``, drop a final ``s``) runs only while
+    ``DMS_ONTO_MODEL_ALIASES`` is off. On, ``extra`` is the draft's aliases
+    and nothing here invents another spelling.
+    """
+    stem = _bare_stem(table)
+    label_name = _ALIAS_CHARS.sub("_", label.lower()).strip("_")
+    if model_aliases_enabled():
+        out = [label_name, stem]
+        out.extend(_clean_alias(name) for name in extra)
+    else:
+        out = [label_name, stem]
+        if stem.endswith("ies") and len(stem) > 4:
+            out.append(stem[:-3] + "y")
+        elif stem.endswith("s") and not stem.endswith("ss") and len(stem) > 3:
+            out.append(stem[:-1])
     seen: list[str] = []
     for name in out:
         if name and name not in seen and name != table.lower():
@@ -509,8 +602,12 @@ def _alias_items(
     """
     claims: dict[str, set[str]] = {}
     labels = {obj.table: obj.label for obj in draft.objects}
+    extras: dict[str, list[str]] = {}
+    if model_aliases_enabled():
+        for obj in draft.objects:
+            extras[obj.table] = list(getattr(obj, "aliases", ()) or ())
     for table in objects:
-        for name in _alias_names(table, labels.get(table, "")):
+        for name in _alias_names(table, labels.get(table, ""), extras.get(table, ())):
             claims.setdefault(name, set()).add(table)
     items: list[dict[str, Any]] = []
     dropped: list[dict[str, str]] = []

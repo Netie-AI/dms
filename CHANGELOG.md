@@ -16,6 +16,11 @@ Append-only. Never edited, only added to. Newest first.
 - Tests: `tests/test_askback_choices_01.py` (the pytest shard, no skip) and `apps/ui/src/components/studio/clarifyCards.test.tsx`.
 - A stored or offered SELECT is join-checked with the Space ontology, so a set operation, a CTE over a join, a LEFT JOIN filter, and a join with no declared link are not served. A choice is bound to the SSO principal, else the session, else the Space. A pick from another owner is the same 404 as an unknown id, and the plan is not consumed.
 - **Not measured.** Stub 52 was not re-run on the first commit. The 37-question armed pack was not re-run on this machine: OpenVault is not here. The recorded run this replaces, #638 at `6762eead`, was 3 correct, 6 WRONG, 28 ask-backs, and 13 of those 28 were the three gates above (8 CTE, 4 LEFT JOIN filter, 1 set operation). Not PASS.
+
+## 2026-12-02 - ONTO-ALIAS-MODEL-01: grain aliases come from the draft (`DMS_ONTO_MODEL_ALIASES`)
+
+- `DMS_ONTO_MODEL_ALIASES` defaults off and turns on only for the exact digit 1. On, grain aliases are the names in the ontology draft plus the `main_` / `public_` landing-prefix strip. Off, the English singular rule stays, including `status` -> `statu`.
+
 ## 2026-12-02 - SILENT-CAPS-01 answer side (F-TBD-69, F-TBD-70): a cut-off landing is never answered as whole, and as_of is the pull time (#770)
 
 - **Fixed.**
