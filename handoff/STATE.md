@@ -124,25 +124,28 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 14:02 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 14:59 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `c051e5ae` ci: split pytest into four shards by measured duration (CI-SHARD-BALANCE-01) (#803)
+main: `54effa63` feat(verify): the onboard arm writes the approved items into grade52.json (#804)
 
-open PRs: 13 (cap 60)
+open PRs: 16 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #802 | n | `5f2bd09b` | - | 1 ok, 8 running | fix(cortex_client): a Cortex refusal sent as 422 raises UnexpectedStatus (SUBMIT |
-| #801 | n | `750a7e3a` | - | 12 ok, 1 running | feat(askback): one surviving reading also offers "Neither" (F-TBD-81) |
-| #800 | n | `86df4518` | - | 1 ok, 8 running | fix(executor): a pack metric Insights ranked is not a non-demo Space's gap (F-TB |
-| #790 | n | `c43cff8a` | - | 3 ok, 6 running | fix(ov): five reasoning-role calls bind one output budget (F-TBD-89 callers) |
-| #786 | n | `74fa1255` | - | 14 ok, 3 running | feat(verify): armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces |
-| #783 | n | `8ed1ca05` | - | 3 ok, 6 running | fix(ask): the ask-back names "Insights returned no SQL", not no_declared_measure |
+| #810 | n | `85a0413c` | - | 0 ok, 7 running | fix(askback): the cards never stretch the ask past its deadline (F-TBD-81) |
+| #809 | y | `2c96e6a1` | - | 1 ok, 8 running | docs(changelog): lane D batch 2 for merged PRs #765 to #803; CHANGELOG lane rule |
+| #808 | y | `c61bdc4c` | - | 10 ok, 4 running | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
+| #807 | y | `4c127acc` | - | 11 ok, 3 running | SCALE-13: nightly scale gate at 1M rows (governed path) |
+| #806 | y | `f473b871` | - | 14 ok, 1 running | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
+| #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
+| #802 | n | `1f661308` | - | 3 ok, 6 running | fix(cortex_client): a Cortex refusal sent as 422 raises UnexpectedStatus (SUBMIT |
+| #800 | n | `68cc4dfe` | - | 2 ok, 7 running | fix(executor): a pack metric Insights ranked is not a non-demo Space's gap (F-TB |
+| #790 | n | `61ae9a0b` | - | 3 ok, 6 running | fix(ov): five reasoning-role calls bind one output budget (F-TBD-89 callers) |
+| #783 | n | `39a1fc59` | - | 7 ok, 7 running | fix(ask): the ask-back names "Insights returned no SQL", not no_declared_measure |
 | #772 | n | `45c38a5b` | - | 18 ok | fix(connect): the Postgres and MySQL landing verify TLS by default and name the  |
-| #770 | n | `bf6390a2` | - | 18 ok | fix(envelope): a cut-off landing is never answered as whole, and as_of is the pu |
-| #739 | n | `d2f17fae` | tier:fast | 14 ok | handoff: state refresh |
+| #739 | n | `0438e862` | tier:fast | 15 ok | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #690 | y | `012bb531` | tier:full | 12 ok | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
@@ -162,10 +165,11 @@ open PRs: 1 (cap 60)
 
 main: `e225c936` feat(proxy): name the output cap OpenVault wrote (OV-CAP-STAMP-01) (#212)
 
-open PRs: 2 (cap 60)
+open PRs: 3 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
+| #213 | y | `2bf99ea9` | - | 12 ok | fix(auth): /api/accounts and /api/cloud need the admin token (OV-209) |
 | #171 | y | `c5619981` | - | 3 ok, 1 FAIL | DRAFT (founder decision): superapp planner |
 | #99 | y | `cf2383ed` | tier:full | no checks | Fork OmniRoute and Openship into OpenVault as FreeRoute and FreeBuild (DR-0018) |
 
