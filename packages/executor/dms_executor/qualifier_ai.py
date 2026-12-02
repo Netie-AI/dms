@@ -30,6 +30,12 @@ QUALIFIER_AI_ENV = "DMS_QUALIFIER_AI"
 #: OV-ROLES-01: one of OpenVault's ROUTE_ROLES. ``sql_verify`` was refused with 422.
 ROLE_ALIAS = "reason"
 SCHEMA_NAME = "QualifierVerifyReply"
+#: JUDGE-TOKENS-01 (#647). The judge's output budget, named in the body. With
+#: none named, OpenVault reserves its default of 1024 output tokens. A reasoning
+#: model on the ``reason`` role spends most of that before the reply, and live
+#: F4/W1 came back ``finish_reason: length`` at 1,133 and 1,336 characters.
+#: OpenVault still lowers this to its own ceiling. Billing is by tokens used.
+JUDGE_MAX_TOKENS = 4096
 NOTE_KINDS = frozenset({"named_filter", "time_filter", "time_grain", "rank_window"})
 _PROBE_LIMIT = 5
 _FENCE = "```"
@@ -328,6 +334,7 @@ def request_body(
             },
         ],
         "schema": SCHEMA_NAME,
+        "max_tokens": JUDGE_MAX_TOKENS,
         "response_format": {
             "type": "json_schema",
             "json_schema": {

@@ -2472,6 +2472,9 @@ def attach_clarify_block(
             "reading_id": str(item.get("id") or ""),
             "label": str(item.get("text") or ""),
         }
+        if isinstance(item.get("kind"), str) and item["kind"]:
+            # ASKBACK-CARDS-01: an action card says what a pick does.
+            reading["kind"] = item["kind"]
         if isinstance(item.get("row_count"), int):
             reading["row_count"] = item["row_count"]
             rows = item.get("preview_rows")
