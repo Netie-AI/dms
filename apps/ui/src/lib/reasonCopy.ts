@@ -113,6 +113,8 @@ export const REASON_COPY: Record<string, string> = {
   rank_window_open_ended: "The ranking has no end, so no figure was given.",
   rank_window_unhandled_terms:
     "The ranking uses a term this Space cannot apply, so no figure was given.",
+  reading_lake_changed:
+    "The data behind that option changed since it was offered, so no figure was given. Ask again.",
   reading_missing: "That reading had no query to run, so no figure was given.",
   reading_rejected: "That reading did not pass the check, so no figure was given.",
   reconfirm_no: "You declined the suggested question, so no figure was given.",
