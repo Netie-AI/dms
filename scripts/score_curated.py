@@ -3144,7 +3144,10 @@ def load_serving_precheck(tables: tuple[str, ...]) -> dict[str, Any]:
         return parsed
     from dms_executor.warehouse_identity import explicit_engine_warehouse
 
-    explicit = explicit_engine_warehouse()
+    # F-TBD-121: the engine resolver reads CORTEX_WAREHOUSE_DB only; this scorer
+    # keeps the DMS_ORACLE_WAREHOUSE alias it has always read.
+    alias = (os.environ.get("DMS_ORACLE_WAREHOUSE") or "").strip()
+    explicit = explicit_engine_warehouse() or (Path(alias) if alias else None)
     if explicit is not None:
         return _snapshot_serving_file(explicit, tables)
     return _fixture_serving_precheck(tables)
