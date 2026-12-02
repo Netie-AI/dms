@@ -301,7 +301,7 @@ def test_flag_off_and_other_digits_do_not_call_the_model(
     from dms_executor.askback_choices import enabled, note_output_contract
 
     first = _abstain(_Q, reason="unverified_join:left_join_filter", text="I cannot certify that.")
-    for digit in ("0", "true", "yes", ""):
+    for digit in (" 1", "1 ", "true", "0", "yes", ""):
         monkeypatch.setenv("DMS_ASKBACK_CHOICES", digit)
         assert enabled() is False
         cortex = _Cortex(_model_choices())

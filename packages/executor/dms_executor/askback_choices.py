@@ -127,7 +127,7 @@ Reply = Callable[[dict[str, Any]], Any]
 
 def enabled() -> bool:
     """True only when ``DMS_ASKBACK_CHOICES`` is the digit 1."""
-    return os.environ.get(ENV, "0").strip() == "1"
+    return os.environ.get(ENV) == "1"
 
 
 def tool_schema() -> dict[str, Any]:

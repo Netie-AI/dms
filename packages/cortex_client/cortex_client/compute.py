@@ -1353,7 +1353,7 @@ def tie_projection_enabled() -> bool:
 
 def askback_choices_enabled() -> bool:
     """True only when ``DMS_ASKBACK_CHOICES`` is the digit 1."""
-    return os.environ.get(ASKBACK_CHOICES_ENV, "0").strip() == "1"
+    return os.environ.get(ASKBACK_CHOICES_ENV) == "1"
 
 
 def question_for_sql_writer(question: str) -> str:

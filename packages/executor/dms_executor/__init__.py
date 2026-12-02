@@ -2193,7 +2193,7 @@ class Executor:
                 dialect=self.dialect or SERVING_DIALECT,
                 reply=readings_reply(),
             )
-        if os.environ.get("DMS_ASKBACK_CHOICES", "0").strip() != "1":
+        if os.environ.get("DMS_ASKBACK_CHOICES") != "1":
             return out
         from dms_executor.askback_choices import attach_choices, choices_reply
         from dms_executor.demo_warehouse import SERVING_DIALECT

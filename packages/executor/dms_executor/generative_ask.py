@@ -2972,7 +2972,7 @@ def _run_extract_loop(
             return why
         # NL61. Flag off does not read the contract. A miss is a repair reason,
         # not a rewritten SELECT.
-        if os.environ.get("DMS_ASKBACK_CHOICES", "0").strip() == "1":
+        if os.environ.get("DMS_ASKBACK_CHOICES") == "1":
             from dms_executor.askback_choices import output_contract_reason
 
             contract = output_contract_reason(sql)
