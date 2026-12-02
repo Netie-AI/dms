@@ -124,20 +124,18 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-03 06:05 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-03 07:02 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `9435781f` fix(executor): the demo-pack door re-checks rule 16 and clause 1 before it stamps L1 (F-TBD-118) (#9
+main: `fdb7ca8b` fix(executor): a filter that selects some spellings of a stored value asks back (F-TBD-116 VALUE-VAR
 
-open PRs: 55 (cap 60)
+open PRs: 53 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #906 | y | `5b642812` | - | 14 ok, 4 running | fix(deploy): DMS does not start without the serving file Cortex runs on (F-TBD-1 |
-| #905 | y | `e98f5c68` | - | 14 ok, 4 running | fix(executor): the contract door rechecks the file Cortex ran on, and fails clos |
-| #902 | y | `67043241` | - | 4 ok | fix(executor): a filter that selects some spellings of a stored value asks back  |
-| #901 | n | `aaa49526` | - | 16 ok, 2 running | fix(executor): clause 1 probes each list member and each condition under OR, CAS |
+| #907 | y | `9ef08b39` | - | 19 ok | fix(deploy): the engine-lake preflight checks Cortex's file and the flag (F-TBD- |
+| #905 | y | `2ce590df` | - | 17 ok, 2 FAIL | fix(executor): the contract door rechecks the file Cortex ran on, and fails clos |
 | #898 | y | `63cc15db` | - | 19 ok | docs(parking): F-TBD-119 JOIN-KEY-VARIANT-01 and general value synonyms |
 | #890 | y | `0c7eb99c` | - | 19 ok | feat(executor): the floor measures a join's keys on a Space with no declared lin |
 | #889 | n | `424aae62` | - | 19 ok | Add the AI work-replication proposal and research notes |
@@ -185,7 +183,7 @@ open PRs: 55 (cap 60)
 | #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
 | #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #739 | n | `da2e1a3d` | tier:fast | 19 ok | handoff: state refresh |
+| #739 | n | `c87e7e67` | tier:fast | 19 ok | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
