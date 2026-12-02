@@ -44,6 +44,13 @@ _REPHRASE_CAP = 2
 _EMPTY = frozenset({"", "none", "null", "n/a", "no"})
 _READINGS_LEAD = "Which reading should I run?"
 _ACTIONS_LEAD = "Pick one of these to try next."
+#: Said first on every card offered after an ungranted read. It names no table:
+#: the asked-for table is not shown, and no granted one stands in for it.
+_UNGRANTED_LEAD = (
+    "Part of this question needs a table this Space is not granted, "
+    "so I cannot answer it as asked. "
+    "Each option below answers a narrower question from the tables this Space can see."
+)
 
 Reply = Callable[[str], Any]
 
@@ -115,6 +122,20 @@ def _closed(env: dict[str, Any], question: str) -> bool:
     return False
 
 
+def _ungranted(env: dict[str, Any]) -> bool:
+    """The refusal was a read of a table this Space is not granted."""
+    from dms_executor.grant_struct import customer_grant_reason
+    from dms_executor.reconfirm import _refusal_codes
+
+    for code in _refusal_codes(env):
+        raw = code.strip().casefold()
+        if raw.startswith("validate:"):
+            raw = raw[len("validate:") :]
+        if customer_grant_reason(raw) in _CARDABLE_DIRECT:
+            return True
+    return False
+
+
 def _needs_cards(env: dict[str, Any], question: str) -> bool:
     from dms_executor.reconfirm import _unchecked
     from dms_executor.reply_hygiene import transport_code
@@ -172,12 +193,19 @@ def _carded(
     from dms_executor.envelope import assert_envelope_valid
 
     turn = SimpleNamespace(warehouse=warehouse, grantable=grantable, dialect=dialect or "")
+    ungranted = _ungranted(env)
     items: list[dict[str, str]] = []
     if callable(reply) and grantable:
         try:
-            items = _items(reply(_prompt(question, schema_block(turn), _hint(env))))
+            prompt = _prompt(question, schema_block(turn), _hint(env), ungranted=ungranted)
+            items = _items(reply(prompt))
         except Exception:
             items = []
+    if ungranted:
+        # A granted table never stands in for the asked one: a reading that only
+        # repeats the question would read as its answer.
+        asked = " ".join(question.split()).rstrip("?").casefold()
+        items = [i for i in items if i["text"].rstrip("?").casefold() != asked]
     # Rule 12: a reading whose probe matched nothing is not offered as a run.
     # Its wording can still be a rephrase card below.
     runnable = [
@@ -201,6 +229,8 @@ def _carded(
         )
         kind = "readings"
         lead = f"{_READINGS_LEAD} " + " | ".join(texts)
+        if ungranted:
+            lead = f"{_UNGRANTED_LEAD} {lead}"
     else:
         actions = _actions(question, items, block, grantable, dialect)
         if not actions:
@@ -215,10 +245,19 @@ def _carded(
         out["assumptions"] = [*assumptions, "askback_cards:actions"]
         kind = "actions"
         lead = " ".join(
-            part for part in (str(env.get("text") or "").strip(), _ACTIONS_LEAD) if part
+            part
+            for part in (
+                str(env.get("text") or "").strip(),
+                _UNGRANTED_LEAD if ungranted else "",
+                _ACTIONS_LEAD,
+            )
+            if part
         )
     out["askback_cards"] = kind
-    for text in (lead, _READINGS_LEAD if kind == "readings" else _ACTIONS_LEAD):
+    short = _READINGS_LEAD if kind == "readings" else _ACTIONS_LEAD
+    if ungranted:
+        short = f"{_UNGRANTED_LEAD} {short}"
+    for text in (lead, short):
         out["text"] = text
         try:
             assert_envelope_valid(out)
@@ -254,7 +293,7 @@ def _hint(env: dict[str, Any]) -> str:
     return "\n".join(parts)[:1200]
 
 
-def _prompt(question: str, schema: str, hint: str) -> str:
+def _prompt(question: str, schema: str, hint: str, *, ungranted: bool = False) -> str:
     lines = [
         "Reply with a JSON object and nothing else. "
         "The key readings is an array of up to 3 items. "
@@ -266,6 +305,12 @@ def _prompt(question: str, schema: str, hint: str) -> str:
         lines.append(
             "An earlier reply to this question said the following. "
             "If it names readings, write one item for each.\n" + hint
+        )
+    if ungranted:
+        lines.append(
+            "Part of this question needs a table that is not in the granted schema. "
+            "Write each text as the narrower question its SQL answers, naming what it measures. "
+            "Do not repeat the question."
         )
     lines.append(f"Granted schema:\n{schema}")
     lines.append(f"Question:\n{question}")

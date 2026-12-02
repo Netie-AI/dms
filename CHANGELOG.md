@@ -2,6 +2,21 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - SUBMIT-STATUS-01: a refused submit says which refusal it was (#647 AI-FLOOR-01)
+
+- **Fixed.** In A2's FDE arm (c) at 18d15fc1, 9 answers passed every DMS check and then abstained as a bare `submit_failed`. Cortex's journal showed 9 HTTP 403s on `POST /v1/contract/submit`, and its body names the cause. Cortex maps `sql_gate_abstain` and every other unlisted status to 403.
+- What dropped the cause:
+  - the generated client raises `UnexpectedStatus(status_code, content)`;
+  - `classify_submit_error` matched only known words in its text, so it said `submit_failed`;
+  - `generative_ask` dropped the exception.
+- Now:
+  - `classify_submit_error` reads the body's `{"detail": {"code", "message"}}` and keeps the code and HTTP status. `SubmitError` gains `status`.
+  - The abstain keeps `GEN-01: submit_failed` and adds the assumption `submit_status: HTTP 403, sql_gate_abstain`. The pipeline-failure ticket reason carries the same line.
+  - A side effect: `manifest_expired` sent over HTTP now reaches the existing one-time re-mint, and `path_not_allowed` reaches the security-event log. Both were text matches that never saw the body.
+- Tests: `tests/test_submit_status_01.py`.
+  - Envelope via `POST /v1/chat/ask` with a Cortex that refuses the SQL submit with the generated client's real `UnexpectedStatus(403, ...)`. Nothing executes, the abstain reason is unchanged, and the status note is present.
+  - Classifier cases: a Cortex code in the body, a listed code in the body, a non-JSON body, and plain errors.
+
 ## 2026-12-02 - DEMO-JOIN-RULE-01: rule 16 runs on the demo Spaces and on the judge's fixed SQL, and reads two derived-table shapes (F-TBD-74, #520)
 
 - **Bug.** On the Ops and Finance demo Spaces no join rule ran: `space_onto` was None there and `no_ontology_join_reason` returned None for a demo Space. "What is the total warehouse capacity?" with `SUM(l.capacity_kg) FROM locations l JOIN inventory i` served 630,000 at `L2_VALIDATED`; the truth is 450,000. The derived-table and CTE forms served 630,000 too.
@@ -14,6 +29,14 @@ Append-only. Never edited, only added to. Newest first.
 - **Tests (local, Windows).** `tests/test_rewrite_check_01.py`, 3 passed: a fan-out fix on a no-ontology file Space (400 for a true 250) and on the Ops demo Space (630,000 for 450,000) abstains, the figure absent and the fix never run; a one-table fix still runs and serves 250. With `rewritten_sql_reason` stubbed to None both fan-out cases serve at `L2_VALIDATED`. `tests/test_demo_join_rule_01.py`, 16 passed, through `POST /v1/chat/ask` with `assert_envelope_valid`: fan-out joins (flat, derived, CTE) abstain on both demo Spaces with the wrong total absent; a one-table total and a child-to-parent join still serve; the Cortex top-3 compile serves with its rows; a key-grouped dimension serves correct rows on a lake where one SKU has two lots; five twins abstain and their SQL never runs. The 35 red-team join cases keep their verdicts; `test_onto_derive_01` round 2 passes, and its key-grouped district count now passes rule 16 (a filter inside it still refuses). ruff clean; mypy clean on the two modules.
 - **CI follow-up (143 failures on db85ecd3).** On a demo Space the rule ran before the named gates, so `statement_not_allowed`, `hostile_sql:`, `sql_relation_not_granted` and `validate:ungranted` came back as `unverified_join:` reasons. `_demo_join_subject` now hands those shapes back to their gates: a non-query, several statements, a read of a relation the Space does not grant, a qualified name, a table function or a `LATERAL` table macro. A one-table read is also handed back, since it can fan nothing out, which fixes `WITH c AS (TABLE locations)` being refused as `scope`. Cortex's `warehouse_<table>` alias of a granted demo table is read as that table, as the grant gate reads it. `relation_columns` opens the serving cursor: its write lease failed while an ask held a read, and a Finance gold answer abstained as `check_unavailable`.
 - **Pins moved, by name.** Red-team A-013, A-021 and A-025 (fan-out) and D-005 (NOT IN over an unlinked table) XPASSed strict and lose their markers. The #451 fan-out residue on the Finance demo Space is now empty (it was five). Offline 52, generative: `cq_low_stock_wh_a` and `ops_low_stock_wh_a` were WRONG at `L2_VALIDATED` (two rows for one, a join duplicate) and now abstain; 0/26/11/15/0 became 0/26/13/13/0. With `demo_join_reason` stubbed to None, the old counts come back exactly. grant_struct_02's self-join, correlated EXISTS and self-UNION fixtures now pass the grant gate and meet the join rule, and are asserted that way.
+
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: cards after an ungranted read say the table is not granted (F-TBD-81)
+
+- **Fixed.** When the model's SQL read a table this Space is not granted (`validate:ungranted`, `sql_relation_not_granted`), `DMS_ASKBACK_CARDS=1` still offered cards. With `DMS_GRANT_ASKBACK` off that is acceptable only if the card text says the asked-for table is not granted. It did not. The readings lead was "Which reading should I run? ..." with the refusal sentence dropped, and the action lead kept only the generic "I cannot certify ..." sentence.
+- Every card offered after an ungranted read now leads with one fixed sentence: the question needs a table this Space is not granted, so it cannot be answered as asked, and each option answers a narrower question from the tables the Space can see. It names no table. It is on both the readings and the action cards, including the short fallback lead.
+- On that path a reading whose text only repeats the question is dropped, so a granted table is never offered under the asked question's wording. The readings prompt asks the model for the narrower question each SQL answers.
+- Other refusals (an unspecified judge, an either/or Yes) keep their text unchanged.
+- Tests: `tests/test_askback_cards_01.py`, now 17. On `POST /v1/chat/ask` they assert the exact card text for both card kinds after an ungranted read, and that an echo reading is not a card. `assert_envelope_valid` holds, with no rows or values.
 
 ## 2026-12-02 - SPACE-COLUMNS-01: a Space's Insights body names its columns (#647 AI-FLOOR-01)
 

@@ -1096,14 +1096,17 @@ def replay_join_reason(
     ``load_verified_ontology``, and ``space_ontology.unverified_join_reason``
     decides. No ontology is zero verified links: one table passes, a join
     refuses ``unverified_join:no_ontology``. A demo Space with no data ontology
-    is not gated, as on the generate door (F2). A store or lake that cannot be
-    read proves no join: ``unverified_join:check_unavailable``.
+    runs ``demo_join_reason`` over the demo links, as the generate door does
+    (DEMO-JOIN-RULE-01): a fan-out join refuses, a declared link serves. A
+    store or lake that cannot be read proves no join:
+    ``unverified_join:check_unavailable``.
     """
     from dms_core.control_plane.onto_data import use_ask_space
 
     from dms_executor.demo_grants import is_demo_space
     from dms_executor.generative_ask import (
         cached_verify_violations,
+        demo_join_reason,
         join_check_unavailable,
         load_verified_ontology,
     )
@@ -1134,7 +1137,7 @@ def replay_join_reason(
         onto = data_onto if data_onto is not None else space_onto
         if onto is None:
             if is_demo_space(space_id):
-                return None
+                return demo_join_reason(sql_text, warehouse=lake, grantable=allowed)
             empty = Ontology()
             cols = relation_columns(empty, lake, allowed)
             refused = unverified_join_reason(sql_text, empty, [], columns_of=cols)

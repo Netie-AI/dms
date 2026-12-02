@@ -2904,7 +2904,7 @@ class Executor:
                 "manifest_rejected",
             }:
                 logger.error("security_event submit code=%s", err.code)
-            raise SubmitError(err.code, err.detail) from exc
+            raise SubmitError(err.code, err.detail, err.status) from exc
         else:
             from dms_executor.verified_queries import rows_from_submit_result
 
