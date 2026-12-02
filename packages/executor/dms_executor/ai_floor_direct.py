@@ -389,6 +389,14 @@ def _prompt(
         for i, a in enumerate(failed, 1):
             user.append(f"-- attempt {i} SQL:\n{a.get('sql') or '(no SQL in the reply)'}")
             user.append(f"-- database / checker error: {a.get('error')}")
+        if any(str(a.get("error") or "").startswith("ungranted") for a in failed):
+            # N3 (F-TBD-104): a table outside the grant gets one retry, and
+            # the writer is told it may decline rather than substitute.
+            user.append(
+                "-- that table is not granted to this Space. Use only the tables in "
+                "DATABASE above. If the question needs data that is not in them, "
+                "reply CANNOT: <reason>."
+            )
     ran = [a for a in attempts if a.get("result_preview")]
     if ran:
         user.append("")
@@ -669,7 +677,12 @@ def floor_compute(
             )
             raise OvBusy(retry_after_s=busy.get("retry_after_s"))
         if out.get("stopped") or not out.get("sql"):
-            return {"error": reason or "no accepted SQL", "served_model": model}
+            refused = next((str(a.get("sql") or "") for a in reversed(fresh) if a.get("sql")), "")
+            failed: dict[str, Any] = {"error": reason or "no accepted SQL", "served_model": model}
+            if refused:
+                # The floor keeps a refused statement on its receipt (N3).
+                failed["refused_sql"] = refused
+            return failed
         return {"query_sql": out["sql"], "served_model": model, "ai_floor_direct": True}
 
     compute.kept = kept  # type: ignore[attr-defined]
