@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - STUDIO-UI-01: collapsed rail uses icons and names, not letters
+
+- The collapsed left rail shows one original stroke glyph per destination, with the label as `aria-label` and as a tooltip. Expanded rail copy is unchanged.
+- Collapsed targets are 40x40. Phone drawer names stay 44px tall.
+- Tests: `apps/ui/src/components/LeftNav.test.ts`, `apps/ui/e2e/nav-rail.spec.ts`. Screenshots not committed. Not PASS.
+
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 
 ## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices

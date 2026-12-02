@@ -9,7 +9,7 @@ import { useModalFocus } from "@/lib/useModalFocus";
 import { isLgNow, useIsLg } from "@/lib/viewport";
 import type { AppRole, NavId } from "@/lib/types";
 
-export type NavItem = { id: NavId; label: string; to: string; short: string; hint: string };
+export type NavItem = { id: NavId; label: string; to: string; hint: string };
 
 /**
  * Grouped by the question the user is holding, not by the module that serves it.
@@ -19,31 +19,28 @@ export type NavItem = { id: NavId; label: string; to: string; short: string; hin
 export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: "Ask",
-    items: [{ id: "chat", label: "Chat", to: "/", short: "C", hint: "Ask about your data" }],
+    items: [{ id: "chat", label: "Chat", to: "/", hint: "Ask about your data" }],
   },
   {
     title: "Data",
     items: [
-      { id: "spaces", label: "Spaces", to: "/spaces", short: "Sp", hint: "What a question can see" },
+      { id: "spaces", label: "Spaces", to: "/spaces", hint: "What a question can see" },
       {
         id: "library",
         label: "Library",
         to: "/library",
-        short: "L",
         hint: "Every source and where it lives",
       },
       {
         id: "studio",
         label: "Studio",
         to: "/studio",
-        short: "St",
         hint: "Ingest, promote, quarantine",
       },
       {
         id: "ontology",
         label: "Ontology",
         to: "/ontology",
-        short: "O",
         hint: "Objects, links, actions, metrics",
       },
     ],
@@ -55,33 +52,61 @@ export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
         id: "amend",
         label: "Amend",
         to: "/amend",
-        short: "Am",
         hint: "Propose and confirm a change",
       },
       {
         id: "audit",
         label: "Audit",
         to: "/audit",
-        short: "Au",
         hint: "Ledger and chain verification",
       },
-      { id: "trust", label: "Trust", to: "/trust", short: "T", hint: "Evidence behind the badges" },
+      { id: "trust", label: "Trust", to: "/trust", hint: "Evidence behind the badges" },
     ],
   },
   {
     title: "Operate",
     items: [
-      { id: "runs", label: "Runs", to: "/runs", short: "R", hint: "Ingest and query progress" },
+      { id: "runs", label: "Runs", to: "/runs", hint: "Ingest and query progress" },
       {
         id: "admin",
         label: "Admin",
         to: "/admin",
-        short: "Ad",
         hint: "People, access, compute pools",
       },
     ],
   },
 ];
+
+const GLYPH: Record<NavId, { d: string }> = {
+  chat: { d: "M5 6h14v9H8l-3 3V6z" },
+  spaces: { d: "M6 8h8v8H6z M10 5h8v8" },
+  library: { d: "M6 5v14 M10 5v14 M14 5v14 M18 7v10" },
+  studio: { d: "M8 5l10 7-10 7V5z" },
+  ontology: { d: "M12 5v5 M8 16h8 M12 10l-4 6 M12 10l4 6" },
+  amend: { d: "M6 18h12 M8 14l9-9 3 3-9 9H8v-3z" },
+  audit: { d: "M7 4h10v16H7z M10 12l2 2 4-4" },
+  trust: { d: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z" },
+  runs: { d: "M5 7h14 M5 12h10 M5 17h7" },
+  admin: { d: "M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8z M12 3v3 M12 18v3 M4.5 7.5l2.5 1.5 M17 15l2.5 1.5 M4.5 16.5L7 15 M17 9l2.5-1.5" },
+};
+
+/** Original stroke glyph. One path per destination, no third-party icon pack. */
+export function NavGlyph({ id }: { id: NavId }) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 24 24"
+      className="h-5 w-5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d={GLYPH[id].d} />
+    </svg>
+  );
+}
 
 export const ADMIN_ONLY: NavId[] = ["admin"];
 const ROLES: AppRole[] = ["viewer", "steward", "admin"];
@@ -141,7 +166,7 @@ export function LeftNav() {
         id="primary-nav"
         aria-label="Primary"
         data-testid="left-nav"
-        className="flex w-12 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-[var(--color-line)] bg-[var(--color-panel)] py-3 max-lg:hidden"
+        className="flex w-14 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-[var(--color-line)] bg-[var(--color-panel)] py-3 max-lg:hidden"
       >
         {visible.map((group, gi) => (
           <div key={group.title} className="flex w-full flex-col items-center gap-1">
@@ -151,16 +176,17 @@ export function LeftNav() {
                 key={item.id}
                 to={item.to}
                 end={item.to === "/"}
-                title={`${item.label} — ${item.hint}`}
+                aria-label={item.label}
+                title={`${item.label}: ${item.hint}`}
                 className={({ isActive }) =>
-                  `flex h-8 w-8 items-center justify-center text-[11px] font-semibold tracking-wide ${
+                  `flex h-10 w-10 items-center justify-center ${
                     isActive
                       ? "bg-[var(--color-accent-soft)] text-[var(--color-accent)]"
                       : "text-[var(--color-ink-muted)] hover:bg-[var(--color-paper-2)]"
                   }`
                 }
               >
-                {item.short}
+                <NavGlyph id={item.id} />
               </NavLink>
             ))}
           </div>
