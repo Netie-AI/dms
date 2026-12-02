@@ -67,6 +67,8 @@ class _Cortex:
         self.fail = fail
         self.prompts: list[str] = []
         self.calls: list[dict[str, Any]] = []
+        #: The ask deadline the stubbed ``_answer_ask`` noted, when one was.
+        self.ask_deadline: float | None = None
 
     def compute_insights(self, question: str, **kwargs: Any) -> dict[str, Any] | None:
         return None
@@ -133,7 +135,8 @@ def _client(
             # live_ask names the ask deadline on the route's clock.
             from cortex_client.ask_clock import note_deadline
 
-            note_deadline(time.monotonic() + deadline_s)
+            cortex.ask_deadline = time.monotonic() + deadline_s
+            note_deadline(cortex.ask_deadline)
         return dict(first)
 
     monkeypatch.setattr(chat, "_answer_ask", _answer)
@@ -696,7 +699,6 @@ def test_with_time_left_the_readings_call_fits_inside_the_ask_deadline(
     from dms_executor.envelope import assert_envelope_valid
 
     client, cortex = _w1(tmp_path, monkeypatch, deadline_s=20.0)
-    started = time.monotonic()
     env = _ask(client, _W1)
     assert_envelope_valid(env)
     assert env["askback_cards"] == "readings"
@@ -709,9 +711,11 @@ def test_with_time_left_the_readings_call_fits_inside_the_ask_deadline(
     queue_s = call["deadline"] - call["at"]
     assert queue_s >= 0.9, "OpenVault keeps a queue wait"
     assert 3.0 <= call["upstream_s"] < 20.0
-    # Queue wait plus model time end before the ask deadline, with the
-    # delivery margin to spare.
-    assert call["at"] + queue_s + call["upstream_s"] <= started + 20.0 - 1.0 + 0.05
+    # Queue wait plus model time end before the ask deadline the route noted,
+    # with the delivery margin to spare. Bound on that deadline, not on a clock
+    # read before the request: under load the route takes a while to note it.
+    assert cortex.ask_deadline is not None
+    assert call["at"] + queue_s + call["upstream_s"] <= cortex.ask_deadline - 1.0 + 1e-6
 
 
 def test_a_long_deadline_keeps_the_judge_upstream_cap(
