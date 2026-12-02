@@ -714,9 +714,21 @@ def test_verify_reruns_inspect_and_accuracy_and_compares_the_new_count(
             return self._body
 
     monkeypatch.setattr(httpx, "get", lambda url, **_k: _Resp(health))
-    monkeypatch.setattr(
-        httpx, "post", lambda url, **_k: _Resp({"badge": "L2_VALIDATED", "rows": [[3]]})
+    from dms_executor.envelope import build_answer_envelope
+
+    # K5 grades the rendered envelope (assert_envelope_valid), so the fake DMS
+    # returns one the product builder made: one row, value 3, cited.
+    served = build_answer_envelope(
+        answer_id="a1",
+        text="Found 1 row(s).",
+        badge="L2_VALIDATED",
+        sql_used="SELECT 1",
+        audit_id="aud1",
+        rows=[{"c0": 3}],
+        values=[{"label": "c0", "value": 3}],
+        as_of="2026-12-01T00:00:00Z",
     )
+    monkeypatch.setattr(httpx, "post", lambda url, **_k: _Resp(served))
     upgrade_main = upgrade.main
     monkeypatch.setenv("DMS_FDE_KIT", "1")
     monkeypatch.setenv("DMS_API_BASE", "http://dms.test")
