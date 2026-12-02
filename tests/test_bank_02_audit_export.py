@@ -1852,7 +1852,13 @@ def test_when_cortex_does_report_a_count_the_count_rules_apply(
 
 
 def test_an_adversarial_question_does_not_stall_the_ask() -> None:
+    """STALL-BOUND-01 (F-TBD-97): each question is timed against a plain question of the same
+    length on the same stack, in the same loop, so a slow runner is not read as a stall. The
+    scrub on b426b53 still fails: 1 s at 33 backslashes against a control of a few ms breaks
+    the ratio, and 7.8 s at 44 breaks the backstop."""
     client, _app = _stub_stack(_envelope())
+    # warm the stack so the first request's imports and lazy setup are not counted
+    assert _ask(client, "How many units?").status_code == 200
     adversarial = [
         'password="' + chr(92) * 33,  # about 1 s of scrub on b426b53, x2.7 per two more
         'password="' + chr(92) * 44,  # 7.8 s on b426b53
@@ -1863,10 +1869,16 @@ def test_an_adversarial_question_does_not_stall_the_ask() -> None:
     ]
     for q in adversarial:
         t0 = time.perf_counter()
+        assert _ask(client, _rep("How many units? ", len(q))).status_code == 200
+        control = time.perf_counter() - t0
+        t0 = time.perf_counter()
         r = _ask(client, q)
         took = time.perf_counter() - t0
         assert r.status_code == 200
-        assert took < 1.0, f"a {len(q)}-char question took {took:.1f}s"
+        assert took < 3.0, f"a {len(q)}-char question took {took:.1f}s"
+        assert took <= 3 * control + 0.5, (
+            f"a {len(q)}-char question took {took:.2f}s, its control {control:.2f}s"
+        )
     benign = time.perf_counter()
     assert _ask(client, "How many units?").status_code == 200
     assert time.perf_counter() - benign < 2.0
@@ -2374,13 +2386,44 @@ def test_exporting_many_rows_of_the_worst_input_stays_cheap() -> None:
     assert _timed(to_jsonl, rows, meta) < 2.0
 
 
+def _ask_beside(slow_client: TestClient, benign_client: TestClient, q: str) -> tuple[float, float]:
+    """Run ``q`` on ``slow_client`` in a thread while ``benign_client`` asks on this one.
+
+    Returns how long ``q`` took and the longest any benign ask waited (the time of ``q`` when
+    it finished before a benign ask completed)."""
+    done: dict[str, float] = {}
+
+    def run_slow() -> None:
+        t0 = time.perf_counter()
+        assert _ask(slow_client, q).status_code == 200
+        done["slow"] = time.perf_counter() - t0
+
+    worker = threading.Thread(target=run_slow)
+    worker.start()
+    waits = []
+    while worker.is_alive():
+        t0 = time.perf_counter()
+        assert _ask(benign_client, "How many units?").status_code == 200
+        waits.append(time.perf_counter() - t0)
+    worker.join()
+    return done["slow"], max(waits or [done["slow"]])
+
+
 def test_an_adversarial_ask_neither_stalls_the_ask_nor_the_asks_beside_it() -> None:
     """End to end through POST /v1/chat/ask: the question and the executed SQL are the worst
-    input, and a benign ask on another thread must not wait behind it."""
+    input, and a benign ask on another thread must not wait behind it.
+
+    STALL-BOUND-01 (F-TBD-97): both asks share one interpreter, so a benign ask waits about as
+    long as the adversarial ask's CPU time, and an absolute bound measured the runner. Each
+    family is timed against a control of the same length, on the same stack, in the same loop:
+    a super-linear scrub breaks the ratio on any machine. The absolute backstop stays, and the
+    linearity test above still catches a slowdown the ratio would miss."""
     benign_client, _a = _stub_stack(_envelope())
     # warm both stacks so the first request's imports are not counted
     assert _ask(benign_client, "How many units?").status_code == 200
 
+    control_question = _rep("How many units are in stock? ", 12_000)
+    control_sql = "SELECT '" + _rep("plain words here ", 52_000) + "' FROM inventory"
     for family, make in (
         ("a.", lambda n: _rep("a.", n)),
         ("a.@b.!", lambda n: _rep("a.@b.!", n)),
@@ -2393,31 +2436,27 @@ def test_an_adversarial_ask_neither_stalls_the_ask_nor_the_asks_beside_it() -> N
         question, sql = make(12_000), "SELECT '" + make(52_000) + "' FROM inventory"
         app = create_app()
         app.state.cortex = LedgerCortex()
-        app.state.ask_service = TracedAsk(sql)
         slow_client = TestClient(app)
-        done: dict[str, float] = {}
+        app.state.ask_service = TracedAsk("SELECT 1 FROM inventory")
+        assert _ask(slow_client, "How many units?").status_code == 200
 
-        def run_slow(
-            client: TestClient = slow_client, q: str = question, done: dict[str, float] = done
-        ) -> None:
-            t0 = time.perf_counter()
-            assert _ask(client, q).status_code == 200
-            done["slow"] = time.perf_counter() - t0
+        app.state.ask_service = TracedAsk(control_sql)
+        control, control_wait = _ask_beside(slow_client, benign_client, control_question)
+        app.state.ask_service = TracedAsk(sql)
+        slow, wait = _ask_beside(slow_client, benign_client, question)
 
-        worker = threading.Thread(target=run_slow)
-        worker.start()
-        waits = []
-        while worker.is_alive():
-            t0 = time.perf_counter()
-            assert _ask(benign_client, "How many units?").status_code == 200
-            waits.append(time.perf_counter() - t0)
-        worker.join()
-
-        # about 0.1 to 0.25 s and 0.07 to 0.22 s here; the parent took 29 s and stalled everything
-        assert done["slow"] < 2.0, f"{family}: the adversarial ask took {done['slow']:.2f}s"
-        assert max(waits or [0.0]) < 1.0, f"{family}: a benign ask waited {max(waits):.2f}s"
-        row = _csv_rows(_export(slow_client).text)[0]
-        assert row["executed_sql"] and row["question"]
+        # the parent took 29 s and stalled everything; b426b53 took 7.8 s or never returned
+        assert slow < 3.0, f"{family}: the adversarial ask took {slow:.2f}s"
+        assert slow <= 3 * control + 0.5, (
+            f"{family}: the adversarial ask took {slow:.2f}s, its control {control:.2f}s"
+        )
+        assert wait <= 3 * control_wait + 0.5, (
+            f"{family}: a benign ask waited {wait:.2f}s, beside the control {control_wait:.2f}s"
+        )
+        rows = _csv_rows(_export(slow_client).text)
+        assert len(rows) == 3, f"{family}: {len(rows)} audit rows"
+        for row in rows:
+            assert row["executed_sql"] and row["question"]
 
 
 # --- M1: an address whose local part holds a character outside the masker's class ----------------

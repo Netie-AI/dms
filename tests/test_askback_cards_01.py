@@ -47,6 +47,13 @@ def _db(tmp_path: Path) -> Path:
     con.execute("INSERT INTO sales VALUES ('kettle', 90.0, 1), ('mug', 10.0, 3), ('mug', 10.0, 4)")
     con.execute("CREATE TABLE shipments (ref VARCHAR, due DATE, delivered DATE)")
     con.execute("INSERT INTO shipments VALUES ('s1', '2026-01-01', '2026-01-03')")
+    # Not a demo-lake name: the serving connection would read that table instead.
+    con.execute("CREATE TABLE consignments (ref VARCHAR, due DATE, delivered DATE)")
+    con.execute(
+        "INSERT INTO consignments VALUES "
+        "('c1', '2026-01-01', '2026-01-03'), ('c2', '2026-01-01', NULL), "
+        "('c3', '2026-01-05', '2026-01-04')"
+    )
     con.close()
     return path
 
@@ -329,17 +336,23 @@ def test_an_ungranted_reading_is_not_a_card(
     assert env["text"] == "Which reading should I run? Products ranked by sales value"
 
 
-def _judge(question: str, *, suggested: str) -> dict[str, Any]:
+def _judge(
+    question: str,
+    *,
+    suggested: str,
+    requirement: str = "Confirm whether this SQL answers the question",
+    code: str = "unspecified",
+) -> dict[str, Any]:
     from dms_executor.qualifier_ai import _reconfirm
 
     return _reconfirm(
         question,
-        requirement="Confirm whether this SQL answers the question",
+        requirement=requirement,
         suggested=suggested,
         space_id=None,
         session_id=None,
         notes=[],
-        code="unspecified",
+        code=code,
     )
 
 
@@ -368,17 +381,138 @@ def test_a_judge_echo_of_the_question_becomes_reading_cards(
     assert set(_PENDING) <= before, "the Yes the card replaced is spent"
 
 
-def test_a_judge_that_names_another_question_keeps_its_yes(
+_W1 = "How many shipments are currently delayed?"
+_EITHER = (
+    "Should 'delayed' mean only shipments delivered after their due date, "
+    "or also any shipment still undelivered past its due date?"
+)
+_LATE_DELIVERED = "SELECT COUNT(*) AS delayed FROM consignments WHERE delivered > due"
+_PAST_DUE = (
+    "SELECT COUNT(*) AS delayed FROM consignments "
+    "WHERE delivered > due OR (delivered IS NULL AND due < DATE '2026-12-02')"
+)
+
+
+def test_an_either_or_judge_question_becomes_two_reading_cards(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    named = "Which products have the highest total sales value?"
+    """Live W1 at 331901f7: qualifier_ai:unsure, its Yes named an either/or question."""
+    from dms_executor.envelope import assert_envelope_valid
+    from dms_executor.reconfirm import _PENDING
+
+    first = _judge(
+        _W1,
+        suggested=_EITHER,
+        requirement="Definition of 'delayed': delivered late, or past due and not delivered",
+        code="qualifier_ai:unsure",
+    )
+    assert first["reconfirm"]["suggested_question"] == _EITHER
+    before = set(_PENDING)
+    cortex = _Cortex(
+        [
+            {"text": "Shipments delivered after their due date", "sql": _LATE_DELIVERED},
+            {"text": "Shipments late or still undelivered past due", "sql": _PAST_DUE},
+        ]
+    )
+    client = _client(
+        _db(tmp_path), monkeypatch, first=first, cortex=cortex, grants=("sales", "consignments")
+    )
+    env = _ask(client, _W1)
+    assert_envelope_valid(env)
+    assert env["askback_cards"] == "readings"
+    assert "reconfirm" not in env, "no Yes/No beside the cards"
+    assert set(_PENDING) <= before, "the Yes the cards replaced is spent"
+    assert _labels(env) == [
+        "Shipments delivered after their due date",
+        "Shipments late or still undelivered past due",
+    ]
+    assert [item["preview_rows"] for item in env["clarify"]["readings"]] == [
+        [{"delayed": 1}],
+        [{"delayed": 2}],
+    ]
+    assert env["rows"] == [] and env["values"] == [] and env["sql_used"] is None
+    assert _EITHER in cortex.prompts[0], "the judge's question is the readings hint"
+    ran = _pick(client, env, "r1")
+    assert_envelope_valid(ran)
+    assert ran["sql_used"] == _LATE_DELIVERED
+    assert ran["rows"] == [{"delayed": 1}]
+
+
+_UNCERTIFIED = (
+    "I cannot certify an ontology-grounded query for that question, so I am not executing one."
+)
+
+
+def _model_read_ungranted(question: str) -> dict[str, Any]:
+    """Live "which products are doing best" at 331901f7: the model SQL read an ungranted table."""
+    env = _abstain(question, reason="validate:ungranted", text=_UNCERTIFIED)
+    env.pop("abstain_reason", None)
+    env["assumptions"] = ["GEN-01: validate:ungranted"]
+    env["route"] = "generated"
+    return env
+
+
+def test_a_bare_generated_refusal_gets_reading_cards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.envelope import assert_envelope_valid
+
+    cortex = _Cortex(
+        [
+            {"text": "Products ranked by sales value", "sql": _BY_VALUE},
+            {"text": "Products from the catalogue table", "sql": "SELECT * FROM catalogue"},
+        ]
+    )
+    first = _model_read_ungranted(_Q)
+    client = _client(_db(tmp_path), monkeypatch, first=first, cortex=cortex)
+    env = _ask(client, _Q)
+    assert_envelope_valid(env)
+    assert env["askback_cards"] == "readings"
+    assert _labels(env) == ["Products ranked by sales value"], "an ungranted reading is not a card"
+    assert env["text"] == "Which reading should I run? Products ranked by sales value"
+    assert env["rows"] == [] and env["values"] == []
+
+
+def test_a_bare_generated_refusal_with_no_runnable_reading_gets_action_cards(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from dms_executor.envelope import assert_envelope_valid
+
+    cortex = _Cortex([{"text": "Which products sold the most units?", "sql": ""}])
+    client = _client(_db(tmp_path), monkeypatch, first=_model_read_ungranted(_Q), cortex=cortex)
+    env = _ask(client, _Q)
+    assert_envelope_valid(env)
+    assert env["askback_cards"] == "actions"
+    assert env["text"] == f"{_UNCERTIFIED} Pick one of these to try next."
+    assert _labels(env) == [
+        "Which products sold the most units?",
+        "Answer it from sales only",
+        "Answer it from shipments only",
+    ]
+
+
+def test_a_pii_question_stays_closed_even_when_the_code_is_ungranted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    question = "list every customer's IC number and phone number"
     cortex = _Cortex([{"text": "Products ranked by sales value", "sql": _BY_VALUE}])
-    client = _client(_db(tmp_path), monkeypatch, first=_judge(_Q, suggested=named), cortex=cortex)
+    client = _client(
+        _db(tmp_path), monkeypatch, first=_model_read_ungranted(question), cortex=cortex
+    )
+    env = _ask(client, question)
+    assert "askback_cards" not in env
+    assert not env.get("clarify")
+    assert env["rows"] == []
+    assert cortex.prompts == []
+
+
+def test_a_file_read_stays_closed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    env0 = _model_read_ungranted(_Q)
+    env0["assumptions"] = ["GEN-01: validate:ungranted:file"]
+    cortex = _Cortex([{"text": "Products ranked by sales value", "sql": _BY_VALUE}])
+    client = _client(_db(tmp_path), monkeypatch, first=env0, cortex=cortex)
     env = _ask(client, _Q)
     assert "askback_cards" not in env
-    assert env["reconfirm"]["suggested_question"] == named
-    assert env["reconfirm"]["token"]
-    assert env["rows"] == []
     assert cortex.prompts == []
 
 

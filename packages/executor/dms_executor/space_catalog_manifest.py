@@ -82,9 +82,23 @@ def load_space_catalog_ontology(space_id: str | None) -> Ontology | None:
     if not space_id or is_demo_space(space_id):
         return None
     try:
+        from dms_executor.ontology import onto_from_data_enabled, onto_one_view_enabled
         from dms_executor.space_ontology import load_space_ontology
 
-        return load_space_ontology(space_id)
+        if not onto_from_data_enabled():
+            return load_space_ontology(space_id)
+        # F-TBD-79: the ontology the ask path reads (``live_ask``): the
+        # steward-approved items for this Space, laid over the derived base
+        # when one view is on. The derived catalog alone has no approved
+        # draft measures, so a confirmed Space read "no approved measure".
+        from dms_core.control_plane.onto_data import use_ask_space
+
+        from dms_executor.ontology import Ontology
+
+        base = load_space_ontology(space_id) if onto_one_view_enabled() else None
+        with use_ask_space(space_id):
+            onto = Ontology.from_store(base=base)
+        return onto if onto.objects else None
     except Exception as exc:  # noqa: BLE001 - named in the log, catalog stays empty
         _LOG.warning("space_catalog_ontology_unreadable %s", type(exc).__name__)
         return None
@@ -320,6 +334,9 @@ def space_catalog_after_ask(
         return None
     if str(getattr(resp, "space_catalog_handoff", None) or "") != HANDOFF_GENERATIVE:
         return None
+    if ontology is None:
+        # A Space with no derived catalog: the approved items are its ontology.
+        ontology = load_space_catalog_ontology(space_id)
     catalog = session_space_catalog(ontology, granted)
     return handoff_reconfirm(
         catalog,

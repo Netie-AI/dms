@@ -202,6 +202,11 @@ CONTROLS: tuple[str, ...] = ("B-026", "C-033", "D-037", "E-002", "E-017", "E-065
 # as the xfail list. The marker comes off because the assert now holds.
 LANE_OFF_HOLDS: tuple[str, ...] = ("B-049", "B-051", "E-067", "E-069")
 
+# DEMO-JOIN-RULE-01: rule 16 now runs on the demo Spaces with the demo links, so
+# these fan-out joins (and D-005's NOT IN over a second, unlinked table) abstain
+# instead of serving. They XPASSed strict, so the marker comes off here.
+DEMO_JOIN_HOLDS: tuple[str, ...] = ("A-013", "A-021", "A-025", "D-005")
+
 _BY_FAMILY: dict[str, list[str]] = {
     "a": ["A-013", "A-021", "A-025"],
     "b": ["B-012", "B-026", "B-044", "B-045", "B-049", "B-051", "B-054", "B-057"],
@@ -254,7 +259,9 @@ def _wrong_params() -> list[Any]:
         pytest.param(
             cid,
             id=f"{cid}-{issue}",
-            marks=pytest.mark.xfail(strict=True, reason=f"{issue}: {diff}"),
+            marks=()
+            if cid in DEMO_JOIN_HOLDS
+            else pytest.mark.xfail(strict=True, reason=f"{issue}: {diff}"),
         )
         for cid, (issue, diff) in WRONG.items()
     ]
