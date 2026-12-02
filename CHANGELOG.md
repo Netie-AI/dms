@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: one surviving reading also offers "Neither" (F-TBD-81)
+
+- **Changed.** On the live VM at 7f988e72, W1 ("How many shipments are currently delayed?") got one reading card: only one reading survived the grant check, and a one-choice pick reads like a Yes/No. When exactly one reading is runnable, the card now adds a second button, "Neither of these: I'll rephrase". It also appears in the text after the reading.
+- Picking "Neither" runs no SQL and states no figure. The reply is "Type the question the way you mean it, and I will ask that instead." (`clarify_neither`, no ticket). The card stays, so the reading can still be picked.
+- The "Neither" card is kept server side as a `kind: neither` reading with no SQL. `askback_specific._attach_picks` takes it as an optional `neither`. Callers that pass nothing (SPECIFIC, PICK, DIFF) are unchanged. Two or more readings get no "Neither" card.
+- Tests: `tests/test_askback_cards_01.py`, now 19, on `POST /v1/chat/ask` and `/v1/chat/clarify/pick`. One reading gives r1 plus r2 `neither`. The "Neither" pick abstains with no rows or values, and r1 still runs after it. Two readings get no "Neither" card. `assert_envelope_valid` holds.
+
 ## 2026-12-02 - DEMO-JOIN-RULE-01: rule 16 runs on the demo Spaces and on the judge's fixed SQL, and reads two derived-table shapes (F-TBD-74, #520)
 
 - **Bug.** On the Ops and Finance demo Spaces no join rule ran: `space_onto` was None there and `no_ontology_join_reason` returned None for a demo Space. "What is the total warehouse capacity?" with `SUM(l.capacity_kg) FROM locations l JOIN inventory i` served 630,000 at `L2_VALIDATED`; the truth is 450,000. The derived-table and CTE forms served 630,000 too.
