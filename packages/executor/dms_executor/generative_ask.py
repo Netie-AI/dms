@@ -602,7 +602,7 @@ def rewritten_sql_reason(
         if check is not None:
             return check(sql)
         why = no_ontology_join_reason(
-            sql, space_id=space_id, warehouse=warehouse, grantable=grantable
+            sql, space_id=space_id, warehouse=warehouse, grantable=set(grantable or ())
         )
         return why or repeated_input_reason(sql, SERVING_DIALECT)
     except Exception as exc:  # noqa: BLE001 - a check we cannot finish proves nothing
