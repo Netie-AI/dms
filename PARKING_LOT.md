@@ -67,6 +67,7 @@ Artifact helpers: `seal_artifact`, `artifact_headers`, `wrap_data`, `accept_tool
 ~~P-DMS-24 — Power BI DuckLake double-count~~ — cleared 2026-07-31 (orphan snapshots; use export/catalog).  
 ~~P-DMS-25 — cortex-contract wheel~~ — cleared 2026-07-31 locally (publish on next Cortex `v*` tag).  
 ~~P-DMS-26 — uploaded table grantable from any Space~~ — cleared 2026-08-25: `ba5c195` + `tests/test_studio_space_ingest.py`.
+~~P-DMS-27 - mypy and import-linter debt~~ - cleared 2026-12-02: `0ce9a366` routes envelope and browse through wiring; api does not import `dms_executor.envelope`, `library_tree`, or `warehouse_browse`. Mypy and import-linter green on CI run 46812602155 (`7f988e72`).
 
 ---
 
@@ -188,16 +189,6 @@ Governed SQL + provenance + abstain + amend — not Instant RAG clone.
 
 Generate configurable mock Parquet/DuckDB; measure ask latency. Do **not** commit multi-TB binaries.  
 **Condition:** after interactive Studio lane (P-DMS-12); script `scripts/gen_mock_warehouse.py` TBD.
-
-## P-DMS-27 - mypy and import-linter debt that CI never surfaced
-
-CI-02 kept Ruff, Mypy, import-linter and the test suite from ever running. With
-the checkout step reached, mypy reports 19 errors (mostly `fetchone()` returning
-`tuple | None` and being indexed) and import-linter reports one broken contract:
-`dms_api.routes.chat -> dms_executor.envelope` and `dms_api.wiring ->
-dms_executor.{library_tree,warehouse_browse}`. Both pre-date this pass and are
-unrelated to the demo path.
-**Condition:** CI-02 credential resolved, so the gates run and stay green.
 
 ## P-DMS-28 - Cassandra/Scylla or MCP-into-customer-DB as serving plane (declined)
 
