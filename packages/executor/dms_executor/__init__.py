@@ -2165,7 +2165,7 @@ class Executor:
         def _next_rung(prompt: str, hint: str | None) -> str:
             return reason_completion(cortex, prompt, route_hint=hint)
 
-        return apply_reconfirm(
+        out = apply_reconfirm(
             env,
             question=question,
             space_id=space_id,
@@ -2177,6 +2177,22 @@ class Executor:
             complete=lambda prompt: complete_with_model(cortex, prompt),
             reason_complete=lambda prompt: reason_completion(cortex, prompt),
             retry=_next_rung,
+        )
+        # ASKBACK-CARDS-01 (F-TBD-81): flag off does not import the card module.
+        if os.environ.get("DMS_ASKBACK_CARDS", "0").strip() != "1":
+            return out
+        from dms_executor.askback_cards import attach_cards, readings_reply
+        from dms_executor.demo_warehouse import SERVING_DIALECT
+
+        return attach_cards(
+            out,
+            question=question,
+            space_id=space_id,
+            session_id=session_id,
+            warehouse=self._warehouse or warehouse_path(),
+            grantable=set(self.grantable_tables(space_id=space_id)),
+            dialect=self.dialect or SERVING_DIALECT,
+            reply=readings_reply(cortex),
         )
 
     def reconfirm_ask_path(self, token: str) -> str | None:

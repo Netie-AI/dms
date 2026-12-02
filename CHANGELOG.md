@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ASKBACK-CARDS-01: every ask-back offers cards (F-TBD-81, #654)
+
+- **Gap.** Live on VM 770c81b5 (ask-back flags on): "which products are doing best" came back as a reconfirm whose text named two readings (sales value or quantity sold) with no card and no runnable suggestion; "show me the late ones" was a plain `insights_refused` refusal. A2's baseline (#638) has 14 such `unspecified` judge ask-backs, whose Yes only re-asks the asked words.
+- **Change.** `DMS_ASKBACK_CARDS=1` (digit 1 only, default off). After the reconfirm is built, an ask-back with no card gets one on the clarify card the client already renders. One model reply (OpenVault role `reason`, the reply so far as the hint) writes readings with their own SELECT; each is checked and probed read-only, and only one that ran is a card, with its row count and first rows. A pick runs that SQL and nothing else (E9: no card offers a figure it did not execute). When no reading runs: up to two rephrase cards (a pick asks that wording) and one-table cards (a pick asks the original question on that granted table only). The model unreachable still leaves the one-table cards when three or fewer tables are granted.
+- **Left alone.** PII, destructive and direct refusals, transport retries, OV busy, an access or clarify card already there, and a reconfirm whose Yes runs held SQL, answers Cortex, or names a question other than the asked one. Granting a table stays the access card (`DMS_GRANT_ASKBACK`). The envelope stays an abstain: no rows, no values, no SQL used; the replaced Yes token is spent.
+- **Tests.** `tests/test_askback_cards_01.py` through `POST /v1/chat/ask` and `/v1/chat/clarify/pick`, asserting text and rows with `assert_envelope_valid`: named readings become probed cards and a pick runs its SQL; no runnable reading gives rephrase and one-table cards whose picks re-ask; model down; flag off; a destructive ask; an ungranted reading; a judge echo replaced; a judge naming another question kept.
+
 ## 2026-12-02 - JUDGE-PARSE-01: a judge reply that carries every verdict is read (#647)
 
 - **Defect.** A2's armed 52 on dms e0d9df22 (judge on, `DMS_SCALE_BUDGET`): 9 of 19 ask-backs were `judge_unparseable` on answerable questions, while OpenVault logged the model returning 200. `parse_qualifier_reply` refused a whole reply for loose wrapping.
