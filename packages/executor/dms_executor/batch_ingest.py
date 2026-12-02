@@ -15,7 +15,11 @@ from typing import Any
 
 from dms_core.triage import FileTriageResult, SheetClass, TriageReceipt
 
-from dms_executor.bronze import bronze_table_for_sheet, ingest_csv_bytes
+from dms_executor.bronze import (
+    COLLISION_NOTE_SUFFIX,
+    bronze_table_for_sheet,
+    ingest_csv_bytes,
+)
 from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse, warehouse_path
 from dms_executor.document_chunks import index_unstructured_upload
 from dms_executor.lake_schema import ensure_lake_schemas
@@ -417,7 +421,7 @@ def ingest_batch(
                     # instead of reporting the table as if nothing collided.
                     for note in receipt.reasons or ():
                         text = str(note.get("reason") or "")
-                        if text.startswith("name ") and text.endswith("stored separately"):
+                        if text.startswith("name ") and text.endswith(COLLISION_NOTE_SUFFIX):
                             tr.reason = f"{tr.reason}+{text}"
                     if tr.classification in (
                         SheetClass.TABULAR_DIRTY,

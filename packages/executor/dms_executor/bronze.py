@@ -266,6 +266,11 @@ def _ensure_registry(con: duckdb.DuckDBPyConnection) -> None:
             con.execute(f"ALTER TABLE {_REGISTRY} ADD COLUMN column_sources VARCHAR")
 
 
+#: Tail of the receipt reason a name collision writes. Batch ingest matches on
+#: it to carry the note into the batch receipt, so both sides share one spelling.
+COLLISION_NOTE_SUFFIX = "; stored separately"
+
+
 def _claim_table_name(
     con: duckdb.DuckDBPyConnection,
     *,
@@ -275,6 +280,7 @@ def _claim_table_name(
     space_scoped: bool = False,
     space_id: str | None = None,
     reserved: dict[str, tuple[Any, Any]] | None = None,
+    legacy_owner: str | None = None,
 ) -> tuple[str, str | None]:
     """Return (table_name, collision_note) for this file.
 
@@ -288,6 +294,12 @@ def _claim_table_name(
     a person means by re-ingesting. A *different* file gets its own name,
     disambiguated by a digest of the full path, and the collision is reported
     rather than resolved in silence.
+
+    ``legacy_owner`` is an older spelling of the same owner. Workbook sheets
+    were registered as ``{stem}_{sheet}.csv`` before F-TBD-111 keyed them
+    ``{workbook}#{sheet}``; without it the first re-upload after deploy would
+    land beside the table its grant, ontology and verified queries point at.
+    ``_record_ingest`` then rewrites the row to the new key.
     """
     _ensure_registry(con)
 
@@ -303,7 +315,7 @@ def _claim_table_name(
     def _mine(owner: tuple[Any, Any] | None) -> bool:
         if owner is None:
             return True
-        if owner[0] != filename:
+        if owner[0] != filename and (legacy_owner is None or owner[0] != legacy_owner):
             return False
         # ONTO-DERIVE-01 (F-d): the same SQL source pulled into another Space is
         # another owner. Keyed on the source alone, Space B's pull rewrote Space
@@ -321,7 +333,7 @@ def _claim_table_name(
     held = first[0] if not space_scoped or first[0] != filename else f"{first[0]} (another Space)"
     if not _mine(_owner(alt)):
         raise ValueError(f"bronze names {stem!r} and {alt!r} are both held by other sources")
-    return alt, f"name {stem!r} already holds {held!r}; stored separately"
+    return alt, f"name {stem!r} already holds {held!r}{COLLISION_NOTE_SUFFIX}"
 
 
 def _record_ingest(
@@ -807,6 +819,7 @@ def ingest_csv_bytes(
                 digest=digest,
                 space_scoped=True,
                 space_id=canon_space,
+                legacy_owner=filename if owner_key != filename else None,
             )
             table_qual = f"bronze.{safe}"
         # Build beside the existing table, then swap. The DROP used to run

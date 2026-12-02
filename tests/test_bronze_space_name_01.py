@@ -313,6 +313,46 @@ def test_a_space_reuploading_its_own_file_replaces_its_table(lake: _Lake) -> Non
     _served(lake.ask(a, _total_sql(SHARED), "ses_re"), BANYAN_TOTAL, KESTREL_TOTAL)
 
 
+def test_a_workbook_registered_before_the_fix_reuploads_into_its_own_table(
+    lake: _Lake,
+) -> None:
+    """A1 on #877: pre-fix sheet rows hold the owner ``ledger_Sheet1.csv``.
+
+    Before F-TBD-111 batch ingest called ``ingest_csv_bytes`` with
+    ``filename="{stem}_{sheet}.csv"`` and a fixed ``table_name``, so every
+    workbook already on a deployed lake carries that owner. The new key is
+    ``ledger.xlsx#Sheet1``. Without the legacy match the first same-Space
+    re-upload lands in ``ledger_Sheet1_<hash>`` and the grant, ontology and
+    verified queries keep pointing at a table nothing refreshes.
+    """
+    from dms_executor.bronze import ingest_csv_bytes
+
+    a, b = lake.space("kestrel"), lake.space("banyan")
+    # main's call shape, verbatim.
+    seeded = ingest_csv_bytes(
+        filename="ledger_Sheet1.csv",
+        data=_csv(KESTREL),
+        path=lake.path,
+        table_name="ledger_Sheet1",
+        space_id=a,
+    )
+    assert seeded.table == "bronze.ledger_Sheet1", seeded
+    [again] = lake.upload(a, ("ledger.xlsx", _xlsx(BANYAN), XLSX))
+    assert again["table"] == "bronze.ledger_Sheet1", again
+    assert "stored separately" not in str(again.get("reason") or ""), again
+    assert lake.bronze(a) == {"bronze.ledger_Sheet1": len(BANYAN)}
+    legacy_ask = lake.ask(a, _total_sql("bronze.ledger_Sheet1"), "ses_legacy")
+    _served(legacy_ask, BANYAN_TOTAL, KESTREL_TOTAL)
+    # The row now carries the new key, so the next re-upload is still in place.
+    [third] = lake.upload(a, ("ledger.xlsx", _xlsx(KESTREL), XLSX))
+    assert third["table"] == "bronze.ledger_Sheet1", third
+    assert lake.bronze(a) == {"bronze.ledger_Sheet1": len(KESTREL)}
+    # The legacy match is still Space-checked: another Space never takes it over.
+    [other] = lake.upload(b, ("ledger.xlsx", _xlsx(BANYAN), XLSX))
+    assert other["table"] != "bronze.ledger_Sheet1", other
+    assert lake.bronze(a) == {"bronze.ledger_Sheet1": len(KESTREL)}
+
+
 # --- case 6: a third Space sees neither ---------------------------------------------
 
 
