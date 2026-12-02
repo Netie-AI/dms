@@ -7,8 +7,7 @@ rechecks certified answers on the file it is told Cortex uses, ``CORTEX_WAREHOUS
 
 - the demo-pack door: ``warehouse_identity.executed_lake`` (F-TBD-118); an unnamed
   file is a named abstain;
-- the contract door: not yet; it moves to ``executed_lake`` when #905 (F-TBD-121a)
-  merges, and the VQ door with 121b;
+- the contract door: the same (F-TBD-121a, #905); the VQ door follows with 121b;
 - the generative door: ``ask_lake_default()``, which is that file only when
   ``DMS_ASK_ENGINE_LAKE=1``, and the DMS seed otherwise, until F-TBD-123 part b.
 
@@ -74,7 +73,10 @@ _HINT = {
     "engine_lake_relative": f"{KEY} (dms.env) and {CORTEX_KEY} (cortex.env) must be absolute",
     "engine_lake_missing": f"{KEY} must name an existing file",
     "engine_lake_flag_off": f"set {FLAG}=1 in dms.env",
-    "cortex_env_unreadable": "cortex.env is missing, unreadable, or bash cannot source it",
+    "cortex_env_unreadable": (
+        "cortex.env is missing, unreadable, or bash cannot source it under set -u"
+        " (a variable only systemd sets, such as $USER, is unset here)"
+    ),
     "cortex_lake_not_literal": f"{CORTEX_KEY} in cortex.env must be a literal path",
     "cortex_lake_not_named": f"set {CORTEX_KEY} in cortex.env to the same serving file",
     "cortex_lake_malformed": f"{CORTEX_KEY} in cortex.env has a CR, stray whitespace or non-UTF-8",
