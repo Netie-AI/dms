@@ -1,0 +1,13 @@
+tests/test_grade_ao_01.py::test_postgres_compile_approve_and_precheck_share_one_store :: 1 error in 3.71s :: live-stack connect attempts: 0
+tests/test_library_promote_nodes.py::test_silver_sales_node_after_promote_and_demo_tables_remain :: 1 failed, 1 warning in 8.47s :: live-stack connect attempts: 12
+tests/test_library_promote_nodes.py::test_company_default_lists_empty_silver_gold_folders_before_promote :: 1 failed, 1 warning in 5.28s :: live-stack connect attempts: 12
+tests/test_library_promote_nodes.py::test_named_space_hides_promote_targets :: 1 failed, 1 warning in 6.99s :: live-stack connect attempts: 12
+tests/test_pipeline_failure_01.py::test_copy_only_uvicorn_sigterm_flag_on :: 1 failed in 10.79s :: live-stack connect attempts: 0
+tests/test_pipeline_failure_01.py::test_copy_only_uvicorn_sigterm_flag_off :: 1 failed in 9.59s :: live-stack connect attempts: 0
+tests/test_pipeline_receipts.py::test_library_tree_does_not_show_promote_receipts :: 1 failed, 1 warning in 5.33s :: live-stack connect attempts: 12
+tests/test_smoke.py::test_library_and_audit_without_db :: 1 failed, 1 warning in 4.66s :: live-stack connect attempts: 12
+tests/test_sql_source_watermark.py::test_extracted_at_is_the_same_string_on_four_artifacts :: 1 failed, 1 warning in 5.87s :: live-stack connect attempts: 12
+tests/test_sql_source_watermark.py::test_truncated_flag_on_preview_and_tree :: 1 failed, 1 warning in 5.50s :: live-stack connect attempts: 12
+tests/test_sql_source_watermark.py::test_csv_ingest_is_file_not_extract :: 1 failed, 1 warning in 5.40s :: live-stack connect attempts: 12
+tests/test_studio_space_ingest.py::test_ingest_records_space_and_filters_bronze_list :: 1 failed, 1 warning in 5.28s :: live-stack connect attempts: 12
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews :: 1 failed, 1 warning in 4.71s :: live-stack connect attempts: 12

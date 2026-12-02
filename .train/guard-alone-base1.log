@@ -1,0 +1,13 @@
+live-stack connect attempts: 12
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('127.0.0.1', 5000)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('127.0.0.1', 5000)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('::1', 5000, 0, 0)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('127.0.0.1', 5000)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('::1', 5000, 0, 0)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('127.0.0.1', 5000)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('127.0.0.1', 5000)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('127.0.0.1', 5000)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('::1', 5000, 0, 0)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('127.0.0.1', 5000)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('::1', 5000, 0, 0)
+tests/test_warehouse_browse.py::test_every_tree_leaf_previews (call) -> ('127.0.0.1', 5000)
