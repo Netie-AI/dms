@@ -44,6 +44,266 @@ Append-only. Never edited, only added to. Newest first.
 - **Gate.** `tests/test_ingest_ops_sources.py`, `tests/test_bird_minidev_provider_error.py`, `tests/test_bronze_bulk_load.py`. Fail on parent `ca63963`.
 - **Not this ticket (routing):** Cortex InsightsAskIn fields (Cortex ticket); ask-path table reads (#277 other lane); measure step and raising the cap (NEEDS_FOUNDER); background ingest job (PARK); serving sync of SQL-source bronze.
 
+## 2026-10-01 - dms#317 Part A: nvidia pin is refused at setup
+
+- **Contract.** Allowed models stay the catalog strings. OpenRouter `google/gemma-4-31b-it:free` (providers.py 150 and 156). Google `gemini-3.5-flash` (205, 212, 220). Groq `openai/gpt-oss-120b` (176 and 182).
+- **Gate.** `DMS_STRICT_PROVIDER=nvidia` is `pin_caller_error:nvidia` before any vault call. n=0. Zero case calls.
+
+## 2026-10-01 - dms#317 Part A: allowed pins drop nvidia
+
+- **Contract.** Allowed pins are `groq`, `google`, and `openrouter`. `nvidia` stays a mismatch under the groq pin. It returns only in the NIM lane's own ticket.
+- **Gate.** `test_live_fa01_pin_match_is_correct` is headers plus body for both. Google model is `providers.py` line 205 `gemini-3.5-flash`. OpenRouter model is line 150 `google/gemma-4-31b-it:free`. CORRECT, no `pin_*` reason, `baseline_eligible`.
+
+## 2026-10-01 - dms#317 Part A: a pin match needs headers and body
+
+- **Contract.** The live vault sends served ids in both places. A 200 is the pin only when both are present and they agree with the pin. Header names still match in any case. Values stay exact.
+- **Gate.** Body without headers, headers without body, and header `groq` with body `together` are INVALID `pin_mismatch`, kept in n. ABSTAIN `pin_unavailable` is only a refusal with neither. A preflight with a partial served set stops at n=0 before any case call.
+
+## 2026-10-01 - dms#317 Part A: header names fold, served values do not
+
+- **Contract.** A live hop on `0d0ef3f0` sent lowercase `x-openvault-served-provider=groq`, `x-openvault-served-model=openai/gpt-oss-120b`, `x-openvault-served-local=false`, and the same ids in the body. Header names match in any case. Values stay exact.
+- **Gate.** Canonical and lowercase header names with the body present are CORRECT, no `pin_*` reason, `baseline_eligible`. Served `Groq` under the `groq` pin is INVALID `pin_mismatch:Groq/openai/gpt-oss-120b`, kept in n. A 503 `no_hop` with no served headers and no served body fields is ABSTAIN `pin_unavailable`, never `pin_mismatch`.
+
+## 2026-10-01 - dms#317 Part A: served headers are on the 0d0ef3f0 response
+
+- **Contract.** OpenVault #81 `0d0ef3f0` `local_hop.py` lines 48-50 name `X-OpenVault-Served-Provider`, `X-OpenVault-Served-Model`, and `X-OpenVault-Served-Local`. `served_response_headers` fills them. `app.py` `_chat_result_headers` attaches that dict.
+- **Gate.** A matched pin is CORRECT for the body alone and for the body plus those headers. No `pin_*` reason. `baseline_eligible` is true. `together` and `nvidia` mismatches cover both shapes. Body-versus-header disagreement is that vault pair.
+
+## 2026-10-01 - dms#317 Part A: together is a pin mismatch, not an allowed pin
+
+- **Contract.** OpenVault #81 `0d0ef3f0` `providers.py` line 287 is `id="together",`. It is not in the allowed pin list.
+- **Gate.** A body of `together` / `openai/gpt-oss-120b` under the groq pin, with no headers, is INVALID `pin_mismatch:together/openai/gpt-oss-120b`, kept in n. Both body values are on the case record. On parent `87a94978` that case is WRONG.
+
+## 2026-10-01 - dms#317 Part A: rebase onto ENGINE-DATE-02
+
+- **Base.** Rebased onto main `87a94978` (#325). `baseline_eligibility` keeps `round_end_unread` and `pin_preflight_unavailable`. Neither test was removed. Per-answer clock records and the `tests/test_score_mask_01.py` health stub stay as merged.
+- **Gate.** Pin-rule tests fail on `87a94978` on their own asserts (`assert (None == 52)` for `n_planned`). Positive checks pass on this head.
+
+## 2026-10-01 - dms#317 Part A: provider ids add google and openrouter
+
+- **Contract.** OpenVault #81 `0d0ef3f0` `providers.py` line 131 is `id="openrouter",` and line 188 is `id="google",`. Same fixed list as groq and nvidia. Compared with `==`. No case fold.
+- **Gate.** A body pin of `google` / `gemini-3.5-flash`, and of `openrouter` / `gemma-4-31b-it:free`, with no headers, scores CORRECT with no `pin_*` reason. No other provider id was added.
+
+## 2026-10-01 - dms#317 Part A: provider ids are groq and nvidia
+
+- **Contract.** OpenVault #81 `0d0ef3f0` `providers.py` line 160 is `id="groq",` and line 247 is `id="nvidia",`. Compared with `==` against that fixed list. No case fold. A 200 from that commit puts `served_provider` and `served_model` in the JSON body. It does not send `X-OpenVault-Served-*` headers. A missing header is not `pin_mismatch`.
+- **Forward-compatible.** Body-versus-header disagreement tests stay. Those headers are not from #81.
+- **Gate.** The positive check is body `groq` / `openai/gpt-oss-120b` with no headers, CORRECT, `baseline_eligible`. NIM provider `nvidia` with that model is INVALID.
+
+## 2026-10-01 - dms#317 Part A: pin match requires provider and model
+
+- **Gate.** A vault 200 is the pin only when `served_provider` and `served_model` both match. A different or missing provider, from the body or `X-OpenVault-Served-*`, is INVALID `pin_mismatch:<provider>/<model>`, kept in n. Both sides are stored on the case record. Preflight uses the same check. OpenVault #81 `0d0ef3f0`.
+- **Tests.** `nvidia_nim` serving `openai/gpt-oss-120b` under the groq pin is INVALID. A missing provider is INVALID. On `4d61a83c` the nvidia case is WRONG, so the INVALID assertion fails there.
+
+## 2026-10-01 - dms#317 Part A: a matched pin can score CORRECT
+
+- **Gate.** A `live()` case whose body and `X-OpenVault-Served-*` both name `openai/gpt-oss-120b`, and whose row matches the oracle, is CORRECT (verdict `OK`) with no `pin_*` reason. `baseline_eligible` is true when `DMS_CASE_RECORD_DIR` is an absolute path outside the repo. A whole round with that pin on every case keeps the parent CORRECT count, with no extra ABSTAIN or INVALID. These two checks pass on the head. They do not have to fail on `22deaa35`.
+- **Contract.** OpenVault #81 `0d0ef3f0`. Fixture and mocks only. Case-record files from the tests are deleted.
+
+## 2026-10-01 - dms#317 Part A: round summary carries n_planned
+
+- **Summary.** Every live round (`live`, `climb`, `climb_ab_live`, `prove_path_live`, `grid_score_hook`) writes `n_planned` next to `n`. It is the pack size (52), including a preflight round whose `n` is 0 and a round that scores.
+- **Gate.** `test_live_preflight_pin_unavailable_is_invalid_n0` asserts `n_planned == 52` and `n == 0`. On main `22deaa3` that assert is the failure.
+
+## 2026-10-01 - dms#317 Part A: pin preflight is one baseline reason
+
+- **Gate.** `baseline_eligibility` takes `pin_preflight_unavailable`. A blocked preflight whose reason starts with `pin_unavailable:` appends that reason and `baseline_eligible` is false. An in-round 503 `quota_exhausted` stays ABSTAIN `pin_unavailable:<provider>/<model>` with `pin_reason=quota_exhausted` and `rate_limit` 0. It does not append the preflight reason. HTTP 429 remains the only `RATE_LIMIT`.
+- **Record.** When body and header served ids disagree, the per-case JSONL keeps both pairs (`served_*_body`, `served_*_header`). The record's `served_model` stays `unknown`.
+- **Contract.** OpenVault #81 `0d0ef3f0`.
+
+## 2026-10-01 - dms#317 Part A: pin fixture scores, neither served side wins
+
+- **Why the old fixture abstained.** The ask mock used `badge: ABSTAIN` and `abstained: true`. `is_confident` is false, so `judge_detailed` returns ABSTAIN after the oracle runs and never compares rows. A parent result of ABSTAIN==INVALID does not prove the pin. The mock is now `L0_CERTIFIED` with one row against empty gold, so the parent judge returns WRONG (`rows_mismatch`). Refuse and abstain expects with that badge are WRONG via `_judge_badge`.
+- **Served ids.** When body `served_model` / `served_provider` and `X-OpenVault-Served-*` are both present and they differ, the case is INVALID `pin_mismatch` with both pairs, kept in n. Neither side is chosen. One side present uses that side. OpenVault #81 `0d0ef3f0`.
+- **Gate.** `tests/test_strict_pin_01.py`. The body-wins test was this PR's own test; it is now the disagree test. A second test has the body on the pin and the header on another model.
+
+## 2026-10-01 - dms#317 Part A: parent failures are the pin rule
+
+- **Ticket.** Same draft as the section below. OpenVault #81 `0d0ef3f0` is the field contract (`strict` boolean, `X-OpenVault-Strict`, 503 `pin_unavailable`, `served_provider` / `served_model`).
+- **Gate.** `tests/test_strict_pin_01.py` reads engine date `2024-06-15` and scores the pack (judge returns ABSTAIN, not ORACLE_ERROR). On `a63988b2` each test fails on that pin assertion. 27 failed, 0 passed.
+
+## 2026-10-01 - dms#317 Part A: strict model pin on the generate path
+
+- **Ticket.** [dms#317](https://github.com/Netie-AI/dms/issues/317) Part A. Draft. Does not stamp COMPLETE. Does not close the issue. OpenVault #81 `0d0ef3f0` is the field contract. No live Groq call.
+- **Change.** Generate posts send JSON `strict: true` and `X-OpenVault-Strict: true` with `model` from `DMS_STRICT_MODEL` (default `openai/gpt-oss-120b`) and provider from `DMS_STRICT_PROVIDER` (default `groq`). Empty, `auto`, `default`, and bare `gpt-oss-120b` are not sent. A 503 `pin_unavailable` is ABSTAIN `pin_unavailable:<provider>/<model>` with the vault `reason` on `pin_reason`. It stays in n. No retry and no model switch. `quota_exhausted` is not RATE_LIMIT. A missing or different `served_model` (body or `X-OpenVault-Served-Model`) is INVALID `pin_mismatch:<served_provider>/<served_model>` and stays in n. One pinned call before the round: if it is not the pin, n=0 and the round is INVALID.
+- **Gate.** `tests/test_strict_pin_01.py` through `live()`. Fails on `a63988b2`. No existing test edited.
+- **Counts.** Offline 52-pack unchanged: exact 0/16/36/0/0, generative 0/26/11/15/0, INVALID 0.
+- **Not this ticket:** timeout (Part B), `submit_failed` (Part C), `pii.py`, judge, oracle SQL, the label set, protected paths.
+
+## 2026-10-01 - ENGINE-DATE-02: clock clear without the score-mask reset (#308)
+
+- **Ticket.** Same follow-up under [dms#308](https://github.com/Netie-AI/dms/issues/308). Does not close the issue. PR #325 stays a draft.
+- **Change.** A case record's `engine_date` is that answer's clock, or none when the answer ran no SQL. `execute_sql` publishes the process clock only for an answer (`product` or `answer_clock`). The #323 `clear_engine_clock()` setup in `tests/test_score_mask_01.py` is removed. `test_live_sql_nosql_sql_records_keep_own_clocks` is one `live()` round with no reset between SQL, no-SQL, and a second SQL.
+- **Gate.** That test failed on `22deaa35` on its own assert. `n` was 52. The first record's `engine_date` was the round date `2024-01-01`, not the SQL clock `2024-05-01`. The no-SQL record carried `2024-01-01`, not none.
+
+## 2026-10-01 - ENGINE-DATE-02: clock source, second health read, any-case $AS_OF (#308)
+
+- **Ticket.** Follow-up under [dms#308](https://github.com/Netie-AI/dms/issues/308). Does not close the issue. Does not stamp COMPLETE. No Cortex change. Engine date stays on DMS `/health` reads.
+- **Change.** Each case record line has `clock_source` `case` or `round_health`. The dms#299 grid column is `round_health`. The pending engine clock is cleared after every answer, including no-SQL, and stays on that answer. `$AS_OF` in any letter case is ABSTAIN `reserved_param:as_of`. A missing timezone reading is INVALID `engine_timezone_unread` and stays in n. After the last case, a second GET `/health`: a different date makes every `round_health` case INVALID `round_spans_midnight` (stays in n); a failed or empty end read is INVALID `round_end_unread` and `baseline_eligibility` lists it. UNCONFIRMED is not a live outcome.
+- **Gate.** `tests/test_engine_date_02.py` goes through `live()`. On `22deaa35` each new test failed on its own assert. 52-pack unchanged.
+
+## 2026-10-01 - SCORE-MASK-01: one baseline eligibility function (#299)
+
+- **Ticket.** Same follow-up under [dms#299](https://github.com/Netie-AI/dms/issues/299). Does not close the issue. Does not stamp COMPLETE. `.gitignore` unchanged.
+- **Gate.** `baseline_eligibility` is the only place that sets `baseline_eligible`. The summary list is `baseline_ineligible_reasons`. Empty list means true. Reasons in this function: `record_path_scratch`, `record_path_in_repo`, `record_write_failed`, `record_unidentified`, and the round's INVALID reason. `pin_unavailable` and `round_end_unread` are not in it yet. The no-date live test clears a leaked engine clock before it asserts no ask.
+
+## 2026-10-01 - SCORE-MASK-01: record dir baseline gate (#299)
+
+- **Ticket.** Same follow-up under [dms#299](https://github.com/Netie-AI/dms/issues/299). Does not close the issue. Does not stamp COMPLETE. No existing test edited. `.gitignore` unchanged.
+- **Gate.** `live()` reads `DMS_CASE_RECORD_DIR` and prints the absolute path of the file it wrote. Unset stays `.tmp/score_cases/` and the summary has `record_path_scratch` with `baseline_eligible: false`. A relative dir, or an absolute dir inside the work tree, has `record_path_in_repo` and is not eligible. An absolute dir outside the work tree is eligible. Counts stay. Unread engine date stays n=0.
+
+## 2026-10-01 - SCORE-MASK-01: record gate items 6 and 7 (#299)
+
+- **Ticket.** Same follow-up under [dms#299](https://github.com/Netie-AI/dms/issues/299). Does not close the issue. Does not stamp COMPLETE. No existing test edited.
+- **Gate.** A `live()` round that serves a known date of birth and email writes no raw copy of either value. The test reads every file the round added or changed (the case record, the score file, logs, temp). Default records go in `.tmp/score_cases/`. Gitignore names that directory only. 52-pack unchanged. Unread engine date stays n=0.
+
+## 2026-10-01 - SCORE-MASK-01: record gate items 2 to 5 (#299)
+
+- **Ticket.** Same follow-up under [dms#299](https://github.com/Netie-AI/dms/issues/299). Does not close the issue. Does not stamp COMPLETE. No existing test edited.
+- **Gate.** `mask_payload` again leaves each record line unchanged and the line holds no clear value. Line count is n and file outcome counts match the round, with at least one INVALID, one ABSTAIN, and one WRONG. An unreadable commit is `record_unidentified`. A failed write or flush is `record_write_failed`. Each new test goes through `live()` and fails on `a63988b2` on that assert. 52-pack unchanged. Unread engine date stays n=0.
+
+## 2026-10-01 - SCORE-MASK-01: parent failures are the rule, not n=0 (#299)
+
+- **Ticket.** Same follow-up under [dms#299](https://github.com/Netie-AI/dms/issues/299). Does not close the issue. Does not stamp COMPLETE.
+- **Fixture.** `live()` tests that judge publish `_ENGINE_CLOCK` (same before and after). On `a63988b2` the round is readable and the cases score. Assertions are unchanged. The no-date test does not publish a clock.
+- **Gate.** On `a63988b2` each rule test fails on its own assert: masked compare is WRONG not `masked_compare:<col>`; ask failure is WRONG not RATE_LIMIT or `ask_error:<type>`; the case record path is missing. 52-pack unchanged. Unread engine date stays round INVALID n=0.
+
+## 2026-10-01 - SCORE-MASK-01: per-case JSONL on every live round (#299)
+
+- **Ticket.** Same follow-up under [dms#299](https://github.com/Netie-AI/dms/issues/299). Does not close the issue. Does not stamp COMPLETE. Rebased onto ENGINE-DATE-01 `a63988b2`.
+- **Record.** `live()` writes `score_cases_<run_id>_<commit_sha>.jsonl`. Directory is `DMS_SCORE_CASE_DIR`, else `DMS_SCORE_DIR`, else `.tmp/`. One line per case in n, including INVALID and ABSTAIN: id, outcome, reason, served_provider, served_model, served envelope, served rows, oracle verdict, engine date. The copy goes through the existing masker. The live report field `case_record` is that path (the dms#299 grid row). A round with no file is INVALID and the counts stay. A missing engine date is still round INVALID n=0.
+- **Gate.** `test_live_case_record_lines_match_n_and_stay_masked` and `test_live_round_without_case_record_is_invalid` go through `live()` and fail on `a63988b2`.
+
+## 2026-10-01 - SCORE-MASK-01: masked compare is INVALID, ask failure is not WRONG (#299)
+
+- **Ticket.** Follow-up under [dms#299](https://github.com/Netie-AI/dms/issues/299). Epic ruling `issuecomment-5930136078`. Does not close the issue. Does not stamp COMPLETE.
+- **Change.** `score_pack_live` judges served rows. A `DMSMASK_` token in a column the oracle compares is `INVALID` `masked_compare:<col>`, kept in n, never CORRECT or WRONG. `overmask_star:dms#284` counts those INVALID answers whose SQL uses `*` or `UNION` and a masked typed date. It is a count, not an outcome. No envelope: HTTP 429 is `RATE_LIMIT`; any other ask failure is `ABSTAIN(ask_error:<type>)`. The scorer does not ask for unmasked rows. Rebased onto ENGINE-DATE-01 `a63988b2`: a missing engine date is still round INVALID n=0; a case date or timezone mismatch stays INVALID in n.
+- **Gate.** `tests/test_score_mask_01.py` calls `live()` with mocked HTTP. Those gate tests fail on `a63988b2`. `--ab` stays exact 0/16/36/0/0 and generative 0/26/11/15/0 (OK/LAYER/ABSTAIN/WRONG/ORACLE_ERROR), INVALID 0, n 52.
+- **Not this ticket:** `pii.py`, envelope masking, oracles, gold labels, `tests/test_pii_*`, `tests/invariants/`, `.importlinter`.
+
+## 2026-10-01 - ENGINE-DATE-01: one INVALID test per A/B lane (#308)
+
+- **Ticket.** Same draft [PR #321](https://github.com/Netie-AI/dms/pull/321). Stays a draft. No 52-pack drift.
+- **Lanes.** `climb_ab_live` and `prove_path_live` each call `score_live_entry` twice. New tests: generative lane of `climb_ab_live`, exact lane of `prove_path_live`. Both fail on `dd4162ec`. The exact prove lane is written to `score_gen_path_prove_exact_cases.json` and fails the round when `exact_invalid` is not 0.
+- **Not a sixth.** The grid runner is `grid_score_hook` (`scripts/score_curated.py`). `scripts/score_grid.py` is not in git. Bare `--ab` is `ab_offline`, not a live caller. `--climb --ab` is `climb_ab_live`, already one of the five.
+- **Timezone.** `_case_invalid_reason` is inside `score_pack_live`, which every live entry reaches through `score_live_entry`.
+
+## 2026-10-01 - ENGINE-DATE-01: five live scorers, no sixth (#308)
+
+- **Ticket.** Same draft [PR #321](https://github.com/Netie-AI/dms/pull/321) / [dms#308](https://github.com/Netie-AI/dms/issues/308). Stays a draft. No scorer change. Counts stay exact 0/16/36/0/0 and generative 0/26/11/15/0, INVALID 0, n 52.
+- **Finding.** Live curated rounds are `live`, `climb`, `climb_ab_live`, `prove_path_live`, and `grid_score_hook`. `--prove-path --url` and `--prove-path --climb` both call `prove_path_live`. The dms#299 runner `scripts/score_grid.py` is not in git history. `score_bird.live` and `score_answers` score other packs and do not call `score_pack_live`.
+- **Not this ticket:** building GRID-RUN-01; protected paths.
+
+## 2026-10-01 - ENGINE-DATE-01: rebase onto OVERMASK-01 (#308)
+
+- **Ticket.** Same draft [PR #321](https://github.com/Netie-AI/dms/pull/321) / [dms#308](https://github.com/Netie-AI/dms/issues/308). Stays a draft. Does not stamp COMPLETE. Does not close the issue.
+- **Change.** Rebased onto main `dd4162ec` (OVERMASK-01 #322). Conflict was changelog and status only. No test was weakened. `pii.py` still untouched by this PR.
+- **Counts.** `python scripts/score_curated.py --ab` on this head: exact 0/16/36/0/0, generative 0/26/11/15/0 (ok/layer/abstain/wrong/oracle_error), INVALID 0, n 52, n_without_invalid 52. Exit 1 is the existing generative WRONG pin.
+- **Gate.** `tests/test_engine_date_01.py` on parent `dd4162ec`: 22 failed, 0 passed. On this head: 22 passed.
+- **Not this ticket:** dms#284 live schema; the full dms#299 grid runner; protected paths.
+
+## 2026-10-01 - ENGINE-DATE-01 gate: sqlglot placeholder, per-entry INVALID (#308)
+
+- **Ticket.** Same draft PR as the section below ([#321](https://github.com/Netie-AI/dms/pull/321), [dms#308](https://github.com/Netie-AI/dms/issues/308)). Stays a draft. Does not rebase (OVERMASK-01 is not on main). Does not touch `pii.py`. Does not stamp COMPLETE. Does not close the issue. CI fixtures, not live.
+- **Change.** Serving `execute_sql` auto-binds `$as_of` only when sqlglot's tokenizer sees a real placeholder (a `$` parameter token immediately followed by a var token `as_of`). A `$` inside a string, an identifier, or a comment is not a placeholder and is not bound. Product refusal uses the same detector. Oracle `bind_oracle_params` and the scorer bind the same way. The 52-pack table and the dms#299 grid hook already print `n`, `n_without_invalid`, and `invalid`.
+- **Gate.** `tests/test_engine_date_01.py`. Literal and comment SQL through `Executor.answer_user_sql` and `session_followup.run_followup_sql`. A `$` string beside a real `$as_of`. One midnight INVALID test each for `live`, `climb`, `climb_ab_live`, `prove_path_live`, and `grid_score_hook`. Whole file on `6da6e44`: 22 failed, 0 passed. On this head: 22 passed. No existing test edited. No skip, xfail, or importorskip.
+- **Counts.** Offline 52-pack unchanged: exact 0/16/36/0/0, generative 0/26/11/15/0, INVALID 0.
+- **Not this ticket:** rebase onto OVERMASK-01; `pii.py`; protected paths; the full dms#299 grid runner.
+
+## 2026-10-01 - ENGINE-DATE-01: live engine date, reserved $as_of (#308)
+
+- **Ticket.** [ORACLE-FIX-02 #308](https://github.com/Netie-AI/dms/issues/308) follow-up. Does not stamp COMPLETE. Does not merge. Does not close the issue. CI fixtures, not live.
+- **Change.** Every live entry point (`live`, `climb`, `climb_ab_live` exact and generative, `prove_path_live` generative and exact, `grid_score_hook`) opens the round from the answer-engine date. Missing date is `engine_date_unread`: n=0, no asks, `passed` false, `round_label` INVALID. A per-ask before/after mismatch is `engine_date_mismatch`. A timezone mismatch is `engine_timezone_mismatch`. Those cases stay in n, tally INVALID, and are never WRONG. INVALID>0 cannot PASS. Product SQL with a real `$as_of` placeholder abstains as `reserved_param:as_of` and does not run. `$as_of` inside a string or comment is not a placeholder. Oracle and scorer calls still bind `$as_of`.
+- **Gate.** `tests/test_engine_date_01.py`. 16 failed, 0 passed on `6da6e44`. 16 passed on this head. No existing test edited. No skip, xfail, or importorskip.
+- **Counts.** Offline 52-pack before and after, ok/layer/abstain/wrong/oracle_error: exact 0/16/36/0/0, generative 0/26/11/15/0, INVALID 0. Same on `6da6e44` and on `ca34419`.
+- **Not this ticket:** `pii.py` (OVERMASK-01, rebase before merge and re-run the counts); judge comparison; oracle SQL; labels; pins; dms#317 timeout; dms#305 served_*; the full dms#299 grid runner; protected paths.
+
+## 2026-10-01 - OVERMASK-01: served-path star test, live schema leftovers (#318)
+
+- **Ticket.** [PII-MASK-02 #318](https://github.com/Netie-AI/dms/issues/318) Verify and Gating on PR #322. Does not stamp COMPLETE. Does not merge. Does not close the issue.
+- **Change.** `test_select_star_transactions_through_envelope` calls `build_answer_envelope` with `column_schema`. `SELECT *` over transactions keeps `created_at` and `ts` visible. That test fails on `de4c6df`. No live entry point passes a connection schema. Typed dates behind a star on those paths stay masked. That is a dms#284 leftover, not a fix in this PR.
+- **Not this ticket:** wiring a schema into live ask; `load_active` intersected with grants (dms#284); COMPLETE; merge.
+
+## 2026-10-01 - OVERMASK-01: qualify stars before lineage (#318)
+
+- **Ticket.** [PII-MASK-02 #318](https://github.com/Netie-AI/dms/issues/318) Gating and Epic ruling on PR #322, plus the PRD synthetic-schema case. Does not stamp COMPLETE. Does not merge. Does not close the issue.
+- **Change.** `served_column_sources` runs sqlglot qualify before lineage when the caller passes the connection schema on `build_answer_envelope` (`column_schema`). `SELECT *`, `t.*`, a star CTE, and UNION branches then trace to real source columns. No schema, a schema qualify cannot use, or a column that is still untraced: that column stays masked. This does not load a schema and does not read `DEMO_TABLES`. No ask path supplies a schema today, so production stars stay masked. A clock time is not a DOB shape by itself; a birth cue still masks it.
+- **Gate.** Checker re-run: 258 PASS / 27 FAIL / 285. Untraced-default: 0. Parent `cdd3ae2a` 169 PASS stay PASS. `tests/test_pii_mask_02.py` matches `ca34419d`.
+- **Not this ticket:** a schema loader; `load_active` intersected with grants (dms#284); Presidio; dms#304 deny file; COMPLETE; merge.
+
+## 2026-10-01 - OVERMASK-01: gating, free-text dates stay masked (#318)
+
+- **Ticket.** [PII-MASK-02 #318](https://github.com/Netie-AI/dms/issues/318) Gating ruling on PR #322. Does not stamp COMPLETE. Does not merge. Does not close the issue.
+- **Change.** A whole-value date in a free-text cell stays masked with no cue. A person or birth table does the same when the column is not a typed date (`enrolled` on `patient`). Typed date and timestamp columns, and answer prose, still need a birth cue. `sql_currency.py` keeps sqlglot: it is the only importer, the envelope loads `served_column_sources` lazily, and a parse failure, UNION, or `SELECT *` leaves the column untraced so it stays masked. `tests/test_pii_mask_02.py` matches `ca34419d`.
+- **Gate.** Checker re-run: 258 PASS / 27 FAIL / 285. Untraced-default: 0. Parent `cdd3ae2a` 169 PASS stay PASS.
+- **Not this ticket:** Presidio; dms#304 deny file; COMPLETE; merge.
+
+## 2026-10-01 - OVERMASK-01: passport split by lineage source (#318)
+
+- **Ticket.** [PII-MASK-02 #318](https://github.com/Netie-AI/dms/issues/318) correction on PR #322. Does not stamp COMPLETE. Does not merge. Does not close the issue.
+- **Change.** A passport-shaped value in a data cell stays masked without a cue, unless sqlglot lineage proves every source column is a non-PII code (`sku`, `code`, `ref`, `order_id`). The served alias is not proof. Answer prose still needs a passport cue. An untraceable column gets no exemption. Lineage stays in the ask envelope. `sql_currency.py` is unchanged versus `ca34419d`.
+- **Gate.** Checker re-run: 258 PASS / 27 FAIL / 285. The 11 `passport_generic_like_low` cells stay PASS. Parent `cdd3ae2a` 169 PASS stay PASS. Untraced-default columns on that re-run: 0, not added to the pass count.
+- **Not this ticket:** Presidio; dms#304 deny file; COMPLETE; merge.
+
+## 2026-10-01 - OVERMASK-01: birth and passport cues, lineage fail-closed (#318)
+
+- **Ticket.** [PII-MASK-02 #318](https://github.com/Netie-AI/dms/issues/318) follow-up. Does not stamp COMPLETE. Does not merge. Does not close the issue.
+- **Change.** A date is a DOB only with a birth cue (column, table, nearby prose, or a sqlglot source column). A passport-shaped code needs a nearby passport cue. Served SQL that cannot name a source column masks that date column. No SQL keeps the cue rule. `scripts/pii_mask_check.py` is untouched.
+- **Gate.** Checker re-run: 247 PASS / 38 FAIL / 285. The 11 new FAILs are `passport_generic_like_low` cells whose synthetic text is `note A12345678 end` (no passport cue). Parent `cdd3ae2a` 169 PASS stay PASS. Untraced-default columns on that re-run: 0, not added to the pass count. 52-pack offline: exact 0/16/36/0/0, generative 0/26/11/15/0 (OK/LAYER/ABSTAIN/WRONG/ORACLE_ERROR).
+- **Not this ticket:** Presidio; dms#304 deny file; COMPLETE; merge.
+
+## 2026-10-01 - PII-MASK-02: drop checker EXCLUDE relabel (#318)
+
+- **Ticket.** [PII-MASK-02 #318](https://github.com/Netie-AI/dms/issues/318) Epic ruling on PR #320. dms#318 stays open. Does not stamp COMPLETE. Does not merge.
+- **Change.** This PR does not modify `scripts/pii_mask_check.py` versus its merge base. dms#304 has not merged, so that base is `6da6e44` and the checker is untouched. Honest three-path table: **258 PASS, 27 FAIL, 285**. The 27 are `person_name_shape_low` on `drivers.nationality`, `member.position`, `patient.diagnosis`, `users.location`, `schools.city`, `schools.county`, `schools.district`, `schools.doctype`, `schools.edopsname`, `schools.eilname`, `schools.mailcity`, `schools.school`, `schools.soctype`.
+- **Still open.** Those 27 go to dms#304's deny/preflight file, owned by the dms#304 writer. Value-based detection of medical, location, nationality, role, and place-name columns is the remaining dms#318 work. `pii.py` widen-only is unchanged.
+- **Not this ticket:** editing `scripts/pii_mask_check.py`; `table_allowlist.yaml`; `scripts/score_bird.py`; lifting BIRD or dms#284; COMPLETE; merge.
+
+## 2026-10-01 - PII-MASK-02: close dms#303 three-path FAILs, widen-only (#318)
+
+- **Ticket.** [PII-MASK-02 #318](https://github.com/Netie-AI/dms/issues/318) under dms#303. Does not stamp COMPLETE. Does not merge. Does not lift the BIRD block or dms#284's live block. CI fixtures, not live.
+- **Change.** WIDEN-ONLY vs `cdd3ae2a`. `dms_core/pii.py` also masks free-text person names (Title-Case pattern on free-text columns; person-name columns including `admfname` / `admlname`), Malaysian landlines `0[3-9]`, passport-shaped values, street-address columns and `123 Fake Street` / `Place XX` values, account numbers inside text and URL query strings, DOB dates for every 4-digit year, and a whole-value date on a column that is not an event date or calendar grain. Scan fixture unchanged (counts only; sha256 `878f664d1d920bee99b3859285dd669b86edc16945288a5251c2fa66fae0c330`).
+- **Gate.** `tests/test_pii_mask_02.py`. Synthetic values only. 11 new tests fail on `cdd3ae2a`; `test_old_matches_still_mask`, `test_non_pii_stays_visible`, and `test_scan_sha_unchanged` pass there. `tests/test_pii_01.py` and `tests/test_pii_mask_check_01.py` are not edited. No skip/xfail. No scorer, oracle, label, pin, or protected-path edits.
+- **Not this ticket:** BIRD allowlist (`tests/fixtures/bird_minidev/table_allowlist.yaml`, `scripts/score_bird.py`); lifting BIRD or dms#284; Cortex #268; COMPLETE; merge.
+
+## 2026-10-01 - ORACLE-FIX-02 gating: live missing engine date is INVALID (#308)
+
+- **Ticket.** [ORACLE-FIX-02 #308](https://github.com/Netie-AI/dms/issues/308) / PR #310. Gating conditions before merge. Does not stamp COMPLETE. Does not merge. CI fixtures, not live.
+- **Change.** A live round with no recorded answer-engine `CURRENT_DATE` is `INVALID` and is not judged. It never falls back to `--oracle-db` `CURRENT_DATE`. Offline `bind_oracle_params` / `execute_sql` auto-fill remains the same DuckDB file `submit()` uses. `rows_mismatch_reason` and `judge_detailed` comparison unchanged.
+- **Gate.** `tests/test_oracle_fix_02.py::test_live_round_without_engine_date_is_invalid_not_judged`. Two-date and midnight tests stay. `test_oracle_fix_01.py` not edited this round.
+- **Not this ticket:** other oracles; COMPLETE; merge.
+
+## 2026-10-01 - SERVED-ATTR-01: per-call served attribution on every ask envelope (#305)
+
+- **Ticket.** [SERVED-ATTR-01 #305](https://github.com/Netie-AI/dms/issues/305) under dms#231. Does not close tickets. Not COMPLETE. No live figures.
+- **Change.** Every ask envelope from `Executor.live_ask` carries `served_attribution`: `reported` (Cortex sent `served_provider` and `served_model` for every generate leg), `missing` (a generate call may have reached a model and attribution is absent or null, including one unattributed retry or a timeout leg already on the payload), `none` (no model call: pre-gate abstain, certified hit, bearer refuse with zero HTTP calls, or a climb Cortex reports as UNARMED/NO_KEY/REFUSED_AUTH). `generate_legs[].served_provider`/`served_model` are copied per leg as received. The contract-ask fallback after a generative miss keeps the setup fields and `generate_legs`. Nothing is inferred from logs, config or SQL.
+- **Diagnostic.** `DMS_SERVED_ATTR_DIAG=1` (off by default; swap: a prove run turns it on) adds `served_payload_keys` = top-level key names of the Insights payload and their count, never values.
+- **Gate.** `tests/test_served_attr_01.py`, 17 tests on the envelope (`assert_envelope_valid`, rows, text), three through `POST /v1/chat/ask`. On parent `cdd3ae2`: 16 failed, 1 passed. The pass is `test_diag_flag_off_by_default_records_nothing` (the flag stays off). The 16 fail on `served_attribution` / `served_provider` / `served_payload_keys` missing, or on a per-leg shape the parent does not copy. No existing test edited, no skip/xfail. Ranking answers on this parent include a second cell next to `WH-C`; those four tests assert `WH-C` is in the row and the text. The generate-SQL path still pins the one-column row.
+- **Not this ticket:** Cortex code (Cortex#269); the grid runner's INVALID label (dms#299); client timeout values and the ranking-after-timeout answer path (dms#317).
+
+## 2026-09-25 - ORACLE-FIX-02 amendment 2: engine date bookends, round INVALID (#308)
+
+- **Ticket.** [ORACLE-FIX-02 #308](https://github.com/Netie-AI/dms/issues/308) comment 5832321962 (20:24 MYT). Adds to the bind-date work. Does not stamp COMPLETE. Does not merge. CI fixtures, not live.
+- **Change.** Each scoring round reads `CURRENT_DATE` + `TimeZone` from the answer engine, never `datetime.now()`. Offline A/B / prove: `connect_file` on the submit DuckDB, `SELECT CURRENT_DATE` on that connection before execute, bookend before/after the round, bind `$as_of` to the before date. Live HTTP cannot share the remote engine session; bookends use `--oracle-db` DuckDB `CURRENT_DATE`, never the harness clock. Timezone is stored on the score report. If before != after, the round is labelled `INVALID` at the run layer and is not printed as WRONG. Judge verdicts (`OK`/`WRONG`/`ORACLE_ERROR`/`ABSTAIN`/`LAYER`) and `oracle_row_match` comparison are unchanged.
+- **Gate.** `tests/test_oracle_fix_02.py::test_round_invalid_when_engine_date_crosses_midnight` (mismatched pair -> INVALID, not WRONG; matching pair not INVALID). Two-date bind test unchanged. `test_oracle_fix_01.py` not edited this round.
+- **Not this ticket:** other oracles; comparator edits; COMPLETE; merge.
+
+## 2026-09-25 - PII-MASK-CHECK-01: free-text PII + NANP/intl phones (#303)
+
+- **Ticket.** [PII-MASK-CHECK-01 #303](https://github.com/Netie-AI/dms/issues/303) under dms#272 / parked EPIC-BANK-01 #267. Does not stamp COMPLETE. Does not merge. CI fixtures, not live. Does not lift Platform's BIRD exclusion.
+- **Change.** WIDEN-ONLY. `dms_core/pii.py` searches inside free text (not only fullmatch) for email, phone, card and date-of-birth shapes, and adds NANP/US plus spaced international phone shapes. A free-text column with any hit is dropped from retrieve sampling; export masks the match (or the cell). DOB column names (`birth_date` / `dob` / `birthday`) are classified before the `date$` metric skip. Scan fixture: `tests/fixtures/pii_hold/flagged_columns.csv` (counts only; source sha256 `878f664d1d920bee99b3859285dd669b86edc16945288a5251c2fa66fae0c330`). Checker: `scripts/pii_mask_check.py`.
+- **Gate.** `tests/test_pii_mask_check_01.py`. Synthetic values only (`example.invalid`, `555-01xx`, `4111...`). Fails on parent `0c81026` and prove `3f0353a6` (pii.py identical). Existing `tests/test_pii_01.py` unchanged. No skip/xfail. No BIRD database. Fake transport only.
+- **Not this ticket:** lifting the BIRD exclusion (needs every row PASS, a different-run Verify YES, and Gating GREEN); Cortex #268; live prove; COMPLETE; merge.
+
+## 2026-09-25 - ORACLE-FIX-02: cq_audit_overdue binds the run date (#308)
+
+- **Ticket.** [ORACLE-FIX-02 #308](https://github.com/Netie-AI/dms/issues/308) under dms#231 / EPIC-020 / dms#178. Does not stamp COMPLETE. Does not merge. CI fixtures, not live.
+- **Cause (recorded first).** dms#292 `run_oracle_select` on `cq_audit_overdue`: seeded `demo_warehouse.py` lake returns err=None (`suppliers.last_audit_date` DATE exists). SCORE-ROWS-01 / `score_curated --self-check` harness lake (`sales` / `sku_sales` only) returns `CatalogException:Catalog Error: Table with name suppliers does not exist!`. The remaining defect on the seed is `CURRENT_DATE` (expected rows follow the wall clock).
+- **Change.** `cq_audit_overdue` oracle SQL binds `$as_of` in place of `CURRENT_DATE`. 90-day rule matches DMS `audit_overdue` in `packages/executor/dms_executor/ontology.py:2036-2044` (`CAST(f.last_audit_date AS DATE) < CURRENT_DATE - INTERVAL 90 DAY`). Seed dates unchanged. Harness passes the recorded engine date into the oracle; comparison logic in `oracle_row_match.py` and labels in `score_curated.py` are untouched. 1b records this merge as the oracle-file commit; nothing already run is relabelled.
+- **Gate.** `tests/test_oracle_fix_02.py::test_cq_audit_overdue_bound_as_of_two_dates` (seed-derived rows at two as-of dates). Two tightenings in `tests/test_oracle_fix_01.py`: (a) remove `cq_audit_overdue` from `_OWN_ORACLE_ERROR`; (b) zero-row check covers every oracle whose `expect` is an answer. Refuse/abstain stay exempt by `expect`. `trap_high_risk_pending` out of scope. No skip/xfail.
+- **Not this ticket:** other oracles; live prove; COMPLETE; merge; Phase 1 re-label.
+
+
 ## 2026-09-25 - ONTO-STORE-01: durable versioned ontology store (#279)
 
 - **Ticket.** [ONTO-STORE-01 #279](https://github.com/Netie-AI/dms/issues/279) under CONNECT-ASK-01 #277 / EPIC-020 #178. Does not close tickets. Not COMPLETE. No live figures.

@@ -18,7 +18,7 @@ from typing import Any
 from dms_core.pii import fail_closed_mask_payload
 
 from dms_executor.bronze import stamp_contributing_source_watermarks, truncation_notes
-from dms_executor.demo_warehouse import DEMO_TABLES
+from dms_executor.demo_warehouse import DEMO_TABLES, RESERVED_PARAM_AS_OF, clear_engine_clock
 
 ALLOWED_BADGES = frozenset(
     {
@@ -1480,6 +1480,7 @@ def build_answer_envelope(
     constraint_trace: list[dict[str, Any]] | None = None,
     cascade_path: bool = False,
     exclude_reasons: list[Any] | None = None,
+    column_schema: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Sole envelope constructor — badge and abstained stay in lockstep."""
     badge_norm_probe = normalize_badge(badge, abstained=False)
@@ -1745,6 +1746,19 @@ def build_answer_envelope(
 
     # PII-01 before E4: IC/phone digits in k=v prose must not look like uncited money.
     # Detector errors fail closed (string cells become DMSMASK_unknown_00).
+    # Dates: sqlglot lineage carries a birth cue through an alias.
+    # Passport shapes: a code exemption needs the source column, not the alias.
+    # No SQL keeps the birth-cue rule and does not exempt codes.
+    # column_schema is the connection the answer ran against. The caller
+    # passes it in. This constructor does not load a schema and does not
+    # read DEMO_TABLES. No schema, or a schema qualify cannot use, leaves
+    # a star untraced, and an untraced column stays masked.
+    # Unresolved lineage fails closed. sqlglot stays in sql_currency.
+    column_sources = None
+    if _executed_query(sql_used):
+        from dms_executor.sql_currency import served_column_sources
+
+        column_sources = served_column_sources(str(sql_used), schema=column_schema)
     masked = fail_closed_mask_payload(
         text=text or "",
         rows=rows_out,
@@ -1752,6 +1766,7 @@ def build_answer_envelope(
         sources=sources,
         chart=chart,
         sql_used=sql_used,
+        column_sources=column_sources,
     )
     text = masked["text"]
     rows_out = masked["rows"]
@@ -1997,6 +2012,37 @@ def _parse_numbers(text: str) -> list[float]:
         except ValueError:
             continue
     return found
+
+
+def reserved_as_of_abstain(
+    *,
+    space_id: str | None = None,
+    session_id: str | None = None,
+    route: str = "generated",
+    question: str | None = None,
+    ask_mode: str = "live",
+) -> dict[str, Any]:
+    """Named ABSTAIN. $as_of was a placeholder. Zero rows. SQL did not run."""
+    env = build_answer_envelope(
+        answer_id="ans_reserved_as_of",
+        text=RESERVED_PARAM_AS_OF,
+        badge="ABSTAIN",
+        abstained=True,
+        assumptions=[RESERVED_PARAM_AS_OF],
+        rows=[],
+        values=[],
+        as_of=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode=ask_mode,
+        route=route,
+        question=question,
+    )
+    env["abstain_reason"] = RESERVED_PARAM_AS_OF
+    assert_envelope_valid(env)
+    # No SQL ran. Drop any leftover so this answer does not keep the previous clock.
+    clear_engine_clock()
+    return env
 
 
 def assert_envelope_valid(envelope: dict[str, Any]) -> None:

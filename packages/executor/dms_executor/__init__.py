@@ -59,15 +59,21 @@ from dms_executor.demo_pack import (
 )
 from dms_executor.demo_warehouse import (
     DEMO_TABLES,
+    ReservedParamError,
     WarehouseBusy,
     ensure_demo_warehouse,
     execute_sql,
+    read_health_engine_clock,
+    sql_has_reserved_as_of,
+    stamp_engine_clock,
 )
 from dms_executor.envelope import (
+    RESERVED_PARAM_AS_OF,
     assert_envelope_valid,
     build_answer_envelope,
     chart_from_rows,
     normalize_contributing_sources,
+    reserved_as_of_abstain,
 )
 from dms_executor.gen_path_refuse import (
     REASON_CORTEX_EMPTY_GENERATION,
@@ -78,6 +84,7 @@ from dms_executor.generative_ask import (
     is_empty_generation,
     maybe_generative_ask,
     path_miss_envelope,
+    with_served_attribution,
 )
 from dms_executor.library_tree import build_library_tree
 from dms_executor.manifest import (
@@ -182,6 +189,14 @@ def _insights_compute_seam(
         return None
 
 
+def _seen(
+    seen: list[dict[str, Any] | None], payload: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Record the Insights payload for SERVED-ATTR-01, then pass it on."""
+    seen.append(payload)
+    return payload
+
+
 class Executor:
     """Serving engine + manifest-aware submit path."""
 
@@ -258,8 +273,42 @@ class Executor:
 
     def execute(self, sql: str) -> list[dict[str, Any]]:
         reject_hostile_chat_sql(sql)
+        if sql_has_reserved_as_of(sql):
+            raise ReservedParamError(RESERVED_PARAM_AS_OF)
         ensure_demo_warehouse(self._warehouse)
-        return execute_sql(sql, path=self._warehouse)
+        return execute_sql(sql, path=self._warehouse, product=True)
+
+    def answer_user_sql(
+        self,
+        sql: str,
+        *,
+        space_id: str | None = None,
+        session_id: str | None = None,
+    ) -> dict[str, Any]:
+        """User SQL. A real $as_of placeholder is ABSTAIN and is not executed."""
+        if sql_has_reserved_as_of(sql):
+            return reserved_as_of_abstain(
+                space_id=space_id,
+                session_id=session_id,
+                route="user_sql",
+                question=sql,
+            )
+        rows = self.execute(sql)
+        env = build_answer_envelope(
+            answer_id="ans_user_sql",
+            text="Query result.",
+            badge="L2_VALIDATED",
+            rows=rows,
+            sql_used=sql,
+            space_id=space_id,
+            session_id=session_id,
+            ask_mode="live",
+            route="user_sql",
+            question=sql,
+        )
+        stamp_engine_clock(env)
+        assert_envelope_valid(env)
+        return env
 
     def demo_ask(self, question: str, *, space_id: str | None = None) -> dict[str, Any]:
         ensure_demo_warehouse(self._warehouse)
@@ -462,6 +511,36 @@ class Executor:
         tables: list[str] | None = None,
         ask_path: str | None = None,
     ) -> dict[str, Any]:
+        """``_live_ask``, then SERVED-ATTR-01 (dms#305) on whatever it returned.
+
+        Every ask envelope carries ``served_attribution``. When the Insights
+        generate seam ran, its setup fields reach the envelope on every path,
+        including the contract-ask fallback after a generative miss.
+        """
+        seen: list[dict[str, Any] | None] = []
+        env = self._live_ask(
+            question,
+            space_id=space_id,
+            session_id=session_id,
+            tables=tables,
+            ask_path=ask_path,
+            seen=seen,
+        )
+        stamp_engine_clock(env)
+        payload = next((p for p in reversed(seen) if isinstance(p, dict)), None)
+        stamped = with_served_attribution(env, payload)
+        return stamped if stamped is not None else env
+
+    def _live_ask(
+        self,
+        question: str,
+        *,
+        space_id: str | None = None,
+        session_id: str | None = None,
+        tables: list[str] | None = None,
+        ask_path: str | None = None,
+        seen: list[dict[str, Any] | None],
+    ) -> dict[str, Any]:
         """Mint → session_bind (once per session) → contract ask.
 
         ``tables`` narrows the manifest to the files the user grounded the
@@ -660,12 +739,15 @@ class Executor:
         insights_seen: list[dict[str, Any] | None] = []
 
         def _compute(catalog: dict[str, Any]) -> dict[str, Any] | None:
-            got = _insights_compute_seam(
-                self._cortex,
-                question,
-                session_id=session_id,
-                space_id=space_id,
-                ontology=catalog,
+            got = _seen(
+                seen,
+                _insights_compute_seam(
+                    self._cortex,
+                    question,
+                    session_id=session_id,
+                    space_id=space_id,
+                    ontology=catalog,
+                ),
             )
             insights_seen.append(got)
             return got
@@ -765,6 +847,8 @@ class Executor:
         reminted: bool = False,
     ) -> Any:
         reject_hostile_chat_sql(sql)
+        if sql_has_reserved_as_of(sql):
+            raise ReservedParamError(RESERVED_PARAM_AS_OF)
         if self._cortex is None:
             raise RuntimeError("CortexClient required for submit")
         acl = session if isinstance(session, SessionAcl) else resolve_session_acl(session)
@@ -1061,6 +1145,7 @@ __all__ = [
     "infer_contract",
     "intersect_space_grants",
     "get_serving_engine",
+    "read_health_engine_clock",
     "list_bronze_tables",
     "list_source_pulls",
     "canonical_space_id",

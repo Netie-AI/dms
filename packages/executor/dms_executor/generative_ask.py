@@ -30,7 +30,9 @@ from cortex_client.compute import (
     PLAN_ORIGIN_GENERATE_SQL,
     PLAN_ORIGIN_ONTOLOGY_RANKING,
     PLAN_ORIGINS,
+    SERVED_LEG_KEYS,
     classify_insights_fail,
+    generate_model_called,
     insights_fail_reason,
     insights_query_sql,
     insights_was_reached,
@@ -41,8 +43,14 @@ from cortex_client.qualifiers import unhonored_qualifier_reason
 
 from dms_executor.demo_ask import _is_predictive, normalize_ask_question
 from dms_executor.demo_pack import is_uncertified_paraphrase
-from dms_executor.demo_warehouse import DEMO_TABLES, connect_file, warehouse_path
+from dms_executor.demo_warehouse import (
+    DEMO_TABLES,
+    connect_file,
+    sql_has_reserved_as_of,
+    warehouse_path,
+)
 from dms_executor.envelope import (
+    RESERVED_PARAM_AS_OF,
     _relation_bare,
     _sql_cited_labels,
     asked_calendar_years,
@@ -50,6 +58,7 @@ from dms_executor.envelope import (
     build_answer_envelope,
     chart_from_rows,
     render_row_lines,
+    reserved_as_of_abstain,
 )
 from dms_executor.gen_path_refuse import (
     cortex_refusal_gap,
@@ -114,6 +123,10 @@ SETUP_FIELD_KEYS: tuple[str, ...] = (
     "learn_source",
     "route_store_id",
 )
+SERVED_ATTR_REPORTED = "reported"
+SERVED_ATTR_MISSING = "missing"
+SERVED_ATTR_NONE = "none"
+SERVED_ATTR_DIAG_ENV = "DMS_SERVED_ATTR_DIAG"
 
 
 def normalize_plan_source(raw: Any) -> str:
@@ -155,7 +168,7 @@ def generate_legs_view(
     payload: dict[str, Any] | None, *, validate_reason: str | None = None
 ) -> dict[str, Any]:
     """How many generate legs ran, and whether each returned SQL, a plan, or nothing."""
-    legs: list[dict[str, str]]
+    legs: list[dict[str, Any]]
     count: int
     if isinstance(payload, dict) and isinstance(payload.get("generate_legs"), dict):
         raw = payload["generate_legs"]
@@ -166,9 +179,15 @@ def generate_legs_view(
                 got = str(item.get("returned") or "nothing").strip().lower()
             else:
                 got = "nothing"
-            if got not in {"sql", "plan", "nothing"}:
+            if got not in {"sql", "plan", "nothing", "timeout"}:
                 got = "nothing"
-            legs.append({"returned": got})
+            leg: dict[str, Any] = {"returned": got}
+            if isinstance(item, dict):
+                # SERVED-ATTR-01: per-leg attribution, as Cortex reported it.
+                for key in SERVED_LEG_KEYS:
+                    if key in item:
+                        leg[key] = item[key]
+            legs.append(leg)
         count = int(raw.get("count") or len(legs))
         if not validate_reason:
             leftover = str(raw.get("validate_reason") or "").strip()
@@ -204,6 +223,70 @@ def with_setup_fields(
     for key in SETUP_FIELD_KEYS:
         if key in payload:
             env[key] = payload[key]
+    return env
+
+
+def served_attribution(payload: dict[str, Any] | None) -> str:
+    """SERVED-ATTR-01 (dms#305): reported / missing / none for one ask.
+
+    ``reported``: Cortex sent both ``served_provider`` and ``served_model``
+    on the payload and on every generate leg.
+    ``missing``: a generate call may have reached a model and either field is
+    absent or null - the grid runner labels that attempt INVALID.
+    ``none``: no model was called. Never inferred from logs, config or SQL.
+    A ranking-only answer whose climb is UNARMED / NO_KEY / REFUSED_AUTH, or
+    a bearer refuse that made no HTTP call, is ``none`` even when
+    ``generate_legs`` count is greater than zero.
+    """
+    if not isinstance(payload, dict):
+        return SERVED_ATTR_NONE
+    raw = payload.get("generate_legs")
+    legs = raw.get("legs") if isinstance(raw, dict) else None
+    # Per call: one leg without attribution (a retry, a timeout) is missing
+    # even when the last leg's stamp reached the top level.
+    legs_ok = not isinstance(legs, list) or all(
+        isinstance(leg, dict) and leg.get("served_provider") and leg.get("served_model")
+        for leg in legs
+    )
+    if payload.get("served_provider") and payload.get("served_model") and legs_ok:
+        return SERVED_ATTR_REPORTED
+    if (
+        generate_model_called(payload)
+        or payload.get("served_provider")
+        or payload.get("served_model")
+    ):
+        return SERVED_ATTR_MISSING
+    return SERVED_ATTR_NONE
+
+
+def served_diag_enabled() -> bool:
+    """Swap: a prove run turns on ``DMS_SERVED_ATTR_DIAG`` to see which side
+    dropped ``served_*``; customer deploys never set it. Read per call."""
+    import os
+
+    raw = os.environ.get(SERVED_ATTR_DIAG_ENV, "0")
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def with_served_attribution(
+    env: dict[str, Any] | None, payload: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Stamp ``served_attribution`` on any ask envelope.
+
+    When a generate call ran, its setup fields and ``generate_legs`` are
+    copied onto envelopes that lack them (the Cortex contract-ask fallback
+    after a generative miss). The diagnostic flag adds the Insights payload's
+    top-level key names and their count, never a value.
+    """
+    if not isinstance(env, dict):
+        return env
+    if isinstance(payload, dict):
+        with_setup_fields(env, payload)
+        env.setdefault("generate_legs", generate_legs_view(payload))
+        if served_diag_enabled():
+            keys = sorted(str(k) for k in payload)
+            env["served_payload_keys"] = {"count": len(keys), "keys": keys}
+    env["served_attribution"] = served_attribution(payload)
     return env
 
 
@@ -597,6 +680,8 @@ def validate_compiled_sql(
     warehouse: Path | None,
 ) -> str | None:
     """None if the compiled SQL may be submitted. Else a reason (do not execute)."""
+    if sql_has_reserved_as_of(sql):
+        return RESERVED_PARAM_AS_OF
     try:
         reject_hostile_chat_sql(sql)
     except SecurityEvent as exc:
@@ -800,6 +885,13 @@ def _submit_validated(
             session_id=session_id,
             plan_source=plan_source,
         )
+    if sql_has_reserved_as_of(sql):
+        return reserved_as_of_abstain(
+            space_id=space_id,
+            session_id=session_id,
+            route="generated",
+            question=question,
+        )
     # GRAIN-GUARD-01: L2 only over the grain and columns the question asked,
     # fail closed on a shape the gate cannot analyse. No rows are trimmed.
     grain_why = grain_mismatch_reason(question, sql)
@@ -995,7 +1087,21 @@ def _try_multi_grain_envelope(
             q, "existential many-to-many filter: ask path will not choose a reading",
             space_id=space_id, session_id=session_id, plan_source=source,
         )
+    if sql_has_reserved_as_of(multi.sql):
+        return reserved_as_of_abstain(
+            space_id=space_id,
+            session_id=session_id,
+            route="generated",
+            question=q,
+        )
     why = validate_compiled_sql(multi.sql, grantable=allowed, warehouse=lake)
+    if why == RESERVED_PARAM_AS_OF:
+        return reserved_as_of_abstain(
+            space_id=space_id,
+            session_id=session_id,
+            route="generated",
+            question=q,
+        )
     if why:
         gap = missing_join_for_ungranted(why, detect_supply_chain_grains(q))
         return _abstain(
@@ -1218,7 +1324,7 @@ def maybe_generative_ask(
         env["generate_legs"] = generate_legs_view(
             setup_src, validate_reason=validate_why
         )
-        return env
+        return with_served_attribution(env, setup_src)
 
     if verify_cache_missing:
         return _stamp(
@@ -1269,6 +1375,17 @@ def maybe_generative_ask(
     # ≥2 supply-chain grains: compile ranked where-paths BEFORE one-grain
     # GEN-01 plan/SQL. Live ranking fills kind=plan sku-only; that must
     # not drop plant/day/lane/supplier (#249 / #234 KEEP_HOLD).
+    if kind == "sql":
+        early_sql = query_sql_from_payload(payload if isinstance(payload, dict) else None)
+        if early_sql and sql_has_reserved_as_of(early_sql):
+            return _stamp(
+                reserved_as_of_abstain(
+                    space_id=space_id,
+                    session_id=session_id,
+                    route="generated",
+                    question=q,
+                )
+            )
     multi_env = _try_multi_grain_envelope(
         q,
         onto=onto,
@@ -1316,6 +1433,15 @@ def maybe_generative_ask(
                     space_id=space_id,
                     session_id=session_id,
                     plan_source=source,
+                )
+            )
+        if why == RESERVED_PARAM_AS_OF:
+            return _stamp(
+                reserved_as_of_abstain(
+                    space_id=space_id,
+                    session_id=session_id,
+                    route="generated",
+                    question=q,
                 )
             )
         if why:
@@ -1522,6 +1648,15 @@ def maybe_generative_ask(
         )
 
     why = validate_compiled_sql(compiled.sql, grantable=allowed, warehouse=lake)
+    if why == RESERVED_PARAM_AS_OF:
+        return _stamp(
+            reserved_as_of_abstain(
+                space_id=space_id,
+                session_id=session_id,
+                route="generated",
+                question=q,
+            )
+        )
     if why:
         return _stamp(
             _abstain(

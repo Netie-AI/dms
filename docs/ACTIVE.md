@@ -3,6 +3,15 @@
 What exists in this repo and where. Update when structure changes, not when state changes
 - state lives in STATUS.md.
 
+SERVED-ATTR-01 (#305): every `Executor.live_ask` envelope carries
+`served_attribution` (`reported` / `missing` / `none`). Setup fields and
+per-leg `served_provider` / `served_model` are copied from the Insights
+payload as received. `DMS_SERVED_ATTR_DIAG=1` records payload key names
+only. `packages/executor/dms_executor/generative_ask.py`,
+`packages/cortex_client/cortex_client/compute.py`. Regression:
+`tests/test_served_attr_01.py`. Not COMPLETE. Cortex#269 and dms#317
+are other lanes.
+
 ONTO-STORE-01 (#279): Postgres ontology store. Migration
 `alembic/versions/0004_ontology_store.py`. Repository
 `packages/core/dms_core/control_plane/onto_store.py` (load active / by version /
@@ -42,6 +51,22 @@ account columns (name + value patterns, no network). Retrieve drops flagged
 encodings; `build_answer_envelope` plus xlsx/BI export mask raw cells as
 `DMSMASK_*`. Detector errors fail closed. Regression: `tests/test_pii_01.py`.
 Live both-maskers run with Cortex #268 is leftover. Not #267 COMPLETE.
+
+PII-MASK-CHECK-01 (#303): free-text search for email/phone/card/dob plus
+NANP and spaced-intl phones (WIDEN-ONLY vs #272). Counts-only fixture
+`tests/fixtures/pii_hold/flagged_columns.csv`; checker
+`scripts/pii_mask_check.py`. Regression: `tests/test_pii_mask_check_01.py`.
+Does not lift the BIRD exclusion. Not COMPLETE.
+
+PII-MASK-02 (#318): widens `dms_core/pii.py` for names, MY landlines,
+passports, street addresses, account numbers in text/URLs, and DOB years
+(WIDEN-ONLY vs #303). Three-path table is 258 PASS / 27 FAIL / 285. The 27
+(`drivers.nationality`, `member.position`, `patient.diagnosis`,
+`users.location`, `schools.city` / `county` / `district` / `doctype` /
+`edopsname` / `eilname` / `mailcity` / `school` / `soctype`) stay FAIL.
+dms#304 owns the deny/preflight file. This PR does not edit
+`scripts/pii_mask_check.py` (dms#304 has not merged). Regression:
+`tests/test_pii_mask_02.py`. Stays open. Does not lift BIRD or dms#284.
 
 INSIGHTS-EXPORT-01 (#188): `packages/core/dms_core/xlsx_export.py` copies an
 existing ask envelope into .xlsx (stdlib OOXML in `xlsx_ooxml.py`), then

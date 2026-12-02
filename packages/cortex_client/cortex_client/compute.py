@@ -713,26 +713,59 @@ def _insights_generate_post(
     body: dict[str, Any],
     headers: dict[str, str] | None,
 ) -> dict[str, Any] | None:
-    """POST /v1/insights generate. None on transport miss."""
+    """POST /v1/insights generate. None on transport miss.
+
+    One post. A caller-error pin does not go out. A 503 ``pin_unavailable``
+    returns a named abstain and does not retry.
+    """
+    from cortex_client.strict_pin import (
+        abstain_payload,
+        interpret,
+        refusal_payload,
+        stamp_generate_headers,
+    )
+
+    if body.get("pin_refusal"):
+        return refusal_payload(str(body["pin_refusal"]))
+    hdr = stamp_generate_headers(headers)
     try:
         res = http.post(
             f"{root}{INSIGHTS_PATH}",
             json=body,
-            headers=headers,
+            headers=hdr,
         )
     except httpx.HTTPError as exc:
         if isinstance(exc, httpx.TimeoutException):
             raise
         return None
+    try:
+        payload = res.json()
+    except ValueError:
+        payload = None
+    shot = interpret(
+        int(getattr(res, "status_code", 0) or 0),
+        payload,
+        getattr(res, "headers", None),
+    )
+    if shot.kind == "unavailable":
+        return abstain_payload(shot)
     return _insights_envelope(res)
 
 
 def insights_fail_reason(payload: dict[str, Any] | None) -> str | None:
-    """Named fail-closed reason stamped by ``compute_insights``, or None."""
+    """Named fail-closed reason stamped by ``compute_insights``, or None.
+
+    ``pin_unavailable:`` and ``pin_caller_error:`` pass through. They are not
+    folded into the older insights_fail set and they are not RATE_LIMIT.
+    """
     if not isinstance(payload, dict):
         return None
     raw = str(payload.get("insights_fail") or "").strip()
-    return raw if raw in INSIGHTS_FAIL_REASONS else None
+    if raw in INSIGHTS_FAIL_REASONS:
+        return raw
+    if raw.startswith("pin_unavailable:") or raw.startswith("pin_caller_error:"):
+        return raw
+    return None
 
 
 def insights_fail_payload(
@@ -802,7 +835,9 @@ def _insights_body(
             slots = ontology.get("intent_slots")
             if isinstance(slots, dict) and slots:
                 body["intent_slots"] = slots
-    return body
+    from cortex_client.strict_pin import stamp_generate_body
+
+    return stamp_generate_body(body)
 
 
 def _leg_kind(payload: dict[str, Any] | None) -> str:
@@ -816,6 +851,62 @@ def _leg_kind(payload: dict[str, Any] | None) -> str:
     return "nothing"
 
 
+#: SERVED-ATTR-01 (dms#305). Per-call attribution Cortex stamps on each
+#: generate response (its RouteStamp through ``served_*``). Copied as received.
+SERVED_LEG_KEYS: tuple[str, ...] = ("served_provider", "served_model")
+_NO_MODEL_CLIMB = frozenset({"UNARMED", "NO_KEY", "REFUSED_AUTH"})
+
+
+def _leg(payload: dict[str, Any] | None, returned: str) -> dict[str, Any]:
+    """One generate leg: what it returned, plus its served_* when reported."""
+    leg: dict[str, Any] = {"returned": returned}
+    if isinstance(payload, dict):
+        for key in SERVED_LEG_KEYS:
+            if key in payload:
+                leg[key] = payload[key]
+    return leg
+
+
+def generate_model_called(payload: dict[str, Any] | None) -> bool:
+    """True when an Insights generate call may have reached a model.
+
+    False only on wire evidence that no model ran: no payload (transport miss
+    or no call), a DMS-side bearer refuse (no HTTP call), a 401/403, or a
+    climb Cortex reports as UNARMED / NO_KEY / REFUSED_AUTH. Anything else
+    that reached generate - SQL, a plan, a timeout, an empty answer - counts
+    as called, so missing attribution shows as missing, never as none.
+    """
+    if not isinstance(payload, dict):
+        return False
+    gen = payload.get("generative")
+    gen_d = gen if isinstance(gen, dict) else {}
+    if isinstance(gen_d.get("stamp"), dict):
+        return True
+    if str(payload.get("insights_fail") or "") in {
+        INSIGHTS_FAIL_BEARER_MISSING,
+        INSIGHTS_FAIL_BEARER_INSECURE_TRANSPORT,
+    }:
+        return False
+    raw_legs = payload.get("generate_legs")
+    if isinstance(raw_legs, dict):
+        got = raw_legs.get("legs")
+        legs: list[Any] = got if isinstance(got, list) else []
+        if not legs and not int(raw_legs.get("count") or 0):
+            return False
+        if any(
+            isinstance(leg, dict) and leg.get("returned") in {"sql", "plan", "timeout"}
+            for leg in legs
+        ):
+            return True
+    elif insights_query_sql(payload) or typed_query_plan(payload):
+        return True
+    if int(payload.get(_HTTP_STATUS_KEY) or 0) in {401, 403}:
+        return False
+    climb = gen_d.get("climb")
+    final = str((climb if isinstance(climb, dict) else {}).get("final") or "").upper()
+    return final not in _NO_MODEL_CLIMB
+
+
 def _run_insights_legs(
     http: httpx.Client,
     root: str,
@@ -827,9 +918,13 @@ def _run_insights_legs(
     """Generate, optional ontology GET, one ranked retry. No /dms/query."""
     from cortex_client.qualifiers import retry_plan_covers_qualifiers
 
-    legs: list[dict[str, str]] = []
+    legs: list[dict[str, Any]] = []
     insights_payload = _insights_generate_post(http, root, insights_body, headers)
-    legs.append({"returned": _leg_kind(insights_payload)})
+    legs.append(_leg(insights_payload, _leg_kind(insights_payload)))
+    if isinstance(insights_payload, dict) and insights_payload.get("pin_stop"):
+        out = dict(insights_payload)
+        out["generate_legs"] = {"count": len(legs), "legs": legs}
+        return out
     if not _has_ranked_metrics(insights_payload):
         ranking = _insights_ontology_get(http, root, question, headers)
         if ranking is not None:
@@ -851,7 +946,7 @@ def _run_insights_legs(
         )
         retry_body["generate_retry"] = "ranked_slots"
         retry_payload = _insights_generate_post(http, root, retry_body, headers)
-        legs.append({"returned": _leg_kind(retry_payload)})
+        legs.append(_leg(retry_payload, _leg_kind(retry_payload)))
         if isinstance(retry_payload, dict):
             insights_payload = _merge_ontology_ranking(
                 retry_payload, insights_payload or {}
@@ -907,6 +1002,10 @@ def compute_query(
     insights_body = _insights_body(
         question, session_id=session_id, space_id=space_id, ontology=ontology
     )
+    if insights_body.get("pin_refusal"):
+        from cortex_client.strict_pin import refusal_payload
+
+        return refusal_payload(str(insights_body["pin_refusal"]))
     dms_body: dict[str, Any] = {
         "question": question,
         "session_id": session_id or "demo",
@@ -929,6 +1028,8 @@ def compute_query(
                 if not dms_query:
                     return insights_fail_payload(INSIGHTS_FAIL_TIMEOUT, insights_payload)
                 return None
+            if isinstance(insights_payload, dict) and insights_payload.get("pin_stop"):
+                return insights_payload
             ranked_plan = typed_ranked_retry_plan(
                 insights_payload, ontology=ontology, question=question
             )
@@ -1044,11 +1145,13 @@ __all__ = [
     "PLAN_ORIGIN_GENERATE_SQL",
     "PLAN_ORIGIN_ONTOLOGY_RANKING",
     "PLAN_SOURCES",
+    "SERVED_LEG_KEYS",
     "attach_compute_plan_source",
     "classify_insights_fail",
     "compute_insights",
     "compute_query",
     "first_ranked_metric_id",
+    "generate_model_called",
     "generate_retry_eligible",
     "insights_fail_payload",
     "insights_fail_reason",

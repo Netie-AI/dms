@@ -18,7 +18,10 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
+import subprocess
 import sys
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -60,6 +63,9 @@ PACK_DENOMINATOR = 52
 FIGURE_LABEL_FIXTURE = "CI fixtures, not live"
 FIGURE_LABEL_LIVE = "live row-compared"
 LEGACY_JUDGE_LABEL = "scorer_ok_rows_not_compared"
+# Count inside INVALID. Not an outcome label. dms#284 leftover: star/UNION
+# SQL comes back with a masked typed date.
+OVERMASK_STAR_KEY = "overmask_star:dms#284"
 
 # Live curated_ceo @ 91c5cc99 (VQ-04 refuse traps). Frozen measurement, not a target.
 BASELINE_91C5CC99: dict[str, Any] = {
@@ -569,6 +575,165 @@ def ask_error_envelope(exc: BaseException) -> dict[str, Any] | None:
     return None
 
 
+def _response_status(exc: BaseException) -> int | None:
+    resp = getattr(exc, "response", None)
+    status = getattr(resp, "status_code", None)
+    if status is None:
+        return None
+    try:
+        return int(status)
+    except (TypeError, ValueError):
+        return None
+
+
+def no_envelope_verdict(exc: BaseException) -> tuple[str, str]:
+    """Ask raised and there is no envelope. Never WRONG.
+
+    HTTP 429 is RATE_LIMIT. Anything else is ABSTAIN(ask_error:<exception type>).
+    """
+    if _response_status(exc) == 429:
+        return "RATE_LIMIT", "RATE_LIMIT"
+    return "ABSTAIN", f"ask_error:{type(exc).__name__}"
+
+
+def _mask_token(value: object) -> bool:
+    from dms_core.pii import is_mask_token
+
+    return is_mask_token(value)
+
+
+def _typed_date_column(column: str) -> bool:
+    from dms_core.pii import _typed_date_column as typed
+
+    return typed(column)
+
+
+def _sql_uses_star_or_union(sql: str) -> bool:
+    """Projection star or UNION. COUNT(*) is not a projection star.
+
+    ponytail: regex, not a parse. Ceiling: a star inside a string literal.
+    Upgrade: the sqlglot projection walk in served_column_sources.
+    """
+    blob = " ".join(sql.split())
+    if re.search(r"\bUNION\b", blob, re.IGNORECASE):
+        return True
+    stripped = re.sub(
+        r"\bCOUNT\s*\(\s*(?:DISTINCT\s+)?\*\s*\)",
+        "",
+        blob,
+        flags=re.IGNORECASE,
+    )
+    if re.search(r"\.\s*\*", stripped):
+        return True
+    return re.search(r"(?:^|[\s,(])\*(?:\s|$)", stripped) is not None
+
+
+def _has_masked_typed_date(env: Mapping[str, Any]) -> bool:
+    for row in envelope_rows(env):
+        if not isinstance(row, dict):
+            continue
+        for key, val in row.items():
+            if _mask_token(val) and _typed_date_column(str(key)):
+                return True
+    return False
+
+
+def overmask_star_case(env: Mapping[str, Any]) -> bool:
+    """INVALID breakdown: star or UNION SQL and a masked typed date. Not a verdict."""
+    sql = str(env.get("sql_used") or "")
+    return bool(sql) and _sql_uses_star_or_union(sql) and _has_masked_typed_date(env)
+
+
+def _gold_columns(gold: list[Any]) -> list[str]:
+    cols: list[str] = []
+    seen: set[str] = set()
+    for row in gold:
+        if not isinstance(row, dict):
+            continue
+        for key in row:
+            name = str(key)
+            if name not in seen:
+                seen.add(name)
+                cols.append(name)
+    return cols
+
+
+def _masked_compared_column(got: list[Any], cols: list[str]) -> str | None:
+    """First served column that the oracle compare will read and that is masked."""
+    gold = set(cols)
+    for row in got:
+        if isinstance(row, dict):
+            for key, val in row.items():
+                name = str(key)
+                if name in gold and _mask_token(val):
+                    return name
+            continue
+        cells = list(row) if isinstance(row, (list, tuple)) else [row]
+        for i, val in enumerate(cells):
+            if i >= len(cols) or not _mask_token(val):
+                continue
+            return cols[i]
+    return None
+
+
+def _drop_uncompared_masks(rows: list[Any], cols: list[str]) -> tuple[list[Any], bool]:
+    """Drop masked cells the oracle does not compare. Compared cells stay."""
+    gold = set(cols)
+    changed = False
+    out: list[Any] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            out.append(row)
+            continue
+        new: dict[str, Any] = {}
+        for key, val in row.items():
+            if str(key) not in gold and _mask_token(val):
+                changed = True
+                continue
+            new[key] = val
+        out.append(new)
+    return out, changed
+
+
+def _mask_compare_gate(
+    case: dict[str, Any],
+    env: dict[str, Any],
+    *,
+    oracle_db: Path | str | None,
+    oracles: Mapping[str, Any] | None,
+    oracle_sql: str | None,
+    as_of: str | None,
+) -> tuple[dict[str, Any], JudgeResult | None]:
+    """INVALID when a compared column is DMSMASK_. Else the normal judge.
+
+    A masked column the oracle does not return is removed so the row compare
+    judges the compared columns. No unmask, no second HTTP fetch.
+    """
+    expect = str(case.get("expect") or "l0").lower()
+    if expect in REFUSE or oracle_db is None or expect != "l0" or not is_confident(env):
+        return env, None
+    sql = _lookup_oracle_sql(case, oracles, oracle_sql)
+    if not sql:
+        return env, None
+    params = {"as_of": as_of} if as_of is not None and "$as_of" in sql else None
+    gold, err = run_oracle_select(oracle_db, sql, params=params)
+    if err is not None or not gold:
+        return env, None
+    cols = _gold_columns(gold)
+    if not cols:
+        return env, None
+    got = envelope_rows(env)
+    masked = _masked_compared_column(got, cols)
+    if masked:
+        return env, JudgeResult("INVALID", f"masked_compare:{masked}", _judge_badge(case, env))
+    projected, changed = _drop_uncompared_masks(got, cols)
+    if not changed:
+        return env, None
+    viewed = dict(env)
+    viewed["rows"] = projected
+    return viewed, None
+
+
 @dataclass(frozen=True)
 class JudgeResult:
     verdict: str
@@ -617,6 +782,7 @@ def judge_detailed(
     oracle_db: Path | str | None = None,
     oracles: Mapping[str, Any] | None = None,
     oracle_sql: str | None = None,
+    as_of: str | None = None,
 ) -> JudgeResult:
     """Row-compared judge when oracle_db is set. ORACLE_ERROR never OK."""
     legacy = _judge_badge(case, env)
@@ -629,7 +795,14 @@ def judge_detailed(
         return JudgeResult(legacy, "", legacy)
     if not sql:
         return JudgeResult("ORACLE_ERROR", "oracle_error:missing_sql", legacy)
-    gold, err = run_oracle_select(oracle_db, sql)
+    from dms_executor.demo_warehouse import sql_has_reserved_as_of
+
+    params = (
+        {"as_of": as_of}
+        if as_of is not None and sql_has_reserved_as_of(sql)
+        else None
+    )
+    gold, err = run_oracle_select(oracle_db, sql, params=params)
     if err is not None:
         return JudgeResult("ORACLE_ERROR", f"oracle_error:{err}", legacy)
 
@@ -658,6 +831,7 @@ def judge(
     oracle_db: Path | str | None = None,
     oracles: Mapping[str, Any] | None = None,
     oracle_sql: str | None = None,
+    as_of: str | None = None,
 ) -> str:
     """OK | ABSTAIN | LAYER | WRONG | ORACLE_ERROR. WRONG/ORACLE_ERROR are P0."""
     return judge_detailed(
@@ -666,6 +840,7 @@ def judge(
         oracle_db=oracle_db,
         oracles=oracles,
         oracle_sql=oracle_sql,
+        as_of=as_of,
     ).verdict
 
 
@@ -676,6 +851,7 @@ def judge_envelope(
     oracle_db: Path | str | None = None,
     oracles: Mapping[str, Any] | None = None,
     oracle_sql: str | None = None,
+    as_of: str | None = None,
 ) -> str:
     """Live judge. Silent demo fallback is WRONG (lying 200), not OK."""
     return judge_envelope_detailed(
@@ -684,6 +860,7 @@ def judge_envelope(
         oracle_db=oracle_db,
         oracles=oracles,
         oracle_sql=oracle_sql,
+        as_of=as_of,
     ).verdict
 
 
@@ -694,13 +871,25 @@ def judge_envelope_detailed(
     oracle_db: Path | str | None = None,
     oracles: Mapping[str, Any] | None = None,
     oracle_sql: str | None = None,
+    as_of: str | None = None,
 ) -> JudgeResult:
-    inner = judge_detailed(
+    viewed, blocked = _mask_compare_gate(
         case,
         env,
         oracle_db=oracle_db,
         oracles=oracles,
         oracle_sql=oracle_sql,
+        as_of=as_of,
+    )
+    if blocked is not None:
+        return blocked
+    inner = judge_detailed(
+        case,
+        viewed,
+        oracle_db=oracle_db,
+        oracles=oracles,
+        oracle_sql=oracle_sql,
+        as_of=as_of,
     )
     if env.get("demo_fallback_used"):
         return JudgeResult("WRONG", "demo_fallback_used", inner.scorer_ok_rows_not_compared)
@@ -718,8 +907,10 @@ def pack_category_report(
     abstain = int(tallies.get("ABSTAIN") or 0)
     wrong = int(tallies.get("WRONG") or 0)
     oracle_error = int(tallies.get("ORACLE_ERROR") or 0)
+    invalid = int(tallies.get("INVALID") or 0)
+    rate_limit = int(tallies.get("RATE_LIMIT") or 0)
     answered = ok + layer
-    accounted = ok + layer + abstain + wrong + oracle_error
+    accounted = ok + layer + abstain + wrong + oracle_error + invalid + rate_limit
     denom = max(PACK_DENOMINATOR, accounted)
     excluded = denom - accounted
 
@@ -764,6 +955,88 @@ def require_oracle_db(path: Path | None) -> str | None:
     if not path.is_file():
         return f"CONFIG: --oracle-db is not a file: {path}. Not a score."
     return None
+
+
+def read_engine_clock_from_con(con: Any) -> tuple[str | None, str | None]:
+    """CURRENT_DATE + TimeZone on this connection. Not datetime.now()."""
+    try:
+        row = con.execute(
+            "SELECT CAST(CURRENT_DATE AS VARCHAR), current_setting('TimeZone')"
+        ).fetchone()
+    except Exception:  # noqa: BLE001 - clock must not fail the scorer
+        return None, None
+    if not row:
+        return None, None
+    as_of = str(row[0]).strip() if row[0] is not None else ""
+    tz = str(row[1]).strip() if row[1] is not None else ""
+    return (as_of or None, tz or None)
+
+
+def round_date_label(before: str | None, after: str | None) -> str | None:
+    """INVALID when the engine date is missing or crossed midnight. Never WRONG.
+
+    The date is the answer engine CURRENT_DATE. A live round with no recorded
+    engine date is INVALID and must not fall back to the oracle DuckDB clock.
+    """
+    if not before or not after or before != after:
+        return "INVALID"
+    return None
+
+
+def stamp_round_clock(
+    report: dict[str, Any],
+    before: str | None,
+    after: str | None,
+    timezone: str | None,
+) -> str | None:
+    """Report metadata only. Does not change judge verdicts or WRONG tallies."""
+    label = round_date_label(before, after)
+    report["oracle_as_of"] = before
+    report["oracle_as_of_after"] = after
+    report["oracle_timezone"] = timezone
+    if label == "INVALID":
+        report["round_label"] = "INVALID"
+        report["passed"] = False
+    return label
+
+
+def _round_clock(
+    before: str | None,
+    after: str | None,
+    timezone: str | None,
+) -> dict[str, Any]:
+    return {
+        "oracle_as_of": before,
+        "oracle_as_of_after": after,
+        "oracle_timezone": timezone,
+        "round_label": round_date_label(before, after),
+    }
+
+
+def _invalid_round_exit(
+    round_label: str | None, reason: str | None = None
+) -> int | None:
+    if round_label == "INVALID":
+        if isinstance(reason, str) and reason.startswith("pin_"):
+            print(f"INVALID: {reason}. Not WRONG.")
+        else:
+            print(
+                "INVALID: no recorded answer-engine CURRENT_DATE, or the engine "
+                "date crossed midnight during this round. Not WRONG."
+            )
+        return EXIT_FAIL
+    return None
+
+
+def _ab_engine_clock(path: Path) -> tuple[str | None, str | None]:
+    """Same connect_file as A/B submit. Close before the next attach."""
+    from dms_executor.demo_warehouse import connect_file
+
+    con = connect_file(path)
+    try:
+        return read_engine_clock_from_con(con)
+    finally:
+        con.close()
 
 
 def classify_path(route: Any) -> str:
@@ -1697,8 +1970,234 @@ def self_check() -> int:
     ):
         print("FAIL: QUALIFIED 15/26 pack identity drifted")
         return 1
+    if round_date_label("2026-09-24", "2026-09-25") != "INVALID":
+        print("FAIL: mismatched engine dates must be INVALID")
+        return 1
+    if round_date_label("2026-09-24", "2026-09-25") == "WRONG":
+        print("FAIL: midnight round must not be labelled WRONG")
+        return 1
+    if round_date_label("2026-09-25", "2026-09-25") is not None:
+        print("FAIL: matching engine dates must not be INVALID")
+        return 1
+    if round_date_label(None, None) != "INVALID":
+        print("FAIL: missing engine date must be INVALID")
+        return 1
     print(f"PASS: curated pack {len(ids)} cases, judge fail-closed on green trap")
     return 0
+
+
+def _clock_text(value: Any) -> str | None:
+    text = str(value).strip() if value is not None else ""
+    return text or None
+
+
+def resolve_live_engine_clock(url: str, timeout: float) -> dict[str, str | None]:
+    """Engine date for opening a live round. Never the oracle file or the box clock.
+
+    Prefer the clock published by the connection that ran answer SQL. Else the
+    /health point-read. Else all nulls (the round is unread).
+    """
+    published: dict[str, str] | None = None
+    try:
+        from dms_executor.demo_warehouse import current_engine_clock
+
+        published = current_engine_clock()
+    except Exception:  # noqa: BLE001 - missing warehouse is an unread round
+        published = None
+    if published and published.get("engine_as_of") and published.get("engine_as_of_after"):
+        return {
+            "engine_as_of": published.get("engine_as_of"),
+            "engine_as_of_after": published.get("engine_as_of_after"),
+            "engine_timezone": published.get("engine_timezone"),
+        }
+    body: dict[str, Any] = {}
+    try:
+        resp = score_http("GET", f"{url.rstrip('/')}/health", timeout=timeout)
+        resp.raise_for_status()
+        parsed = resp.json()
+        if isinstance(parsed, dict):
+            body = parsed
+    except Exception:  # noqa: BLE001 - unread, do not invent a date
+        body = {}
+    return {
+        "engine_as_of": _clock_text(body.get("engine_as_of")),
+        "engine_as_of_after": _clock_text(body.get("engine_as_of_after")),
+        "engine_timezone": _clock_text(body.get("engine_timezone")),
+    }
+
+
+def _planned_n() -> int:
+    """Cases the pack will ask. Stays 52 when a preflight round scores n=0."""
+    pack = load_pack(DEFAULT_PACK)
+    return len(merge_pack_questions(list(pack["questions"])))
+
+
+def score_live_entry(
+    url: str,
+    timeout: float,
+    ask_path: str | None = None,
+    *,
+    oracle_db: Path | None = None,
+) -> tuple[dict[str, int], list[dict[str, Any]], dict[str, Any]]:
+    """Every live entry point. Passes the engine date. Does not call the judge."""
+    clock = resolve_live_engine_clock(url, timeout)
+    return score_pack_live(
+        url,
+        timeout,
+        ask_path,
+        oracle_db=oracle_db,
+        engine_as_of=clock.get("engine_as_of"),
+        engine_as_of_after=clock.get("engine_as_of_after"),
+        engine_timezone=clock.get("engine_timezone"),
+    )
+
+
+def _case_invalid_reason(
+    before: str | None,
+    after: str | None,
+    tz: str | None,
+    tz_after: str | None,
+) -> str | None:
+    if not before or not after or before != after:
+        return "engine_date_mismatch"
+    if not tz or not tz_after:
+        return "engine_timezone_unread"
+    if tz != tz_after:
+        return "engine_timezone_mismatch"
+    return None
+
+
+def _own_engine_date(env: Mapping[str, Any] | None) -> str | None:
+    """Clock carried by this answer. The round date is not a substitute."""
+    if not env:
+        return None
+    return _clock_text(env.get("engine_as_of"))
+
+
+def _answer_clock(
+    env: Mapping[str, Any] | None,
+    round_before: str | None,
+    round_tz: str | None,
+) -> tuple[str, str | None, str | None, str | None, str | None]:
+    """case when this answer carried its own connection clock. Else round_health.
+
+    The open /health body's engine_as_of_after is not this case's end date.
+    """
+    if env:
+        before = _clock_text(env.get("engine_as_of"))
+        after = _clock_text(env.get("engine_as_of_after"))
+        if before or after:
+            return (
+                "case",
+                before,
+                after,
+                _clock_text(env.get("engine_timezone")),
+                _clock_text(env.get("engine_timezone_after")),
+            )
+    return ("round_health", round_before, round_before, round_tz, round_tz)
+
+
+def read_round_end_health(url: str, timeout: float) -> dict[str, Any]:
+    """A new GET /health after the last case. Not the opener's engine_as_of_after."""
+    try:
+        resp = score_http("GET", f"{url.rstrip('/')}/health", timeout=timeout)
+        resp.raise_for_status()
+        parsed = resp.json()
+    except Exception:  # noqa: BLE001 - a failed end read is round_end_unread
+        return {"ok": False, "engine_as_of": None}
+    if not isinstance(parsed, dict):
+        return {"ok": False, "engine_as_of": None}
+    as_of = _clock_text(parsed.get("engine_as_of"))
+    if not as_of:
+        return {"ok": False, "engine_as_of": None}
+    return {"ok": True, "engine_as_of": as_of}
+
+
+def _mark_round_health_midnight(
+    tallies: dict[str, int],
+    cases_out: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+) -> None:
+    """Every round_health case becomes INVALID round_spans_midnight and stays in n."""
+    for case, rec in zip(cases_out, records, strict=True):
+        if rec.get("clock_source") != "round_health":
+            continue
+        if case.get("verdict") == "INVALID" and case.get("reason") == "round_spans_midnight":
+            continue
+        old = str(case.get("verdict") or "")
+        if old != "INVALID":
+            if old in tallies:
+                tallies[old] -= 1
+            tallies["INVALID"] += 1
+        case["verdict"] = "INVALID"
+        case["reason"] = "round_spans_midnight"
+        case[LEGACY_JUDGE_LABEL] = "INVALID"
+        rec["outcome"] = "INVALID"
+        rec["reason"] = "round_spans_midnight"
+        rec["oracle_verdict"] = "INVALID"
+
+
+def _unread_clock(
+    before: str | None,
+    after: str | None,
+    timezone: str | None,
+) -> dict[str, Any]:
+    clock = _round_clock(before, after, timezone)
+    clock["reason"] = "engine_date_unread"
+    clock["invalid"] = 0
+    clock["n"] = 0
+    clock["n_without_invalid"] = 0
+    return clock
+
+
+def _invalid_case_exit(tallies: dict[str, int]) -> int | None:
+    n = int(tallies.get("INVALID") or 0)
+    if n:
+        print(
+            f"FAIL: INVALID={n} (engine date, timezone, or model pin on a case). "
+            "Not WRONG. Not PASS."
+        )
+        return EXIT_FAIL
+    return None
+
+
+def _pin_case(
+    case: dict[str, Any],
+    *,
+    verdict: str,
+    reason: str,
+    vault_reason: str,
+    schema_ver: str | None,
+    as_of: str | None,
+    tz: str | None,
+    shot: Any = None,
+) -> dict[str, Any]:
+    """One pinned case. ABSTAIN or INVALID. Rows stay empty. Not WRONG.
+
+    Body and header served ids are both kept. A disagreement does not pick one.
+    """
+    row = {
+        "id": str(case["id"]),
+        "verdict": verdict,
+        "badge": "ABSTAIN" if verdict == "ABSTAIN" else None,
+        "route": None,
+        "path": "other",
+        "plan_source": "other",
+        "crag": "abstain" if verdict == "ABSTAIN" else "skipped",
+        "rows": 0,
+        "expect": case.get("expect"),
+        "reason": reason,
+        "pin_reason": vault_reason,
+        LEGACY_JUDGE_LABEL: verdict,
+        "oracle_schema_version": schema_ver,
+        "oracle_as_of": as_of,
+        "oracle_timezone": tz,
+        "served_provider_body": getattr(shot, "body_provider", None),
+        "served_model_body": getattr(shot, "body_model", None),
+        "served_provider_header": getattr(shot, "header_provider", None),
+        "served_model_header": getattr(shot, "header_model", None),
+    }
+    return row
 
 
 def score_pack_live(
@@ -1707,29 +2206,101 @@ def score_pack_live(
     ask_path: str | None = None,
     *,
     oracle_db: Path | None = None,
-) -> tuple[dict[str, int], list[dict[str, Any]]]:
+    engine_as_of: str | None = None,
+    engine_as_of_after: str | None = None,
+    engine_timezone: str | None = None,
+) -> tuple[dict[str, int], list[dict[str, Any]], dict[str, Any]]:
+    """Live HTTP pack. Bind date is the answer-engine CURRENT_DATE only.
+
+    Never falls back to --oracle-db CURRENT_DATE. No recorded engine date:
+    round INVALID, not judged.
+    """
+    # Missing engine date is an unread round: n=0, no asks. The end date is a
+    # second /health read after the cases, not engine_as_of_after on this open.
+    planned = _planned_n()
+    if not engine_as_of:
+        clock = _unread_clock(engine_as_of, engine_as_of_after, engine_timezone)
+        clock["n_planned"] = planned
+        return _tally(), [], clock
+    from cortex_client.strict_pin import envelope_mismatch, next_answer, open_round
+
+    pin_round = open_round()
+    if pin_round.blocked:
+        clock = _round_clock(engine_as_of, engine_as_of_after, engine_timezone)
+        clock["reason"] = pin_round.reason
+        clock["pin_reason"] = pin_round.vault_reason
+        clock["round_label"] = "INVALID"
+        clock["passed"] = False
+        clock["invalid"] = 0
+        clock["n"] = 0
+        clock["n_planned"] = planned
+        clock["n_without_invalid"] = 0
+        clock["case_records"] = []
+        if str(pin_round.reason or "").startswith("pin_unavailable:"):
+            clock["pin_preflight_unavailable"] = True
+        return _tally(), [], clock
     pack = load_pack(DEFAULT_PACK)
     pack["questions"] = merge_pack_questions(list(pack["questions"]))
     oracles = load_oracles() if oracle_db is not None else None
     schema_ver = read_schema_version(oracle_db) if oracle_db is not None else None
+    as_of = engine_as_of
+    oracle_tz = engine_timezone
     tallies = _tally()
     cases_out: list[dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
+    overmask = 0
     for case in pack["questions"]:
         qid = str(case["id"])
         space = resolve_space(case, pack["spaces"])
-        err = ""
+        if pin_round.active:
+            shot = next_answer()
+            if shot.kind != "ok":
+                if shot.kind == "unavailable":
+                    tallies["ABSTAIN"] += 1
+                    verdict = "ABSTAIN"
+                else:
+                    tallies["INVALID"] += 1
+                    verdict = "INVALID"
+                print(
+                    f"{qid}\t{verdict}\tpinned\treason={shot.name}"
+                    f"\tpin_reason={shot.vault_reason}"
+                )
+                cases_out.append(
+                    _pin_case(
+                        case,
+                        verdict=verdict,
+                        reason=shot.name,
+                        vault_reason=shot.vault_reason,
+                        schema_ver=schema_ver,
+                        as_of=as_of,
+                        tz=oracle_tz,
+                        shot=shot,
+                    )
+                )
+                rec = _case_record(
+                    qid, verdict, shot.name, None, verdict, None, "round_health"
+                )
+                # Neither side is the record's served model. Both pairs are stored.
+                rec["served_provider_body"] = shot.body_provider
+                rec["served_model_body"] = shot.body_model
+                rec["served_provider_header"] = shot.header_provider
+                rec["served_model_header"] = shot.header_model
+                records.append(rec)
+                continue
         try:
             env = _ask(url, str(case["question"]), space, timeout, ask_path=ask_path)
         except Exception as exc:  # noqa: BLE001
             env = ask_error_envelope(exc)
             if env is None:
+                # Live WRONG path changed: no envelope is never WRONG.
+                verdict, reason = no_envelope_verdict(exc)
                 err = f"{type(exc).__name__}: {exc}"
-                print(f"{qid}\tERROR\t{err}")
-                tallies["WRONG"] += 1
+                print(f"{qid}\t{verdict}\t{reason}\t{err}")
+                tallies[verdict] += 1
                 cases_out.append(
                     {
                         "id": qid,
-                        "verdict": "WRONG",
+                        "verdict": verdict,
                         "badge": None,
                         "route": None,
                         "path": "other",
@@ -1738,16 +2309,92 @@ def score_pack_live(
                         "rows": 0,
                         "expect": case.get("expect"),
                         "error": err,
-                        "reason": "",
-                        LEGACY_JUDGE_LABEL: "WRONG",
+                        "reason": reason,
+                        LEGACY_JUDGE_LABEL: "",
                     }
+                )
+                records.append(
+                    _case_record(qid, verdict, reason, None, verdict, None, "round_health")
                 )
                 continue
             print(f"{qid}\tGRANT_REFUSE\t{type(exc).__name__}: {exc}")
+        source, case_before, case_after, case_tz, case_tz_after = _answer_clock(
+            env, as_of, oracle_tz
+        )
+        if pin_round.active:
+            pin_why = envelope_mismatch(env)
+            if pin_why:
+                tallies["INVALID"] += 1
+                print(f"{qid}\tINVALID\tpinned\treason={pin_why}")
+                cases_out.append(
+                    _pin_case(
+                        case,
+                        verdict="INVALID",
+                        reason=pin_why,
+                        vault_reason="",
+                        schema_ver=schema_ver,
+                        as_of=as_of,
+                        tz=oracle_tz,
+                    )
+                )
+                records.append(
+                    _case_record(
+                        qid,
+                        "INVALID",
+                        pin_why,
+                        env,
+                        "INVALID",
+                        _own_engine_date(env),
+                        source,
+                    )
+                )
+                continue
+        invalid_reason = _case_invalid_reason(
+            case_before, case_after, case_tz, case_tz_after
+        )
+        if invalid_reason:
+            tallies["INVALID"] += 1
+            badge = env.get("badge")
+            route = env.get("route")
+            print(
+                f"{qid}\tINVALID\t{badge}\troute={route}\treason={invalid_reason}"
+            )
+            cases_out.append(
+                {
+                    "id": qid,
+                    "verdict": "INVALID",
+                    "badge": badge,
+                    "route": route,
+                    "path": classify_path(route),
+                    "plan_source": classify_plan_source(env),
+                    "crag": classify_crag(env),
+                    "rows": len(env.get("rows") or []),
+                    "expect": case.get("expect"),
+                    "reason": invalid_reason,
+                    LEGACY_JUDGE_LABEL: "INVALID",
+                    "oracle_schema_version": schema_ver,
+                    "oracle_as_of": case_before,
+                    "oracle_timezone": case_tz,
+                }
+            )
+            records.append(
+                _case_record(
+                    qid,
+                    "INVALID",
+                    invalid_reason,
+                    env,
+                    "INVALID",
+                    _own_engine_date(env),
+                    source,
+                )
+            )
+            continue
         result = judge_envelope_detailed(
-            case, env, oracle_db=oracle_db, oracles=oracles
+            case, env, oracle_db=oracle_db, oracles=oracles, as_of=case_before
         )
         verdict = result.verdict
+        if verdict == "INVALID" and overmask_star_case(env):
+            overmask += 1
         tallies[verdict] += 1
         badge = env.get("badge")
         route = env.get("route")
@@ -1780,9 +2427,211 @@ def score_pack_live(
                 "reason": result.reason,
                 LEGACY_JUDGE_LABEL: result.scorer_ok_rows_not_compared,
                 "oracle_schema_version": schema_ver,
+                "oracle_as_of": case_before,
+                "oracle_timezone": case_tz,
             }
         )
-    return tallies, cases_out
+        records.append(
+            _case_record(
+                qid, verdict, result.reason, env, result.verdict, _own_engine_date(env), source
+            )
+        )
+    end = read_round_end_health(url, timeout)
+    if not end["ok"]:
+        clock = _round_clock(as_of, as_of, oracle_tz)
+        clock["oracle_as_of_after"] = None
+        clock["round_label"] = "INVALID"
+        clock["reason"] = "round_end_unread"
+    else:
+        end_day = str(end["engine_as_of"])
+        if end_day != as_of:
+            _mark_round_health_midnight(tallies, cases_out, records)
+        clock = _round_clock(as_of, as_of, oracle_tz)
+        clock["oracle_as_of_after"] = end_day
+    invalid_n = int(tallies.get("INVALID") or 0)
+    clock["invalid"] = invalid_n
+    clock["n"] = sum(tallies.values())
+    clock["n_planned"] = planned
+    clock["n_without_invalid"] = clock["n"] - invalid_n
+    clock["round_health"] = sum(
+        1 for rec in records if rec.get("clock_source") == "round_health"
+    )
+    clock[OVERMASK_STAR_KEY] = overmask
+    clock["case_records"] = records
+    if invalid_n:
+        clock["passed"] = False
+    return tallies, cases_out, clock
+
+
+def _attr(env: Mapping[str, Any] | None, key: str) -> str:
+    if not env:
+        return "unknown"
+    val = env.get(key)
+    if val is None or str(val).strip() == "":
+        return "unknown"
+    return str(val)
+
+
+def _stored_served(
+    env: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any] | None, list[Any]]:
+    """Served envelope copied through the existing masker.
+
+    Mask tokens stay. A clear value the masker would catch is masked here
+    so the record file never holds unmasked rows.
+    """
+    if not env:
+        return None, []
+    from dms_core.pii import fail_closed_mask_envelope
+
+    stored = fail_closed_mask_envelope(dict(env))
+    rows = stored.get("rows")
+    if not isinstance(rows, list):
+        rows = []
+    stored["rows"] = rows
+    return stored, rows
+
+
+def _case_record(
+    qid: str,
+    outcome: str,
+    reason: str,
+    env: Mapping[str, Any] | None,
+    oracle_verdict: str,
+    engine_date: str | None,
+    clock_source: str,
+) -> dict[str, Any]:
+    stored, rows = _stored_served(env)
+    if outcome == "UNCONFIRMED" or oracle_verdict == "UNCONFIRMED":
+        outcome = "INVALID"
+        oracle_verdict = "INVALID"
+        reason = reason or "INVALID"
+    return {
+        "id": qid,
+        "outcome": outcome,
+        "reason": reason,
+        "served_provider": _attr(env, "served_provider"),
+        "served_model": _attr(env, "served_model"),
+        "envelope": stored,
+        "rows": rows,
+        "oracle_verdict": oracle_verdict,
+        "engine_date": engine_date,
+        "clock_source": clock_source,
+    }
+
+
+def merge_commit_sha() -> str:
+    """Commit this process is running. On main that is the merge commit."""
+    try:
+        out = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(ROOT),
+            text=True,
+            timeout=5,
+        )
+        sha = out.strip()
+        if sha:
+            return sha
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return os.environ.get("GIT_SHA") or os.environ.get("GITHUB_SHA") or "unknown"
+
+
+def case_record_dir(art: Path) -> Path:
+    """DMS_CASE_RECORD_DIR, else DMS_SCORE_CASE_DIR, else the default scratch dir.
+
+    Unset `DMS_CASE_RECORD_DIR` still writes `.tmp/score_cases` when the score
+    dir is the default `.tmp`. A custom DMS_SCORE_DIR keeps that older path so
+    existing live() tests stay put. Only `DMS_CASE_RECORD_DIR` can make a
+    round baseline-eligible.
+    """
+    configured = (os.environ.get("DMS_CASE_RECORD_DIR") or "").strip()
+    if configured:
+        return Path(configured)
+    legacy = (os.environ.get("DMS_SCORE_CASE_DIR") or "").strip()
+    if legacy:
+        return Path(legacy)
+    if art.resolve() == (ROOT / ".tmp").resolve():
+        return art / "score_cases"
+    return art
+
+
+def _path_in_work_tree(path: Path) -> bool:
+    try:
+        path.resolve().relative_to(ROOT.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def record_path_block() -> str | None:
+    """Unset `DMS_CASE_RECORD_DIR` is scratch. Relative or in-repo is in_repo."""
+    raw = (os.environ.get("DMS_CASE_RECORD_DIR") or "").strip()
+    if not raw:
+        return "record_path_scratch"
+    path = Path(raw)
+    if not path.is_absolute() or _path_in_work_tree(path):
+        return "record_path_in_repo"
+    return None
+
+
+def baseline_eligibility(
+    *,
+    path_block: str | None,
+    write_failed: bool,
+    unidentified: bool,
+    round_label: str | None,
+    round_reason: str | None,
+    pin_preflight_unavailable: bool = False,
+) -> tuple[bool, list[str]]:
+    """The only baseline gate. Eligible is true exactly when the list is empty.
+
+    pin_preflight_unavailable is a blocked pin preflight. An in-round 503 does
+    not set it. round_end_unread is a round INVALID reason and is listed here.
+    """
+    reasons: list[str] = []
+    if path_block:
+        reasons.append(path_block)
+    if write_failed:
+        reasons.append("record_write_failed")
+    if unidentified:
+        reasons.append("record_unidentified")
+    if pin_preflight_unavailable:
+        reasons.append("pin_preflight_unavailable")
+    if round_reason == "round_end_unread" and "round_end_unread" not in reasons:
+        reasons.append("round_end_unread")
+    if round_label == "INVALID":
+        invalid = round_reason or "INVALID"
+        if invalid not in reasons:
+            reasons.append(invalid)
+    return (not reasons, reasons)
+
+
+def case_record_path(directory: Path, run_id: str, sha: str) -> Path:
+    return directory / f"score_cases_{run_id}_{sha}.jsonl"
+
+
+def _record_id_ok(value: str | None) -> bool:
+    """Run id and commit sha are hex. Empty and 'unknown' are unreadable."""
+    text = (value or "").strip().lower()
+    if len(text) < 8:
+        return False
+    return all(ch in "0123456789abcdef" for ch in text)
+
+
+def write_case_records(path: Path, records: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as handle:
+        for row in records:
+            handle.write(json.dumps(row, ensure_ascii=False, default=str) + "\n")
+        handle.flush()
+
+
+def case_record_matches(path: Path, n: int) -> bool:
+    if not path.is_file():
+        return False
+    lines = [ln for ln in path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    return len(lines) == n
 
 
 def live(url: str, timeout: float, oracle_db: Path | None = None) -> int:
@@ -1791,10 +2640,13 @@ def live(url: str, timeout: float, oracle_db: Path | None = None) -> int:
         print(why)
         return EXIT_CONFIG
     assert oracle_db is not None
-    tallies, _cases = score_pack_live(url, timeout, oracle_db=oracle_db)
+    tallies, cases, clock = score_live_entry(url, timeout, oracle_db=oracle_db)
     n = sum(tallies.values())
     wrong = tallies["WRONG"]
     oracle_error = int(tallies.get("ORACLE_ERROR") or 0)
+    invalid_n = int(tallies.get("INVALID") or 0)
+    rate_limit = int(tallies.get("RATE_LIMIT") or 0)
+    overmask = int(clock.get(OVERMASK_STAR_KEY) or 0)
     answered_ok = tallies["OK"] + tallies["LAYER"]
     precision = 100.0 if answered_ok + wrong == 0 else (
         100.0 * answered_ok / (answered_ok + wrong)
@@ -1803,12 +2655,62 @@ def live(url: str, timeout: float, oracle_db: Path | None = None) -> int:
     print(
         f"precision-on-answered {precision:.2f} pct  "
         f"coverage {tallies['OK']}/{n}  "
-        f"WRONG {wrong}  abstain {tallies['ABSTAIN']}  layer {tallies['LAYER']}"
+        f"WRONG {wrong}  abstain {tallies['ABSTAIN']}  layer {tallies['LAYER']}  "
+        f"INVALID {invalid_n}  RATE_LIMIT {rate_limit}  "
+        f"round_health {int(clock.get('round_health') or 0)}  "
+        f"n {n}  n_planned {int(clock.get('n_planned') or _planned_n())}  "
+        f"n_without_invalid {n - invalid_n}"
     )
-    print(f"oracle_db={oracle_db} schema_version={read_schema_version(oracle_db)}")
+    print(f"{OVERMASK_STAR_KEY} {overmask}")
+    as_of = clock.get("oracle_as_of")
+    after = clock.get("oracle_as_of_after")
+    oracle_tz = clock.get("oracle_timezone")
+    print(
+        f"oracle_db={oracle_db} schema_version={read_schema_version(oracle_db)} "
+        f"oracle_as_of={as_of} oracle_as_of_after={after} timezone={oracle_tz}"
+    )
     print_category_report(cats)
     art = Path(os.environ.get("DMS_SCORE_DIR") or (ROOT / ".tmp"))
     art.mkdir(parents=True, exist_ok=True)
+    run_id = uuid.uuid4().hex
+    sha = merge_commit_sha()
+    rec_path = case_record_path(case_record_dir(art), run_id, sha)
+    unidentified = not _record_id_ok(run_id) or not _record_id_ok(sha)
+    write_failed = False
+    if not unidentified:
+        try:
+            write_case_records(rec_path, list(clock.get("case_records") or []))
+        except OSError:
+            write_failed = True
+    date_invalid = clock.get("round_label") == "INVALID"
+    record_missing = (
+        not unidentified
+        and not write_failed
+        and not case_record_matches(rec_path, n)
+    )
+    record_bad = unidentified or write_failed or record_missing
+    round_label = "INVALID" if date_invalid or record_bad else clock.get("round_label")
+    reason = clock.get("reason")
+    if reason != "engine_date_unread":
+        if unidentified:
+            reason = "record_unidentified"
+        elif write_failed:
+            reason = "record_write_failed"
+    abs_record = rec_path if rec_path.is_absolute() else rec_path.absolute()
+    path_block = record_path_block()
+    eligible, ineligible = baseline_eligibility(
+        path_block=path_block,
+        write_failed=write_failed,
+        unidentified=unidentified,
+        round_label=round_label if isinstance(round_label, str) else None,
+        round_reason=reason if isinstance(reason, str) else None,
+        pin_preflight_unavailable=bool(clock.get("pin_preflight_unavailable")),
+    )
+    print(f"case_record={abs_record}")
+    print(
+        f"baseline_eligible={str(eligible).lower()} "
+        f"baseline_ineligible_reasons={','.join(ineligible)}"
+    )
     (art / "score_curated.json").write_text(
         json.dumps(
             {
@@ -1820,11 +2722,40 @@ def live(url: str, timeout: float, oracle_db: Path | None = None) -> int:
                 "answered": tallies["OK"] + tallies["LAYER"],
                 "wrong": wrong,
                 "oracle_error": oracle_error,
+                "invalid": invalid_n,
+                "rate_limit": rate_limit,
+                "layer": tallies["LAYER"],
+                OVERMASK_STAR_KEY: overmask,
                 "total": n,
+                "n": n,
+                "n_planned": int(clock.get("n_planned") or _planned_n()),
+                "n_without_invalid": n - invalid_n,
+                "round_health": int(clock.get("round_health") or 0),
                 "abstained": tallies["ABSTAIN"],
-                "passed": wrong == 0 and oracle_error == 0,
+                "reason": reason,
+                "passed": (
+                    wrong == 0
+                    and oracle_error == 0
+                    and invalid_n == 0
+                    and rate_limit == 0
+                    and not date_invalid
+                    and not record_bad
+                ),
+                "cases": cases,
                 "oracle_db": str(oracle_db),
                 "schema_version": read_schema_version(oracle_db),
+                "oracle_as_of": as_of,
+                "oracle_as_of_after": after,
+                "oracle_timezone": oracle_tz,
+                "round_label": round_label,
+                "pin_reason": clock.get("pin_reason"),
+                "run_id": run_id,
+                "commit_sha": sha,
+                "case_record": str(abs_record),
+                "baseline_eligible": eligible,
+                "baseline_ineligible_reasons": ineligible,
+                "record_path_scratch": path_block == "record_path_scratch",
+                "record_path_in_repo": path_block == "record_path_in_repo",
                 "categories": cats,
             },
             indent=2,
@@ -1832,11 +2763,38 @@ def live(url: str, timeout: float, oracle_db: Path | None = None) -> int:
         + "\n",
         encoding="utf-8",
     )
+    inv = _invalid_round_exit(clock.get("round_label"), clock.get("reason"))
+    if inv is not None:
+        return inv
+    if unidentified:
+        print("INVALID: record_unidentified. Not WRONG.")
+        return EXIT_FAIL
+    if write_failed:
+        print("INVALID: record_write_failed. Not WRONG.")
+        return EXIT_FAIL
+    if record_missing:
+        print("INVALID: case record file missing. Not WRONG.")
+        return EXIT_FAIL
+    engine_bad = any(
+        row.get("verdict") == "INVALID"
+        and str(row.get("reason") or "").startswith("engine_")
+        for row in cases
+    )
+    if engine_bad:
+        inv_case = _invalid_case_exit(tallies)
+        if inv_case is not None:
+            return inv_case
+    if invalid_n:
+        print(f"FAIL: INVALID={invalid_n} (masked compared column). Not WRONG.")
+        return EXIT_FAIL
     if oracle_error:
         print("FAIL: ORACLE_ERROR>0 (oracle SQL did not run). Not OK, not skipped.")
         return EXIT_FAIL
+    if rate_limit:
+        print(f"FAIL: RATE_LIMIT={rate_limit}. Not WRONG.")
+        return EXIT_FAIL
     if wrong:
-        print("FAIL: confidently wrong or transport error")
+        print("FAIL: confidently wrong")
         return EXIT_FAIL
     print("PASS: 0 WRONG")
     return EXIT_PASS
@@ -1863,21 +2821,32 @@ def _ab_seed(path: Path) -> Any:
 
 
 def _tally() -> dict[str, int]:
-    return {"OK": 0, "ABSTAIN": 0, "LAYER": 0, "WRONG": 0, "ORACLE_ERROR": 0}
+    return {
+        "OK": 0,
+        "ABSTAIN": 0,
+        "LAYER": 0,
+        "WRONG": 0,
+        "ORACLE_ERROR": 0,
+        "INVALID": 0,
+        "RATE_LIMIT": 0,
+    }
 
 
 def _path_report(name: str, tallies: dict[str, int], n: int) -> dict[str, Any]:
     wrong = tallies["WRONG"]
     answered = tallies["OK"] + tallies["LAYER"]
     oracle_error = int(tallies.get("ORACLE_ERROR") or 0)
+    invalid = int(tallies.get("INVALID") or 0)
     return {
         "path": name,
         "n": n,
+        "n_without_invalid": n - invalid,
         "ok": tallies["OK"],
         "layer": tallies["LAYER"],
         "abstain": tallies["ABSTAIN"],
         "wrong": wrong,
         "oracle_error": oracle_error,
+        "invalid": invalid,
         "answered": answered,
         "coverage_answered_pct": round(100.0 * answered / n, 2) if n else 0.0,
         "categories": pack_category_report(tallies, figure_label=FIGURE_LABEL_FIXTURE),
@@ -1910,6 +2879,8 @@ def run_ab_curated(
     compare_db: Path | None = None
     oracles: dict[str, Any] | None = None
     schema_ver: str | None = None
+    before, oracle_tz = _ab_engine_clock(tmp)
+    as_of = before
     if compare_rows:
         compare_db = oracle_db if oracle_db is not None else tmp
         oracles = load_oracles()
@@ -1919,6 +2890,7 @@ def run_ab_curated(
 
         con = connect_file(tmp)
         try:
+            _ans_as_of, _ans_tz = read_engine_clock_from_con(con)
             cur = con.execute(sql)
             cols = [str(c[0]) for c in (cur.description or [])]
             out = [dict(zip(cols, row)) for row in cur.fetchall()]
@@ -1959,10 +2931,10 @@ def run_ab_curated(
         )
         gen_env = gen_env if gen_env is not None else _ab_miss()
         exact_r = judge_detailed(
-            case, exact_env, oracle_db=compare_db, oracles=oracles
+            case, exact_env, oracle_db=compare_db, oracles=oracles, as_of=as_of
         )
         gen_r = judge_detailed(
-            case, gen_env, oracle_db=compare_db, oracles=oracles
+            case, gen_env, oracle_db=compare_db, oracles=oracles, as_of=as_of
         )
         ev = exact_r.verdict
         gv = gen_r.verdict
@@ -1995,7 +2967,9 @@ def run_ab_curated(
         crag_counts[key] = crag_counts.get(key, 0) + 1
     base = BASELINE_AB_A9578348
     oracle_error = int(exact_r["oracle_error"]) + int(gen_r["oracle_error"])
-    return {
+    after, tz_after = _ab_engine_clock(tmp)
+    timezone = oracle_tz or tz_after
+    report = {
         "kind": "dms.ab_gen01",
         "pack": "curated_ceo",
         "claim": "measured",
@@ -2021,12 +2995,18 @@ def run_ab_curated(
             exact_r["wrong"] == 0
             and gen_r["wrong"] == 0
             and oracle_error == 0
+            and int(exact_r.get("invalid") or 0) == 0
+            and int(gen_r.get("invalid") or 0) == 0
         ),
         "compare_rows": compare_rows,
         "oracle_db": str(compare_db) if compare_db is not None else None,
         "schema_version": schema_ver,
+        "oracle_as_of": as_of,
+        "oracle_timezone": timezone,
         "cases": cases_out,
     }
+    stamp_round_clock(report, before, after, timezone)
+    return report
 
 
 def ab_offline(oracle_db: Path | None = None) -> int:
@@ -2040,13 +3020,14 @@ def ab_offline(oracle_db: Path | None = None) -> int:
     gen = report["generative"]
     base = report["baseline_ab"]
     print(
-        f"{'path':<22} n ok layer abstain wrong answered coverage_answered"
+        f"{'path':<22} n n_without_invalid ok layer abstain wrong invalid "
+        "answered coverage_answered"
     )
     for row in (exact, gen):
         print(
-            f"{row['path']:<22} {row['n']} {row['ok']} {row['layer']} "
-            f"{row['abstain']} {row['wrong']} {row['answered']} "
-            f"{row['coverage_answered_pct']:.2f} pct"
+            f"{row['path']:<22} {row['n']} {row['n_without_invalid']} {row['ok']} "
+            f"{row['layer']} {row['abstain']} {row['wrong']} {row['invalid']} "
+            f"{row['answered']} {row['coverage_answered_pct']:.2f} pct"
         )
     print(
         f"baseline @ {base['commit']}: exact_answered={base['exact_answered']} "
@@ -2059,7 +3040,10 @@ def ab_offline(oracle_db: Path | None = None) -> int:
     if report.get("oracle_db"):
         print(
             f"oracle_db={report['oracle_db']} "
-            f"schema_version={report.get('schema_version')}"
+            f"schema_version={report.get('schema_version')} "
+            f"oracle_as_of={report.get('oracle_as_of')} "
+            f"oracle_as_of_after={report.get('oracle_as_of_after')} "
+            f"timezone={report.get('oracle_timezone')}"
         )
         print_category_report(exact["categories"])
         print_category_report(gen["categories"])
@@ -2071,6 +3055,9 @@ def ab_offline(oracle_db: Path | None = None) -> int:
         print("FAIL: A/B report invented COMPLETE / 99.95")
         return EXIT_FAIL
     (art / "ab_gen01.json").write_text(blob + "\n", encoding="utf-8")
+    inv = _invalid_round_exit(report.get("round_label"), report.get("reason"))
+    if inv is not None:
+        return inv
     if int(report.get("oracle_error") or 0):
         print("FAIL: ORACLE_ERROR>0 (oracle SQL did not run). Not OK, not skipped.")
         return EXIT_FAIL
@@ -2146,6 +3133,8 @@ def build_climb_report(
         "answered_vs_baseline": vs,
         "wrong": wrong,
         "oracle_error": oracle_error,
+        "invalid": int(tallies.get("INVALID") or 0),
+        "n_without_invalid": n - int(tallies.get("INVALID") or 0),
         "passed_wrong_zero": wrong == 0,
         "categories": cats,
         "distill": distill_block(),
@@ -2228,13 +3217,28 @@ def climb(url: str, timeout: float, oracle_db: Path | None = None) -> int:
         return EXIT_CONFIG
     assert oracle_db is not None
     try:
-        tallies, cases = score_pack_live(url, timeout, oracle_db=oracle_db)
+        tallies, cases, clock = score_live_entry(url, timeout, oracle_db=oracle_db)
     except ImportError:
         print("CONFIG: httpx required (DMS .venv). Not a score.")
         return EXIT_CONFIG
     report = build_climb_report(tallies, cases=cases, url=url)
     report["oracle_db"] = str(oracle_db)
     report["schema_version"] = read_schema_version(oracle_db)
+    stamp_round_clock(
+        report,
+        clock.get("oracle_as_of"),
+        clock.get("oracle_as_of_after"),
+        clock.get("oracle_timezone"),
+    )
+    if clock.get("round_label") == "INVALID":
+        report["round_label"] = "INVALID"
+        report["passed"] = False
+    report["reason"] = clock.get("reason")
+    if clock.get("pin_reason"):
+        report["pin_reason"] = clock.get("pin_reason")
+    planned = int(clock.get("n_planned") or _planned_n())
+    report["n_planned"] = planned
+    report["measured"]["n_planned"] = planned
     measured = report["measured"]
     base = report["baseline"]
     delta = report["delta"]
@@ -2248,6 +3252,7 @@ def climb(url: str, timeout: float, oracle_db: Path | None = None) -> int:
         f"{'measured':<10} {measured['n']:>3} {measured['ok']:>3} {measured['layer']:>5} "
         f"{measured['abstain']:>7} {measured['wrong']:>5} {measured['answered']:>8}"
     )
+    print(f"n {measured['n']}  n_planned {report['n_planned']}")
     print(
         f"{'delta':<10} {'':>3} {delta['ok']:>+3} {delta['layer']:>+5} "
         f"{delta['abstain']:>+7} {delta['wrong']:>+5} {delta['answered']:>+8}"
@@ -2257,7 +3262,12 @@ def climb(url: str, timeout: float, oracle_db: Path | None = None) -> int:
         f"generative={by_path['generative']} other={by_path['other']}"
     )
     print(f"answered vs baseline @ {base['commit']}: {report['answered_vs_baseline']}")
-    print(f"oracle_db={oracle_db} schema_version={report['schema_version']}")
+    print(
+        f"oracle_db={oracle_db} schema_version={report['schema_version']} "
+        f"oracle_as_of={report.get('oracle_as_of')} "
+        f"oracle_as_of_after={report.get('oracle_as_of_after')} "
+        f"timezone={report.get('oracle_timezone')}"
+    )
     print_category_report(report["categories"])
     art = Path(os.environ.get("DMS_SCORE_DIR") or (ROOT / ".tmp"))
     art.mkdir(parents=True, exist_ok=True)
@@ -2268,6 +3278,12 @@ def climb(url: str, timeout: float, oracle_db: Path | None = None) -> int:
     (art / "score_climb_cases.json").write_text(
         json.dumps(report["cases"], indent=2) + "\n", encoding="utf-8"
     )
+    inv = _invalid_round_exit(report.get("round_label"), report.get("reason"))
+    if inv is not None:
+        return inv
+    inv_case = _invalid_case_exit(tallies)
+    if inv_case is not None:
+        return inv_case
     if int(report.get("oracle_error") or 0):
         print("FAIL: ORACLE_ERROR>0 (oracle SQL did not run). Not OK, not skipped.")
         return EXIT_FAIL
@@ -2306,11 +3322,11 @@ def climb_ab_live(url: str, timeout: float, oracle_db: Path | None = None) -> in
     assert oracle_db is not None
     print("-- ask_path=exact --")
     try:
-        exact_t, exact_cases = score_pack_live(
+        exact_t, exact_cases, exact_clock = score_live_entry(
             url, timeout, ask_path="exact", oracle_db=oracle_db
         )
         print("-- ask_path=generative --")
-        gen_t, gen_cases = score_pack_live(
+        gen_t, gen_cases, gen_clock = score_live_entry(
             url, timeout, ask_path="generative", oracle_db=oracle_db
         )
     except ImportError:
@@ -2338,6 +3354,10 @@ def climb_ab_live(url: str, timeout: float, oracle_db: Path | None = None) -> in
         "claim": "measured",
         "oracle_db": str(oracle_db),
         "schema_version": read_schema_version(oracle_db),
+        "oracle_as_of": exact_clock.get("oracle_as_of"),
+        "oracle_as_of_after": gen_clock.get("oracle_as_of_after"),
+        "oracle_timezone": exact_clock.get("oracle_timezone")
+        or gen_clock.get("oracle_timezone"),
         "baseline_ab": {
             "commit": base["commit"],
             "exact_answered": base["exact_answered"],
@@ -2354,25 +3374,48 @@ def climb_ab_live(url: str, timeout: float, oracle_db: Path | None = None) -> in
         "generative_vs_baseline": vs,
         "wrong": exact_r["wrong"] + gen_r["wrong"],
         "oracle_error": oracle_error,
+        "invalid": int(exact_t.get("INVALID") or 0) + int(gen_t.get("INVALID") or 0),
+        "reason": exact_clock.get("reason") or gen_clock.get("reason"),
+        "pin_reason": exact_clock.get("pin_reason") or gen_clock.get("pin_reason"),
         "passed_wrong_zero": exact_r["wrong"] == 0 and gen_r["wrong"] == 0,
+        "n_planned": int(
+            exact_clock.get("n_planned") or gen_clock.get("n_planned") or _planned_n()
+        ),
     }
+    exact_r["n_planned"] = report["n_planned"]
+    gen_r["n_planned"] = report["n_planned"]
+    if (
+        exact_clock.get("round_label") == "INVALID"
+        or gen_clock.get("round_label") == "INVALID"
+    ):
+        report["round_label"] = "INVALID"
+        report["passed"] = False
     blob = json.dumps(report, indent=2)
     if "99.95" in blob or "COMPLETE" in blob:
         print("FAIL: live A/B invented COMPLETE / 99.95")
         return EXIT_FAIL
-    print(f"{'path':<22} n ok layer abstain wrong answered coverage_answered")
+    print(
+        f"{'path':<22} n n_planned n_without_invalid ok layer abstain wrong invalid "
+        "answered coverage_answered"
+    )
     for row in (exact_r, gen_r):
         print(
-            f"{row['path']:<22} {row['n']} {row['ok']} {row['layer']} "
-            f"{row['abstain']} {row['wrong']} {row['answered']} "
-            f"{row['coverage_answered_pct']:.2f} pct"
+            f"{row['path']:<22} {row['n']} {row['n_planned']} "
+            f"{row['n_without_invalid']} {row['ok']} "
+            f"{row['layer']} {row['abstain']} {row['wrong']} {row['invalid']} "
+            f"{row['answered']} {row['coverage_answered_pct']:.2f} pct"
         )
     print(
         f"baseline @ {base['commit']}: exact_answered={base['exact_answered']} "
         f"generative_answered={base['generative_answered']}"
     )
     print(f"generative vs baseline: {vs}  crag={crag}")
-    print(f"oracle_db={oracle_db} schema_version={report['schema_version']}")
+    print(
+        f"oracle_db={oracle_db} schema_version={report['schema_version']} "
+        f"oracle_as_of={report.get('oracle_as_of')} "
+        f"oracle_as_of_after={report.get('oracle_as_of_after')} "
+        f"timezone={report.get('oracle_timezone')}"
+    )
     print_category_report(exact_r["categories"])
     print_category_report(gen_r["categories"])
     art = Path(os.environ.get("DMS_SCORE_DIR") or (ROOT / ".tmp"))
@@ -2382,6 +3425,15 @@ def climb_ab_live(url: str, timeout: float, oracle_db: Path | None = None) -> in
         json.dumps({"exact": exact_cases, "generative": gen_cases}, indent=2) + "\n",
         encoding="utf-8",
     )
+    inv = _invalid_round_exit(report.get("round_label"), report.get("reason"))
+    if inv is not None:
+        return inv
+    if int(report.get("invalid") or 0):
+        print(
+            f"FAIL: INVALID={report['invalid']} (engine date or timezone mismatch). "
+            "Not WRONG. Not PASS."
+        )
+        return EXIT_FAIL
     if oracle_error:
         print("FAIL: ORACLE_ERROR>0 (oracle SQL did not run). Not OK, not skipped.")
         return EXIT_FAIL
@@ -2517,6 +3569,8 @@ def build_gen_path_prove_report(
         "abstain": int(tallies.get("ABSTAIN") or 0),
         "wrong": wrong,
         "oracle_error": oracle_error,
+        "invalid": int(tallies.get("INVALID") or 0),
+        "n_without_invalid": n - int(tallies.get("INVALID") or 0),
         "answered": answered,
         "passed_wrong_zero": wrong == 0,
         "by_plan_source": by_source,
@@ -2591,6 +3645,7 @@ def live_climb_gate(report: dict[str, Any]) -> str | None:
 def _write_prove_report(
     report: dict[str, Any], *, live_climb: bool = False
 ) -> tuple[int, dict[str, Any]]:
+    exact_cases = report.pop("exact_cases", None)
     blob = json.dumps({k: v for k, v in report.items() if k != "cases"}, indent=2)
     if "COMPLETE" in blob or "99.95" in blob or "DB-GPT-class" in blob:
         print("FAIL: gen-path prove invented COMPLETE / 99.95")
@@ -2601,6 +3656,10 @@ def _write_prove_report(
     (art / "score_gen_path_prove_cases.json").write_text(
         json.dumps(report["cases"], indent=2) + "\n", encoding="utf-8"
     )
+    if exact_cases is not None:
+        (art / "score_gen_path_prove_exact_cases.json").write_text(
+            json.dumps(exact_cases, indent=2) + "\n", encoding="utf-8"
+        )
     by = report["by_plan_source"]
     print(
         f"{'plan_source':<16} answered answered_pct pack_pct"
@@ -2613,6 +3672,7 @@ def _write_prove_report(
         )
     print(
         f"WRONG {report['wrong']}  answered {report['answered']}/{report['n']}  "
+        f"n_planned {report.get('n_planned', report['n'])}  "
         f"{HOLD_MAY_CLEAR_FIELD}: {report[HOLD_MAY_CLEAR_FIELD]}"
     )
     if report.get("categories"):
@@ -2632,6 +3692,15 @@ def _write_prove_report(
     print("climb13_rise_l0 " + ",".join(CLIMB13_RISE_IDS))
     print(f"reason: {report['phase_a_hold_may_clear_reason']}")
     print("Harness only. Live counts are Platform. HOLD is not an epic stamp.")
+    inv = _invalid_round_exit(report.get("round_label"), report.get("reason"))
+    if inv is not None:
+        return inv, report
+    if int(report.get("invalid") or 0):
+        print(
+            f"FAIL: INVALID={report['invalid']} (engine date or timezone mismatch). "
+            "Not WRONG. Not PASS."
+        )
+        return EXIT_FAIL, report
     if int(report.get("oracle_error") or 0):
         print("FAIL: ORACLE_ERROR>0 (oracle SQL did not run). Not OK, not skipped.")
         return EXIT_FAIL, report
@@ -2676,7 +3745,15 @@ def prove_path_offline(oracle_db: Path | None = None) -> int:
     report = build_gen_path_prove_report(
         tallies, cases=cases, mode="offline", pack=str(ab.get("pack") or "curated_ceo")
     )
+    stamp_round_clock(
+        report,
+        ab.get("oracle_as_of"),
+        ab.get("oracle_as_of_after"),
+        ab.get("oracle_timezone"),
+    )
     code, _ = _write_prove_report(report)
+    if report.get("round_label") == "INVALID":
+        return EXIT_FAIL
     if int(ab["wrong"]):
         print("FAIL: exact-match lane WRONG>0 on same pack")
         return EXIT_FAIL
@@ -2717,11 +3794,11 @@ def prove_path_live(url: str, timeout: float, oracle_db: Path | None = None) -> 
     assert oracle_db is not None
     print("-- ask_path=generative (plan_source labels) --")
     try:
-        gen_t, gen_cases = score_pack_live(
+        gen_t, gen_cases, gen_clock = score_live_entry(
             url, timeout, ask_path="generative", oracle_db=oracle_db
         )
         print("-- ask_path=exact (WRONG=0 on same pack) --")
-        exact_t, _exact_cases = score_pack_live(
+        exact_t, exact_cases, exact_clock = score_live_entry(
             url, timeout, ask_path="exact", oracle_db=oracle_db
         )
     except ImportError:
@@ -2732,8 +3809,46 @@ def prove_path_live(url: str, timeout: float, oracle_db: Path | None = None) -> 
     )
     report["oracle_db"] = str(oracle_db)
     report["schema_version"] = read_schema_version(oracle_db)
-    print(f"oracle_db={oracle_db} schema_version={report['schema_version']}")
+    stamp_round_clock(
+        report,
+        gen_clock.get("oracle_as_of"),
+        gen_clock.get("oracle_as_of_after"),
+        gen_clock.get("oracle_timezone"),
+    )
+    report["reason"] = gen_clock.get("reason") or exact_clock.get("reason")
+    report["pin_reason"] = gen_clock.get("pin_reason") or exact_clock.get("pin_reason")
+    exact_n = sum(int(v) for v in exact_t.values())
+    exact_invalid = int(exact_t.get("INVALID") or 0)
+    report["n_planned"] = int(
+        gen_clock.get("n_planned") or exact_clock.get("n_planned") or _planned_n()
+    )
+    report["exact_n"] = exact_n
+    report["exact_invalid"] = exact_invalid
+    report["exact_n_without_invalid"] = exact_n - exact_invalid
+    report["exact_cases"] = exact_cases
+    if exact_invalid:
+        report["passed"] = False
+    if (
+        exact_clock.get("round_label") == "INVALID"
+        or gen_clock.get("round_label") == "INVALID"
+    ):
+        report["round_label"] = "INVALID"
+        report["passed"] = False
+    print(
+        f"oracle_db={oracle_db} schema_version={report['schema_version']} "
+        f"oracle_as_of={report.get('oracle_as_of')} "
+        f"oracle_as_of_after={report.get('oracle_as_of_after')} "
+        f"timezone={report.get('oracle_timezone')}"
+    )
     code, _ = _write_prove_report(report, live_climb=True)
+    if report.get("round_label") == "INVALID":
+        return EXIT_FAIL
+    if int(report.get("exact_invalid") or 0):
+        print(
+            f"FAIL: exact lane INVALID={report['exact_invalid']} "
+            "(engine date or timezone mismatch). Not WRONG. Not PASS."
+        )
+        return EXIT_FAIL
     if int(exact_t["WRONG"]):
         print("FAIL: exact-match lane WRONG>0 on same pack")
         return EXIT_FAIL
@@ -2744,6 +3859,57 @@ def prove_path_live(url: str, timeout: float, oracle_db: Path | None = None) -> 
         print("FAIL: leftover L0s not scored (frozen 17/26 pack)")
         return EXIT_FAIL
     return code
+
+
+def grid_score_hook(
+    url: str,
+    timeout: float,
+    oracle_db: Path | None = None,
+) -> dict[str, Any]:
+    """dms#299 row. Same live clock as live/climb/prove. Not the grid runner."""
+    why = require_oracle_db(oracle_db)
+    if why:
+        return {
+            "kind": "dms.grid_score_hook",
+            "issue": 299,
+            "n": 0,
+            "n_planned": _planned_n(),
+            "n_without_invalid": 0,
+            "round_health": 0,
+            "invalid": 0,
+            "passed": False,
+            "reason": None,
+            "config": why,
+            "cases": [],
+        }
+    assert oracle_db is not None
+    tallies, cases, clock = score_live_entry(url, timeout, oracle_db=oracle_db)
+    n = sum(tallies.values())
+    invalid_n = int(tallies.get("INVALID") or 0)
+    return {
+        "kind": "dms.grid_score_hook",
+        "issue": 299,
+        "n": n,
+        "n_planned": int(clock.get("n_planned") or _planned_n()),
+        "n_without_invalid": n - invalid_n,
+        "round_health": int(clock.get("round_health") or 0),
+        "invalid": invalid_n,
+        "ok": tallies["OK"],
+        "layer": tallies["LAYER"],
+        "abstain": tallies["ABSTAIN"],
+        "wrong": tallies["WRONG"],
+        "oracle_error": tallies["ORACLE_ERROR"],
+        "round_label": clock.get("round_label"),
+        "reason": clock.get("reason"),
+        "pin_reason": clock.get("pin_reason"),
+        "passed": (
+            tallies["WRONG"] == 0
+            and tallies["ORACLE_ERROR"] == 0
+            and invalid_n == 0
+            and clock.get("round_label") != "INVALID"
+        ),
+        "cases": cases,
+    }
 
 
 def main(argv: list[str]) -> int:
