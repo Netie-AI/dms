@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { FEATURE_ESTATE_CATALOG, useFeature } from "@/lib/features";
 
 /** ESTATE-CATALOG-01 (dms#632). Renders nothing unless GET /v1/catalog answers 200,
  *  which needs DMS_ESTATE_CATALOG=1 and the steward grant. */
@@ -80,6 +81,7 @@ export function CatalogPanel() {
   const [proposals, setProposals] = useState<ClusterProposal[]>([]);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const catalogOn = useFeature(FEATURE_ESTATE_CATALOG);
 
   const load = useCallback(async (q: string, offset: number) => {
     const params = new URLSearchParams({ offset: String(offset), limit: String(PAGE) });
@@ -98,6 +100,7 @@ export function CatalogPanel() {
   }, []);
 
   useEffect(() => {
+    if (!catalogOn) return;
     let cancelled = false;
     void load("", 0).then((body) => {
       if (cancelled || !body) return;
@@ -108,7 +111,7 @@ export function CatalogPanel() {
     return () => {
       cancelled = true;
     };
-  }, [load, loadClusters]);
+  }, [catalogOn, load, loadClusters]);
 
   if (!page) return null;
 

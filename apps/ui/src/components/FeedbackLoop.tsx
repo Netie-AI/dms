@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { FEATURE_FEEDBACK, loadFeatures } from "@/lib/features";
 
 /**
  * UX-FEEDBACK-01. Controls render only after GET status says the flag is on.
@@ -110,6 +111,8 @@ async function readDetail(res: Response): Promise<string> {
 }
 
 export async function fetchFeedbackEnabled(signal?: AbortSignal): Promise<boolean> {
+  const features = await loadFeatures(signal).catch(() => ({} as Record<string, boolean>));
+  if (features[FEATURE_FEEDBACK] !== true) return false;
   const res = await fetch(STATUS_PATH, { signal });
   if (!res.ok) return false;
   const body = (await res.json()) as { enabled?: boolean };
