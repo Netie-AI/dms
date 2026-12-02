@@ -2,6 +2,15 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - FDE-ONBOARD-ARM-01: an armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces
+
+- **Why.** The armed FDE runner landed each company and asked straight away, with no ontology. The flow we sell is land, then the AI drafts the ontology, then a steward confirms, then ask. At e0d9df22 the profile arm answered 0 of the first 72 FDE questions on Spaces with no ontology.
+- **What.** `foreign_armed.py`: when the arm sets `DMS_ONTO_PROPOSE_AI=1` and `DMS_ONTO_CONFIRM=1`, it runs these steps on each Space before the first question:
+  1. `POST /v1/ontology/data/propose`, the route `scripts/fde/onboard.py` drives;
+  2. `POST /v1/ontology/data/versions/{id}/approve`: the version is approved exactly as drafted, with no edits.
+  The run refuses (exit 2) if `DMS_ONTO_FROM_DATA` is off, because no confirmed item would be served. `grade52.json` gets `onboard: {label: "AI-draft, steward-confirmed (simulated)", companies: {kept, dropped, kinds, approved, reason, t0, t1}}`; t0/t1 bound the draft spend in the OpenVault ledger. `fde_scenarios.armed` gains a `before_asks(client, spaces)` hook.
+- **Tests (local, Windows).** `test_foreign_armed.py` adds 2 tests: draft then approve-whole per Space; both flags are needed, and the run refuses without the read flag. With test_fde_scenarios_01: 21 passed. ruff is clean. No live run in this entry.
+
 ## 2026-12-02 - SUBMIT-STATUS-01: a refused submit says which refusal it was (#647 AI-FLOOR-01)
 
 - **Fixed.** In A2's FDE arm (c) at 18d15fc1, 9 answers passed every DMS check and then abstained as a bare `submit_failed`. Cortex's journal showed 9 HTTP 403s on `POST /v1/contract/submit`, and its body names the cause. Cortex maps `sql_gate_abstain` and every other unlisted status to 403.
