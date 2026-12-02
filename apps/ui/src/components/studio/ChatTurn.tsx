@@ -3,7 +3,9 @@ import { AccessCard } from "@/components/AccessCard";
 import { useApp } from "@/context/AppContext";
 import { describeApiError, postAsk, postClarifyPick } from "@/lib/api";
 import type { AnswerEnvelope, ClarifyReading, GrantedSpace } from "@/lib/types";
+import { parseExplain, readExplainAskback } from "@/lib/explain";
 import { AskStages, useAskStages } from "./AskStages";
+import { HowIGotHere } from "./HowIGotHere";
 import { SellAnswerCard } from "./SellAnswerCard";
 import { ClarifyCard, clarifyPickBody } from "./ClarifyCard";
 import { readAccess, readClarify, serverSpaceIds, switchableSpaces } from "./abstainReason";
@@ -245,7 +247,8 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
     result && Object.prototype.hasOwnProperty.call(result, "suggestions")
       ? result.suggestions ?? []
       : null;
-  const clarify = result ? readClarify(result) : null;
+  const explain = result ? parseExplain(result.explain) : null;
+  const clarify = result ? (readExplainAskback(result) ?? readClarify(result)) : null;
   const access = result ? readAccess(result) : null;
 
   async function pickReading(reading: ClarifyReading) {
@@ -447,18 +450,22 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
         />
       ) : null}
       {result && result.sell_profile ? (
-        <SellAnswerCard
-          envelope={result}
-          busy={busy}
-          error={cardError}
-          onPick={(reading) => {
-            void pickReading(reading);
-          }}
-        />
+        <>
+          <SellAnswerCard
+            envelope={result}
+            busy={busy}
+            error={cardError}
+            onPick={(reading) => {
+              void pickReading(reading);
+            }}
+          />
+          {explain ? <HowIGotHere explain={explain} /> : null}
+        </>
       ) : null}
       {result && !result.sell_profile && (
         <div className="mt-4" data-testid="studio-chat-result">
           <p className="text-sm text-[var(--color-ink)]">{result.text}</p>
+          {explain ? <HowIGotHere explain={explain} /> : null}
           {clarify ? (
             <ClarifyCard block={clarify} busy={busy} error={cardError} onPick={pickReading} />
           ) : null}
