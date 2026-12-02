@@ -38,7 +38,8 @@ describe("audit ledger list", () => {
     expect(html).toContain("No audit entries yet.");
     expect(html).toContain("Ingest a file");
     expect(html).toContain('href="/studio"');
-    expect(html).toContain('href="/amend"');
+    expect(html).not.toContain('href="/amend"');
+    expect(html).not.toContain('href="/spaces"');
     expect(html).not.toContain("Loading…");
   });
   it("shows Loading while loading", () => {

@@ -7,7 +7,7 @@ import { useApp } from "@/context/AppContext";
 import { SignGate } from "@/pages/SignPanel";
 
 export const AUDIT_EMPTY =
-  "No audit entries yet. Ingest a file in Studio or confirm an Amend proposal; each writes a ledger receipt here.";
+  "No audit entries yet. Ingest a file in Studio; each ingest writes a ledger receipt here.";
 
 type Ref = { seq: number; cortex_entry_id: string; created_at?: string | null };
 
@@ -99,12 +99,8 @@ export function LedgerList({ state, onRetry }: { state: LedgerState; onRetry: ()
           No audit entries yet. Ingest a file in{" "}
           <Link to="/studio" className="text-[var(--color-accent)] hover:underline">
             Studio
-          </Link>{" "}
-          or confirm an{" "}
-          <Link to="/amend" className="text-[var(--color-accent)] hover:underline">
-            Amend
-          </Link>{" "}
-          proposal; each writes a ledger receipt here.
+          </Link>
+          ; each ingest writes a ledger receipt here.
         </li>
       )}
       {state.kind === "ok" &&

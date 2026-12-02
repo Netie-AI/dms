@@ -87,13 +87,14 @@ test.describe("empty first-step copy", () => {
     await expect(page.getByText("Type a correction above")).toHaveCount(0);
   });
 
-  test("Audit empty links to Studio and Amend", async ({ page }) => {
+  test("Audit empty links to Studio only", async ({ page }) => {
     await page.route("**/api/v1/audit/ledger", (route) => route.fulfill({ json: [] }));
     await operate(page, "/audit");
     const empty = page.getByTestId("audit-empty");
     await expect(empty).toContainText("No audit entries yet.");
     await expect(empty.getByRole("link", { name: "Studio" })).toBeVisible();
-    await expect(empty.getByRole("link", { name: "Amend" })).toBeVisible();
+    await expect(empty.getByRole("link")).toHaveCount(1);
+    await expect(empty.locator('a[href="/amend"]')).toHaveCount(0);
     await page.screenshot({ path: `${SHOTS}/empty-audit.png`, fullPage: true });
   });
 
