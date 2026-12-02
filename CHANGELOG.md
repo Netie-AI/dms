@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - DMS_PLAIN_PATH: one model loop, flag off
+
+- **Why.** On BIRD Mini-Dev the plain model scored far above the DMS path. The checker was blocking correct SQL, extra columns were vetoed, and most questions became ask-backs.
+- **What.** `DMS_PLAIN_PATH` is off unless the raw value is the exact string `1`. A typed bool is honoured as given. On, one OpenVault `sql` role sees a cached granted schema map (`cache_control`), ontology lines and masked samples, and the learned-SQL examples only. Tools are `list_tables`, `describe_table`, `sample_rows` and `run_sql` (6 turns, a repeat stops). Execute refuses only an ungranted object or a non-SELECT. One retry on a database error or an empty result. Ask-back only for an ungranted table. The composition step unmasks the answer. A number that is not in the rows is not served. Provenance is `ai`. `scripts/verify/plain_vs_pipeline.py` grades captured arms offline. No per-run dollar cap. The OpenVault daily cap is untouched.
+- **Tests.** `tests/test_plain_path_01.py`, `tests/test_plain_vs_pipeline.py`, and `plain_vs_pipeline.py --self-check`. Stub 52 flags off: ai=0 rule=43 before and after.
+
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
