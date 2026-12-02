@@ -88,6 +88,25 @@ def explicit_engine_warehouse() -> Path | None:
     return _env_path("CORTEX_WAREHOUSE_DB", "DMS_ORACLE_WAREHOUSE")
 
 
+def executed_lake(own: Path | None = None) -> Path | None:
+    """The file a certified answer's SQL is executed on, or None when DMS cannot name it.
+
+    F-TBD-118 (pack door), F-TBD-121 (VQ and contract doors): a certified door
+    rechecks its SQL on this file, because a clean DMS seed proves nothing about
+    the file Cortex runs on. ``own`` is an Executor's own warehouse, which it
+    executes on. Otherwise the operator's ``CORTEX_WAREHOUSE_DB`` (or
+    ``DMS_ORACLE_WAREHOUSE``) when that file exists.
+
+    It never reads ``DMS_ASK_ENGINE_LAKE``, never falls back to
+    ``warehouse_path()`` and never uses ``discovered_engine_warehouse()``: a
+    guessed file is not a named one. None is the caller's cue to fail closed.
+    """
+    if own is not None:
+        return Path(own)
+    engine = explicit_engine_warehouse()
+    return engine if engine is not None and engine.is_file() else None
+
+
 def serving_warehouse_path() -> Path:
     """File chat is configured to read. Falls back to the ingest file (single-warehouse)."""
     return discovered_engine_warehouse() or ingest_warehouse_path()

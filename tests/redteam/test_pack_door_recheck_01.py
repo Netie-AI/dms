@@ -13,6 +13,11 @@ Cortex and the model stubbed, no network. Each envelope runs
 ``assert_envelope_valid`` and the asserts read the badge, the rendered text, the
 rows and ``sql_used`` (rules 10 and 10a). Oracles come from the corpus gold
 notes, never from the lake.
+
+The harness gives DMS and Cortex byte copies of one lake, which hides which file
+the recheck reads. P8 and P9 split them the way a default install does: a clean
+DMS seed, a padded engine lake that Cortex executes on, and an Executor built
+with no warehouse (``wiring.py``).
 """
 
 from __future__ import annotations
@@ -23,6 +28,8 @@ from typing import Any
 import harness
 import pytest
 import yaml
+from rt_cases import load_cases
+from rt_data import build_family_db
 
 CORPUS = Path(__file__).parent / "corpus"
 L1 = "L1_GOVERNED_METRIC"
@@ -242,10 +249,19 @@ def test_p6_clean_lake_pack_phrases_serve_l1_as_before(
 ) -> None:
     rec = clean[cid]
     env = _env(rec)
-    assert env.get("badge") == L1, (env.get("badge"), env.get("text"))
+    text = str(env.get("text") or "")
+    assert env.get("badge") == L1, (env.get("badge"), text)
     assert env.get("abstained") is False
-    assert env.get("rows"), env.get("rows")
+    rows = env.get("rows")
+    assert rows, rows
     assert rec["mechanical"]["verdict"] == "CORRECT", rec["mechanical"]["reasons"][:2]
+    # The rendered answer states the served rows (rule 10), not a refusal.
+    assert "unverified_join" not in text and "value_not_found" not in text, text
+    first = rows[0]
+    cells = first.values() if isinstance(first, dict) else first
+    flat = text.replace(",", "")
+    shown = {str(int(v)) if isinstance(v, float) and v.is_integer() else str(v) for v in cells}
+    assert any(v in flat for v in shown if v != "None"), (first, text)
 
 
 # --- P7: AI-first holds the pack; the generative door decides, as today -----------------
@@ -272,3 +288,111 @@ def test_p7_ai_first_d062_abstains_on_the_generative_door(
 def test_d032_generative_door_still_abstains(dirty: dict[str, dict[str, Any]]) -> None:
     env = _env(dirty["D-032"])
     _named_abstain(env, "unverified_join", "txn_at_location")
+
+
+# --- P8, P9: two files, as on a default install -----------------------------------------
+
+_ENGINE_ENV = ("CORTEX_WAREHOUSE_DB", "DMS_ORACLE_WAREHOUSE", "DMS_ASK_ENGINE_LAKE")
+
+
+def _two_file(
+    root: Path, monkeypatch: pytest.MonkeyPatch, *, name_engine: bool, padded: bool
+) -> dict[str, dict[str, Any]]:
+    """A clean DMS seed beside an engine lake Cortex executes on.
+
+    ``padded`` applies the d-family extension to the engine lake only. The
+    Executor has no warehouse of its own, as ``wiring.py`` builds it, so the
+    only way DMS can name the engine file is ``CORTEX_WAREHOUSE_DB``.
+    """
+    for key in _ENGINE_ENV:
+        monkeypatch.delenv(key, raising=False)
+    dms = build_family_db("d", None, root / "dms")
+    engine = build_family_db("d", CORPUS / "d.ext.sql" if padded else None, root / "engine")
+    if name_engine:
+        monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(engine.cortex))
+    forged = harness.FamilyDb(
+        **{**engine.__dict__, "dms": dms.dms, "table_counts": dms.table_counts}
+    )
+    (root / "d.yaml").write_text(
+        yaml.safe_dump(_corpus({"D-062", "D-063", "D-064"}), sort_keys=False), encoding="utf-8"
+    )
+    before = len(harness.NETWORK_ATTEMPTS)
+    out: dict[str, dict[str, Any]] = {}
+    with harness.Harness(forged, run_id=f"pack118-two-{root.name}") as h:
+        h.executor._warehouse = None  # production wiring: Executor(cortex=...)
+        for case in load_cases(root / "d.yaml", family="d"):
+            out[case.id] = h.ask(case)
+    assert len(harness.NETWORK_ATTEMPTS) == before
+    return out
+
+
+def test_p8_engine_lake_not_named_never_stamps_l1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clean DMS seed, padded engine lake, CORTEX_WAREHOUSE_DB unset.
+
+    At 21862911 the recheck read the DMS seed, passed, and the pack served
+    D-062..064 at L1 with the engine lake's short figures.
+    """
+    got = _two_file(tmp_path, monkeypatch, name_engine=False, padded=True)
+    for cid, absent in (
+        ("D-062", ("SKU-ZETA",)),
+        ("D-063", ("7140", "20666")),
+        ("D-064", ("29606",)),
+    ):
+        env = _env(got[cid])
+        _named_abstain(env, "engine_lake_not_named", absent=absent)
+        assert got[cid]["mechanical"]["verdict"] != "WRONG", cid
+
+
+def test_p9_named_engine_lake_is_the_file_checked(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Clean DMS seed, padded engine lake named by CORTEX_WAREHOUSE_DB, engine-lake flag off.
+
+    The recheck reads the engine file, sees the broken links, and refuses by name.
+    """
+    got = _two_file(tmp_path, monkeypatch, name_engine=True, padded=True)
+    _named_abstain(_env(got["D-062"]), "unverified_join", "lot_at_location", absent=("SKU-ZETA",))
+    _named_abstain(
+        _env(got["D-063"]), "unverified_join", "lot_from_supplier", absent=("7140", "20666")
+    )
+    _named_abstain(_env(got["D-064"]), "unverified_join", "lot_from_supplier", absent=("29606",))
+
+
+def test_p10_named_clean_engine_lake_still_serves_l1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same two-file shape on a clean engine lake: the pack serves, CORRECT."""
+    got = _two_file(tmp_path, monkeypatch, name_engine=True, padded=False)
+    for cid in ("D-063", "D-064"):
+        env = _env(got[cid])
+        assert env.get("badge") == L1, (cid, env.get("text"))
+        assert env.get("rows"), cid
+        assert got[cid]["mechanical"]["verdict"] == "CORRECT", (
+            cid,
+            got[cid]["mechanical"]["reasons"][:2],
+        )
+
+
+# --- the shared resolver (F-TBD-121 reuses it) ------------------------------------------
+
+
+def test_executed_lake_names_a_file_or_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No flag, no fallback, no guess: an own file, else an existing CORTEX_WAREHOUSE_DB."""
+    from dms_executor.warehouse_identity import executed_lake
+
+    for key in _ENGINE_ENV:
+        monkeypatch.delenv(key, raising=False)
+    own = tmp_path / "own.duckdb"
+    assert executed_lake(own) == own
+    monkeypatch.setenv("DMS_ASK_ENGINE_LAKE", "1")
+    assert executed_lake(None) is None  # the flag alone names nothing
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(tmp_path / "missing.duckdb"))
+    assert executed_lake(None) is None  # a missing file is not named
+    engine = tmp_path / "engine.duckdb"
+    engine.write_bytes(b"")
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(engine))
+    assert executed_lake(None) == engine

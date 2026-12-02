@@ -1648,10 +1648,10 @@ class Executor:
                         event_type="ask.governed_metric",
                     ),
                     dialect=self.dialect,
-                    # F-TBD-118: rule 16 and the value probe read the lakes the
-                    # generative and VQ doors read.
-                    warehouse=self._warehouse,
-                    value_lake=self._engine_lake(),
+                    # F-TBD-118: rule 16 and the value probe read the file this
+                    # SQL runs on. Unnamed (no warehouse, no CORTEX_WAREHOUSE_DB)
+                    # is a named ABSTAIN, never a check of the DMS seed.
+                    lake=self._engine_lake(),
                 )
                 if pack_env is not None and not (
                     armed_product and pack_env.get("abstained") is True
@@ -2257,14 +2257,12 @@ class Executor:
         between files (the DMS fixture stores ``txn_type='outbound'``, the
         engine warehouse ``'OUT'``). So the probe reads this Executor's own
         file, else ``CORTEX_WAREHOUSE_DB`` when it exists, else nothing: an
-        unnamed file is not probed.
+        unnamed file is not probed. F-TBD-118: the one resolver the certified
+        doors share (``warehouse_identity.executed_lake``).
         """
-        if self._warehouse is not None:
-            return self._warehouse
-        from dms_executor.warehouse_identity import explicit_engine_warehouse
+        from dms_executor.warehouse_identity import executed_lake
 
-        engine = explicit_engine_warehouse()
-        return engine if engine is not None and engine.is_file() else None
+        return executed_lake(self._warehouse)
 
     def _ask_lake(self) -> Path:
         """The file an ask reads: this Executor's warehouse, else ``ask_lake_default``.

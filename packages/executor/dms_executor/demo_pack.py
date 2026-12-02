@@ -537,49 +537,49 @@ def _grant_miss_code(
     return None
 
 
+#: F-TBD-118: the pack SQL runs on Cortex's file, and DMS was not told which one.
+PACK_LAKE_UNNAMED = "unverified_join:check_unavailable:engine_lake_not_named"
+
+
 def pack_recheck_reason(
     sql: str,
     *,
-    warehouse: Path | None,
-    value_lake: Path | None,
+    lake: Path | None,
     grantable: set[str] | None,
     dialect: str | None,
 ) -> str | None:
     """PACK-DOOR-RECHECK-01 (F-TBD-118): why this pack SQL may not serve today, or None.
 
-    Two checks the other doors already run, in their order, with no new gate:
+    ``lake`` is the file ``submit`` executes the SQL on: Cortex's warehouse,
+    not the DMS seed. Callers resolve it with ``warehouse_identity.executed_lake``.
+    Both checks read that one file, because a clean DMS seed proves nothing
+    about a padded engine lake (they are different files unless the operator
+    made them one).
 
     1. Rule 16 over the demo links measured on this lake (``demo_join_reason``,
        the generative door's own call, cached per lake state). A join over a
        link ``verify()`` found broken is ``unverified_join:link ... is not
        verified``.
     2. The clause-1 family (``missing_filter_value_reason``): a filter value
-       absent from the lake Cortex runs on is ``value_not_found``. Later
-       members of that family reach this door through the same call.
+       absent from the lake is ``value_not_found``. Later members of that
+       family reach this door through the same call.
 
-    A check that cannot finish proves nothing, so it refuses
-    (``unverified_join:check_unavailable``). A clean lake returns None and the
-    pack serves as before.
+    No check is a pass. An unnamed or missing file is ``PACK_LAKE_UNNAMED``,
+    and a check that cannot finish is ``unverified_join:check_unavailable``.
+    A clean lake returns None and the pack serves as before.
     """
-    from dms_executor.generative_ask import (
-        ask_lake_default,
-        demo_join_reason,
-        join_check_unavailable,
-    )
+    from dms_executor.generative_ask import demo_join_reason, join_check_unavailable
     from dms_executor.stated_values import missing_filter_value_reason
 
+    if lake is None or not Path(lake).is_file():
+        return PACK_LAKE_UNNAMED
+    path = Path(lake)
     allowed = set(grantable or ())
-    lake = Path(warehouse) if warehouse is not None else ask_lake_default()
     try:
-        why = demo_join_reason(sql, warehouse=lake, grantable=allowed)
+        why = demo_join_reason(sql, warehouse=path, grantable=allowed)
         if why:
             return why
-        return missing_filter_value_reason(
-            sql,
-            Path(value_lake) if value_lake is not None else lake,
-            grantable=allowed,
-            dialect=dialect,
-        )
+        return missing_filter_value_reason(sql, path, grantable=allowed, dialect=dialect)
     except Exception as exc:  # noqa: BLE001 - a check we cannot finish proves nothing
         return join_check_unavailable(exc)
 
@@ -594,8 +594,7 @@ def maybe_pack_ask(
     submit: Callable[[str], Any] | None = None,
     ledger_append: Callable[[dict[str, Any]], Any] | None = None,
     dialect: str | None = None,
-    warehouse: Path | None = None,
-    value_lake: Path | None = None,
+    lake: Path | None = None,
 ) -> dict[str, Any] | None:
     """L1 envelope when the demo pack matches and Cortex executed the SQL.
 
@@ -606,10 +605,10 @@ def maybe_pack_ask(
     A customer Space never reaches this pack. None there is not a phrase miss
     the caller should treat as a demo abstain; the customer's own lanes run.
 
-    ``warehouse`` is the lake rule 16 measures the demo links on (None: the
-    generative door's default file). ``value_lake`` is the file Cortex submit
-    runs on, for the filter-value probe (None: ``warehouse``). A pack SQL that
-    either check refuses is a named ABSTAIN (``pack_recheck_reason``).
+    ``lake`` is the file ``submit`` runs the SQL on (Cortex's warehouse). Rule
+    16 and the filter-value probe read it, and a pack SQL either check refuses
+    is a named ABSTAIN (``pack_recheck_reason``). None means DMS cannot name
+    that file, and the pack never stamps L1 on a file nobody checked.
     """
     from dms_executor.demo_grants import is_demo_space
 
@@ -655,8 +654,7 @@ def maybe_pack_ask(
     # would be submitted. A reason is a named ABSTAIN, never L1.
     why = pack_recheck_reason(
         hit.sql,
-        warehouse=warehouse,
-        value_lake=value_lake,
+        lake=lake,
         grantable=grantable,
         dialect=dialect,
     )
