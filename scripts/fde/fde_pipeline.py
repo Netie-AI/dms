@@ -491,8 +491,10 @@ def stage_pack(
                     add(
                         "top5_dim",
                         f"Which 5 {dl}s had the highest total {ml} in {year}?",
+                        # Name after total: DuckDB does not keep a stable order when two
+                        # totals tie, so the landed copy and the oracle otherwise disagree.
                         f"SELECT d.{q(nm)}, ROUND(SUM(f.{q(m)}), 2) AS total FROM {j} "
-                        f"WHERE {fwin} GROUP BY 1 ORDER BY total DESC LIMIT 5",
+                        f"WHERE {fwin} GROUP BY 1 ORDER BY total DESC, 1 LIMIT 5",
                         ordered=True,
                     )
                 add(

@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - FDE top-5 gold order
+
+- A generated top-5 orders by the total, then the name. Two names with the same total no longer flip between the landed copy and the oracle.
+
 ## 2026-12-02 - image ownership and publish token
 
 - The API and UI processes do not own their code or the nginx config. `chown` covers `/app/data`, `/home/dms`, and the nginx cache and temp directories. `packages: write` is on `publish-images`, which runs only on a push to `main`.
