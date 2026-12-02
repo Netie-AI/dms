@@ -182,6 +182,9 @@ def load_questions(company: str) -> list[dict[str, Any]]:
 
     data = yaml.safe_load((PACK_DIR / company / "questions.yaml").read_text(encoding="utf-8"))
     qs = list(data.get("questions") or [])
+    only = {x for x in (os.environ.get("A2_ONLY_IDS") or "").split(",") if x}  # A2 scratch overlay
+    if only:
+        qs = [q for q in qs if q["id"] in only]
     for q in qs:
         q.setdefault("expect", ANSWERABLE)
     return qs
@@ -708,6 +711,7 @@ def armed(
     packs: dict[str, tuple[list[dict[str, Any]], dict[str, Any]]] | None = None,
     landed: tuple[Path, dict[str, str]] | None = None,
     on_ask: Callable[[str, dict[str, Any], dict[str, Any], dict[str, Any]], None] | None = None,
+    before_asks: Callable[[Any, dict[str, str]], None] | None = None,
 ) -> int:
     """In-process DMS app on the real ask path, as ``grade52 --armed`` builds it.
 
@@ -725,6 +729,9 @@ def armed(
     question (never on an ERROR). ``record`` is grade52's capture line shape
     (``id``, ``env``, ``served``, ``timings`` when the ask returned any);
     ``judged`` is ``{expect, verdict, reason}`` from ``judge_live``.
+
+    ``before_asks(client, spaces)`` runs once on the in-process app after the
+    Spaces exist and before the first question (the armed FDE onboarding step).
     """
     sys.path.insert(0, str(ROOT / "scripts" / "verify"))
     import grade52
@@ -738,7 +745,12 @@ def armed(
 
     cfg = grade52.armed_config()
     grade52.armed_preflight(cfg)
+    # The armed scrub pops DMS_AI_FIRST (the stub's flag set). An arm that set it
+    # (ablate's profile arm) keeps it, so the arm measures what its label says.
+    ai_first = os.environ.get("DMS_AI_FIRST")
     grade52._prepare_armed_flags(all_flags=bool(args.all_flags))
+    if ai_first == "1":
+        os.environ["DMS_AI_FIRST"] = "1"
     companies = list(companies)
     if landed is not None:
         db, spaces = landed
@@ -779,6 +791,26 @@ def armed(
             def compute_insights(self, question: str, **kwargs: Any) -> dict[str, Any] | None:
                 got = super().compute_insights(question, **kwargs)
                 self.payloads.append(got)
+                sink = os.environ.get("A2_INSIGHTS_JSONL")  # A2 scratch overlay
+                if sink:
+                    gen = (got or {}).get("generative") if isinstance(got, dict) else None
+                    gen = gen if isinstance(gen, dict) else {}
+                    climb = gen.get("climb") if isinstance(gen.get("climb"), dict) else {}
+                    rec = {
+                        "question": question,
+                        "payload_none": got is None,
+                        "top_keys": sorted(got) if isinstance(got, dict) else None,
+                        "served_reason": (got or {}).get("served_reason") if isinstance(got, dict) else None,
+                        "generative.refuse_reason": gen.get("refuse_reason"),
+                        "generative.climb.final": climb.get("final"),
+                        "generative.check": gen.get("check"),
+                        "generative.keys": sorted(gen),
+                        "served_provider": (got or {}).get("served_provider") if isinstance(got, dict) else None,
+                        "served_model": (got or {}).get("served_model") if isinstance(got, dict) else None,
+                        "has_sql": bool(gen.get("sql") or (got or {}).get("sql")) if isinstance(got, dict) else False,
+                    }
+                    with open(sink, "a", encoding="utf-8") as fh:
+                        fh.write(json.dumps(rec, default=str) + chr(10))
                 return got
 
         cortex = (_Observed if on_ask else CortexClient)(
@@ -811,6 +843,8 @@ def armed(
         app.dependency_overrides[get_settings] = lambda: settings
         client = TestClient(app)
         try:
+            if before_asks is not None:
+                before_asks(client, dict(spaces))
             for c in companies:
                 if packs is not None:
                     questions, frozen = packs[c]
