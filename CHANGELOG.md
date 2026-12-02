@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ONTO-ALIAS-MODEL-01: grain aliases come from the draft (`DMS_ONTO_MODEL_ALIASES`)
+
+- `DMS_ONTO_MODEL_ALIASES` defaults off and turns on only for the exact digit 1. On, grain aliases are the names in the ontology draft plus the `main_` / `public_` landing-prefix strip. Off, the English singular rule stays, including `status` -> `statu`.
+
 ## 2026-12-02 - SILENT-CAPS-01 answer side (F-TBD-69, F-TBD-70): a cut-off landing is never answered as whole, and as_of is the pull time (#770)
 
 - **Fixed.**
