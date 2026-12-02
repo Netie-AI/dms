@@ -1259,8 +1259,10 @@ class _JoinRule:
     * no set operation and no CTE, except a single-use CTE whose body is
       already an allowed derived table (``SELECT * FROM t`` or
       ``SELECT k, AGG GROUP BY k`` with no filter). That CTE is rewritten to
-      the subquery before this check. A CTE used twice, a filter, a window,
-      or a join inside stays and refuses ``cte_over_join``. No subquery
+      the subquery before this check. A use counts only as an unqualified
+      name: ``bronze.t`` is the physical table, not a CTE named ``t``. A CTE
+      used twice, a filter, a window, or a join inside stays and refuses
+      ``cte_over_join``. No subquery
       outside the top-level WHERE conjuncts; a derived table in FROM only as
       one of two shapes over ONE
       base table with no filter, join, DISTINCT, LIMIT or sample inside:
@@ -1720,6 +1722,18 @@ def _cte_name(cte: exp.Expression) -> str:
     return str(cte.alias_or_name or "").lower()
 
 
+def _unqualified_cte_ref(table: exp.Table, names: set[str]) -> bool:
+    """True when ``table`` is a CTE use, not ``schema.table`` sharing that name.
+
+    sqlglot ``Table.name`` for ``bronze.public_schools`` is ``public_schools``.
+    A qualified name is the physical table. Only an unqualified name can be
+    the CTE, so a CTE that shadows a table cannot be counted as that table.
+    """
+    if table.args.get("db") or table.args.get("catalog"):
+        return False
+    return table.name.lower() in names
+
+
 def _under_cte_body(node: exp.Expression, ctes: Sequence[exp.Expression]) -> bool:
     bodies = {id(cte.this) for cte in ctes}
     parent: exp.Expression | None = node
@@ -1760,6 +1774,7 @@ def _inline_allowed_cte(root: exp.Expression) -> exp.Expression:
 
     Anything else is returned unchanged, so ``check`` still refuses
     ``cte_over_join``. A CTE joined to itself is two uses and is not rewritten.
+    A qualified table is never a use of a CTE with the same short name.
     """
     with_ = root.args.get("with")
     recursive = isinstance(with_, exp.With) and with_.args.get("recursive")
@@ -1778,7 +1793,7 @@ def _inline_allowed_cte(root: exp.Expression) -> exp.Expression:
     for table in root.find_all(exp.Table):
         if _under_cte_body(table, ctes):
             continue
-        if table.name.lower() in uses:
+        if _unqualified_cte_ref(table, set(uses)):
             uses[table.name.lower()] += 1
     if any(n != 1 for n in uses.values()):
         return root
@@ -1790,7 +1805,7 @@ def _inline_allowed_cte(root: exp.Expression) -> exp.Expression:
         for table in list(copied.find_all(exp.Table)):
             if _under_cte_body(table, ctes_copy):
                 continue
-            if table.name.lower() != name:
+            if not _unqualified_cte_ref(table, {name}):
                 continue
             table.replace(
                 exp.Subquery(

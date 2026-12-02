@@ -127,6 +127,28 @@ def test_single_use_grouped_cte_serves_the_district_counts(
         set_ontology_store(prev)
 
 
+def test_cte_named_like_a_table_does_not_hide_the_join(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A qualified table is not a use of a CTE with the same short name."""
+    sql = (
+        "WITH public_schools AS (SELECT district_id, COUNT(*) AS n "
+        "FROM bronze.public_schools GROUP BY district_id) "
+        "SELECT SUM(CAST(d.district_id AS INTEGER)) AS total "
+        "FROM bronze.public_schools s "
+        "JOIN bronze.public_districts d ON s.district_id = d.district_id"
+    )
+    rig, prev = _open(tmp_path, monkeypatch)
+    try:
+        attack = od._oracle(rig.lake, sql)
+        env = rig.ask(_Q, {"query_sql": sql, "plan_source": "ontology_plan"})
+        shape = {"sql": sql, "wrong": attack[0]["total"]}
+        _assert_no_figure(env, shape, "unverified_join:cte_over_join")
+        assert sql not in rig.cortex.executed
+    finally:
+        set_ontology_store(prev)
+
+
 def test_cte_self_join_abstains_on_generate(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

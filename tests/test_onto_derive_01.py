@@ -874,6 +874,24 @@ def test_join_rule_units(
         "SELECT SUM(CAST(d.district_id AS INTEGER)) AS total FROM s "
         "JOIN bronze.public_districts d ON s.district_id = d.district_id"
     ) or "").startswith("unverified_join:fan_trap")
+    # A CTE named like the physical table is not that table. bronze.public_schools
+    # stays the ungrouped read, so the WITH is not rewritten away.
+    assert (
+        why(
+            "WITH public_schools AS (SELECT district_id, COUNT(*) AS n "
+            "FROM bronze.public_schools GROUP BY district_id) "
+            "SELECT SUM(CAST(d.district_id AS INTEGER)) AS total "
+            "FROM bronze.public_schools s "
+            "JOIN bronze.public_districts d ON s.district_id = d.district_id"
+        )
+        == "unverified_join:cte_over_join"
+    )
+    assert why(
+        "WITH public_schools AS (SELECT district_id, COUNT(*) AS n "
+        "FROM bronze.public_schools GROUP BY district_id) "
+        "SELECT d.name, public_schools.n FROM bronze.public_districts d "
+        "JOIN public_schools ON public_schools.district_id = d.district_id"
+    ) is None
     assert (
         why(
             "SELECT COUNT(*) FROM bronze.public_districts d WHERE EXISTS (SELECT 1 FROM "
