@@ -37,16 +37,6 @@ def _steward(settings: SettingsDep) -> None:
         raise HTTPException(status_code=403, detail="steward_grant_required")
 
 
-def _gate(settings: SettingsDep, cortex: CortexDep, action: str, item_id: str) -> None:
-    decision = compliance_gate(
-        action=action,
-        actor=settings.dms_actor_user_id,
-        metadata={"task_id": action, "item_id": item_id},
-        client=cortex,
-    )
-    enforce(decision)
-
-
 def _owned(item_id: str, settings: SettingsDep, space_id: str):
     """404 when the item is missing or it is not this tenant's Space."""
     space = (space_id or "").strip()
@@ -107,7 +97,13 @@ def edit_customer_ontology(
 ) -> dict[str, Any]:
     """Edit one proposal in the caller's Space. A mismatch is 404."""
     _steward(settings)
-    _gate(settings, cortex, "ontology.customer_edit", item_id)
+    decision = compliance_gate(
+        action="ontology.customer_edit",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.customer_edit", "item_id": item_id},
+        client=cortex,
+    )
+    enforce(decision)
     current = _owned(item_id, settings, space_id)
     try:
         changes = clean_changes(current.kind, body.fields)
@@ -134,7 +130,13 @@ def confirm_customer_ontology(
 ) -> dict[str, Any]:
     """Confirm one proposed item in the caller's Space. A mismatch is 404."""
     _steward(settings)
-    _gate(settings, cortex, "ontology.customer_confirm", item_id)
+    decision = compliance_gate(
+        action="ontology.customer_confirm",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.customer_confirm", "item_id": item_id},
+        client=cortex,
+    )
+    enforce(decision)
     _owned(item_id, settings, space_id)
     row = ontology_data_store().confirm_item(
         item_id,

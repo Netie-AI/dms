@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - NL61 CI: the new head is 0016, and the confirm routes call the gate
+
+- `test_single_alembic_head` and the writeback demo expected `0015_cubes`. The chain head is `0016_compliance_region`.
+- The boundary scan reads `compliance_gate()` in the route body, and it rejects a function named `_gate`. Both confirm routes call `compliance_gate` directly.
+
 ## 2026-12-02 - NL61 follow-up: Space isolation, owner check, tagged-column mask
 
 - Confirmed ontology in the SQL prompt is the caller's Space even when `DMS_ONTO_SPACE_SCOPE` is off. No Space means an empty block.
