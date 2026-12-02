@@ -1,8 +1,6 @@
 """Per-question RCA for the frozen scorer. Failures are written as they happen.
 
-Stage is taken from the pipeline trace (empty schema, missing SQL, a sqlite
-error, a repair that still failed, rows that match gold with the wrong
-decision, or a model-free row mismatch). The question text is not classified.
+Stage is taken from the pipeline trace. The question text is not classified.
 """
 
 from __future__ import annotations
@@ -14,16 +12,18 @@ from pathlib import Path
 from typing import Any
 
 STAGES = (
-    "schema_context",
-    "sql_gen",
-    "execution_error",
-    "self_repair",
-    "answer_formatting",
-    "judge",
+    "plan",
+    "schema-retrieval",
+    "sql-gen",
+    "execute",
+    "self-check",
+    "answer",
+    "ask-back",
 )
 FAIL_LABELS = frozenset({"wrong", "missed", "ask_back"})
 ROW_CAP = 8
 CELL_CAP = 80
+EXAMPLE_CAP = 5
 _BEARER = re.compile(r"Bearer\s+\S+", re.I)
 _OV_KEY = re.compile(r"\bov_[A-Za-z0-9_-]+")
 
@@ -49,21 +49,25 @@ def cap_rows(rows: Sequence[Any] | None) -> list[list[str]]:
 
 
 def classify_stage(trace: Mapping[str, Any], label: str) -> str:
-    """One of STAGES. Empty schema is context. A leak or row miss is judge."""
+    """One of STAGES. Empty schema is retrieval. A row miss is self-check."""
+    if label == "ask_back":
+        return "ask-back"
     if not str(trace.get("schema") or "").strip():
-        return "schema_context"
+        return "schema-retrieval"
     sql = str(trace.get("sql") or "").strip()
     if not sql and label != "policy_refusal":
-        return "sql_gen"
+        if trace.get("plan_step") and not str(trace.get("plan") or "").strip():
+            return "plan"
+        return "sql-gen"
     if trace.get("exec_error") and trace.get("repair_used"):
-        return "self_repair"
+        return "self-check"
     if trace.get("exec_error"):
-        return "execution_error"
-    if label in {"ask_back", "missed"} and trace.get("rows_match"):
-        return "answer_formatting"
+        return "execute"
+    if label == "missed" and trace.get("rows_match"):
+        return "answer"
     if label == "wrong":
-        return "judge"
-    return "sql_gen"
+        return "self-check"
+    return "sql-gen"
 
 
 def write_rca(
@@ -136,3 +140,31 @@ def tally_stages(records: Sequence[Mapping[str, Any]]) -> dict[str, int]:
         if stage in counts:
             counts[stage] += 1
     return counts
+
+
+def group_by_stage(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Counts and example qids per stage. Example list is capped."""
+    grouped: dict[str, dict[str, Any]] = {
+        name: {"n": 0, "qids": []} for name in STAGES
+    }
+    for row in records:
+        stage = str(row.get("stage") or "")
+        if stage not in grouped:
+            continue
+        grouped[stage]["n"] += 1
+        qid = str(row.get("id") or "")
+        qids = grouped[stage]["qids"]
+        if qid and qid not in qids and len(qids) < EXAMPLE_CAP:
+            qids.append(qid)
+    return grouped
+
+
+def render_stage_groups(grouped: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    lines = ["rca_by_stage"]
+    for name in STAGES:
+        block = grouped.get(name) or {}
+        n = int(block.get("n") or 0)
+        qids = [str(item) for item in block.get("qids") or []]
+        extra = f" examples={','.join(qids)}" if qids else ""
+        lines.append(f"{name} n={n}{extra}")
+    return lines
