@@ -124,52 +124,54 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-02 19:59 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-02 21:10 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `811248ab` fix(ui): stop scope, list, and library flicker (UX-STATE-STEADY-01) (#829)
+main: `f26d9b0a` feat(executor): AI floor runs TOTAL-GUARD-01 before submit (F-TBD-104 check 1) (#836)
 
-open PRs: 51 (cap 60)
+open PRs: 53 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #877 | y | `3cd302a4` | - | 4 ok, 13 running | fix(bronze): one file name in two Spaces keeps two tables (BRONZE-SPACE-NAME-01) |
-| #873 | y | `cddff4e7` | - | 9 ok, 3 running | feat(executor): AI floor refuses SQL that leaves a stated qualifier open (F-TBD- |
-| #872 | y | `86ac8ff1` | tier:full | 12 ok, 5 running | feat(studio): steward approval screen (ONBOARD-WIZARD-01 slice) |
-| #871 | y | `9da02cdd` | tier:full | 11 ok, 2 running | fix(ui): Create opens a panel; Spaces drops Mock wording (STUDIO-UI-03) |
-| #870 | y | `39794ce3` | tier:full | 13 ok, 5 running | fix(ui): Studio tree, radios, and pager meet 32px (STUDIO-UI-02) |
-| #869 | y | `8877bf58` | tier:full | 13 ok, 5 running | fix(ui): collapsed rail uses icons and names, not letters (STUDIO-UI-01) |
-| #868 | y | `eed01a6f` | tier:full | 13 ok, 5 running | fix(ui): skip 404 feature probes until GET /v1/features says on (STUDIO-UI-04) |
-| #867 | y | `c213e215` | - | 9 ok, 8 running | feat(ui): figure-to-rows, refusal evidence, and a compact path (LANE 11) |
-| #866 | y | `c76aa54e` | - | 11 ok, 6 running | feat(executor): AI floor gives an ungranted statement one named retry (F-TBD-104 |
-| #865 | y | `35902b03` | - | 13 ok, 5 running | docs(deploy): the CCA proposer no longer reads ANTHROPIC_API_KEY (F-TBD-109) |
-| #864 | y | `43bc48d0` | tier:full | 12 ok, 5 running | fix(executor): demo seed marker in reserved schema dms_internal (follow-up #808) |
-| #863 | y | `90987f3c` | tier:full | 13 ok, 4 running | test(ask): C7 mapping must-fail without AskResponse or E9-03 (follow-up #823) |
-| #862 | y | `3f4cd36a` | tier:full | 17 ok, 5 running | fix(flags): leftover strip readers use env_flag_on (follow-up #815) |
-| #860 | y | `08cff3de` | tier:full | 10 ok, 4 running | feat(eval): add official DeepSeek Harness as bake-off dsh arm (rebase of #839) |
-| #859 | y | `8b4aafc5` | tier:fast | 11 ok, 3 running | docs: park stale PRs and refresh the two-week FDE playbook statuses |
-| #858 | y | `c892ae0a` | tier:fast | 9 ok, 5 running | feat(ui): proof panel behind DMS_PROOF_PANEL |
-| #857 | y | `a24e8083` | tier:full | 9 ok, 5 running | Harness bake-off: Wilson ranges, --max-wrong abort, per-question RCA (rebase of  |
-| #856 | y | `edaa0b0f` | tier:full | 13 ok, 1 running | UX-CREATE-PREMIUM-01: Cursor v1 Create, live progress, premium Studio preview (r |
-| #855 | y | `cfba06a3` | tier:full | 12 ok, 2 running | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 (rebase of #825) |
-| #854 | y | `73f736d7` | tier:full | 9 ok, 5 running | Held-out vault: OpenVault arms scored on gold the runtime cannot import (rebase  |
-| #853 | y | `91d83932` | tier:full | 11 ok, 3 running | feat(verify): judge loop answers ask-backs and grades rows (rebase of #816) |
-| #852 | y | `55eebb11` | tier:full | 9 ok, 5 running | feat(api): paged figure drill-through behind DMS_FIGURE_DRILL |
-| #851 | y | `2306aca7` | tier:fast | 14 ok, 1 running | docs(fde): Monday 7 Dec ServerOne deploy-day checklist |
-| #850 | n | `f291126e` | - | 14 ok, 1 running | test(space-catalog): the handoff ask-back reads approved items through the route |
-| #849 | y | `b7b850e8` | - | 14 ok, 1 running | feat(verify): insight scorer for #653 - planted-problem recall, false alarms, WR |
-| #848 | n | `f1b6d542` | - | 14 ok, 1 running | fix(askback): a clicked card serves the ask's file, never the DMS fixture (ASKBA |
-| #847 | n | `2f73fbaf` | - | 6 ok, 6 running | fix(askback-cards): the readings call ends inside the ask deadline exactly (no s |
-| #845 | y | `e403ee4b` | - | 15 ok | fix(executor): check join safety per CTE and set-operation scope |
+| #883 | n | `41b07bb8` | - | 2 ok, 11 running | Add the FDE AI wave workbook and generic scaffolding |
+| #882 | n | `7a842a9a` | - | 7 ok, 6 running | docs: strike P-DMS-27 and record parking-lot locks |
+| #881 | y | `1423c7d0` | - | 5 ok, 8 running | fix(executor): refuse unmarked operator DuckDB in ensure_demo_warehouse (SCALE-1 |
+| #880 | n | `d3377ca5` | - | 11 ok, 2 running | docs: branch and issue maintenance snapshot 2026-12-02 |
+| #878 | n | `9efed5d5` | - | 13 ok, 5 running | fix(library): the warehouse listing and preview show the Space's own lake (LIBRA |
+| #877 | y | `24530601` | - | 17 ok, 5 running | fix(bronze): one file name in two Spaces keeps two tables (BRONZE-SPACE-NAME-01) |
+| #873 | y | `11d11c8c` | - | 9 ok, 4 running | feat(executor): AI floor refuses SQL that leaves a stated qualifier open (F-TBD- |
+| #872 | y | `86ac8ff1` | tier:full | 17 ok, 1 running | feat(studio): steward approval screen (ONBOARD-WIZARD-01 slice) |
+| #871 | y | `9da02cdd` | tier:full | 16 ok, 2 running | fix(ui): Create opens a panel; Spaces drops Mock wording (STUDIO-UI-03) |
+| #870 | y | `39794ce3` | tier:full | 18 ok, 1 running | fix(ui): Studio tree, radios, and pager meet 32px (STUDIO-UI-02) |
+| #869 | y | `8877bf58` | tier:full | 18 ok, 1 running | fix(ui): collapsed rail uses icons and names, not letters (STUDIO-UI-01) |
+| #868 | y | `eed01a6f` | tier:full | 18 ok, 1 FAIL | fix(ui): skip 404 feature probes until GET /v1/features says on (STUDIO-UI-04) |
+| #867 | y | `4a7e963f` | - | 2 ok, 11 running | feat(ui): figure-to-rows, refusal evidence, and a compact path (LANE 11) |
+| #866 | y | `81c7f5b0` | - | 8 ok, 5 running | feat(executor): AI floor gives an ungranted statement one named retry (F-TBD-104 |
+| #865 | y | `35902b03` | - | 18 ok, 1 running | docs(deploy): the CCA proposer no longer reads ANTHROPIC_API_KEY (F-TBD-109) |
+| #864 | y | `43bc48d0` | tier:full | 17 ok, 1 running | fix(executor): demo seed marker in reserved schema dms_internal (follow-up #808) |
+| #863 | y | `90987f3c` | tier:full | 17 ok, 1 running | test(ask): C7 mapping must-fail without AskResponse or E9-03 (follow-up #823) |
+| #862 | y | `db9a2a2b` | tier:full | 2 ok, 15 running | fix(flags): leftover strip readers use env_flag_on (follow-up #815) |
+| #860 | y | `1b2e66f3` | tier:full | 11 ok, 2 running | feat(eval): add official DeepSeek Harness as bake-off dsh arm (rebase of #839) |
+| #859 | y | `99570ca9` | tier:fast | 11 ok, 7 running | docs: park stale PRs and refresh the two-week FDE playbook statuses |
+| #858 | y | `56afc34c` | tier:full | 5 ok, 8 running | feat(ui): proof panel behind DMS_PROOF_PANEL |
+| #857 | y | `72373e7d` | tier:full | 13 ok, 5 running | Harness bake-off: Wilson ranges, --max-wrong abort, per-question RCA (rebase of  |
+| #856 | y | `7341397d` | tier:full | 13 ok, 5 running | UX-CREATE-PREMIUM-01: Cursor v1 Create, live progress, premium Studio preview (r |
+| #855 | y | `074b0b02` | tier:full | 13 ok, 5 running | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 (rebase of #825) |
+| #854 | y | `1ffab83a` | tier:full | 10 ok, 8 running | Held-out vault: OpenVault arms scored on gold the runtime cannot import (rebase  |
+| #853 | y | `ce1de667` | tier:full | 13 ok, 5 running | feat(verify): judge loop answers ask-backs and grades rows (rebase of #816) |
+| #852 | y | `76194866` | tier:full | 4 ok, 9 running | feat(api): paged figure drill-through behind DMS_FIGURE_DRILL |
+| #851 | y | `85f4fb4b` | tier:fast | 4 ok, 8 running | docs(fde): Monday 7 Dec ServerOne deploy-day checklist |
+| #849 | y | `b7b850e8` | - | 15 ok | feat(verify): insight scorer for #653 - planted-problem recall, false alarms, WR |
+| #847 | n | `2f73fbaf` | - | 16 ok, 1 running | fix(askback-cards): the readings call ends inside the ask deadline exactly (no s |
+| #845 | y | `7497e94d` | - | 2 ok, 11 running | fix(executor): check join safety per CTE and set-operation scope |
 | #839 | y | `46d47880` | - | 16 ok, 11 FAIL | feat(eval): add official DeepSeek Harness as bake-off dsh arm |
-| #838 | y | `31c9fe15` | - | 12 ok, 5 running | feat(executor): AI floor refuses a figure in an unasked currency (F-TBD-104 chec |
-| #836 | n | `995a0eb9` | - | 12 ok, 2 running | feat(executor): AI floor runs TOTAL-GUARD-01 before submit (F-TBD-104 check 1) |
+| #838 | n | `fd5d8cc3` | - | 8 ok, 5 running | feat(executor): AI floor refuses a figure in an unasked currency (F-TBD-104 chec |
 | #834 | y | `860f8ca7` | - | 15 ok | Harness bake-off: Wilson ranges, --max-wrong abort, per-question RCA |
 | #833 | y | `9ca2c934` | - | no checks | UX-CREATE-PREMIUM-01: Cursor v1 Create, live progress, premium Studio preview |
-| #830 | y | `31007e58` | - | 2 ok, 11 running | feat(ui): never a silent wait on Ask or Create (UX-LIVE-PROGRESS-01) |
-| #827 | y | `eb5a7e07` | - | 4 ok, 8 running | feat(ui): first-run tour for Chat, Library, Trust, and Create |
-| #826 | y | `153b0d4c` | - | 12 ok, 6 running | Publish dms-api and dms-ui images and pin Postgres 18 |
+| #830 | y | `31007e58` | - | 18 ok, 1 running | feat(ui): never a silent wait on Ask or Create (UX-LIVE-PROGRESS-01) |
+| #827 | y | `b8234aef` | - | 13 ok, 5 running | feat(ui): first-run tour for Chat, Library, Trust, and Create |
+| #826 | y | `153b0d4c` | - | 23 ok, 1 running | Publish dms-api and dms-ui images and pin Postgres 18 |
 | #825 | y | `454c426f` | - | no checks | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 |
 | #821 | y | `d80e4f81` | - | no checks | Held-out vault: OpenVault arms scored on gold the runtime cannot import |
 | #819 | y | `5a04ed77` | - | 15 ok | AUD-02/AUD-03: eval leak gate and result provenance |
@@ -180,9 +182,9 @@ open PRs: 51 (cap 60)
 | #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
 | #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #739 | n | `40ab69e7` | tier:fast | 13 ok, 5 running | handoff: state refresh |
+| #739 | n | `d52d59da` | tier:fast | 14 ok, 4 running | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
-| #690 | n | `d47fefb2` | tier:full | 3 ok, 9 running | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
+| #690 | n | `b602dc7a` | tier:full | 6 ok, 6 running | CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
 
@@ -190,11 +192,16 @@ open PRs: 51 (cap 60)
 
 main: `47d02a6e` Ship a declarative Crew agent registry. (#530)
 
-open PRs: 10 (cap 60)
+open PRs: 15 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #538 | n | `665b0676` | - | 0 ok, 5 running | fix(routing): every routed completion goes through OpenVault FreeRoute (#357) |
+| #543 | y | `c1a61299` | - | 3 ok, 2 running | Add veto hooks and an optional context-pressure cap |
+| #542 | y | `22705666` | - | 3 ok, 2 running | Add the G3.0 system prompt compiler, unwired from the answer path |
+| #541 | y | `fa0058e4` | - | 4 ok, 1 running | Cap the step journal when CORTEX_STEP_JOURNAL_MAX is set |
+| #540 | y | `49dedf39` | - | 4 ok, 1 running | C4.follow: move lakehouse DuckDB opens under CortexOS/execution |
+| #539 | y | `3256651c` | - | 4 ok, 1 running | fix(insights): a reasoning preamble no longer hides the model's SQL (dms#647) |
+| #538 | n | `f495d625` | - | 2 ok, 3 running | fix(routing): every routed completion goes through OpenVault FreeRoute (#357) |
 | #537 | y | `6a57bdcf` | - | no checks | CREW-UI-CLEANROOM: rewrite draft, search tray, and settings overlay |
 | #536 | y | `41715a71` | - | no checks | CREW-UI-04: plain next-step text when Crew controls fail |
 | #535 | y | `c6ebd751` | - | no checks | CREW-UI-03: plain labels for Crew controls |
@@ -202,17 +209,26 @@ open PRs: 10 (cap 60)
 | #533 | y | `7a8f0a1b` | - | no checks | contract 1.13.0: figure_drill and refusal_evidence (PROOF-CONTRACT-DRILL) |
 | #531 | y | `afb834a4` | - | no checks | CREW-UI-01: phone drawers so chat stays at least 330px |
 | #529 | y | `34f50096` | - | no checks | CREW-UI-05: Playwright catalog clicks every Crew control |
-| #528 | y | `ed007ab7` | - | 6 ok, 1 running | INSIGHT-AGENTS-01: slice-1 engine - code-decided spawn, cited claims, different- |
+| #528 | y | `ed007ab7` | - | 8 ok | INSIGHT-AGENTS-01: slice-1 engine - code-decided spawn, cited claims, different- |
 | #497 | y | `b5d1a176` | - | 6 ok | fix(insights): a reasoning preamble no longer hides the model's SQL (INSIGHTS-NO |
 
 ### Netie-AI/OpenVault
 
 main: `6de48b05` Split OpenVault image publish off the PR smoke job (#219)
 
-open PRs: 5 (cap 60)
+open PRs: 14 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
+| #228 | n | `5b89ec18` | - | 0 ok, 6 running | Enumerate Win32 disks with cfgmgr32 before PowerShell |
+| #227 | y | `7fe32377` | - | 0 ok, 6 running | Cache exact temperature-0 chat replies per issued key |
+| #226 | y | `1af99d2f` | - | 0 ok, 6 running | Add a vps_ssh rollback onto the previous kept colour |
+| #225 | y | `4d513d31` | - | 1 ok, 5 running | Cite published provider context windows |
+| #224 | n | `5778157c` | - | 5 ok, 7 running | fix(proxy): a caller's top-level schema label never goes upstream |
+| #223 | n | `e1cb5ef1` | - | 6 ok, 6 running | Kill probe and inventory child processes on timeout |
+| #222 | n | `faf4a6ed` | - | 0 ok, 6 running | Read GPU utilization from nvidia-smi in the capability probe |
+| #221 | n | `a7ce5312` | - | 5 ok, 1 FAIL, 1 running | Add a read-only PCIe link health probe |
+| #220 | n | `ab433117` | - | 0 ok, 6 running | Add collect --yes to skip the Windows elevate prompt |
 | #217 | y | `74523882` | - | no checks | feat(vault): Cursor API as an opt-in OpenVault provider (NL-67b) |
 | #214 | y | `2b228e8b` | - | 13 ok | Add the OpenVault deploy image |
 | #213 | y | `2bf99ea9` | - | 12 ok | fix(auth): /api/accounts and /api/cloud need the admin token (OV-209) |
