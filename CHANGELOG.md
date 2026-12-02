@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - JUDGE-TOKENS-01: the judge names its output budget, so its verdict is not cut off (#647)
+
+- **Defect.** A2's live 15 on the VM at 770c81b5 (which has JUDGE-PARSE-01): F4 "Which 5 SKUs had the most stock written off, in kg?" and W1 "How many shipments are currently delayed?" still rendered "I could not run the answer check". JUDGE-PARSE-01's record in the VM's default `/tmp/dms-pipeline-failures.jsonl` names the shape: both `finish_reason: length`, 1,336 and 1,133 characters, six braces opened and five closed. The reply was cut at its token cap, so no parser could read it. The judge body named no `max_tokens`, so OpenVault reserved its default of 1024 output tokens, and a reasoning model on the `reason` role spends most of those before the reply.
+- **Fix.** `qualifier_ai.request_body` sends `max_tokens: 4096` (`JUDGE_MAX_TOKENS`). OpenVault still lowers it to its own ceiling, and billing is by tokens used. No new config key.
+- **Still fail closed.** A reply cut at the new budget is still `judge_unparseable` and serves nothing.
+- **Tests.** `tests/test_judge_tokens_01.py` posts `POST /v1/chat/ask` in the Ops demo Space with a provider that stops at the body's `max_tokens` (1024 when none is named) after hidden reasoning, and a 1,300-character honored verdict. With the budget, the count is served (rows and text). Without it, the live F4/W1 shape is reproduced: abstain, no rows, recorded as `finish_reason: length`.
+- **A claim until measured.** That 4096 covers the live judge's reasoning is a claim until the next live run on the merge commit shows F4 and W1 judged.
+
 ## 2026-12-02 - K5-GRADER-01: K5 and the armed FDE runner grade with eval_pack's grader plus the envelope check
 
 - **Why.** The readiness audit (2026-12-02, section 5 item 3) found that the K5 accuracy kit graded with `fde_scenarios.judge_live`, which is weaker than FDE-EVAL-PACK-01's grader (#612): it is not tie-aware, has no `alt` readings, and does not check the rendered text. So an answer whose rows were right but whose text stated another figure counted as CORRECT.
