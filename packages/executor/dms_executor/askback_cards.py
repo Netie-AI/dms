@@ -19,10 +19,12 @@ card the client already renders:
   that table only.
 
 The envelope stays an abstain: no rows, no values, no SQL used, nothing
-certified. A closed refusal (PII, a destructive statement, a direct code),
-a transport retry or busy model, a card already there, and a reconfirm whose
-Yes runs held SQL, answers Cortex, or names a question other than the one
-asked are left alone. A Yes that re-asks the asked words is replaced.
+certified. A closed refusal (PII, a destructive statement, a file read, a
+non-read statement), a transport retry or busy model, a card already there,
+and a reconfirm whose Yes runs held SQL, answers Cortex, or files a definition
+are left alone. A model SQL that read an ungranted table is not closed here:
+each reading is re-checked against the grant. Any other Yes only re-asks one
+question, so the cards replace it, with that question as the readings hint.
 Granting a table is the access card (``DMS_GRANT_ASKBACK``), which this
 module does not replace.
 """
@@ -82,8 +84,39 @@ def attach_cards(
         return env
 
 
+#: Closed codes a card may follow: the model's own SQL read a table this Space
+#: was not granted. Every reading is re-checked against the grant before it is
+#: offered, so a card never widens it. PII, a file read, and a non-read
+#: statement stay closed.
+_CARDABLE_DIRECT = frozenset({"ungranted", "sql_relation_not_granted"})
+
+
+def _closed(env: dict[str, Any], question: str) -> bool:
+    """A closed refusal a card must not follow."""
+    from dms_executor.grant_struct import customer_grant_reason
+    from dms_executor.pipeline_failure import _direct_refusal
+    from dms_executor.reconfirm import _refusal_codes, direct_abstain_reason
+
+    if direct_abstain_reason(env, question) is None:
+        return False
+    if direct_abstain_reason({}, question) is not None:
+        return True  # PII or a destructive statement in the question itself
+    sql_used = env.get("sql_used")
+    if isinstance(sql_used, str) and direct_abstain_reason({"sql_used": sql_used}, ""):
+        return True
+    for code in _refusal_codes(env):
+        if not _direct_refusal(code):
+            continue
+        raw = code.strip().casefold()
+        if raw.startswith("validate:"):
+            raw = raw[len("validate:") :]
+        if customer_grant_reason(raw) not in _CARDABLE_DIRECT:
+            return True
+    return False
+
+
 def _needs_cards(env: dict[str, Any], question: str) -> bool:
-    from dms_executor.reconfirm import _unchecked, direct_abstain_reason
+    from dms_executor.reconfirm import _unchecked
     from dms_executor.reply_hygiene import transport_code
 
     if not _unchecked(env):
@@ -95,7 +128,7 @@ def _needs_cards(env: dict[str, Any], question: str) -> bool:
         return False
     if transport_code(env) is not None:
         return False
-    if direct_abstain_reason(env, question) is not None:
+    if _closed(env, question):
         return False
     if str(env.get("abstain_reason") or "").startswith("ov_busy"):
         return False
@@ -104,12 +137,10 @@ def _needs_cards(env: dict[str, Any], question: str) -> bool:
         return True
     if block.get("reason_code") == "not_in_data" or block.get("actions"):
         return False
-    if block.get("definition") or _held(block.get("token")):
-        return False
-    # A Yes that re-asks the same words is not an option (the judge echo).
-    named = " ".join(str(block.get("suggested_question") or "").split()).casefold()
-    asked = " ".join(str(question or "").split()).casefold()
-    return not block.get("token") or named in _EMPTY or named == asked
+    # A Yes that runs held SQL, answers Cortex, or files a definition does
+    # something a card cannot. Any other Yes only re-asks one question, so the
+    # cards replace it; its question is the hint for the readings (F-TBD-81).
+    return not (block.get("definition") or _held(block.get("token")))
 
 
 def _held(token: Any) -> bool:
@@ -206,6 +237,10 @@ def _hint(env: dict[str, Any]) -> str:
         reason = str(block.get("reason_text") or "").strip()
         if reason:
             parts.append(reason)
+        for key in ("suggested_question", "closest_question"):
+            named = " ".join(str(block.get(key) or "").split())
+            if named.casefold() not in _EMPTY and named not in parts and named not in reason:
+                parts.append("Suggested: " + named)
         raw = block.get("readings")
         if isinstance(raw, list):
             for item in raw[:4]:
@@ -288,7 +323,8 @@ def _actions(
     asked = " ".join(str(question or "").split()).casefold()
     rephrase: list[str] = []
     candidates = [item["text"] for item in items]
-    if isinstance(block, dict):
+    # The reconfirm's own question is a fallback, not a fourth wording.
+    if isinstance(block, dict) and not candidates:
         candidates += [
             " ".join(str(block.get(key) or "").split())
             for key in ("closest_question", "suggested_question")

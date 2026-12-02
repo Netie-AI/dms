@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: an either/or judge Yes and a bare generated refusal get cards (F-TBD-81)
+
+- **Gap.** Live on VM 331901f7 with `DMS_ASKBACK_CARDS=1` (Warehouse Ops): W1 "How many shipments are currently delayed?" stayed one Yes/No. The judge (`qualifier_ai:unsure`) named an either/or question, and cards left a Yes that names another question alone. "which products are doing best" stayed a bare "I cannot certify" refusal, because the model's own SQL read an ungranted table (`GEN-01: validate:ungranted`) and cards treated every direct code as closed.
+- **Change.** Any reconfirm Yes that only re-asks one question is replaced by cards, and its question is the readings hint. Held SQL, a Cortex confirm, and a filed definition still keep their Yes. Of the closed codes, `ungranted` and `sql_relation_not_granted` no longer stop cards: every reading is re-checked against the grant before it is a card, so a card never widens it. PII and a destructive statement in the question, a file read (`ungranted:file`), and a non-read statement stay closed. The reconfirm's own question is a rephrase card only when the model wrote no reading.
+- **Tests.** `tests/test_askback_cards_01.py` through `POST /v1/chat/ask`, with `assert_envelope_valid`, rows and text: the W1 shape gives two reading cards with their counts, and a pick runs its SQL; the bare-refusal shape gives a reading card, the ungranted reading is not one, and with no runnable reading it gives rephrase and one-table cards; a PII question and a file read stay closed. 16 pass; neighbouring suites 210 pass.
+
 ## 2026-12-02 - STUDIO-SIGNIN-01: a person signs in to Studio, and a SQL connect is theirs (F-TBD-87)
 
 - **Why.** With `DMS_CONNECT_AUTH=1` (#774) an anonymous `POST /v1/studio/sources/sql` is 401, and the Studio form sent no `Authorization`, so nobody could connect a source from Studio. The fix is never to put the OpenVault service bearer in browser code.
