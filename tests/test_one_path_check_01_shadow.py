@@ -412,6 +412,9 @@ def test_flag_off_executing_matches_main_except_row_order_and_checker(
     db = tmp_path / "flag52.duckdb"
     ensure_demo_warehouse(db)
     monkeypatch.setenv("DMS_WAREHOUSE_DB", str(db))
+    # F-TBD-118: the pack rechecks the file its SQL runs on; the replay executes
+    # on this file, so it is the named engine.
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(db))
     monkeypatch.setenv("DMS_DEMO_FALLBACK", "0")
     live = replay_pack(execute_sql=True)
     golden = json.loads(EXEC_MAIN.read_text(encoding="utf-8"))
@@ -448,6 +451,8 @@ def test_flag_off_envelopes_match_f9ffc3e1_except_shadow(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _pin_capture_day(monkeypatch)
+    # F-TBD-118: name the file the replay's pack SQL is checked on (the DMS seed).
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(ensure_demo_warehouse(None)))
     live = replay_pack()
     assert len(live) == 52
     golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
