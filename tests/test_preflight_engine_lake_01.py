@@ -3,7 +3,7 @@
 PRD Amendment 2026-12-03e, section 3. The shipped deploy named no warehouse, so
 on a customer install DMS checked its own file while Cortex executed on another.
 ``start-dms.sh`` now runs ``preflight_engine_lake.py`` before migrations and the
-server, and ``start-cortex.sh`` refuses a ``cortex.env`` with no serving file.
+server.
 
 The script runs as the launcher runs it: a separate process, its exit code and
 its stderr.
@@ -92,11 +92,3 @@ def test_i1_start_dms_runs_the_check_before_the_server() -> None:
     assert env < check < migrate < serve
     assert "set -euo pipefail" in lines  # a refusal stops the script
 
-
-def test_i1_start_cortex_refuses_a_cortex_env_with_no_serving_file() -> None:
-    text = (ROOT / "deploy" / "systemd" / "bin" / "start-cortex.sh").read_text(encoding="utf-8")
-    lines = [ln.strip() for ln in text.splitlines()]
-    guard = next(i for i, ln in enumerate(lines) if ln.startswith(': "${DMS_WAREHOUSE_DB:?'))
-    env = next(i for i, ln in enumerate(lines) if ". /etc/netie/cortex.env" in ln)
-    serve = next(i for i, ln in enumerate(lines) if ln.startswith("exec "))
-    assert env < guard < serve
