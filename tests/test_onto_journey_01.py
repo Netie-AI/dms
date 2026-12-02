@@ -150,7 +150,7 @@ def test_a_fresh_database_reaches_a_first_answer_with_one_confirm(
     # 3. One confirm.
     ok = client.post(f"/v1/ontology/data/versions/{version_id}/approve")
     assert ok.status_code == 200, ok.text
-    assert ok.json()["approved"] == 4
+    assert ok.json()["approved"] == 8  # 4 items + 4 grain aliases (F-TBD-79)
 
     # 4. First answer.
     env, _ = e2e._ask(app, path, space_id, monkeypatch)
