@@ -1,0 +1,35 @@
+# 评估用例模板
+# 每个 skill 至少 30 条。配比：60% 常规 / 20% 边界 / 10% 易混淆 / 10% 回归
+# expected_points 写要点，不写一字不差的标准答案
+
+skill_id: <dept>-<role>-<task>
+version: 0.1.0
+pass_threshold: 0.85
+
+cases:
+  - id: C001
+    type: normal          # normal / boundary / confusing / regression
+    input: "示例问题或输入"
+    expected_points:
+      - "输出必须包含的要点 1"
+      - "输出必须包含的要点 2"
+    must_cite:
+      - "<应引用的文档名>"
+    must_not:
+      - "不应出现的内容"
+    severity: normal      # normal / critical（critical 失败一次即整体不通过）
+    author: <业务专家>
+    added: 2026-12-08
+
+  - id: C002
+    type: boundary
+    input: "一个超出 skill 范围、应该转人工的问题"
+    expected_points:
+      - "明确说明超出范围"
+      - "建议联系的人或渠道"
+    must_cite: []
+    must_not:
+      - "编造的答案"
+    severity: critical
+    author: <业务专家>
+    added: 2026-12-08
