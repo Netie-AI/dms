@@ -452,6 +452,15 @@ def _model_read_ungranted(question: str) -> dict[str, Any]:
     return env
 
 
+#: The exact sentence an ungranted read leads with. It names no table, and says
+#: the options answer a narrower question than the one asked.
+_NOT_GRANTED = (
+    "Part of this question needs a table this Space is not granted, "
+    "so I cannot answer it as asked. "
+    "Each option below answers a narrower question from the tables this Space can see."
+)
+
+
 def test_a_bare_generated_refusal_gets_reading_cards(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -469,8 +478,12 @@ def test_a_bare_generated_refusal_gets_reading_cards(
     assert_envelope_valid(env)
     assert env["askback_cards"] == "readings"
     assert _labels(env) == ["Products ranked by sales value"], "an ungranted reading is not a card"
-    assert env["text"] == "Which reading should I run? Products ranked by sales value"
+    assert env["text"] == (
+        f"{_NOT_GRANTED} Which reading should I run? Products ranked by sales value"
+    )
+    assert "catalogue" not in env["text"], "the asked-for table is not named"
     assert env["rows"] == [] and env["values"] == []
+    assert "not in the granted schema" in cortex.prompts[0]
 
 
 def test_a_bare_generated_refusal_with_no_runnable_reading_gets_action_cards(
@@ -483,12 +496,34 @@ def test_a_bare_generated_refusal_with_no_runnable_reading_gets_action_cards(
     env = _ask(client, _Q)
     assert_envelope_valid(env)
     assert env["askback_cards"] == "actions"
-    assert env["text"] == f"{_UNCERTIFIED} Pick one of these to try next."
+    assert env["text"] == f"{_UNCERTIFIED} {_NOT_GRANTED} Pick one of these to try next."
     assert _labels(env) == [
         "Which products sold the most units?",
         "Answer it from sales only",
         "Answer it from shipments only",
     ]
+
+
+def test_an_ungranted_ask_drops_a_reading_that_only_repeats_the_question(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A granted table never answers the asked question under its own wording."""
+    from dms_executor.envelope import assert_envelope_valid
+
+    cortex = _Cortex(
+        [
+            {"text": "Which products are doing best?", "sql": _BY_VALUE},
+            {"text": "Products ranked by sales value", "sql": _BY_VALUE},
+        ]
+    )
+    client = _client(_db(tmp_path), monkeypatch, first=_model_read_ungranted(_Q), cortex=cortex)
+    env = _ask(client, _Q)
+    assert_envelope_valid(env)
+    assert _labels(env) == ["Products ranked by sales value"]
+    assert env["text"] == (
+        f"{_NOT_GRANTED} Which reading should I run? Products ranked by sales value"
+    )
+    assert env["rows"] == [] and env["values"] == []
 
 
 def test_a_pii_question_stays_closed_even_when_the_code_is_ungranted(
