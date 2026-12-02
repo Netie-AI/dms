@@ -64,7 +64,8 @@ export function PreviewGrid({ sheet }: Props) {
         <div className="flex items-center gap-1">
           <button
             type="button"
-            className="border border-[var(--color-line)] px-2 py-0.5 max-lg:min-h-11 max-lg:min-w-11"
+            data-testid="preview-prev"
+            className="min-h-8 border border-[var(--color-line)] px-2 max-lg:min-h-11 max-lg:min-w-11"
             onClick={() => jumpTo(cursor - 1)}
           >
             Prev
@@ -76,7 +77,8 @@ export function PreviewGrid({ sheet }: Props) {
           </span>
           <button
             type="button"
-            className="border border-[var(--color-line)] px-2 py-0.5 max-lg:min-h-11 max-lg:min-w-11"
+            data-testid="preview-next"
+            className="min-h-8 border border-[var(--color-line)] px-2 max-lg:min-h-11 max-lg:min-w-11"
             onClick={() => jumpTo(cursor + 1)}
           >
             Next

@@ -6,6 +6,10 @@
 @theme {
   --font-sans: "Figtree", ui-sans-serif, sans-serif;
   --font-display: "Fraunces", ui-serif, Georgia, serif;
+  --control-height: 2rem;
+  --touch-target: 2.75rem;
+  --text-label: 0.75rem;
+  --text-body: 0.875rem;
   --color-ink: #1a2332;
   --color-ink-muted: #5a6578;
   --color-paper: #f3f0ea;
@@ -71,6 +75,21 @@ body {
   color: var(--color-ink);
   background: var(--app-background);
   -webkit-font-smoothing: antialiased;
+  font-size: var(--text-body);
+}
+
+/*
+ * 12px floor for micro-labels. Matching the utility name keeps this to one
+ * rule instead of an edit in every page. Phone already had this; desktop
+ * 10-11px was the Studio audit finding.
+ */
+[class*="text-[10px]"],
+[class*="text-[11px]"] {
+  font-size: var(--text-label);
+}
+
+main button {
+  min-height: var(--control-height);
 }
 
 button,
@@ -123,16 +142,6 @@ html {
    */
   :root:not([data-theme="graphite"]) {
     --color-warn: #7a5210;
-  }
-
-  /*
-   * 12px text floor. The desktop design uses 10px and 11px micro-labels; on a
-   * phone held at arm's length they are unreadable. Matching the literal utility
-   * name keeps this to one rule instead of an edit in every page.
-   */
-  [class*="text-[10px]"],
-  [class*="text-[11px]"] {
-    font-size: 0.75rem;
   }
 
   .tap-pad {
