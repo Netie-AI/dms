@@ -1197,7 +1197,8 @@ def _derived_shape(src: Scope, columns_of: Mapping[str, set[str]]) -> _Derived:
 
     if used == {"expressions", "from"}:
         stars = [p for p in select.expressions if isinstance(p, exp.Star)]
-        if len(stars) != 1:
+        # A bare star only: * REPLACE / EXCLUDE / RENAME rebind a column name.
+        if len(stars) != 1 or any(v for v in stars[0].args.values()):
             raise _Refuse("derived_table_over_join")
         outputs = set(base_cols)
         for p in select.expressions:
@@ -1223,7 +1224,7 @@ def _derived_shape(src: Scope, columns_of: Mapping[str, set[str]]) -> _Derived:
     for p in select.expressions:
         name = str(p.alias_or_name).lower()
         inner = _unwrap(p)
-        if name in outputs:
+        if name in outputs or isinstance(inner, exp.Star):
             raise _Refuse("derived_table_over_join")
         outputs.add(name)
         if isinstance(inner, exp.Column) and own_column(inner) in group_cols:
