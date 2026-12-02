@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - UX-CREATE-PREMIUM-01: Cursor v1 Create, live progress, premium preview
+
+- **Create UX.** Studio Create stays on Cursor Cloud Agents v1 (`POST /v1/agents`, follow-up `/v1/agents/{id}/runs`, poll `/v1/agents/{id}/runs/{runId}`, artifacts download). The adapter now reads the v1 run stream when it is there, and falls back to GET polling. Live ticks land on `GET /v1/studio/create/sessions/{id}/progress` (Create only, not `/v1/chat/ask`). The surface shows format picker, ask-breath progress, and a designed app/doc/slides preview from the existing chart helpers. Failures are sentences. `DMS_HARNESS_SEC` still refuses direct Cursor. No paid Cursor run. Not PASS.
+
+
+
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
