@@ -64,6 +64,10 @@ class AskResponse(BaseModel):
     #: Set when Cortex hands a Space with no approved measure to DMS SQL
     #: generation. Absent on every flag-off answer.
     space_catalog_handoff: str | None = None
+    #: Contract figure_drill (optional). Absent when the engine omits it.
+    figure_drill: list[dict[str, Any]] | None = None
+    #: Contract refusal_evidence (optional). Counts only, never a row value.
+    refusal_evidence: list[dict[str, Any]] | None = None
 
     @classmethod
     def model_validate(cls, obj: Any, **kwargs: Any) -> AskResponse:  # type: ignore[override]
