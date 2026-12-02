@@ -7,7 +7,8 @@ upload. This proves the same public flow serves those Spaces:
 land a SQLite database into the Space -> ``POST /v1/ontology/data/propose``
 (the model drafts over the Space's granted tables) -> one
 ``POST /v1/ontology/data/versions/{id}/approve`` by a steward -> ``POST
-/v1/chat/ask`` answers a two-table question (strict xfail until F-TBD-74).
+/v1/chat/ask`` answers a two-table question. Before F-TBD-76 (dms#647) the F32 scope-conflict
+demote read the ``main_`` schema prefix as one workbook's sheets and abstained.
 
 Asserted on the envelope, rows and rendered text (rule 10 / 10a). Model and
 Cortex are faked in-process, as in ``test_onto_propose_e2e_01``.
@@ -125,14 +126,6 @@ def test_a_database_landing_is_drafted_and_confirmed_in_one_call(
     _land_draft_confirm(tmp_path, monkeypatch)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "F-TBD-74: SQL-source tables land as bronze.main_<t> (public_<t> on Postgres); "
-        "envelope._sheet_siblings reads the shared schema prefix as one workbook's "
-        "sheets and the F32 scope-conflict demote abstains a confirmed join."
-    ),
-)
 def test_the_confirmed_database_space_answers_a_join(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -214,3 +214,19 @@ def test_bucket_table(expect: str, verdict: str, env: dict[str, Any], bucket: st
     assert served == (bucket in {"CORRECT", "WRONG", "REFUSAL_WRONG"})
     if served:
         assert str(env["rows"][0]["n"]) in env["text"]
+
+
+def test_by_company_counts_served_wrong_and_askback_per_company() -> None:
+    cases = [
+        {"company": "hr", "bucket": "CORRECT"},
+        {"company": "hr", "bucket": "WRONG"},
+        {"company": "hr", "bucket": "RECONFIRM"},
+        {"company": "hr", "bucket": "REFUSAL_OK"},
+        {"company": "retail", "bucket": "REFUSAL_WRONG"},
+        {"company": "retail", "bucket": "CLARIFY"},
+        {"company": "retail", "bucket": "ABSTAIN"},
+    ]
+    assert fa.by_company(cases) == {
+        "hr": {"n": 4, "served": 2, "correct": 1, "wrong": 1, "askback": 1, "abstain": 1},
+        "retail": {"n": 3, "served": 1, "correct": 0, "wrong": 1, "askback": 1, "abstain": 1},
+    }

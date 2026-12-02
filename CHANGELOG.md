@@ -2,6 +2,21 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-02 - K5-GRADER-01: K5 and the armed FDE runner grade with eval_pack's grader plus the envelope check
+
+- **Why.** The readiness audit (2026-12-02, section 5 item 3) found that the K5 accuracy kit graded with `fde_scenarios.judge_live`, which is weaker than FDE-EVAL-PACK-01's grader (#612): it is not tie-aware, has no `alt` readings, and does not check the rendered text. So an answer whose rows were right but whose text stated another figure counted as CORRECT.
+- **What.**
+  - `scripts/fde/eval_pack.py` adds `grade_envelope(q, env, gold)`. It checks, in order:
+    1. a demo fallback is WRONG;
+    2. any `assert_envelope_valid` (E1–E14) failure is WRONG, reason `envelope:E<n>`, so E4/E14 catch a figure the text invents;
+    3. a confident answer to a clarify/refuse question is WRONG;
+    4. an unconfident envelope is RECONFIRM or ABSTAIN;
+    5. a confident answer goes through `grade_rows`: tie-aware at `LIMIT n`, `alt` readings as `correct_alt`, cells to the cent.
+  - `kits/accuracy.py` (K5) grades with it and reports `correct_alt`.
+  - `foreign_armed.py` regrades every FDE ask with it and adds `by_company` (n, served, correct, wrong, ask-back, abstain) to `grade52.json`.
+- **Checked.** `assert_envelope_valid` passes on all 104 real envelopes from the 2026-12-02 armed curated-52 run at e0d9df22 (73 confident, 25 reconfirm, 6 abstain), so the new check adds no false WRONG on today's product.
+- **Tests (local, Windows).** `test_fde_inspect_accuracy_01.py` now builds its envelopes with the product's `build_answer_envelope` and adds 2 tests: an invented text figure is `envelope:E4`; a tie and an alt reading are not WRONG. `test_foreign_armed.py` adds the `by_company` test. With test_fde_eval_pack, test_fde_scenarios_01, test_fde_kit_01 and test_ablate: 102 passed. ruff is clean. No live run.
+
 ## 2026-12-02 - ASKBACK-CARDS-01: every ask-back offers cards (F-TBD-81, #654)
 
 - **Gap.** Live on VM 770c81b5 (ask-back flags on): "which products are doing best" came back as a reconfirm whose text named two readings (sales value or quantity sold) with no card and no runnable suggestion; "show me the late ones" was a plain `insights_refused` refusal. A2's baseline (#638) has 14 such `unspecified` judge ask-backs, whose Yes only re-asks the asked words.
