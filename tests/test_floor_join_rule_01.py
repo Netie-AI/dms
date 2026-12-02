@@ -18,6 +18,11 @@ miss the model is told about and may repair. A join the model does not repair
 ends the ask as ``unverified_join``, which ``reconfirm_disposition`` classes as
 an offer: the ask route attaches the reconfirm, not a bare refusal.
 
+A customer Space with no stored ontology has no declared link to check a join
+against (Main, option A): the floor serves the join, never under a confident
+badge. It is capped at ``L2_ANOMALOUS`` with ``ai_floor.join_rule=unlinked``
+and one visible line. Fan-trap detection from the lake's keys is PRD intake.
+
 JOIN-HOLE-01 (dms#527) and F-TBD-74 stay must-fails on their own paths
 (``test_join_hole_01``, ``test_total_guard_01``); this file pins the floor.
 
@@ -40,12 +45,14 @@ import test_onto_derive_01 as od
 from dms_core import ov_chat
 from dms_core.control_plane.onto_store import OntologyStore
 from dms_executor.demo_warehouse import execute_sql
+from dms_executor.ai_floor import UNLINKED_BADGE, UNLINKED_JOIN_LINE
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.manifest import ManifestMinter
 from dms_executor.space_ontology import set_ontology_store
-from test_floor_stated_values_01 import _floor_space
+from test_floor_stated_values_01 import _floor, _floor_space
 from test_floor_total_guard_01 import _Cortex, _sql_reply
 from test_ov_wait_01 import _OV, _ask_client
+from test_total_guard_01 import CUSTOMERS, ORDERS, _file_space
 
 _OPS = "dddddddd-dddd-dddd-dddd-dddddddddddd"
 _FAN_TRAP_Q = "How many districts have schools?"
@@ -59,6 +66,12 @@ _CAPACITY_FANNED = (
     "JOIN inventory i ON i.location_id = l.location_id"
 )
 _CAPACITY = "SELECT SUM(capacity_kg) AS total FROM locations"
+_BY_REGION_Q = "Order amount by region"
+_BY_REGION = (
+    f"SELECT c.region, SUM(CAST(o.amount AS INTEGER)) AS total FROM {ORDERS} o "
+    f"JOIN {CUSTOMERS} c ON o.customer_id = c.customer_id GROUP BY c.region ORDER BY c.region"
+)
+_ONE_TABLE = f"SELECT SUM(CAST(amount AS INTEGER)) AS total FROM {ORDERS}"
 
 
 @pytest.fixture()
@@ -179,3 +192,36 @@ def test_demo_capacity_fan_out_is_repaired_before_it_is_served(
     flat = body["text"].replace(",", "")
     assert f"{fanned:.0f}" not in flat
     assert any(f"{real:.{p}f}" in flat for p in (0, 1, 2)), body["text"]
+
+
+def test_no_ontology_join_is_served_amber_with_the_unverified_line(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minter: ManifestMinter,
+    store: OntologyStore,
+) -> None:
+    _floor(monkeypatch)
+    rig = _file_space(tmp_path, monkeypatch, minter)
+    truth = od._oracle(rig.lake, _BY_REGION)
+    assert len(truth) == 2
+
+    env = rig.ask(_BY_REGION_Q, {"query_sql": _BY_REGION})
+
+    assert rig.cortex.executed == [_BY_REGION]
+    assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+    assert env["badge"] == UNLINKED_BADGE  # served, never green
+    assert env["sql_used"] == _BY_REGION
+    assert [(r["region"], int(r["total"])) for r in env["rows"]] == [
+        (r["region"], int(r["total"])) for r in truth
+    ]
+    assert UNLINKED_JOIN_LINE in str(env["text"])
+    assert env["ai_floor"]["join_rule"] == "unlinked"
+    assert "ai_floor: join_rule=unlinked" in _blob(env)
+
+    # One table read joins nothing: the same Space keeps its confident badge.
+    rig.cortex.executed.clear()
+    env = rig.ask("What is the total order amount?", {"query_sql": _ONE_TABLE})
+    assert env["abstained"] is False, (env["text"], env.get("assumptions"))
+    assert env["badge"] == "L2_VALIDATED"
+    assert UNLINKED_JOIN_LINE not in str(env["text"])
+    assert "join_rule" not in env["ai_floor"]

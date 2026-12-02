@@ -288,24 +288,73 @@ def _ontology(warehouse: Path | None, space_id: str | None) -> Any:
         return None
 
 
+#: F-TBD-104 check 4 (A): the visible line on a join no declared link checks.
+UNLINKED_JOIN_LINE = (
+    "The join in this answer is not verified for this Space: no links are declared "
+    "between its tables, so a total over the joined rows may count a row more than once."
+)
+UNLINKED_BADGE = "L2_ANOMALOUS"
+
+
+class _JoinCheck:
+    """Rule 16 for one floor ask. ``unlinked`` holds the joins served unchecked."""
+
+    def __init__(self, reason: Callable[[str], str | None], unlinked: set[str]) -> None:
+        self._reason = reason
+        self.unlinked = unlinked
+
+    def __call__(self, statement: str) -> str | None:
+        return self._reason(statement)
+
+
+def _cap_unlinked(env: dict[str, Any], sql: str | None, unlinked: set[str]) -> dict[str, Any]:
+    """A served join on a Space with no declared links: amber badge, receipt, one line.
+
+    F-TBD-104 check 4, Main's option A: the floor keeps serving it (q04 and the
+    wide Spaces need joins), never under a confident badge.
+    """
+    if not sql or sql not in unlinked or env.get("abstained") is True:
+        return env
+    from dms_executor.envelope import assert_envelope_valid
+
+    env["badge"] = UNLINKED_BADGE
+    text = str(env.get("text") or "").rstrip()
+    env["text"] = f"{text}\n\n{UNLINKED_JOIN_LINE}" if text else UNLINKED_JOIN_LINE
+    floor = env.get("ai_floor")
+    if isinstance(floor, dict):
+        floor["join_rule"] = "unlinked"
+    assumptions = [str(item) for item in (env.get("assumptions") or [])]
+    assumptions.append("ai_floor: join_rule=unlinked")
+    env["assumptions"] = assumptions
+    assert_envelope_valid(env)
+    return env
+
+
 def _join_rule(
     *,
     space_id: str | None,
     warehouse: Path | None,
     grantable: set[str],
     dialect: str | None,
-) -> Callable[[str], str | None]:
+) -> _JoinCheck:
     """Rule 16 for one floor ask, the generative path's join rule (F-TBD-104 check 4).
 
     A Space with a stored ontology is verified against the lake once per ask;
     each statement then runs ``unverified_join_reason`` with that evidence. A
-    demo Space, a Space with no ontology and no Space id go through
-    ``no_ontology_join_reason`` (demo links, zero links, ungated). A check
-    that cannot finish refuses ``unverified_join:check_unavailable``.
+    demo Space and no Space id go through ``no_ontology_join_reason`` (demo
+    links, ungated). A check that cannot finish refuses
+    ``unverified_join:check_unavailable``.
+
+    A customer Space with no stored ontology has no link to check a join
+    against. On the generative path that refuses (``unverified_join:no_ontology``).
+    On the floor (Main, option A) the join is served, recorded in ``unlinked``
+    and capped by ``_cap_unlinked``: amber badge, ``join_rule=unlinked``, one
+    visible line. Fan-trap detection from the lake's keys is PRD intake.
     """
     from dms_executor.demo_grants import is_demo_space
     from dms_executor.demo_warehouse import connect_serving
     from dms_executor.generative_ask import join_check_unavailable, no_ontology_join_reason
+    from dms_executor.ontology import Ontology
     from dms_executor.space_ontology import (
         load_space_ontology,
         relation_columns,
@@ -313,6 +362,7 @@ def _join_rule(
     )
 
     loaded: dict[str, Any] = {}
+    unlinked: set[str] = set()
 
     def _space() -> Any:
         if not space_id or is_demo_space(space_id):
@@ -338,6 +388,16 @@ def _join_rule(
         space = loaded["space"]
         if isinstance(space, Exception):
             return join_check_unavailable(space)
+        if space is None and space_id and not is_demo_space(space_id):
+            # No stored ontology: zero declared links. A join is served capped.
+            try:
+                empty = Ontology()
+                cols = relation_columns(empty, warehouse, sorted(grantable))
+                if unverified_join_reason(statement, empty, [], columns_of=cols):
+                    unlinked.add(statement)
+            except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+                return join_check_unavailable(exc)
+            return None
         if space is None:
             return no_ontology_join_reason(
                 statement,
@@ -352,7 +412,7 @@ def _join_rule(
         except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
             return join_check_unavailable(exc)
 
-    return _reason
+    return _JoinCheck(_reason, unlinked)
 
 
 def _granted_tables(described: Any, grantable: set[str]) -> list[str]:
@@ -1118,14 +1178,18 @@ def run_floor(
                         dialect=spoken,
                     )
                     kept["learned_memory_rerun"] = True
-                    return _stamp(
-                        kept,
-                        started=started,
-                        calls=0,
-                        executes=executes,
-                        stage="memory",
-                        checks=_CHECKS,
-                        stages_ms=stages_ms,
+                    return _cap_unlinked(
+                        _stamp(
+                            kept,
+                            started=started,
+                            calls=0,
+                            executes=executes,
+                            stage="memory",
+                            checks=_CHECKS,
+                            stages_ms=stages_ms,
+                        ),
+                        remembered,
+                        _join_why.unlinked,
                     )
 
     voted = False
@@ -1194,14 +1258,18 @@ def run_floor(
                     dialect=spoken,
                 )
                 picked["self_consistency"] = stamp
-                return _stamp(
-                    picked,
-                    started=started,
-                    calls=calls,
-                    executes=executes,
-                    stage="self_consistency",
-                    checks=_CHECKS,
-                    stages_ms=stages_ms,
+                return _cap_unlinked(
+                    _stamp(
+                        picked,
+                        started=started,
+                        calls=calls,
+                        executes=executes,
+                        stage="self_consistency",
+                        checks=_CHECKS,
+                        stages_ms=stages_ms,
+                    ),
+                    outcome.sql,
+                    _join_why.unlinked,
                 )
             if _direct(picked):
                 return _stop(picked)
@@ -1412,14 +1480,18 @@ def run_floor(
                 dialect=spoken,
             )
             return _mark(
-                _stamp(
-                    published,
-                    started=started,
-                    calls=calls,
-                    executes=executes,
-                    stage=stage,
-                    checks=_CHECKS,
-                    stages_ms=stages_ms,
+                _cap_unlinked(
+                    _stamp(
+                        published,
+                        started=started,
+                        calls=calls,
+                        executes=executes,
+                        stage=stage,
+                        checks=_CHECKS,
+                        stages_ms=stages_ms,
+                    ),
+                    sql,
+                    _join_why.unlinked,
                 )
             )
         if isinstance(published, str):
