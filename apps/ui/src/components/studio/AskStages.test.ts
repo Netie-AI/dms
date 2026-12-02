@@ -133,6 +133,14 @@ describe("AskStages", () => {
     expect(stageLabel({ stage: "write", t_ms: 1, status: "started", detail: "DROP TABLE t" })).toBe(
       "Writing SQL",
     );
+    expect(
+      stageLabel({
+        stage: "check",
+        t_ms: 1,
+        status: "failed",
+        detail: "join check could not verify inventory to products",
+      }),
+    ).toBe("Checking result: join check could not verify inventory to products");
   });
 
   it("treats a flag-off end event as disabled, not a stage", () => {

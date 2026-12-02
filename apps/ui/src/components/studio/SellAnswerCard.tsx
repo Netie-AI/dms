@@ -4,6 +4,7 @@ import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { ClarifyCard } from "./ClarifyCard";
 import { chartFromRows } from "./chartShape";
 import { validateModelSpec } from "./chartSpec";
+import { readExplainAskback } from "@/lib/explain";
 import { readClarify } from "./abstainReason";
 import type { AnswerEnvelope, ClarifyReading } from "@/lib/types";
 
@@ -32,7 +33,7 @@ export function SellAnswerCard({ envelope, busy, error, onPick }: Props) {
       ? envelope.sell_row_cap
       : FALLBACK_CAP;
   const shown = all.slice(0, cap);
-  const clarify = readClarify(envelope);
+  const clarify = readExplainAskback(envelope) ?? readClarify(envelope);
   const spec =
     validateModelSpec(envelope.chart_spec, shown) ??
     (envelope.chart && envelope.chart.kind ? envelope.chart : null) ??

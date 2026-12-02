@@ -162,6 +162,8 @@ export type AnswerEnvelope = {
   } | null;
   /** Present only when DMS asks the user to pick a reading. */
   clarify?: ClarifyBlock | null;
+  /** Explain-inference v1. Absent when DMS_EXPLAIN is not the digit 1. */
+  explain?: unknown;
   /** Present only when the table is not shared with this Space. */
   access_needed?: AccessNeeded | null;
   /** Set only when DMS_SELL_PROFILE is the digit 1. */

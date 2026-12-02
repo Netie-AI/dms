@@ -52,19 +52,25 @@ function tableName(value: string | undefined): string | null {
   return value;
 }
 
-function stepDetail(value: string | undefined): string | null {
+const LEGACY_DETAIL = new Set(["writing SQL", "running on database", "checking result"]);
+const PICKED_DETAIL =
+  /^finding tables \(picked: [A-Za-z_][A-Za-z0-9_]{0,63}(?:, [A-Za-z_][A-Za-z0-9_]{0,63}){0,7}\)$/;
+const EXPLAIN_DETAIL = /^[A-Za-z][A-Za-z0-9 ,.'():/_-]{0,179}$/;
+const SQL_WORD = /\b(SELECT|DROP|INSERT|DELETE|UPDATE|ALTER|CREATE|WITH|TRUNCATE|GRANT|REVOKE)\b/i;
+
+function legacyStepDetail(value: string | undefined): string | null {
   if (!value) return null;
-  if (value === "writing SQL" || value === "running on database" || value === "checking result") {
-    return value;
-  }
-  if (
-    /^finding tables \(picked: [A-Za-z_][A-Za-z0-9_]{0,63}(?:, [A-Za-z_][A-Za-z0-9_]{0,63}){0,7}\)$/.test(
-      value,
-    )
-  ) {
-    return value;
-  }
+  if (LEGACY_DETAIL.has(value) || PICKED_DETAIL.test(value)) return value;
   return null;
+}
+
+/** Live explain.stages text. SQL and anything that is not a short sentence are dropped. */
+export function explainStageDetail(value: string | undefined): string | null {
+  if (!value) return null;
+  const text = value.trim();
+  if (legacyStepDetail(text)) return null;
+  if (!EXPLAIN_DETAIL.test(text) || SQL_WORD.test(text)) return null;
+  return text;
 }
 
 function rungNumber(status: string): string | null {
@@ -74,9 +80,7 @@ function rungNumber(status: string): string | null {
   return digit;
 }
 
-export function stageLabel(event: AskStageEvent): string {
-  const detail = stepDetail(event.detail);
-  if (detail) return detail;
+function baseStageLabel(event: AskStageEvent): string {
   const rung = event.stage === "retry" ? rungNumber(event.status) : null;
   if (rung) return `Retry rung ${rung}`;
   if (event.stage === "fetch") {
@@ -84,6 +88,14 @@ export function stageLabel(event: AskStageEvent): string {
     return table ? `Fetching ${table}` : "Fetching";
   }
   return LABELS[event.stage] ?? event.stage;
+}
+
+export function stageLabel(event: AskStageEvent): string {
+  const legacy = legacyStepDetail(event.detail);
+  if (legacy) return legacy;
+  const base = baseStageLabel(event);
+  const extra = explainStageDetail(event.detail);
+  return extra ? `${base}: ${extra}` : base;
 }
 
 type Props = {
@@ -138,7 +150,7 @@ export function AskStages({
             type="button"
             data-testid="ask-stages-cancel"
             onClick={onCancel}
-            className="border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+            className="min-h-[44px] min-w-[44px] border border-[var(--color-line)] bg-[var(--color-panel)] px-3 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-accent)]"
           >
             Cancel
           </button>
@@ -155,20 +167,31 @@ export function AskStages({
               data-testid="ask-stage"
               data-stage={event.stage}
               data-status={event.status}
-              className="flex items-baseline justify-between gap-3 text-sm text-[var(--color-ink)] transition-opacity duration-300 motion-reduce:transition-none"
+              className="grid gap-1 text-sm text-[var(--color-ink)] transition-opacity duration-300 motion-reduce:transition-none"
             >
-              <span className="flex items-center gap-2">
-                {live ? (
-                  <span
-                    data-testid="ask-breath"
-                    className="ask-breath inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-accent)]"
-                  />
-                ) : (
-                  <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-line)]" />
-                )}
-                {stageLabel(event)}
-              </span>
-              <span className="text-xs text-[var(--color-ink-muted)]">{seconds}s</span>
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="flex items-center gap-2">
+                  {live ? (
+                    <span
+                      data-testid="ask-breath"
+                      className="ask-breath inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-accent)]"
+                    />
+                  ) : (
+                    <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-[var(--color-line)]" />
+                  )}
+                  <span aria-live={live ? "polite" : undefined} aria-atomic="true">
+                    {stageLabel(event)}
+                  </span>
+                </span>
+                <span className="text-xs text-[var(--color-ink-muted)]">{seconds}s</span>
+              </div>
+              {live ? (
+                <span
+                  data-testid="ask-stage-progress"
+                  className="choice-progress mt-0.5 block"
+                  aria-hidden="true"
+                />
+              ) : null}
             </li>
           );
         })}
