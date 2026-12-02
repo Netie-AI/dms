@@ -20,10 +20,10 @@ export function ReplayTourButton({ className }: { className?: string }) {
       type="button"
       data-testid="replay-tour"
       onClick={() => requestTourReplay()}
-      className={
+      className={`${
         className ??
         "text-[11px] text-[var(--color-ink-muted)] hover:text-[var(--color-ink)] hover:underline"
-      }
+      } max-lg:inline-flex max-lg:min-h-11 max-lg:items-center`}
     >
       Replay tour
     </button>
@@ -70,7 +70,7 @@ export function FirstRunTourView({
           type="button"
           data-testid="tour-fill-example"
           onClick={() => onFill(example)}
-          className="mt-3 w-full border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-left text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+          className="mt-3 w-full border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-left text-sm text-[var(--color-ink)] hover:border-[var(--color-accent)] max-lg:min-h-11 max-lg:flex max-lg:items-center"
         >
           Put in the box: {example}
         </button>
@@ -80,7 +80,7 @@ export function FirstRunTourView({
           type="button"
           data-testid="tour-skip"
           onClick={onSkip}
-          className="text-xs text-[var(--color-ink-muted)] hover:underline"
+          className="inline-flex items-center text-xs text-[var(--color-ink-muted)] hover:underline max-lg:min-h-11"
         >
           Skip
         </button>
@@ -90,7 +90,7 @@ export function FirstRunTourView({
               type="button"
               data-testid="tour-back"
               onClick={onBack}
-              className="border border-[var(--color-line)] px-2.5 py-1 text-xs text-[var(--color-ink)]"
+              className="inline-flex items-center border border-[var(--color-line)] px-2.5 py-1 text-xs text-[var(--color-ink)] max-lg:min-h-11"
             >
               Back
             </button>
@@ -99,7 +99,7 @@ export function FirstRunTourView({
             type="button"
             data-testid="tour-next"
             onClick={onNext}
-            className="border border-[var(--color-accent)] bg-[var(--color-accent)] px-2.5 py-1 text-xs font-medium text-[var(--color-on-accent)]"
+            className="inline-flex items-center border border-[var(--color-accent)] bg-[var(--color-accent)] px-2.5 py-1 text-xs font-medium text-[var(--color-on-accent)] max-lg:min-h-11"
           >
             {last ? "Done" : "Next"}
           </button>

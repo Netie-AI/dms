@@ -27,6 +27,7 @@ describe("FirstRunTourView", () => {
     expect(html).toContain("Nothing is sent until you press Ask");
     expect(html).toContain(SUGGESTED_QUESTIONS[0]);
     expect(html).toContain('data-testid="tour-skip"');
+    expect(html).toContain("max-lg:min-h-11");
     expect(html).not.toContain("/studio");
     expect(html).not.toContain("categoty");
   });
@@ -46,6 +47,7 @@ describe("FirstRunTourView", () => {
     expect(data).toContain("See where the data lives");
     expect(data).toContain("Library and Spaces");
     expect(data).toContain('data-testid="tour-back"');
+    expect(data).toContain("max-lg:min-h-11");
 
     const trust = renderToStaticMarkup(
       createElement(FirstRunTourView, {
@@ -82,5 +84,6 @@ describe("ReplayTourButton", () => {
     const html = renderToStaticMarkup(createElement(ReplayTourButton));
     expect(html).toContain('data-testid="replay-tour"');
     expect(html).toContain("Replay tour");
+    expect(html).toContain("max-lg:min-h-11");
   });
 });
