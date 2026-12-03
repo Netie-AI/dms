@@ -151,9 +151,10 @@ def test_runaway_query_stops_at_the_statement_timeout(
 ) -> None:
     monkeypatch.setattr(plain_path, "STATEMENT_TIMEOUT_S", 1.0)
     db = WAREHOUSES[dialect](tmp_path)
-    blowup = "select count(*) as n from people a, people b, vals c, " + ", ".join(
-        f"(select qty from people union all select qty from people) x{i}" for i in range(40)
-    )
+    # CPU-bound and streamed: 2^40 rows counted, nothing materialised. A
+    # memory-heavy blow-up would raise the process peak RSS that
+    # tests/test_scale_nightly_13.py gates in the same pytest process.
+    blowup = "select count(*) as n from " + ", ".join(f"people p{i}" for i in range(40))
     result, _ = _run(db, dialect, [_use("run_sql", {"sql": blowup}, "1"), _answer("done")])
     assert result["abstained"] is True
     assert result["rows"] == []
