@@ -2,37 +2,37 @@
 # Do not add a key. Remove a line when that site is deleted.
 # A moved statement may replace its line number. Columns: path:line, kind, qualname, snippet.
 packages/cortex_client/cortex_client/compute.py:1197	in	question_with_examples	sql in question	#1
-packages/cortex_client/cortex_client/qualifiers.py:432	regex	_by_phrase_tokens	_BY_PHRASE_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:309	regex	_entity_hits	pat.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:324	regex	_excluded_noun	_EXCL_TOP_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:327	regex	_excluded_noun	_NOUN_AFTER_RE.match(qn, excl.end())	#1
-packages/cortex_client/cortex_client/qualifiers.py:526	regex	_plain_ranking_spans	rx.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:489	regex	_window_blanks	_BY_PHRASE_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:470	regex	_window_blanks	_EXCL_TOP_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:474	regex	_window_blanks	_NEXT_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:486	regex	_window_blanks	_SELLING_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:474	regex	_window_blanks	_SHOW_N_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:478	regex	_window_blanks	_TOP_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:716	regex	extract_qualifiers	_GRAIN_PHRASE_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:721	regex	extract_qualifiers	_LY_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:704	regex	extract_qualifiers	_NAMED_MONTH_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:711	regex	extract_qualifiers	_NAMED_YEAR_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:747	regex	extract_qualifiers	_QUOTED_RE.finditer(q)	#1
-packages/cortex_client/cortex_client/qualifiers.py:696	regex	extract_qualifiers	_TIME_FILTER_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:755	regex	extract_qualifiers	_WH_A_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:705	regex	extract_qualifiers	re.search(r"\bin\s+may\b", qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:402	regex	parse_rank_window	_BY_PHRASE_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:366	regex	parse_rank_window	_EXCL_TOP_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:370	regex	parse_rank_window	_NEXT_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:389	regex	parse_rank_window	_ORD_RANGE_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:385	regex	parse_rank_window	_RANKS_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:406	regex	parse_rank_window	_SELLING_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:370	regex	parse_rank_window	_SHOW_N_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:376	regex	parse_rank_window	_TOP_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:622	regex	rank_window_measure	_QTY_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:623	regex	rank_window_measure	_REVENUE_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:624	regex	rank_window_measure	_SELLING_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:621	regex	rank_window_measure	_UNIT_WORD_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:462	regex	_by_phrase_tokens	_BY_PHRASE_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:339	regex	_entity_hits	pat.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:354	regex	_excluded_noun	_EXCL_TOP_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:357	regex	_excluded_noun	_NOUN_AFTER_RE.match(qn, excl.end())	#1
+packages/cortex_client/cortex_client/qualifiers.py:556	regex	_plain_ranking_spans	rx.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:519	regex	_window_blanks	_BY_PHRASE_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:500	regex	_window_blanks	_EXCL_TOP_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:504	regex	_window_blanks	_NEXT_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:516	regex	_window_blanks	_SELLING_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:504	regex	_window_blanks	_SHOW_N_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:508	regex	_window_blanks	_TOP_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:748	regex	extract_qualifiers	_GRAIN_PHRASE_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:753	regex	extract_qualifiers	_LY_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:734	regex	extract_qualifiers	_NAMED_MONTH_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:743	regex	extract_qualifiers	_NAMED_YEAR_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:779	regex	extract_qualifiers	_QUOTED_RE.finditer(q)	#1
+packages/cortex_client/cortex_client/qualifiers.py:726	regex	extract_qualifiers	_TIME_FILTER_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:787	regex	extract_qualifiers	_WH_A_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:735	regex	extract_qualifiers	re.search(r"\bin\s+may\b", qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:432	regex	parse_rank_window	_BY_PHRASE_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:396	regex	parse_rank_window	_EXCL_TOP_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:400	regex	parse_rank_window	_NEXT_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:419	regex	parse_rank_window	_ORD_RANGE_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:415	regex	parse_rank_window	_RANKS_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:436	regex	parse_rank_window	_SELLING_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:400	regex	parse_rank_window	_SHOW_N_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:406	regex	parse_rank_window	_TOP_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:652	regex	rank_window_measure	_QTY_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:653	regex	rank_window_measure	_REVENUE_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:654	regex	rank_window_measure	_SELLING_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:651	regex	rank_window_measure	_UNIT_WORD_RE.search(qn)	#1
 packages/executor/dms_executor/bronze_sheet_ask.py:108	regex	bronze_lane_table	_CATEGORY.search(question or "")	#1
 packages/executor/dms_executor/bronze_sheet_ask.py:113	regex	bronze_lane_table	_FOR_FILTER.search(question or "")	#1
 packages/executor/dms_executor/bronze_sheet_ask.py:114	regex	bronze_lane_table	_MEASURE.search(question or "")	#1
