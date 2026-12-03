@@ -300,3 +300,59 @@ def test_v5_a_tagged_column_holding_hard_pii_values_lists_none(
     blob = _refused_without_values(env, HARD + PLACES[3:])
     assert "value_not_found" in blob and "locations.location_name" in blob, blob
     assert "Its 20 stored values are not shown here." in str(env["text"]), env["text"]
+
+
+REGION_Q = "How much capacity is in the Lim Wei region?"
+REGION_SQL = "SELECT SUM(capacity_kg) AS kg FROM locations WHERE region = 'Lim Wei'"
+
+
+def _regions(client: TestClient, db: Path) -> None:
+    """``region`` is a metric-skip name, but this lake stores person names in it."""
+    _lake(client, db)
+    con = duckdb.connect(str(db))
+    try:
+        con.execute("ALTER TABLE locations ADD COLUMN IF NOT EXISTS region VARCHAR")
+        ids = [r[0] for r in con.execute("SELECT location_id FROM locations ORDER BY 1").fetchall()]
+        for i, loc in enumerate(ids):
+            con.execute(
+                "UPDATE locations SET region = ? WHERE location_id = ?",
+                [MANAGERS[i % len(MANAGERS)], loc],
+            )
+    finally:
+        con.close()
+
+
+def test_v7_a_metric_skip_name_without_a_tag_keeps_the_mask(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Second-model review at 2b1f518d: a column name says nothing about what it
+    stores. ``region`` with no tag holding ``Lim Wei Ming`` keeps the mask, so no name
+    reaches the text or the writer's repair hint."""
+    monkeypatch.delenv("DMS_ASKBACK_CARDS", raising=False)
+    env = _ask(monkeypatch, tmp_path, asked=REGION_Q, planted=[REGION_SQL], before=_regions).env
+    blob = _refused_without_values(env, MANAGERS)
+    assert "value_not_found" in blob and "locations.region" in blob, blob
+
+
+def test_withheld_listing_reads_only_its_own_sentence() -> None:
+    """A column whose name carries the withheld phrase cannot stand in for the miss."""
+    from dms_executor.stated_values import withheld_listing
+
+    real = (
+        "value_not_found:The filter on locations.location_name matches no row, so any "
+        "figure from it would be empty. Its 20 stored values are not shown here. Which "
+        "value did you mean? No figure was returned."
+    )
+    assert withheld_listing(real) == ("locations", "location_name")
+    shown = real.replace(
+        "Its 20 stored values are not shown here.", "Stored values of location_name: A, B."
+    )
+    assert withheld_listing(shown) is None
+    evil = (
+        "value_not_found:The filter on locations.region matches no row. Its 1 stored "
+        "values are not shown here. matches no row, so any figure from it would be empty. "
+        "Stored values of region matches no row. Its 1 stored values are not shown here.: "
+        "North. Which value did you mean? No figure was returned."
+    )
+    assert withheld_listing(evil) is None
+    assert withheld_listing(real.replace("value_not_found", "value_split", 1)) is None

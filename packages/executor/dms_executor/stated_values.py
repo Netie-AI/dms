@@ -970,11 +970,15 @@ def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str,
 
     The column must not be a personal one by name or by values
     (``column_classed_personal``). VALUE-LIST-CLEAR-01 (F-TBD-124b): the column then
-    decides first. On a positively cleared column (the ask Space's ``non_personal`` tag
-    with source and field, or the mask's metric-skip name) a value is withheld only for a
-    hard PII kind (``pii._kind_from_one_value``: email, NRIC, phone, account, ...) or
-    when ``_sendable`` fails; the person-name probe flags places and people alike, so it
-    does not decide there. On any other column each value must pass the mask unchanged.
+    decides first. On a column the ask Space's ontology tags ``non_personal`` (with a
+    source and a field: a steward's clear) a value is withheld only for a hard PII kind
+    (``pii._kind_from_one_value``: email, NRIC, phone, account, ...) or when
+    ``_sendable`` fails; the person-name probe flags places and people alike, so it does
+    not decide there. On any other column each value must pass the mask unchanged.
+
+    A metric-skip name alone (``status``, ``region``, ``*_code``) is not enough here.
+    This sentence is also the writer model's repair hint, and a name says nothing about
+    what the column stores: ``region`` holding ``Lim Wei Ming`` keeps the mask.
     """
     if column_classed_personal(relation, column, values):
         return (), len(values)
@@ -984,7 +988,7 @@ def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str,
         from dms_executor.schema_context import _mask_would_flag
         from dms_executor.value_match import _sendable
 
-        if _cleared(relation, column):
+        if _tagged(relation, column):
             shown = tuple(
                 v
                 for v in values
@@ -1516,7 +1520,9 @@ def withheld_listing(reason: str) -> tuple[str, str] | None:
     if head != REASON_VALUE_NOT_FOUND:
         return None
     named = _MISS_COLUMN.match(body.strip())
-    if named is None or _WITHHELD.search(body) is None:
+    # Exactly one withheld sentence and no listing: a column whose own name carries
+    # the phrase cannot stand in for the one that missed.
+    if named is None or len(_WITHHELD.findall(body)) != 1 or " Stored values of " in body:
         return None
     return named.group("rel"), named.group("col")
 
@@ -1680,6 +1686,14 @@ def _echo(written: str) -> str | None:
         return None if _mask_would_flag(written, variants=True) else written
     except Exception:  # noqa: BLE001 - doubt: echo nothing
         return None
+
+
+def _tagged(relation: str, column: str) -> bool:
+    """The ask Space's ontology tags this column ``non_personal`` with source and field."""
+    try:
+        return (relation.lower(), column.lower()) in _ASK_TAGS.get()
+    except Exception:  # noqa: BLE001 - doubt: not tagged
+        return False
 
 
 def _cleared(relation: str, column: str) -> bool:
