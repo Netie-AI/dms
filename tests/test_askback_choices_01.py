@@ -15,6 +15,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from dms_executor.row_listing import found_rows_text
 
 _Q = "which products are doing best"
 _BY_VALUE = "SELECT product, SUM(amount) AS sales FROM sales GROUP BY product ORDER BY sales DESC"
@@ -259,7 +260,7 @@ def test_blanket_refusal_becomes_model_choices_and_a_pick_runs_stored_sql(
     assert_envelope_valid(ran)
     assert len(cortex.bodies) == calls, "a pick does not call the model"
     assert reasks == [], "a pick does not recompute the plan"
-    assert ran["text"] == "The reading you picked ran."
+    assert found_rows_text(ran["rows"]) in ran["text"]  # F-TBD-125: the figure is stated
     assert ran["sql_used"] == _BY_QTY
     assert ran["rows"] == [{"product": "mug", "units": 7}, {"product": "kettle", "units": 1}]
     assert any(str(item).startswith("askback_choices:plan:") for item in ran["assumptions"])
@@ -462,7 +463,7 @@ def test_a_choice_pick_from_another_session_is_rejected(
     missing = _pick(client, env, "r1", session_id="ses-owner-b", status=404)
     assert missing["detail"]["code"] == "clarify_unknown"
     ran = _pick(client, env, "r2", session_id="ses-owner-a")
-    assert ran["text"] == "The reading you picked ran."
+    assert found_rows_text(ran["rows"]) in ran["text"]  # F-TBD-125: the figure is stated
     assert ran["rows"]
 
 

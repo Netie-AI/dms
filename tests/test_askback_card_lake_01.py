@@ -23,6 +23,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from dms_executor.row_listing import found_rows_text
 
 Q = "which product category do we hold the most kg of?"
 TOP = "SELECT category, SUM(kg) AS kg FROM stock GROUP BY category ORDER BY kg DESC LIMIT 1"
@@ -212,7 +213,7 @@ def test_card_pick_serves_the_serving_file_not_the_fixture(
     ran = pick(client, env, "r1")
     assert_envelope_valid(ran)
     assert ran["abstained"] is False and ran["badge"] == "L2_VALIDATED", ran
-    assert ran["text"] == "The reading you picked ran."
+    assert found_rows_text(ran["rows"]) in ran["text"]  # F-TBD-125: the figure is stated
     assert ran["sql_used"] == TOP
     assert ran["rows"] == SERVING_ROWS
     assert ran["rows"] == rerun(serving, ran["sql_used"]), "it reproduces on the serving file"

@@ -14,6 +14,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from dms_executor.row_listing import found_rows_text
 
 _Q = "How many lots do we hold"
 _SKU = "SELECT sku FROM lots"
@@ -165,7 +166,7 @@ def test_a_remembered_pick_is_served_on_the_next_ask_in_that_space(
     db = _db(tmp_path)
     picked = _pick_count(db, monkeypatch, tmp_path)
     assert_envelope_valid(picked)
-    assert picked["text"] == "The reading you picked ran."
+    assert found_rows_text(picked["rows"]) in picked["text"]  # F-TBD-125: the figure is stated
     assert picked["rows"] == [{"lots": 4}]
     assert "pick_memory:example_kept" in picked["assumptions"]
     assert "pick_memory:definition_proposed" in picked["assumptions"]
