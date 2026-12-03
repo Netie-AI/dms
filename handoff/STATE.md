@@ -124,7 +124,7 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-03 13:58 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-03 15:04 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
@@ -136,7 +136,7 @@ open PRs: 51 (cap 60)
 |---|---|---|---|---|---|
 | #915 | y | `0562ac7f` | - | 17 ok, 2 FAIL | feat(ontology): 124c TAG-PREVIEW - the steward sees every value before tagging |
 | #914 | y | `a785ff74` | tier:fast | 19 ok | docs(parking): park PII-MASK-02 #318 until a connected Space serves an answer |
-| #912 | n | `83cf2226` | - | 19 ok | fix(executor): spellings that split a GROUP BY or COUNT(DISTINCT) are not served |
+| #912 | n | `5da9a830` | - | 19 ok | fix(executor): spellings that split a GROUP BY or COUNT(DISTINCT) are not served |
 | #890 | y | `0c7eb99c` | - | 19 ok | feat(executor): the floor measures a join's keys on a Space with no declared lin |
 | #889 | n | `424aae62` | - | 19 ok | Add the AI work-replication proposal and research notes |
 | #888 | y | `7b4815ee` | - | 19 ok | feat(ui): Studio live explain steps and How I got here (EXPL-09) |
@@ -181,7 +181,7 @@ open PRs: 51 (cap 60)
 | #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
 | #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #739 | n | `e447c906` | tier:fast | 17 ok, 2 FAIL | handoff: state refresh |
+| #739 | n | `785a5d71` | tier:fast | 19 ok | handoff: state refresh |
 | #713 | y | `a6f18565` | tier:full | 19 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
