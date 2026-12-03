@@ -124,16 +124,20 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-03 15:04 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-03 16:04 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
 main: `0672e3b0` feat(ontology): steward non_personal tag writer with the tag-time PII refusal (ONTO-CONFIRM-UX-01) (
 
-open PRs: 51 (cap 60)
+open PRs: 55 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
+| #925 | y | `a8b5dcbf` | tier:full | 14 ok, 4 running | fix(executor): plain-path masking follows source columns, not the model's alias  |
+| #923 | y | `d1508f0c` | tier:full | 15 ok, 3 running | fix(executor): plain path and AI floor grant check runs the structural grant che |
+| #921 | y | `b6806d41` | tier:fast | 19 ok | test(insights): pin the three DMS reads the Cortex insight run depends on (INSIG |
+| #920 | y | `f7273ff9` | tier:full | 19 ok | fix(schema): a value index cut by its budget names the columns it never read (SI |
 | #915 | y | `0562ac7f` | - | 17 ok, 2 FAIL | feat(ontology): 124c TAG-PREVIEW - the steward sees every value before tagging |
 | #914 | y | `a785ff74` | tier:fast | 19 ok | docs(parking): park PII-MASK-02 #318 until a connected Space serves an answer |
 | #912 | n | `5da9a830` | - | 19 ok | fix(executor): spellings that split a GROUP BY or COUNT(DISTINCT) are not served |
@@ -181,7 +185,7 @@ open PRs: 51 (cap 60)
 | #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
 | #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #739 | n | `785a5d71` | tier:fast | 19 ok | handoff: state refresh |
+| #739 | n | `f3334944` | tier:fast | 19 ok | handoff: state refresh |
 | #713 | y | `a6f18565` | tier:full | 19 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
@@ -190,10 +194,18 @@ open PRs: 51 (cap 60)
 
 main: `f7acfca1` test(crew): pin Crew as plane 4, never a second Cortex (P6) (#545)
 
-open PRs: 13 (cap 60)
+open PRs: 21 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
+| #553 | y | `9ff737b9` | - | 7 ok, 1 FAIL | crew: CREW_SERVICE_MODE keeps keys and routing in OpenVault only (ticket 1.3a, K |
+| #552 | y | `e6798998` | - | 8 ok | crew(unit): StateDirectory data dir, CREW_DATA_DIR pinned past EnvironmentFile,  |
+| #551 | y | `3c971f32` | - | 8 ok | test(crew): Crew survives SIGTERM and restart with its spaces intact (ticket 1.1 |
+| #550 | y | `ce8a2728` | - | 8 ok | crew(summarize): port the compaction decision from C2, ids and counts only (P2) |
+| #549 | y | `22d54d12` | - | 8 ok | crew: port grant-scoped skill index with announced truncation (P4) |
+| #548 | y | `bb20a61e` | - | 8 ok | crew(approvals): per-agent approval policy that only tightens policy.decide (P1) |
+| #547 | y | `494a4423` | - | 8 ok | feat(crew): port C2 ranked wave dispatch planner with Cap-2 refusal (P3) |
+| #546 | y | `36a0be87` | - | 8 ok | crew(shell): fail-closed command gate in front of the executor (P5) |
 | #543 | y | `c1a61299` | - | 8 ok | Add veto hooks and an optional context-pressure cap |
 | #542 | y | `22705666` | - | 8 ok | Add the G3.0 system prompt compiler, unwired from the answer path |
 | #541 | y | `fa0058e4` | - | 8 ok | Cap the step journal when CORTEX_STEP_JOURNAL_MAX is set |
