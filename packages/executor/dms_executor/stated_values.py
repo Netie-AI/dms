@@ -1669,7 +1669,11 @@ def _resolve_miss(con: Any, warehouse: Path, m: _Missed) -> tuple[ValueRead, Any
         hits = _distinct(con, m.rel, ident, f"{side_sql} ILIKE {exp.Literal.string(m.raw).sql()}")
         if len(hits) != 1 or hits[0] not in miss.shown or _WORDY.fullmatch(hits[0]) is None:
             return None
-        negated = isinstance(like.parent, exp.Not)
+        up = like.parent
+        while isinstance(up, exp.Paren):
+            up = up.parent
+        # NOT LIKE and NOT (col LIKE ...) alike: the sentence names the negation.
+        negated = isinstance(up, exp.Not)
         read = ValueRead(
             miss.relation,
             miss.column,
@@ -1721,6 +1725,8 @@ def _like_node(origin: exp.Expression, raw: str) -> exp.Like | None:
         node = node.this
     if (
         isinstance(node, exp.Like)
+        # A parser that keeps NOT LIKE as a flag on the node is not read: fail closed.
+        and not node.args.get("negate")
         and not isinstance(node.parent, exp.Escape)
         and isinstance(node.expression, exp.Literal)
         and node.expression.is_string

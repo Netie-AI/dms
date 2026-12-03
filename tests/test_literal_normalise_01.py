@@ -250,8 +250,14 @@ def test_n1_readings_that_agree_once_read_are_served(
             "I read LIKE '%in_transit%' on shipments.status without regard to case; "
             "it matches only IN_TRANSIT.",
         ),
+        (
+            "SELECT COUNT(*) AS n FROM shipments WHERE NOT (status LIKE '%cancel%')",
+            "SELECT COUNT(*) AS n FROM shipments WHERE status <> 'CANCELLED'",
+            "I read NOT LIKE '%cancel%' on shipments.status without regard to case; "
+            "it matches only CANCELLED.",
+        ),
     ],
-    ids=["l_a_not_like", "l_b_underscore_between_letters"],
+    ids=["l_a_not_like", "l_b_underscore_between_letters", "l_a_not_over_parens"],
 )
 def test_like_reads_case_only(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sql: str, ref: str, line: str
