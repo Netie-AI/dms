@@ -207,6 +207,11 @@ _SPACE_INDEX: dict[str, dict[str, tuple[str, ...]]] = {}
 _SPACE_SAMPLES: dict[str, dict[str, tuple[str, ...]]] = {}
 _SPACE_CAPPED: dict[str, frozenset[str]] = {}
 _SPACE_FP: dict[str, str] = {}
+# SILENT-CAPS-01: columns the build never reached before its budget ran out.
+# Empty when the build read every column. Catalog names only, never cells.
+_SPACE_COVERAGE: dict[str, dict[str, Any]] = {}
+# How many skipped column names the envelope lists. The count is always whole.
+INDEX_SKIPPED_SHOWN = 10
 # True when the slot was built under the Space's own grants (the ask path).
 _SPACE_GRANTED: dict[str, bool] = {}
 _STOP = threading.Event()
@@ -314,6 +319,7 @@ def _remember_built(
     capped: Collection[str] = (),
     *,
     granted: bool = True,
+    coverage: Mapping[str, Any] | None = None,
 ) -> None:
     """Fill the Space's one slot.
 
@@ -332,6 +338,10 @@ def _remember_built(
         _SPACE_SAMPLES[space_id] = held
         _SPACE_CAPPED[space_id] = frozenset(capped)
         _SPACE_FP[space_id] = fingerprint
+        if coverage:
+            _SPACE_COVERAGE[space_id] = dict(coverage)
+        else:
+            _SPACE_COVERAGE.pop(space_id, None)
 
 
 def _forget_index(space_id: str) -> None:
@@ -341,6 +351,7 @@ def _forget_index(space_id: str) -> None:
         _SPACE_CAPPED.pop(space_id, None)
         _SPACE_FP.pop(space_id, None)
         _SPACE_GRANTED.pop(space_id, None)
+        _SPACE_COVERAGE.pop(space_id, None)
 
 
 def _space_fingerprint(space_id: str) -> str:
@@ -359,6 +370,26 @@ def _space_samples(space_id: str) -> dict[str, tuple[str, ...]]:
 def _space_capped(space_id: str) -> frozenset[str]:
     with _INDEX_LOCK:
         return _SPACE_CAPPED.get(space_id, frozenset())
+
+
+def index_coverage(space_id: str | None) -> dict[str, Any]:
+    """What the Space's last build left unread, or ``{}`` when it read every column.
+
+    ``read`` and ``total`` count columns; ``skipped`` is the number never
+    reached and ``first_skipped`` names up to ``INDEX_SKIPPED_SHOWN`` of them
+    as ``table.column``.
+    """
+    with _INDEX_LOCK:
+        found = _SPACE_COVERAGE.get(space_id or "")
+        if not found:
+            return {}
+        out = dict(found)
+    out["first_skipped"] = list(out.get("first_skipped") or [])
+    return out
+
+
+def _coverage_stamp(coverage: Mapping[str, Any]) -> str:
+    return f"index_partial:{int(coverage.get('read') or 0)}/{int(coverage.get('total') or 0)}"
 
 
 @dataclass(frozen=True)
@@ -424,6 +455,9 @@ class SchemaContext:
 SCHEMA_CONTEXT_ENVELOPE_KEY = "_schema_context_envelope"
 # Popped before Insights. Copied onto the envelope as ``index_stamp``.
 SCHEMA_INDEX_STAMP_KEY = "_schema_index_stamp"
+# Popped before Insights. Copied onto the envelope as ``index_skipped`` when the
+# stored index is partial (SILENT-CAPS-01).
+SCHEMA_INDEX_SKIPPED_KEY = "_schema_index_skipped"
 
 
 def _ident(name: str) -> bool:
@@ -3089,11 +3123,13 @@ def build_space_index(
     ]
     con: Any = None
     release_at = 0.0
+    reached = 0
     try:
         try:
             for table, col in work:
                 if _STOP.is_set() or time.monotonic() >= deadline or rows_left < 1:
                     break
+                reached += 1
                 if con is not None and time.monotonic() >= release_at:
                     # Hand the lease back so a waiting ingest goes in now.
                     con.close()
@@ -3135,6 +3171,20 @@ def build_space_index(
                 values[key] = tuple(col["values"])
             if col.get("samples"):
                 samples[key] = tuple(col["samples"])
+    # SILENT-CAPS-01: the time or row budget can stop the build before every
+    # column is read. "ready" then still holds, but it is not complete, and
+    # the ask says which columns were never read.
+    coverage: dict[str, Any] = {}
+    if reached < len(work):
+        unread = work[reached:]
+        coverage = {
+            "read": reached,
+            "total": len(work),
+            "skipped": len(unread),
+            "first_skipped": [
+                f"{table}.{col['name']}" for table, col in unread[:INDEX_SKIPPED_SHOWN]
+            ],
+        }
     _save_record(
         Path(serving),
         space_id,
@@ -3143,12 +3193,19 @@ def build_space_index(
             "fingerprint": fingerprint,
             "error": "",
             "schema": plain,
+            "coverage": coverage,
         },
     )
     _remember_built(
-        space_id, fingerprint, values, samples, capped_keys, granted=grantable is not None
+        space_id,
+        fingerprint,
+        values,
+        samples,
+        capped_keys,
+        granted=grantable is not None,
+        coverage=coverage,
     )
-    return ""
+    return _coverage_stamp(coverage) if coverage else ""
 
 
 _BUILD_LOCK = threading.Lock()
@@ -3297,7 +3354,8 @@ def lookup_schema(
         )
         if dialect and not _text(schema.get("dialect")):
             schema["dialect"] = _dialect(dialect)
-        return schema, ""
+        coverage = index_coverage(space_id)
+        return schema, _coverage_stamp(coverage) if coverage else ""
     rec = _load_record(Path(serving), space_id)
     status = str((rec or {}).get("status") or "")
     same = (rec or {}).get("fingerprint") == fingerprint
@@ -3364,4 +3422,8 @@ def prepare_generate_context(
         )
     if stamp:
         out[SCHEMA_INDEX_STAMP_KEY] = stamp
+    if stamp.startswith("index_partial:") and space_id:
+        coverage = index_coverage(space_id)
+        if coverage:
+            out[SCHEMA_INDEX_SKIPPED_KEY] = coverage
     return out
