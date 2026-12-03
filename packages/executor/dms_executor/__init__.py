@@ -2342,12 +2342,16 @@ class Executor:
     def non_personal_tag_check(self, table: str, column: str) -> Any:
         """ONTO-CONFIRM-UX-01: may a steward tag ``table.column`` ``non_personal``?
 
-        Reads the file an ask reads (``_ask_lake``), so the sample is the one the
-        F-TBD-124 listing would read. Returns a ``tag_check.TagCheck``; doubt refuses.
+        Samples every file a door can list this column's values from: the file the
+        generative ask reads (``_ask_lake``) and the file Cortex runs certified SQL on
+        (``_engine_lake``, which the contract and VQ doors read). On a two-file deploy a
+        clean seed proves nothing about the engine file, so either file classed personal
+        refuses. An engine file DMS cannot name is unchecked, so it refuses too.
+        Returns a ``tag_check.TagCheck``; doubt refuses.
         """
-        from dms_executor.tag_check import check_non_personal_tag
+        from dms_executor.tag_check import check_non_personal_tag_on
 
-        return check_non_personal_tag(self._ask_lake(), table, column)
+        return check_non_personal_tag_on([self._ask_lake(), self._engine_lake()], table, column)
 
     def _demo_turn_ontology(self, space_id: str | None) -> Any:
         """The demo ontology a demo Space's ask compiles from, over the lake it probes.

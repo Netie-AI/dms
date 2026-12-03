@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -174,6 +175,80 @@ def test_a_clean_place_column_tags_and_v1_lists_it_through_the_ask(
     assert "not shown here" not in text and "more not shown" not in text, text
     for place in PLACES:
         assert place in text, (place, text)
+
+
+CONTRACT_SQL = (
+    "SELECT COUNT(*) AS n FROM locations WHERE location_name = 'Penang Distribution Warehouse'"
+)
+
+
+def test_a_clean_seed_does_not_clear_an_engine_file_holding_an_email(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Grok on c169278c: two files. The ask's seed (DMS_WAREHOUSE_DB) is clean; the file
+    Cortex runs on (CORTEX_WAREHOUSE_DB), which the contract and VQ doors list from, holds
+    an email. Sampling the seed alone would let the tag through. It is refused, and the
+    contract-door ask that follows lists nothing."""
+    seen: list[Any] = []
+
+    def _before(client: TestClient, db: Path) -> None:
+        _lake(client, db)
+        seed = tmp_path / "seed.duckdb"
+        shutil.copyfile(db, seed)
+        monkeypatch.setenv("DMS_WAREHOUSE_DB", str(seed))  # the ask's lake: clean
+        monkeypatch.delenv("DMS_ASK_ENGINE_LAKE", raising=False)
+        _one_email(client, db)  # CORTEX_WAREHOUSE_DB stays db: the engine file
+        from dms_executor.tag_check import check_non_personal_tag
+
+        exe = client.app.state.ask_service  # type: ignore[attr-defined]
+        # The regression: the ask's lake is the clean seed, and it alone passes.
+        assert Path(exe._ask_lake()).resolve() == seed.resolve()
+        assert Path(exe._engine_lake()).resolve() == Path(db).resolve()
+        assert check_non_personal_tag(seed, "locations", "location_name").ok
+        seen.append(
+            client.post(
+                TAG, json={"space_id": OPS, "table": "locations", "column": "location_name"}
+            )
+        )
+
+    asked = _ask(
+        monkeypatch,
+        tmp_path,
+        asked=PLACE_Q,
+        planted=[CONTRACT_SQL],
+        door="contract",
+        before=_before,
+    )
+    response = seen[0]
+    assert response.status_code == 409, response.text
+    detail = response.json()["detail"]
+    assert detail["code"] == "tag_refused_personal" and detail["kind"] == "email", detail
+    assert EMAIL not in response.text and "harborline" not in response.text
+    assert _tags() == []
+    text = json.dumps(asked.env)
+    assert EMAIL not in text
+    for place in PLACES[1:]:
+        assert place not in text, (place, asked.env.get("text"))
+
+
+def test_an_engine_file_dms_cannot_name_is_unchecked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No own file and no CORTEX_WAREHOUSE_DB: the engine file is unnamed, so refused."""
+    from dms_api.app import create_app
+    from dms_executor import Executor
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+
+    seed = ensure_demo_warehouse(tmp_path / "seed.duckdb")
+    monkeypatch.setenv("DMS_WAREHOUSE_DB", str(seed))
+    monkeypatch.delenv("CORTEX_WAREHOUSE_DB", raising=False)
+    monkeypatch.delenv("DMS_ASK_ENGINE_LAKE", raising=False)
+    app = create_app()
+    app.state.ask_service = Executor(cortex=None)  # type: ignore[arg-type]
+    r = TestClient(app).post(TAG, json={"space_id": OPS, "table": "locations", "column": "name"})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == "tag_unchecked"
+    assert _tags() == []
 
 
 def test_without_the_tag_the_same_ask_lists_no_place(

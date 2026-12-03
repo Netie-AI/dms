@@ -10,10 +10,20 @@ same sample the listing reads (the first 40 distinct stored values, in order) be
 the tag is written. True refuses the tag. The refusal names the column and the kind
 found (email, phone, NRIC, ...), never a value. A column that cannot be read is not
 checked, so it is refused too: a contradicted or unchecked clearance fails closed.
+
+Every file a door can list from is sampled (``check_non_personal_tag_on``): the
+generative ask's lake and the engine file the contract and VQ doors read. On a
+two-file deploy a clean DMS seed proves nothing about the engine file.
+
+Known limit: a value rule cannot tell a Title-Case place name from a person's name, so
+a person-name column a steward tags (``manager_name``) passes this check when its name
+pattern does not catch it. The tag is the steward's human decision; the name residuals
+are PII-MASK-02 (#318).
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -109,6 +119,30 @@ def check_non_personal_tag(lake: Path | None, table: str, column: str) -> TagChe
     if column_classed_personal(relation, column, values):
         return TagCheck(ok=False, code="personal", kind=_kind(relation, column, values))
     return TagCheck(ok=True, code="clear")
+
+
+def check_non_personal_tag_on(lakes: Sequence[Path | None], table: str, column: str) -> TagCheck:
+    """The tag check on every file a door can list from. Any None is unnamed: refused.
+
+    The same file named twice is checked once. A personal verdict on any file wins
+    over an unread one, so the steward is told the kind when there is one.
+    """
+    named = [lake for lake in lakes if lake is not None]
+    if not named or len(named) != len(lakes):
+        return TagCheck(ok=False, code="unreadable")
+    seen: set[str] = set()
+    refused: TagCheck | None = None
+    for lake in named:
+        key = str(Path(lake).resolve()).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        check = check_non_personal_tag(lake, table, column)
+        if check.code == "personal":
+            return check
+        if not check.ok and refused is None:
+            refused = check
+    return refused or TagCheck(ok=True, code="clear")
 
 
 def refusal_text(table: str, column: str, check: TagCheck) -> str:
