@@ -137,3 +137,53 @@ def test_t3_a_twenty_row_pick_says_how_many_it_shows(
         assert f"shipment_id={row['shipment_id']}" in text, text
     for row in env["rows"][12:]:
         assert f"shipment_id={row['shipment_id']}" not in text, text
+
+
+_ABOVE_Q = "Which locations hold above 10,000 kg?"
+_ABOVE = "SELECT name FROM locations WHERE capacity_kg > 10000 ORDER BY name"
+
+
+def test_t4_a_label_with_a_figure_does_not_withhold_the_listing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The asker's "10,000" is not a cell of this result. In the text, E4 would withhold
+    the answer and clear its rows, so the label is left out and the listing stays."""
+    from dms_executor.envelope import assert_envelope_valid
+    from dms_executor.reconfirm import _save_pending
+    from dms_executor.row_listing import found_rows_text
+
+    monkeypatch.setenv("DMS_RECONFIRM_RUN_HELD", "1")
+    out: dict[str, Any] = {}
+
+    def _yes(client: TestClient, db: Path) -> None:
+        _hub(client, db)
+        con = duckdb.connect(str(db), read_only=True)
+        try:
+            out["want"] = [{"name": r[0]} for r in con.execute(_ABOVE).fetchall()]
+        finally:
+            con.close()
+        token = _save_pending(
+            {
+                "question": _ABOVE_Q,
+                "sql": _ABOVE,
+                "grantable": ["locations"],
+                "reason_code": "undeclared_join",
+                "definition": "locations by capacity",
+                "space_id": OPS,
+                "session_id": "ses_pt",
+            }
+        )
+        resp = client.post("/v1/chat/ask/confirm", json={"token": token, "yes": True})
+        assert resp.status_code == 200, resp.text
+        out["env"] = resp.json()
+        assert_envelope_valid(out["env"])
+
+    _ask(monkeypatch, tmp_path, asked=VAGUE_Q, planted=[_OTHER], before=_yes)
+    env = out["env"]
+    assert out["want"], "the fixture has a location above 10,000 kg"
+    assert env["abstained"] is False and env["badge"] == "L2_VALIDATED", env.get("text")
+    assert env["rows"] == out["want"], env["rows"]
+    text = str(env["text"])
+    assert text.startswith("Found "), text
+    assert found_rows_text(env["rows"]) in text, text
+    assert "10,000" not in text, text
