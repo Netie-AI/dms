@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - PLAIN-GRANT-02: a bare grant covers the default schema only on the plain path (#926)
+
+- **Why.** `plain_path._is_granted` accepted a table when its bare name was granted, in any schema. With grant `people`, `hr.people` was listed in the cached schema map, its samples reached the provider, and `sample_rows` returned its rows.
+- **What.** `_is_granted` asks `grant_struct.relation_gap`, the key `serve_gap` uses. The `describe_table` and `sample_rows` lookup resolves the exact name or its `main.` spelling only. `DMS_PLAIN_PATH` is off by default. No word or regex rule.
+- **Tests.** `tests/test_plain_path_schema_grant_01.py`: no message sent to the model holds `hr.people` columns or values, the tools return errors, `main.people` still serves, and a grant of `hr.people` lists it. Red on `0672e3b` (2 failed, 1 passed). Mutation: the bare-name check gives 3 failed.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
