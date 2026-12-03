@@ -73,12 +73,13 @@ All engines land in DuckDB bronze and every answer runs there (extract-only, DR-
 2. **Credential custody**:
    - Preferred: the customer's DBA puts the read-only password into the tenant's OpenVault. DMS receives an OpenVault credential reference through `POST /v1/connect/sources` (flag `DMS_CONNECT_API`; with `DMS_CONNECT_V2` on, the connection and its grants persist in Postgres; without it they are process memory and you re-connect after a restart). A raw secret in that body is rejected.
    - Fallback: `POST /v1/studio/sources/sql` with `{kind, host, port, database, user, password, tables?, max_rows?, space_id}`. The password is used once and is not stored. Type it through a secure prompt or `FDE_SOURCE_PASSWORD`, never in chat, a ticket or a shell history.
+   - On the host install (`docs/DEPLOY.md` step 5: `DMS_CONNECT_AUTH=1` or `DMS_HARNESS_SEC=1`, no `DMS_SSO`, no `DMS_CONNECT_API`) the fallback is the only connect route, and an anonymous call is refused 401 `connect_auth_required` before any connection. Send the DMS service bearer from the file `DMS_OV_SERVICE_TOKEN_FILE` names, read from the file so the token never sits on the command line: `-H @<(printf 'Authorization: Bearer %s\n' "$(sudo cat /etc/netie/dms_ov_service_token)")`. With `DMS_SSO=1`, a signed-in steward or admin can use the Studio form instead. The tables land in the Space named by `space_id`, and that Space answers from them with no grant call: step 4 is for the `/v1/connect` path only (`tests/test_deploy_connect_path_01.py`).
 3. **Pull**: name the tables the steward wants (`tables`). Leave `max_rows` at the default (500k) unless you have sized it. Read the receipt:
    - `truncated: true`: the lake is not the source. Raise `max_rows` for that table, or agree a filtered extract, before any accuracy claim.
    - `untyped_columns`: numeric columns that stayed text are refused at ask time. Fix the source type, or accept that the column is not measurable.
    - `skipped`: tables the login cannot see. That is a grant problem on their side.
    - `note`: renames, such as a bronze-name suffix or a duplicate column.
-4. **Grant**: `POST /v1/connect/sources/{source_id}/grants` (CONNECT-GRANT-01). Grant only the tables this Space should answer from.
+4. **Grant** (the `/v1/connect` path only): `POST /v1/connect/sources/{source_id}/grants` (CONNECT-GRANT-01). Grant only the tables this Space should answer from. With the fallback, name only those tables in `tables`.
 
 Done when the receipt has 0 truncated tables and 0 skipped tables, and the untyped columns are listed in the tenant sheet with a decision for each.
 
