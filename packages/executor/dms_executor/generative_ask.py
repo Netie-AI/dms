@@ -1596,6 +1596,42 @@ def validated_sql_reason(
     )
 
 
+def _as_written(sql: str, voted: dict[str, Any]) -> dict[str, Any]:
+    """A vote envelope whose rows came from the folded statement, named by the reading
+    as written: the door's publish folds it again and carries the read line."""
+    if isinstance(voted, dict) and voted.get("abstained") is False:
+        return {**voted, "sql_used": sql}
+    return voted
+
+
+def _reads_in(statement: str, reads: Sequence[Any]) -> tuple[Any, ...]:
+    """The reads ``statement`` still filters on: its stored value is one of its string
+    literals. A rewrite that dropped the filter drops the read's line (F-TBD-115 PR-b)."""
+    if not reads:
+        return ()
+    try:
+        roots = [r for r in sqlglot.parse(statement, read=SERVING_DIALECT) if r is not None]
+        literals = {
+            str(lit.this) for root in roots for lit in root.find_all(exp.Literal) if lit.is_string
+        }
+        patterns = {
+            str(node.expression.this)
+            for root in roots
+            for node in root.find_all(exp.ILike)
+            if isinstance(node.expression, exp.Literal)
+        }
+    except Exception:  # noqa: BLE001 - a statement we cannot read keeps no line
+        return ()
+
+    def kept(r: Any) -> bool:
+        if getattr(r, "like", None) is None:
+            return r.stored in literals
+        # A LIKE read became ILIKE on the pattern as written (masked: any ILIKE).
+        return (r.written in patterns) if r.written is not None else bool(patterns)
+
+    return tuple(r for r in reads if kept(r))
+
+
 class _Folds:
     """LITERAL-NORMALISE-01 PR-b (F-TBD-115): clause 1 at a generative door.
 
@@ -1647,10 +1683,16 @@ def _submit_validated(
     reads: Sequence[Any] = (),
 ) -> dict[str, Any]:
     # F-TBD-115 PR-b: ``sql`` is the door's normalised statement; each read is said in
-    # the text and kept as a ``value_normalised:`` assumption.
-    if reads:
-        lead = " ".join(part for part in (lead, *(r.line() for r in reads)) if part)
-        notes = (*tuple(notes), *(r.assumption() for r in reads))
+    # the text and kept as a ``value_normalised:`` assumption. A later rewrite (qualifier
+    # repair, qualifier AI) keeps only the reads its statement still filters on.
+    base_lead, base_notes = lead, tuple(notes)
+
+    def _with_reads(statement: str) -> tuple[str, tuple[str, ...], tuple[Any, ...]]:
+        kept = _reads_in(statement, reads)
+        said = " ".join(part for part in (base_lead, *(r.line() for r in kept)) if part)
+        return said, (*base_notes, *(r.assumption() for r in kept)), kept
+
+    lead, notes, reads = _with_reads(sql)
 
     def _sql_checks(statement: str, *, rewritten: bool = False) -> dict[str, Any] | None:
         """Qualifier, currency, and numeric checks. None means the SQL may be served.
@@ -1712,7 +1754,7 @@ def _submit_validated(
                     session_id=session_id,
                     submit=submit,
                     ledger_append=ledger_append,
-                    notes=notes,
+                    notes=base_notes,
                     plan_source=plan_source,
                     keep_gt=keep_gt,
                     measure=measure,
@@ -1720,9 +1762,10 @@ def _submit_validated(
                     where_paths=where_paths,
                     warehouse=warehouse,
                     plan_origin=plan_origin,
-                    lead=lead,
+                    lead=base_lead,
                     served_route=served_route,
                     grantable=grantable,
+                    reads=_reads_in(repaired, reads),
                 )
             return qualifier_reconfirm(
                 question,
@@ -1741,7 +1784,8 @@ def _submit_validated(
             )
         return None
 
-    stopped = _sql_checks(sql)
+    # A read statement is not the one the door's join and total gates saw: re-gate it.
+    stopped = _sql_checks(sql, rewritten=bool(reads))
     if stopped is not None:
         return stopped
     from dms_executor.ai_first import NO_MODEL_SQL, compile_example, note_example
@@ -1808,6 +1852,7 @@ def _submit_validated(
         rewritten = reviewed.get("sql")
         if reviewed.get("repaired") and isinstance(rewritten, str) and rewritten.strip():
             sql = rewritten.strip()
+            lead, notes, reads = _with_reads(sql)
             if served_route in {ROUTE_COMPILE, ROUTE_LADDER}:
                 served_route = ROUTE_MODEL
                 if not plan_origin:
@@ -3093,12 +3138,18 @@ def _run_extract_loop(
         return repeated_input_reason(sql, dialect) or folds(sql).refusal
 
     def vote_rows(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
-        return _vote_rows(
+        # F-TBD-115 PR-b: the vote runs the statement the door would serve (the fold),
+        # so two readings that miss only on spelling do not agree at 0. The reading stays
+        # the statement as written: publishing it folds it again and says so.
+        return _as_written(
             sql,
-            warehouse,
-            question=question,
-            space_id=space_id,
-            session_id=session_id,
+            _vote_rows(
+                folds(sql).sql,
+                warehouse,
+                question=question,
+                space_id=space_id,
+                session_id=session_id,
+            ),
         )
 
     def submit_sql(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
@@ -3288,6 +3339,7 @@ def _run_extract_loop(
                 abstain=abstain,
                 empty_answer=empty_answer,
                 publish=submit_sql,
+                fold=lambda statement: folds(statement).sql,
                 attempts=attempts,
                 space_id=space_id,
                 session_id=session_id,
@@ -3371,8 +3423,13 @@ def _second_reading(
     grantable: set[str],
     budget: AskCallBudget,
     schema_ladder: Any = None,
+    fold: Callable[[str], str] = lambda statement: statement,
 ) -> dict[str, Any]:
-    """One plan-then-SQL prompt. Same checker. Same call cap as the first reading."""
+    """One plan-then-SQL prompt. Same checker. Same call cap as the first reading.
+
+    ``fold``: the statement the door serves for a written one (F-TBD-115 PR-b). The
+    vote runs, compares and keeps that statement, never the one as written.
+    """
     first_sql = str(first.get("sql_used") or "")
     if not budget.allow():
         for item in reversed(attempts):
@@ -3403,12 +3460,15 @@ def _second_reading(
     second_attempts: list[dict[str, Any]] = []
 
     def vote_submit(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
-        return _vote_rows(
+        return _as_written(
             sql,
-            warehouse,
-            question=question,
-            space_id=space_id,
-            session_id=session_id,
+            _vote_rows(
+                fold(sql),
+                warehouse,
+                question=question,
+                space_id=space_id,
+                session_id=session_id,
+            ),
         )
 
     second = run_model_loop(
@@ -3448,8 +3508,8 @@ def _second_reading(
     if checked and readings_agree(
         prompt_a=reading_prompt(question, reading=1),
         prompt_b=second_prompt,
-        sql_a=first_sql,
-        sql_b=second_sql,
+        sql_a=fold(first_sql),
+        sql_b=fold(second_sql),
         rows_a=first_rows,
         rows_b=second_rows,
         dialect=dialect,
@@ -3465,7 +3525,7 @@ def _second_reading(
             route = published.get("served_route")
             maybe_save_checked_sql(
                 question=question,
-                sql=first_sql,
+                sql=fold(first_sql),
                 space_id=space_id,
                 warehouse=warehouse,
                 grantable=grantable,

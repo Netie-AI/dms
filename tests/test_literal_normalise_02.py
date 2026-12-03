@@ -175,3 +175,76 @@ def test_ladder_a_climbed_statement_is_read_and_served(
     assert env["rows"] == [{"n": 2}], env["rows"]
     assert "n=2" in text, text
     assert f"value_normalised:shipments.status:{written}->{target}" in env["assumptions"]
+
+
+# -- review fixes (Grok at 8458fe03) ----------------------------------------------------------
+
+DOUBLED = (
+    "SELECT SUM(CASE status WHEN 'in-transit' THEN 1 ELSE 0 END) + "
+    "SUM(CASE status WHEN 'IN_TRANSIT' THEN 1 ELSE 0 END) AS n FROM shipments"
+)
+
+
+def test_vote_compares_the_folded_readings_not_two_zeros(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The extract loop's two readings fold to different stored values. As written both
+    count 0 and would agree; folded they disagree, so neither figure is served."""
+    asked = _ask(monkeypatch, tmp_path, asked=ASKED, planted=[N3, ZERO_FOLD], door="loop")
+    a, b = _one(asked.db, N3_REF), _one(asked.db, ZERO_REF)
+    assert a != b and _one(asked.db, N3) == 0 == _one(asked.db, ZERO_FOLD)
+    env = asked.env
+    assert env["badge"] != "L2_VALIDATED" or env["abstained"] is True, env.get("text")
+    assert env["rows"] == [] and env["values"] == [], env["rows"]
+    assert f"n={a}" not in str(env.get("text") or ""), env.get("text")
+
+
+@pytest.mark.parametrize("door", DOORS)
+def test_a_stored_value_already_written_is_not_read_twice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, door: str
+) -> None:
+    """Folding 'in-transit' beside a written 'IN_TRANSIT' would add one value twice."""
+    asked = _ask(monkeypatch, tmp_path, asked=ASKED, planted=[DOUBLED], door=door)
+    once = _one(asked.db, "SELECT COUNT(*) AS n FROM shipments WHERE status = 'IN_TRANSIT'")
+    text = _refused(asked.env, column="status", listed=("IN_TRANSIT",))
+    assert f"n={2 * once}" not in text, text
+
+
+def test_a_read_statement_is_regated_as_a_rewrite(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The folded statement takes the rewrite gates (join rule, total guard); the
+    statement as written, unread, does not need them again."""
+    import dms_executor.generative_ask as ga
+
+    seen: list[str] = []
+
+    def gate(sql: str, **_kw: Any) -> str | None:
+        seen.append(sql)
+        return "join_unverified:review-test"
+
+    monkeypatch.setattr(ga, "rewritten_sql_reason", gate)
+    folded = _ask(monkeypatch, tmp_path / "f", asked=ASKED, planted=[N3]).env
+    assert folded["abstained"] is True and folded["rows"] == [], folded.get("text")
+    assert any("'IN_TRANSIT'" in s for s in seen), seen
+    seen.clear()
+    exact = _ask(monkeypatch, tmp_path / "e", asked=ASKED, planted=[R09_REF]).env
+    assert exact["abstained"] is False and exact["badge"] == "L2_VALIDATED", exact.get("text")
+    assert seen == [], seen
+
+
+def test_a_rewrite_that_drops_the_filter_drops_its_line(tmp_path: Path) -> None:
+    """A later rewrite (qualifier repair, qualifier AI) keeps only the reads it still
+    filters on, so the text never says 'I read' for a filter the served SQL lacks."""
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+    from dms_executor.generative_ask import _reads_in
+    from dms_executor.stated_values import normalise_filter_values
+    from test_impossible_filter_zero_01 import _live_encodings
+
+    db = ensure_demo_warehouse(tmp_path / "w.duckdb")
+    _live_encodings(db)
+    norm = normalise_filter_values(N3, db)
+    assert norm.refusal is None and len(norm.reads) == 1, norm
+    assert _reads_in(norm.sql, norm.reads) == norm.reads
+    dropped = "SELECT COUNT(*) AS n FROM shipments WHERE carrier = 'DHL MY'"
+    assert _reads_in(dropped, norm.reads) == ()
