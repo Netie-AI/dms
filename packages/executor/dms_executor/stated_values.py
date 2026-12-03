@@ -625,25 +625,62 @@ def fold_key(value: str) -> str:
 
 #: Columns wider than this are not indexed for spellings (not checked, as today).
 _SPELLINGS_INDEXED = 50_000
+#: VALUE-FLAG-SPELLINGS-01 (F-TBD-120, dms#897): a flag column stores this many distinct
+#: values or fewer.
+_FLAG_VALUES_MAX = 40
+#: The class key prefix of a flag column's meaning (``flag:false``). ``:`` survives
+#: ``fold_key``, so no spelling key can equal it.
+FLAG_KEY = "flag:"
 _COLLISIONS: dict[tuple[str, int, int, str, str], dict[str, tuple[str, ...]]] = {}
 _COLLISIONS_MAX = 2048
 
 
+def _flag_classes(rows: list[tuple[Any, Any]]) -> dict[str, set[str]] | None:
+    """F-TBD-120: a flag column's classes by meaning (``flag:false``, ``flag:true``), or None.
+
+    A flag column is one whose every distinct stored value has a non-NULL
+    ``TRY_CAST(value AS BOOLEAN)``, with ``_FLAG_VALUES_MAX`` values or fewer. The test is
+    the engine's own cast (``N``, ``No``, ``false``, ``0`` are false), not a word list. A
+    column that also stores ``pending``, ``''`` or ``2`` is not one. Two spellings of one
+    ``fold_key`` that cast apart keep the column on the spelling rules alone.
+    """
+    if not rows or len(rows) > _FLAG_VALUES_MAX or any(b is None for _v, b in rows):
+        return None
+    meaning: dict[str, bool] = {}
+    for value, cast in rows:
+        if meaning.setdefault(fold_key(str(value)), bool(cast)) != bool(cast):
+            return None
+    classes: dict[str, set[str]] = {}
+    for value, cast in rows:
+        classes.setdefault(f"{FLAG_KEY}{str(bool(cast)).lower()}", set()).add(str(value))
+    return classes
+
+
 def _collisions(con: Any, warehouse: Path, rel: str, ident: str) -> dict[str, tuple[str, ...]]:
-    """Keys with two or more stored spellings in one column, per lake file state."""
+    """Keys with two or more stored spellings in one column, per lake file state.
+
+    A key is a ``fold_key``. On a flag column (``_flag_classes``) it is the meaning the
+    engine casts each value to, computed in the same pass: ``N``, ``No`` and ``false``
+    are one class there.
+    """
     st = Path(warehouse).stat()
     key = (str(Path(warehouse).resolve()), st.st_mtime_ns, st.st_size, rel, ident)
     hit = _COLLISIONS.get(key)
     if hit is not None:
         return hit
+    text = f"CAST({ident} AS VARCHAR)"
     rows = con.execute(
-        f"SELECT DISTINCT CAST({ident} AS VARCHAR) FROM {rel} WHERE {ident} IS NOT NULL "
-        f"LIMIT {_SPELLINGS_INDEXED + 1}"
+        f"SELECT DISTINCT {text}, TRY_CAST({text} AS BOOLEAN) FROM {rel} "
+        f"WHERE {ident} IS NOT NULL LIMIT {_SPELLINGS_INDEXED + 1}"
     ).fetchall()
     classes: dict[str, set[str]] = {}
     if len(rows) <= _SPELLINGS_INDEXED:
-        for (value,) in rows:
-            classes.setdefault(fold_key(str(value)), set()).add(str(value))
+        flags = _flag_classes(rows)
+        if flags is not None:
+            classes = flags
+        else:
+            for value, _cast in rows:
+                classes.setdefault(fold_key(str(value)), set()).add(str(value))
     out = {k: tuple(sorted(v)) for k, v in classes.items() if len(v) > 1}
     if len(_COLLISIONS) >= _COLLISIONS_MAX:
         _COLLISIONS.clear()
@@ -684,6 +721,9 @@ class FilterMiss:
     selected: tuple[str, ...] = ()
     others: tuple[str, ...] = ()
     spellings: int = 0
+    #: F-TBD-120: ``false`` or ``true`` when the split class is a flag column's meaning
+    #: (``N``, ``No``, ``false``, ``0``), else None.
+    meaning: str | None = None
 
     @property
     def reason_head(self) -> str:
@@ -698,7 +738,35 @@ class FilterMiss:
             return f" Its {self.hidden} stored values are not shown here."
         return ""
 
+    def _flag_sentence(self) -> str:
+        where = f"{self.relation}.{self.column}"
+        means = f"mean {self.meaning}"
+        verb_head = "exclusion" if self.polarity == "neg" else "filter"
+        act = "removes" if self.polarity == "neg" else "selects"
+        if self.selected and self.others:
+            chosen, rest = _quoted(self.selected), _quoted(self.others)
+            verb = "is" if len(self.others) == 1 else "are"
+            left = "still counted" if self.polarity == "neg" else "not counted"
+            head = (
+                f"The {verb_head} on {where} {act} only {chosen} of the stored values that "
+                f"{means}; {rest} {verb} {left}."
+            )
+            only = chosen
+        else:
+            head = (
+                f"The {verb_head} on {where} {act} only some of the {self.spellings} stored "
+                f"values that {means}."
+            )
+            only = "the one written"
+        ask = (
+            f" Count every value that means {self.meaning}, or only {only}? "
+            "No figure was returned."
+        )
+        return head + self._listing() + ask
+
     def _split_sentence(self) -> str:
+        if self.meaning is not None:
+            return self._flag_sentence()
         where = f"{self.relation}.{self.column}"
         if self.selected and self.others:
             chosen, rest = _quoted(self.selected), _quoted(self.others)
@@ -1173,9 +1241,13 @@ def _declared_cover(relation: str, column: str, members: list[str]) -> list[list
 
 def _split(
     con: Any, warehouse: Path, rel: str, ident: str, cond: str, relation: str, column: str
-) -> tuple[tuple[tuple[str, ...], int], tuple[str, ...], tuple[str, ...], int] | None:
-    """F-TBD-116: ((shown, hidden), selected, others, spellings) when ``cond`` selects some
-    spellings of a stored value but not all of them, else None.
+) -> (
+    tuple[tuple[tuple[str, ...], int], tuple[str, ...], tuple[str, ...], int, str | None]
+    | None
+):
+    """F-TBD-116: ((shown, hidden), selected, others, spellings, meaning) when ``cond``
+    selects some spellings of a stored value but not all of them, else None. ``meaning``
+    is ``false`` or ``true`` on a flag column's class (F-TBD-120), else None.
 
     Data-driven: ``UPPER(TRIM(c)) = 'MY'`` or ``c IN ('MY', 'MY ', 'my')`` selects the
     whole class and passes; ``c = 'MY'`` and ``c LIKE 'M%'`` do not. The class is the whole
@@ -1194,11 +1266,12 @@ def _split(
             members,
         ).fetchall()
     }
-    for _key, spelled in sorted(classes.items()):
+    for class_key, spelled in sorted(classes.items()):
         inside = tuple(v for v in spelled if v in chosen)
         outside = tuple(v for v in spelled if v not in chosen)
         if not (inside and outside):
             continue
+        meaning = class_key.removeprefix(FLAG_KEY) if class_key.startswith(FLAG_KEY) else None
         stored = [
             str(r[0])
             for r in con.execute(
@@ -1213,8 +1286,8 @@ def _split(
         if not named_ok or len(cleared) != len(spelled):
             # A personal column, or a spelling the mask withholds: count, never echo, and
             # list nothing (doubt shows nothing).
-            return ((), 0), (), (), len(spelled)
-        return (shown, hidden + (1 if more else 0)), inside, outside, len(spelled)
+            return ((), 0), (), (), len(spelled), meaning
+        return (shown, hidden + (1 if more else 0)), inside, outside, len(spelled), meaning
     return None
 
 
@@ -1446,6 +1519,7 @@ def _scan(
                     selected=split[1],
                     others=split[2],
                     spellings=split[3],
+                    meaning=split[4],
                 )
                 misses.append(_Missed(found_split, origin, None, (), False, rel, None))
     except Exception:  # noqa: BLE001 - a probe that cannot finish proves nothing
