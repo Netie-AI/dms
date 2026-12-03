@@ -457,6 +457,8 @@ class _Loop:
         self.unmask_columns = unmask_columns
         self.rows: list[dict[str, Any]] | None = None
         self.rows_masked: list[dict[str, Any]] | None = None
+        # Output column -> owning source columns (PLAIN-MASK-ALIAS-01, #917).
+        self.owners: dict[str, frozenset[str]] = {}
         self.sql: str | None = None
         self.ungranted: list[str] = []
         self.ask_back = False
@@ -591,7 +593,8 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         stop = state.sql_failures > 1
         return json.dumps({"error": state.failed}), True, stop
     rows = result["rows"]
-    masked = [_mask_row(state.mapped["masker"], row) for row in rows]
+    lineage = _output_lineage(state, statement)
+    masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
     if not rows:
         state.sql_failures += 1
         state.sql = statement
@@ -607,6 +610,7 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
     state.sql = statement
     state.rows = rows
     state.rows_masked = masked
+    state.owners = {key: _owners(key, lineage) for key in result["columns"]}
     state.failed = ""
     payload = {
         "columns": result["columns"],
@@ -1308,13 +1312,36 @@ def _note_ungranted(state: _Loop, table: str) -> None:
         state.ungranted.append(table)
 
 
-def _mask_cell(masker: Any, table: str, column: str, value: Any) -> Any:
+def _mask_cell(
+    masker: Any,
+    table: str,
+    column: str,
+    value: Any,
+    lineage: _Lineage | None = None,
+) -> Any:
+    """Mask one cell. With ``lineage``, the model's alias does not decide.
+
+    The cell is classified by its output name, then by each source column
+    its lineage traces to. An output that cannot be traced, in a statement
+    that reads a personal-data column, masks a text value. The token's
+    owners are the source columns, so an alias never unlocks an unmask grant.
+    """
     from dms_core.pii import classify_column
 
     if value is None:
         return None
+    sources: frozenset[str] = frozenset()
     try:
         kind = classify_column(column, [value], table=table)
+        if lineage is not None:
+            sources = lineage.sources.get(str(column).casefold(), frozenset())
+            for leaf in sorted(sources):
+                if kind:
+                    break
+                src_table, _, src_col = leaf.rpartition(".")
+                kind = classify_column(src_col, [value], table=src_table or None)
+            if not kind and not sources and lineage.reads_pii and isinstance(value, str):
+                kind = "unknown"
     except Exception:
         kind = "unknown"
     if not kind:
@@ -1322,8 +1349,78 @@ def _mask_cell(masker: Any, table: str, column: str, value: Any) -> Any:
     token = masker.token(kind, value)
     owners = getattr(masker, "token_columns", None)
     if isinstance(owners, dict):
-        owners.setdefault(token, set()).add(str(column).casefold())
+        owned = _owners(str(column), lineage) if lineage is not None else {column.casefold()}
+        owners.setdefault(token, set()).update(owned)
     return token
+
+
+class _Lineage:
+    """Where each output column of one executed statement comes from."""
+
+    def __init__(self, sources: Mapping[str, frozenset[str]], reads_pii: bool) -> None:
+        self.sources = dict(sources)
+        self.reads_pii = reads_pii
+
+
+#: An owner no unmask grant can name: an untraced output never unmasks.
+_UNTRACED = "\x00untraced"
+
+
+def _output_lineage(state: _Loop, sql: str) -> _Lineage:
+    """Source columns per output, from ``sql_currency.served_column_sources``."""
+    from dms_core.pii import classify_column
+
+    from dms_executor.sql_currency import served_column_sources
+
+    schema: dict[str, dict[str, str]] = {}
+    tables = state.mapped.get("tables")
+    if isinstance(tables, Mapping):
+        for info in tables.values():
+            if not isinstance(info, Mapping):
+                continue
+            cols = {
+                str(col.get("name")): str(col.get("type") or "VARCHAR") or "VARCHAR"
+                for col in info.get("columns") or []
+                if isinstance(col, Mapping) and col.get("name")
+            }
+            if cols:
+                schema[str(info.get("name"))] = cols
+    try:
+        sources = served_column_sources(sql, schema=schema or None)
+    except Exception:  # noqa: BLE001 - untraced outputs fail closed below
+        sources = {}
+    reads_pii = True
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        tree = sqlglot.parse_one(sql, read=state.mapped.get("dialect") or None)
+        named = any(
+            classify_column(col.name, [], table=col.table or None)
+            for col in tree.find_all(exp.Column)
+            if col.name
+        )
+        # A star reads every column of its tables: any personal-data column counts.
+        starred = tree.find(exp.Star) is not None and any(
+            classify_column(name, [], table=table)
+            for table, cols in schema.items()
+            for name in cols
+        )
+        reads_pii = bool(named or starred)
+    except Exception:  # noqa: BLE001 - an unread statement is treated as reading PII
+        reads_pii = True
+    return _Lineage(sources, reads_pii)
+
+
+def _owners(column: str, lineage: _Lineage | None) -> frozenset[str]:
+    """The columns an unmask grant must name before this output is shown raw."""
+    key = str(column).casefold()
+    if lineage is None:
+        return frozenset({key})
+    sources = lineage.sources.get(key, frozenset())
+    if not sources:
+        return frozenset({key, _UNTRACED})
+    return frozenset(leaf.rpartition(".")[2].casefold() for leaf in sources)
 
 
 def _column_grant(names: Collection[str] | None) -> set[str]:
@@ -1370,7 +1467,8 @@ def _served_rows(state: _Loop) -> list[dict[str, Any]]:
         cover = masked_rows[index] if index < len(masked_rows) else {}
         one: dict[str, Any] = {}
         for key, value in row.items():
-            if str(key).casefold() in allowed:
+            owned = state.owners.get(key) or frozenset({str(key).casefold()})
+            if allowed and owned <= allowed:
                 one[key] = value
             else:
                 one[key] = cover.get(key, value)
@@ -1378,8 +1476,12 @@ def _served_rows(state: _Loop) -> list[dict[str, Any]]:
     return served
 
 
-def _mask_row(masker: Any, row: Mapping[str, Any]) -> dict[str, Any]:
-    return {str(key): _mask_cell(masker, "", str(key), value) for key, value in row.items()}
+def _mask_row(
+    masker: Any, row: Mapping[str, Any], lineage: _Lineage | None = None
+) -> dict[str, Any]:
+    return {
+        str(key): _mask_cell(masker, "", str(key), value, lineage) for key, value in row.items()
+    }
 
 
 def _cell(value: Any) -> str:

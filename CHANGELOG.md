@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - PLAIN-MASK-ALIAS-01: plain-path masking follows source columns, not the model's alias (#917)
+
+- **Why.** The plain path masked a cell by its output column name. The model writes the SQL, so `full_name as label` sent real names to the provider, `replace(email, '@', ' at ')` sent a de-shaped email, and `full_name as email` served real names to a caller allowed raw emails only.
+- **What.** After `run_sql`, `sql_currency.served_column_sources` traces each output to its source columns on the granted schema. A cell is masked by its own name or by any source column. A text output that cannot be traced, in a statement that reads a personal-data column, is masked. A token's owners are the source columns, so the served rows and the restored text unmask only when the caller's `unmask_columns` names every source column. An untraced output never unmasks. `DMS_PLAIN_PATH` is off by default. No word or regex rule.
+- **Tests.** `tests/test_plain_path_mask_alias_01.py`, SQLite and DuckDB: alias, expression, CTE rename and concat do not reach the model raw. Unmask follows the source column, not the alias. Non-personal reads are unchanged. Red on `0672e3b` (12 failed, 2 passed). Mutation: no lineage gives 12 failed.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
