@@ -139,3 +139,39 @@ def test_a1_two_stored_spellings_are_not_guessed(
         "SELECT COUNT(*) FROM shipments WHERE status IN ('IN_TRANSIT', 'in-transit')",
     ):
         assert f"n={_one(asked.db, sql)}" not in text, (sql, text)
+
+
+def test_ladder_a_climbed_statement_is_read_and_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The generate ladder's climb (``ClimbSession``): the first statement fails the
+    checker, the repair writes a folded literal, and the climb serves the rewrite.
+    The ladder rig calls ``maybe_generative_ask``, as ``test_ask_ladder_01`` does."""
+    from dms_executor.envelope import assert_envelope_valid
+    from test_ask_ladder_01 import _BAD, _arm, _names
+    from test_ask_ladder_01 import _ask as _ladder_ask
+
+    _arm(monkeypatch, flag="1", cap="4")
+    db = tmp_path / "ladder.duckdb"
+    # The demo warehouse stores shipments.status as in_transit (two rows: SH-100, SH-103).
+    target, written = "in_transit", "IN-TRANSIT"
+    folded = f"SELECT COUNT(*) AS n FROM shipments WHERE status = '{written}'"
+    calls: list[dict[str, Any]] = []
+    submitted: list[str] = []
+
+    def compute(ctx: dict[str, Any]) -> dict[str, Any]:
+        calls.append(dict(ctx))
+        return _names(query_sql=_BAD if len(calls) == 1 else folded)
+
+    env = _ladder_ask(db, compute, submitted, question="How many shipments are in transit?")
+    assert env is not None
+    assert_envelope_valid(env)
+    assert env["abstained"] is False and env["badge"] == "L2_VALIDATED", env.get("text")
+    assert len(submitted) == 1 and f"'{target}'" in submitted[0], submitted
+    assert written not in submitted[0] and _BAD not in submitted, submitted
+    assert env["sql_used"] == submitted[0]
+    text = str(env["text"])
+    assert f"I read '{written}' as {target}, the value stored in shipments.status." in text, text
+    assert env["rows"] == [{"n": 2}], env["rows"]
+    assert "n=2" in text, text
+    assert f"value_normalised:shipments.status:{written}->{target}" in env["assumptions"]

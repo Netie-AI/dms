@@ -540,8 +540,13 @@ def test_v_the_vq_door_is_not_rewritten(monkeypatch: pytest.MonkeyPatch, tmp_pat
 
     sql = "SELECT COUNT(*) AS n FROM shipments WHERE status = 'in transit'"
     asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[sql], door="vq")
+    # The registered statement is never rewritten, so it is not served as L0. Its wrong
+    # spelling falls through to the generative door (F-TBD-115 PR-b), which reads it as
+    # the stored value and says so; that is an L2 answer, not the verified query.
     assert asked.env["badge"] != "L0_CERTIFIED"
-    _refused(asked.env, column="status", listed=("IN_TRANSIT",))
+    stored = "SELECT COUNT(*) FROM shipments WHERE status = 'IN_TRANSIT'"
+    text = _served(asked.env, _one(asked.db, stored))
+    assert "I read 'in transit' as IN_TRANSIT" in text, text
 
 
 # -- the held Yes (demo Space) ------------------------------------------------------------------
