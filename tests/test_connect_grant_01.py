@@ -616,13 +616,23 @@ def test_connect_api_off_returns_404_and_leaves_grants_alone(
     settings_mod.get_settings.cache_clear()
 
 
-@pytest.mark.parametrize("raw", ["1", "true", "yes", "on", "TRUE", "On"])
+@pytest.mark.parametrize("raw", ["1"])
 def test_connect_api_flag_on_tokens(raw: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DMS_CONNECT_API", raw)
     from dms_api import settings as settings_mod
 
     settings_mod.get_settings.cache_clear()
     assert settings_mod.get_settings().dms_connect_api is True
+    settings_mod.get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("raw", ["true", "yes", "on", "TRUE", "On", " 1", "1 ", "1\n"])
+def test_connect_api_truthy_aliases_stay_off(raw: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DMS_CONNECT_API", raw)
+    from dms_api import settings as settings_mod
+
+    settings_mod.get_settings.cache_clear()
+    assert settings_mod.get_settings().dms_connect_api is False
     settings_mod.get_settings.cache_clear()
 
 

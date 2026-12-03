@@ -11,6 +11,8 @@ import os
 from collections.abc import Mapping
 from typing import Any
 
+from dms_core.env_flag import env_flag_on
+
 from cortex_client.compute import insights_timeout_s
 from cortex_client.insights import is_published_demo_key
 
@@ -23,16 +25,15 @@ _CALLER_SERVICE = "service"
 _CALLER_LOOPBACK = "loopback"
 _CALLER_UNKNOWN = "unknown"
 _SERVICE_KEY_PREFIX = "ov_"
-_ON = frozenset({"1", "true", "yes", "on"})
 
 
 def _flag_on(env: Mapping[str, str] | None, name: str) -> bool:
     src = os.environ if env is None else env
-    return str(src.get(name) or "").strip().lower() in _ON
+    return env_flag_on(name, source=src)
 
 
 def runtime_selfcheck_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """Off unless the flag is a true token."""
+    """Off unless the flag is the digit 1."""
     return _flag_on(env, RUNTIME_SELFCHECK_ENV)
 
 

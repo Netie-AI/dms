@@ -29,6 +29,7 @@ from contextvars import ContextVar
 from typing import Any
 
 import httpx
+from dms_core.env_flag import env_flag_on
 from dms_core.pii import NAME_MASK_KEY, fail_closed_mask_payload
 
 from cortex_client.ask_clock import (
@@ -125,7 +126,6 @@ CLOOP_B_ENV = "DMS_CLOOP_B"
 #: SCHEMA-RETRY-01. Off, a database error retries with the typed code only.
 SCHEMA_RETRY_ENV = "DMS_SCHEMA_RETRY"
 _REPAIR_LINE = "Fix only the identifier and kind named in repair_hint."
-_LANE_ON = frozenset({"1", "true", "yes", "on"})
 INSIGHTS_FAIL_UNARMED = "insights_unarmed"
 INSIGHTS_FAIL_REFUSED = "insights_refused"
 INSIGHTS_FAIL_UNAUTHORIZED = "insights_unauthorized"
@@ -201,12 +201,11 @@ def log_effective_insights_timeout(env: Mapping[str, str] | None = None) -> floa
 
 def _flag_on(env: Mapping[str, str] | None, name: str) -> bool:
     src = os.environ if env is None else env
-    raw = str(src.get(name) or "").strip().lower()
-    return raw in _LANE_ON
+    return env_flag_on(name, source=src)
 
 
 def ontology_ranked_lane_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """``DMS_LANE_ONTOLOGY_RANKED``: off unless set to a true token.
+    """``DMS_LANE_ONTOLOGY_RANKED``: off unless the digit 1.
 
     Off, a question that reached generate is not answered by the ontology
     ranked fallback. The cap ceiling is unchanged. With ``DMS_CLOOP_B`` also
@@ -216,7 +215,7 @@ def ontology_ranked_lane_enabled(env: Mapping[str, str] | None = None) -> bool:
 
 
 def gen01_rules_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """``DMS_GEN01_RULES``: off unless set to a true token.
+    """``DMS_GEN01_RULES``: off unless the digit 1.
 
     Off, an AI-call error is not compiled by the GEN-01 rule builder.
     The builder is slated for retirement. Turn it on only until the
@@ -226,7 +225,7 @@ def gen01_rules_enabled(env: Mapping[str, str] | None = None) -> bool:
 
 
 def schema_retry_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """``DMS_SCHEMA_RETRY``: off unless set to a true token.
+    """``DMS_SCHEMA_RETRY``: off unless the digit 1.
 
     Off, explain and execution failures retry with the typed code only.
     On, those failures climb repair hint, schema slice, then the escalate role.
@@ -235,7 +234,7 @@ def schema_retry_enabled(env: Mapping[str, str] | None = None) -> bool:
 
 
 def cloop_b_enabled(env: Mapping[str, str] | None = None) -> bool:
-    """``DMS_CLOOP_B``: off unless set to a true token.
+    """``DMS_CLOOP_B``: off unless the digit 1.
 
     Off, the extract SQL loop does not run and the ask follows the pre-loop
     path. On, model SQL runs on the extract when the ontology lane is off.
@@ -245,8 +244,7 @@ def cloop_b_enabled(env: Mapping[str, str] | None = None) -> bool:
 
 def stage_budget_enabled(env: Mapping[str, str] | None = None) -> bool:
     """True only when ``DMS_STAGE_BUDGET`` is the digit 1. Unset is off."""
-    src = os.environ if env is None else env
-    return str(src.get(STAGE_BUDGET_ENV) or "").strip() == "1"
+    return _flag_on(env, STAGE_BUDGET_ENV)
 
 
 def stage_budget_active() -> bool:
@@ -1348,7 +1346,7 @@ _TIE_WRITER_SUFFIX = (
 
 def tie_projection_enabled() -> bool:
     """True only when ``DMS_TIE_PROJECTION`` is the digit 1."""
-    return os.environ.get(TIE_PROJECTION_ENV, "0").strip() == "1"
+    return env_flag_on(TIE_PROJECTION_ENV)
 
 
 def askback_choices_enabled() -> bool:

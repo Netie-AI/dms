@@ -18,6 +18,7 @@ from typing import Any
 
 import duckdb
 from dms_core.ask import MODEL_LANES, NO_MODEL_LANES
+from dms_core.env_flag import env_flag_on
 
 from dms_executor.abstain import build_abstain
 from dms_executor.bronze import bronze_table_for_sheet
@@ -70,17 +71,14 @@ def _rules_off() -> bool:
 def bronze_sheet_lane_enabled() -> bool:
     """Hand-coded workbook lane. Off unless ``DMS_LANE_BRONZE_SHEET`` is set.
 
-    Only ``1``, ``true``, ``yes``, and ``on`` (any case) turn it on. Swap: a
+    Only the digit ``1`` turns it on. Swap: a
     host that still wants this lane sets the env. Default off, so the ask
     continues down the generative path. Read per call. ``DMS_RULES_OFF``
     turns the lane off even when the host flag is on.
     """
-    import os
-
     if _rules_off():
         return False
-    raw = os.environ.get("DMS_LANE_BRONZE_SHEET", "")
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return env_flag_on("DMS_LANE_BRONZE_SHEET")
 
 
 def bronze_lane_table(question: str) -> str | None:

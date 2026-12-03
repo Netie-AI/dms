@@ -75,6 +75,7 @@ from cortex_client.qualifiers import (
     unhonored_qualifier_reason,
 )
 from dms_core.ask_stream import note_rungs, note_stage
+from dms_core.env_flag import env_flag_on
 from dms_core.pii import mask_unknown_keys
 from sqlglot import exp
 
@@ -397,10 +398,7 @@ def served_attribution(payload: dict[str, Any] | None) -> str:
 def served_diag_enabled() -> bool:
     """Swap: a prove run turns on ``DMS_SERVED_ATTR_DIAG`` to see which side
     dropped ``served_*``; customer deploys never set it. Read per call."""
-    import os
-
-    raw = os.environ.get(SERVED_ATTR_DIAG_ENV, "0")
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return env_flag_on(SERVED_ATTR_DIAG_ENV)
 
 
 #: Origins of SQL DMS compiled itself (multi-grain where-paths, ranking slots).

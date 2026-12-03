@@ -10,10 +10,10 @@ not grant on its own: the body is the steward's table list.
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from cortex_client import compliance_gate
+from dms_core.control_plane.connect_grants import sql_source_bind_enabled
 from dms_core.control_plane.onto_data import ontology_data_store
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -23,14 +23,13 @@ from dms_api.gatekeeping import enforce
 from dms_api.wiring import grant_connected_tables
 
 FLAG = "DMS_SQL_SOURCE_BIND"
-_ON = frozenset({"1", "true", "yes", "on"})
 
 router = APIRouter(prefix="/v1/studio", tags=["studio"])
 
 
 def enabled() -> bool:
-    """``DMS_SQL_SOURCE_BIND`` on for 1/true/yes/on. Unset is off."""
-    return os.environ.get(FLAG, "0").strip().lower() in _ON
+    """``DMS_SQL_SOURCE_BIND`` on for the digit 1. Unset is off."""
+    return sql_source_bind_enabled()
 
 
 class SqlBindGrantIn(BaseModel):
