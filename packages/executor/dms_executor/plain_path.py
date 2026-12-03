@@ -42,6 +42,9 @@ FLAG = "DMS_PLAIN_PATH"
 PROMPT_VERSION_FILE = "VERSION"
 ROW_LIMIT = 200
 STATEMENT_TIMEOUT_S = 30.0
+#: A result cut at ROW_LIMIT is not served (PLAIN-ROW-CAP-01, #950). Same code
+#: as the big-schema floor's (BIG-SCHEMA-ROW-CAP-01, #940).
+RESULT_TRUNCATED = "result_truncated"
 MAX_TOOL_TURNS = 6
 SAMPLE_VALUES = 3
 SAMPLE_ROWS = 3
@@ -604,6 +607,15 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
             True,
             stop,
         )
+    if result["truncated"]:
+        # PLAIN-ROW-CAP-01 (#950, sibling of #940): a cut result is never
+        # served. The first ROW_LIMIT rows are not the whole answer, and a
+        # figure checked against them can still be wrong (an extreme or a
+        # count). Counts rows only; no question text is read.
+        state.sql_failures += 1
+        state.failed = RESULT_TRUNCATED
+        stop = state.sql_failures > 1
+        return json.dumps({"error": _truncated_feedback()}), True, stop
     state.sql = statement
     state.rows = rows
     state.rows_masked = masked
@@ -615,6 +627,14 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         "truncated": result["truncated"],
     }
     return json.dumps(payload, default=str), False, True
+
+
+def _truncated_feedback() -> str:
+    return (
+        f"{RESULT_TRUNCATED}: more than {ROW_LIMIT} rows came back, so the rows are not "
+        "the whole result and none of them is served. Write SQL whose result fits: "
+        f"aggregate further, or ORDER BY with LIMIT {ROW_LIMIT} or fewer."
+    )
 
 
 def _compose(state: _Loop, chat: Chat) -> float:
