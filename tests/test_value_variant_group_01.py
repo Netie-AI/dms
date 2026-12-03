@@ -309,3 +309,20 @@ def test_a_split_through_the_clause_one_walk_is_not_served(
 ) -> None:
     asked = _group_ask(monkeypatch, tmp_path, sql)
     _not_served(asked.env)
+
+
+def test_a_plain_count_does_not_open_the_lake(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """No GROUP BY and no COUNT(DISTINCT): nothing to check, so the lake is not opened."""
+    import dms_executor.value_variants as vv
+
+    db = tmp_path / "lake.duckdb"
+    duckdb.connect(str(db)).close()
+
+    def _no_open(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("a plain count opens no lake")
+
+    monkeypatch.setattr(vv, "connect_serving", _no_open)
+    assert vv.group_split_reason("SELECT COUNT(*) AS n FROM shipments", db) is None
+    assert vv.group_split_reason("SELECT COUNT(status) AS n FROM shipments", db) is None

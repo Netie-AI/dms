@@ -327,9 +327,10 @@ def group_split_reason(
         scopes = [s for r in roots for s in traverse_scope(r)]
     except Exception:  # noqa: BLE001 - the parse gates refuse SQL that does not parse
         return None
+    # Only a GROUP BY or a COUNT(DISTINCT) opens the lake: a plain COUNT(*) costs nothing.
     if not any(
         isinstance(s.expression, exp.Select)
-        and (s.expression.args.get("group") is not None or s.expression.find(exp.Count))
+        and (s.expression.args.get("group") is not None or _distinct_args(s.expression))
         for s in scopes
     ):
         return None
