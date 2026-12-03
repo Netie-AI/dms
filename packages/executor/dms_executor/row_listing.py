@@ -24,6 +24,21 @@ def row_line(row: Mapping[str, Any]) -> str:
     return "  - " + ", ".join(f"{k}={cell_text(v)}" for k, v in row.items())
 
 
+def served_reading_text(
+    label: str, rows: Sequence[Mapping[str, Any]], notes: Sequence[str] = ()
+) -> str:
+    """A served pick, Yes or held run: the reading's label, any notes, then the listing.
+
+    F-TBD-125 PICK-ANSWER-TEXT-01: these doors said only "The reading you picked ran."
+    and the figure was in ``values`` and ``rows`` alone. The listing goes through the one
+    writer, so E4 and E14 check the figure and the UI can make it a button.
+    """
+    head = " ".join(str(label or "").split())
+    if head and head[-1] not in ".?!":
+        head += "."
+    return " ".join(part for part in (head, *notes, found_rows_text(rows)) if part)
+
+
 def found_rows_text(
     rows: Sequence[Mapping[str, Any]], *, cap: int | None = LISTING_CAP
 ) -> str:

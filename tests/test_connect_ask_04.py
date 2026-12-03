@@ -31,6 +31,7 @@ from dms_core.ask import ExecutedTrace
 from dms_core.control_plane.onto_store import OntologyStore
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.manifest import ManifestMinter
+from dms_executor.row_listing import found_rows_text
 from dms_executor.space_ontology import set_ontology_store
 from test_onto_derive_01 import (
     DISTRICTS,
@@ -880,7 +881,7 @@ def test_demo_space_yes_is_the_parent_envelope(
         env = ry._executor(path).confirm_reconfirm(offered["reconfirm"]["token"], True)
         assert_envelope_valid(env)
         assert ran == [ry._JOIN]
-        assert env["text"] == LEGACY_TEXT and env["badge"] == "L2_VALIDATED"
+        assert found_rows_text(env["rows"]) in env["text"] and env["badge"] == "L2_VALIDATED"
         assert env["answer_id"] == "ans_reconfirm_yes" and env["rows"]
         assert env["provenance"] == "yes:definition:undeclared_join"
     finally:

@@ -2435,10 +2435,7 @@ class Executor:
         if picked.reading is not None:
             from dms_executor.pick_memory import record_pick
 
-            ran = self._run_specific_reading(
-                picked.reading,
-                answer_text="The reading you picked ran.",
-            )
+            ran = self._run_specific_reading(picked.reading)
             plan_id = str(picked.reading.get("plan_id") or "")
             if plan_id:
                 assumptions = list(ran.get("assumptions") or [])
@@ -2541,9 +2538,7 @@ class Executor:
             )
         return offered
 
-    def _run_specific_reading(
-        self, pending: dict[str, Any], *, answer_text: str | None = None
-    ) -> dict[str, Any]:
+    def _run_specific_reading(self, pending: dict[str, Any]) -> dict[str, Any]:
         """Yes, or a pick, runs the reading SQL. The asked question is what gets stored."""
         from datetime import UTC, datetime
 
@@ -2659,11 +2654,15 @@ class Executor:
             rows, err = run_readonly(sql, Path(warehouse))
         if err or rows is None:
             return abstain(err or "execute_failed")
+        from dms_executor.row_listing import served_reading_text
+
+        # F-TBD-125: the reading's label and its rows, through the one listing writer.
+        label = str(
+            pending.get("text") or pending.get("suggested_question") or question
+        )
         env = build_answer_envelope(
             answer_id="ans_askback_specific_yes",
-            text=" ".join(
-                [answer_text or "The confirmed reading ran.", *(r.line() for r in norm.reads)]
-            ),
+            text=served_reading_text(label, rows, [r.line() for r in norm.reads]),
             badge="L2_VALIDATED",
             abstained=False,
             rows=rows,
@@ -2970,6 +2969,7 @@ class Executor:
         from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
         from dms_executor.generative_ask import validate_compiled_sql
         from dms_executor.grant_struct import serve_gap
+        from dms_executor.row_listing import served_reading_text
         from dms_executor.sql_loop import run_readonly
 
         sql = str(pending.get("sql") or "").strip()
@@ -3053,7 +3053,7 @@ class Executor:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
             answer_id="ans_reconfirm_yes",
-            text=" ".join(["The confirmed query ran.", *(r.line() for r in norm.reads)]),
+            text=served_reading_text(question, rows, [r.line() for r in norm.reads]),
             badge="L2_VALIDATED",
             abstained=False,
             rows=rows,
