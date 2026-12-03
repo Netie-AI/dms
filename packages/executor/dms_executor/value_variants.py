@@ -418,12 +418,21 @@ def _sentence(con: Any, key: _Key) -> str:
     return head + body + " Merge the spellings, or keep them as stored? No figure was returned."
 
 
+#: Every refusal from a check that could not finish starts with this.
+_UNCHECKED_HEAD = f"{REASON_VALUE_SPLIT}:I could not check whether grouping"
+
+
 def _unchecked(key: _Key | None) -> str:
     where = f" by {key.relation}.{key.column}" if key is not None else ""
     return (
-        f"{REASON_VALUE_SPLIT}:I could not check whether grouping{where} splits one value "
+        f"{_UNCHECKED_HEAD}{where} splits one value "
         "across its stored spellings, so no figure was returned."
     )
+
+
+def split_unchecked(reason: str | None) -> bool:
+    """True when ``reason`` is a check that could not finish, not a split it saw."""
+    return str(reason or "").startswith(_UNCHECKED_HEAD)
 
 
 def group_split_reason(
