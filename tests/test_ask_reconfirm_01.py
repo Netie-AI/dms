@@ -562,7 +562,7 @@ def test_armed_gen01_validate_ungranted_is_a_direct_abstain(
     assert body["values"] == []
     assert body["sql_used"] is None
     assert body["text"] == customer_abstain_text("validate:ungranted")
-    assert "not executing" in body["text"]
+    assert "has not been granted to this Space" in body["text"]
     assert "reconfirm" not in body
     assert _PENDING == {}
     assert prompts == [], "the model wrote a question for a direct abstain"

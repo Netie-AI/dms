@@ -240,14 +240,18 @@ def _grant_retry_text(granted: list[str]) -> str:
 def _sentence(reason: str) -> str:
     from dms_core.ov_chat import CODE_BUSY, busy_text, retry_from_reason
 
+    from dms_executor.gen_path_refuse import UNGRANTED_TEXT, validate_sentence
+
     head = _head(reason)
     if head == CODE_BUSY:
         return busy_text(retry_from_reason(reason))
+    # VALIDATE-SENTENCE-01: a ``validate:`` code gets the same sentence as the
+    # generative lane. A grant miss names who grants the data, never the table.
+    named = validate_sentence(reason)
+    if named is not None:
+        return named
     if head in _GRANT_HEADS:
-        return (
-            "I can't answer this: the query reads a table this Space does "
-            "not grant. No figure was returned."
-        )
+        return UNGRANTED_TEXT
     if head in _READ_ONLY_HEADS:
         return (
             "I can't answer this: that statement is not a read-only query. No figure was returned."
