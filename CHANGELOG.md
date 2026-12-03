@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
+
+- **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
+- **Tests.** An unverified join does not run. A caller with no unmask grant does not see the raw email. The served badge is not `L2_VALIDATED`.
+
 ## 2026-12-03 - plain path abstains go through build_abstain
 
 - **What.** Ask-back, a figure that is not in the rows, and a plain-path failure now call `build_abstain`. The served package scan no longer sees an abstain built in `plain_path.py`.

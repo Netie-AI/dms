@@ -199,6 +199,7 @@ def test_tools_schema_cache_ontology_and_composition(
         session_id="a",
         chat=script,
         ontology_items=onto,
+        unmask_columns={"email", "full_name"},
     )
     second = run_plain(
         "who else",
@@ -234,8 +235,74 @@ def test_tools_schema_cache_ontology_and_composition(
     assert first["provenance"] == "ai"
     assert first["envelope"]["provenance"] == "ai"
     assert first["abstained"] is False
+    assert first["envelope"]["badge"] == "AI_SQL_RAN"
+    assert first["envelope"]["badge"] != "L2_VALIDATED"
     assert_envelope_valid(first["envelope"])
     assert second["provenance"] == "ai"
+
+
+def test_caller_without_unmask_keeps_the_mask(tmp_path: Path) -> None:
+    db = tmp_path / "t.sqlite"
+    _db(db)
+
+    def _step(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if not any(call["tools"] == ["return_answer"] for call in script.calls):
+            return _use("run_sql", {"sql": "select email, full_name, qty from people"}, "1")
+        return _answer(" ".join(_tokens(messages)) + " qty 2 and 5")
+
+    script = Script([_step])
+    result = run_plain(
+        "who is listed",
+        warehouse=db,
+        grantable={"people"},
+        dialect="sqlite",
+        space_id="s",
+        chat=script,
+    )
+    text = str(result["text"])
+    assert "ada@example.com" not in text
+    assert "bea@example.com" not in text
+    assert "Ada Lovelace" not in text
+    assert "DMSMASK_" in text
+    assert result["envelope"]["badge"] == "AI_SQL_RAN"
+    assert {row["qty"] for row in result["rows"]} == {2, 5}
+    assert all("@" not in str(row["email"]) for row in result["rows"])
+    assert all(str(row["email"]).startswith("DMSMASK_") for row in result["rows"])
+    assert_envelope_valid(result["envelope"])
+
+
+def test_unverified_join_does_not_run(tmp_path: Path) -> None:
+    db = tmp_path / "t.sqlite"
+    _db(db)
+    con = sqlite3.connect(db)
+    con.execute("create table orders (buyer text, qty integer)")
+    con.execute("insert into orders values ('ada@example.com', 1)")
+    con.commit()
+    con.close()
+    sql = (
+        "select people.qty from people join orders on people.email = orders.buyer"
+    )
+    calls = {"n": 0}
+
+    def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return _use("run_sql", {"sql": sql}, "1")
+        return _answer("qty 2")
+
+    result = run_plain(
+        "joined qty",
+        warehouse=db,
+        grantable={"people", "orders"},
+        dialect="sqlite",
+        space_id="s",
+        chat=Script([_step]),
+    )
+    assumptions = " ".join(str(item) for item in result["envelope"].get("assumptions") or [])
+    assert result["envelope"]["plain_executes"] == 0
+    assert result["abstained"] is True
+    assert result["rows"] == []
+    assert "unverified_join" in assumptions
 
 
 def test_unmask_does_not_swap_tokens() -> None:

@@ -14,11 +14,14 @@ The model writes the SQL and the answer. This module is the harness:
   tools list_tables, describe_table, sample_rows, run_sql
   at most 6 tool turns, and a repeated call stops
   execute only a read-only SELECT on granted tables, with a statement
-  timeout and a row limit; nothing else vetoes
+  timeout and a row limit
+  a join that is not a verified link does not run (rule 16)
   one retry after a database error or an empty result; the same SQL stops
-  ask back only when the question needs a table that is not granted
-  one composition call on the masked rows, then unmask for the user
+  ask back when the question needs a table that is not granted
+  one composition call on the masked rows
+  the served text and rows stay masked unless unmask_columns names the column
   every number in the answer has to appear in the rows
+  the badge is AI_SQL_RAN: the SQL ran, and Cortex L2 did not
 
 Provenance of a plain-path envelope is ``ai``. No provider and no model id
 are named here. No per-run dollar cap.
@@ -28,9 +31,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +48,7 @@ SAMPLE_ROWS = 3
 ONTOLOGY_CAP = 24
 CELL_WIDTH = 60
 ROLE = "sql"
+PLAIN_BADGE = "AI_SQL_RAN"
 
 _MISSING = object()
 _LOCK = threading.Lock()
@@ -116,6 +121,7 @@ def take_plain(
     chat: Chat | None = None,
     ledger_append: Callable[[dict[str, Any]], Any] | None = None,
     ontology_items: Sequence[Mapping[str, Any]] | None = None,
+    unmask_columns: Collection[str] | None = None,
 ) -> dict[str, Any] | None:
     """The ask envelope when the flag is on. ``None`` when it is off.
 
@@ -135,6 +141,7 @@ def take_plain(
         chat=chat,
         ledger_append=ledger_append,
         ontology_items=ontology_items,
+        unmask_columns=unmask_columns,
     )
     env = result.get("envelope")
     return env if isinstance(env, dict) else None
@@ -152,6 +159,7 @@ def run_plain(
     chat: Chat | None = None,
     ledger_append: Callable[[dict[str, Any]], Any] | None = None,
     ontology_items: Sequence[Mapping[str, Any]] | None = None,
+    unmask_columns: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Run the plain path. The return always carries ``envelope`` and ``provenance``."""
     started = time.perf_counter()
@@ -199,6 +207,8 @@ def run_plain(
         mapped=mapped,
         grants=grants,
         messages=messages,
+        space_id=space_id,
+        unmask_columns=_column_grant(unmask_columns),
     )
     cost = 0.0
     try:
@@ -303,6 +313,8 @@ def _build_map(
 
     db = Db(path, dialect)
     masker = Masker()
+    token_columns: dict[str, set[str]] = {}
+    masker.token_columns = token_columns  # type: ignore[attr-defined]
     try:
         names = [table for table in db.tables() if _is_granted(table, grantable)]
         ungranted = [table for table in db.tables() if not _is_granted(table, grantable)]
@@ -354,6 +366,7 @@ def _build_map(
         "masker": masker,
         "path": path,
         "dialect": db.dialect,
+        "token_columns": token_columns,
     }
 
 
@@ -433,11 +446,15 @@ class _Loop:
         mapped: dict[str, Any],
         grants: set[str],
         messages: list[dict[str, Any]],
+        space_id: str | None,
+        unmask_columns: set[str],
     ) -> None:
         self.question = question
         self.mapped = mapped
         self.grants = grants
         self.messages = messages
+        self.space_id = space_id
+        self.unmask_columns = unmask_columns
         self.rows: list[dict[str, Any]] | None = None
         self.rows_masked: list[dict[str, Any]] | None = None
         self.sql: str | None = None
@@ -449,6 +466,10 @@ class _Loop:
         self.explanation = ""
         self.chart_hint = ""
         self.caveats = ""
+        self.answer_src = ""
+        self.explanation_src = ""
+        self.chart_src = ""
+        self.caveats_src = ""
         self.served_model = ""
         self.served_provider = ""
         self.tool_turns = 0
@@ -547,7 +568,7 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
-    why, cited = _check(statement, state.mapped["dialect"], state.grants)
+    why, cited = _check(state, statement)
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
         _note_ungranted(state, table)
@@ -642,10 +663,14 @@ def _compose(state: _Loop, chat: Chat) -> float:
 def _apply_answer(state: _Loop, reply: Mapping[str, Any]) -> None:
     fields = _answer_fields(reply)
     masker = state.mapped["masker"]
-    state.answer = masker.unmask(fields["direct_answer"])
-    state.explanation = masker.unmask(fields["explanation"])
-    state.chart_hint = masker.unmask(fields["chart_hint"])
-    state.caveats = masker.unmask(fields["caveats"])
+    state.answer_src = fields["direct_answer"]
+    state.explanation_src = fields["explanation"]
+    state.chart_src = fields["chart_hint"]
+    state.caveats_src = fields["caveats"]
+    state.answer = masker.unmask(state.answer_src)
+    state.explanation = masker.unmask(state.explanation_src)
+    state.chart_hint = masker.unmask(state.chart_src)
+    state.caveats = masker.unmask(state.caveats_src)
 
 
 def _answer_ok(state: _Loop) -> bool:
@@ -663,14 +688,82 @@ def _answer_ok(state: _Loop) -> bool:
 
 
 # ---------------------------------------------------------------- execute
-def _check(sql: str, dialect: str, grantable: set[str]) -> tuple[str | None, list[str]]:
+def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
     from dms_executor.ai_floor_direct import check_sql
 
-    why = check_sql(sql, dialect, grantable)
+    why = check_sql(sql, state.mapped["dialect"], state.grants)
     cited: list[str] = []
     if why and why.startswith("ungranted"):
         cited = [why.split(":", 1)[-1].strip()]
-    return why, cited
+        return why, cited
+    if why:
+        return why, cited
+    join = _join_reason(
+        sql,
+        space_id=state.space_id,
+        columns_of=_columns_of(state.mapped),
+        warehouse=state.mapped["path"],
+        grantable=state.grants,
+    )
+    if join:
+        return join, []
+    return None, []
+
+
+def _join_reason(
+    sql: str,
+    *,
+    space_id: str | None,
+    columns_of: Mapping[str, set[str]],
+    warehouse: Path,
+    grantable: set[str],
+) -> str | None:
+    """Rule 16. No Space id is the bench path and is not a Space join.
+
+    A Space with no stored ontology has no verified link, so two tables refuse.
+    A stored ontology is measured with ``check_sql_against_space``, which calls
+    ``unverified_join_reason``. A check that cannot finish refuses.
+    """
+    if not space_id:
+        return None
+    from dms_executor.space_ontology import (
+        Ontology,
+        check_sql_against_space,
+        load_space_ontology,
+        unverified_join_reason,
+    )
+
+    try:
+        onto = load_space_ontology(space_id)
+    except Exception:  # noqa: BLE001 - an unread ontology proves no link
+        return "unverified_join:check_unavailable"
+    if onto is None:
+        return unverified_join_reason(sql, Ontology(), [], columns_of=columns_of)
+    return check_sql_against_space(sql, onto, warehouse, sorted(grantable))
+
+
+def _columns_of(mapped: Mapping[str, Any]) -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    tables = mapped.get("tables")
+    if not isinstance(tables, Mapping):
+        return out
+    for info in tables.values():
+        if not isinstance(info, Mapping):
+            continue
+        columns = info.get("columns")
+        if not isinstance(columns, list):
+            columns = []
+        names = {
+            str(col.get("name") or "").lower()
+            for col in columns
+            if isinstance(col, Mapping) and str(col.get("name") or "").strip()
+        }
+        label = str(info.get("name") or "").lower()
+        if not label:
+            continue
+        out[label] = names
+        out[label.split(".")[-1]] = names
+    return out
 
 
 def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -977,9 +1070,10 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         return _stamp(env, state)
     if state.rows:
-        text = _joined_answer(state).strip()
-        if not text or state.failed in {"figure_not_in_rows", "mask_token_leak"}:
+        checked = _joined_answer(state).strip()
+        if not checked or state.failed in {"figure_not_in_rows", "mask_token_leak"}:
             text = "I can't state a figure that is not in the query result."
+            rows = _served_rows(state)
             env = build_abstain(
                 reason=state.failed or "figure_not_in_rows",
                 question=state.question,
@@ -988,28 +1082,31 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 answer_id=mint_id("ans"),
                 text=text,
                 sql_used=state.sql,
-                rows=state.rows,
+                rows=rows,
                 space_id=space_id,
                 session_id=session_id,
                 ask_mode="live",
             )
-            return _stamp(_restore(env, text=text, rows=state.rows, served=False), state)
+            return _stamp(_restore(env, text=text, rows=rows, served=False), state)
+        text = _served_text(state).strip()
+        rows = _served_rows(state)
         env = build_answer_envelope(
             answer_id=mint_id("ans"),
             text=text,
-            badge="L2_VALIDATED",
+            badge=PLAIN_BADGE,
             abstained=False,
             sql_used=state.sql,
-            rows=state.rows,
+            rows=rows,
             space_id=space_id,
             session_id=session_id,
             question=state.question,
             ask_mode="live",
             route="sql",
         )
-        if state.chart_hint and state.chart_hint.casefold() != "none":
-            env["chart_hint"] = state.chart_hint
-        return _stamp(_restore(env, text=text, rows=state.rows, served=True), state)
+        hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
+        if hint and hint.casefold() != "none":
+            env["chart_hint"] = hint
+        return _stamp(_restore(env, text=text, rows=rows, served=True), state)
     reason = state.failed or "no_sql"
     return _stamp(
         _abstain_env(
@@ -1061,17 +1158,16 @@ def _abstain_env(
 def _restore(
     env: dict[str, Any], *, text: str, rows: list[dict[str, Any]], served: bool
 ) -> dict[str, Any]:
-    """Put the authorised user's values back after the envelope masker.
+    """Write the served text and rows after the envelope masker.
 
-    The builder masks personal values before it returns. The model already
-    saw tokens. The person who is allowed to see the rows gets the real ones.
-    A served answer keeps the checked badge the builder may have dropped
-    while the text still held mask tokens.
+    ``text`` and ``rows`` already follow the caller's column grant. A served
+    answer keeps ``AI_SQL_RAN`` if the builder dropped it while the text held
+    mask tokens. Cortex L2 did not run, so the badge is not ``L2_VALIDATED``.
     """
     env["text"] = text
     env["rows"] = [dict(row) for row in rows]
     if served:
-        env["badge"] = "L2_VALIDATED"
+        env["badge"] = PLAIN_BADGE
         env["abstained"] = False
     receipt = env.get("audit_receipt")
     if isinstance(receipt, dict):
@@ -1223,7 +1319,63 @@ def _mask_cell(masker: Any, table: str, column: str, value: Any) -> Any:
         kind = "unknown"
     if not kind:
         return value
-    return masker.token(kind, value)
+    token = masker.token(kind, value)
+    owners = getattr(masker, "token_columns", None)
+    if isinstance(owners, dict):
+        owners.setdefault(token, set()).add(str(column).casefold())
+    return token
+
+
+def _column_grant(names: Collection[str] | None) -> set[str]:
+    if not names:
+        return set()
+    return {str(name).strip().casefold() for name in names if str(name).strip()}
+
+
+def _unmask_granted(masker: Any, text: str, allowed: set[str]) -> str:
+    """Restore tokens whose every source column is in the caller's grant."""
+    if not isinstance(text, str) or "DMSMASK_" not in text or not allowed:
+        return text
+    raw_by = getattr(masker, "_raw_by_token", None)
+    owners = getattr(masker, "token_columns", None)
+    if not isinstance(raw_by, dict) or not isinstance(owners, dict):
+        return text
+    keep = [
+        token
+        for token, cols in owners.items()
+        if isinstance(cols, set) and cols and cols <= allowed and token in raw_by
+    ]
+    if not keep:
+        return text
+    ordered = sorted(keep, key=len, reverse=True)
+    pattern = re.compile("|".join(re.escape(token) for token in ordered))
+    return pattern.sub(lambda match: str(raw_by[match.group(0)]), text)
+
+
+def _served_text(state: _Loop) -> str:
+    parts = []
+    for part in (state.answer_src, state.explanation_src, state.caveats_src):
+        text = (part or "").strip()
+        if text and text.casefold() != "none":
+            parts.append(text)
+    return _unmask_granted(state.mapped["masker"], "\n\n".join(parts), state.unmask_columns)
+
+
+def _served_rows(state: _Loop) -> list[dict[str, Any]]:
+    raw_rows = state.rows or []
+    masked_rows = state.rows_masked or []
+    allowed = state.unmask_columns
+    served: list[dict[str, Any]] = []
+    for index, row in enumerate(raw_rows):
+        cover = masked_rows[index] if index < len(masked_rows) else {}
+        one: dict[str, Any] = {}
+        for key, value in row.items():
+            if str(key).casefold() in allowed:
+                one[key] = value
+            else:
+                one[key] = cover.get(key, value)
+        served.append(one)
+    return served
 
 
 def _mask_row(masker: Any, row: Mapping[str, Any]) -> dict[str, Any]:

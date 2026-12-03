@@ -85,6 +85,11 @@ const LAYER_COPY: Record<BadgeKind, { headline: string; detail: string }> = {
     detail:
       "The query passed validation but the result is out of line with history. Verify against the sources before acting on it.",
   },
+  AI_SQL_RAN: {
+    headline: "The model wrote this SQL. It ran. It was not checked.",
+    detail:
+      "This is the plain path. The query ran on granted tables and the figures are in the rows. Cortex did not validate it, so read the rows before acting on it.",
+  },
   ABSTAIN: {
     headline: "No answer, on purpose.",
     detail:
