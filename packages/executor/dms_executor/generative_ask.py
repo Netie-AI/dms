@@ -79,7 +79,7 @@ from dms_core.pii import mask_unknown_keys
 from sqlglot import exp
 
 from dms_executor.abstain import build_abstain
-from dms_executor.demo_ask import _is_predictive, normalize_ask_question
+from dms_executor.demo_ask import _PREDICTIVE, _is_predictive, column_words, normalize_ask_question
 from dms_executor.demo_pack import is_uncertified_paraphrase
 from dms_executor.demo_warehouse import (
     DEMO_TABLES,
@@ -3628,6 +3628,38 @@ def _hand_compile_to_ai(
     )
 
 
+def _granted_column_words(lake: Path | None, grantable: set[str] | None) -> frozenset[str]:
+    """FORECAST-WORD-COLUMN-01: word parts of the asker's granted column names.
+
+    Catalog names only, on the read-only serving cursor. ``grantable`` None is
+    every table in the file (the caller's own scope); an empty grant is none.
+    Any read failure is no words, which keeps the forecast rule as it was.
+    """
+    if lake is None or not Path(lake).is_file() or grantable == set():
+        return frozenset()
+    granted = None if grantable is None else {str(t).lower() for t in grantable}
+    try:
+        con = connect_serving(Path(lake))
+    except Exception:  # noqa: BLE001 - no catalog means no exemption
+        return frozenset()
+    try:
+        rows = con.execute(
+            "SELECT table_schema, table_name, column_name FROM information_schema.columns"
+        ).fetchall()
+    except Exception:  # noqa: BLE001
+        return frozenset()
+    finally:
+        con.close()
+    names = [
+        str(column)
+        for schema, table, column in rows
+        if granted is None
+        or str(table).lower() in granted
+        or f"{schema}.{table}".lower() in granted
+    ]
+    return column_words(names)
+
+
 #: ASK-ENGINE-LAKE-01. Default off; only the exact digit ``1`` turns it on.
 ASK_ENGINE_LAKE_ENV = "DMS_ASK_ENGINE_LAKE"
 
@@ -3777,7 +3809,12 @@ def _maybe_generative_ask_impl(
         held_phrase = _phrase_hold()
         if held_phrase is not None:
             return held_phrase
-        if _is_predictive(q):
+        words: frozenset[str] = frozenset()
+        if _PREDICTIVE.search(q):
+            # A forecast word that is only the asker's own column word decides nothing.
+            seen = Path(warehouse) if warehouse is not None else ask_lake_default()
+            words = _granted_column_words(seen, grantable)
+        if _is_predictive(q, columns=words):
             return _abstain(
                 q, "predictive: history is not a forecast",
                 space_id=space_id, session_id=session_id,

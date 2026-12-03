@@ -151,11 +151,39 @@ def rules_off_envelope(question: str, *, space_id: str | None) -> dict[str, Any]
     return env
 
 
-def _is_predictive(question: str) -> bool:
+#: FORECAST-WORD-COLUMN-01: stems that are also common column words
+#: (``expected_arrival``, ``estimated_cost``). Such a word decides nothing when
+#: the asker's own columns use the same word. Every other hit still decides.
+_SOFT_PREDICTIVE = re.compile(r"^(?:expect|estimat|project)", re.I)
+_WORD = re.compile(r"[a-z]+")
+
+
+def column_words(columns: Any) -> frozenset[str]:
+    """Lower-case word parts of column names: ``expected_arrival`` -> expected, arrival."""
+    words: set[str] = set()
+    for name in columns or ():
+        words.update(_WORD.findall(str(name or "").lower()))
+    return frozenset(words)
+
+
+def _soft_hit_is_a_column(hit: str, words: frozenset[str]) -> bool:
+    """The same word, not the same stem: ``projected`` is not excused by ``project_id``."""
+    return _SOFT_PREDICTIVE.match(hit) is not None and hit.lower() in words
+
+
+def _is_predictive(question: str, *, columns: frozenset[str] = frozenset()) -> bool:
+    """A forecast word decides, unless it is only a word of the asker's columns.
+
+    ``columns`` is ``column_words`` of the granted tables. Empty keeps the old
+    rule: any hit decides.
+    """
     verdict = __import__("dms_executor.ask_intent", fromlist=["x"]).model_forward(question)
     if verdict is not None or _rules_off():  # model verdict, or rules off: no regex
         return bool(verdict)
-    return bool(_PREDICTIVE.search(question or ""))
+    hits = [m.group(0) for m in _PREDICTIVE.finditer(question or "")]
+    if not hits:
+        return False
+    return not all(_soft_hit_is_a_column(hit, columns) for hit in hits)
 
 
 def _scale_factor(question: str) -> float | None:
