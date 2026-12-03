@@ -276,7 +276,10 @@ FIXED_BY: dict[str, str] = {
 # D-038 (flag spellings, F-TBD-120) are held too: the guard asks back, so the wrong figure
 # is not served; F-TBD-120 may later turn that ask-back into a served answer.
 VARIANT_SPLIT_HOLDS: tuple[str, ...] = ("D-027", "D-031", "D-035", "D-038")
-VARIANT_GROUP_HOLDS: tuple[str, ...] = ()  # F-TBD-117
+# VALUE-VARIANT-GROUP-01 (F-TBD-117): a GROUP BY or COUNT(DISTINCT) that merging stored
+# spellings changes is refused as value_split. These XPASSed strict. D-065 needed both
+# F-TBD-118 (the pack door runs the clause-1 family) and this.
+VARIANT_GROUP_HOLDS: tuple[str, ...] = ("D-053", "D-054", "D-058", "D-065")  # F-TBD-117
 PACK_DOOR_HOLDS: tuple[str, ...] = ("D-062", "D-063", "D-064")  # F-TBD-118 (#900)
 FLAG_SPELLING_HOLDS: tuple[str, ...] = ()  # F-TBD-120
 
