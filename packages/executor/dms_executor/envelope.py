@@ -520,15 +520,14 @@ _PER_GROUP_ASK = re.compile(
     r"|\bbreakdown\b"
     r"|\bgroup(?:ed)?\s+by\b"
     r"|\brank\s+[a-z_]+"
-    r"|\bby\s+[a-z_][a-z0-9_]*",
+    # E10-NAMED-AGENT-01: "sites managed by Siti Nurhaliza" names who, not a
+    # grouping. A ``by`` after an -ed / -en verb and before a capitalised name is
+    # skipped; "shipped by carrier" stays a group.
+    r"|\bby(?!(?<=ed\sby)\s+(?-i:[A-Z][a-z]))(?!(?<=en\sby)\s+(?-i:[A-Z][a-z]))"
+    r"\s+[a-z_][a-z0-9_]*",
     re.I,
 )
 _GROUP_BY = re.compile(r"\bgroup\s+by\b", re.I)
-
-
-#: E10-NAMED-AGENT-01: "sites managed by Siti Nurhaliza" names who, not a grouping.
-#: A passive verb, then ``by``, then a capitalised name. "shipped by carrier" stays a group.
-_NAMED_AGENT_BY = re.compile(r"\b[a-z]+(?:ed|en)\s+by\s+[A-Z][a-z]")
 
 
 def _requests_multiple_rows(question: str | None) -> bool:
@@ -540,13 +539,8 @@ def _requests_multiple_rows(question: str | None) -> bool:
                 return True
         except ValueError:
             pass
-    # Where each passive "by <Name>" starts, to skip that one ``by`` hit only.
-    agent_by = {a.start() + a.group(0).index(" by ") + 1 for a in _NAMED_AGENT_BY.finditer(q)}
-    for hit in _PER_GROUP_ASK.finditer(q):
-        if hit.group(0).lower().startswith("by") and hit.start() in agent_by:
-            continue
-        return True
-    return False
+    return bool(_PER_GROUP_ASK.search(q))
+
 
 
 #: E10-PIVOT-01: a conditional aggregate, one per asked group, side by side.
