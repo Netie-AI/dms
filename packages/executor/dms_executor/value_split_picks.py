@@ -11,15 +11,18 @@ from the shared registry (``pick_kinds``), in the ruling's words:
   by listing spellings, so no withheld spelling is named in ``sql_used``. The statement
   carries the class size as a constant (``N > 0``): a spelling added later changes the
   kept SQL, so a remembered pick is not replayed over a class it never saw (V11).
+  The only literal ``sql_used`` carries is the one the writer wrote, as on any answer.
 * **Only this spelling.** The statement as written, with a line that says so.
 
 Either serves ``L2_VALIDATED`` with a line, never L0 or L1.
 
 When a card is not offered: a personal column (no card, no value shown), more than one
 split class or column in the statement (the sentence would not name what the pick folds),
-or a condition the rewrite cannot reach (``CASE col WHEN 'x'``). On a flag column (every
-stored value casts to BOOLEAN) only "only this spelling" is offered until F-TBD-120: the
-key of ``N`` is not the key of ``No``, ``false`` or ``0``.
+a condition the rewrite cannot reach (``CASE col WHEN 'x'``), or a statement that also
+groups, distinct-counts or lists by a column with split spellings (F-TBD-117's check,
+``value_variants``): widening the filter would serve those spellings as separate rows.
+On a flag column (every stored value casts to BOOLEAN) only "only this spelling" is
+offered until F-TBD-120: the key of ``N`` is not the key of ``No``, ``false`` or ``0``.
 
 The pick settles only the filter-split sentence the card showed (``settles``): the group
 split of F-TBD-117 has its own family and its own kinds (``value_variants``).
@@ -248,6 +251,16 @@ def _reason(sql: str, warehouse: Path, grantable: Iterable[str] | None, dialect:
     return f"{misses[0].reason_head}:{misses[0].sentence()}", plan
 
 
+def _splits_a_group(sql: str, warehouse: Path, dialect: str | None) -> bool:
+    """F-TBD-117's group check on ``sql``: True when merging stored spellings changes a
+    GROUP BY, COUNT(DISTINCT) or DISTINCT listing of it, or the check cannot finish.
+    Read through ``_check``, so it offers no group card of its own."""
+    from dms_executor.value_variants import _check
+
+    reason, _split, _offered = _check(sql, warehouse, None, dialect)
+    return reason is not None
+
+
 def _family(plan: _Plan) -> str | None:
     """The family a card may be offered in, or None for no card."""
     if plan.personal or not plan.single or not plan.reachable:
@@ -268,7 +281,7 @@ def offer_split(
     try:
         plan = _plan(sql, Path(warehouse), grantable, dialect)
         family = _family(plan) if plan is not None else None
-        if family is None:
+        if family is None or _splits_a_group(sql, Path(warehouse), dialect):
             return
         from dms_executor import pick_kinds
 
@@ -353,7 +366,11 @@ def all_spellings(sql: str, warehouse: Path, dialect: str | None = None) -> Any:
             f"{verb} all {len(cls.spelled)} spellings of {_value_label(split, cls)} in "
             f"{split.relation}.{split.column}: {_spellings(split, cls)}."
         )
-    return Rewritten("; ".join(r.sql(dialect=SERVING_DIALECT) for r in plan.roots), " ".join(lines))
+    widened = "; ".join(r.sql(dialect=SERVING_DIALECT) for r in plan.roots)
+    # The widened filter must not let a split spelling through as its own row.
+    if _splits_a_group(widened, Path(warehouse), dialect):
+        return None
+    return Rewritten(widened, " ".join(lines))
 
 
 def only_this_spelling(sql: str, warehouse: Path, dialect: str | None = None) -> Any:
@@ -361,7 +378,9 @@ def only_this_spelling(sql: str, warehouse: Path, dialect: str | None = None) ->
     from dms_executor.pick_kinds import Rewritten
 
     plan = _plan(sql, Path(warehouse), None, dialect)
-    if plan is None or not plan.splits:
+    if plan is None:
+        return None  # a lake that cannot be read says nothing about its spellings
+    if not plan.splits:
         return Rewritten(sql, NOTHING_SPLIT_LINE)
     lines: list[str] = []
     seen: set[tuple[str, str, str]] = set()

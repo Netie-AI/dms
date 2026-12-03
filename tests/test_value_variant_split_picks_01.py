@@ -38,6 +38,9 @@ _SUM = "SELECT SUM(quantity_kg) AS n FROM shipments WHERE carrier = 'DHL MY'"
 _NOT_DELIVERED = "SELECT COUNT(*) AS n FROM shipments WHERE status <> 'DELIVERED'"
 _FLAG = "SELECT COUNT(*) AS n FROM shipments WHERE resolved = 'N'"
 _ELEMENT = "SELECT COUNT(*) AS n FROM shipments WHERE element = 'Co'"
+_GROUPED = (
+    "SELECT carrier, COUNT(*) AS n FROM shipments WHERE carrier = 'DHL MY' GROUP BY carrier"
+)
 _QUESTION = "How many shipments does DHL MY carry?"
 
 
@@ -173,7 +176,8 @@ def test_p2_all_spellings_counts_the_whole_class_at_l2_with_its_line(
 
 def test_p3_all_spellings_of_a_sum(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     env, db, _ = _picked(monkeypatch, tmp_path, _SUM, vsp.ALL_LABEL)
-    _served_l2(env)
+    text = _served_l2(env)
+    assert "Counted all 3 spellings of 'DHL MY' in shipments.carrier: " in text, text
     whole = _SUM.replace("carrier = 'DHL MY'", "UPPER(TRIM(carrier)) = 'DHL MY'")
     assert env["rows"] == [{"n": _one(db, whole)}], env["rows"]
     assert env["rows"] != [{"n": _one(db, _SUM)}]
@@ -253,9 +257,13 @@ def test_p8_a_flag_column_offers_only_the_exact_spelling(
 
     asked = _ask(monkeypatch, tmp_path, asked=_QUESTION, planted=[_FLAG], before=pick)
     _shown, env = got
-    _served_l2(env)
+    text = _served_l2(env)
     assert env["rows"] == [{"n": _one(asked.db, _FLAG)}], env["rows"]
     assert env["sql_used"] == _FLAG
+    assert (
+        "Counted only the exact spelling 'N' in shipments.resolved; "
+        "1 other spelling was not counted." in text
+    ), text
 
 
 # -- P9: a personal column gets no card and names no value -------------------------------
@@ -352,6 +360,7 @@ def test_p12_a_remembered_all_pick_is_replayed_until_a_spelling_joins(
         _lake(client, db)
         got.append(_pick(client, _card(_asked(client)), vsp.ALL_LABEL))
         again = _asked(client)
+        assert_envelope_valid(again)
         assert "pick_memory:remembered" in again["assumptions"], again["assumptions"]
         got.append(again)
         con = duckdb.connect(str(db))
@@ -366,8 +375,9 @@ def test_p12_a_remembered_all_pick_is_replayed_until_a_spelling_joins(
 
     asked = _ask(monkeypatch, tmp_path, asked=_QUESTION, planted=[_EXACT], before=steps)
     first, replayed = got
-    _served_l2(replayed)
+    text = _served_l2(replayed)
     assert replayed["rows"] == first["rows"]
+    assert str(replayed["rows"][0]["n"]) in text, text
     # The class now has a fourth spelling the pick never saw: it asks again.
     _card(asked.env)
     assert "pick_memory:remembered" not in asked.env["assumptions"]
@@ -385,6 +395,35 @@ def test_p13_an_only_pick_is_never_replayed(
     asked = _ask(monkeypatch, tmp_path, asked=_QUESTION, planted=[_EXACT], before=steps)
     _card(asked.env)
     assert "pick_memory:remembered" not in asked.env["assumptions"]
+
+
+# -- P14: a filter split that also groups by a split column gets no card ---------------
+
+
+def test_p14_a_grouped_split_filter_gets_no_card(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Widening ``carrier = 'DHL MY'`` under ``GROUP BY carrier`` would serve each stored
+    spelling as its own row (F-TBD-117's split): no card, and no figure."""
+    asked = _ask(monkeypatch, tmp_path, asked=_QUESTION, planted=[_GROUPED], before=_lake)
+    _no_card(asked.env)
+    assert "DHL MY" not in json_rows(asked.env)
+
+
+def json_rows(env: dict[str, Any]) -> str:
+    return json.dumps(env.get("rows") or [], default=str)
+
+
+def test_p14b_the_all_spellings_rewrite_refuses_a_grouped_split(tmp_path: Path) -> None:
+    db = _lake_file(tmp_path)
+    assert vsp.all_spellings(_GROUPED, db) is None
+    assert vsp.all_spellings(_EXACT, db) is not None
+
+
+def test_p15_only_this_spelling_refuses_when_the_lake_cannot_be_read(tmp_path: Path) -> None:
+    """A probe that cannot run says nothing about spellings: no pick, never the partial
+    count under the line that nothing is split."""
+    assert vsp.only_this_spelling(_EXACT, tmp_path / "missing.duckdb") is None
 
 
 # -- the registry and the excuses -----------------------------------------------------------
