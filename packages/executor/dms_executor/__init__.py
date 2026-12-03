@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Callable
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
@@ -321,6 +322,8 @@ from dms_executor.stated_values import (
     normalise_filter_values,
     reset_ask_values,
 )
+from dms_executor.tag_check import TagCheck
+from dms_executor.tag_check import refusal_text as tag_refusal_text
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
 from dms_executor.verified_queries import (
@@ -1120,6 +1123,9 @@ class Executor:
 
         parse_token = bind_ask_parse()
         values_tokens = bind_ask_values()
+        from dms_executor.pick_kinds import clear_offer
+
+        clear_offer()  # F-TBD-117: no pick offer outlives the ask that made it
         try:
             from dms_executor.ai_first import ai_first_enabled, begin_example_turn
             from dms_executor.arbiter import arbiter_enabled
@@ -2242,6 +2248,148 @@ class Executor:
         self._store_turn(session_id, space_id, env)
         return env
 
+    def _pick_card(
+        self,
+        env: dict[str, Any],
+        *,
+        question: str,
+        space_id: str | None,
+        session_id: str | None,
+    ) -> dict[str, Any] | None:
+        """F-TBD-117: an abstain a registered pick family can settle becomes its card.
+
+        The refusing check offered the statement as written (``pick_kinds.offer``); the
+        card keeps it server side, hashed, with one button per kind. A Space that
+        remembers a pick of this question runs that kind again at L2. None: no card.
+        """
+        from dms_executor import pick_kinds
+
+        if not isinstance(env, dict) or env.get("abstained") is not True:
+            pick_kinds.clear_offer()
+            return None
+        if isinstance(env.get("clarify"), dict):
+            pick_kinds.clear_offer()
+            return None
+        stamps = env.get("assumptions")
+        reasons = [env.get("abstain_reason"), env.get("reason"),
+                   *(stamps if isinstance(stamps, list) else [])]
+        held = pick_kinds.take_offer(str(r) for r in reasons if isinstance(r, str))
+        if held is None:
+            return None
+        lake = self._ask_lake()
+        if lake is None or not _same_file(held.warehouse, lake):
+            return None
+        # F-TBD-123b: a pick reads and runs on the ask's file. Unless that is the file
+        # the engine runs on, the card would offer a choice about other data.
+        engine = self._engine_lake()
+        if engine is None or not _same_file(lake, engine):
+            return None
+        kinds = pick_kinds.kinds_for(held.family)
+        if not kinds:
+            return None
+        grants = sorted(str(t) for t in self.grantable_tables(space_id=space_id))
+
+        def reading(kind: Any, text: str) -> dict[str, Any]:
+            return {
+                "sql": held.sql,
+                "text": text,
+                "question": question,
+                "space_id": space_id,
+                "session_id": session_id,
+                "warehouse": str(lake),
+                "grantable": grants,
+                "pick_kind": kind.kind,
+                "pick_reason": held.reason,
+            }
+
+        remembered = self._remembered_pick(kinds, held, question, space_id, reading)
+        if remembered is not None:
+            return remembered
+        from dms_core.ids import mint_id
+
+        from dms_executor.clarify import save_sql_readings
+        from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
+
+        clarify_id = mint_id("clr")
+        buttons = [
+            {
+                "id": f"p{i}",
+                "text": kind.label,
+                "sql": held.sql,
+                "pick_kind": kind.kind,
+                "pick_reason": held.reason,
+            }
+            for i, kind in enumerate(kinds, start=1)
+        ]
+        save_sql_readings(
+            clarify_id,
+            question=question,
+            readings=buttons,
+            space_id=space_id,
+            session_id=session_id,
+            warehouse=str(lake),
+        )
+        out = attach_clarify_block(
+            dict(env),
+            question=question,
+            readings=[{"id": b["id"], "text": b["text"]} for b in buttons],
+            clarify_id=clarify_id,
+        )
+        out["assumptions"] = [*(stamps if isinstance(stamps, list) else []),
+                              f"pick_card:{held.family}"]
+        assert_envelope_valid(out)
+        return out
+
+    def _remembered_pick(
+        self,
+        kinds: list[Any],
+        held: Any,
+        question: str,
+        space_id: str | None,
+        reading: Callable[[Any, str], dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """The kind this Space picked for this question before, run again, or None.
+
+        LEARN-PICKS-01 keeps a pick as the SQL that ran; a kind matches when its rewrite
+        of this statement is that SQL. Served at L2 like the pick, never higher. A kind
+        whose rewrite leaves the statement as written ("as stored") is never replayed:
+        any earlier pick of that same SQL would match it, chosen or not.
+        """
+        from dms_executor.pick_memory import pick_memory_enabled
+
+        if not pick_memory_enabled() or not isinstance(space_id, str) or not space_id.strip():
+            return None
+        from dms_executor.skills_quarantine import item_content_hash
+        from dms_executor.verified_queries import pick_rows
+
+        try:
+            picks = pick_rows(question, space_id=space_id, warehouse=held.warehouse)
+        except Exception:  # noqa: BLE001 - an unreadable memory asks again
+            return None
+        written = item_content_hash(held.sql)
+        replayable: dict[str, Any] = {}
+        for kind in kinds:
+            done = kind.rewrite(held.sql, held.warehouse, held.dialect)
+            if done is not None and item_content_hash(done.sql) != written:
+                replayable[item_content_hash(done.sql)] = kind
+        # The latest kept choice wins: a later "as stored" pick (the statement as
+        # written) stops an earlier merge from being replayed.
+        latest = sorted(picks, key=lambda row: str(row.get("created_at") or ""), reverse=True)
+        for row in latest:
+            hashed = item_content_hash(str(row.get("sql") or ""))
+            if hashed == written:
+                return None
+            if hashed not in replayable:
+                continue
+            kind = replayable[hashed]
+            ran = self._run_specific_reading(reading(kind, question))
+            if ran.get("abstained") is True:
+                break  # the remembered pick no longer serves: the card asks again
+            ran["assumptions"] = [*ran.get("assumptions", []), "pick_memory:remembered"]
+            ran["pick_memory"] = "remembered"
+            return ran
+        return None
+
     def offer_reconfirm(
         self,
         env: dict[str, Any],
@@ -2254,6 +2402,11 @@ class Executor:
         cortex: Any = None,
     ) -> dict[str, Any]:
         """Attach a reconfirm offer when this envelope is not a checked answer."""
+        # F-TBD-117: a refusal the customer can settle is a pick card, not a reconfirm.
+        picked = self._pick_card(env, question=question, space_id=space_id,
+                                 session_id=session_id)
+        if picked is not None:
+            return picked
         from dms_executor.reconfirm import (
             apply_reconfirm,
             complete_with_model,
@@ -2336,6 +2489,20 @@ class Executor:
             return self._demo_turn_ontology(space_id) if is_demo_space(space_id) else None
         except Exception:  # noqa: BLE001 - doubt binds nothing
             return None
+
+    def non_personal_tag_check(self, table: str, column: str) -> Any:
+        """ONTO-CONFIRM-UX-01: may a steward tag ``table.column`` ``non_personal``?
+
+        Samples every file a door can list this column's values from: the file the
+        generative ask reads (``_ask_lake``) and the file Cortex runs certified SQL on
+        (``_engine_lake``, which the contract and VQ doors read). On a two-file deploy a
+        clean seed proves nothing about the engine file, so either file classed personal
+        refuses. An engine file DMS cannot name is unchecked, so it refuses too.
+        Returns a ``tag_check.TagCheck``; doubt refuses.
+        """
+        from dms_executor.tag_check import check_non_personal_tag_on
+
+        return check_non_personal_tag_on([self._ask_lake(), self._engine_lake()], table, column)
 
     def _demo_turn_ontology(self, space_id: str | None) -> Any:
         """The demo ontology a demo Space's ask compiles from, over the lake it probes.
@@ -2620,6 +2787,14 @@ class Executor:
             return abstain("reading_missing")
         if lake_changed:
             return abstain("reading_lake_changed")
+        # F-TBD-117: a registered pick kind settles its own refusal and runs its rewrite,
+        # after the statement as written has passed every gate below.
+        from dms_executor import pick_kinds
+
+        kind_name = str(pending.get("pick_kind") or "")
+        kind = pick_kinds.kind_of(kind_name) if kind_name else None
+        if kind_name and kind is None:
+            return abstain("pick_kind_unknown")
         from dms_executor.generative_ask import stored_select_join_reason
 
         lake = warehouse if isinstance(warehouse, Path) else None
@@ -2662,34 +2837,69 @@ class Executor:
         # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a picked reading whose filter
         # matches no row is not served as a 0. Probed on the file it runs on.
         missing = norm.refusal
+        if (
+            missing
+            and kind is not None
+            and warehouse is not None
+            # The refusal the card showed, word for word: a spelling or a column that
+            # appeared since the card was shown is a refusal the customer never saw.
+            and missing == str(pending.get("pick_reason") or "")
+            and kind.excuses(missing, sql, Path(warehouse), grantable, self.dialect)
+        ):
+            missing = None
         if missing:
             return abstain(missing)
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")
+        notes = [r.line() for r in norm.reads]
+        stamps = ["yes:reconfirm", *(r.assumption() for r in norm.reads)]
+        run_sql = sql
+        if kind is not None:
+            done = kind.rewrite(sql, Path(warehouse), self.dialect)
+            if done is None:
+                return abstain("pick_rewrite_failed")
+            if done.sql != sql:
+                # The rewrite is checked again as the statement that will run.
+                from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
+
+                try:
+                    reject_hostile_chat_sql(done.sql)
+                except SecurityEvent:
+                    return abstain("pick_rewrite_rejected")
+                again = validate_compiled_sql(
+                    done.sql, grantable=grantable, warehouse=warehouse, dialect=self.dialect
+                )
+                if again:
+                    return abstain(f"pick_rewrite_rejected:{again}")
+            run_sql = done.sql
+            notes.append(done.line)
+            stamps.append(f"pick:{kind.kind}")
         from dms_core.harness_sec import enabled as harness_enabled
 
         if harness_enabled():
             rows, err = run_readonly(
-                sql, Path(warehouse), grants=grantable, prompt=question
+                run_sql, Path(warehouse), grants=grantable, prompt=question
             )
         else:
-            rows, err = run_readonly(sql, Path(warehouse))
+            rows, err = run_readonly(run_sql, Path(warehouse))
         if err or rows is None:
             return abstain(err or "execute_failed")
         from dms_executor.row_listing import served_reading_text
 
         # F-TBD-125: the reading's label and its rows, through the one listing writer.
+        # A pick kind's button is not a reading: the answer is labelled by the question.
         label = str(
-            pending.get("text") or pending.get("suggested_question") or question
+            (question if kind is not None else "")
+            or pending.get("text") or pending.get("suggested_question") or question
         )
         env = build_answer_envelope(
             answer_id="ans_askback_specific_yes",
-            text=served_reading_text(label, rows, [r.line() for r in norm.reads]),
+            text=served_reading_text(label, rows, notes),
             badge="L2_VALIDATED",
             abstained=False,
             rows=rows,
-            sql_used=sql,
-            assumptions=["yes:reconfirm", *(r.assumption() for r in norm.reads)],
+            sql_used=run_sql,
+            assumptions=stamps,
             as_of=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             space_id=space_id,
             session_id=session_id,
@@ -2700,6 +2910,9 @@ class Executor:
         assert_envelope_valid(env)
         env["reconfirm_accepted"] = True
         env["provenance"] = "yes:reconfirm"
+        if kind is not None:
+            # A pick is the customer's reading, never a checked statement to replay.
+            return env
         route = env.get("served_route")
         maybe_save_checked_sql(
             question=question,
@@ -3601,6 +3814,8 @@ __all__ = [
     "sync_bronze_to_serving",
     "tables_read_by_sql",
     "tables_read_checked_by_sql",
+    "TagCheck",
+    "tag_refusal_text",
     "demote_insight",
     "insight_proof_enabled",
     "prove_for_space",

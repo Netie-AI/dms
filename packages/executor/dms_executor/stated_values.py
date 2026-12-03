@@ -940,37 +940,66 @@ def _granted(schema: str, name: str, grantable: Iterable[str] | None) -> bool:
     return name.lower() in granted or f"{schema}.{name}".lower() in granted
 
 
-def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str, ...], int]:
-    """(values the sentence may show, count withheld). Doubt shows nothing.
-
-    The column must not be a personal one by name or by values (``classify_column`` and
-    the name patterns), and each value must pass the mask unchanged.
-    """
+def column_classed_personal(relation: str, column: str, values: list[str]) -> bool:
+    """The column is a personal one by name or by values (``classify_column`` and the
+    seven name patterns). Doubt: True."""
     try:
         from dms_core import pii
         from dms_core.pii import classify_column
 
+        if classify_column(column, list(values), table=relation) is not None:
+            return True
+        return any(
+            pat.search(column)
+            for pat in (
+                pii._DOB_COL,
+                pii._EMAIL_COL,
+                pii._NRIC_COL,
+                pii._PHONE_COL,
+                pii._ACCOUNT_COL,
+                pii._ADDRESS_COL,
+                pii._NAME_COL,
+            )
+        )
+    except Exception:  # noqa: BLE001 - doubt: personal
+        return True
+
+
+def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str, ...], int]:
+    """(values the sentence may show, count withheld). Doubt shows nothing.
+
+    The column must not be a personal one by name or by values
+    (``column_classed_personal``). VALUE-LIST-CLEAR-01 (F-TBD-124b): the column then
+    decides first. On a column the ask Space's ontology tags ``non_personal`` (with a
+    source and a field: a steward's clear) a value is withheld only for a hard PII kind
+    (``pii._kind_from_one_value``: email, NRIC, phone, account, ...) or when
+    ``_sendable`` fails; the person-name probe flags places and people alike, so it does
+    not decide there. On any other column each value must pass the mask unchanged.
+
+    A metric-skip name alone (``status``, ``region``, ``*_code``) is not enough here.
+    This sentence is also the writer model's repair hint, and a name says nothing about
+    what the column stores: ``region`` holding ``Lim Wei Ming`` keeps the mask.
+    """
+    if column_classed_personal(relation, column, values):
+        return (), len(values)
+    try:
+        from dms_core.pii import _kind_from_one_value
+
         from dms_executor.schema_context import _mask_would_flag
         from dms_executor.value_match import _sendable
 
-        if classify_column(column, list(values), table=relation) is not None:
-            return (), len(values)
-        for pat in (
-            pii._DOB_COL,
-            pii._EMAIL_COL,
-            pii._NRIC_COL,
-            pii._PHONE_COL,
-            pii._ACCOUNT_COL,
-            pii._ADDRESS_COL,
-            pii._NAME_COL,
-        ):
-            if pat.search(column):
-                return (), len(values)
-        shown = tuple(
-            v
-            for v in values
-            if not _mask_would_flag(v, variants=True) and _sendable(relation, column, v)
-        )
+        if _tagged(relation, column):
+            shown = tuple(
+                v
+                for v in values
+                if _kind_from_one_value(v) is None and _sendable(relation, column, v)
+            )
+        else:
+            shown = tuple(
+                v
+                for v in values
+                if not _mask_would_flag(v, variants=True) and _sendable(relation, column, v)
+            )
     except Exception:  # noqa: BLE001 - doubt: show nothing
         return (), len(values)
     return shown, len(values) - len(shown)
@@ -1466,14 +1495,73 @@ def missing_filter_value_reason(
             "exist in the data, so no figure was returned."
         )
     if not misses:
-        return None
-    return f"{misses[0].reason_head}:{misses[0].sentence()}"
+        # F-TBD-117: spellings that split a GROUP BY or COUNT(DISTINCT) result.
+        from dms_executor.value_variants import group_split_reason
+
+        return group_split_reason(sql, warehouse, grantable=grantable, dialect=dialect)
+    reason = f"{misses[0].reason_head}:{misses[0].sentence()}"
+    if len(misses) == 1 and misses[0].kind == "split":
+        _offer_filter_split(sql, reason, warehouse, grantable, dialect)
+    return reason
+
+
+def _offer_filter_split(
+    sql: str,
+    reason: str,
+    warehouse: Path | None,
+    grantable: Iterable[str] | None,
+    dialect: str | None,
+) -> None:
+    """F-TBD-116 picks: a filter split the customer can settle is offered (``pick_kinds``)."""
+    from dms_executor.value_split_picks import offer_split
+
+    offer_split(sql, reason, warehouse, grantable, dialect)
 
 
 _MISS_COLUMN = re.compile(
     r"^The (?:filter|exclusion) on (?P<rel>.+?)\.(?P<col>[^.]+?) "
     r"(?:matches no row|removes no row|selects only|removes only)"
 )
+#: ``FilterMiss._listing`` when every stored value of the column was withheld.
+_WITHHELD = re.compile(r" Its \d+ stored values are not shown here\.")
+#: VALUE-LIST-CLEAR-01 (F-TBD-124a): rows a value-list reading returns, the listing cap.
+VALUE_LIST_LIMIT = _VALUES_SHOWN
+
+
+def withheld_listing(reason: str) -> tuple[str, str] | None:
+    """VALUE-LIST-CLEAR-01 (F-TBD-124a): (relation, column) of a ``value_not_found``
+    refusal whose sentence withheld every stored value of its column, else None.
+
+    Read from the reason this module wrote (its head and its own listing sentence),
+    never from question text.
+    """
+    head, _, body = str(reason or "").strip().partition(":")
+    if head != REASON_VALUE_NOT_FOUND:
+        return None
+    named = _MISS_COLUMN.match(body.strip())
+    # Exactly one withheld sentence and no listing: a column whose own name carries
+    # the phrase cannot stand in for the one that missed.
+    if named is None or len(_WITHHELD.findall(body)) != 1 or " Stored values of " in body:
+        return None
+    return named.group("rel"), named.group("col")
+
+
+def value_list_reading(relation: str, column: str) -> dict[str, str]:
+    """The reading that lists a column's stored values to the asker, as answer rows.
+
+    Its rows reach the asker only, through the pick door's gates; the writer model
+    never sees them.
+    """
+    rel = ".".join(quote_ident(part) for part in relation.split("."))
+    col = quote_ident(column)
+    return {
+        "text": f"Show the stored values of {relation}.{column}",
+        "sql": (
+            f"SELECT DISTINCT {col} FROM {rel} WHERE {col} IS NOT NULL "
+            f"ORDER BY 1 LIMIT {VALUE_LIST_LIMIT}"
+        ),
+    }
+
 
 
 def repair_protected_sql(sql: str, reason: str, dialect: str | None = None) -> str:
@@ -1617,6 +1705,14 @@ def _echo(written: str) -> str | None:
         return None if _mask_would_flag(written, variants=True) else written
     except Exception:  # noqa: BLE001 - doubt: echo nothing
         return None
+
+
+def _tagged(relation: str, column: str) -> bool:
+    """The ask Space's ontology tags this column ``non_personal`` with source and field."""
+    try:
+        return (relation.lower(), column.lower()) in _ASK_TAGS.get()
+    except Exception:  # noqa: BLE001 - doubt: not tagged
+        return False
 
 
 def _cleared(relation: str, column: str) -> bool:
@@ -1782,8 +1878,14 @@ def normalise_filter_values(
         )
     roots, misses = scanned
     if not misses:
-        return Normalised(sql)
+        # F-TBD-117: no filter to read; a group the spellings split still refuses.
+        from dms_executor.value_variants import group_split_reason
+
+        split = group_split_reason(sql, warehouse, grantable=grantable, dialect=dialect)
+        return Normalised(sql, refusal=split) if split else Normalised(sql)
     first = f"{misses[0].miss.reason_head}:{misses[0].miss.sentence()}"
+    if len(misses) == 1 and misses[0].miss.kind == "split":
+        _offer_filter_split(sql, first, warehouse, grantable, dialect)
     if warehouse is None:
         return Normalised(sql, refusal=first)
     try:

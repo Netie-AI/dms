@@ -237,6 +237,7 @@ def _carded(
         for item in _probe(turn, [item for item in items if item.get("sql")])
         if int(item.get("row_count") or 0) > 0
     ]
+    runnable += _value_lists(turn, env)
     out = dict(env)
     block = out.pop("reconfirm", None)
     assumptions = list(out.get("assumptions") or [])
@@ -293,6 +294,41 @@ def _carded(
         _drop_token(block)
         return out
     return env
+
+
+def _value_lists(turn: Any, env: dict[str, Any]) -> list[dict[str, Any]]:
+    """VALUE-LIST-CLEAR-01 (F-TBD-124a): a ``value_not_found`` refusal that withheld every
+    stored value of its column offers one reading that lists them.
+
+    Keyed to the structured code and its withheld count, never to question text. The
+    reading is probed like any other (grant, validation, read-only run) and its rows
+    reach the asker only, through the pick door. A column the classifier marks personal
+    by name, or by the values the probe read, gets no reading.
+    """
+    from dms_executor.askback_specific import _probe
+    from dms_executor.reconfirm import _refusal_codes
+    from dms_executor.stated_values import (
+        column_classed_personal,
+        value_list_reading,
+        withheld_listing,
+    )
+
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for code in _refusal_codes(env):
+        named = withheld_listing(code)
+        if named is None or named in seen:
+            continue
+        seen.add(named)
+        relation, column = named
+        if column_classed_personal(relation, column, []):
+            continue
+        for item in _probe(turn, [value_list_reading(relation, column)]):
+            rows = item.get("rows") or []
+            values = [str(v) for row in rows for v in row.values() if v is not None]
+            if values and not column_classed_personal(relation, column, values):
+                out.append(item)
+    return out
 
 
 def _hint(env: dict[str, Any]) -> str:

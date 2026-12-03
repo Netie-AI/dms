@@ -211,19 +211,16 @@ def test_p3_d064_total_spend_abstains_and_states_no_figure(
     assert dirty["D-064"]["mechanical"]["verdict"] != "WRONG"
 
 
-# --- P4: the group-by split is F-TBD-117's, not this door's ---------------------------
+# --- P4: the group-by split is F-TBD-117's, carried by this door's hook ----------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="F-TBD-117 (dms#894): D-065's GROUP BY category splits RAW and 'Raw ' under L1. "
-    "No clause-1 member detects a grouping split yet; this hook carries it once 117 lands.",
-)
 def test_p4_d065_split_group_by_is_never_served_at_l1(
     dirty: dict[str, dict[str, Any]],
 ) -> None:
+    """On main before F-TBD-117: L1 with RAW 5816 and a fifth group 'Raw ' 150."""
     env = _env(dirty["D-065"])
     assert env.get("badge") != L1, env.get("text")
+    _named_abstain(env, "value_split", "inventory.category", absent=("5816",))
     assert dirty["D-065"]["mechanical"]["verdict"] != "WRONG"
 
 

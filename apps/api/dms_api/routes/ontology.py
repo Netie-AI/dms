@@ -16,11 +16,12 @@ import os
 from typing import Any
 
 from cortex_client import compliance_gate
-from dms_core.control_plane.onto_data import _public_item, ontology_data_store
+from dms_core.control_plane.onto_data import _public_item, ontology_data_store, tag_payload
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from dms_api.auth_sso import bound_tenant_id
-from dms_api.deps import AskAuditDep, CortexDep, SettingsDep
+from dms_api.deps import AskAuditDep, AskServiceDep, CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.wiring import read_live_ontology
 
@@ -291,6 +292,88 @@ def revoke_ontology_item(
     row = ontology_data_store().revoke(item_id, actor=settings.dms_actor_user_id)
     if row is None:
         raise HTTPException(status_code=404, detail="ontology_item_not_found")
+    return _public_item(row)
+
+
+class NonPersonalTagBody(BaseModel):
+    space_id: str = Field(min_length=1, max_length=200)
+    table: str = Field(min_length=1, max_length=200)
+    column: str = Field(min_length=1, max_length=200)
+    #: The steward's evidence. Defaults: the steward, and the column itself.
+    source: str | None = Field(default=None, max_length=200)
+    field: str | None = Field(default=None, max_length=200)
+
+
+@router.post("/data/tags/non-personal")
+def tag_non_personal(
+    body: NonPersonalTagBody,
+    settings: SettingsDep,
+    cortex: CortexDep,
+    svc: AskServiceDep,
+) -> dict[str, Any]:
+    """ONTO-CONFIRM-UX-01: a steward marks one column as not personal.
+
+    The tag lets the F-TBD-124 refusal list that column's stored values. Amendment
+    2026-12-03g: first the column's sample (the 40 values the listing reads) goes
+    through ``column_classed_personal``. True refuses the tag with 409, naming the
+    column and the kind found, never a value, and nothing is stored. An unreadable
+    column is refused too. ``DMS_ONTO_REVIEW_UI`` off is 404.
+    """
+    if os.environ.get("DMS_ONTO_REVIEW_UI", "").strip() != "1":
+        raise HTTPException(status_code=404, detail="onto_review_off")
+    _require_steward(settings)
+    space = body.space_id.strip()
+    table = body.table.strip()
+    column = body.column.strip()
+    if not (space and table and column):
+        raise HTTPException(status_code=400, detail="space_table_column_required")
+    decision = compliance_gate(
+        action="ontology.tag_non_personal",
+        actor=settings.dms_actor_user_id,
+        metadata={
+            "task_id": "ontology.tag_non_personal",
+            "space_id": space,
+            "column": f"{table}.{column}",
+        },
+        client=cortex,
+    )
+    enforce(decision)
+    checker = getattr(svc, "non_personal_tag_check", None)
+    if not callable(checker):
+        raise HTTPException(status_code=503, detail="tag_check_unavailable")
+    from dms_api.wiring import tag_refusal_text
+
+    try:
+        check = checker(table, column)
+    except Exception:  # noqa: BLE001 - an unchecked tag is refused
+        check = None
+    if check is None or not getattr(check, "ok", False):
+        code = getattr(check, "code", "unreadable")
+        kind = getattr(check, "kind", None) if code == "personal" else None
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "tag_refused_personal" if code == "personal" else "tag_unchecked",
+                "column": f"{table}.{column}",
+                "kind": kind,
+                "message": tag_refusal_text(table, column, check),
+            },
+        )
+    try:
+        payload = tag_payload(
+            table,
+            column,
+            source=(body.source or "").strip() or "steward",
+            field=(body.field or "").strip() or column,
+        )
+    except ValueError:
+        raise HTTPException(status_code=400, detail="space_table_column_required") from None
+    row = ontology_data_store().store_tag(
+        payload,
+        actor=settings.dms_actor_user_id,
+        space_id=space,
+        tenant_id=bound_tenant_id(settings.dms_tenant_id),
+    )
     return _public_item(row)
 
 

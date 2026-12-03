@@ -235,7 +235,7 @@ DMS_HARNESS_SEC=1
 DMS_CONNECT_AUTH=1     # required on any host reachable from outside; DMS_HARNESS_SEC=1 implies it
 DMS_INSIGHTS_TIMEOUT_S=60
 CORS_ORIGINS=https://studio.example.com     # your Studio DNS name
-# DMS_TENANT_ID is added in step 7 below
+# DMS_TENANT_ID is added in step 7 below; CORTEX_WAREHOUSE_DB and DMS_ASK_ENGINE_LAKE=1 in "Serving file" at the end of this page
 # DMS_ACTOR_USER_ID is added just below: the steward
 ```
 
@@ -276,7 +276,7 @@ sudo /opt/netie/dms/deploy/systemd/render.sh /opt/netie 'netie'
 sudo grep -n '[<>]' /etc/netie/*.env /opt/netie/bin/*.sh    # must print nothing
 ```
 
-- `bin/start-dms.sh`: sources `db.env` and `dms.env`, builds `DATABASE_URL`, reads the DMS-to-Cortex key from `/etc/netie/dms_cortex_api_key` when it exists, runs the steward check, runs `run_migrations` (`alembic upgrade head`, idempotent), then serves on `127.0.0.1:8090`. DMS mints its own OpenVault service bearer the first time it needs one (`POST /keys/services` from loopback, `packages/executor/dms_executor/manifest.py:272-291`) and writes it, mode 600, to `DMS_OV_SERVICE_TOKEN_FILE`.
+- `bin/start-dms.sh`: sources `db.env` and `dms.env`, builds `DATABASE_URL`, reads the DMS-to-Cortex key from `/etc/netie/dms_cortex_api_key` when it exists, runs the steward check, runs the engine-lake check (`scripts/ops/preflight_engine_lake.py`, see "Serving file" at the end of this page), runs `run_migrations` (`alembic upgrade head`, idempotent), then serves on `127.0.0.1:8090`. DMS mints its own OpenVault service bearer the first time it needs one (`POST /keys/services` from loopback, `packages/executor/dms_executor/manifest.py:272-291`) and writes it, mode 600, to `DMS_OV_SERVICE_TOKEN_FILE`.
 - **Build identity.** `/health` reports the running commit as `build.sha` (40 hex, `unknown`, or `unknown:invalid`), with `build.source` (`env`, `git` or `none`) and `build.dirty` (tracked files differ from that commit; `null` when it cannot be known). It is resolved once when the API starts, never per request. On this install it is automatic: `/opt/netie/dms` is a git checkout owned by `netie`, so DMS runs `git rev-parse HEAD` there at start. Restart `netie-dms` after a `git pull`, or `/health` keeps naming the commit it started on. An install with no `.git` (an image or a tarball) sets `DMS_BUILD_SHA` to the full 40-hex commit (the output of `git rev-parse HEAD` where it was built) in its environment instead; it wins over git, and a value that is not 40 hex is reported as `unknown:invalid`.
 - `bin/start-cortex.sh`: sources `/etc/netie/cortex.env`, serves on `127.0.0.1:8010`.
 - `bin/start-openvault.sh`: serves the custody API on `127.0.0.1:5000` with the route policy at `/etc/netie/route_policy.json` (from OpenVault `config/route_policy.claude.json`, edited per customer).
@@ -530,3 +530,23 @@ Air-gapped is a procedure, not a product (`deploy/presets/airgap.yaml` does not 
 - That DuckDB reads no extension-directory environment variable (the home-directory path is documented instead).
 - Everything under "Customer cloud and air-gapped".
 - The backup job and the database restore steps.
+
+## Serving file (engine lake, F-TBD-123a)
+
+DMS and Cortex must name one serving DuckDB file. Cortex executes every answer's SQL on the file its own process reads as `DMS_WAREHOUSE_DB`; DMS rechecks answers on the file `CORTEX_WAREHOUSE_DB` names, and syncs uploaded (bronze) tables into it after each ingest. `bin/start-dms.sh` runs `scripts/ops/preflight_engine_lake.py` after sourcing `dms.env` and refuses to start, by name, unless:
+
+- `dms.env` sets `CORTEX_WAREHOUSE_DB` to an absolute path of an existing file (`engine_lake_not_named`, `engine_lake_relative`, `engine_lake_missing`);
+- `dms.env` sets `DMS_ASK_ENGINE_LAKE=1`, the digit only (`engine_lake_flag_off`);
+- `cortex.env` sets `DMS_WAREHOUSE_DB` to a literal path that resolves to the same file (`cortex_lake_not_named`, `cortex_lake_not_literal`, `engine_lake_mismatch`).
+
+Both units may write under `/var/lib/netie` (`ReadWritePaths` in `deploy/systemd/`). Create the file once, as `netie`, after step 5 and before step 7 (first start):
+
+```bash
+sudo -u netie install -d -m 750 /var/lib/netie/warehouse
+sudo -u netie /opt/netie/dms/.venv/bin/python -c "import duckdb; duckdb.connect('/var/lib/netie/warehouse/serving.duckdb').close()"
+printf 'DMS_WAREHOUSE_DB=%s\n' /var/lib/netie/warehouse/serving.duckdb | sudo tee -a /etc/netie/cortex.env >/dev/null
+printf '%s\n' 'CORTEX_WAREHOUSE_DB=/var/lib/netie/warehouse/serving.duckdb' 'DMS_ASK_ENGINE_LAKE=1' | sudo tee -a /etc/netie/dms.env >/dev/null
+sudo -u netie bash -c 'set -a; . /etc/netie/dms.env; set +a; /opt/netie/dms/.venv/bin/python /opt/netie/dms/scripts/ops/preflight_engine_lake.py --cortex-env /etc/netie/cortex.env'    # must print: preflight_engine_lake: ok
+```
+
+The check is the operator's claim checked at start, not Cortex reporting its own file (F-TBD-123 part c, parked). The compose files and `scripts/windows/Start-DMSStack.ps1` do not run this check (dms#904).
