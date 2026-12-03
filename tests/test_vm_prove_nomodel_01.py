@@ -133,12 +133,6 @@ def test_each_dms_health_box_fails_by_name(
     assert any(needle in line for line in found), found
 
 
-def test_without_an_expected_sha_any_40_hex_commit_passes(stack: tuple[Stack, str]) -> None:
-    state, url = stack
-    state.health["build"] = {"sha": "c" * 40, "dirty": False}
-    assert _checks(url, expect=None)["dms_health"] == []
-
-
 @pytest.mark.parametrize(
     "answer",
     [
@@ -205,6 +199,19 @@ def test_main_no_model_writes_its_own_file_and_needs_no_pack(
     assert not (tmp_path / "vm_prove.json").exists()  # never mistaken for a full prove
     report = json.loads((tmp_path / "vm_prove.no_model.json").read_text(encoding="utf-8"))
     assert report["ok"] is True and report["mode"] == "no_model"
+    assert report["expected_dms_sha"] == SHA
+
+
+@pytest.mark.parametrize("sha", [None, "", "unknown", "abc123", "g" * 40])
+def test_main_no_model_refuses_without_a_deployed_sha(tmp_path: Path, sha: str | None) -> None:
+    """``build.sha`` must be the commit deployed, so ``ok`` never means "any commit"."""
+    argv = ["--out", str(tmp_path / "out"), "--no-model"]
+    if sha is not None:
+        argv += ["--expect-sha", sha]
+    with pytest.raises(SystemExit) as exc:
+        vp.main(argv)
+    assert exc.value.code == 2
+    assert not (tmp_path / "out").exists()  # refused before anything ran or was written
 
 
 def test_main_no_model_exits_1_on_a_failed_box(
@@ -217,7 +224,7 @@ def test_main_no_model_exits_1_on_a_failed_box(
     rc = vp.main(
         [
             "--out", str(tmp_path), "--no-model", "--dms-url", url, "--cortex-url", url,
-            "--openvault-url", url,
+            "--openvault-url", url, "--expect-sha", SHA,
         ]
     )  # fmt: skip
     assert rc == 1

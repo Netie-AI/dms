@@ -217,7 +217,8 @@ def check_dms_health(status: int | None, body: Any, expect_sha: str | None = Non
     fails: list[str] = []
     if body.get("status") != "ok":
         fails.append(f"dms health: status {body.get('status')!r}, not 'ok'")
-    build = body.get("build") if isinstance(body.get("build"), Mapping) else {}
+    raw_build = body.get("build")
+    build: Mapping[str, Any] = raw_build if isinstance(raw_build, Mapping) else {}
     sha = str(build.get("sha") or "")
     if not _SHA40.fullmatch(sha):
         fails.append("dms health: build.sha is not a 40-hex commit")
@@ -260,6 +261,7 @@ def build_no_model_report(
     scale: Mapping[int, Mapping[str, float]] | None,
     listeners: Sequence[Mapping[str, Any]] | None,
     allowed_ports: Sequence[int] = (),
+    expect_sha: str | None = None,
 ) -> dict[str, Any]:
     """The no-model JSON. ``ok`` covers these boxes only; the model packs are not run."""
     fails: list[str] = []
@@ -276,6 +278,7 @@ def build_no_model_report(
     return {
         "schema": SCHEMA,
         "mode": "no_model",
+        "expected_dms_sha": expect_sha,
         "ok": not fails,
         "ok_covers": "no-model boxes only; this is not a full VM prove",
         "failures": fails,
@@ -483,9 +486,13 @@ def main(argv: list[str] | None = None) -> int:
         help="a TCP port allowed off loopback besides nginx (recorded in the report)",
     )
     args = parser.parse_args(argv)
+    if args.no_model and not _SHA40.fullmatch((args.expect_sha or "").strip().lower()):
+        # The acceptance box is "build.sha is the commit you deployed", not "any commit".
+        parser.error("--no-model needs --expect-sha, the 40-hex DMS commit deployed")
     args.out.mkdir(parents=True, exist_ok=True)
     if args.no_model:
         report = build_no_model_report(
+            expect_sha=args.expect_sha.strip().lower(),
             checks=run_no_model_checks(
                 args.dms_url, args.cortex_url, args.openvault_url, args.expect_sha
             ),
