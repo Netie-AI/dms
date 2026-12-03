@@ -162,3 +162,64 @@ def test_non_personal_reads_are_unchanged(tmp_path: Path, dialect: str) -> None:
     assert any("north" in sent for sent in script.sent[1:])
     assert "5" in str(result["text"])
     assert_envelope_valid(result["envelope"])
+
+
+# Verify blocker at a8b5dcbf: a figure computed from a personal-data column is
+# not that column's value, so it is served as a figure. Text that can still be
+# the value (MIN of an email, an aggregated list) stays masked.
+FIGURES = {
+    "count_distinct": ("select count(distinct email) as n from people", "There are 2.", {"n": 2}),
+    "count_star_and_column": (
+        "select count(email) as people_n, sum(qty) as total from people",
+        "2 people, 7 units.",
+        {"people_n": 2, "total": 7},
+    ),
+    "length": (
+        "select max(length(full_name)) as longest from people",
+        "The longest is 12.",
+        {"longest": 12},
+    ),
+}
+
+
+@pytest.mark.parametrize("dialect", sorted(WAREHOUSES))
+@pytest.mark.parametrize("shape", sorted(FIGURES))
+def test_figure_from_a_personal_column_is_served(tmp_path: Path, dialect: str, shape: str) -> None:
+    db = WAREHOUSES[dialect](tmp_path)
+    sql, text, row = FIGURES[shape]
+    result, script = _ask(db, dialect, sql, text)
+    assert result["abstained"] is False, (shape, result["text"])
+    assert result["rows"] == [row]
+    assert str(result["text"]) == text
+    assert "DMSMASK" not in json.dumps(result["rows"], default=str)
+    for raw in RAW:
+        assert all(raw not in sent for sent in script.sent), (shape, raw)
+    assert_envelope_valid(result["envelope"])
+
+
+VALUE_KEEPING = {
+    "min": "select min(email) as first_email, count(*) as n from people",
+    "max_alias": "select max(full_name) as top, count(*) as n from people",
+    "string_agg": "select string_agg(full_name, ', ') as names, count(*) as n from people",
+}
+
+
+@pytest.mark.parametrize("dialect", sorted(WAREHOUSES))
+@pytest.mark.parametrize("shape", sorted(VALUE_KEEPING))
+def test_aggregate_that_keeps_the_value_stays_masked(
+    tmp_path: Path, dialect: str, shape: str
+) -> None:
+    if dialect == "sqlite" and shape == "string_agg":
+        sql = "select group_concat(full_name, ', ') as names, count(*) as n from people"
+    else:
+        sql = VALUE_KEEPING[shape]
+    db = WAREHOUSES[dialect](tmp_path)
+    result, script = _ask(db, dialect, sql, "There are 2.")
+    assert result["envelope"]["plain_executes"] == 1
+    blob = json.dumps(result["rows"], default=str) + str(result["text"])
+    for raw in RAW:
+        assert raw not in blob, (shape, raw)
+        assert all(raw not in sent for sent in script.sent), (shape, raw)
+    assert [row["n"] for row in result["rows"]] == [2]
+    assert str(result["text"]) == "There are 2."
+    assert_envelope_valid(result["envelope"])

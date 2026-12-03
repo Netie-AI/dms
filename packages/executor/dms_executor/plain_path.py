@@ -1339,6 +1339,10 @@ def _mask_cell(
                 if kind:
                     break
                 src_table, _, src_col = leaf.rpartition(".")
+                if not lineage.can_carry(src_col, value):
+                    # A number from a text column (a count, a length) is not
+                    # that column's value, so it is not its personal data.
+                    continue
                 kind = classify_column(src_col, [value], table=src_table or None)
             if not kind and not sources and lineage.reads_pii and isinstance(value, str):
                 kind = "unknown"
@@ -1357,9 +1361,26 @@ def _mask_cell(
 class _Lineage:
     """Where each output column of one executed statement comes from."""
 
-    def __init__(self, sources: Mapping[str, frozenset[str]], reads_pii: bool) -> None:
+    def __init__(
+        self,
+        sources: Mapping[str, frozenset[str]],
+        reads_pii: bool,
+        text_columns: Collection[str] = (),
+    ) -> None:
         self.sources = dict(sources)
         self.reads_pii = reads_pii
+        self.text_columns = frozenset(str(name).casefold() for name in text_columns)
+
+    def can_carry(self, source: str, value: Any) -> bool:
+        """Whether ``value`` could be a value of the source column.
+
+        Text can carry any column (MIN(email) is an email). A non-text value
+        cannot carry a column typed as text in every granted table that has
+        it. A column of unknown type is assumed to carry.
+        """
+        if isinstance(value, str):
+            return True
+        return str(source).casefold() not in self.text_columns
 
 
 #: An owner no unmask grant can name: an untraced output never unmasks.
@@ -1373,6 +1394,7 @@ def _output_lineage(state: _Loop, sql: str) -> _Lineage:
     from dms_executor.sql_currency import served_column_sources
 
     schema: dict[str, dict[str, str]] = {}
+    declared: dict[str, set[str]] = {}
     tables = state.mapped.get("tables")
     if isinstance(tables, Mapping):
         for info in tables.values():
@@ -1385,6 +1407,11 @@ def _output_lineage(state: _Loop, sql: str) -> _Lineage:
             }
             if cols:
                 schema[str(info.get("name"))] = cols
+            for col in info.get("columns") or []:
+                if isinstance(col, Mapping) and col.get("name"):
+                    declared.setdefault(str(col["name"]).casefold(), set()).add(
+                        str(col.get("type") or "").upper()
+                    )
     try:
         sources = served_column_sources(sql, schema=schema or None)
     except Exception:  # noqa: BLE001 - untraced outputs fail closed below
@@ -1409,7 +1436,14 @@ def _output_lineage(state: _Loop, sql: str) -> _Lineage:
         reads_pii = bool(named or starred)
     except Exception:  # noqa: BLE001 - an unread statement is treated as reading PII
         reads_pii = True
-    return _Lineage(sources, reads_pii)
+    from dms_executor.explain_repair import _text_type
+
+    # A column whose type is unknown or not text in any table stays able to
+    # carry a non-text value, so it is still masked (fail closed).
+    text_columns = {
+        name for name, types in declared.items() if types and all(map(_text_type, types))
+    }
+    return _Lineage(sources, reads_pii, text_columns)
 
 
 def _owners(column: str, lineage: _Lineage | None) -> frozenset[str]:
