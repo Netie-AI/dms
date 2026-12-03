@@ -245,7 +245,10 @@ def remembered_reading(
         return None
     wanted = {item_content_hash(str(row.get("sql") or "")) for row in picks}
     for item in runnable:
-        if item_content_hash(str(item.get("sql") or "")) not in wanted:
+        # F-TBD-115: a pick is kept as the SQL that ran; a card keeps what was written.
+        written = item_content_hash(str(item.get("sql") or ""))
+        ran = item_content_hash(str(item.get("run_sql") or item.get("sql") or ""))
+        if written not in wanted and ran not in wanted:
             continue
         if _has_values(list(item.get("rows") or [])):
             return item

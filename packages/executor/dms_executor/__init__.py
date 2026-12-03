@@ -314,7 +314,13 @@ from dms_executor.space_ontology import (
 from dms_executor.sql_currency import tables_read as tables_read_by_sql
 from dms_executor.sql_currency import tables_read_checked as tables_read_checked_by_sql
 from dms_executor.sql_loop import apply_sql_credit, extract_dialect
-from dms_executor.stated_values import bind_value_groups, missing_filter_value_reason
+from dms_executor.stated_values import (
+    bind_ask_values,
+    bind_value_groups,
+    missing_filter_value_reason,
+    normalise_filter_values,
+    reset_ask_values,
+)
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
 from dms_executor.verified_queries import (
@@ -1113,6 +1119,7 @@ class Executor:
         from dms_executor.sql_parse import bind_ask_parse, reset_ask_parse
 
         parse_token = bind_ask_parse()
+        values_tokens = bind_ask_values()
         try:
             from dms_executor.ai_first import ai_first_enabled, begin_example_turn
             from dms_executor.arbiter import arbiter_enabled
@@ -1337,6 +1344,7 @@ class Executor:
             if own_control and control_token is not None:
                 reset_ask_control(control_token)
             reset_ask_parse(parse_token)
+            reset_ask_values(values_tokens)
             reset_ask_deadline(deadline_tokens)
             reset_ov_deadline(ov_deadline_token)
             release_clock(clock_token)
@@ -2284,6 +2292,29 @@ class Executor:
             reply=choices_reply(),
         )
 
+    def _turn_ontology(self, space_id: str | None) -> Any:
+        """The ontology an ask of this Space binds for clause 1 (``_live_ask``), for the
+        pick and held-Yes doors, which run outside an ask. Doubt: None, so no group is
+        excused and no column is tagged."""
+        try:
+            from dms_executor.ontology import (
+                Ontology,
+                onto_from_data_enabled,
+                onto_one_view_enabled,
+            )
+
+            one_view = onto_from_data_enabled() and onto_one_view_enabled()
+            if onto_from_data_enabled() and not one_view:
+                return Ontology.from_store()
+            space_onto = None if is_demo_space(space_id) else load_space_ontology(space_id)
+            if one_view:
+                return Ontology.from_store(base=space_onto)
+            if space_onto is not None:
+                return space_onto
+            return self._demo_turn_ontology(space_id) if is_demo_space(space_id) else None
+        except Exception:  # noqa: BLE001 - doubt binds nothing
+            return None
+
     def _demo_turn_ontology(self, space_id: str | None) -> Any:
         """The demo ontology a demo Space's ask compiles from, over the lake it probes.
 
@@ -2415,7 +2446,9 @@ class Executor:
                 if mark not in assumptions:
                     assumptions.append(mark)
                     ran["assumptions"] = assumptions
-            record_pick(picked.reading, ran, dialect=self.dialect or SERVING_DIALECT)
+            # F-TBD-115: the Space keeps the SQL that ran (a literal read as its stored value).
+            kept = {**picked.reading, "sql": ran.get("sql_used") or picked.reading.get("sql")}
+            record_pick(kept, ran, dialect=self.dialect or SERVING_DIALECT)
             return ran
         if picked.ran is not None:
             return picked.ran
@@ -2573,6 +2606,15 @@ class Executor:
         from dms_executor.generative_ask import stored_select_join_reason
 
         lake = warehouse if isinstance(warehouse, Path) else None
+        # F-TBD-115: the pick reads a literal as the stored value it spells, under the
+        # ontology the ask bound (its groups and non_personal tags), and says so.
+        values_tokens = bind_ask_values()
+        try:
+            bind_value_groups(self._turn_ontology(space_id))
+            norm = normalise_filter_values(sql, lake, grantable=grantable, dialect=self.dialect)
+        finally:
+            reset_ask_values(values_tokens)
+        sql = norm.sql
         joined, onto, violations, columns = stored_select_join_reason(
             sql,
             space_id=space_id,
@@ -2602,9 +2644,7 @@ class Executor:
             return abstain(gate or compiled or "reading_rejected")
         # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a picked reading whose filter
         # matches no row is not served as a 0. Probed on the file it runs on.
-        missing = missing_filter_value_reason(
-            sql, warehouse, grantable=grantable, dialect=self.dialect
-        )
+        missing = norm.refusal
         if missing:
             return abstain(missing)
         if warehouse is None or not Path(warehouse).is_file():
@@ -2621,12 +2661,14 @@ class Executor:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
             answer_id="ans_askback_specific_yes",
-            text=answer_text or "The confirmed reading ran.",
+            text=" ".join(
+                [answer_text or "The confirmed reading ran.", *(r.line() for r in norm.reads)]
+            ),
             badge="L2_VALIDATED",
             abstained=False,
             rows=rows,
             sql_used=sql,
-            assumptions=["yes:reconfirm"],
+            assumptions=["yes:reconfirm", *(r.assumption() for r in norm.reads)],
             as_of=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             space_id=space_id,
             session_id=session_id,
@@ -2946,6 +2988,16 @@ class Executor:
             pending.get("session_id") if isinstance(pending.get("session_id"), str) else None
         )
         provenance = f"yes:definition:{code}"
+        # F-TBD-115: as the pick door, a literal is read as the stored value it spells.
+        values_tokens = bind_ask_values()
+        try:
+            bind_value_groups(self._turn_ontology(space_id))
+            norm = normalise_filter_values(
+                sql, self._warehouse, grantable=grantable, dialect=self.dialect
+            )
+        finally:
+            reset_ask_values(values_tokens)
+        sql = norm.sql
 
         def abstain(reason: str) -> dict[str, Any]:
             env = build_abstain(
@@ -2983,9 +3035,7 @@ class Executor:
         # the same class rule as generated SQL before it runs.
         repeat_why = repeated_input_reason(
             sql, self.dialect or SERVING_DIALECT
-        ) or missing_filter_value_reason(  # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110)
-            sql, self._warehouse, grantable=grantable, dialect=self.dialect
-        )
+        ) or norm.refusal  # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110)
         if repeat_why:
             return abstain(repeat_why)
         warehouse = self._warehouse
@@ -3003,12 +3053,12 @@ class Executor:
             return abstain(err or "execute_failed")
         env = build_answer_envelope(
             answer_id="ans_reconfirm_yes",
-            text="The confirmed query ran.",
+            text=" ".join(["The confirmed query ran.", *(r.line() for r in norm.reads)]),
             badge="L2_VALIDATED",
             abstained=False,
             rows=rows,
             sql_used=sql,
-            assumptions=[provenance],
+            assumptions=[provenance, *(r.assumption() for r in norm.reads)],
             as_of=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             space_id=space_id,
             session_id=session_id,
