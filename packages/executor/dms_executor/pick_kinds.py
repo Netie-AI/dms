@@ -65,7 +65,10 @@ class Offer:
 
 
 #: Modules that register kinds when imported. Loaded on first lookup.
-_PROVIDERS: tuple[str, ...] = ("dms_executor.value_variants",)
+_PROVIDERS: tuple[str, ...] = (
+    "dms_executor.value_variants",
+    "dms_executor.value_split_picks",
+)
 _KINDS: dict[str, PickKind] = {}
 _OFFER: ContextVar[Offer | None] = ContextVar("dms_pick_offer", default=None)
 
