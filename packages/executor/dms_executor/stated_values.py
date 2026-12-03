@@ -1495,7 +1495,10 @@ def missing_filter_value_reason(
             "exist in the data, so no figure was returned."
         )
     if not misses:
-        return None
+        # F-TBD-117: spellings that split a GROUP BY or COUNT(DISTINCT) result.
+        from dms_executor.value_variants import group_split_reason
+
+        return group_split_reason(sql, warehouse, grantable=grantable, dialect=dialect)
     return f"{misses[0].reason_head}:{misses[0].sentence()}"
 
 
@@ -1859,7 +1862,11 @@ def normalise_filter_values(
         )
     roots, misses = scanned
     if not misses:
-        return Normalised(sql)
+        # F-TBD-117: no filter to read; a group the spellings split still refuses.
+        from dms_executor.value_variants import group_split_reason
+
+        split = group_split_reason(sql, warehouse, grantable=grantable, dialect=dialect)
+        return Normalised(sql, refusal=split) if split else Normalised(sql)
     first = f"{misses[0].miss.reason_head}:{misses[0].miss.sentence()}"
     if warehouse is None:
         return Normalised(sql, refusal=first)
