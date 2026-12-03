@@ -182,7 +182,11 @@ def test_v3_picking_the_value_list_reading_serves_the_stored_values(
     text = str(env["text"])
     assert text.startswith(LABEL), text
     assert found_rows_text(env["rows"]) in text, text
-    assert "location_name=Penang Distribution" in text, text
+    # The one row writer lists 12 and says so; every value is in the rows the UI shows.
+    assert "Found 20 row(s). Showing 12 of 20." in text, text
+    for place in PLACES[:12]:
+        assert f"location_name={place}" in text, (place, text)
+    assert {"location_name": "Penang Distribution"} in env["rows"]
 
 
 def test_v6_a_personal_column_gets_no_values_and_no_value_list_reading(
