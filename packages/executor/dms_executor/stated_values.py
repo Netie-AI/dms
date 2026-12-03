@@ -940,32 +940,43 @@ def _granted(schema: str, name: str, grantable: Iterable[str] | None) -> bool:
     return name.lower() in granted or f"{schema}.{name}".lower() in granted
 
 
-def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str, ...], int]:
-    """(values the sentence may show, count withheld). Doubt shows nothing.
-
-    The column must not be a personal one by name or by values (``classify_column`` and
-    the name patterns), and each value must pass the mask unchanged.
-    """
+def column_classed_personal(relation: str, column: str, values: list[str]) -> bool:
+    """The column is a personal one by name or by values (``classify_column`` and the
+    seven name patterns). Doubt: True."""
     try:
         from dms_core import pii
         from dms_core.pii import classify_column
 
+        if classify_column(column, list(values), table=relation) is not None:
+            return True
+        return any(
+            pat.search(column)
+            for pat in (
+                pii._DOB_COL,
+                pii._EMAIL_COL,
+                pii._NRIC_COL,
+                pii._PHONE_COL,
+                pii._ACCOUNT_COL,
+                pii._ADDRESS_COL,
+                pii._NAME_COL,
+            )
+        )
+    except Exception:  # noqa: BLE001 - doubt: personal
+        return True
+
+
+def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str, ...], int]:
+    """(values the sentence may show, count withheld). Doubt shows nothing.
+
+    The column must not be a personal one by name or by values
+    (``column_classed_personal``), and each value must pass the mask unchanged.
+    """
+    if column_classed_personal(relation, column, values):
+        return (), len(values)
+    try:
         from dms_executor.schema_context import _mask_would_flag
         from dms_executor.value_match import _sendable
 
-        if classify_column(column, list(values), table=relation) is not None:
-            return (), len(values)
-        for pat in (
-            pii._DOB_COL,
-            pii._EMAIL_COL,
-            pii._NRIC_COL,
-            pii._PHONE_COL,
-            pii._ACCOUNT_COL,
-            pii._ADDRESS_COL,
-            pii._NAME_COL,
-        ):
-            if pat.search(column):
-                return (), len(values)
         shown = tuple(
             v
             for v in values
@@ -1474,6 +1485,44 @@ _MISS_COLUMN = re.compile(
     r"^The (?:filter|exclusion) on (?P<rel>.+?)\.(?P<col>[^.]+?) "
     r"(?:matches no row|removes no row|selects only|removes only)"
 )
+#: ``FilterMiss._listing`` when every stored value of the column was withheld.
+_WITHHELD = re.compile(r" Its \d+ stored values are not shown here\.")
+#: VALUE-LIST-CLEAR-01 (F-TBD-124a): rows a value-list reading returns, the listing cap.
+VALUE_LIST_LIMIT = _VALUES_SHOWN
+
+
+def withheld_listing(reason: str) -> tuple[str, str] | None:
+    """VALUE-LIST-CLEAR-01 (F-TBD-124a): (relation, column) of a ``value_not_found``
+    refusal whose sentence withheld every stored value of its column, else None.
+
+    Read from the reason this module wrote (its head and its own listing sentence),
+    never from question text.
+    """
+    head, _, body = str(reason or "").strip().partition(":")
+    if head != REASON_VALUE_NOT_FOUND:
+        return None
+    named = _MISS_COLUMN.match(body.strip())
+    if named is None or _WITHHELD.search(body) is None:
+        return None
+    return named.group("rel"), named.group("col")
+
+
+def value_list_reading(relation: str, column: str) -> dict[str, str]:
+    """The reading that lists a column's stored values to the asker, as answer rows.
+
+    Its rows reach the asker only, through the pick door's gates; the writer model
+    never sees them.
+    """
+    rel = ".".join(quote_ident(part) for part in relation.split("."))
+    col = quote_ident(column)
+    return {
+        "text": f"Show the stored values of {relation}.{column}",
+        "sql": (
+            f"SELECT DISTINCT {col} FROM {rel} WHERE {col} IS NOT NULL "
+            f"ORDER BY 1 LIMIT {VALUE_LIST_LIMIT}"
+        ),
+    }
+
 
 
 def repair_protected_sql(sql: str, reason: str, dialect: str | None = None) -> str:
