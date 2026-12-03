@@ -106,6 +106,10 @@ export const REASON_COPY: Record<string, string> = {
   other: "The check did not finish in a named way, so no figure was given.",
   path_not_allowed: "That path is not allowed, so no figure was given.",
   pii: "That asks for personal data, so no figure was given.",
+  pick_kind_unknown: "That choice is not one this card offers, so nothing was run.",
+  pick_rewrite_failed: "Your choice could not be applied to this question, so no figure was given.",
+  pick_rewrite_rejected:
+    "Your choice produced a query that did not pass the checks, so no figure was given.",
   plain_ask_back:
     "This question needs a table this Space has not granted, so no figure was given.",
   predictive: "History is not a forecast, so no figure was given.",
