@@ -151,3 +151,41 @@ def test_a_replay_is_served_again_once_the_spellings_agree(world: _World) -> Non
     assert env["badge"] == "L0_CERTIFIED"
     assert "carry 86.4 pct of order_amount" in env["text"]
     assert_envelope_valid(env)
+
+
+def _lake_will_not_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _locked(*_a: Any, **_k: Any) -> Any:
+        raise OSError("lake locked")
+
+    monkeypatch.setattr("dms_executor.value_variants.connect_serving", _locked)
+
+
+def test_a_run_whose_check_cannot_finish_refuses_without_claiming_a_split(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _lake_will_not_open(monkeypatch)
+    body = world.run().json()
+    assert _label_insights(body) == []
+    refused = [r for r in body["refused"] if _LABEL in r["candidate"]]
+    assert [r["code"] for r in refused] == ["label_unchecked"]
+    text = refused[0]["text"]
+    assert text == ip.REFUSALS["label_unchecked"]
+    assert text.startswith("I could not check whether")
+    assert _label_submits(world) == []
+
+
+def test_a_replay_whose_check_cannot_finish_refuses_without_claiming_a_split(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asset_id, _pre, _ = _pin(world)
+    _lake_will_not_open(monkeypatch)
+    before = list(world.cortex.submits)
+    body = world.replay(asset_id).json()
+    env = body["envelope"]
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN"
+    assert env["values"] == [] and env["rows"] == []
+    assert env["text"] == ir.TEXTS["label_unchecked"]
+    assert "now stores" not in env["text"] and "Revoke" not in env["text"]
+    assert_envelope_valid(env)
+    assert world.cortex.submits == before
+    assert body["proof"]["code"] == "label_unchecked"

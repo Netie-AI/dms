@@ -176,6 +176,10 @@ REFUSALS: dict[str, str] = {
         "The labels of this breakdown store one value in several spellings, so a "
         "share of it would split that value. It was not run."
     ),
+    "label_unchecked": (
+        "I could not check whether the labels of this breakdown store one value in "
+        "several spellings, so it was not run."
+    ),
     "cortex_unavailable": (
         "The query engine could not be reached. No figure was returned."
     ),
@@ -1556,12 +1560,16 @@ def _refuse(
     return entry
 
 
-def label_split(sql: str, warehouse: Path) -> bool:
-    """F-TBD-117: True when merging the stored spellings of a label ``sql`` groups by
-    changes its rows, or the lake cannot say. Read on the lake before any submit."""
-    from dms_executor.value_variants import group_split_reason
+def label_split(sql: str, warehouse: Path) -> str | None:
+    """F-TBD-117, read on the lake before any submit: ``label_split`` when merging the
+    stored spellings of a label ``sql`` groups by changes its rows, ``label_unchecked``
+    when the check could not finish (no split is claimed), else None."""
+    from dms_executor.value_variants import group_split_reason, split_unchecked
 
-    return group_split_reason(sql, warehouse) is not None
+    reason = group_split_reason(sql, warehouse)
+    if reason is None:
+        return None
+    return "label_unchecked" if split_unchecked(reason) else "label_split"
 
 
 def _ungranted_code(ctx: _Ctx, tables: Collection[str] | None) -> str:
@@ -1766,8 +1774,9 @@ def _prove_candidate(
             if stmt is not None and _statement_gap(stmt, ctx.granted) is not None:
                 _refuse(ctx, candidate, "ungranted")
                 return "refused"
-        if label_split(sql, ctx.warehouse):
-            _refuse(ctx, candidate, "label_split")
+        split = label_split(sql, ctx.warehouse)
+        if split is not None:
+            _refuse(ctx, candidate, split)
             return "refused"
         before = _read_marks(ctx.watermarks, ctx.warehouse, tables)
         try:

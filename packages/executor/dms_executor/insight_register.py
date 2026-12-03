@@ -105,6 +105,10 @@ TEXTS: dict[str, str] = {
         "A label this approved insight groups by now stores one value in several "
         "spellings, so its shares would split that value. Nothing of it is shown."
     ),
+    "label_unchecked": (
+        "I could not check whether a label this approved insight groups by stores one "
+        "value in several spellings, so nothing of it is shown. Replay it again later."
+    ),
 }
 
 #: Re-prove refusals that are the engine, not the data: a 503, and the token is
@@ -1027,8 +1031,9 @@ def _execute(executor: Any, pin: Mapping[str, Any]) -> _Replayed:
             return _refused(pin, "ungranted")
     # F-TBD-117: a label that has since gained a spelling splits one value across
     # rows. Refused before any submit, never re-stamped L0 or L1.
-    if ip.label_split(sql, wh):
-        return _refused(pin, "label_split")
+    split = ip.label_split(sql, wh)
+    if split is not None:
+        return _refused(pin, split)
     executed_trace.begin()
     try:
         before = ip._read_marks(_marks, wh, tables)

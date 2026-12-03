@@ -106,7 +106,8 @@ closed code and a fixed customer sentence:
    `envelope_invalid`, `insights_budget`, `ontology_unverified`, `no_approved_measure`,
    `label_split` (F-TBD-117: the label stores one value in several spellings, so the
    statement as written and its merged reading disagree; zero submits on run and on
-   replay, never L0 or L1).
+   replay, never L0 or L1), `label_unchecked` (the same check could not finish, so no
+   split is claimed and nothing runs).
    Every one is built by `abstain.build_abstain` at stage `insight_proof`.
 
 ### What this does not prove (scope)
