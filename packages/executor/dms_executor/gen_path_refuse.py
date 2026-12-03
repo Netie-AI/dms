@@ -89,49 +89,85 @@ _GRANT_UNREADABLE_TEXT = (
 #: The customer sentence shows the head only. The measure name stays in assumptions.
 _HEAD_ONLY_GAPS = frozenset({"no_declared_measure"})
 
-#: F-TBD-23 VALIDATE-GAP-TEXT-01: the SQL check's own codes. ``validate:<code>``,
-#: ``checker:<code>`` (the C-loop-B label for the same check), or the bare code
-#: ``sql_refusal_envelope`` shows, names the check that stopped the query. What
-#: follows the code (a table, a scanner code, an exception class) never reaches
-#: the sentence; it stays in the ticket and the assumptions.
-CHECK_PREFIXES = ("validate:", "checker:")
-_GRANT_GAP = (
-    "it reads data this Space has not been granted",
-    "Ask a Space admin to grant that data in Studio, then ask again.",
+_NO_FIGURE = "No figure was returned."
+#: VALIDATE-SENTENCE-01: a grant miss says the data is not granted and who grants it.
+#: It never names the table: an ungranted name is not the asker's to read.
+UNGRANTED_TEXT = (
+    "I cannot answer this: the data it needs has not been granted to this Space. "
+    "Ask the steward who manages this Space to grant it in Studio, then ask again. "
+    + _NO_FIGURE
 )
-_UNCHECKABLE = ("the query could not be checked against this Space's grants", "")
-_NOT_ONE_READ = ("the query is not one read-only statement", "")
-_CHECK_TEXT: dict[str, tuple[str, str]] = {
-    "ungranted": _GRANT_GAP,
-    "sql_relation_not_granted": _GRANT_GAP,
-    "ungranted:file": ("it reads a file instead of a granted table", ""),
-    "ungranted:unparsed": _UNCHECKABLE,
-    "sql_relation_unresolved": _UNCHECKABLE,
-    "sql_dialect_unknown": _UNCHECKABLE,
-    "multi_statement": _NOT_ONE_READ,
-    "statement_not_allowed": _NOT_ONE_READ,
-    "hostile_sql": _NOT_ONE_READ,
-    "explain": ("the database could not plan the query", ""),
-    "warehouse_missing": ("this Space's data store is not available", ""),
-    "reserved_param": ("the query sets a parameter DMS reserves", ""),
-    "keep_gt_empty": ("no row passed the threshold in the question", ""),
+_UNREADABLE_SQL_TEXT = (
+    "I cannot answer this: I could not read which table the query uses, "
+    "so I did not run it. " + _NO_FIGURE
+)
+_FILE_READ_TEXT = (
+    "I cannot answer this: the query tried to read a file, and I read only the "
+    "tables granted to this Space. " + _NO_FIGURE
+)
+#: One sentence per head the SQL check (``validate_compiled_sql``, ``serve_gap``)
+#: can return. tests/test_validate_sentence_01.py fails when a new head has none.
+VALIDATE_SENTENCES: dict[str, str] = {
+    "ungranted": UNGRANTED_TEXT,
+    "sql_relation_not_granted": UNGRANTED_TEXT,
+    "sql_relation_unresolved": _UNREADABLE_SQL_TEXT,
+    "sql_dialect_unknown": (
+        "I cannot answer this: the query is in a SQL dialect I cannot check. " + _NO_FIGURE
+    ),
+    "multi_statement": (
+        "I cannot answer this: the query held more than one statement, and I run "
+        "only one read-only query. " + _NO_FIGURE
+    ),
+    "statement_not_allowed": (
+        "I cannot answer this: that statement is not a read-only query. " + _NO_FIGURE
+    ),
+    "hostile_sql": "I cannot answer this: the safety check refused the query. " + _NO_FIGURE,
+    "reserved_param": (
+        "I cannot answer this: the query sets a date parameter that only the system may set. "
+        + _NO_FIGURE
+    ),
+    "warehouse_missing": (
+        "I cannot answer this: the data file for this Space is not available right now. "
+        + _NO_FIGURE
+    ),
+    "explain": "I cannot answer this: the database could not check the query. " + _NO_FIGURE,
+    #: F-TBD-23: the generative lane's post-run threshold filter, under the same
+    #: ``validate:`` prefix, left no row (generative_ask ``validate:keep_gt_empty``).
+    "keep_gt_empty": (
+        "I cannot answer this: no row passed the threshold in the question. " + _NO_FIGURE
+    ),
 }
+_GRANT_MISS_HEADS = frozenset({"ungranted", "sql_relation_not_granted"})
+#: Stage prefixes the generative lane (``validate:``) and the repair loop
+#: (``checker:``, DMS_CLOOP_B) put in front of a SQL-check code.
+_CHECK_PREFIXES = ("validate:", "checker:")
 
 
-def _check_gap_text(gap: str) -> str | None:
-    """Named sentence for a SQL-check refusal, or None when ``gap`` is not one."""
-    prefix = next((p for p in CHECK_PREFIXES if gap.startswith(p)), "")
-    prefixed = bool(prefix)
-    code = gap[len(prefix) :].strip()
-    key = code if code in _CHECK_TEXT else code.split(":", 1)[0].strip()
-    if key not in _CHECK_TEXT or (not prefixed and key in GAP_REASONS):
-        return None
-    why, then = _CHECK_TEXT[key]
-    text = (
-        f"I cannot certify a query for that question: {why} (gap: {key}), "
-        "so I am not executing one."
-    )
-    return f"{text} {then}" if then else text
+def validate_sentence(reason: str, *, bare: bool = False) -> str | None:
+    """Named sentence for a SQL-check refusal, or None when it is not one.
+
+    Reads ``validate:<code>[:detail]``, the repair loop's ``checker:<code>``, and
+    a bare grant miss (``ungranted``, ``sql_relation_not_granted``). With ``bare``,
+    any other bare SQL-check code too, unless it is a named gap with its own
+    ``(gap: ...)`` sentence. The detail (a table name) is never shown.
+    ``ungranted:unparsed`` is SQL the checker could not read, not a grant miss.
+    ``ungranted:file`` is a file read, not a grant miss either (F-TBD-23).
+    No sentence uses an apostrophe: a one-letter table name must not appear as a
+    word in it (name_echo scans the envelope for ungranted names).
+    """
+    text = str(reason or "").strip()
+    prefixed = False
+    while text.lower().startswith(_CHECK_PREFIXES):
+        text, prefixed = text.split(":", 1)[1].strip(), True
+    head, _, detail = text.partition(":")
+    head = head.strip().lower()
+    if head == "ungranted" and detail.strip().lower() == "unparsed":
+        return _UNREADABLE_SQL_TEXT
+    if head == "ungranted" and detail.strip().lower() == "file":
+        return _FILE_READ_TEXT
+    if prefixed or head in _GRANT_MISS_HEADS or (bare and head not in GAP_REASONS):
+        return VALIDATE_SENTENCES.get(head)
+    return None
 
 
 def gap_reason_name(reason: str) -> str | None:
@@ -145,12 +181,12 @@ def customer_abstain_text(reason: str) -> str:
     gap = str(reason or "").strip()
     if gap == GRANT_UNREADABLE:
         return _GRANT_UNREADABLE_TEXT
-    checked = _check_gap_text(gap)
-    if checked is not None:
-        return checked
     if gap.startswith("currency_mismatch:"):
         body = gap.split(":", 1)[1].strip()
         return body if body else _GENERIC_ABSTAIN
+    named_check = validate_sentence(gap, bare=True)
+    if named_check is not None:
+        return named_check
     for named in ("value_not_found", "value_split"):
         if gap.startswith(f"{named}:"):
             # F-TBD-110 / F-TBD-116: the sentence names the column and its stored values.

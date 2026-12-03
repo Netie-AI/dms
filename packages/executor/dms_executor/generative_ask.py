@@ -157,6 +157,7 @@ from dms_executor.route_stamp import (
 from dms_executor.row_listing import found_rows_text
 from dms_executor.schema_context import (
     SCHEMA_CONTEXT_ENVELOPE_KEY,
+    SCHEMA_INDEX_SKIPPED_KEY,
     SCHEMA_INDEX_STAMP_KEY,
     join_key_facts,
     prepare_generate_context,
@@ -3968,6 +3969,7 @@ def _maybe_generative_ask_impl(
     note_stage("retrieve_context", "done")
     envelope_prompt = ""
     index_stamp = ""
+    index_skipped: dict[str, Any] = {}
     from dms_executor.value_match import publish_match, value_match_enabled
 
     if value_match_enabled():
@@ -3992,6 +3994,9 @@ def _maybe_generative_ask_impl(
         held_stamp = ctx.pop(SCHEMA_INDEX_STAMP_KEY, "")
         if isinstance(held_stamp, str):
             index_stamp = held_stamp
+        held_skipped = ctx.pop(SCHEMA_INDEX_SKIPPED_KEY, None)
+        if isinstance(held_skipped, dict):
+            index_skipped = held_skipped
         from dms_executor.value_match import take_clarify_envelope
 
         if value_match_enabled():
@@ -4289,6 +4294,9 @@ def _maybe_generative_ask_impl(
                 stamped[SCHEMA_CONTEXT_FIELD] = envelope_prompt
             if index_stamp:
                 stamped["index_stamp"] = index_stamp
+            if index_skipped:
+                # SILENT-CAPS-01: a partial value index names what it never read.
+                stamped["index_skipped"] = dict(index_skipped)
             # Through PII-01, not after it. Hint values are already tokens.
             stamped = mask_unknown_keys(stamped)
         from dms_executor.ai_first import stamp_examples
