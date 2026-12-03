@@ -321,6 +321,8 @@ from dms_executor.stated_values import (
     normalise_filter_values,
     reset_ask_values,
 )
+from dms_executor.tag_check import TagCheck
+from dms_executor.tag_check import refusal_text as tag_refusal_text
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
 from dms_executor.verified_queries import (
@@ -2337,6 +2339,20 @@ class Executor:
         except Exception:  # noqa: BLE001 - doubt binds nothing
             return None
 
+    def non_personal_tag_check(self, table: str, column: str) -> Any:
+        """ONTO-CONFIRM-UX-01: may a steward tag ``table.column`` ``non_personal``?
+
+        Samples every file a door can list this column's values from: the file the
+        generative ask reads (``_ask_lake``) and the file Cortex runs certified SQL on
+        (``_engine_lake``, which the contract and VQ doors read). On a two-file deploy a
+        clean seed proves nothing about the engine file, so either file classed personal
+        refuses. An engine file DMS cannot name is unchecked, so it refuses too.
+        Returns a ``tag_check.TagCheck``; doubt refuses.
+        """
+        from dms_executor.tag_check import check_non_personal_tag_on
+
+        return check_non_personal_tag_on([self._ask_lake(), self._engine_lake()], table, column)
+
     def _demo_turn_ontology(self, space_id: str | None) -> Any:
         """The demo ontology a demo Space's ask compiles from, over the lake it probes.
 
@@ -3601,6 +3617,8 @@ __all__ = [
     "sync_bronze_to_serving",
     "tables_read_by_sql",
     "tables_read_checked_by_sql",
+    "TagCheck",
+    "tag_refusal_text",
     "demote_insight",
     "insight_proof_enabled",
     "prove_for_space",
