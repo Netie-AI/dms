@@ -106,6 +106,8 @@ export const REASON_COPY: Record<string, string> = {
   other: "The check did not finish in a named way, so no figure was given.",
   path_not_allowed: "That path is not allowed, so no figure was given.",
   pii: "That asks for personal data, so no figure was given.",
+  plain_ask_back:
+    "This question needs a table this Space has not granted, so no figure was given.",
   predictive: "History is not a forecast, so no figure was given.",
   projection_mismatch:
     "The result has a column the question did not ask to see, so no figure was given until you confirm it.",
@@ -188,6 +190,7 @@ export const BADGE_SENTENCE: Record<string, string> = {
   L1_GOVERNED_METRIC: "It comes from a governed metric.",
   L2_VALIDATED: "The query was generated, then checked.",
   L2_ANOMALOUS: "The query was generated, and the result looks unusual.",
+  AI_SQL_RAN: "The model wrote the query and it ran. It was not validated.",
   ABSTAIN: "No answer was given, on purpose.",
 };
 
@@ -196,6 +199,7 @@ const BADGE_PHRASE: Record<string, string> = {
   L1_GOVERNED_METRIC: "a governed metric",
   L2_VALIDATED: "a generated query that was checked",
   L2_ANOMALOUS: "a generated query with an unusual result",
+  AI_SQL_RAN: "model SQL that ran and was not validated",
   ABSTAIN: "no answer, on purpose",
 };
 

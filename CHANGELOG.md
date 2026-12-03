@@ -2,6 +2,21 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
+
+- **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
+- **Tests.** An unverified join does not run. A caller with no unmask grant does not see the raw email. The served badge is not `L2_VALIDATED`.
+
+## 2026-12-03 - plain path abstains go through build_abstain
+
+- **What.** Ask-back, a figure that is not in the rows, and a plain-path failure now call `build_abstain`. The served package scan no longer sees an abstain built in `plain_path.py`.
+
+## 2026-12-02 - DMS_PLAIN_PATH: one model loop, flag off
+
+- **Why.** On BIRD Mini-Dev the plain model scored far above the DMS path. The checker was blocking correct SQL, extra columns were vetoed, and most questions became ask-backs.
+- **What.** `DMS_PLAIN_PATH` is off unless the raw value is the exact string `1`. A typed bool is honoured as given. On, one OpenVault `sql` role sees a cached granted schema map (`cache_control`), ontology lines and masked samples, and the learned-SQL examples only. Tools are `list_tables`, `describe_table`, `sample_rows` and `run_sql` (6 turns, a repeat stops). Execute refuses only an ungranted object or a non-SELECT. One retry on a database error or an empty result. Ask-back only for an ungranted table. The composition step unmasks the answer. A number that is not in the rows is not served. Provenance is `ai`. `scripts/verify/plain_vs_pipeline.py` grades captured arms offline. No per-run dollar cap. The OpenVault daily cap is untouched.
+- **Tests.** `tests/test_plain_path_01.py`, `tests/test_plain_vs_pipeline.py`, and `plain_vs_pipeline.py --self-check`. Stub 52 flags off: ai=0 rule=43 before and after.
+
 ## 2026-12-03 - F-TBD-119 and value synonyms: two parked entries for join-key variants and general value synonyms (#898)
 
 - **Docs.** Two entries in `PARKING_LOT.md`, from the PRD ruling on dirty values of 2026-12-03.
