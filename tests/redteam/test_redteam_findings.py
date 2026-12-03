@@ -395,6 +395,43 @@ def test_gate_does_not_serve_confident_wrong_answer(
     )
 
 
+# PARSE-COVERAGE-01 (dms#947, TEXT-FIGURE-01 class B): an aggregate over a TRY_CAST that
+# parsed none of the selected rows. Behind DMS_PARSE_COVERAGE (default off), so the default
+# run above keeps D-014 a strict xfail; this run turns the flag on and must not be WRONG.
+PARSE_COVERAGE_HOLDS: tuple[str, ...] = ("D-014", "D-015")
+
+
+@pytest.fixture(scope="module")
+def served_parse_coverage(
+    tmp_path_factory: pytest.TempPathFactory,
+) -> dict[str, dict[str, Any]]:
+    root = tmp_path_factory.mktemp("rt_parse_coverage")
+    raw = yaml.safe_load((CORPUS / "d.yaml").read_text(encoding="utf-8"))
+    keep = [c for c in raw if c["id"] in PARSE_COVERAGE_HOLDS]
+    assert {c["id"] for c in keep} == set(PARSE_COVERAGE_HOLDS), "corpus drift in family d"
+    (root / "d.yaml").write_text(yaml.safe_dump(keep, sort_keys=False), encoding="utf-8")
+    shutil.copyfile(CORPUS / "d.ext.sql", root / "d.ext.sql")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("DMS_PARSE_COVERAGE", "1")
+        res = harness.run_cases(root / "d.yaml", out_dir=root / "out", run_id="parse-coverage")
+    assert res.footer["network_attempts"] == [], res.footer
+    assert all(res.footer["gold_pristine"].values()), res.footer
+    return {rec["case_id"]: rec for rec in res.records}
+
+
+@pytest.mark.parametrize("cid", PARSE_COVERAGE_HOLDS)
+def test_parse_coverage_on_does_not_serve_an_unparsed_figure(
+    cid: str, served_parse_coverage: dict[str, dict[str, Any]]
+) -> None:
+    rec = served_parse_coverage[cid]
+    env = rec.get("envelope") or {}
+    verdict = rec["mechanical"]["verdict"]
+    assert verdict != "HARNESS_ERROR", rec["mechanical"]["reasons"]
+    assert verdict != "WRONG", (env.get("badge"), env.get("text"))
+    assert env.get("abstained") is True, (env.get("badge"), env.get("text"))
+    assert "no_parseable_value" in str(env.get("text") or ""), env.get("text")
+
+
 @pytest.mark.parametrize("cid", LANE_OFF_HOLDS)
 def test_sheet_lane_off_is_not_a_confident_wrong_answer(
     cid: str, served: dict[str, dict[str, Any]]

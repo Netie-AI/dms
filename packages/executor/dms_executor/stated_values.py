@@ -1495,8 +1495,26 @@ def missing_filter_value_reason(
             "exist in the data, so no figure was returned."
         )
     if not misses:
-        return None
+        return _parse_coverage(sql, warehouse, grantable=grantable, dialect=dialect)
     return f"{misses[0].reason_head}:{misses[0].sentence()}"
+
+
+def _parse_coverage(
+    sql: str,
+    warehouse: Path | None,
+    *,
+    grantable: Iterable[str] | None,
+    dialect: str | None,
+) -> str | None:
+    """PARSE-COVERAGE-01 (dms#947): ``no_parseable_value`` behind ``DMS_PARSE_COVERAGE``.
+
+    Off (the default), None: clause 1 is unchanged.
+    """
+    from dms_executor.parse_coverage import no_parseable_value_reason, parse_coverage_on
+
+    if not parse_coverage_on():
+        return None
+    return no_parseable_value_reason(sql, warehouse, grantable=grantable, dialect=dialect)
 
 
 _MISS_COLUMN = re.compile(
