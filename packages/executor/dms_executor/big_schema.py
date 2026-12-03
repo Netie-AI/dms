@@ -42,6 +42,8 @@ PRIMARY_K = 6
 NEXT_K = 4
 SAMPLE_N = 3
 MAX_COLUMNS = 12
+#: SILENT-CAPS-01: how many left-out column names ``columns_cut`` lists per table.
+COLUMNS_CUT_SHOWN = 10
 FIELD_CHARS = 80
 SAMPLE_CHARS = 32
 _CHARS_PER_TOKEN = 4
@@ -453,14 +455,49 @@ def _fit_schema(
     also: set[str] | None = None,
 ) -> str:
     """Full text, then names only, then key columns. The last one is sent anyway."""
+    return _fit_schema_mode(tables, rels, measures, budget, standing=standing, also=also)[0]
+
+
+def _fit_schema_mode(
+    tables: list[_Table],
+    rels: list[_Rel],
+    measures: list[str],
+    budget: int,
+    *,
+    standing: bool,
+    also: set[str] | None = None,
+) -> tuple[str, str]:
+    """``_fit_schema`` plus the mode that was sent: ``full``, ``names`` or ``keys``."""
     if not tables:
-        return ""
+        return "", "full"
     text = ""
+    mode = "full"
     for mode in ("full", "names", "keys"):
         text = _render_mode(tables, rels, measures, mode=mode, standing=standing, also=also)
         if estimate_tokens(text) <= budget:
-            return text
-    return text
+            return text, mode
+    return text, mode
+
+
+def _columns_cut(full: Mapping[str, _Table], sent: list[_Table], mode: str) -> list[dict[str, Any]]:
+    """SILENT-CAPS-01: per sent table, the columns the prompt left out, by name.
+
+    A column is left out by the ``MAX_COLUMNS`` keep, or by the keys-only
+    fallback when the token budget is tight. Names only, never samples.
+    """
+    out: list[dict[str, Any]] = []
+    for table in sent:
+        whole = full.get(table.name)
+        if whole is None:
+            continue
+        shown = _strip(table, keys_only=True) if mode == "keys" else table
+        kept = {col.name for col in shown.columns}
+        missing = [col.name for col in whole.columns if col.name not in kept]
+        if missing:
+            out.append(
+                {"table": table.name, "count": len(missing), "first": missing[:COLUMNS_CUT_SHOWN]}
+            )
+    return out
 
 
 def _note_picked(names: list[str]) -> None:
@@ -525,13 +562,14 @@ def retrieve(
         rendered_tables = [next(iter(prepared.values()))]
     names = {table.name for table in rendered_tables}
     budget = _budget(max_tokens)
-    text = _fit_schema(
+    text, mode = _fit_schema_mode(
         rendered_tables,
         rels,
         _measures(described, ontology, names),
         budget,
         standing=True,
     )
+    columns_cut = _columns_cut(by_name, rendered_tables, mode)
     picked = [table.name for table in rendered_tables]
     sent = set(picked)
     next_names: list[str] = []
@@ -554,15 +592,17 @@ def retrieve(
         )
     tokens = estimate_tokens(text)
     _repair.set(next_text)
-    _meta.set(
-        {
-            "tables": picked,
-            "tokens": tokens,
-            "full_tokens": full_tokens,
-            "row_cap": ROW_CAP,
-            "next_tables": next_names,
-        }
-    )
+    meta: dict[str, Any] = {
+        "tables": picked,
+        "tokens": tokens,
+        "full_tokens": full_tokens,
+        "row_cap": ROW_CAP,
+        "next_tables": next_names,
+    }
+    if columns_cut:
+        # SILENT-CAPS-01: a cut prompt names the columns it left out.
+        meta["columns_cut"] = columns_cut
+    _meta.set(meta)
     _note_picked(picked)
     _LOGGER.info(
         "big_schema_picked tables=%s tokens=%s full_tokens=%s",
