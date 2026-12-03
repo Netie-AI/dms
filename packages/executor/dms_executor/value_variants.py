@@ -519,7 +519,7 @@ MERGE_KIND = "value_split:merge"
 AS_STORED_KIND = "value_split:as_stored"
 MERGE_LABEL = "Merge the spellings"
 AS_STORED_LABEL = "Keep them as stored"
-AS_STORED_LINE = "Each stored spelling is counted as its own value, as you chose; none were merged."
+AS_STORED_LINE = "Each stored spelling is kept as its own value, as you chose; none were merged."
 NOTHING_MERGED_LINE = (
     "No value in this breakdown is stored in more than one spelling now, so nothing was merged."
 )

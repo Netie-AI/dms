@@ -2339,7 +2339,9 @@ class Executor:
         """The kind this Space picked for this question before, run again, or None.
 
         LEARN-PICKS-01 keeps a pick as the SQL that ran; a kind matches when its rewrite
-        of this statement is that SQL. Served at L2 like the pick, never higher.
+        of this statement is that SQL. Served at L2 like the pick, never higher. A kind
+        whose rewrite leaves the statement as written ("as stored") is never replayed:
+        any earlier pick of that same SQL would match it, chosen or not.
         """
         from dms_executor.pick_memory import pick_memory_enabled
 
@@ -2355,7 +2357,9 @@ class Executor:
         kept = {item_content_hash(str(row.get("sql") or "")) for row in picks}
         for kind in kinds:
             done = kind.rewrite(held.sql, held.warehouse, held.dialect)
-            if done is None or item_content_hash(done.sql) not in kept:
+            if done is None or item_content_hash(done.sql) == item_content_hash(held.sql):
+                continue
+            if item_content_hash(done.sql) not in kept:
                 continue
             ran = self._run_specific_reading(reading(kind, question))
             if ran.get("abstained") is True:

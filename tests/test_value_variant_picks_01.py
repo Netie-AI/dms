@@ -262,6 +262,25 @@ def test_c7_the_spaces_merge_pick_runs_again_at_l2(
     assert_envelope_valid(env)
 
 
+def test_c8_a_kept_as_stored_pick_is_never_replayed_as_a_choice(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The as-stored rewrite is the statement as written, so its kept SQL matches any
+    earlier pick of that SQL, chosen from this card or not. It is never replayed: the
+    same question asks again instead of saying "as you chose"."""
+    monkeypatch.setenv("DMS_PICK_MEMORY", "1")
+    got: list[dict[str, Any]] = []
+
+    def pick(client: TestClient, _db: Path) -> None:
+        got.append(_pick(client, _card(_asked(client, _GROUP_Q)), vv.AS_STORED_LABEL))
+
+    asked = _ask(monkeypatch, tmp_path, asked=_GROUP_Q, planted=[_BY_STATUS], before=_then(pick))
+    assert "pick_memory:example_kept" in got[0]["assumptions"], got[0]["assumptions"]
+    _card(asked.env)
+    assert "pick_memory:remembered" not in asked.env["assumptions"]
+    assert vv.AS_STORED_LINE not in str(asked.env["text"])
+
+
 # -- the registry ----------------------------------------------------------------------
 
 
