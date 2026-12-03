@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - PLAIN-ABSTAIN-ROWS-01: a plain-path abstain after a query serves no rows (#939)
+
+- **Why.** When the plain path's query ran but the answer then failed, the abstain kept the executed rows. This happened for a figure not in the rows, a mask token left in the text, and a model error at compose. The user saw a table of unjudged figures under an abstain, and `assert_envelope_valid` raised E13 (`include.row_count must be 0`). The plain-path test for this case asserted that the rows were present and never called `assert_envelope_valid`.
+- **What.** That abstain now serves `rows = []`. E13 is unchanged. `DMS_PLAIN_PATH` is off by default.
+- **Tests.** `tests/test_plain_path_abstain_rows_01.py`, SQLite and DuckDB, covers the three cases and a served control, each through `assert_envelope_valid`. Red on `0672e3b` (6 failed, 2 passed). `test_number_not_in_rows_is_not_served` now asserts `rows == []` and envelope validity. It had been asserting the defect, so it was corrected, not weakened.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
