@@ -124,11 +124,13 @@ the cite. Do not paste secrets into the command line (`docs/DEPLOY.md:115`).
       in the table above (`docs/DEPLOY.md:177`).
 - [ ] `DMS_HARNESS_SEC=1` is the founder decision for the first customer
       (`docs/DEPLOY.md:116`, `PARKING_LOT.md:41`). **FOUNDER: read the
-      budget trap before you GO this flag.** With the flag on, every
-      provider call is refused `tenant_budget_denied` until
-      HARNESS-BUDGET-01 lands (`docs/DEPLOY.md:374`). Asks will not reach a
-      model. Either GO the flag and accept that, land the budget ticket
-      first, or leave the flag off and write that exception in the tenant
+      budget trap before you GO this flag.** With the flag on, the
+      API-only `POST /v1/insights` route and the suggested-question call
+      are refused `tenant_budget_denied`, because OpenVault has no tenant
+      budget route (F23, dms#771). The Studio chat ask still answers
+      (`docs/DEPLOY.md`, Keys and OpenVault;
+      `tests/test_deploy_connect_path_01.py`). Either GO the flag and
+      accept that, or leave it off and write that exception in the tenant
       sheet. Digit `1` only.
 - [ ] Do not set `DMS_DEMO_FALLBACK` to anything but unset or `0`
       (`docs/DEPLOY.md:233`). Digit `1` is a lying affordance unless the UI
