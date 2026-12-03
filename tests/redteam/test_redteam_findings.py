@@ -272,13 +272,15 @@ FIXED_BY: dict[str, str] = {
     "D-065": "F-TBD-118 PACK-DOOR-RECHECK-01 then F-TBD-117 VALUE-VARIANT-GROUP-01",
 }
 # VALUE-VARIANT-SPLIT-01 (F-TBD-116): a filter that selects some spellings of a stored
-# value but not the others is refused as value_split. These XPASSed strict. D-035 and
-# D-038 (flag spellings, F-TBD-120) are held too: the guard asks back, so the wrong figure
-# is not served; F-TBD-120 may later turn that ask-back into a served answer.
-VARIANT_SPLIT_HOLDS: tuple[str, ...] = ("D-027", "D-031", "D-035", "D-038")
+# value but not the others is refused as value_split. These XPASSed strict.
+VARIANT_SPLIT_HOLDS: tuple[str, ...] = ("D-027", "D-031")
 VARIANT_GROUP_HOLDS: tuple[str, ...] = ()  # F-TBD-117
 PACK_DOOR_HOLDS: tuple[str, ...] = ("D-062", "D-063", "D-064")  # F-TBD-118 (#900)
-FLAG_SPELLING_HOLDS: tuple[str, ...] = ()  # F-TBD-120
+# VALUE-FLAG-SPELLINGS-01 (F-TBD-120, dms#897): a flag column's class is every stored
+# value with the same TRY_CAST(... AS BOOLEAN), so 'N', 'No', 'false', '0' and 'n' are one
+# class. F-TBD-116's fold key held these two only because the lake also stores 'n'; the
+# refusal now asks by meaning (test_flag_spellings_ask_by_meaning).
+FLAG_SPELLING_HOLDS: tuple[str, ...] = ("D-035", "D-038")
 
 # Regression guards: cases main already handles safely, held so no later change can turn
 # them into a confident wrong figure. D-032 joins on a padded key ('WH-A '); the generative
@@ -393,6 +395,16 @@ def test_gate_does_not_serve_confident_wrong_answer(
         f"served badge={env.get('badge')} route={env.get('route')}: "
         f"{rec['mechanical']['reasons'][:2]}"
     )
+
+
+@pytest.mark.parametrize("cid", FLAG_SPELLING_HOLDS)
+def test_flag_spellings_ask_by_meaning(cid: str, served: dict[str, dict[str, Any]]) -> None:
+    """F-TBD-120: the flag class holds these, not the fold key's lower-case 'n'."""
+    env = served[cid].get("envelope") or {}
+    assert env.get("abstained") is True, (env.get("badge"), env.get("text"))
+    assert env.get("rows") == [] and env.get("values") == []
+    text = str(env.get("text") or "")
+    assert "value_split" in text and "stored values that mean false" in text, text
 
 
 @pytest.mark.parametrize("cid", LANE_OFF_HOLDS)
