@@ -198,3 +198,101 @@ def test_v6_a_personal_column_gets_no_values_and_no_value_list_reading(
 
 
 OPS = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+
+
+# -- F-TBD-124b: the listing decides by column first --------------------------------------------
+
+MANAGERS = ("Lim Wei Ming", "Ahmad Rahman", "Siti Nurhaliza", "Rajesh Kumar", "Tan Mei Ling")
+MANAGER_Q = "What is the capacity of the site Lim Wei runs?"
+MANAGER_SQL = "SELECT capacity_kg FROM locations WHERE manager_name = 'Lim Wei'"
+#: Hard PII kinds stored among the place names of a tagged column.
+HARD = ("ops@harborline.my", "+60 12-345 6789", "900101-14-5678")
+
+
+def _tag(monkeypatch: pytest.MonkeyPatch, *columns: str) -> None:
+    """The ontology this ask binds tags ``locations.<column>`` non_personal, with a
+    source and a field (a steward's clear)."""
+    from dms_executor import Executor
+    from dms_executor.ontology import demo_ontology
+
+    def _turn(self: Any, space_id: str | None) -> Any:
+        onto = demo_ontology(Path(self._engine_lake()))
+        onto.non_personal = [  # type: ignore[attr-defined]
+            {"table": "locations", "column": c, "source": "steward", "field": c} for c in columns
+        ]
+        return onto
+
+    monkeypatch.setattr(Executor, "_demo_turn_ontology", _turn)
+
+
+def _managers(client: TestClient, db: Path) -> None:
+    _lake(client, db)
+    con = duckdb.connect(str(db))
+    try:
+        con.execute("ALTER TABLE locations ADD COLUMN IF NOT EXISTS manager_name VARCHAR")
+        ids = [r[0] for r in con.execute("SELECT location_id FROM locations ORDER BY 1").fetchall()]
+        for i, loc in enumerate(ids):
+            con.execute(
+                "UPDATE locations SET manager_name = ? WHERE location_id = ?",
+                [MANAGERS[i % len(MANAGERS)], loc],
+            )
+    finally:
+        con.close()
+
+
+def _hard(client: TestClient, db: Path) -> None:
+    """Three place names replaced by an email, a phone and an NRIC."""
+    _lake(client, db)
+    con = duckdb.connect(str(db))
+    try:
+        for place, value in zip(PLACES[:3], HARD, strict=True):
+            con.execute(
+                "UPDATE locations SET location_name = ? WHERE location_name = ?", [value, place]
+            )
+    finally:
+        con.close()
+
+
+def test_v1_a_tagged_column_lists_its_stored_place_names(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("DMS_ASKBACK_CARDS", raising=False)
+    _tag(monkeypatch, "location_name")
+    env = _ask(monkeypatch, tmp_path, asked=PLACE_Q, planted=[PLACE_SQL], before=_lake).env
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
+    assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+    text = str(env["text"])
+    assert "value_not_found" in text and "locations.location_name" in text, text
+    assert "not shown here" not in text and "more not shown" not in text, text
+    assert "Penang Distribution" in text, text
+    for place in PLACES:
+        assert place in text, (place, text)
+
+
+@pytest.mark.parametrize("cards", [False, True], ids=["plain", "cards"])
+def test_v4_an_untagged_name_column_shows_no_stored_name(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cards: bool
+) -> None:
+    if not cards:
+        monkeypatch.delenv("DMS_ASKBACK_CARDS", raising=False)
+    env = _ask(monkeypatch, tmp_path, asked=MANAGER_Q, planted=[MANAGER_SQL], before=_managers).env
+    blob = _refused_without_values(env, MANAGERS)
+    assert "value_not_found" in blob and "locations.manager_name" in blob, blob
+    labels = " ".join(str(r.get("text") or r.get("label")) for r in _readings(env))
+    for name in MANAGERS:
+        assert name not in labels, (name, labels)
+
+
+def test_v5_a_tagged_column_holding_hard_pii_values_lists_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The tag does not outrank the classifier (rule 1): ``classify_column`` marks a
+    column personal by values when any one is an email, a phone or an NRIC, so the
+    whole listing is withheld, place names included. Doubt shows nothing. The
+    per-value hard-kind check on a cleared column stays as a second layer."""
+    monkeypatch.delenv("DMS_ASKBACK_CARDS", raising=False)
+    _tag(monkeypatch, "location_name")
+    env = _ask(monkeypatch, tmp_path, asked=PLACE_Q, planted=[PLACE_SQL], before=_hard).env
+    blob = _refused_without_values(env, HARD + PLACES[3:])
+    assert "value_not_found" in blob and "locations.location_name" in blob, blob
+    assert "Its 20 stored values are not shown here." in str(env["text"]), env["text"]

@@ -969,19 +969,33 @@ def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str,
     """(values the sentence may show, count withheld). Doubt shows nothing.
 
     The column must not be a personal one by name or by values
-    (``column_classed_personal``), and each value must pass the mask unchanged.
+    (``column_classed_personal``). VALUE-LIST-CLEAR-01 (F-TBD-124b): the column then
+    decides first. On a positively cleared column (the ask Space's ``non_personal`` tag
+    with source and field, or the mask's metric-skip name) a value is withheld only for a
+    hard PII kind (``pii._kind_from_one_value``: email, NRIC, phone, account, ...) or
+    when ``_sendable`` fails; the person-name probe flags places and people alike, so it
+    does not decide there. On any other column each value must pass the mask unchanged.
     """
     if column_classed_personal(relation, column, values):
         return (), len(values)
     try:
+        from dms_core.pii import _kind_from_one_value
+
         from dms_executor.schema_context import _mask_would_flag
         from dms_executor.value_match import _sendable
 
-        shown = tuple(
-            v
-            for v in values
-            if not _mask_would_flag(v, variants=True) and _sendable(relation, column, v)
-        )
+        if _cleared(relation, column):
+            shown = tuple(
+                v
+                for v in values
+                if _kind_from_one_value(v) is None and _sendable(relation, column, v)
+            )
+        else:
+            shown = tuple(
+                v
+                for v in values
+                if not _mask_would_flag(v, variants=True) and _sendable(relation, column, v)
+            )
     except Exception:  # noqa: BLE001 - doubt: show nothing
         return (), len(values)
     return shown, len(values) - len(shown)
