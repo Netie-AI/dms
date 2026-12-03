@@ -124,17 +124,17 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-03 10:01 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-03 11:00 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `4b7a2274` fix(executor): a served pick, Yes or held run states its figure (F-TBD-125) (#910)
+main: `01659a15` docs(fde): Monday 7 Dec ServerOne deploy-day checklist (#851)
 
-open PRs: 51 (cap 60)
+open PRs: 50 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #911 | n | `2b1f518d` | - | 6 ok, 12 running | fix(executor): a withheld value listing offers a card that lists it, and a clear |
+| #911 | n | `2b1f518d` | - | 19 ok | fix(executor): a withheld value listing offers a card that lists it, and a clear |
 | #890 | y | `0c7eb99c` | - | 19 ok | feat(executor): the floor measures a join's keys on a Space with no declared lin |
 | #889 | n | `424aae62` | - | 19 ok | Add the AI work-replication proposal and research notes |
 | #888 | y | `7b4815ee` | - | 19 ok | feat(ui): Studio live explain steps and How I got here (EXPL-09) |
@@ -163,7 +163,6 @@ open PRs: 51 (cap 60)
 | #855 | y | `074b0b02` | tier:full | 17 ok, 2 FAIL | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 (rebase of #825) |
 | #854 | y | `1ffab83a` | tier:full | 19 ok | Held-out vault: OpenVault arms scored on gold the runtime cannot import (rebase  |
 | #853 | y | `ce1de667` | tier:full | 19 ok | feat(verify): judge loop answers ask-backs and grades rows (rebase of #816) |
-| #851 | y | `85f4fb4b` | tier:fast | 18 ok | docs(fde): Monday 7 Dec ServerOne deploy-day checklist |
 | #849 | y | `b7b850e8` | - | 15 ok | feat(verify): insight scorer for #653 - planted-problem recall, false alarms, WR |
 | #845 | y | `df2a313b` | - | 19 ok | fix(executor): check join safety per CTE and set-operation scope |
 | #839 | y | `46d47880` | - | 16 ok, 11 FAIL | feat(eval): add official DeepSeek Harness as bake-off dsh arm |
@@ -171,7 +170,7 @@ open PRs: 51 (cap 60)
 | #833 | y | `9ca2c934` | - | no checks | UX-CREATE-PREMIUM-01: Cursor v1 Create, live progress, premium Studio preview |
 | #827 | y | `e63a41b3` | - | 19 ok | feat(ui): first-run tour for Chat, Library, Trust, and Create |
 | #826 | y | `821c7043` | - | 26 ok | Publish dms-api and dms-ui images and pin Postgres 18 |
-| #825 | y | `4d5a2cf5` | - | 16 ok, 3 FAIL | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 |
+| #825 | y | `c5586d98` | - | 15 ok, 3 running | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 |
 | #821 | y | `d80e4f81` | - | no checks | Held-out vault: OpenVault arms scored on gold the runtime cannot import |
 | #819 | y | `5a04ed77` | - | 15 ok | AUD-02/AUD-03: eval leak gate and result provenance |
 | #816 | y | `e80f491e` | - | 15 ok | feat(verify): judge loop answers ask-backs and grades rows |
@@ -181,7 +180,7 @@ open PRs: 51 (cap 60)
 | #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
 | #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #739 | n | `5c51073f` | tier:fast | 19 ok | handoff: state refresh |
+| #739 | n | `f0147733` | tier:fast | 19 ok | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
@@ -190,10 +189,12 @@ open PRs: 51 (cap 60)
 
 main: `a06ea461` fix(routing): every routed completion goes through OpenVault FreeRoute (#357) (#538)
 
-open PRs: 13 (cap 60)
+open PRs: 15 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
+| #545 | y | `a284ecc1` | - | 8 ok | P6: negative tests pin Crew as plane 4, never a second Cortex |
+| #544 | y | `d3c3e44d` | - | 8 ok | crew: systemd unit for Cortex Crew (1.1c crew-systemd-unit) |
 | #543 | y | `c1a61299` | - | 8 ok | Add veto hooks and an optional context-pressure cap |
 | #542 | y | `22705666` | - | 8 ok | Add the G3.0 system prompt compiler, unwired from the answer path |
 | #541 | y | `fa0058e4` | - | 8 ok | Cap the step journal when CORTEX_STEP_JOURNAL_MAX is set |
