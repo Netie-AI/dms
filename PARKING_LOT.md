@@ -350,6 +350,31 @@ not send `dms_payload` yet, so Cortex's plan+SQL path is not armed from DMS.
 **Unlock:** WIRE-01b (#452) merges `dms_payload` on the ask; then `masked` comes
 from the PII column classification, fail closed (absent is masked).
 
+## F-TBD-119 JOIN-KEY-VARIANT-01 - offer the trimmed join (#896)
+
+A padded join key (`'WH-A '`) fails `fk_intact`, so the link is unverified and the
+generative door abstains (red team D-032). That is safe, but a dead end. When every
+orphan child key matches exactly one parent key under F-TBD-116's shared key, the
+abstain could become an ask-back: "match keys ignoring case and spacing" (L2 only if
+`verify()` passes on the folded join) or "exact keys only" (amber, with a line).
+P1. Owner when unlocked: lane C (unstaffed); A1 reviews.
+**Unlock (all three):** #890 merged; F-TBD-116 (#893) merged; an A2 count of at least
+one padded-key orphan on a non-demo Space (an `fk_intact` violation whose orphans all
+match under the shared key).
+
+## General value synonyms (`KL` vs `Kuala Lumpur`) - #38 item 4, later rung
+
+No fold finds a synonym, and founder law forbids word rules, so nothing detects it.
+**Residual risk, stated plainly:** a synonym literal that matches some rows
+(`city = 'KL'` where `Kuala Lumpur` is also stored) serves a green figure today with
+no hint. On a miss, F-TBD-110 lists the stored values; under `DMS_QUALIFIER_AI=1`,
+STATED-VALUE-01 leaves a note for the judge. Flag columns (`N`, `No`, `false`, `0`)
+are not this entry: F-TBD-120 (#897) builds those. P1.
+**Unlock (both):** a per-column synonym store under #38 item 4 whose entries a steward
+confirms (ONTO-CONFIRM-UX-01), and an A2 count of synonym splits on a real or bench
+Space. Then a confirmed synonym joins the value's class as an equivalence, ask-back
+only.
+
 ## Move out of parking lot
 
 Claim in STATUS, then strike here.
