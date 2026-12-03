@@ -302,6 +302,8 @@ def resolve_pick(
                 "grantable": sorted(str(name) for name in grantable if str(name).strip()),
                 # F-TBD-117: a registered pick kind runs its rewrite after the gates.
                 "pick_kind": str(chosen.get("pick_kind") or ""),
+                # The refusal the card showed; the pick settles that one exactly.
+                "pick_reason": str(chosen.get("pick_reason") or ""),
             },
         )
     if snapshot.get("question_readings") is True:
@@ -870,6 +872,7 @@ def _stored_reading(item: dict[str, Any]) -> dict[str, Any]:
         out["kind"] = "neither"  # ASKBACK-CARDS-01: runs nothing
     if isinstance(item.get("pick_kind"), str) and item["pick_kind"]:
         out["pick_kind"] = item["pick_kind"]  # F-TBD-117: a registered pick kind
+        out["pick_reason"] = str(item.get("pick_reason") or "")
     return out
 
 

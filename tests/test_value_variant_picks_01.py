@@ -281,6 +281,132 @@ def test_c8_a_kept_as_stored_pick_is_never_replayed_as_a_choice(
     assert vv.AS_STORED_LINE not in str(asked.env["text"])
 
 
+# -- C9 to C13: a card only for a choice the customer can see (Grok review) -------------
+
+
+def _no_card(env: dict[str, Any]) -> str:
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("badge")
+    assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+    assert not env.get("clarify"), env.get("clarify")
+    text = str(env["text"])
+    assert "value_split" in text, text
+    assert "Merge the spellings, or keep them as stored?" not in text, text
+    assert_envelope_valid(env)
+    return text
+
+
+def _insert(db: Path, rows: list[tuple[str, str, str]]) -> None:
+    """(shipment_id, status, grade) rows on top of ``_dirty``."""
+    con = duckdb.connect(str(db))
+    try:
+        for sid, status, grade in rows:
+            con.execute(
+                "INSERT INTO shipments (shipment_id, sku, destination_location_id, quantity_kg, "
+                "status, cost_myr, carrier, element, grade, manager_name) "
+                "VALUES (?, 'SKU-ALPHA', 'WH-A', 100.0, ?, 5.0, 'GDEX', 'Ni', ?, 'Ops Lead')",
+                [sid, status, grade],
+            )
+    finally:
+        con.close()
+
+
+def test_c9_two_split_columns_get_no_card(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    # status and carrier both store a value in several spellings; the sentence names one.
+    sql = "SELECT status, carrier, COUNT(*) AS n FROM shipments GROUP BY status, carrier"
+    asked = _ask(monkeypatch, tmp_path, asked=_GROUP_Q, planted=[sql], before=_dirty)
+    _no_card(asked.env)
+
+
+def test_c10_more_split_values_than_the_sentence_names_get_no_card(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    six = [
+        (f"SH-95{i}", "IN_TRANSIT", g)
+        for i, g in enumerate(
+            ["c1", "C1", "c2", "C2", "c3", "C3", "c4", "C4", "c5", "C5", "c6", "C6"]
+        )
+    ]
+
+    def before(client: TestClient, db: Path) -> None:
+        _dirty(client, db)
+        _insert(db, six)
+
+    sql = "SELECT grade, COUNT(*) AS n FROM shipments GROUP BY grade"
+    asked = _ask(monkeypatch, tmp_path, asked=_GROUP_Q, planted=[sql], before=before)
+    text = _no_card(asked.env)
+    assert "Other values stored in several spellings are not shown." in text, text
+
+
+def test_c11_a_spelling_added_after_the_card_is_not_merged_unseen(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    got: list[dict[str, Any]] = []
+
+    def pick(client: TestClient, db: Path) -> None:
+        shown = _asked(client, _GROUP_Q)
+        card = _card(shown)
+        got.append(shown)
+        _insert(db, [("SH-960", "in transit", "B")])  # a new split value, never shown
+        got.append(_pick(client, card, vv.MERGE_LABEL))
+
+    _ask(monkeypatch, tmp_path, asked=_GROUP_Q, planted=[_BY_STATUS], before=_then(pick))
+    shown, env = got
+    assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("badge")
+    assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+    assert "value_split" in str(env["text"]), env["text"]
+    assert str(env["text"]) != str(shown["text"])  # not the refusal the card showed
+
+
+def test_c12_no_card_when_the_ask_file_is_not_the_engine_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import shutil
+
+    def two_files(client: TestClient, db: Path) -> None:
+        _dirty(client, db)
+        engine = tmp_path / "engine.duckdb"
+        shutil.copyfile(db, engine)  # the same split, in the file Cortex runs on
+        monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(engine))
+
+    asked = _ask(
+        monkeypatch, tmp_path, asked=_GROUP_Q, planted=[_BY_STATUS], door="vq", before=two_files
+    )
+    assert asked.env["abstained"] is True and not asked.env.get("clarify"), asked.env.get("clarify")
+    assert asked.env["rows"] == [] and asked.env.get("sql_used") is None
+    assert_envelope_valid(asked.env)
+
+
+def test_c13_the_latest_choice_wins_in_pick_memory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A merge is kept, then the Space keeps the statement as written (a later pick of it,
+    from this card's "as stored" or any other card). The later choice wins: the merge is
+    not replayed over it, and the card asks again."""
+    from dms_executor.verified_queries import save_pick_example
+
+    monkeypatch.setenv("DMS_PICK_MEMORY", "1")
+    got: list[dict[str, Any]] = []
+
+    def merge_then_as_written(client: TestClient, db: Path) -> None:
+        got.append(_pick(client, _card(_asked(client, _GROUP_Q)), vv.MERGE_LABEL))
+        again = _asked(client, _GROUP_Q)
+        assert "pick_memory:remembered" in again["assumptions"], again["assumptions"]
+        kept = save_pick_example(
+            question=_GROUP_Q, sql=_BY_STATUS, space_id=OPS, warehouse=db, dialect="duckdb"
+        )
+        assert kept is not None
+
+    asked = _ask(
+        monkeypatch,
+        tmp_path,
+        asked=_GROUP_Q,
+        planted=[_BY_STATUS],
+        before=_then(merge_then_as_written),
+    )
+    _card(asked.env)
+    assert "pick_memory:remembered" not in asked.env["assumptions"]
+
+
 # -- the registry ----------------------------------------------------------------------
 
 

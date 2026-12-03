@@ -2279,6 +2279,11 @@ class Executor:
         lake = self._ask_lake()
         if lake is None or not _same_file(held.warehouse, lake):
             return None
+        # F-TBD-123b: a pick reads and runs on the ask's file. Unless that is the file
+        # the engine runs on, the card would offer a choice about other data.
+        engine = self._engine_lake()
+        if engine is None or not _same_file(lake, engine):
+            return None
         kinds = pick_kinds.kinds_for(held.family)
         if not kinds:
             return None
@@ -2294,6 +2299,7 @@ class Executor:
                 "warehouse": str(lake),
                 "grantable": grants,
                 "pick_kind": kind.kind,
+                "pick_reason": held.reason,
             }
 
         remembered = self._remembered_pick(kinds, held, question, space_id, reading)
@@ -2306,7 +2312,13 @@ class Executor:
 
         clarify_id = mint_id("clr")
         buttons = [
-            {"id": f"p{i}", "text": kind.label, "sql": held.sql, "pick_kind": kind.kind}
+            {
+                "id": f"p{i}",
+                "text": kind.label,
+                "sql": held.sql,
+                "pick_kind": kind.kind,
+                "pick_reason": held.reason,
+            }
             for i, kind in enumerate(kinds, start=1)
         ]
         save_sql_readings(
@@ -2354,13 +2366,22 @@ class Executor:
             picks = pick_rows(question, space_id=space_id, warehouse=held.warehouse)
         except Exception:  # noqa: BLE001 - an unreadable memory asks again
             return None
-        kept = {item_content_hash(str(row.get("sql") or "")) for row in picks}
+        written = item_content_hash(held.sql)
+        replayable: dict[str, Any] = {}
         for kind in kinds:
             done = kind.rewrite(held.sql, held.warehouse, held.dialect)
-            if done is None or item_content_hash(done.sql) == item_content_hash(held.sql):
+            if done is not None and item_content_hash(done.sql) != written:
+                replayable[item_content_hash(done.sql)] = kind
+        # The latest kept choice wins: a later "as stored" pick (the statement as
+        # written) stops an earlier merge from being replayed.
+        latest = sorted(picks, key=lambda row: str(row.get("created_at") or ""), reverse=True)
+        for row in latest:
+            hashed = item_content_hash(str(row.get("sql") or ""))
+            if hashed == written:
+                return None
+            if hashed not in replayable:
                 continue
-            if item_content_hash(done.sql) not in kept:
-                continue
+            kind = replayable[hashed]
             ran = self._run_specific_reading(reading(kind, question))
             if ran.get("abstained") is True:
                 break  # the remembered pick no longer serves: the card asks again
@@ -2816,8 +2837,14 @@ class Executor:
         # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a picked reading whose filter
         # matches no row is not served as a 0. Probed on the file it runs on.
         missing = norm.refusal
-        if missing and kind is not None and warehouse is not None and kind.excuses(
-            missing, sql, Path(warehouse), grantable, self.dialect
+        if (
+            missing
+            and kind is not None
+            and warehouse is not None
+            # The refusal the card showed, word for word: a spelling or a column that
+            # appeared since the card was shown is a refusal the customer never saw.
+            and missing == str(pending.get("pick_reason") or "")
+            and kind.excuses(missing, sql, Path(warehouse), grantable, self.dialect)
         ):
             missing = None
         if missing:
@@ -2831,6 +2858,19 @@ class Executor:
             done = kind.rewrite(sql, Path(warehouse), self.dialect)
             if done is None:
                 return abstain("pick_rewrite_failed")
+            if done.sql != sql:
+                # The rewrite is checked again as the statement that will run.
+                from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
+
+                try:
+                    reject_hostile_chat_sql(done.sql)
+                except SecurityEvent:
+                    return abstain("pick_rewrite_rejected")
+                again = validate_compiled_sql(
+                    done.sql, grantable=grantable, warehouse=warehouse, dialect=self.dialect
+                )
+                if again:
+                    return abstain(f"pick_rewrite_rejected:{again}")
             run_sql = done.sql
             notes.append(done.line)
             stamps.append(f"pick:{kind.kind}")

@@ -397,7 +397,7 @@ def _personal(con: Any, key: _Key) -> bool:
     return hidden > 0 and not shown
 
 
-def _sentence(con: Any, key: _Key) -> str:
+def _sentence(con: Any, key: _Key, *, ask: bool = True) -> str:
     where = f"{key.relation}.{key.column}"
     if key.kind == "distinct":
         head = f"Counting distinct values of {where} counts one value once per stored spelling."
@@ -422,7 +422,9 @@ def _sentence(con: Any, key: _Key) -> str:
     elif withheld:
         # No count: the sentence names spellings, it never states a figure.
         body = " The spellings are not shown here."
-    return head + body + " Merge the spellings, or keep them as stored? No figure was returned."
+    # The question only where a card answers it (``_check``'s ``offered``).
+    question = " Merge the spellings, or keep them as stored?" if ask else ""
+    return head + body + question + " No figure was returned."
 
 
 def _unchecked(key: _Key | None) -> str:
@@ -494,17 +496,20 @@ def _check(
         if as_written == as_merged:
             return None, False, False
         differing = next((k for k in keys if k.kind == "group"), keys[0])
-        # A pick only where the sentence names every split value: never a blind choice,
-        # and never a personal column (merged or not, its rows would list people).
-        offered = all(
-            not _personal(con, k)
+        # A pick only where the sentence names every value the merge would fold: one
+        # split column, every class of it named (never a blind choice), and no personal
+        # column (merged or not, its rows would list people).
+        offered = (
+            len({(k.rel, k.column.lower()) for k in keys}) == 1
+            and len(differing.classes) <= _CLASSES_NAMED
+            and not _personal(con, differing)
             and all(
-                _class_phrase(k.relation, k.column, sp) is not None
-                for sp in k.classes.values()
+                _class_phrase(differing.relation, differing.column, sp) is not None
+                for sp in differing.classes.values()
             )
-            for k in keys
         )
-        return f"{REASON_VALUE_SPLIT}:{_sentence(con, differing)}", True, offered
+        sentence = _sentence(con, differing, ask=offered)
+        return f"{REASON_VALUE_SPLIT}:{sentence}", True, offered
     except Exception:  # noqa: BLE001 - a check that cannot finish proves nothing
         return _unchecked(key), False, False
     finally:
@@ -575,7 +580,9 @@ def settles_split(
     dialect: str | None,
 ) -> bool:
     """The pick settles ``refusal`` only when it is this statement's group split, both
-    readings ran and they still differ. A filter split or an unfinished check: no."""
+    readings ran, they still differ, and a card may still be offered for it (one split
+    column, every class named). A filter split or an unfinished check: no. The caller
+    also holds ``refusal`` to the sentence the card showed."""
     reason, split, offered = _check(sql, warehouse, grantable, dialect)
     return split and offered and reason == refusal
 
