@@ -103,7 +103,10 @@ closed code and a fixed customer sentence:
    same united table set is checked before any submit), `measure_revoked`, `not_conserved`,
    `result_changed_between_runs`, `source_refreshed_during_proof`, `headline_unbacked`,
    `too_few_groups`, `too_many_groups`, `cortex_unavailable`, `cortex_submit_failed`,
-   `envelope_invalid`, `insights_budget`, `ontology_unverified`, `no_approved_measure`.
+   `envelope_invalid`, `insights_budget`, `ontology_unverified`, `no_approved_measure`,
+   `label_split` (F-TBD-117: the label stores one value in several spellings, so the
+   statement as written and its merged reading disagree; zero submits on run and on
+   replay, never L0 or L1).
    Every one is built by `abstain.build_abstain` at stage `insight_proof`.
 
 ### What this does not prove (scope)

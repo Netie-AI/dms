@@ -101,6 +101,10 @@ TEXTS: dict[str, str] = {
         "A column this approved insight groups by is now marked as personal data, so "
         "nothing of it is shown. Revoke the pin."
     ),
+    "label_split": (
+        "A label this approved insight groups by now stores one value in several "
+        "spellings, so its shares would split that value. Nothing of it is shown."
+    ),
 }
 
 #: Re-prove refusals that are the engine, not the data: a 503, and the token is
@@ -1021,6 +1025,10 @@ def _execute(executor: Any, pin: Mapping[str, Any]) -> _Replayed:
     for stmt in (raw_sql, parts_sql, sql):
         if stmt is not None and ip._statement_gap(stmt, set(access.granted)) is not None:
             return _refused(pin, "ungranted")
+    # F-TBD-117: a label that has since gained a spelling splits one value across
+    # rows. Refused before any submit, never re-stamped L0 or L1.
+    if ip.label_split(sql, wh):
+        return _refused(pin, "label_split")
     executed_trace.begin()
     try:
         before = ip._read_marks(_marks, wh, tables)

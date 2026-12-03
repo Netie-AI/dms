@@ -172,6 +172,10 @@ REFUSALS: dict[str, str] = {
         "The sentence stated a figure that is not a cell of the query result, so it "
         "was not shown."
     ),
+    "label_split": (
+        "The labels of this breakdown store one value in several spellings, so a "
+        "share of it would split that value. It was not run."
+    ),
     "cortex_unavailable": (
         "The query engine could not be reached. No figure was returned."
     ),
@@ -1552,6 +1556,14 @@ def _refuse(
     return entry
 
 
+def label_split(sql: str, warehouse: Path) -> bool:
+    """F-TBD-117: True when merging the stored spellings of a label ``sql`` groups by
+    changes its rows, or the lake cannot say. Read on the lake before any submit."""
+    from dms_executor.value_variants import group_split_reason
+
+    return group_split_reason(sql, warehouse) is not None
+
+
 def _ungranted_code(ctx: _Ctx, tables: Collection[str] | None) -> str:
     """``ungranted:row_policy`` when an ungranted table is readable under a predicate."""
     if ctx.policy and any(table_is_granted(t, ctx.policy) for t in tables or ()):
@@ -1754,6 +1766,9 @@ def _prove_candidate(
             if stmt is not None and _statement_gap(stmt, ctx.granted) is not None:
                 _refuse(ctx, candidate, "ungranted")
                 return "refused"
+        if label_split(sql, ctx.warehouse):
+            _refuse(ctx, candidate, "label_split")
+            return "refused"
         before = _read_marks(ctx.watermarks, ctx.warehouse, tables)
         try:
             raw_rows = _submit_rows(ctx.submit, raw_sql)
