@@ -23,7 +23,7 @@ import re
 import sqlite3
 import time
 import urllib.error
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -187,7 +187,8 @@ class Db:
             return ""
         return str(row[0]).strip() if row and row[0] else ""
 
-    def example_rows(self, table: str, k: int = 3) -> str:
+    def example_rows(self, table: str, k: int = 3, withhold: Collection[str] = ()) -> str:
+        """A few real rows. A cell in a ``withhold`` column is not sent (FLOOR-PII-01)."""
         try:
             cur = self.con.execute(f"select * from {self._ref(table)} limit {k}")
             cols = [c[0] for c in cur.description]
@@ -196,7 +197,14 @@ class Db:
             return ""
         if not rows:
             return ""
-        body = "\n".join("\t".join(str(v)[:60] for v in r) for r in rows)
+        hidden = {str(c).casefold() for c in withhold}
+        body = "\n".join(
+            "\t".join(
+                WITHHELD if str(col).casefold() in hidden else str(v)[:60]
+                for col, v in zip(cols, r, strict=False)
+            )
+            for r in rows
+        )
         return f"\n/* {len(rows)} example rows:\n" + "\t".join(cols) + "\n" + body + "\n*/"
 
     def samples(self, table: str, column: str, k: int = SAMPLE_VALUES) -> list[str]:
@@ -245,13 +253,19 @@ def describe(
         fks[t] = db.foreign_keys(t)
         lines = [f"TABLE {t} ("]
         hit = len(q & _tokens(t)) * 3.0
+        personal: set[str] = set()
         for name, typ, pk in cols:
             extra = " PRIMARY KEY" if pk else ""
             vals = ""
+            sample: list[str] = []
             if "char" in typ.lower() or "text" in typ.lower() or typ == "":
                 sample = db.samples(t, name)
-                if sample:
-                    vals = " e.g. " + ", ".join(repr(v) for v in sample)
+            # FLOOR-PII-01 (#931): a personal-data column sends no values.
+            if _personal(t, name, sample):
+                personal.add(name)
+                vals = f" e.g. {WITHHELD}"
+            elif sample:
+                vals = " e.g. " + ", ".join(repr(v) for v in sample)
             lines.append(f"  {name} {typ}{extra}{vals}")
             hit += len(q & _tokens(name))
         for col, ref, refcol in fks[t]:
@@ -262,7 +276,7 @@ def describe(
         # text-to-SQL prompt shape). Both are generic, from the DB itself.
         native = db.ddl(t)
         head = native if native else "\n".join(lines)
-        blocks[t] = head + db.example_rows(t)
+        blocks[t] = head + db.example_rows(t, withhold=personal)
         score[t] = hit
     total = sum(len(b) for b in blocks.values())
     if total <= budget:
@@ -316,6 +330,55 @@ def check_sql(sql: str, dialect: str, grantable: set[str] | None) -> str | None:
             if name and name not in ctes and name not in grantable and qual not in grantable:
                 return f"ungranted: {table.name}"
     return None
+
+
+#: What the model sees in place of a personal-data value (FLOOR-PII-01, #931).
+#: Withheld, not tokenised: this door writes SQL, and a token in a filter
+#: would match nothing (rule 12).
+WITHHELD = "[values withheld: personal data]"
+
+
+def _personal(table: str, column: str, values: Sequence[object] = ()) -> bool:
+    """True when the column is personal data. A classifier error fails closed."""
+    from dms_core.pii import classify_column
+
+    try:
+        return bool(classify_column(column, list(values), table=table))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _feedback(error: Any) -> str:
+    """A database or checker error with row values masked before the prompt."""
+    from dms_executor.sql_loop import mask_feedback_text
+
+    return mask_feedback_text(str(error or ""))
+
+
+def _preview_withheld(preview: Mapping[str, Any], sql: str) -> dict[str, Any]:
+    """An earlier attempt's result head with personal-data cells withheld.
+
+    A column is withheld by its output name, by its values, or by any source
+    column its lineage traces to, so an alias does not decide.
+    """
+    from dms_executor.sql_currency import served_column_sources
+
+    cols = [str(c) for c in preview.get("columns") or []]
+    rows = [list(r) for r in preview.get("rows") or []]
+    try:
+        sources = served_column_sources(sql) if sql else {}
+    except Exception:  # noqa: BLE001
+        sources = {}
+    hide: set[int] = set()
+    for i, col in enumerate(cols):
+        values = [r[i] for r in rows if i < len(r)]
+        leaves = sources.get(col.casefold(), frozenset())
+        if _personal("", col, values) or any(
+            _personal(leaf.rpartition(".")[0], leaf.rpartition(".")[2]) for leaf in leaves
+        ):
+            hide.add(i)
+    shown = [[WITHHELD if i in hide else v for i, v in enumerate(r)] for r in rows]
+    return {**preview, "rows": shown}
 
 
 _DIRECT_STOP = ("ungranted", "statement_not_allowed", "multi_statement")
@@ -388,7 +451,7 @@ def _prompt(
         user.append("EARLIER ATTEMPTS THAT FAILED (fix the cause; do not repeat them):")
         for i, a in enumerate(failed, 1):
             user.append(f"-- attempt {i} SQL:\n{a.get('sql') or '(no SQL in the reply)'}")
-            user.append(f"-- database / checker error: {a.get('error')}")
+            user.append(f"-- database / checker error: {_feedback(a.get('error'))}")
         if any(str(a.get("error") or "").startswith("ungranted") for a in failed):
             # N3 (F-TBD-104): a table outside the grant gets one retry, and
             # the writer is told it may decline rather than substitute.
@@ -405,7 +468,7 @@ def _prompt(
             "question exactly, then return the best SQL):"
         )
         for a in ran:
-            pv = a["result_preview"]
+            pv = _preview_withheld(a["result_preview"], str(a.get("sql") or ""))
             user.append(f"-- SQL:\n{a.get('sql')}")
             user.append(
                 f"-- returned {pv['row_count']} row(s), columns {pv['columns']}, first "
