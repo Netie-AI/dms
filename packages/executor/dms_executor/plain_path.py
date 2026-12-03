@@ -949,21 +949,23 @@ def _user_block(question: str, examples: str) -> str:
 def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
+    from dms_executor.abstain import build_abstain
     from dms_executor.envelope import attach_clarify_block, build_answer_envelope
 
     if state.ask_back or (state.ungranted and not state.rows):
         table = state.ungranted[0] if state.ungranted else "that table"
         text = f"This question needs the table {table}, which this Space has not granted."
-        env = build_answer_envelope(
+        env = build_abstain(
+            reason="plain_ask_back",
+            question=state.question,
+            stage="plain",
             answer_id=mint_id("ans"),
             text=text,
-            badge="ABSTAIN",
-            abstained=True,
-            sql_used=None,
+            values=[],
             rows=[],
+            sql_used=None,
             space_id=space_id,
             session_id=session_id,
-            question=state.question,
             ask_mode="live",
             route="needs_clarification",
         )
@@ -978,16 +980,17 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         text = _joined_answer(state).strip()
         if not text or state.failed in {"figure_not_in_rows", "mask_token_leak"}:
             text = "I can't state a figure that is not in the query result."
-            env = build_answer_envelope(
+            env = build_abstain(
+                reason=state.failed or "figure_not_in_rows",
+                question=state.question,
+                sql=state.sql,
+                stage="plain",
                 answer_id=mint_id("ans"),
                 text=text,
-                badge="ABSTAIN",
-                abstained=True,
                 sql_used=state.sql,
                 rows=state.rows,
                 space_id=space_id,
                 session_id=session_id,
-                question=state.question,
                 ask_mode="live",
             )
             return _stamp(_restore(env, text=text, rows=state.rows, served=False), state)
@@ -1032,23 +1035,24 @@ def _abstain_env(
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
-    from dms_executor.envelope import build_answer_envelope
+    from dms_executor.abstain import build_abstain
 
     _ = ask_back
     text = "I could not complete a query for this question."
     if reason.startswith("ungranted") or reason == "no_database":
         text = "I could not read a granted table for this question."
-    return build_answer_envelope(
+    return build_abstain(
+        reason=reason,
+        question=question,
+        sql=sql,
+        stage="plain",
         answer_id=mint_id("ans"),
         text=text,
-        badge="ABSTAIN",
-        abstained=True,
         sql_used=sql,
         rows=[],
         assumptions=[reason],
         space_id=space_id,
         session_id=session_id,
-        question=question,
         ask_mode="live",
         route="abstain",
     )

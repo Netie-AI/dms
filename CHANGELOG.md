@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - plain path abstains go through build_abstain
+
+- **What.** Ask-back, a figure that is not in the rows, and a plain-path failure now call `build_abstain`. The served package scan no longer sees an abstain built in `plain_path.py`.
+
 ## 2026-12-02 - DMS_PLAIN_PATH: one model loop, flag off
 
 - **Why.** On BIRD Mini-Dev the plain model scored far above the DMS path. The checker was blocking correct SQL, extra columns were vetoed, and most questions became ask-backs.
