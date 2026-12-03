@@ -1048,6 +1048,16 @@ def run_floor(
                 lifted = bounded
         return lifted
 
+    def _vote_rows(result: Any) -> list[dict[str, Any]]:
+        """Rows of one vote run. A cut big-schema result is no rows: never a reading."""
+        rows = rows_from_submit_result(result)
+        if _big_on():
+            from dms_executor.big_schema import truncated
+
+            if truncated(rows):
+                return []
+        return rows
+
     def _vote() -> dict[str, Any] | None:
         """Three diverse prompts, once. None keeps the floor's own next step."""
         nonlocal calls, executes, voted
@@ -1064,7 +1074,7 @@ def run_floor(
                 compute=compute,
                 submit=submit,
                 validate=_vet_sql,
-                rows_of=rows_from_submit_result,
+                rows_of=_vote_rows,
                 dialect=spoken,
                 grantable=set(grantable),
                 direct=_direct,
@@ -1271,9 +1281,13 @@ def run_floor(
             continue
         note_stage("run", "done")
         rows = rows_from_submit_result(result)
+        cut = False
         if _big_on():
-            from dms_executor.big_schema import cap_result, note_executed
+            from dms_executor.big_schema import cap_result, note_executed, truncated
 
+            # BIG-SCHEMA-ROW-CAP-01: the bound fetched one row past the cap, so a
+            # cut is seen here before the rows are trimmed.
+            cut = truncated(rows)
             rows, result = cap_result(result, rows)
             output = getattr(result, "output", None)
             count = len(rows)
@@ -1287,6 +1301,16 @@ def run_floor(
             _note(shape)
             misses += 1
             tool_result = _tool_error(sql, shape)
+            note_stage("check", "failed")
+            continue
+        if cut:
+            # A cut result is never served: its count and its extremes are not
+            # the data's. The model is told, and may write SQL that fits.
+            from dms_executor.big_schema import TRUNCATED, truncated_feedback
+
+            _note(TRUNCATED)
+            misses += 1
+            tool_result = _tool_error(sql, truncated_feedback())
             note_stage("check", "failed")
             continue
         if grant_retried and refused_tables:

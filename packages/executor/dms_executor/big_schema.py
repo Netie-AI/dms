@@ -690,10 +690,12 @@ def _limit_of(tree: exp.Expression) -> int | None:
 def prepare_sql(
     sql: str, *, cap: int = ROW_CAP, dialect: str = SERVING_DIALECT
 ) -> tuple[str | None, str | None]:
-    """``(sql, None)`` when it is one read-only query capped at ``cap``.
+    """``(sql, None)`` when it is one read-only query bounded at ``cap`` + 1 rows.
 
     A tighter LIMIT stays. Anything that is not one query is ``read_only``
-    and is not wrapped. The model's text is nested, not reprinted.
+    and is not wrapped. The model's text is nested, not reprinted. The wrap
+    fetches one row past ``cap``, so ``truncated`` can tell a cut result from
+    one of exactly ``cap`` rows (BIG-SCHEMA-ROW-CAP-01).
     """
     text = (sql or "").strip().rstrip(";")
     if not text:
@@ -707,7 +709,7 @@ def prepare_sql(
     current = _limit_of(trees[0])
     if current is not None and 0 < current <= cap:
         return text, None
-    return f"SELECT * FROM ({text}) AS _dms_bounded LIMIT {int(cap)}", None
+    return f"SELECT * FROM ({text}) AS _dms_bounded LIMIT {int(cap) + 1}", None
 
 
 def pushes_aggregation(sql: str, dialect: str = SERVING_DIALECT) -> bool:
@@ -731,6 +733,28 @@ def bound_rows(
     clean = [row for row in (rows or []) if isinstance(row, dict)]
     count = len(clean)
     return clean[:cap], count, count > cap
+
+
+#: The floor's feedback reason for a result cut by the bound (BIG-SCHEMA-ROW-CAP-01).
+TRUNCATED = "result_truncated"
+
+
+def truncated(rows: list[dict[str, Any]] | None, cap: int = ROW_CAP) -> bool:
+    """True when more than ``cap`` rows came back: the rows are not the whole result.
+
+    Counts rows only. It never reads the question or the SQL text.
+    """
+    return bound_rows(rows, cap)[2]
+
+
+def truncated_feedback(cap: int = ROW_CAP) -> str:
+    """What the model is told when its query returned more than ``cap`` rows."""
+    return (
+        f"{TRUNCATED}: more than {cap} rows came back, so the rows are not the whole "
+        "result and no figure may be read from them. Write SQL whose result fits: "
+        "aggregate in the database (fewer GROUP BY columns, a total, a filter), or "
+        f"ORDER BY and LIMIT {cap} or fewer when only the first rows are wanted."
+    )
 
 
 def cap_result(
