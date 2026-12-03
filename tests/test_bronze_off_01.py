@@ -48,7 +48,7 @@ FILTER_FORMS = [
     "In itemlist.xlsx on the Lines sheet, total sales_value_myr for sku SKU-BETA",
 ]
 
-ON_VALUES = ["1", "true", "yes", "on", "TRUE", "Yes", "On"]
+ON_VALUES = ["1"]
 OFF_VALUES = ["", "0", "false", "no", "off", "OFF"]
 
 

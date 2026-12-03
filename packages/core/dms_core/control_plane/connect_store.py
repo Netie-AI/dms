@@ -10,7 +10,6 @@ construct this store.
 
 from __future__ import annotations
 
-import os
 import re
 from threading import Lock
 from typing import Any
@@ -20,11 +19,9 @@ import psycopg
 
 from dms_core.control_plane.connect_secrets import key_id_for_ref, value_has_secret_shape
 from dms_core.control_plane.session import set_tenant_context
+from dms_core.env_flag import env_flag_on as _flag_on
 
 _KINDS = frozenset({"postgresql", "mysql", "mariadb", "sqlserver", "sqlite"})
-def _flag_on(name: str) -> bool:
-    """On only for the digit 1. ``true``, ``yes``, and ``on`` stay off."""
-    return os.environ.get(name, "").strip() == "1"
 
 
 def allowed_kinds() -> frozenset[str]:

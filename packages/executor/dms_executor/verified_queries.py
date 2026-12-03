@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import duckdb
+from dms_core.env_flag import env_flag_on
 
 from dms_executor.demo_ask import normalize_ask_question
 from dms_executor.demo_grants import canonical_space_id
@@ -66,7 +67,6 @@ _TOKEN = re.compile(r"\w+", re.UNICODE)
 _KNOWN = frozenset(DEMO_TABLES)
 _COMPANY = "company-default"
 _FLAG = "DMS_VQ_RAG"
-_FLAG_ON = frozenset({"1", "true", "yes", "on"})
 _SAVE_PROVENANCE = frozenset({"yes:reconfirm", "yes:vote"})
 _ADJUST_FLAG = "DMS_STUDIO_ADJUST"
 _FEEDBACK_FLAG = "DMS_FEEDBACK_LOOP"
@@ -113,8 +113,8 @@ def normalize_verified_question(question: str) -> str:
 
 
 def vq_rag_enabled() -> bool:
-    """``DMS_VQ_RAG`` is off unless set to a true token."""
-    return os.environ.get(_FLAG, "").strip().lower() in _FLAG_ON
+    """``DMS_VQ_RAG`` is off unless the digit 1."""
+    return env_flag_on(_FLAG)
 
 
 def studio_adjust_enabled() -> bool:

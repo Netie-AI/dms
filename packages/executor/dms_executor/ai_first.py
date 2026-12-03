@@ -23,9 +23,9 @@ from contextvars import ContextVar, Token
 from typing import Any
 
 from cortex_client.insights import VERIFIED_EXAMPLES_FIELD
+from dms_core.env_flag import env_flag_on
 
 AI_FIRST_ENV = "DMS_AI_FIRST"
-_ON = frozenset({"1", "true", "yes", "on"})
 # ponytail: first examples in ask order, no ranker. Upgrade: retrieve by
 # similarity once the per-Space store exists.
 EXAMPLE_CAP = 4
@@ -37,9 +37,9 @@ _EXAMPLES: ContextVar[list[dict[str, Any]] | None] = ContextVar(
 
 
 def ai_first_enabled(env: Any = None) -> bool:
-    """True only when ``DMS_AI_FIRST`` is a true token. Unset is off."""
+    """True only when ``DMS_AI_FIRST`` is the digit 1. Unset is off."""
     src = os.environ if env is None else env
-    return str(src.get(AI_FIRST_ENV) or "").strip().lower() in _ON
+    return env_flag_on(AI_FIRST_ENV, source=src)
 
 
 def begin_example_turn() -> Token[list[dict[str, Any]] | None]:

@@ -20,8 +20,9 @@ import time
 from contextvars import ContextVar, Token
 from typing import Any
 
+from dms_core.env_flag import env_flag_on
+
 FLAG = "DMS_ASK_STREAM"
-_TRUE = frozenset({"1", "true", "yes", "on"})
 _MAX_EVENTS = 64
 _MAX_SLOTS = 64
 _MAX_WAIT_S = 300.0
@@ -75,13 +76,13 @@ def stream_enabled() -> bool:
     not import ``cortex_client``. The floor and the profile accept only the
     digit 1, same as their serve flags.
     """
-    if os.environ.get(FLAG, "").strip().lower() in _TRUE:
+    if env_flag_on(FLAG):
         return True
-    if os.environ.get("DMS_DEADLINE_ADAPTIVE", "0").strip() == "1":
+    if env_flag_on("DMS_DEADLINE_ADAPTIVE"):
         return True
-    if os.environ.get("DMS_AI_FLOOR", "").strip() == "1":
+    if env_flag_on("DMS_AI_FLOOR"):
         return True
-    return os.environ.get("DMS_SELL_PROFILE", "").strip() == "1"
+    return env_flag_on("DMS_SELL_PROFILE")
 
 
 def valid_ask_id(value: object) -> bool:

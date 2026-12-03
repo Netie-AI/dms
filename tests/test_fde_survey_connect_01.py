@@ -373,7 +373,7 @@ def test_connect_route_off_is_skipped_not_pass(monkeypatch: pytest.MonkeyPatch) 
     assert check["status"] == "SKIPPED"
     assert check["status"] != "PASS"
     assert "DMS_CONNECT_API off" in check["evidence"]["reason"]
-    monkeypatch.setenv("DMS_CONNECT_API", "true")
+    monkeypatch.setenv("DMS_CONNECT_API", "1")
     monkeypatch.setenv("DMS_CONNECT_V2", "01")
     again = connect_kit.api_check(_source("postgresql"))
     assert again["status"] == "SKIPPED"

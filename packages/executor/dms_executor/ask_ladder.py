@@ -19,7 +19,8 @@ from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Any
 
-_ON = frozenset({"1", "true", "yes", "on"})
+from dms_core.env_flag import env_flag_on
+
 ASK_LADDER_ENV = "DMS_ASK_LADDER"
 RUNGS = ("repair", "context", "plan", "escalate")
 _CLIMB_STAGES = frozenset({"generative", "ai_call"})
@@ -89,9 +90,9 @@ _CLIMB: ContextVar[ClimbSession | None] = ContextVar("dms_ask_ladder", default=N
 
 
 def ask_ladder_enabled(env: os._Environ[str] | None = None) -> bool:
-    """``DMS_ASK_LADDER``: off unless set to a true token."""
+    """``DMS_ASK_LADDER``: off unless the digit 1."""
     source = os.environ if env is None else env
-    return source.get(ASK_LADDER_ENV, "").strip().lower() in _ON
+    return env_flag_on(ASK_LADDER_ENV, source=source)
 
 
 def bind_climb(session: ClimbSession | None) -> Token[ClimbSession | None]:

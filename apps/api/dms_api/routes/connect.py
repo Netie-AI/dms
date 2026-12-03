@@ -1,6 +1,6 @@
 """Register a connected source's Space and grant only its exposed tables.
 
-Off unless ``DMS_CONNECT_API`` is 1/true/yes/on. The book is process memory
+Off unless ``DMS_CONNECT_API`` is the digit 1. The book is process memory
 unless ``DMS_CONNECT_V2`` is also on, in which case the connection is stored
 in Postgres. The body carries an OpenVault credential reference. A raw
 secret is rejected and is not logged, stored, audited, or copied into the
