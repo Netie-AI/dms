@@ -18,13 +18,13 @@ from typing import Any
 
 import duckdb
 import pytest
+from dms_executor.row_listing import found_rows_text
 
 _Q = "How many lots are on hand"
 _SKU = "SELECT sku FROM lots ORDER BY sku"
 _QTY = "SELECT sku, qty FROM lots ORDER BY sku"
 _COUNT = "SELECT count(*) AS lots FROM lots"
 _MORE = "SELECT max(qty) AS top_qty FROM lots"
-_PICKED_TEXT = "The reading you picked ran."
 
 
 @pytest.fixture(autouse=True)
@@ -228,7 +228,7 @@ def test_picking_reading_two_runs_its_stored_sql_and_shows_its_rows(
     assert resp.status_code == 200, resp.text
     env = resp.json()
     assert_envelope_valid(env)
-    assert env["text"] == _PICKED_TEXT
+    assert found_rows_text(env["rows"]) in env["text"]  # F-TBD-125
     assert env["abstained"] is False
     assert env["badge"] == "L2_VALIDATED"
     assert env["rows"] == [
@@ -269,7 +269,7 @@ def test_the_client_cannot_submit_sql(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert resp.status_code == 200, resp.text
     env = resp.json()
     assert env["rows"] == [{"lots": 4}]
-    assert env["text"] == _PICKED_TEXT
+    assert found_rows_text(env["rows"]) in env["text"]  # F-TBD-125
     assert spy.ran == [_COUNT]
     assert hostile not in json.dumps(env)
 
@@ -469,7 +469,7 @@ def test_a_judge_reading_becomes_a_button_and_its_pick_runs(
     assert resp.status_code == 200, resp.text
     served = resp.json()
     assert_envelope_valid(served)
-    assert served["text"] == _PICKED_TEXT
+    assert found_rows_text(served["rows"]) in served["text"]  # F-TBD-125
     assert served["rows"] == [{"sku": "c", "qty": 5}, {"sku": "d", "qty": 7}]
     assert spy.ran == ["SELECT sku, qty FROM lots WHERE qty > 3"]
 
@@ -495,7 +495,7 @@ def test_a_pick_works_with_the_id_the_client_was_shown(
         assert resp.status_code == 200, resp.text
         env = resp.json()
         assert_envelope_valid(env)
-        assert env["text"] == _PICKED_TEXT
+        assert found_rows_text(env["rows"]) in env["text"]  # F-TBD-125
         assert env["sql_used"] == _QTY
         assert env["rows"][0] == {"sku": "a", "qty": 1}
     assert spy.ran.count(_QTY) >= 20, "each pick ran its reading"

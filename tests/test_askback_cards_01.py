@@ -18,6 +18,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from dms_executor.row_listing import found_rows_text
 
 _Q = "which products are doing best"
 _LATE = "show me the late ones"
@@ -237,7 +238,7 @@ def test_named_readings_become_probed_cards_and_a_pick_runs_its_sql(
     assert _NAMED in cortex.prompts[0], "the readings the reply named are the hint"
     ran = _pick(client, env, "r2")
     assert_envelope_valid(ran)
-    assert ran["text"] == "The reading you picked ran."
+    assert found_rows_text(ran["rows"]) in ran["text"]  # F-TBD-125: the figure is stated
     assert ran["sql_used"] == _BY_QTY
     assert ran["rows"] == [{"product": "mug", "units": 7}, {"product": "kettle", "units": 1}]
 

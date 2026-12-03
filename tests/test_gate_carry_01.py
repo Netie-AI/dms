@@ -454,7 +454,8 @@ def test_clarify_pick_puts_the_picked_reading_and_space_on_the_wire(
     _clean_cards: None, wire: _Wire, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     from dms_executor.envelope import assert_envelope_valid
-    from test_askback_pick_01 import _PICKED_TEXT, _Q, _db, _executor, _flags
+    from dms_executor.row_listing import found_rows_text
+    from test_askback_pick_01 import _Q, _db, _executor, _flags
 
     _flags(monkeypatch, pick=True)
     db = _db(tmp_path)
@@ -468,7 +469,7 @@ def test_clarify_pick_puts_the_picked_reading_and_space_on_the_wire(
     assert res.status_code == 200, res.text
     env = res.json()
     assert_envelope_valid(env)
-    assert env["text"] == _PICKED_TEXT
+    assert found_rows_text(env["rows"]) in env["text"]
     assert env["rows"] == [{"sku": "a"}, {"sku": "b"}, {"sku": "c"}, {"sku": "d"}]
     assert len(wire.bodies) == 1, wire.bodies
     tpl = wire.bodies[0]["filled_template"]

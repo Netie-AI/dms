@@ -12,7 +12,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from test_askback_pick_01 import _PICKED_TEXT, _Q, _card, _client, _db, _executor, _flags
+from dms_executor.row_listing import found_rows_text
+from test_askback_pick_01 import _Q, _card, _client, _db, _executor, _flags
 
 
 def _gated_client(
@@ -63,7 +64,7 @@ def test_a_denied_free_text_re_ask_is_403_and_nothing_runs(
         json={"clarify_id": card["clarify_id"], "reading_id": "r3"},
     )
     assert still.status_code == 200, "a denied re-ask leaves the card pickable"
-    assert still.json()["text"] == _PICKED_TEXT
+    assert found_rows_text(still.json()["rows"]) in still.json()["text"]
     assert still.json()["rows"] == [{"lots": 4}]
 
 
