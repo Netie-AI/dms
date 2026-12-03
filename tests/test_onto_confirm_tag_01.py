@@ -182,29 +182,32 @@ CONTRACT_SQL = (
 )
 
 
-def test_a_clean_seed_does_not_clear_an_engine_file_holding_an_email(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("email_in", ["engine", "seed"], ids=["S1-engine", "S2-seed"])
+def test_an_email_in_either_of_two_files_refuses_the_tag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, email_in: str
 ) -> None:
-    """Grok on c169278c: two files. The ask's seed (DMS_WAREHOUSE_DB) is clean; the file
-    Cortex runs on (CORTEX_WAREHOUSE_DB), which the contract and VQ doors list from, holds
-    an email. Sampling the seed alone would let the tag through. It is refused, and the
-    contract-door ask that follows lists nothing."""
+    """Grok on c169278c, PRD amendment i (S1, S2): two files. The ask's seed
+    (DMS_WAREHOUSE_DB) and the file Cortex runs on (CORTEX_WAREHOUSE_DB), which the
+    contract and VQ doors list from. One email in either one refuses the tag, though the
+    other file alone passes. Nothing is stored, and the contract-door ask lists nothing."""
     seen: list[Any] = []
 
     def _before(client: TestClient, db: Path) -> None:
         _lake(client, db)
         seed = tmp_path / "seed.duckdb"
         shutil.copyfile(db, seed)
-        monkeypatch.setenv("DMS_WAREHOUSE_DB", str(seed))  # the ask's lake: clean
+        monkeypatch.setenv("DMS_WAREHOUSE_DB", str(seed))  # the ask's lake
         monkeypatch.delenv("DMS_ASK_ENGINE_LAKE", raising=False)
-        _one_email(client, db)  # CORTEX_WAREHOUSE_DB stays db: the engine file
+        # CORTEX_WAREHOUSE_DB stays db: the engine file.
+        dirty, clean = (db, seed) if email_in == "engine" else (seed, db)
+        _one_email(client, dirty)
         from dms_executor.tag_check import check_non_personal_tag
 
         exe = client.app.state.ask_service  # type: ignore[attr-defined]
-        # The regression: the ask's lake is the clean seed, and it alone passes.
         assert Path(exe._ask_lake()).resolve() == seed.resolve()
         assert Path(exe._engine_lake()).resolve() == Path(db).resolve()
-        assert check_non_personal_tag(seed, "locations", "location_name").ok
+        # The regression: the clean file alone passes.
+        assert check_non_personal_tag(clean, "locations", "location_name").ok
         seen.append(
             client.post(
                 TAG, json={"space_id": OPS, "table": "locations", "column": "location_name"}
@@ -229,6 +232,27 @@ def test_a_clean_seed_does_not_clear_an_engine_file_holding_an_email(
     assert EMAIL not in text
     for place in PLACES[1:]:
         assert place not in text, (place, asked.env.get("text"))
+
+
+def test_s3_one_file_named_twice_is_read_once_and_the_tag_is_stored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """PRD amendment i (S3): the ask's lake and the engine file are the same file. It is
+    sampled once, and a clean column is tagged."""
+    from dms_executor import tag_check
+
+    reads: list[Path] = []
+    real = tag_check.check_non_personal_tag
+
+    def _counted(lake: Path | None, table: str, column: str) -> Any:
+        reads.append(Path(str(lake)))
+        return real(lake, table, column)
+
+    monkeypatch.setattr(tag_check, "check_non_personal_tag", _counted)
+    response, _env = _tagged_ask(monkeypatch, tmp_path, _lake)
+    assert response.status_code == 200, response.text
+    assert len(reads) == 1, reads
+    assert len(_tags()) == 1
 
 
 def test_an_engine_file_dms_cannot_name_is_unchecked(
