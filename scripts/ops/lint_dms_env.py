@@ -48,6 +48,10 @@ def parse(text: str) -> tuple[dict[str, str], list[tuple[int, str]]]:
         if not m:
             bad.append((n, "not_an_assignment"))
             continue
+        if "<" in line.split("#", 1)[0] or ">" in line.split("#", 1)[0]:
+            # An unfilled ``<placeholder>`` is a redirect when the launcher sources it.
+            bad.append((n, "placeholder_or_redirect"))
+            continue
         try:
             parts = shlex.split(line, comments=True, posix=True)
         except ValueError:
@@ -61,8 +65,6 @@ def parse(text: str) -> tuple[dict[str, str], list[tuple[int, str]]]:
             continue
         key, _, value = parts[0].partition("=")
         values[key] = value
-        if "<" in value or ">" in value:
-            bad.append((n, "placeholder_or_redirect"))
     return values, bad
 
 
