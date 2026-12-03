@@ -77,9 +77,11 @@ def fold_sql(expr: str) -> str:
     ``str.lower`` maps U+0130 (dotted capital I) to ``i`` plus U+0307; DuckDB's ``lower``
     maps it to ``i``. It is spelled out first so the two keys agree. Known residual: a
     capital sigma at the end of a word, which ``str.lower`` makes final and DuckDB does not.
+    The two characters are written as literals: ``chr(`` reads as hostile SQL
+    (``manifest.reject_hostile_chat_sql``), and a pick runs and keeps this statement.
     """
     trimmed = f"regexp_replace({expr}, '^{_SPACE}+|{_SPACE}+$', '', 'g')"
-    dotted = f"replace({trimmed}, chr(304), 'i' || chr(775))"
+    dotted = f"replace({trimmed}, '\u0130', 'i\u0307')"
     once = f"regexp_replace(lower({dotted}),'{_JOIN}', '\\1\\2', 'g')"
     return f"regexp_replace({once}, '{_JOIN}', '\\1\\2', 'g')"
 
@@ -381,14 +383,8 @@ def _class_phrase(relation: str, column: str, spelled: tuple[str, ...]) -> str |
     return f"'{shown[0]}' is also stored as {_quoted(shown[1:])}"
 
 
-def _sentence(con: Any, key: _Key) -> str:
-    where = f"{key.relation}.{key.column}"
-    if key.kind == "distinct":
-        head = f"Counting distinct values of {where} counts one value once per stored spelling."
-    elif key.kind == "list":
-        head = f"Listing distinct values of {where} lists one value once per stored spelling."
-    else:
-        head = f"Grouping by {where} splits one value across its stored spellings."
+def _personal(con: Any, key: _Key) -> bool:
+    """The column is a personal one: its stored values are withheld, none shown (V9)."""
     ident = quote_ident(key.column)
     stored = [
         str(r[0])
@@ -398,7 +394,18 @@ def _sentence(con: Any, key: _Key) -> str:
         ).fetchall()
     ]
     shown, hidden = _listable(key.relation, key.column, stored)
-    personal = hidden > 0 and not shown
+    return hidden > 0 and not shown
+
+
+def _sentence(con: Any, key: _Key, *, ask: bool = True) -> str:
+    where = f"{key.relation}.{key.column}"
+    if key.kind == "distinct":
+        head = f"Counting distinct values of {where} counts one value once per stored spelling."
+    elif key.kind == "list":
+        head = f"Listing distinct values of {where} lists one value once per stored spelling."
+    else:
+        head = f"Grouping by {where} splits one value across its stored spellings."
+    personal = _personal(con, key)
     phrases: list[str] = []
     withheld = 0
     for _k, spelled in sorted(key.classes.items()):
@@ -415,7 +422,9 @@ def _sentence(con: Any, key: _Key) -> str:
     elif withheld:
         # No count: the sentence names spellings, it never states a figure.
         body = " The spellings are not shown here."
-    return head + body + " Merge the spellings, or keep them as stored? No figure was returned."
+    # The question only where a card answers it (``_check``'s ``offered``).
+    question = " Merge the spellings, or keep them as stored?" if ask else ""
+    return head + body + question + " No figure was returned."
 
 
 #: Every refusal from a check that could not finish starts with this.
@@ -443,28 +452,48 @@ def group_split_reason(
     dialect: str | None = None,
 ) -> str | None:
     """``value_split:<sentence>`` when merging stored spellings changes a GROUP BY or
-    COUNT(DISTINCT) result of ``sql``, else None. The clause-1 entry point calls it."""
+    COUNT(DISTINCT) result of ``sql``, else None. The clause-1 entry point calls it.
+
+    A split both readings showed is offered to the customer as a pick (``pick_kinds``):
+    merge the spellings, or keep them as stored. A check that could not finish is not.
+    """
+    reason, split, offered = _check(sql, warehouse, grantable, dialect)
+    if split and offered and reason and warehouse is not None:
+        from dms_executor import pick_kinds
+
+        pick_kinds.offer(GROUP_FAMILY, reason, sql, Path(warehouse), dialect)
+    return reason
+
+
+def _check(
+    sql: str,
+    warehouse: Path | None,
+    grantable: Iterable[str] | None,
+    dialect: str | None,
+) -> tuple[str | None, bool, bool]:
+    """(reason, split, offered): split when both readings ran and differ; offered when the
+    customer may settle it with a pick (every split value named, no personal column)."""
     if warehouse is None or not Path(warehouse).is_file():
-        return None
+        return None, False, False
     read = dialect or SERVING_DIALECT
     try:
         roots = [r for r in sqlglot.parse(sql, read=read) if r is not None]
         scopes = [s for r in roots for s in traverse_scope(r)]
     except Exception:  # noqa: BLE001 - the parse gates refuse SQL that does not parse
-        return None
+        return None, False, False
     # Only a shape that can split a value opens the lake: a plain COUNT(*) costs nothing.
     targets = _targets(scopes)
     if not targets:
-        return None
+        return None, False, False
     try:
         con = connect_serving(Path(warehouse))
     except Exception:  # noqa: BLE001 - a lake we cannot open cannot vouch for a group
-        return _unchecked(None)
+        return _unchecked(None), False, False
     key: _Key | None = None
     try:
         keys = _keys(con, targets, Path(warehouse), grantable)
         if not keys:
-            return None
+            return None, False, False
         key = keys[0]
         _resolved_tables(scopes, _lake_relations(con))
         written = "; ".join(r.sql(dialect=SERVING_DIALECT) for r in roots)
@@ -472,12 +501,109 @@ def group_split_reason(
         as_written = _rows(con, written)
         as_merged = _rows(con, merged)
         if as_written is None or as_merged is None:
-            return _unchecked(key)
+            return _unchecked(key), False, False
         if as_written == as_merged:
-            return None
+            return None, False, False
         differing = next((k for k in keys if k.kind == "group"), keys[0])
-        return f"{REASON_VALUE_SPLIT}:{_sentence(con, differing)}"
+        # A pick only where the sentence names every value the merge would fold: one
+        # split column, every class of it named (never a blind choice), and no personal
+        # column (merged or not, its rows would list people).
+        offered = (
+            len({(k.rel, k.column.lower()) for k in keys}) == 1
+            and len(differing.classes) <= _CLASSES_NAMED
+            and not _personal(con, differing)
+            and all(
+                _class_phrase(differing.relation, differing.column, sp) is not None
+                for sp in differing.classes.values()
+            )
+        )
+        sentence = _sentence(con, differing, ask=offered)
+        return f"{REASON_VALUE_SPLIT}:{sentence}", True, offered
     except Exception:  # noqa: BLE001 - a check that cannot finish proves nothing
-        return _unchecked(key)
+        return _unchecked(key), False, False
     finally:
         con.close()
+
+
+# -- picks (F-TBD-117): merge the spellings, or keep them as stored ---------------------
+
+#: The refusal family this module offers picks for (``pick_kinds``).
+GROUP_FAMILY = "value_split:group"
+MERGE_KIND = "value_split:merge"
+AS_STORED_KIND = "value_split:as_stored"
+MERGE_LABEL = "Merge the spellings"
+AS_STORED_LABEL = "Keep them as stored"
+AS_STORED_LINE = "Each stored spelling is kept as its own value, as you chose; none were merged."
+NOTHING_MERGED_LINE = (
+    "No value in this breakdown is stored in more than one spelling now, so nothing was merged."
+)
+
+
+def merged_sql(sql: str, warehouse: Path, dialect: str | None = None) -> Any:
+    """The merge pick: ``sql`` with each split column read through its merged spelling,
+    and a line naming the columns. A lake that no longer splits a value runs ``sql`` as
+    written and says so. None when nothing traces or the lake will not open."""
+    from dms_executor.pick_kinds import Rewritten
+
+    try:
+        roots = [r for r in sqlglot.parse(sql, read=dialect or SERVING_DIALECT) if r is not None]
+        scopes = [s for r in roots for s in traverse_scope(r)]
+        targets = _targets(scopes)
+    except Exception:  # noqa: BLE001 - a statement that does not parse has no merged reading
+        return None
+    if not targets:
+        return None
+    try:
+        con = connect_serving(Path(warehouse))
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        keys = _keys(con, targets, Path(warehouse), None)
+        if not keys:
+            return Rewritten(sql, NOTHING_MERGED_LINE)
+        _resolved_tables(scopes, _lake_relations(con))
+        merged = merged_reading(roots, keys)
+    except Exception:  # noqa: BLE001 - a rewrite that cannot be built runs nothing
+        return None
+    finally:
+        con.close()
+    named = ", ".join(sorted({f"{k.relation}.{k.column}" for k in keys}))
+    return Rewritten(
+        merged,
+        f"Spellings of one value in {named} were merged before counting (case, spaces, "
+        "'_' and '-' ignored); blank labels count as no value.",
+    )
+
+
+def _as_stored(sql: str, warehouse: Path, dialect: str | None = None) -> Any:
+    from dms_executor.pick_kinds import Rewritten
+
+    return Rewritten(sql, AS_STORED_LINE)
+
+
+def settles_split(
+    refusal: str,
+    sql: str,
+    warehouse: Path,
+    grantable: Iterable[str] | None,
+    dialect: str | None,
+) -> bool:
+    """The pick settles ``refusal`` only when it is this statement's group split, both
+    readings ran, they still differ, and a card may still be offered for it (one split
+    column, every class named). A filter split or an unfinished check: no. The caller
+    also holds ``refusal`` to the sentence the card showed."""
+    reason, split, offered = _check(sql, warehouse, grantable, dialect)
+    return split and offered and reason == refusal
+
+
+def _register() -> None:
+    from dms_executor.pick_kinds import PickKind, register
+
+    for kind, label, rewrite in (
+        (MERGE_KIND, MERGE_LABEL, merged_sql),
+        (AS_STORED_KIND, AS_STORED_LABEL, _as_stored),
+    ):
+        register(PickKind(kind, GROUP_FAMILY, label, rewrite, settles_split))
+
+
+_register()
