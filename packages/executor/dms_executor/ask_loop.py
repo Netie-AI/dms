@@ -41,7 +41,7 @@ from dms_executor.cheap_path import (
     osr_band,
     run_ladder,
 )
-from dms_executor.loop_call import begin_loop_ledger, loop_ledger
+from dms_executor.loop_call import begin_loop_ledger, loop_ledger, schema_capped
 from dms_executor.scenario_plan import (
     askback_envelope,
     clear_current_plan,
@@ -94,6 +94,37 @@ def loop_turn(
     if not loop_enabled():
         return live()
     begin_loop_ledger()
+    return _stamp_capped(
+        _loop_turn(
+            service,
+            question,
+            live=live,
+            space_id=space_id,
+            session_id=session_id,
+            confirm=confirm,
+            caller_path=caller_path,
+        )
+    )
+
+
+def _stamp_capped(env: Any) -> Any:
+    """SILENT-CAPS-01: a loop step that saw a cut schema says what it never saw."""
+    capped = schema_capped()
+    if capped and isinstance(env, dict) and "loop_schema_capped" not in env:
+        env["loop_schema_capped"] = capped
+    return env
+
+
+def _loop_turn(
+    service: Any,
+    question: str,
+    *,
+    live: Callable[..., dict[str, Any]],
+    space_id: str | None,
+    session_id: str | None,
+    confirm: str | None,
+    caller_path: str | None,
+) -> dict[str, Any]:
     env = loop_answer(
         service, question, space_id=space_id, session_id=session_id, confirm=confirm
     )

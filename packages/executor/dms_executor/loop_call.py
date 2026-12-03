@@ -34,6 +34,10 @@ _TRANSPORT: ContextVar[Transport | None] = ContextVar("dms_loop_transport", defa
 _LEDGER: ContextVar[tuple[dict[str, Any], ...]] = ContextVar("dms_loop_ledger", default=())
 _MAX_TABLES = 40
 _MAX_COLUMNS = 60
+#: SILENT-CAPS-01: how many cut column names ``schema_capped`` lists per table.
+_CAPPED_SHOWN = 10
+# What this turn's ``granted_schema`` kept out of the model's schema. Names only.
+_CUT: ContextVar[dict[str, Any] | None] = ContextVar("dms_loop_schema_cut", default=None)
 
 
 class LoopCallError(RuntimeError):
@@ -157,8 +161,9 @@ def _record(step: str, role: str, payload: Any) -> None:
 
 
 def begin_loop_ledger() -> None:
-    """Start of a turn: no loop calls yet."""
+    """Start of a turn: no loop calls yet, and no schema cut."""
     _LEDGER.set(())
+    _CUT.set(None)
 
 
 def loop_ledger() -> list[dict[str, Any]]:
@@ -174,10 +179,12 @@ def granted_schema(
         return []
     from dms_executor.demo_warehouse import connect_serving
 
-    names = sorted({str(name) for name in grantable if str(name).strip()})[:_MAX_TABLES]
+    every = sorted({str(name) for name in grantable if str(name).strip()})
+    names = every[:_MAX_TABLES]
     if not names:
         return []
     out: list[dict[str, Any]] = []
+    cut_columns: list[dict[str, Any]] = []
     con = connect_serving(Path(warehouse))
     try:
         for name in names:
@@ -191,10 +198,37 @@ def granted_schema(
                 for row in described[:_MAX_COLUMNS]
                 if row
             ]
+            rest = [str(row[0]) for row in described[_MAX_COLUMNS:] if row]
+            if rest:
+                cut_columns.append(
+                    {"table": name, "count": len(rest), "first": rest[:_CAPPED_SHOWN]}
+                )
             out.append({"table": name, "columns": columns})
     finally:
         con.close()
+    _note_cut(every[_MAX_TABLES:], cut_columns)
     return out
+
+
+def _note_cut(cut_tables: list[str], cut_columns: list[dict[str, Any]]) -> None:
+    """Keep this turn's cut. A later call in the same turn replaces it."""
+    cut: dict[str, Any] = {}
+    if cut_tables:
+        cut["tables"] = {"cap": _MAX_TABLES, "count": len(cut_tables), "names": cut_tables}
+    if cut_columns:
+        cut["columns"] = {"cap": _MAX_COLUMNS, "by_table": cut_columns}
+    _CUT.set(cut or None)
+
+
+def schema_capped() -> dict[str, Any]:
+    """SILENT-CAPS-01: what this turn's loop schema left out, or ``{}`` when nothing.
+
+    ``tables`` lists the granted tables past ``_MAX_TABLES`` (by name order);
+    ``columns`` lists, per table, the count past ``_MAX_COLUMNS`` and the first
+    cut names. Catalog names only, never cell values.
+    """
+    cut = _CUT.get()
+    return json.loads(json.dumps(cut)) if cut else {}
 
 
 def is_granted(table: str, grantable: Iterable[str] | None) -> bool:
@@ -219,6 +253,7 @@ __all__ = [
     "is_granted",
     "request_body",
     "reset_loop_transport",
+    "schema_capped",
     "structured_call",
     "usage_of",
 ]
