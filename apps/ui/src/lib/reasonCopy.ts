@@ -24,6 +24,7 @@ export const REASON_COPY: Record<string, string> = {
   budget_askback: "There is a choice to continue or to narrow the question before a figure is given.",
   checker: "A result check did not pass, so no figure was given.",
   clarify_ambiguous: "More than one reading fits, so no figure was given until you choose.",
+  clarify_neither: "You chose neither reading, so nothing ran. Ask it again in your own words.",
   column_class_unsure: "A column's sensitivity could not be decided, so no figure was given.",
   compile_without_ai: "There is no checked model query to agree with, so no figure was given.",
   compute_unsure: "The calculation could not be checked, so no figure was given.",
@@ -47,6 +48,8 @@ export const REASON_COPY: Record<string, string> = {
   filter_parse_failed: "A filter in the question could not be read, so no figure was given.",
   function_missing: "The query uses a function this database does not have, so no figure was given.",
   generate: "The query was not written, so no figure was given.",
+  generated_sql_not_served:
+    "The model wrote a query, but it did not pass the checks, so no figure was given.",
   grant_unreadable: "This Space's table list could not be read, so no figure was given.",
   held_sql_not_served:
     "The confirmed query did not run through the governed path, so no figure was given.",
@@ -57,6 +60,7 @@ export const REASON_COPY: Record<string, string> = {
   insights_bearer_missing:
     "No credentials were available for the analysis service, so no figure was given.",
   insights_call_cap: "The analysis used its allowed calls, so no figure was given.",
+  insights_no_sql: "The model was asked for a query and returned none, so no figure was given.",
   insights_no_sql_no_ranking:
     "The analysis returned neither a query nor a ranking, so no figure was given.",
   insights_refused: "The analysis service refused the question, so no figure was given.",
@@ -102,6 +106,8 @@ export const REASON_COPY: Record<string, string> = {
   other: "The check did not finish in a named way, so no figure was given.",
   path_not_allowed: "That path is not allowed, so no figure was given.",
   pii: "That asks for personal data, so no figure was given.",
+  plain_ask_back:
+    "This question needs a table this Space has not granted, so no figure was given.",
   predictive: "History is not a forecast, so no figure was given.",
   projection_mismatch:
     "The result has a column the question did not ask to see, so no figure was given until you confirm it.",
@@ -112,6 +118,8 @@ export const REASON_COPY: Record<string, string> = {
   rank_window_open_ended: "The ranking has no end, so no figure was given.",
   rank_window_unhandled_terms:
     "The ranking uses a term this Space cannot apply, so no figure was given.",
+  reading_lake_changed:
+    "The data behind that option changed since it was offered, so no figure was given. Ask again.",
   reading_missing: "That reading had no query to run, so no figure was given.",
   reading_rejected: "That reading did not pass the check, so no figure was given.",
   reconfirm_no: "You declined the suggested question, so no figure was given.",
@@ -128,6 +136,8 @@ export const REASON_COPY: Record<string, string> = {
   serving_lease_cap: "Every answer slot is in use. Ask again in a moment.",
   serving_lease_queue_full: "The queue for answers is full. Ask again in a moment.",
   shape_misfit: "The query does not match the shape of the question, so no figure was given.",
+  space_catalog:
+    "No approved measure for this Space answered the question, so no figure was given.",
   sql_column_not_granted: "This Space is not allowed to read that column, so no figure was given.",
   sql_dialect_unknown: "The database dialect is unknown, so no figure was given.",
   sql_not_analyzable: "The query could not be read, so no figure was given.",
@@ -163,6 +173,8 @@ export const REASON_COPY: Record<string, string> = {
     "The question can be read in more than one way, so no figure was given until you choose.",
   value_exists_pending: "Whether that value exists is still unchecked, so no figure was given.",
   value_not_found: "That filter is not a stored value, so no figure was given.",
+  value_split:
+    "That filter matches some spellings of a stored value but not the others, so no figure was given.",
   warehouse_missing: "The data file for this Space is missing, so no figure was given.",
   year_not_certified: "That year is not in the certified data, so no figure was given.",
   missing_data: "You said data was missing from this answer. It was logged for review.",
@@ -179,6 +191,7 @@ export const BADGE_SENTENCE: Record<string, string> = {
   L2_VALIDATED: "The query was generated, then checked.",
   L2_ANOMALOUS: "The query was generated, and the result looks unusual.",
   FORECAST: "A model estimated future values from checked history.",
+  AI_SQL_RAN: "The model wrote the query and it ran. It was not validated.",
   ABSTAIN: "No answer was given, on purpose.",
 };
 
@@ -188,6 +201,7 @@ const BADGE_PHRASE: Record<string, string> = {
   L2_VALIDATED: "a generated query that was checked",
   L2_ANOMALOUS: "a generated query with an unusual result",
   FORECAST: "a model estimate from checked history",
+  AI_SQL_RAN: "model SQL that ran and was not validated",
   ABSTAIN: "no answer, on purpose",
 };
 

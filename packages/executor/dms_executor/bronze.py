@@ -266,6 +266,11 @@ def _ensure_registry(con: duckdb.DuckDBPyConnection) -> None:
             con.execute(f"ALTER TABLE {_REGISTRY} ADD COLUMN column_sources VARCHAR")
 
 
+#: Tail of the receipt reason a name collision writes. Batch ingest matches on
+#: it to carry the note into the batch receipt, so both sides share one spelling.
+COLLISION_NOTE_SUFFIX = "; stored separately"
+
+
 def _claim_table_name(
     con: duckdb.DuckDBPyConnection,
     *,
@@ -275,6 +280,7 @@ def _claim_table_name(
     space_scoped: bool = False,
     space_id: str | None = None,
     reserved: dict[str, tuple[Any, Any]] | None = None,
+    legacy_owner: str | None = None,
 ) -> tuple[str, str | None]:
     """Return (table_name, collision_note) for this file.
 
@@ -288,6 +294,12 @@ def _claim_table_name(
     a person means by re-ingesting. A *different* file gets its own name,
     disambiguated by a digest of the full path, and the collision is reported
     rather than resolved in silence.
+
+    ``legacy_owner`` is an older spelling of the same owner. Workbook sheets
+    were registered as ``{stem}_{sheet}.csv`` before F-TBD-111 keyed them
+    ``{workbook}#{sheet}``; without it the first re-upload after deploy would
+    land beside the table its grant, ontology and verified queries point at.
+    ``_record_ingest`` then rewrites the row to the new key.
     """
     _ensure_registry(con)
 
@@ -303,7 +315,7 @@ def _claim_table_name(
     def _mine(owner: tuple[Any, Any] | None) -> bool:
         if owner is None:
             return True
-        if owner[0] != filename:
+        if owner[0] != filename and (legacy_owner is None or owner[0] != legacy_owner):
             return False
         # ONTO-DERIVE-01 (F-d): the same SQL source pulled into another Space is
         # another owner. Keyed on the source alone, Space B's pull rewrote Space
@@ -321,7 +333,7 @@ def _claim_table_name(
     held = first[0] if not space_scoped or first[0] != filename else f"{first[0]} (another Space)"
     if not _mine(_owner(alt)):
         raise ValueError(f"bronze names {stem!r} and {alt!r} are both held by other sources")
-    return alt, f"name {stem!r} already holds {held!r}; stored separately"
+    return alt, f"name {stem!r} already holds {held!r}{COLLISION_NOTE_SUFFIX}"
 
 
 def _record_ingest(
@@ -505,7 +517,7 @@ def lookup_ingest_watermarks(*, path: Path | None = None) -> dict[str, dict[str,
         return {}
     try:
         rows = con.execute(
-            f"SELECT table_name, filename, extracted_at, truncated, source_kind "
+            f"SELECT table_name, filename, extracted_at, truncated, source_kind, row_count "
             f"FROM {_REGISTRY}"
         ).fetchall()
     except (ServingDeadlineExceeded, ServingWaitCancelled):
@@ -515,11 +527,12 @@ def lookup_ingest_watermarks(*, path: Path | None = None) -> dict[str, dict[str,
     finally:
         con.close()
     out: dict[str, dict[str, Any]] = {}
-    for name, filename, extracted_at, truncated, source_kind in rows:
+    for name, filename, extracted_at, truncated, source_kind, row_count in rows:
         rec = {
             "source": None if filename is None else str(filename),
             "extracted_at": None if extracted_at is None else str(extracted_at),
             "truncated": None if truncated is None else bool(truncated),
+            "row_count": None if row_count is None else int(row_count),
             "source_kind": source_kind or classify_source_kind(
                 None if filename is None else str(filename)
             ),
@@ -549,6 +562,12 @@ def stamp_contributing_source_watermarks(
             rec = marks.get(container.rsplit(".", 1)[-1])
         item["extracted_at"] = rec["extracted_at"] if rec else None
         item["source_kind"] = rec["source_kind"] if rec else None
+        if rec and rec.get("truncated"):
+            # CONNECT-TRUTH-01 (#762): the landing hit its row cap, so this
+            # table is a prefix of the source. Only set when true, so a whole
+            # landing's source card is unchanged.
+            item["truncated"] = True
+            item["landed_rows"] = rec.get("row_count")
         stamped.append(item)
     return stamped
 
@@ -688,8 +707,23 @@ def ingest_csv_bytes(
     path: Path | None = None,
     table_name: str | None = None,
     space_id: str | None = None,
+    claim_name: str | None = None,
+    owner: str | None = None,
 ) -> IngestReceipt:
-    """Write CSV into bronze.<table> with _src array provenance."""
+    """Write CSV into bronze.<table> with _src array provenance.
+
+    ``table_name`` is a fixed name that skips the name claim. ``claim_name`` is a
+    proposed name that still goes through it, and ``owner`` is the key the claim
+    and the registry record (default ``filename``). A workbook sheet passes
+    ``claim_name={stem}_{sheet}`` and ``owner=f"{workbook}#{sheet}"``.
+
+    BRONZE-SPACE-NAME-01 (F-TBD-111, dms#874): the claim is Space-scoped, as the
+    SQL-source claim has been since F-d (#316). Keyed on the file name alone, a
+    second Space's ``customers.csv`` was "mine", so the swap below DROPped the
+    first Space's table and moved its registry row to the second Space. Now the
+    same Space re-uploading keeps its name; another Space gets a suffixed name
+    and the receipt says so.
+    """
     ingest_id = str(uuid.uuid4())
     ref_id = str(uuid.uuid4())
     files_seen = 1
@@ -697,7 +731,10 @@ def ingest_csv_bytes(
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
 
-    refused = table_name_refusal(table_name) if table_name is not None else None
+    fixed_or_proposed = table_name if table_name is not None else claim_name
+    refused = (
+        table_name_refusal(fixed_or_proposed) if fixed_or_proposed is not None else None
+    )
     if refused:
         return IngestReceipt(
             files_seen=1,
@@ -745,7 +782,9 @@ def ingest_csv_bytes(
 
     db = ensure_demo_warehouse(path or warehouse_path())
     digest = _sha256(data)
-    safe = table_name or _safe_table_stem(filename)
+    safe = table_name or claim_name or _safe_table_stem(filename)
+    owner_key = owner or filename
+    canon_space = _canonical_space(space_id)
     collision_note: str | None = None
     column_sources: dict[str, str] = {}
     table_source: str | None = None
@@ -774,7 +813,13 @@ def ingest_csv_bytes(
         _ensure_registry(con)
         if table_name is None:
             safe, collision_note = _claim_table_name(
-                con, stem=safe, filename=filename, digest=digest
+                con,
+                stem=safe,
+                filename=owner_key,
+                digest=digest,
+                space_scoped=True,
+                space_id=canon_space,
+                legacy_owner=filename if owner_key != filename else None,
             )
             table_qual = f"bronze.{safe}"
         # Build beside the existing table, then swap. The DROP used to run
@@ -825,13 +870,16 @@ def ingest_csv_bytes(
         try:
             con.execute(f'DROP TABLE IF EXISTS bronze."{safe}"')
             con.execute(f'ALTER TABLE bronze."{staging}" RENAME TO "{safe}"')
+            # The canonical Space id: the one the claim compares and
+            # _list_bronze_rows filters on. An alias id recorded raw was
+            # listed under neither.
             _record_ingest(
                 con,
                 table_name=safe,
-                filename=filename,
+                filename=owner_key,
                 digest=digest,
                 ingest_id=ingest_id,
-                space_id=space_id,
+                space_id=canon_space,
             )
             if unicode_ident_enabled():
                 _write_source_names(con, safe, table_source, column_sources)

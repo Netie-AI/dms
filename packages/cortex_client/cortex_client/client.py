@@ -5,6 +5,7 @@ Regenerate with ``just sync-contract``. Do not hand-edit ``generated/``.
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -41,6 +42,7 @@ from cortex_client.generated.api.contract import (
 from cortex_client.generated.api.contract import (
     tool_registry as tool_registry_api,
 )
+from cortex_client.generated.errors import UnexpectedStatus
 from cortex_client.generated.models.ask_request import AskRequest as GenAskRequest
 from cortex_client.generated.models.drillthrough_request import (
     DrillthroughRequest as GenDrillthroughRequest,
@@ -132,6 +134,16 @@ def _to_gen_manifest(m: ContractManifest) -> GenManifest:
     return gen
 
 
+def _is_cortex_refusal(content: bytes) -> bool:
+    """Cortex's named refusal, ``{"detail": {"code": ...}}``, not FastAPI's list."""
+    try:
+        data = json.loads(content)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    detail = data.get("detail") if isinstance(data, dict) else None
+    return isinstance(detail, dict) and isinstance(detail.get("code"), str)
+
+
 def _to_gen_submit(req: ContractSubmitRequest) -> GenSubmitRequest:
     body = GenSubmitRequest(
         pool=GenPoolSpec.from_dict(req.pool.model_dump(mode="json")),
@@ -190,7 +202,15 @@ class CortexClient:
 
     def submit(self, req: ContractSubmitRequest) -> ContractQueryResult:
         body = _to_gen_submit(req)
-        parsed = submit_api.sync(client=self._client, body=body)
+        response = self._client.get_httpx_client().request(
+            **submit_api._get_kwargs(body=body)
+        )
+        if response.status_code == 422 and _is_cortex_refusal(response.content):
+            # SUBMIT-422-01: the generated parser reads every 422 as FastAPI's
+            # validation list and dies on Cortex's {code, message} refusal with
+            # a bare ValueError. Raise what any other refusal status raises.
+            raise UnexpectedStatus(response.status_code, response.content)
+        parsed = submit_api._build_response(client=self._client, response=response).parsed
         if parsed is None:
             raise RuntimeError("submit: empty response")
         if hasattr(parsed, "to_dict"):
@@ -458,4 +478,17 @@ class CortexClient:
             raise RuntimeError("drillthrough: empty response")
         if hasattr(parsed, "to_dict"):
             return DrillthroughResponse.model_validate(parsed.to_dict())
+        raise RuntimeError(f"drillthrough failed: {parsed!r}")
+
+    def drillthrough_dict(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Flag-on page: extra keys (figure_ref, offset, limit) ride as additionalProperties.
+
+        Flag off never calls this. The generated request keeps unknown fields.
+        """
+        body = GenDrillthroughRequest.from_dict(payload)
+        parsed = drillthrough_api.sync(client=self._client, body=body)
+        if parsed is None:
+            raise RuntimeError("drillthrough: empty response")
+        if hasattr(parsed, "to_dict"):
+            return parsed.to_dict()
         raise RuntimeError(f"drillthrough failed: {parsed!r}")

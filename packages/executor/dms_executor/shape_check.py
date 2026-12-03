@@ -20,6 +20,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar, Token
 from typing import Any
 
+from dms_core.ov_chat import JSON_REPLY_BUDGET, output_budget
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp, parse_one
 
@@ -256,7 +257,8 @@ def check_answer_shape(
     )
     fn = transport if transport is not None else (_TRANSPORT.get() or default_transport)
     try:
-        payload = fn(body)
+        with output_budget(JSON_REPLY_BUDGET):
+            payload = fn(body)
     except ShapeCallError as exc:
         if exc.code == "ov_busy":
             from dms_core.ov_chat import busy_reason

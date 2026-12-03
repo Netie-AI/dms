@@ -108,7 +108,11 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
     setAskId(id);
     setRunning(true);
     try {
-      const env = await postAsk({ question: asked, space_id: nextSpace }, ctrl.signal, id);
+      const env = await postAsk(
+        { question: asked, space_id: nextSpace, session_id: sessionId },
+        ctrl.signal,
+        id,
+      );
       setResult(env);
     } catch (e) {
       if (askAbort.current?.signal.aborted || (e instanceof DOMException && e.name === "AbortError")) {
@@ -218,6 +222,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
         {
           question: gate.question,
           space_id: spaceId,
+          session_id: sessionId,
         },
         ctrl.signal,
         id,
@@ -249,7 +254,11 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
     setCardError(null);
     try {
       const env = await postClarifyPick(
-        clarifyPickBody(clarify, reading, { question: plannedQuestion, space_id: spaceId }),
+        clarifyPickBody(clarify, reading, {
+          question: plannedQuestion,
+          space_id: spaceId,
+          session_id: sessionId,
+        }),
       );
       setResult(env);
     } catch {
@@ -431,7 +440,11 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
         </div>
       )}
       {running || stages.length > 0 ? (
-        <AskStages stages={stages} onCancel={running ? () => askAbort.current?.abort() : undefined} />
+        <AskStages
+          stages={stages}
+          inFlight={running}
+          onCancel={running ? () => askAbort.current?.abort() : undefined}
+        />
       ) : null}
       {result && result.sell_profile ? (
         <SellAnswerCard

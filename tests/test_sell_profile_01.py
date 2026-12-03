@@ -189,7 +189,14 @@ def test_profile_serves_checked_model_sql(tmp_path: Path, monkeypatch: pytest.Mo
     assert env["sell_profile"] is True
     assert env["sql_used"] == GOOD_SQL
     assert env["rows"]
-    assert env["sell_checks"] == ["grant", "read_only", "explain", "shape"]
+    assert env["sell_checks"] == [
+        "grant",
+        "read_only",
+        "explain",
+        "total_guard",
+        "currency",
+        "shape",
+    ]
     # The answer text is the executed result. Prose the model wrote before the
     # SQL ran is not put in front of it.
     assert "n=4" in env["text"]

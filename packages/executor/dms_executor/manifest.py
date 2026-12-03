@@ -9,6 +9,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import json
 import logging
 import os
 import re
@@ -541,17 +542,51 @@ def sign_space_catalog_bytes(
 class SubmitError(Exception):
     code: str
     detail: str = ""
+    #: Cortex's HTTP status when the refusal came over HTTP, else None.
+    status: int | None = None
 
     def __str__(self) -> str:
         return f"{self.code}: {self.detail}" if self.detail else self.code
 
 
+def _cortex_refusal(content: bytes | str) -> tuple[str, str]:
+    """``(code, message)`` from a Cortex error body ``{"detail": {"code", "message"}}``."""
+    try:
+        raw = content.decode("utf-8", "ignore") if isinstance(content, bytes) else content
+        body = json.loads(raw)
+    except (ValueError, TypeError):
+        return "", ""
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, dict):
+        code = detail.get("code")
+        message = detail.get("message")
+        return (
+            code if isinstance(code, str) else "",
+            message if isinstance(message, str) else "",
+        )
+    return "", ""
+
+
 def classify_submit_error(exc: BaseException) -> SubmitError:
-    """Map Cortex refusals to stable codes for DMS branching."""
+    """Map Cortex refusals to stable codes for DMS branching.
+
+    SUBMIT-STATUS-01: a non-2xx submit raises the generated client's
+    ``UnexpectedStatus`` (``status_code``, ``content``). Its body names the
+    refusal (``{"detail": {"code", "message"}}``): Cortex maps
+    ``sql_gate_abstain`` and every other unlisted status to 403. That code and
+    status are kept, not flattened to ``submit_failed``.
+    """
     text = str(exc)
     code = getattr(exc, "code", None)
     if isinstance(code, str):
         return SubmitError(code=code, detail=text)
+    status = getattr(exc, "status_code", None)
+    content = getattr(exc, "content", None)
+    if isinstance(status, int) and isinstance(content, (bytes, str)):
+        named, message = _cortex_refusal(content)
+        if named:
+            return SubmitError(code=named, detail=message or text, status=status)
+    http = status if isinstance(status, int) else None
     for known in (
         "manifest_expired",
         "manifest_not_yet_valid",
@@ -571,8 +606,8 @@ def classify_submit_error(exc: BaseException) -> SubmitError:
         "sql_required",
     ):
         if known in text:
-            return SubmitError(code=known, detail=text)
-    return SubmitError(code="submit_failed", detail=text)
+            return SubmitError(code=known, detail=text, status=http)
+    return SubmitError(code="submit_failed", detail=text, status=http)
 
 
 def should_rement(code: str) -> bool:

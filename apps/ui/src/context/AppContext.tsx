@@ -9,7 +9,15 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { fetchFeatures, fetchHealth, fetchLibrarySources, fetchSpaces, postAsk } from "@/lib/api";
+import {
+  fetchFeatures,
+  fetchHealth,
+  fetchLibrarySources,
+  fetchSpaces,
+  postAsk,
+  type SpacesListBody,
+} from "@/lib/api";
+import { applyFetchedSpaces, insertCreatedSpace } from "@/lib/spaceList";
 import { publishFeatures } from "@/lib/features";
 import { useAskStages, type AskStageEvent } from "@/components/studio/AskStages";
 import { sourcesForPanel } from "@/lib/sourcePanel";
@@ -67,6 +75,8 @@ type AppState = {
   setActiveSpaceId: (id: string | null) => void;
   /** Put a just-created Space in the list now, so no reload is needed to see it. */
   addSpace: (space: SpaceSummary, persisted?: boolean, hint?: string) => void;
+  /** Replace the session list from the server. The only way a poll-like fetch inserts rows. */
+  refreshSpaces: () => Promise<void>;
   selectedValueId: string | null;
   selectValue: (id: string | null) => void;
   sessionId: string;
@@ -135,8 +145,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [cortexTrustHint, setCortexTrustHint] = useState<string | null>(null);
   const [spaces, setSpaces] = useState<SpaceSummary[]>(FIXTURE_SPACES);
   const [spacesFromApi, setSpacesFromApi] = useState(false);
-  // Keyed by Space, so a count read for one Space is never shown under another.
-  const [scoped, setScoped] = useState<{ id: string | null; n: number | null }>({ id: null, n: null });
+  const [spacesAdopted, setSpacesAdopted] = useState(false);
+  const [createdSpaceIds, setCreatedSpaceIds] = useState<string[]>([]);
+  const createdSpaceIdsRef = useRef<string[]>([]);
+  createdSpaceIdsRef.current = createdSpaceIds;
+  const spacesAdoptedRef = useRef(false);
+  spacesAdoptedRef.current = spacesAdopted;
+  // Last settled /library/sources count per Space. Null means the fetch has not landed.
+  const [sourceCounts, setSourceCounts] = useState<Record<string, number>>({});
   const [activeSpaceId, setActiveSpaceIdState] = useState<string | null>(FIXTURE_SPACES[0].id);
   const [role, setRole] = useState<AppRole>("steward");
   const [selectedValueId, setSelectedValueId] = useState<string | null>(null);
@@ -200,7 +216,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const addSpace = useCallback(
     (space: SpaceSummary, persisted: boolean = true, hint?: string) => {
-      setSpaces((prev) => [...prev.filter((s) => s.id !== space.id), space]);
+      setCreatedSpaceIds((prev) => (prev.includes(space.id) ? prev : [...prev, space.id]));
+      setSpaces((prev) => insertCreatedSpace(prev, space));
       if (persisted === false) {
         setSpacesPersisted(false);
         if (hint) setSpacesStorageHint(hint);
@@ -287,28 +304,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const ingestSpaces = useCallback((body: SpacesListBody, replace: boolean) => {
+    const list = body.spaces;
+    if (!list.length && !replace) return;
+    setSpaces((prev) => {
+      const next = applyFetchedSpaces(prev, list, {
+        replace: replace || !spacesAdoptedRef.current,
+        keepIds: new Set(createdSpaceIdsRef.current),
+      });
+      return next;
+    });
+    setSpacesAdopted(true);
+    setSpacesFromApi(true);
+    if (body.persisted === false) {
+      setSpacesPersisted(false);
+    }
+    if (body.hint) setSpacesStorageHint(body.hint);
+    setActiveSpaceIdState((prev) => {
+      // null is Company (default ACL), a real choice. Do not treat it as
+      // uninitialized or the first Space fetch snaps the switcher back.
+      if (prev === null) return prev;
+      if (list.some((s) => s.id === prev) || createdSpaceIdsRef.current.includes(prev)) {
+        return prev;
+      }
+      const next = list[0]?.id ?? prev;
+      activeSpaceIdRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const refreshSpaces = useCallback(async () => {
+    const body = await fetchSpaces();
+    ingestSpaces(body, true);
+  }, [ingestSpaces]);
+
   useEffect(() => {
     const ctrl = new AbortController();
     void fetchSpaces(ctrl.signal)
       .then((body) => {
         if (ctrl.signal.aborted) return;
-        const list = body.spaces;
-        if (!list.length) return;
-        setSpaces(list);
-        setSpacesFromApi(true);
-        if (body.persisted === false) {
-          setSpacesPersisted(false);
-        }
-        if (body.hint) setSpacesStorageHint(body.hint);
-        setActiveSpaceIdState((prev) => {
-          // null is Company (default ACL), a real choice. Do not treat it as
-          // uninitialized or the first Space fetch snaps the switcher back.
-          if (prev === null) return prev;
-          if (list.some((s) => s.id === prev)) return prev;
-          const next = list[0]?.id ?? null;
-          activeSpaceIdRef.current = next;
-          return next;
-        });
+        ingestSpaces(body, false);
       })
       .catch((err: unknown) => {
         if (ctrl.signal.aborted) return;
@@ -316,7 +351,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setSpacesFromApi(false);
       });
     return () => ctrl.abort();
-  }, []);
+  }, [ingestSpaces]);
 
   const activeSpace = useMemo(
     () => spaces.find((s) => s.id === activeSpaceId) ?? null,
@@ -324,22 +359,22 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   useEffect(() => {
+    if (!activeSpaceId) return;
+    const spaceId = activeSpaceId;
     const ctrl = new AbortController();
-    if (!activeSpaceId) {
-      setScoped({ id: null, n: null });
-      return () => ctrl.abort();
-    }
-    void fetchLibrarySources(activeSpaceId, ctrl.signal)
-      .then((rows) => setScoped({ id: activeSpaceId, n: rows.length }))
-      .catch(() => {
-        // An aborted request belongs to a Space or render that is already gone.
+    void fetchLibrarySources(spaceId, ctrl.signal)
+      .then((rows) => {
         if (ctrl.signal.aborted) return;
-        setScoped({ id: activeSpaceId, n: activeSpace?.source_count ?? null });
+        setSourceCounts((prev) => ({ ...prev, [spaceId]: rows.length }));
+      })
+      .catch(() => {
+        // Keep the last settled count. Never write 0 because a lookup failed.
+        if (ctrl.signal.aborted) return;
       });
     return () => ctrl.abort();
-  }, [activeSpaceId, activeSpace?.source_count]);
+  }, [activeSpaceId]);
 
-  const scopedSourceCount = scoped.id === activeSpaceId ? scoped.n : null;
+  const scopedSourceCount = activeSpaceId == null ? null : (sourceCounts[activeSpaceId] ?? null);
 
   const latestAnswer = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -495,6 +530,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setRole,
     setActiveSpaceId,
     addSpace,
+    refreshSpaces,
     selectedValueId,
     selectValue,
     sessionId,

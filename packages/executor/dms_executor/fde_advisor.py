@@ -34,6 +34,9 @@ FLAG = "DMS_FDE_ADVISOR"
 ROLE = "reason"
 PROMPT_VERSION = "fde-advisor-01/v1"
 MAX_ACTIONS = 3
+#: Output tokens asked of OpenVault (F-TBD-89). With none sent it holds 1024,
+#: and a ranked reply with its reasons can be cut at finish_reason=length.
+ADVISOR_MAX_TOKENS = 2048
 ACTION_KINDS = (
     "confirm_proposals",
     "propose_ontology",
@@ -154,8 +157,12 @@ def advise(facts: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         from dms_executor.qualifier_ai import default_transport
 
         transport = default_transport
+    from dms_core.ov_chat import output_budget
+
     try:
-        payload = _content(transport(body))
+        with output_budget(ADVISOR_MAX_TOKENS):
+            reply = transport(body)
+        payload = _content(reply)
     except Exception as exc:  # noqa: BLE001 - no advice is better than invented advice
         code = getattr(exc, "code", None)
         return {

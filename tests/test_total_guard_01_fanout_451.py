@@ -204,11 +204,13 @@ _RESIDUE = {
     "gate:three_cte_chain",
 }
 #: (door, space) -> names still served after TOTAL-GUARD-01. Pinned from CI.
+#: DEMO-JOIN-RULE-01: on the Finance demo Space rule 16 now runs with the demo
+#: links and refuses all five. With no Space id ("demo" here) it is not gated.
 SERVED_RESIDUE: dict[tuple[str, str], set[str]] = {
     ("generate", "demo"): _RESIDUE,
-    ("generate", "finance"): _RESIDUE,
+    ("generate", "finance"): set(),
     ("contract", "demo"): _RESIDUE,
-    ("contract", "finance"): _RESIDUE,
+    ("contract", "finance"): set(),
 }
 
 

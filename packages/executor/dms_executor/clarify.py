@@ -61,6 +61,8 @@ class Pick:
     ran: dict[str, Any] | None = None
     #: ASKBACK-PICK-01: the picked reading's stored SQL, to run as it stands.
     reading: dict[str, Any] | None = None
+    #: NL61: a connect or define pick. The plan is already stored. No re-ask.
+    choice: dict[str, Any] | None = None
 
 
 def clarify_before_sql(
@@ -237,7 +239,51 @@ def resolve_pick(
             break
     if chosen is None:
         raise ValueError("unknown reading")
+    if snapshot.get("choice_plan") is True:
+        kind = str(chosen.get("kind") or "")
+        plan_id = str(snapshot.get("plan_id") or "")
+        if kind == "reading":
+            sql = str(chosen.get("sql") or "")
+            if not sql or sql_hash(sql) != str(chosen.get("sql_hash") or ""):
+                raise ValueError("reading sql changed")
+            _drop(clarify_id)
+            return Pick(
+                space_id=_str_or_none(snapshot.get("space_id")),
+                session_id=_str_or_none(snapshot.get("session_id")),
+                reading={
+                    "sql": sql,
+                    "text": str(chosen.get("text") or ""),
+                    "question": str(snapshot.get("question") or ""),
+                    "space_id": _str_or_none(snapshot.get("space_id")),
+                    "session_id": _str_or_none(snapshot.get("session_id")),
+                    "warehouse": str(snapshot.get("warehouse") or ""),
+                    "grantable": sorted(str(name) for name in grantable if str(name).strip()),
+                    "plan_id": plan_id,
+                },
+            )
+        if kind in ("connect", "define"):
+            _drop(clarify_id)
+            return Pick(
+                choice={
+                    "kind": kind,
+                    "text": str(chosen.get("text") or ""),
+                    "plan_id": plan_id,
+                    "question": str(snapshot.get("question") or ""),
+                    "space_id": _str_or_none(snapshot.get("space_id")),
+                    "session_id": _str_or_none(snapshot.get("session_id")),
+                }
+            )
+        raise ValueError("unknown choice")
     if snapshot.get("sql_readings") is True:
+        if chosen.get("kind") == "neither":
+            # Nothing runs. The card stays, so a reading can still be picked.
+            return Pick(
+                envelope=_neither(
+                    str(snapshot.get("question") or ""),
+                    space_id=_str_or_none(snapshot.get("space_id")),
+                    session_id=_str_or_none(snapshot.get("session_id")),
+                )
+            )
         sql = str(chosen.get("sql") or "")
         if not sql or sql_hash(sql) != str(chosen.get("sql_hash") or ""):
             raise ValueError("reading sql changed")
@@ -258,11 +304,12 @@ def resolve_pick(
         )
     if snapshot.get("question_readings") is True:
         _drop(clarify_id)
+        # ASKBACK-CARDS-01: an action card names its own question and tables.
         return Pick(
-            question=str(chosen.get("text") or ""),
+            question=str(chosen.get("ask_question") or chosen.get("text") or ""),
             space_id=_str_or_none(snapshot.get("space_id")),
             session_id=_str_or_none(snapshot.get("session_id")),
-            tables=_tables(snapshot.get("tables")),
+            tables=_tables(chosen.get("ask_tables", snapshot.get("tables"))),
         )
     gap = _static_gap(str(chosen.get("sql_preview") or ""), grantable, dialect)
     if gap:
@@ -462,6 +509,36 @@ def _not_in_data(
         "suggested_question": "",
         "available": available,
     }
+    assert_envelope_valid(env)
+    return env
+
+
+def _neither(
+    question: str,
+    *,
+    space_id: str | None,
+    session_id: str | None,
+) -> dict[str, Any]:
+    """The reply to a "neither" pick. No SQL ran and no figure is stated."""
+    from dms_executor.abstain import build_abstain
+    from dms_executor.envelope import assert_envelope_valid
+
+    env = build_abstain(
+        reason="clarify_neither",
+        question=question,
+        stage="generative",
+        answer_id="ans_clarify_neither",
+        text="Type the question the way you mean it, and I will ask that instead.",
+        abstain_reason="clarify_neither",
+        rows=[],
+        sql_used=None,
+        assumptions=["clarify_neither"],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="abstain",
+        log_ticket=False,
+    )
     assert_envelope_valid(env)
     return env
 
@@ -699,6 +776,53 @@ def save_question_readings(
     )
 
 
+def save_choice_plan(
+    clarify_id: str,
+    *,
+    question: str,
+    plan_id: str,
+    readings: list[dict[str, Any]],
+    space_id: str | None,
+    session_id: str | None,
+    warehouse: str,
+) -> None:
+    """NL61: one plan, one branch per choice. A pick runs the stored branch."""
+    _save(
+        clarify_id,
+        {
+            "question": question,
+            "plan_id": plan_id,
+            "readings": [
+                {
+                    "id": str(item.get("id") or ""),
+                    "kind": str(item.get("kind") or ""),
+                    "text": str(item.get("text") or ""),
+                    "uses": str(item.get("uses") or ""),
+                    "sql": str(item.get("sql") or ""),
+                    "sql_hash": sql_hash(str(item.get("sql") or "")),
+                }
+                for item in readings
+                if isinstance(item, dict)
+            ],
+            "space_id": space_id,
+            "session_id": session_id,
+            "tables": None,
+            "warehouse": warehouse,
+            "choice_plan": True,
+            "free_text_ok": False,
+        },
+    )
+    from dms_core.request_owner import choice_owner
+
+    owner = choice_owner(space_id, session_id)
+    if owner is None:
+        return
+    with _LOCK:
+        pending = _PENDING.get(clarify_id)
+        if isinstance(pending, dict):
+            pending["owner"] = owner
+
+
 def sql_hash(sql: str) -> str:
     return hashlib.sha256(sql.encode("utf-8")).hexdigest()
 
@@ -721,16 +845,7 @@ def save_sql_readings(
         clarify_id,
         {
             "question": question,
-            "readings": [
-                {
-                    "id": str(item.get("id") or ""),
-                    "text": str(item.get("text") or ""),
-                    "sql": str(item.get("sql") or ""),
-                    "sql_hash": sql_hash(str(item.get("sql") or "")),
-                }
-                for item in readings
-                if isinstance(item, dict)
-            ],
+            "readings": [_stored_reading(item) for item in readings if isinstance(item, dict)],
             "space_id": space_id,
             "session_id": session_id,
             "tables": None,
@@ -739,6 +854,19 @@ def save_sql_readings(
             "free_text_ok": True,
         },
     )
+
+
+def _stored_reading(item: dict[str, Any]) -> dict[str, Any]:
+    sql = str(item.get("sql") or "")
+    out = {
+        "id": str(item.get("id") or ""),
+        "text": str(item.get("text") or ""),
+        "sql": sql,
+        "sql_hash": sql_hash(sql),
+    }
+    if item.get("kind") == "neither":
+        out["kind"] = "neither"  # ASKBACK-CARDS-01: runs nothing
+    return out
 
 
 def _save(clarify_id: str, pending: dict[str, Any]) -> None:

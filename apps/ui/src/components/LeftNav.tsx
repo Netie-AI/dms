@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import { NavLink } from "react-router-dom";
+import { useSession } from "@/components/SignInGate";
 import { useApp, useNavCollapsed } from "@/context/AppContext";
 import { featureForPath, useFeatures } from "@/lib/features";
 import { navIdsForMode } from "@/lib/productMode";
@@ -99,6 +100,7 @@ const SHELL =
 
 export function LeftNav() {
   const { role, setRole, productMode, closeNavDrawer } = useApp();
+  const session = useSession();
   const navCollapsed = useNavCollapsed();
   const features = useFeatures();
   const allowed = navIdsForMode(productMode);
@@ -233,6 +235,18 @@ export function LeftNav() {
         <p className="hidden border-t border-[var(--color-line)] px-3 py-2 text-[10px] leading-snug text-[var(--color-ink-muted)] lg:block">
           Admin is hidden for the {role} role.
         </p>
+      )}
+      {session && (
+        <div data-testid="nav-session" className="border-t border-[var(--color-line)] px-3 py-2 lg:hidden">
+          <p className="truncate text-xs text-[var(--color-ink-muted)]">Signed in as {session.user.email}</p>
+          <button
+            type="button"
+            onClick={session.signOut}
+            className="mt-2 h-11 w-full border border-[var(--color-line)] text-sm text-[var(--color-ink)]"
+          >
+            Sign out
+          </button>
+        </div>
       )}
     </>
   );

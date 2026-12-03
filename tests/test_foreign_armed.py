@@ -104,6 +104,13 @@ def test_armed_run_writes_grade52_artifacts_the_summarizers_read(
     assert refused["rows"] == [] and "I cannot certify" in str(refused["text"])
     assert isinstance(refused["reconfirm"], dict) and "suggested_question" in refused["reconfirm"]
 
+    # The progress stream holds the same answered cases, written as they finished.
+    streamed = _lines(art / fa.PROGRESS)
+    assert [x["kind"] for x in streamed] == ["case"] * 4
+    assert [x["id"] for x in streamed] == list(by_id)
+    assert streamed[0]["record"]["env"]["text"] == ok["text"]
+    assert streamed[0]["record"]["env"]["rows"] == [{"n": leave}]
+
     # The report: grade52's keys, buckets and counts.
     report = json.loads((art / "grade52.json").read_text(encoding="utf-8"))
     for key in (
@@ -214,3 +221,166 @@ def test_bucket_table(expect: str, verdict: str, env: dict[str, Any], bucket: st
     assert served == (bucket in {"CORRECT", "WRONG", "REFUSAL_WRONG"})
     if served:
         assert str(env["rows"][0]["n"]) in env["text"]
+
+
+def test_by_company_counts_served_wrong_and_askback_per_company() -> None:
+    cases = [
+        {"company": "hr", "bucket": "CORRECT"},
+        {"company": "hr", "bucket": "WRONG"},
+        {"company": "hr", "bucket": "RECONFIRM"},
+        {"company": "hr", "bucket": "REFUSAL_OK"},
+        {"company": "retail", "bucket": "REFUSAL_WRONG"},
+        {"company": "retail", "bucket": "CLARIFY"},
+        {"company": "retail", "bucket": "ABSTAIN"},
+    ]
+    assert fa.by_company(cases) == {
+        "hr": {"n": 4, "served": 2, "correct": 1, "wrong": 1, "askback": 1, "abstain": 1},
+        "retail": {"n": 3, "served": 1, "correct": 0, "wrong": 1, "askback": 1, "abstain": 1},
+    }
+
+
+class _FakeOnto:
+    """POST /v1/ontology/data/propose then /versions/{id}/approve, as the app answers."""
+
+    def __init__(self, drafts: dict[str, dict[str, Any]]) -> None:
+        self.drafts = drafts
+        self.calls: list[tuple[str, Any]] = []
+
+    def post(self, url: str, params: dict[str, str] | None = None) -> Any:
+        self.calls.append((url, params))
+
+        class _R:
+            def __init__(self, code: int, body: dict[str, Any]) -> None:
+                self.status_code, self._b = code, body
+
+            def json(self) -> dict[str, Any]:
+                return self._b
+
+        if url.endswith("/propose"):
+            return _R(200, self.drafts[params["space_id"]])
+        vid = url.split("/versions/")[1].split("/")[0]
+        return _R(200, {"version_id": vid, "approved": 2})
+
+
+_PROV = {"prompt": "onto-propose-02/v2-hints", "link_hints": 3, "model_calls": 1}
+_L2 = "L2_VALIDATED"
+
+
+def test_onboard_drafts_then_approves_each_space_as_drafted(tmp_path: Path) -> None:
+    fake = _FakeOnto(
+        {
+            "s-hr": {
+                "status": "proposed",
+                "version_id": "v1",
+                "items": [
+                    {
+                        "kind": "link",
+                        "payload": {"name": "emp_dept"},
+                        "status": "proposed",
+                        "provenance": _PROV,
+                    },
+                    {
+                        "kind": "measure",
+                        "payload": {"name": "headcount", "grain": "emp"},
+                        "provenance": _PROV,
+                    },
+                ],
+                "dropped": [{"reason": "no_match"}],
+            },
+            "s-rt": {"status": "refused", "reason": "nothing_survived_checks", "items": []},
+        }
+    )
+    got = fa.onboard_spaces(fake, {"hr": "s-hr", "retail": "s-rt"}, tmp_path / "wh.duckdb")
+    assert got["hr"]["kept"] == 2 and got["hr"]["dropped"] == 1 and got["hr"]["approved"] == 2
+    assert got["hr"]["kinds"] == {"link": 1, "measure": 1}
+    # The approved items survive the in-memory store: kind and payload, nothing else.
+    assert got["hr"]["items"] == [
+        {"kind": "link", "payload": {"name": "emp_dept"}},
+        {"kind": "measure", "payload": {"name": "headcount", "grain": "emp"}},
+    ]
+    assert got["hr"]["dropped_items"] == [{"reason": "no_match"}]
+    assert got["hr"]["provenance"] == _PROV  # link_hints says whether hints were on
+    assert got["retail"]["items"] == [] and got["retail"]["dropped_items"] == []
+    assert got["retail"]["provenance"] is None
+    assert got["retail"]["approved"] == 0 and got["retail"]["reason"] == "nothing_survived_checks"
+    # The version is approved whole, never edited item by item.
+    assert [u for u, _ in fake.calls] == [
+        "/v1/ontology/data/propose",
+        "/v1/ontology/data/versions/v1/approve",
+        "/v1/ontology/data/propose",
+    ]
+
+
+def test_onboard_needs_both_flags_and_refuses_without_the_read_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (*fa.ONBOARD_FLAGS, fa.ONBOARD_READ_FLAG):
+        monkeypatch.delenv(name, raising=False)
+    assert not fa.onboard_on()
+    monkeypatch.setenv("DMS_ONTO_PROPOSE_AI", "1")
+    assert not fa.onboard_on()
+    monkeypatch.setenv("DMS_ONTO_CONFIRM", "1")
+    assert fa.onboard_on()
+    monkeypatch.setattr(fa.grade52, "armed_config", lambda: argparse.Namespace(cortex_sha="c"))
+    monkeypatch.setattr(fa.grade52, "product_sha", lambda: _SHA)
+    monkeypatch.setattr(fa.grade52, "_artifact_dir", lambda: Path("unused"))
+    ns = argparse.Namespace(all_flags=False, timeout=1.0)
+    assert fa.run_fde(["hr"], ns, packs={"hr": ([{"id": "q", "question": "x"}], {})}) == (
+        fa.EXIT_CONFIG
+    )
+
+
+def test_a_hard_stop_keeps_the_onboard_draft_and_every_finished_case(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A spend guard kills the run after two answers: grade52.json is never written,
+    but the draft (links, provenance) and both answers, text and rows, are on disk."""
+    for name in (*fa.ONBOARD_FLAGS, fa.ONBOARD_READ_FLAG):
+        monkeypatch.setenv(name, "1")
+    art = tmp_path / "grade52"
+    art.mkdir()
+    monkeypatch.setattr(fa.grade52, "armed_config", lambda: argparse.Namespace(cortex_sha="c"))
+    monkeypatch.setattr(fa.grade52, "product_sha", lambda: _SHA)
+    monkeypatch.setattr(fa.grade52, "_artifact_dir", lambda: art)
+    monkeypatch.setattr(fa, "land_fde", lambda companies, work: (work / "wh.duckdb", {"hr": "s"}))
+    monkeypatch.setattr(fa.eval_pack, "grade_envelope", lambda q, env, gold: ("CORRECT", ""))
+    link = {"name": "item_code->sku", "evidence": {"coverage": 1.0, "matched_parent_keys": 120}}
+    onto = _FakeOnto(
+        {
+            "s": {
+                "status": "proposed",
+                "version_id": "v1",
+                "items": [{"kind": "link", "payload": link, "provenance": _PROV}],
+                "dropped": [],
+            }
+        }
+    )
+    answers = [
+        {"id": "q1", "env": {"badge": _L2, "text": "There are 7 orders.", "rows": [{"n": 7}]}},
+        {"id": "q2", "env": {"badge": _L2, "text": "Top SKU: SKU-9.", "rows": [{"sku": "SKU-9"}]}},
+    ]
+
+    def killed(companies: Any, ns: Any, **kw: Any) -> int:
+        kw["before_asks"](onto, {"hr": "s"})
+        for rec in answers:
+            kw["on_ask"]("hr", {"id": rec["id"]}, rec, {"expect": "answer"})
+        raise KeyboardInterrupt  # what the guard's stop looks like to this process
+
+    monkeypatch.setattr(fa.fs, "armed", killed)
+    ns = argparse.Namespace(all_flags=False, timeout=1.0)
+    packs = {"hr": ([{"id": "q1", "question": "a"}, {"id": "q2", "question": "b"}], {})}
+    with pytest.raises(KeyboardInterrupt):
+        fa.run_fde(["hr"], ns, packs=packs)
+
+    assert not (art / "grade52.json").exists()
+    onboard, *cases = _lines(art / fa.PROGRESS)
+    assert onboard["kind"] == "onboard" and onboard["company"] == "hr"
+    assert onboard["items"] == [{"kind": "link", "payload": link}]
+    assert onboard["provenance"]["link_hints"] == 3
+    assert [c["kind"] for c in cases] == ["case", "case"]
+    assert [c["id"] for c in cases] == ["q1", "q2"]
+    assert [c["bucket"] for c in cases] == ["CORRECT", "CORRECT"]
+    # Rule 10: the customer's text and rows survive the stop, not only a verdict.
+    assert cases[0]["record"]["env"]["text"] == "There are 7 orders."
+    assert cases[0]["record"]["env"]["rows"] == [{"n": 7}]
+    assert cases[1]["record"]["env"]["rows"] == [{"sku": "SKU-9"}]

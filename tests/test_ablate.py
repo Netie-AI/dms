@@ -165,10 +165,57 @@ def test_a_refused_preflight_is_retried(tmp_path: Path) -> None:
 
 
 def test_non_flag_name_refused() -> None:
-    with pytest.raises(SystemExit):
-        ablate.arm_env({}, "DMS_DEMO_FALLBACK=0")
-    with pytest.raises(SystemExit):
-        ablate.arm_env({}, "rm -rf")
+    # Only =0 is a value: =1 is the bare name, anything else is not a flag arm.
+    for bad in ("rm -rf", "DMS_DEMO_FALLBACK=1", "DMS_X=2", "DMS_X=", "DMS_X=0=0", "dms_x=0"):
+        with pytest.raises(SystemExit):
+            ablate.arm_env({}, bad)
+
+
+def test_zero_arm_turns_off_a_flag_that_is_on_unless_zero() -> None:
+    """DMS_RULES_LEGACY is on unless it is the digit 0: the scrub alone leaves it on,
+    so the arm has to set 0. The rest of the profile is set to 1 as before."""
+    base = {**BASE, "DMS_RULES_LEGACY": "1"}
+    env = ablate.arm_env(base, "DMS_AI_FIRST+DMS_QUALIFIER_AI+DMS_RULES_LEGACY=0")
+    flags = {k: v for k, v in env.items() if k.startswith("DMS_") and v in ("0", "1")}
+    assert flags == {"DMS_AI_FIRST": "1", "DMS_QUALIFIER_AI": "1", "DMS_RULES_LEGACY": "0"}
+    assert ablate.arm_env(BASE, "DMS_RULES_LEGACY=0")["DMS_RULES_LEGACY"] == "0"
+    assert ablate.arm_flags("DMS_A+DMS_B=0") == ["DMS_A", "DMS_B"]
+    with pytest.raises(SystemExit, match="twice"):
+        ablate.arm_settings("DMS_A+DMS_A=0")
+    # DMS_AI_FIRST=0 is not "names DMS_AI_FIRST": grade52 must not keep it on.
+    keep = ablate.grade_argv("py", ROOT, "DMS_AI_FIRST+DMS_RULES_LEGACY=0", ablate.PACK_C52)
+    assert "--keep-ai-first" in keep
+    assert "--keep-ai-first" not in ablate.grade_argv("py", ROOT, "DMS_AI_FIRST=0", "c52")
+    # Its artifacts land apart from the =1 arm's.
+    assert ablate._slug("DMS_RULES_LEGACY=0") != ablate._slug("DMS_RULES_LEGACY")
+
+
+def test_fde_companies_narrow_the_pack_and_reach_foreign_armed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    qs = ablate.pack_questions(ROOT, ablate.PACK_FDE, ["hr", "retail"])
+    assert len(qs) == 37
+    assert "rt01_active_skus_by_category" in qs and all(qid.startswith(("hr", "rt")) for qid in qs)
+    with pytest.raises(SystemExit, match="unknown FDE company"):
+        ablate.pack_questions(ROOT, ablate.PACK_FDE, ["pharmacy"])
+    argv = ablate.grade_argv("py", ROOT, "DMS_AI_FIRST", ablate.PACK_FDE, ["hr", "retail"])
+    assert argv[2:] == ["--pack", "fde", "--companies", "hr,retail", "--keep-ai-first"]
+    monkeypatch.setenv("OPENVAULT_URL", "http://127.0.0.1:1")
+    with pytest.raises(SystemExit, match="needs the fde pack"):
+        ablate.main(
+            [
+                "--flags",
+                "off",
+                "--packs",
+                "c52",
+                "--companies",
+                "hr",
+                "--budget-usd",
+                "1",
+                "--out",
+                "unused",
+            ]
+        )
 
 
 def test_price_events_marks_estimates() -> None:

@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -38,6 +39,8 @@ from cortex_client.ask_clock import (
     span,
 )
 from cortex_client.compute import (
+    CORTEX_CLIMB_KEY,
+    CORTEX_REASON_KEY,
     INSIGHTS_FAIL_AI_ERROR,
     INSIGHTS_FAIL_TIMEOUT,
     INSIGHTS_FAIL_UNAUTHORIZED,
@@ -50,6 +53,7 @@ from cortex_client.compute import (
     SERVED_REASON_DEADLINE_CUT,
     SERVED_REASON_KEY,
     cloop_b_enabled,
+    cortex_leg_reason,
     gen01_rules_enabled,
     generate_model_called,
     insights_budget_stop,
@@ -167,8 +171,10 @@ from dms_executor.semantic_retrieve import (
 )
 from dms_executor.space_catalog_manifest import release_chooser_handoff
 from dms_executor.space_ontology import (
+    PROVENANCE_COLUMNS,
     REASON_NO_DECLARED_MEASURE,
     REASON_UNVERIFIED_JOIN,
+    WIRE_MAX_BYTES,
     budget_space_block,
     relation_columns,
     space_catalog,
@@ -196,7 +202,7 @@ from dms_executor.sql_vote import (
     reconfirm_from_payload,
     reconfirm_prompt,
 )
-from dms_executor.stated_values import dropped_stated_value_reason
+from dms_executor.stated_values import dropped_stated_value_reason, missing_filter_value_reason
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.verified_queries import (
     examples_text,
@@ -296,6 +302,11 @@ def generate_legs_view(
                 reason = item.get(SERVED_REASON_KEY)
                 if isinstance(reason, str) and reason.strip():
                     leg[SERVED_REASON_KEY] = reason.strip()
+                # INSIGHTS-NO-SQL-01: Cortex's own reason for a leg with no SQL.
+                for key in (CORTEX_REASON_KEY, CORTEX_CLIMB_KEY):
+                    said = item.get(key)
+                    if isinstance(said, str) and said.strip():
+                        leg[key] = said.strip()
             legs.append(leg)
         count = int(raw.get("count") or len(legs))
         if not validate_reason:
@@ -315,6 +326,10 @@ def generate_legs_view(
         # The bare timeout payload carries no legs: DMS stopped waiting.
         if str(payload.get("insights_fail") or "").startswith(INSIGHTS_FAIL_TIMEOUT):
             legs[0][SERVED_REASON_KEY] = SERVED_REASON_DEADLINE_CUT
+        elif got == "nothing":
+            said = cortex_leg_reason(payload)
+            if said:
+                legs[0][CORTEX_REASON_KEY] = said
         count = 1
     else:
         legs = []
@@ -517,7 +532,10 @@ def no_ontology_join_reason(
 ) -> str | None:
     """CONNECT-ASK-03: the Space join rule for a Space that has no ontology.
 
-    A demo Space (seeded, or no Space id) is not gated here and returns None.
+    A seeded demo Space is checked with the demo ontology's own links
+    (DEMO-JOIN-RULE-01, ``demo_join_reason``): a fan-out join there served a
+    WRONG total at ``L2_VALIDATED``. No Space id (benches, BIRD) is not gated
+    here and returns None, as before.
     Any other Space with no verified ontology has zero verified links, so the
     same allowlist decides with an empty ``Ontology()``: one table reference
     passes, anything reading a second table (or a table function) refuses.
@@ -531,8 +549,10 @@ def no_ontology_join_reason(
 
     from dms_executor.demo_grants import is_demo_space
 
-    if is_demo_space(space_id):
+    if space_id is None:
         return None
+    if is_demo_space(space_id):
+        return demo_join_reason(sql, warehouse=warehouse, grantable=grantable)
     if schema_context_enabled() and _no_ontology_file_join(sql, dialect):
         return None
     empty = Ontology()
@@ -542,6 +562,252 @@ def no_ontology_join_reason(
     except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: a check that cannot finish
         return join_check_unavailable(exc)
     return f"{REASON_UNVERIFIED_JOIN}:no_ontology" if refused else None
+
+
+def stored_select_join_reason(
+    sql: str,
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str] | Sequence[str],
+    dialect: str | None = None,
+) -> tuple[str | None, Ontology | None, list[Any], dict[str, set[str]] | None]:
+    """Load the Space ontology and run the join rule on one stored SELECT.
+
+    The tuple is ``(reason, ontology, violations, columns)``. A reason means
+    the SELECT is refused. The ontology and columns are what
+    ``validated_sql_reason`` needs so the same gates run inside that call.
+    A Space with no stored ontology leaves the ontology None and the reason
+    is ``no_ontology_join_reason``. No Space id stays ungated.
+    """
+    from dms_executor.space_ontology import (
+        check_sql_against_space,
+        load_space_ontology,
+        relation_columns,
+    )
+
+    if not space_id:
+        return None, None, [], None
+    try:
+        onto = load_space_ontology(space_id)
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+        return join_check_unavailable(exc), None, [], None
+    if onto is None:
+        return (
+            no_ontology_join_reason(
+                sql,
+                space_id=space_id,
+                warehouse=warehouse,
+                grantable=grantable,
+                dialect=dialect,
+            ),
+            None,
+            [],
+            None,
+        )
+    reason = check_sql_against_space(sql, onto, warehouse, sorted(grantable))
+    columns: dict[str, set[str]] | None = None
+    try:
+        columns = relation_columns(onto, warehouse, sorted(grantable))
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+        return join_check_unavailable(exc), onto, [], None
+    return reason, onto, [], columns
+
+
+def demo_join_reason(
+    sql: str,
+    *,
+    warehouse: Path | None,
+    grantable: Sequence[str] | set[str],
+) -> str | None:
+    """DEMO-JOIN-RULE-01: rule 16 on a seeded demo Space, with the demo links.
+
+    The same ``unverified_join_reason`` a Space ontology runs, over the demo
+    ontology renamed to the tables the SQL reads (``demo_join_ontology``) and
+    measured by ``verify()`` against this lake. A child-to-parent join along a
+    declared link passes; a parent value summed over its children is a fan
+    trap; two tables no declared link joins refuse. Fail closed.
+    """
+    root = _demo_join_subject(sql, grantable)
+    if root is None:
+        return None
+    if warehouse is None or not Path(warehouse).is_file():
+        return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
+    try:
+        onto, violations = demo_join_ontology(Path(warehouse))
+        cols = relation_columns(onto, warehouse, sorted(grantable))
+        why = unverified_join_reason(sql, onto, violations, columns_of=cols, root=root)
+    except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: a check that cannot finish
+        return join_check_unavailable(exc)
+    if why == f"{REASON_UNVERIFIED_JOIN}:table_function":
+        return None  # the grant and hostile-SQL gates refuse it by name
+    return why
+
+
+#: Cortex cites the demo lake as ``warehouse_<table>`` (name_echo._LAKE_ALIAS).
+_DEMO_LAKE_ALIAS = "warehouse_"
+
+
+def _demo_join_subject(sql: str, grantable: Sequence[str] | set[str]) -> exp.Expression | None:
+    """The statement rule 16 judges on a demo Space, or None when it is not a join of grants.
+
+    None defers to the gates that already refuse by name: a statement that does
+    not parse, several statements, a non-query (``COPY``, ``SET``, ``ALTER``),
+    a read of a relation the Space does not grant, or a ``LATERAL`` table
+    macro. One table read can fan
+    nothing out, so it is None too. Cortex's ``warehouse_<table>`` alias of a
+    granted demo table is read as that table, as the grant gate reads it.
+    """
+    from dms_executor.demo_warehouse import DEMO_TABLES
+    from dms_executor.sql_parse import parse_cached
+
+    try:
+        roots = [r for r in parse_cached(sql, SERVING_DIALECT) if r is not None]
+    except Exception:  # noqa: BLE001 - the parse gate names it
+        return None
+    if len(roots) != 1 or not isinstance(roots[0], exp.Query):
+        return None
+    root = roots[0].copy()
+    if any(isinstance(lat.this, exp.Func) for lat in root.find_all(exp.Lateral)):
+        return None  # a LATERAL table macro: the grant gate reads its arguments
+    lake = {t.casefold() for t in DEMO_TABLES}
+    granted = {str(g).strip().casefold() for g in grantable}
+    ctes = {str(c.alias_or_name).casefold() for c in root.find_all(exp.CTE)}
+    reads = 0
+    for table in root.find_all(exp.Table):
+        name = str(table.name or "").casefold()
+        if not name or table.args.get("db") or table.args.get("catalog"):
+            if name in ctes and not table.args.get("db"):
+                continue
+            return None  # a table function or a qualified name: the grant gate's
+        if name in ctes:
+            continue
+        if name.startswith(_DEMO_LAKE_ALIAS) and name[len(_DEMO_LAKE_ALIAS) :] in lake:
+            bare = name[len(_DEMO_LAKE_ALIAS) :]
+            if bare not in granted and name not in granted:
+                return None
+            table.set("this", exp.to_identifier(bare))
+        elif name not in granted:
+            return None
+        reads += 1
+    return root if reads > 1 else None
+
+
+#: The check SQL DMS did not write or check on the generate path takes before it
+#: runs: the judge's ``fixed_sql`` and a scale-miss replacement. It is the
+#: generate path's own checker (rule 16 or the no-ontology rule, then the total
+#: guard), bound per ask by ``_maybe_generative_ask_impl``. No new gate.
+_REWRITE_CHECK: ContextVar[Callable[[str], str | None] | None] = ContextVar(
+    "dms_rewrite_check", default=None
+)
+
+
+def rewritten_sql_reason(
+    sql: str,
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str] | None,
+) -> str | None:
+    """Why a rewritten statement may not run, or None. The ask's checker when bound.
+
+    Unbound (a caller outside the generate ask) is zero verified links: the
+    no-ontology rule, then the total guard. It never passes a join on trust.
+    """
+    check = _REWRITE_CHECK.get()
+    try:
+        if check is not None:
+            return check(sql)
+        why = no_ontology_join_reason(
+            sql, space_id=space_id, warehouse=warehouse, grantable=set(grantable or ())
+        )
+        return (
+            why
+            or repeated_input_reason(sql, SERVING_DIALECT)
+            # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): beside every TOTAL-GUARD-01 call.
+            or missing_filter_value_reason(sql, warehouse, grantable=grantable)
+        )
+    except Exception as exc:  # noqa: BLE001 - a check we cannot finish proves nothing
+        return join_check_unavailable(exc)
+
+
+def demo_join_ontology(warehouse: Path) -> tuple[Ontology, list[Violation]]:
+    """The demo ontology as rule 16 reads it: one object per base table.
+
+    Rule 16 names objects by the table a query reads. The demo ontology names
+    them by business noun (``lot`` reads ``inventory``) and gives some a
+    derived relation. An object whose relation is a base table, or every row
+    and column of one (``SELECT *, <extra> FROM t``), becomes an object named
+    for that table with the same key. A link carries over only when both ends
+    did. ``verify()`` then measures every link on this lake. Cached per file
+    state, so the lake is measured once per change, not once per ask.
+    """
+    stat = Path(warehouse).stat()
+    return _demo_join_ontology(str(Path(warehouse).resolve()), stat.st_mtime_ns, stat.st_size)
+
+
+@lru_cache(maxsize=8)
+def _demo_join_ontology(
+    path: str, _mtime_ns: int, _size: int
+) -> tuple[Ontology, list[Violation]]:
+    demo = demo_ontology(Path(path))
+    out = Ontology()
+    renamed: dict[str, str] = {}
+    for name, obj in demo.objects.items():
+        table = _whole_table(obj.relation)
+        if table is None or table in out.objects:
+            continue
+        out.add_object(table, table, obj.key)
+        renamed[name] = table
+    for name, link in demo.links.items():
+        child, parent = renamed.get(link.from_object), renamed.get(link.to_object)
+        if child is None or parent is None:
+            continue
+        out.add_link(
+            name,
+            child,
+            link.from_columns,
+            parent,
+            link.to_columns,
+            one_to_one=link.one_to_one,
+        )
+    con = connect_serving(Path(path))
+    try:
+        violations = out.verify(con)
+    finally:
+        con.close()
+    return out, violations
+
+
+def _whole_table(relation: str) -> str | None:
+    """The base table a relation reads whole, or None (an aggregate, a filter)."""
+    text = str(relation or "").strip()
+    while text.startswith("(") and text.endswith(")"):
+        text = text[1:-1].strip()
+    if text.isidentifier() and text.isascii():
+        return text.lower()
+    try:
+        tree = sqlglot.parse_one(text, read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - an unreadable relation carries no link
+        return None
+    if isinstance(tree, exp.Table) and isinstance(tree.this, exp.Identifier):
+        return None if tree.args.get("db") or tree.args.get("catalog") else tree.name.lower()
+    if not isinstance(tree, exp.Select):
+        return None
+    if any(
+        tree.args.get(key)
+        for key in ("joins", "where", "group", "having", "qualify", "distinct", "limit", "with")
+    ):
+        return None
+    if not any(isinstance(e, exp.Star) for e in tree.expressions):
+        return None
+    source = tree.args.get("from")
+    table = source.this if source is not None else None
+    if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
+        return None
+    if table.args.get("db") or table.args.get("catalog"):
+        return None
+    return table.name.lower()
 
 
 def join_check_unavailable(exc: Exception) -> str:
@@ -1347,8 +1613,13 @@ def _submit_validated(
     hint: str = "",
     qualifier_notes: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    def _sql_checks(statement: str) -> dict[str, Any] | None:
-        """Qualifier, currency, and numeric checks. None means the SQL may be served."""
+    def _sql_checks(statement: str, *, rewritten: bool = False) -> dict[str, Any] | None:
+        """Qualifier, currency, and numeric checks. None means the SQL may be served.
+
+        ``rewritten``: the statement is not the one the caller checked (the
+        judge's fix, a scale-miss replacement). It also takes the generate
+        path's join rule and total guard (``rewritten_sql_reason``).
+        """
         from dms_executor.value_match import value_match_enabled, value_not_found_reconfirm
 
         if value_match_enabled():
@@ -1372,6 +1643,10 @@ def _submit_validated(
         blocked = validated_sql_reason(
             statement, question=question, warehouse=warehouse, grantable=grantable
         )
+        if not blocked and rewritten:
+            blocked = rewritten_sql_reason(
+                statement, space_id=space_id, warehouse=warehouse, grantable=grantable
+            )
         if blocked == RESERVED_PARAM_AS_OF:
             return reserved_as_of_abstain(
                 space_id=space_id,
@@ -1462,7 +1737,7 @@ def _submit_validated(
             plan_origin = PLAN_ORIGIN_GENERATE_SQL
             notes = (*tuple(notes), "scale_miss:ai_over_compile")
             # Same checks as the first SQL. A failed replacement is not served.
-            stopped = _sql_checks(sql)
+            stopped = _sql_checks(sql, rewritten=True)
             if stopped is not None:
                 return stopped
     if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
@@ -1498,7 +1773,7 @@ def _submit_validated(
                 served_route = ROUTE_MODEL
                 if not plan_origin:
                     plan_origin = PLAN_ORIGIN_GENERATE_SQL
-            stopped = _sql_checks(sql)
+            stopped = _sql_checks(sql, rewritten=True)
             if stopped is not None:
                 return stopped
     try:
@@ -1506,10 +1781,13 @@ def _submit_validated(
             result = submit(sql)
     except OpenVaultTokenError:
         raise
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        status_note = submit_status_note(exc)
         return _abstain(
             question, "submit_failed",
             space_id=space_id, session_id=session_id, plan_source=plan_source,
+            notes=(status_note,) if status_note else (),
+            ticket_reason=f"submit_failed:{status_note}" if status_note else None,
         )
     if getattr(result, "ok", None) is False or getattr(result, "output", None) is None:
         return _abstain(
@@ -2057,18 +2335,87 @@ def _compile_maybe_unverified(onto: Ontology, plan: QueryPlan) -> CompiledQuery 
 _SPACE_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
 
+def submit_status_note(exc: BaseException) -> str:
+    """``submit_status: HTTP 403, sql_gate_abstain`` for a Cortex refusal, else "".
+
+    SUBMIT-STATUS-01: the abstain stays ``submit_failed``. This note says which
+    refusal it was. A2's FDE arm at 18d15fc1 had 9 certified answers end in a
+    bare ``submit_failed`` while Cortex's journal showed 9 HTTP 403s.
+    """
+    from dms_executor.manifest import SubmitError
+
+    if not isinstance(exc, SubmitError) or not exc.code:
+        return ""
+    if exc.status is not None:
+        return f"submit_status: HTTP {exc.status}, {exc.code}"
+    return f"submit_status: {exc.code}"
+
+
 def _space_table_ok(name: str) -> bool:
     parts = str(name).split(".")
     return len(parts) in (1, 2) and all(_SPACE_IDENT.fullmatch(p) for p in parts)
 
 
+#: Cortex's caller-ontology cap on columns per table (``MAX_COLUMNS_PER_TABLE``).
+SPACE_MAX_COLUMNS = 256
+#: The column lists may take half the wire budget; objects and links keep the rest.
+SPACE_COLUMNS_BYTES = WIRE_MAX_BYTES // 2
+
+
+def _space_schema(tables: Sequence[str], warehouse: Path | None) -> list[dict[str, Any]]:
+    """``[{table, columns}]`` for each granted table, with the real column names.
+
+    SPACE-COLUMNS-01 (#647): the body sent table names only. With no column
+    list, the model guessed names. In A2's arm (c) at 328cdfa4 it wrote
+    ``employee_id`` and ``department_name`` where the tables have ``emp_id``
+    and ``dept_name``, and the join rule refused all 24 joins. Names only: no
+    types and no values, the same names the demo context already sends.
+    Provenance columns are left out. A table whose columns cannot be read, or
+    that does not fit the budget, is sent bare as before.
+    """
+    out: list[dict[str, Any]] = [{"table": t} for t in tables]
+    if warehouse is None or not Path(warehouse).is_file() or not tables:
+        return out
+    try:
+        con = connect_serving(Path(warehouse))
+    except Exception:  # noqa: BLE001 - no lake: send table names as before
+        return out
+    used = 0
+    try:
+        for row in out:
+            relation = ".".join(f'"{part}"' for part in str(row["table"]).split("."))
+            try:
+                described = con.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
+            except Exception:  # noqa: BLE001 - this table goes bare
+                continue
+            cols = [
+                str(r[0])
+                for r in described
+                if _SPACE_IDENT.fullmatch(str(r[0]))
+                and str(r[0]).lower() not in PROVENANCE_COLUMNS
+            ][:SPACE_MAX_COLUMNS]
+            cost = len(json.dumps(cols)) + 16
+            if not cols or used + cost > SPACE_COLUMNS_BYTES:
+                continue
+            row["columns"] = cols
+            used += cost
+    finally:
+        con.close()
+    return out
+
+
 def _space_insights_body(
-    allowed: set[str], space: dict[str, Any], schema_context: str | None = None
+    allowed: set[str],
+    space: dict[str, Any],
+    schema_context: str | None = None,
+    *,
+    warehouse: Path | None = None,
 ) -> dict[str, Any]:
     """Insights body for a Space that has its own ontology.
 
     ``source`` is ``space``. Objects, verified links and declared measures come
-    from the stored ontology. Demo retrieve context is not mixed in. The
+    from the stored ontology. Demo retrieve context is not mixed in. ``schema``
+    names each granted table's columns, read from ``warehouse``. The
     granted-schema prompt (``DMS_SCHEMA_CONTEXT``) is carried when one was built,
     and counted in the budget below.
     """
@@ -2076,7 +2423,7 @@ def _space_insights_body(
     out: dict[str, Any] = {
         "source": "space",
         "tables": tables,
-        "schema": [{"table": t} for t in tables],
+        "schema": _space_schema(tables, warehouse),
     }
     if schema_context:
         out[SCHEMA_CONTEXT_FIELD] = schema_context
@@ -2661,8 +3008,12 @@ def _run_extract_loop(
         if not isinstance(body, dict):
             return None
         sql = query_sql_from_payload(body) or insights_query_sql(body)
-        from cortex_client.compute import tie_projection_enabled
+        from cortex_client.compute import askback_choices_enabled, tie_projection_enabled
 
+        if askback_choices_enabled():
+            from dms_executor.askback_choices import note_output_contract
+
+            sql = note_output_contract(body, sql)
         if not tie_projection_enabled():
             return sql
         from dms_executor.tie_projection import note_model_payload
@@ -2686,10 +3037,22 @@ def _run_extract_loop(
         )
         if why:
             return why
+        # NL61. Flag off does not read the contract. A miss is a repair reason,
+        # not a rewritten SELECT.
+        if os.environ.get("DMS_ASKBACK_CHOICES") == "1":
+            from dms_executor.askback_choices import output_contract_reason
+
+            contract = output_contract_reason(sql)
+            if contract:
+                return contract
         # TOTAL-GUARD-01 (dms#531): last, so it refuses only what would
         # otherwise be served. The model's statement, not a DMS compile (those
         # share ai_lane_sql_check). The reason goes back to the retry.
-        return repeated_input_reason(sql, dialect)
+        # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a string filter that matches no
+        # row; its reason lists the column's stored values for the one repair.
+        return repeated_input_reason(sql, dialect) or missing_filter_value_reason(
+            sql, warehouse, grantable=grantable, dialect=dialect
+        )
 
     def vote_rows(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
         return _vote_rows(
@@ -3540,6 +3903,28 @@ def _maybe_generative_ask_impl(
     # A Space ontology (never the demo one). Compile serves run the same
     # join rule the AI lane runs, so this is known before the rank window.
     space_onto = (declared or onto) if not demo_ontology_allowed else None
+
+    def _rewrite_check(statement: str) -> str | None:
+        why = ai_lane_sql_check(
+            statement,
+            question=q,
+            grantable=set(allowed),
+            warehouse=lake,
+            dialect=dialect,
+            space_id=space_id,
+            session_id=session_id,
+            space_onto=space_onto,
+            declared=declared,
+            declared_violations=declared_violations,
+        )
+        return (
+            why
+            or repeated_input_reason(statement, dialect)
+            or missing_filter_value_reason(statement, lake, grantable=allowed, dialect=dialect)
+        )
+
+    # maybe_generative_ask resets it.
+    _REWRITE_CHECK.set(_rewrite_check)
     if os.environ.get("DMS_FK_ORPHAN_DISCLOSE", "0").strip() == "1":
         from dms_executor.join_flags import bind_serve_ontology
 
@@ -3626,7 +4011,9 @@ def _maybe_generative_ask_impl(
     # every retry of the extract loop: a retry on the demo context would put the
     # model on another ontology than the one the join rule checks against.
     insights_ctx = (
-        _space_insights_body(allowed, space_block, ctx.get(SCHEMA_CONTEXT_FIELD))
+        _space_insights_body(
+            allowed, space_block, ctx.get(SCHEMA_CONTEXT_FIELD), warehouse=lake
+        )
         if space_block is not None
         else ctx
     )
@@ -3852,7 +4239,10 @@ def _maybe_generative_ask_impl(
                 check=lambda sql: validate_compiled_sql(
                     sql, grantable=set(allowed), warehouse=lake, dialect=dialect
                 )
-                or repeated_input_reason(sql, dialect),
+                or repeated_input_reason(sql, dialect)
+                or missing_filter_value_reason(
+                    sql, lake, grantable=allowed, dialect=dialect
+                ),
                 submit=lambda sql, payload: _submit_validated(
                     sql,
                     question=q,
@@ -4186,7 +4576,16 @@ def _maybe_generative_ask_impl(
     if kind == "miss" and ranked_slots is None:
         # GEN-PATH-REFUSE-01: Cortex ranked the intended metric, DMS cannot
         # compile it. Named ABSTAIN — do not bind_plan or Cortex.ask a guess.
-        gap = ranking_missing_metric_gap(q, payload, onto=onto)
+        # F-TBD-94 (hr09): Insights ranks its own pack metrics even for a
+        # source=space body. On a non-demo Space a ranked id the Space lacks
+        # is that noise, not the intended metric: fall through to the ladder.
+        from dms_executor.demo_grants import is_demo_space
+
+        gap = (
+            ranking_missing_metric_gap(q, payload, onto=onto)
+            if is_demo_space(space_id)
+            else None
+        )
         if gap:
             if measure_from_schema_enabled() and handoff_head(gap):
                 return _stamp(_schema_gap(gap))
@@ -4618,7 +5017,9 @@ def _maybe_generative_ask_impl(
             # TOTAL-GUARD-01 (dms#531): the statement passed every other check
             # and is about to be served. An aggregate that can read one input
             # value twice is the plausible wrong total; refuse it by name.
-            repeat_why = repeated_input_reason(sql, dialect)
+            repeat_why = repeated_input_reason(sql, dialect) or missing_filter_value_reason(
+                sql, lake, grantable=allowed, dialect=dialect
+            )
             if repeat_why:
                 return _stamp(
                     _abstain(
@@ -4992,7 +5393,10 @@ def _climb_after_silent_verdict(
                 warehouse=warehouse,
                 dialect=dialect,
             )
-            or repeated_input_reason(sql, dialect),
+            or repeated_input_reason(sql, dialect)
+            or missing_filter_value_reason(
+                sql, warehouse, grantable=grantable, dialect=dialect
+            ),
             submit=lambda sql, payload: _submit_validated(
                 sql,
                 question=question,
@@ -5065,6 +5469,7 @@ def maybe_generative_ask(
     token = ensure_clock()
     climb = bind_climb(None)
     turn_token = bind_turn(None)
+    rewrite_token = _REWRITE_CHECK.set(None)
     honour_tokens = _reset_honour_state()
     repair_token = None
     judge_onto_token = None
@@ -5104,5 +5509,6 @@ def maybe_generative_ask(
         _release_honour_state(honour_tokens)
         reset_session(schema_token)
         reset_turn(turn_token)
+        _REWRITE_CHECK.reset(rewrite_token)
         reset_climb(climb)
         release_clock(token)

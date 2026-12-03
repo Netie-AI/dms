@@ -20,6 +20,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from typing import Any
 
+from dms_core.ov_chat import JSON_REPLY_BUDGET, output_budget
 from pydantic import BaseModel, ConfigDict
 from sqlglot import exp, parse
 
@@ -354,7 +355,8 @@ def _body(
 def _send(body: dict[str, Any], transport: Transport | None) -> Any | None:
     fn = transport if transport is not None else (_TRANSPORT.get() or _default_transport)
     try:
-        return fn(body)
+        with output_budget(JSON_REPLY_BUDGET):
+            return fn(body)
     except CompileHonourError:
         return None
     except Exception:

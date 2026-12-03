@@ -47,6 +47,7 @@ describe("ontology reads name the active Space", () => {
     expect(page).toContain('data-testid="ontology-counts"');
     expect(page).toContain('data-testid="ontology-loading"');
     expect(page).toContain('data-testid="ontology-retry"');
+    expect(page).toContain('data-testid="ontology-first-step"');
     expect(page).toContain("ontologyHeldView(");
     expect(page).toContain("ontologyCountsMeasured(");
     expect(page).toContain("ontologyWindow(");

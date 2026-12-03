@@ -8,6 +8,7 @@ export type BadgeKind =
   | "L2_VALIDATED"
   | "L2_ANOMALOUS"
   | "FORECAST"
+  | "AI_SQL_RAN"
   | "ABSTAIN";
 
 export type AnswerValue = {
@@ -64,6 +65,10 @@ export type AuditReceipt = {
 export type ClarifyReading = {
   reading_id: string;
   label: string;
+  /** Column or metric this choice uses. Set on an ask-back choice. */
+  uses?: string;
+  /** reading runs stored SQL. connect and define keep the plan and do not recompute. */
+  kind?: "reading" | "connect" | "define";
 };
 
 /** R1-CLARIFY-01 block. Absent on every envelope the server does not ask back. */

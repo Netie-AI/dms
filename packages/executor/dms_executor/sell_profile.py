@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -104,6 +104,27 @@ def _fixture_response(path: str) -> Any:
     return rows[index]
 
 
+_SELL_SYSTEM = (
+    "Call the execute_sql tool (run_sql in the prompt) with one "
+    "read-only SELECT. Put a short answer in the message content "
+    "as JSON."
+)
+
+
+def ov_messages(catalog: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """OpenVault messages for one floor turn. Parts keep caller cache_control."""
+    sell_system: dict[str, Any] = {"role": "system", "content": _SELL_SYSTEM}
+    raw = catalog.get("sql_vote_messages")
+    if isinstance(raw, list) and raw:
+        parts = [dict(item) for item in raw if isinstance(item, dict)]
+        if parts:
+            return [sell_system, *parts]
+    return [
+        sell_system,
+        {"role": "user", "content": str(catalog.get("sql_vote_prompt") or "")},
+    ]
+
+
 def _post_openvault(catalog: dict[str, Any]) -> Any:
     """POST /v1/chat/completions. No model id. No call without an ov_ key."""
     url = os.environ.get("OPENVAULT_URL", "").strip().rstrip("/")
@@ -117,20 +138,7 @@ def _post_openvault(catalog: dict[str, Any]) -> Any:
         return None
     body: dict[str, Any] = {
         "role": "sql",
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "Call the execute_sql tool (run_sql in the prompt) with one "
-                    "read-only SELECT. Put a short answer in the message content "
-                    "as JSON."
-                ),
-            },
-            {
-                "role": "user",
-                "content": str(catalog.get("sql_vote_prompt") or ""),
-            },
-        ],
+        "messages": ov_messages(catalog),
     }
     body["tools"] = [_TOOL]
     body["tool_choice"] = "auto"

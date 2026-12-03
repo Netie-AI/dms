@@ -55,6 +55,7 @@ from dms_executor.skills_quarantine import (
     filter_retrieved_rows,
     reject_scored_write,
 )
+from dms_executor.stated_values import missing_filter_value_reason
 from dms_executor.total_guard import repeated_input_reason
 
 #: Leading underscore keeps this out of list_bronze_tables / Library tree.
@@ -1096,14 +1097,17 @@ def replay_join_reason(
     ``load_verified_ontology``, and ``space_ontology.unverified_join_reason``
     decides. No ontology is zero verified links: one table passes, a join
     refuses ``unverified_join:no_ontology``. A demo Space with no data ontology
-    is not gated, as on the generate door (F2). A store or lake that cannot be
-    read proves no join: ``unverified_join:check_unavailable``.
+    runs ``demo_join_reason`` over the demo links, as the generate door does
+    (DEMO-JOIN-RULE-01): a fan-out join refuses, a declared link serves. A
+    store or lake that cannot be read proves no join:
+    ``unverified_join:check_unavailable``.
     """
     from dms_core.control_plane.onto_data import use_ask_space
 
     from dms_executor.demo_grants import is_demo_space
     from dms_executor.generative_ask import (
         cached_verify_violations,
+        demo_join_reason,
         join_check_unavailable,
         load_verified_ontology,
     )
@@ -1134,7 +1138,7 @@ def replay_join_reason(
         onto = data_onto if data_onto is not None else space_onto
         if onto is None:
             if is_demo_space(space_id):
-                return None
+                return demo_join_reason(sql_text, warehouse=lake, grantable=allowed)
             empty = Ontology()
             cols = relation_columns(empty, lake, allowed)
             refused = unverified_join_reason(sql_text, empty, [], columns_of=cols)
@@ -1162,8 +1166,12 @@ def maybe_verified_ask(
     submit: Callable[[str], Any] | None = None,
     ledger_append: Callable[[dict[str, Any]], Any] | None = None,
     dialect: str | None = None,
+    value_lake: Path | None = None,
 ) -> dict[str, Any] | None:
     """L0 envelope when this Space has a matching asset executed via Cortex.
+
+    ``value_lake`` is the file Cortex submit runs on, for the filter-value probe
+    (IMPOSSIBLE-FILTER-ZERO-01). None falls back to ``warehouse``.
 
     ``submit`` must be Cortex HTTP submit of the registered SQL. ``ledger_append``
     must be Cortex HTTP ledger. Missing either does not fall back to local DuckDB
@@ -1186,6 +1194,15 @@ def maybe_verified_ask(
     # lets an aggregate read an input twice is no hit; the question takes the
     # normal ladder, where the same rule decides again.
     if repeated_input_reason(hit["sql"], dialect or SERVING_DIALECT):
+        return None
+    # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a stored filter whose value is gone
+    # from the lake is no hit either.
+    if missing_filter_value_reason(
+        hit["sql"],
+        value_lake if value_lake is not None else warehouse,
+        grantable=grantable,
+        dialect=dialect,
+    ):
         return None
     if submit is None or ledger_append is None:
         return None

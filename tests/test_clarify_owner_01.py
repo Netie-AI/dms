@@ -15,6 +15,7 @@ from typing import Any
 
 import duckdb
 import pytest
+from dms_executor.row_listing import found_rows_text
 
 _Q = "Which lots do we hold"
 _QTY = "SELECT sku, qty FROM lots ORDER BY sku"
@@ -152,7 +153,7 @@ def test_another_principal_gets_unknown_and_the_owner_still_picks(
     assert resp.status_code == 200, resp.text
     env = resp.json()
     assert_envelope_valid(env)
-    assert env["text"] == "The reading you picked ran."
+    assert found_rows_text(env["rows"]) in env["text"]  # F-TBD-125: the figure is stated
     assert env["sql_used"] == _QTY
     assert env["rows"] == [{"sku": "a", "qty": 1}, {"sku": "b", "qty": 2}]
 

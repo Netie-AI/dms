@@ -18,6 +18,7 @@ from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.generative_ask import maybe_generative_ask
 from dms_executor.ground_defs import HEADER
 from dms_executor.onto_gap import (
+    GAP_MAX_TOKENS,
     drain_since,
     gap_log_path,
     note_reconfirm,
@@ -278,6 +279,7 @@ def test_absent_measure_is_proposed_and_not_served(
     assert body["role"] == "ontology"
     assert body["schema"] == "MeasureGapProposal"
     assert "model" not in body
+    assert body["max_tokens"] == GAP_MAX_TOKENS  # not OpenVault's 1024 hold
     sent = json.dumps(body)
     assert _CELL not in sent
     assert "status" in sent

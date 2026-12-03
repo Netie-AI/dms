@@ -49,7 +49,8 @@ import os
 import random
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
@@ -98,6 +99,17 @@ CODE_EGRESS_DENIED = "egress_denied"
 GATE_TIMEOUT_S = 5.0
 
 _DEADLINE: ContextVar[float | None] = ContextVar("dms_ov_chat_deadline", default=None)
+#: Output tokens the caller asks for (F-TBD-89). None sends no ``max_tokens``,
+#: and OpenVault then holds its default of 1024 and bounds the upstream call to
+#: it: the ontology draft and the judge were cut at finish_reason=length
+#: (A2, A1, lane G, 2026-12-02).
+_OUTPUT_BUDGET: ContextVar[int | None] = ContextVar("dms_ov_output_budget", default=None)
+MAX_OUTPUT_BUDGET = 32000
+#: F-TBD-89: the output budget a reasoning-role call that answers in JSON asks for
+#: (judge, loop_call, join repair, compile honour, shape check). Under OpenVault's
+#: 1024 default a reasoning model spends most of it before the reply, and the
+#: JSON comes back cut (F4/W1 judge_unparseable, finish_reason=length).
+JSON_REPLY_BUDGET = 4096
 #: The wait between busy retries. A module name so a test can record it
 #: without patching ``time.sleep`` for the whole process.
 _sleep = time.sleep
@@ -253,6 +265,26 @@ def reset_deadline(token: Token[float | None]) -> None:
 
 def current_deadline() -> float | None:
     return _DEADLINE.get()
+
+
+# ------------------------------------------------------------- output budget
+@contextmanager
+def output_budget(max_tokens: int) -> Iterator[None]:
+    """Ask for ``max_tokens`` of output on every call made inside the block.
+
+    :func:`post_chat` adds it to a body that names none; a body that names
+    its own ``max_tokens`` keeps it. ``ao_vendor``'s request body reads the
+    same value. Bounded to 1..``MAX_OUTPUT_BUDGET``.
+    """
+    token = _OUTPUT_BUDGET.set(max(1, min(int(max_tokens), MAX_OUTPUT_BUDGET)))
+    try:
+        yield
+    finally:
+        _OUTPUT_BUDGET.reset(token)
+
+
+def current_output_budget() -> int | None:
+    return _OUTPUT_BUDGET.get()
 
 
 def time_left_s(deadline: float | None = None) -> float | None:
@@ -426,6 +458,10 @@ def post_chat(
         end = time.monotonic() + max(0.0, float(default_wait_s))
     upstream = max(1.0, float(upstream_s))
     nap = sleep or _sleep
+    sent = dict(body)
+    budget = _OUTPUT_BUDGET.get()
+    if budget is not None and sent.get("max_tokens") is None:
+        sent["max_tokens"] = budget
     attempt = 0
     while True:
         attempt += 1
@@ -438,7 +474,7 @@ def post_chat(
         headers = dict(fixed)
         headers[MAX_WAIT_HEADER] = str(wait_s)
         try:
-            return _send(target, headers, dict(body), min(wait_s + upstream, left + upstream), post)
+            return _send(target, headers, dict(sent), min(wait_s + upstream, left + upstream), post)
         except OvBusy as busy:
             busy.attempts = attempt
             pause = _retry_pause(busy.retry_after_s, end, attempt)
@@ -590,6 +626,8 @@ __all__ = [
     "busy_reason",
     "busy_text",
     "current_deadline",
+    "current_output_budget",
+    "output_budget",
     "is_busy_reason",
     "load_api_key",
     "post_chat",

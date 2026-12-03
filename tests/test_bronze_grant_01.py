@@ -419,7 +419,10 @@ def test_pack_counts_stay_unchanged(
     gen = report["generative"]
     keys = ("ok", "layer", "abstain", "wrong", "oracle_error")
     assert [exact[key] for key in keys] == [0, 16, 36, 0, 0]
-    assert [gen[key] for key in keys] == [0, 26, 11, 15, 0]
+    # DEMO-JOIN-RULE-01: cq_low_stock_wh_a and ops_low_stock_wh_a were WRONG at
+    # L2_VALIDATED (2 rows for 1, a join duplicate); rule 16 on the demo Spaces
+    # abstains them. Was 0/26/11/15/0.
+    assert [gen[key] for key in keys] == [0, 26, 13, 13, 0]
     assert exact["invalid"] == 0
     assert gen["invalid"] == 0
     assert exact["n"] == 52
@@ -457,6 +460,11 @@ def test_grounded_ask_grant_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(minter, "fetch_intermediate", lambda: None)
     monkeypatch.setattr(minter, "close", lambda: None)
     monkeypatch.setattr(minter, "invalidate", lambda *_a, **_k: None)
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+
+    # F-TBD-121: the contract door rechecks the file Cortex ran the SQL on; the
+    # fake runs on the DMS file, so that file is the named engine.
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(ensure_demo_warehouse(None)))
     finance = boundary._ask(minter, boundary.REVENUE, space_id=boundary.FINANCE)
     ops = boundary._ask(minter, boundary.REVENUE, space_id=boundary.WAREHOUSE_OPS)
     assert finance["abstained"] is False

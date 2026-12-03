@@ -110,6 +110,15 @@ _BOUND: ContextVar[OpenVaultOntologyClient | None] = ContextVar("ao_ov_client", 
 _DEADLINE: ContextVar[float | None] = ContextVar("ao_compile_deadline", default=None)
 
 
+def _output_budget() -> int | None:
+    """``dms_core.ov_chat.output_budget``'s value, when one is bound (F-TBD-89)."""
+    try:
+        from dms_core.ov_chat import current_output_budget
+    except ImportError:
+        return None
+    return current_output_budget()
+
+
 class AoLlmError(RuntimeError):
     """FreeRoute call could not be sent. The message never includes a token."""
 
@@ -380,6 +389,9 @@ def build_request_body(
         "messages": [{"role": message.role, "content": message.content} for message in messages],
         "schema": schema.__name__,
     }
+    budget = _output_budget()
+    if budget is not None:
+        body["max_tokens"] = budget
     if response_format_enabled():
         body["response_format"] = {
             "type": "json_schema",

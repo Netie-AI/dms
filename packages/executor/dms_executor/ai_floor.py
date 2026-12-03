@@ -4,7 +4,7 @@ On, the ask does not run the fixed lanes (follow-up, verified query, pack,
 compile, ranking, second reading, qualifier or join holds, contract ask).
 The model is the analyst. This module is the harness:
 
-  a role, then <schema>, <ontology>, <examples>, <question>
+  a role, then <schema>, <ontology>, <tools>, then <examples>, <question>
   the model thinks and calls the run_sql tool once
   the harness executes on the lake that serves the query, then checks
   grant, one read-only SELECT, PII and injection, and a row shape
@@ -44,7 +44,7 @@ _SCHEMA_TOKENS = 4000
 # longer cap when a measured pack shows the third call still helps.
 _MAX_CALLS = 3
 _DEADLINE_MARGIN_S = 0.25
-_CHECKS = ("grant", "read_only", "explain", "shape")
+_CHECKS = ("grant", "read_only", "explain", "total_guard", "currency", "shape")
 _ROLE = (
     "You are the analyst for this Space. "
     "The harness executes SQL, caps the rows, and checks the grant. "
@@ -80,6 +80,7 @@ _READ_ONLY_HEADS = frozenset(
         "sql_not_analyzable",
     }
 )
+_CURRENCY_HEAD = "currency_mismatch"
 _GRANT_HEADS = frozenset(
     {
         "ungranted",
@@ -87,6 +88,10 @@ _GRANT_HEADS = frozenset(
         "path_not_allowed",
     }
 )
+#: N3 (F-TBD-104): reasons that name only a table outside the grant. One goes
+#: back to the writer, naming the granted tables. A file path, PII or a
+#: destructive statement still stops at once.
+_RETRY_GRANT_HEADS = frozenset({"ungranted", "sql_relation_not_granted"})
 
 
 def enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -116,6 +121,122 @@ def _direct(reason: str) -> bool:
     return _head(reason) in _GRANT_HEADS | _READ_ONLY_HEADS
 
 
+def _ungranted_only(reason: str) -> bool:
+    """The statement read a table outside the grant, and nothing worse."""
+    from dms_executor.grant_struct import structural_grant_stop
+
+    if structural_grant_stop(reason):
+        return False
+    tokens = {part.strip() for part in str(reason or "").casefold().split(":") if part.strip()}
+    if tokens & (_READ_ONLY_HEADS | {"path_not_allowed"}):
+        return False
+    return bool(tokens & _RETRY_GRANT_HEADS)
+
+
+def _bare(name: str) -> str:
+    return str(name or "").strip().strip('"').rsplit(".", 1)[-1].casefold()
+
+
+def _ungranted_parts(sql: str, grantable: set[str], dialect: str) -> list[tuple[str, ...]]:
+    """Identifier parts of each table ``sql`` reads that the grant does not name."""
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect or SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - nothing to name; the refusal stands as it is
+        return []
+    if tree is None:
+        return []
+    granted = {_bare(g) for g in grantable}
+    ctes = {_bare(c.alias_or_name) for c in tree.find_all(exp.CTE)}
+    out: list[tuple[str, ...]] = []
+    for table in tree.find_all(exp.Table):
+        name = _bare(table.name)
+        if not name or name in granted or name in ctes:
+            continue
+        parts = tuple(str(p) for p in (table.catalog, table.db, table.name) if p)
+        if parts not in out:
+            out.append(parts)
+    return out
+
+
+def _outside_grant(sql: str, grantable: set[str], dialect: str) -> list[str]:
+    """Bare names of the tables ``sql`` reads that the grant does not name."""
+    out: list[str] = []
+    for parts in _ungranted_parts(sql, grantable, dialect):
+        name = _bare(parts[-1])
+        if name not in out:
+            out.append(name)
+    return out
+
+
+def _scrubbed(sql: str, grantable: set[str], dialect: str) -> str:
+    """``sql`` with every ungranted relation name dropped (name_echo's rule).
+
+    The caller never reads a name this Space does not grant; the ticket
+    keeps it. The rest of the statement stays for the harness to read.
+    """
+    from dms_executor.name_echo import scrub_text
+
+    parts = _ungranted_parts(sql, grantable, dialect)
+    return scrub_text(sql, parts) if parts else sql
+
+
+def _stem(name: str) -> str:
+    """``suppliers`` -> ``supplier``; ``categories`` -> ``category``."""
+    if name.endswith("ies") and len(name) > 4:
+        return name[:-3] + "y"
+    if name.endswith("s") and not name.endswith("ss") and len(name) > 3:
+        return name[:-1]
+    return name
+
+
+def _output_names(sql: str, rows: list[dict[str, Any]], dialect: str) -> list[str]:
+    """Column names the statement returns: its projection, then the rows' keys."""
+    import sqlglot
+    from sqlglot import exp
+
+    names: list[str] = []
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect or SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - the rows' keys still name the columns
+        tree = None
+    select = tree if isinstance(tree, exp.Select) else (tree.find(exp.Select) if tree else None)
+    if isinstance(select, exp.Select):
+        names.extend(str(n) for n in select.named_selects if n and n != "*")
+    for row in rows[:1]:
+        names.extend(str(k) for k in row)
+    return names
+
+
+def _substitution(names: list[str], refused: list[str]) -> bool:
+    """True when a retried answer is shaped like a refused table's entity.
+
+    The asker wanted a table outside the grant. An answer from a granted table
+    whose columns are named for that table's entity (``supplier`` from
+    ``suppliers``) is a substitution, never a figure. Fail closed.
+    """
+    stems = {_stem(r) for r in refused if len(_stem(r)) >= 3}
+    return any(stem in name.casefold() for name in names for stem in stems)
+
+
+_RETRY_TABLES_SHOWN = 40
+
+
+def _grant_retry_text(granted: list[str]) -> str:
+    shown = granted[:_RETRY_TABLES_SHOWN]
+    listed = ", ".join(shown) if shown else "none"
+    if len(granted) > len(shown):
+        listed += f" and {len(granted) - len(shown)} more in the schema above"
+    return (
+        "ungranted: that statement reads a table this Space does not grant. "
+        f"The granted tables are: {listed}. Write one statement over these tables "
+        "only. If the question needs data that is not in them, do not write SQL: "
+        "say you cannot answer it from this Space."
+    )
+
+
 def _sentence(reason: str) -> str:
     from dms_core.ov_chat import CODE_BUSY, busy_text, retry_from_reason
 
@@ -129,8 +250,12 @@ def _sentence(reason: str) -> str:
         )
     if head in _READ_ONLY_HEADS:
         return (
-            "I can't answer this: that statement is not a read-only query. "
-            "No figure was returned."
+            "I can't answer this: that statement is not a read-only query. No figure was returned."
+        )
+    if head == _CURRENCY_HEAD:
+        return (
+            "I can't answer this in the currency you asked for: the figures are "
+            "not certified in it and no conversion is certified. No figure was returned."
         )
     return "I don't have a checked answer for that yet, so I am not stating a figure."
 
@@ -500,10 +625,10 @@ def _catalog(
     escalate: bool,
     timeout: float | None,
 ) -> dict[str, Any]:
-    # Static prefix, then the question. Anthropic prompt caching marks the
-    # prefix ephemeral and leaves the question after the breakpoint. The
-    # Insights body has no cache_control field on this pin, so the marker
-    # stays on the catalog and is not posted.
+    # Stable prefix, then volatile fields. OpenVault keeps caller
+    # cache_control on the first content part. InsightsAskIn has no parts or
+    # system field, so sql_vote_prompt stays the concatenated question Cortex
+    # already accepts, and sql_vote_messages is stripped before that POST.
     static = "\n".join(
         [
             _ROLE,
@@ -516,28 +641,48 @@ def _catalog(
             _xml(ontology),
             "</ontology>",
             "",
-            "<examples>",
-            _xml(examples),
-            "</examples>",
-            "",
             "<tools>",
             _TOOL_SCHEMA,
             "</tools>",
         ]
     )
-    asked = static + "\n\n<question>\n" + _xml(question.strip()) + "\n</question>"
+    asked_user = "\n".join(
+        [
+            "<examples>",
+            _xml(examples),
+            "</examples>",
+            "",
+            "<question>",
+            _xml(question.strip()),
+            "</question>",
+        ]
+    )
     if tool_result:
-        asked = f"{asked}\n\n{tool_result}"
+        asked_user = f"{asked_user}\n\n{tool_result}"
         if _big_on():
             from dms_executor.big_schema import repair_schema
 
             extra = repair_schema().strip()
             if extra:
-                asked = f"{asked}\n\n<repair_schema>\n{_xml(extra)}\n</repair_schema>"
+                asked_user = f"{asked_user}\n\n<repair_schema>\n{_xml(extra)}\n</repair_schema>"
+    asked = static + "\n\n" + asked_user
     catalog: dict[str, Any] = {
         "sql_vote_prompt": asked,
         "sql_vote_kind": "escalate" if escalate else "direct",
-        "floor_cache": {"type": "ephemeral"},
+        "sql_vote_system": static,
+        "sql_vote_messages": [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": static,
+                        "cache_control": {"type": "ephemeral"},
+                    },
+                    {"type": "text", "text": asked_user},
+                ],
+            }
+        ],
     }
     if escalate:
         catalog["route_hint"] = "escalate"
@@ -576,9 +721,7 @@ def _stamp(
         "stages_ms": dict(stages_ms or {}),
     }
     assumptions = [str(item) for item in (env.get("assumptions") or [])]
-    assumptions.append(
-        f"ai_floor: ms={ms} calls={calls} executes={executes} stage={stage}"
-    )
+    assumptions.append(f"ai_floor: ms={ms} calls={calls} executes={executes} stage={stage}")
     if checks:
         assumptions.append("ai_floor: checks=" + ",".join(checks))
     env["assumptions"] = assumptions
@@ -724,16 +867,80 @@ def run_floor(
     from dms_executor.generative_ask import validate_compiled_sql
     from dms_executor.lake_registry import SERVING_ERRORS
     from dms_executor.manifest import OpenVaultTokenError
+    from dms_executor.sql_currency import currency_mismatch_reason
+    from dms_executor.total_guard import repeated_input_reason
     from dms_executor.verified_queries import rows_from_submit_result
 
     started = time.perf_counter()
     spoken = dialect or SERVING_DIALECT
+
+    def _vet_sql(statement: str) -> str | None:
+        """The generative path's SQL checks, TOTAL-GUARD-01, then currency (F-TBD-104).
+
+        A statement that can read one input value twice into an aggregate is a
+        miss the model may repair, never a figure (dms#531). So is a figure in
+        a currency the question did not ask for: no FX is certified (dms#261).
+        """
+        return (
+            validate_compiled_sql(
+                statement,
+                grantable=set(grantable),
+                warehouse=warehouse,
+                dialect=spoken,
+            )
+            or repeated_input_reason(statement, spoken)
+            or currency_mismatch_reason(question, statement, warehouse=warehouse)
+        )
     calls = 0
     executes = 0
     stage = "generate"
     stages_ms: dict[str, int] = {}
     first_reason: str | None = None
     who = (asker or session_id or "").strip()
+    # N3: SQL the grant refused, and whether the writer was given its one retry.
+    refused_sql: list[str] = []
+    refused_tables: list[str] = []
+    grant_refusals = 0
+    grant_retried = False
+    substituted = False
+
+    def _mark(env: dict[str, Any]) -> dict[str, Any]:
+        """Every refused statement and the retry flag go on the receipt."""
+        if not grant_refusals:
+            return env
+        floor = env.get("ai_floor")
+        if isinstance(floor, dict):
+            floor["refused_sql"] = [_scrubbed(q, set(grantable), spoken) for q in refused_sql]
+            floor["retried"] = grant_retried
+            floor["substitution"] = substituted
+        env["assumptions"] = [
+            *(str(a) for a in env.get("assumptions") or []),
+            f"ai_floor: grant_retry={int(grant_retried)} refused={grant_refusals}"
+            + (" substitution=1" if substituted else ""),
+        ]
+        return env
+
+    def _grant_refused(statement: str, reason: str) -> bool:
+        """Record a refusal outside the grant. True when the writer gets its retry.
+
+        No retry when the question itself names the refused table's entity
+        (``supplier`` for ``suppliers``): the asker wants data this Space does
+        not grant, and any answer from the granted tables is a substitution.
+        """
+        nonlocal grant_refusals, grant_retried
+        grant_refusals += 1
+        fresh: list[str] = []
+        if statement:
+            refused_sql.append(statement)
+            fresh = _outside_grant(statement, set(grantable), spoken)
+            for name in fresh:
+                if name not in refused_tables:
+                    refused_tables.append(name)
+        asked = question.casefold()
+        if grant_retried or any(_stem(name) in asked for name in fresh):
+            return False
+        grant_retried = True
+        return True
 
     def _lap(name: str, began: float) -> None:
         ms = int((time.perf_counter() - began) * 1000)
@@ -746,7 +953,7 @@ def run_floor(
         stages_ms[f"{name}_{n}"] = ms
 
     def _stop(reason: str) -> dict[str, Any]:
-        return _abstain(
+        return _mark(_abstain(
             question,
             reason,
             space_id=space_id,
@@ -756,7 +963,7 @@ def run_floor(
             executes=executes,
             stage=stage,
             stages_ms=stages_ms,
-        )
+        ))
 
     tick = time.perf_counter()
     try:
@@ -783,12 +990,7 @@ def run_floor(
     if action == "run" and remembered:
         # One confirmed intent for this exact question: re-run it live. The
         # stored SQL is gated again; stored rows do not exist.
-        why = validate_compiled_sql(
-            remembered,
-            grantable=set(grantable),
-            warehouse=warehouse,
-            dialect=spoken,
-        )
+        why = _vet_sql(remembered)
         rerun: Any = None
         if not why:
             note_stage("run", "started")
@@ -861,12 +1063,7 @@ def run_floor(
                 _vote_context(schema, ontology, examples),
                 compute=compute,
                 submit=submit,
-                validate=lambda statement: validate_compiled_sql(
-                    statement,
-                    grantable=set(grantable),
-                    warehouse=warehouse,
-                    dialect=spoken,
-                ),
+                validate=_vet_sql,
                 rows_of=rows_from_submit_result,
                 dialect=spoken,
                 grantable=set(grantable),
@@ -941,8 +1138,10 @@ def run_floor(
     tool_result = ""
     misses = 0
     for index in range(_MAX_CALLS):
-        if index == 1 and misses:
+        if index == 1 and misses and not grant_retried:
             # The first checked answer failed. Flag off, _vote is None at once.
+            # After a grant retry the writer answers alone: a vote's serve
+            # would skip the substitution check below.
             sampled = _vote()
             if sampled is not None:
                 return sampled
@@ -994,6 +1193,23 @@ def run_floor(
 
             note_openvault_context(body)
         sql = _tool_sql(body)
+        refused_by_writer = str((body or {}).get("error") or "") if not sql else ""
+        if refused_by_writer and _ungranted_only(refused_by_writer):
+            # DMS_AI_FLOOR_DIRECT checks the grant itself. Same rule: one retry.
+            note_stage("write", "failed")
+            refused = str((body or {}).get("refused_sql") or "")
+            if not _grant_refused(refused, refused_by_writer):
+                return _stop(first_reason or refused_by_writer)
+            _note(refused_by_writer)
+            misses += 1
+            tool_result = _tool_error(
+                refused, _grant_retry_text(sorted({_bare(g) for g in grantable}))
+            )
+            continue
+        if not sql and grant_retried:
+            # Told the granted tables, the writer declined: that is the answer.
+            note_stage("write", "failed")
+            return _stop(first_reason or "ungranted")
         if not sql:
             _note(_fail_name(body))
             misses += 1
@@ -1008,15 +1224,19 @@ def run_floor(
             if capped:
                 sql = capped
         tick = time.perf_counter()
-        why = validate_compiled_sql(
-            sql,
-            grantable=set(grantable),
-            warehouse=warehouse,
-            dialect=spoken,
-        )
+        why = _vet_sql(sql)
         _lap("check", tick)
         if why:
             note_stage("check", "failed")
+            if _ungranted_only(why) and _grant_refused(sql, why):
+                # N3: one retry, told which tables it may read and to decline
+                # when the question needs another.
+                _note(why)
+                misses += 1
+                tool_result = _tool_error(
+                    sql, _grant_retry_text(sorted({_bare(g) for g in grantable}))
+                )
+                continue
             if _direct(why):
                 return _stop(why)
             _note(why)
@@ -1069,6 +1289,13 @@ def run_floor(
             tool_result = _tool_error(sql, shape)
             note_stage("check", "failed")
             continue
+        if grant_retried and refused_tables:
+            if _substitution(_output_names(sql, rows, spoken), refused_tables):
+                # A direct stop: ``ungranted`` gets no reconfirm card that could
+                # offer the substituted answer back.
+                note_stage("check", "failed")
+                substituted = True
+                return _stop("ungranted")
         note_stage("check", "done")
         if index == 0 and (tied or flagged_ambiguous(body)):
             sampled = _vote()
@@ -1092,14 +1319,16 @@ def run_floor(
                 space_id=space_id,
                 dialect=spoken,
             )
-            return _stamp(
-                published,
-                started=started,
-                calls=calls,
-                executes=executes,
-                stage=stage,
-                checks=_CHECKS,
-                stages_ms=stages_ms,
+            return _mark(
+                _stamp(
+                    published,
+                    started=started,
+                    calls=calls,
+                    executes=executes,
+                    stage=stage,
+                    checks=_CHECKS,
+                    stages_ms=stages_ms,
+                )
             )
         if isinstance(published, str):
             if _direct(published):

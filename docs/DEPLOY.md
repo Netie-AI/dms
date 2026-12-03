@@ -241,6 +241,22 @@ CORS_ORIGINS=https://studio.example.com     # your Studio DNS name
 
 `DMS_CONNECT_AUTH=1` (STUDIO-CONNECT-AUTH-01) makes every route that connects the server to a caller-supplied host (`POST /v1/studio/sources/sql`, `POST /v1/spaces/{id}/ontology/derive` with a `source`, `POST /v1/studio/skills/fetch`, `POST /v1/pipeline/webhooks`) refuse an anonymous caller with 401 `connect_auth_required`, before the gate and before any connection. A caller is a verified SSO principal (`DMS_SSO=1`) or the OpenVault service bearer that `/v1/connect` accepts. Set it on any host reachable from outside, even while `DMS_HARNESS_SEC` is off. The Studio SQL form sends no `Authorization` header, so with the switch on and SSO off that form is refused; land SQL sources with the service bearer instead. Only the exact digit `1` turns it on.
 
+**Studio sign-in (STUDIO-SIGNIN-01).** For people to connect a SQL source from the Studio form, turn on `DMS_SSO=1` with a user file:
+
+```
+DMS_SSO=1
+DMS_SSO_BOOTSTRAP_FILE=/etc/dms/sso-users.txt   # mode 0600, owned by the dms user
+DMS_CONNECT_AUTH=1
+```
+
+The file holds one `tenant <DMS_TENANT_ID> <company name>` line, then one `user <email> <role> <DMS_TENANT_ID> <hash>` line per person. Use the same tenant id as `DMS_TENANT_ID`, so people see the data the deployment already holds. Make each hash with `printf '%s' '<password>' | python scripts/ops/hash_sso_password.py` (12 characters at least). The file holds hashes, never passwords. Roles: `analyst` may ask; `steward` and `admin` may also connect sources and change things.
+
+With `DMS_SSO=1`, the UI shows a sign-in screen and loads nothing until a person signs in. Every call then carries that person's session, chat included. A Studio SQL connect works for a signed-in steward or admin, and the gate event names that person rather than the deployment. Signed out, it is 401. Sign out ends the session on the server too (`POST /v1/auth/logout`).
+
+What persists: people do, because they are read from the file at start. Sessions live in process memory for 12 hours, so a restart signs everyone out and they sign in again. No Postgres is needed for sign-in.
+
+Known gaps with SSO on: the Studio ask-stage stream (an EventSource) and the Gov "spend.csv" link cannot send a header, so they get 401. The stage stream turns itself off and the ask still answers.
+
 It has no `DATABASE_URL` line: the launcher builds it from `db.env`. The launcher sources this file, so every line must be valid bash. A `<placeholder>` left in a value is read as a redirect and stops the launcher under `set -e` *(run: `from: No such file or directory`, exit 1)*.
 
 **Steward identity (required).** With the shipped `DMS_ACTOR_USER_ID` default (`bbbbbbbb-...`), every insight confirm, replay and revoke is refused with `steward_identity_unset`, and a value that is not a UUID with `steward_identity_invalid` (`apps/api/dms_api/routes/insight_proof.py`). That identity is the name on the ledger entry (DR-0004: the deployment is the actor), so choose it once per customer, record it in the tenant sheet, and do not reuse another customer's:
@@ -353,7 +369,7 @@ Not yet proven on a clean VM (VM-PROVE-01 pending): every box above.
 
 - Provider keys live only in OpenVault (sealed `keys.db` under `OPENVAULT_HOME`, master key wrapped by your passphrase). Custody routes answer loopback only and are audited.
 - DMS and Cortex hold only OpenVault-issued bearers, each a mode-600 file: the DMS service bearer (`DMS_OV_SERVICE_TOKEN_FILE`, minted by DMS), the DMS-to-Cortex key (`/etc/netie/dms_cortex_api_key`, exported as `CORTEX_API_KEY`), and Cortex's verify bearer (`CORTEX_OV_SERVICE_TOKEN_FILE`).
-- Two DMS code paths still read a provider key from the environment: `DMS_CREATE_GENERATOR=cursor_api` reads `CURSOR_API_KEY`, and `DMS_CCA_PROPOSER` reads `ANTHROPIC_API_KEY` (`cca/proposer.py:281`). Leave both unset. `DMS_HARNESS_SEC=1` refuses the first (`cursor_direct_refused`).
+- One DMS code path still reads a provider key from the environment: `DMS_CREATE_GENERATOR=cursor_api` reads `CURSOR_API_KEY`. Leave it unset. `DMS_HARNESS_SEC=1` refuses it (`cursor_direct_refused`). The `DMS_CCA_PROPOSER=anthropic` recogniser, which read `ANTHROPIC_API_KEY`, was removed by EGRESS-GATE-01 (F-TBD-69): that value now fails with `ProposerUnavailable`, and no DMS code reads `ANTHROPIC_API_KEY`.
 - Models are routed by role, with hard USD caps, in the route policy file (`OPENVAULT_ROUTE_POLICY`, read per request). A paid model with no price is refused (`cost_unknown`), and a call that would pass a cap is refused with 402 `budget_exceeded` instead of moving to another model. DMS never names a model.
 - With `DMS_HARNESS_SEC=1`, every provider call is refused (`tenant_budget_denied`) until HARNESS-BUDGET-01 (F-TBD-73) lands. There is no OpenVault route to set a per-tenant cap today. The per-route USD caps in the OpenVault route policy (above) still apply.
 

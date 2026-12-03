@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { useSession } from "@/components/SignInGate";
 import { useApp, useNavCollapsed } from "@/context/AppContext";
 import { downloadDocx, downloadPptx } from "@/lib/officeExport";
 import { ceoSafeHref, type ProductMode } from "@/lib/productMode";
@@ -27,6 +28,7 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
     setProductMode,
     latestAnswer,
   } = useApp();
+  const session = useSession();
   const navCollapsed = useNavCollapsed();
   // The sidebar toggle is display:none below lg; a focused one goes to the phone's More button.
   const toggle = useRef<HTMLButtonElement | null>(null);
@@ -243,6 +245,26 @@ export function TopBar({ inert = false }: { inert?: boolean }) {
       <span className="hidden text-[10px] uppercase tracking-[0.12em] text-[var(--color-ink-muted)] lg:inline">
         {productMode === "cream" ? "Ask" : "Operate"}
       </span>
+
+      {session && (
+        <span className="hidden shrink-0 items-center gap-2 lg:flex">
+          <span
+            data-testid="signed-in-as"
+            className="max-w-[14rem] truncate text-xs text-[var(--color-ink-muted)]"
+            title={`Signed in as ${session.user.email}`}
+          >
+            {session.user.email}
+          </span>
+          <button
+            type="button"
+            data-testid="sign-out"
+            onClick={session.signOut}
+            className="h-8 shrink-0 border border-[var(--color-line)] px-2.5 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)]"
+          >
+            Sign out
+          </button>
+        </span>
+      )}
 
       <button
         type="button"

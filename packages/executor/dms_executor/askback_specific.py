@@ -419,14 +419,27 @@ def _serve_reading(
 
     ASKBACK-DIFF-01 (readings agree) and LEARN-PICKS-01 (the Space's
     remembered pick). None, so the caller shows the card, when the
-    pre-execute gate refuses it.
+    pre-execute gate refuses it. A string filter that matches no row
+    (IMPOSSIBLE-FILTER-ZERO-01, F-TBD-110) is no reading to agree on or
+    replay: two readings that both return 0 from a value the column does not
+    store would otherwise serve that 0. It abstains with the stored values.
     """
     from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
     from dms_executor.generative_ask import validated_sql_reason
 
     warehouse = getattr(turn, "warehouse", None)
     grantable = {str(name) for name in (getattr(turn, "grantable", None) or ()) if str(name)}
-    sql = str(first["sql"])
+    from dms_executor.stated_values import normalise_filter_values
+
+    # F-TBD-115: a literal written in another spelling of one stored value is read as
+    # that value, and the answer says so. The card keeps the SQL the model wrote.
+    norm = normalise_filter_values(
+        str(first["sql"]),
+        warehouse if isinstance(warehouse, Path) else None,
+        grantable=grantable,
+        dialect=getattr(turn, "dialect", None) or None,
+    )
+    sql = norm.sql
     try:
         refused = validated_sql_reason(
             sql, question=question, warehouse=warehouse, grantable=grantable
@@ -437,14 +450,22 @@ def _serve_reading(
         return None
     if refused:
         return None
+    missing = norm.refusal
+    if missing:
+        from dms_executor.generative_ask import path_miss_envelope
+
+        miss = path_miss_envelope(question, missing, space_id=space_id, session_id=session_id)
+        miss["assumptions"] = [*(miss.get("assumptions") or []), *assumptions]
+        assert_envelope_valid(miss)
+        return miss
     env = build_answer_envelope(
         answer_id=answer_id,
-        text=text,
+        text=" ".join([text, *(r.line() for r in norm.reads)]),
         badge="L2_VALIDATED",
         abstained=False,
         rows=list(first.get("rows") or []),
         sql_used=sql,
-        assumptions=assumptions,
+        assumptions=[*assumptions, *(r.assumption() for r in norm.reads)],
         as_of=as_of,
         space_id=space_id,
         session_id=session_id,
@@ -484,6 +505,7 @@ def offer_readings(
         warehouse=path,
         grantable={str(name) for name in (grantable or ()) if str(name).strip()},
         dialect=dialect or "",
+        space_id=space_id,
     )
     runnable = _probe(probe_turn, wanted)
     if not runnable:
@@ -508,11 +530,13 @@ def _attach_picks(
     space_id: str | None,
     session_id: str | None,
     warehouse: str,
+    neither: str | None = None,
 ) -> None:
     """One button per probed reading, with its row count and first rows.
 
     The SQL stays server side under the clarify id. A pick runs that SQL
     through the same gate a Yes does; there is no second Yes/No card.
+    ``neither`` adds one last button that runs nothing (ASKBACK-CARDS-01).
     """
     from dms_core.ids import mint_id
 
@@ -524,29 +548,30 @@ def _attach_picks(
         {"id": f"r{n}", "text": str(item["text"]), "sql": str(item["sql"])}
         for n, item in enumerate(runnable, start=1)
     ]
+    shown: list[dict[str, Any]] = [
+        {
+            "id": reading["id"],
+            "text": reading["text"],
+            "sql_preview": str(item.get("run_sql") or reading["sql"]),
+            "row_count": int(item.get("row_count") or 0),
+            "preview_rows": list(item.get("rows") or [])[:_PREVIEW_ROWS],
+        }
+        for reading, item in zip(readings, runnable, strict=True)
+    ]
+    stored: list[dict[str, Any]] = list(readings)
+    if neither:
+        last = {"id": f"r{len(readings) + 1}", "text": neither, "kind": "neither"}
+        stored.append({**last, "sql": ""})
+        shown.append(last)
     save_sql_readings(
         clarify_id,
         question=question,
-        readings=readings,
+        readings=stored,
         space_id=space_id,
         session_id=session_id,
         warehouse=warehouse,
     )
-    attach_clarify_block(
-        env,
-        question=question,
-        readings=[
-            {
-                "id": reading["id"],
-                "text": reading["text"],
-                "sql_preview": reading["sql"],
-                "row_count": int(item.get("row_count") or 0),
-                "preview_rows": list(item.get("rows") or [])[:_PREVIEW_ROWS],
-            }
-            for reading, item in zip(readings, runnable, strict=True)
-        ],
-        clarify_id=clarify_id,
-    )
+    attach_clarify_block(env, question=question, readings=shown, clarify_id=clarify_id)
     assert_envelope_valid(env)
     env["askback_specific"] = "picks"
 
@@ -666,13 +691,24 @@ def _probe(turn: Any, readings: list[dict[str, str]]) -> list[dict[str, Any]]:
     raw_grants = getattr(turn, "grantable", None) or set()
     grantable = {str(name) for name in raw_grants if str(name).strip()}
     dialect = str(getattr(turn, "dialect", "") or "") or None
-    from dms_executor.generative_ask import validate_compiled_sql
+    space_id = getattr(turn, "space_id", None)
+    space_id = space_id if isinstance(space_id, str) else None
+    from dms_executor.generative_ask import stored_select_join_reason, validate_compiled_sql
     from dms_executor.sql_loop import run_readonly
+    from dms_executor.stated_values import REASON_VALUE_SPLIT, normalise_filter_values
 
     kept: list[dict[str, Any]] = []
     for item in readings:
-        sql = item["sql"]
         try:
+            # F-TBD-115: validated and run as normalised; the card keeps what was written.
+            # F-TBD-116: a reading whose filter selects some spellings of a value but
+            # not the others is no card to offer: it carries the undercount.
+            norm = normalise_filter_values(
+                item["sql"], warehouse, grantable=grantable, dialect=dialect
+            )
+            if str(norm.refusal or "").startswith(f"{REASON_VALUE_SPLIT}:"):
+                continue
+            sql = norm.sql
             why = validate_compiled_sql(
                 sql,
                 grantable=grantable,
@@ -680,6 +716,15 @@ def _probe(turn: Any, readings: list[dict[str, str]]) -> list[dict[str, Any]]:
                 dialect=dialect,
             )
             if why:
+                continue
+            joined, _onto, _violations, _columns = stored_select_join_reason(
+                sql,
+                space_id=space_id,
+                warehouse=warehouse,
+                grantable=grantable,
+                dialect=dialect,
+            )
+            if joined:
                 continue
             rows, err = run_readonly(sql, warehouse)
         except Exception as exc:
@@ -689,14 +734,15 @@ def _probe(turn: Any, readings: list[dict[str, str]]) -> list[dict[str, Any]]:
         if err or rows is None:
             continue
         shown = [_json_row(row) for row in rows]
-        kept.append(
-            {
-                "text": item["text"],
-                "sql": sql,
-                "row_count": len(shown),
-                "rows": shown,
-            }
-        )
+        kept_item: dict[str, Any] = {
+            "text": item["text"],
+            "sql": item["sql"],
+            "row_count": len(shown),
+            "rows": shown,
+        }
+        if sql != item["sql"]:
+            kept_item["run_sql"] = sql
+        kept.append(kept_item)
     return kept
 
 

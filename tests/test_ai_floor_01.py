@@ -174,7 +174,14 @@ def test_floor_serves_checked_model_sql_in_one_call(
     assert "generate" in env["ai_floor"]["stages_ms"]
     assert "check" in env["ai_floor"]["stages_ms"]
     assert "run" in env["ai_floor"]["stages_ms"]
-    assert env["ai_floor"]["checks"] == ["grant", "read_only", "explain", "shape"]
+    assert env["ai_floor"]["checks"] == [
+        "grant",
+        "read_only",
+        "explain",
+        "total_guard",
+        "currency",
+        "shape",
+    ]
     assert len(cortex.insights) == 1
     prompt = cortex.insights[0]
     assert prompt.index("<tools>") < prompt.index("<question>")
@@ -190,15 +197,19 @@ def test_floor_serves_checked_model_sql_in_one_call(
     assert "sql_feedback" not in cortex.kwargs[0]
     posted = json.dumps(cortex.kwargs[0].get("ontology") or {})
     assert "floor_cache" not in posted
+    assert "sql_vote_messages" not in posted
+    assert "sql_vote_system" not in posted
+    assert "cache_control" not in posted
     assert "floor_timeout_s" not in posted
     assert cortex.asks == []
     assert "route_hint" not in cortex.kwargs[0]
     assert "model" not in cortex.kwargs[0]
 
 
-def test_ungranted_sql_abstains_without_retry(
+def test_ungranted_sql_gets_one_named_retry_then_abstains(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """F-TBD-104 N3: one retry naming the granted tables, then stop (was: no retry)."""
     monkeypatch.setenv("DMS_AI_FLOOR", "1")
     cortex = _Spoof(bodies=[_model_body(UNGRADED_SQL)])
     env = _ask(tmp_path, cortex, "List rows from a table this Space does not have")
@@ -206,7 +217,13 @@ def test_ungranted_sql_abstains_without_retry(
     assert env["abstained"] is True
     assert env["rows"] == []
     assert env["sql_used"] is None
-    assert len(cortex.insights) == 1
+    assert len(cortex.insights) == 2
+    retry = json.dumps([cortex.insights[1], cortex.kwargs[1]], default=str)
+    assert "The granted tables are:" in retry
+    assert "do not write SQL" in retry
+    assert env["ai_floor"]["retried"] is True
+    scrubbed = UNGRADED_SQL.replace("not_a_real_table", "")
+    assert env["ai_floor"]["refused_sql"] == [scrubbed, scrubbed]
     assumptions = " ".join(str(item) for item in env.get("assumptions") or [])
     assert "ungranted" in assumptions or "sql_relation_not_granted" in assumptions
 
@@ -625,7 +642,10 @@ def test_static_prefix_does_not_change_with_the_question() -> None:
     assert one["sql_vote_prompt"].split("<question>", 1)[0] == two[
         "sql_vote_prompt"
     ].split("<question>", 1)[0]
-    assert one["floor_cache"] == {"type": "ephemeral"}
+    assert "floor_cache" not in one
+    assert one["sql_vote_messages"][0]["content"][0]["cache_control"] == {
+        "type": "ephemeral"
+    }
     assert one["sql_vote_prompt"].index("<tools>") < one["sql_vote_prompt"].index("<question>")
 
 

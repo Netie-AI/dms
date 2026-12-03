@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
+import { SignInGate } from "@/components/SignInGate";
 import { AppProvider } from "@/context/AppContext";
 import { useFeatures } from "@/lib/features";
 import { AdminPage } from "@/pages/AdminPage";
@@ -24,32 +25,35 @@ function FeatureRoute({ feature, children }: { feature: string; children: ReactN
 
 export default function App() {
   return (
-    <AppProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route element={<AppShell />}>
-            <Route index element={<ChatPage />} />
-            <Route path="spaces" element={<SpacesPage />} />
-            <Route path="library" element={<LibraryPage />} />
-            <Route path="studio" element={<StudioPage />} />
-            <Route path="ontology" element={<OntologyPage />} />
-            <Route path="amend" element={<AmendPage />} />
-            <Route path="audit" element={<AuditPage />} />
-            <Route path="trust" element={<TrustPage />} />
-            <Route path="runs" element={<RunsPage />} />
-            <Route path="admin" element={<AdminPage />} />
-            <Route
-              path="insights"
-              element={
-                <FeatureRoute feature="insight_proof">
-                  <InsightsPage />
-                </FeatureRoute>
-              }
-            />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Route>
-        </Routes>
-      </BrowserRouter>
-    </AppProvider>
+    // STUDIO-SIGNIN-01: with sign-in on, nothing below loads until a person signs in.
+    <SignInGate>
+      <AppProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route element={<AppShell />}>
+              <Route index element={<ChatPage />} />
+              <Route path="spaces" element={<SpacesPage />} />
+              <Route path="library" element={<LibraryPage />} />
+              <Route path="studio" element={<StudioPage />} />
+              <Route path="ontology" element={<OntologyPage />} />
+              <Route path="amend" element={<AmendPage />} />
+              <Route path="audit" element={<AuditPage />} />
+              <Route path="trust" element={<TrustPage />} />
+              <Route path="runs" element={<RunsPage />} />
+              <Route path="admin" element={<AdminPage />} />
+              <Route
+                path="insights"
+                element={
+                  <FeatureRoute feature="insight_proof">
+                    <InsightsPage />
+                  </FeatureRoute>
+                }
+              />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Route>
+          </Routes>
+        </BrowserRouter>
+      </AppProvider>
+    </SignInGate>
   );
 }

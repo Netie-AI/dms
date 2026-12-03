@@ -2,6 +2,607 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
+
+- **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
+- **Tests.** An unverified join does not run. A caller with no unmask grant does not see the raw email. The served badge is not `L2_VALIDATED`.
+
+## 2026-12-03 - plain path abstains go through build_abstain
+
+- **What.** Ask-back, a figure that is not in the rows, and a plain-path failure now call `build_abstain`. The served package scan no longer sees an abstain built in `plain_path.py`.
+
+## 2026-12-02 - DMS_PLAIN_PATH: one model loop, flag off
+
+- **Why.** On BIRD Mini-Dev the plain model scored far above the DMS path. The checker was blocking correct SQL, extra columns were vetoed, and most questions became ask-backs.
+- **What.** `DMS_PLAIN_PATH` is off unless the raw value is the exact string `1`. A typed bool is honoured as given. On, one OpenVault `sql` role sees a cached granted schema map (`cache_control`), ontology lines and masked samples, and the learned-SQL examples only. Tools are `list_tables`, `describe_table`, `sample_rows` and `run_sql` (6 turns, a repeat stops). Execute refuses only an ungranted object or a non-SELECT. One retry on a database error or an empty result. Ask-back only for an ungranted table. The composition step unmasks the answer. A number that is not in the rows is not served. Provenance is `ai`. `scripts/verify/plain_vs_pipeline.py` grades captured arms offline. No per-run dollar cap. The OpenVault daily cap is untouched.
+- **Tests.** `tests/test_plain_path_01.py`, `tests/test_plain_vs_pipeline.py`, and `plain_vs_pipeline.py --self-check`. Stub 52 flags off: ai=0 rule=43 before and after.
+
+## 2026-12-03 - F-TBD-119 and value synonyms: two parked entries for join-key variants and general value synonyms (#898)
+
+- **Docs.** Two entries in `PARKING_LOT.md`, from the PRD ruling on dirty values of 2026-12-03.
+  - F-TBD-119 JOIN-KEY-VARIANT-01 (#896), P1, lane C (unstaffed). Unlock: #890 merged, F-TBD-116 (#893) merged, and an A2 count of at least one padded-key orphan on a non-demo Space.
+  - General value synonyms (`KL` vs `Kuala Lumpur`), P1. Unlock: a steward-confirmed synonym store under #38 item 4, plus an A2 count. Such a filter still serves green today with no hint.
+- Docs only. No code changed. Not measured.
+
+## 2026-12-03 - F-TBD-123a: the engine-lake preflight checks Cortex's file and the flag (#907)
+
+- **Changed.** `scripts/ops/preflight_engine_lake.py` (run by `start-dms.sh` after the steward preflight, before migrations and the server) now also refuses on these codes: `engine_lake_malformed`, `engine_lake_not_literal`, `engine_lake_relative`, `engine_lake_flag_off` (`DMS_ASK_ENGINE_LAKE` is not exactly `1`), `cortex_env_unreadable`, `cortex_lake_not_literal`, `cortex_lake_not_named`, `cortex_lake_malformed` and `engine_lake_mismatch` (the real paths of the two values differ). `engine_lake_not_named` and `engine_lake_missing` stay.
+- `cortex.env` is not parsed. Bash sources it twice, as `start-cortex.sh` does, each run in its own empty temp directory. A value that depends on where or as whom it is sourced (`$PWD`, `$(pwd)`, `${HOME:-...}`) is refused; so is a variable `set -u` finds unset (`$USER`, which only systemd sets). `start-dms.sh` passes `--cortex-env /etc/netie/cortex.env`.
+- Tests: `tests/test_preflight_engine_lake_01.py`, 33 tests, including `start-dms.sh` itself. Must-fail: the shipped relative pair `data/dms_demo.duckdb` on both sides printed `preflight_engine_lake: ok` before, and now refuses `engine_lake_relative` with exit 1. On the VM (Linux), 2b9a90ca printed ok for `$PWD`, `$(pwd)` and `${HOME:-...}`; the merged head refuses all three `cortex_lake_not_literal`, and a literal control passes. The four `start-dms.sh` tests and two CRLF cases are skipped on Windows; CI runs them on Linux.
+- Follow-up to #906. This checks the deploy's claim at start, not Cortex reporting its own file.
+
+## 2026-12-03 - F-TBD-123a: DMS does not start without the serving file Cortex runs on (#906)
+
+- **Added.** `scripts/ops/preflight_engine_lake.py` (stdlib only) exits 1 with `engine_lake_not_named` when `CORTEX_WAREHOUSE_DB` is unset (`DMS_ORACLE_WAREHOUSE` names nothing), and `engine_lake_missing` when the path is not a file. `--env-file` reads `dms.env`.
+- **Changed.** `deploy/systemd/bin/start-dms.sh` runs it after sourcing `dms.env`, before migrations and the server, under `set -euo pipefail`. `start-cortex.sh` is unchanged.
+- **Before deploying to a running host:** `dms.env` must set `CORTEX_WAREHOUSE_DB` to the file Cortex executes on, or DMS refuses to start. Check with `preflight_engine_lake.py --env-file /etc/netie/dms.env`; it must print `preflight_engine_lake: ok`.
+- Tests: `tests/test_preflight_engine_lake_01.py`, 7 passed; `test_vm_prove_01` unchanged and green. The `DEPLOY.md` line waits on #815, #862 and #826.
+
+## 2026-12-03 - F-TBD-121a: the contract door rechecks the file Cortex ran on, and fails closed (#905)
+
+- **Fixed.** The contract door measured rule 16 on `self._warehouse or warehouse_path()`, the DMS seed, while Cortex ran the SQL on its own file. On the armed path a join broken only in Cortex's file served "Total spend is RM 29,606.00." under `L2_VALIDATED` (gold 29,990). Now the contract door uses `self._engine_lake()` (`warehouse_identity.executed_lake`) for the text-numeric rule, rule 16, the join repair, `no_ontology_join_reason` and clause 1. No flag.
+- **Fixed.** With no engine file named, the door returns the named abstain `unverified_join:check_unavailable:engine_lake_not_named` before any check runs. No check is a pass. `explicit_engine_warehouse()` reads `CORTEX_WAREHOUSE_DB` only; the `DMS_ORACLE_WAREHOUSE` alias names nothing there.
+- **Deploy order.** After this change every armed contract answer abstains on a host whose `dms.env` does not name `CORTEX_WAREHOUSE_DB`. Land #906 with or before this.
+- Tests: `tests/redteam/test_certified_recheck_121a.py` on the armed path (a real `CortexClient` over `httpx.MockTransport`), through `POST /v1/chat/ask`. R7a (padded engine file) was `L2_VALIDATED` 29,606 at the #900 head and now abstains naming `lot_from_supplier`. R8 (alias only) was `L2_VALIDATED` 29,606 and now abstains `engine_lake_not_named`. R9 (a clean engine copy that differs from the seed) serves the engine's figure. R7b (generative door) stays a strict xfail until F-TBD-123 part b. `tests/conftest.py` now names the file for 33 fake-Cortex tests in 12 modules (the DMS file for 8, an engine-shaped copy with `txn_type` OUT/IN for 4).
+- **Tests.** Two isolation fixes in `tests/conftest.py`: the fake-Cortex fixture uses its own `MonkeyPatch`, so other autouse teardowns no longer run under a test's patches; and every test starts with no clause-1 value groups bound (`stated_values._ASK_GROUPS` leaked from `test_schema_retrieve_01` into `test_impossible_filter_zero_01`, which also failed on main `fdb7ca8b` in that order).
+- Targeted local runs only. A wider local set ran out of time, so CI runs the whole matrix. The VQ door is 121b, not here.
+
+## 2026-12-03 - F-TBD-116 VALUE-VARIANT-SPLIT-01: a filter that selects some spellings of a stored value asks back (#902)
+
+- **Fixed.** On a lake that stores one value under several spellings (`'DHL MY'`, `'DHL MY '`, `'dhl my'`), `carrier = 'DHL MY'` counted only one, and `status <> 'DELIVERED'` still counted the others. The figure was an undercount (or inflated) at `L2_VALIDATED` (redteam D-027, D-031). No flag.
+- **Added.** `stated_values` checks each condition whose values are all stored against the column's spelling classes (`fold_key`: lower case, outer whitespace trimmed, inner space, `_` or `-` between two letters or digits removed). A condition that selects some spellings of a class but not all is refused as `value_split`. `UPPER(TRIM(carrier)) = 'DHL MY'` and an IN of every spelling serve. The text names the column and the spellings left out and asks "Count all spellings, or only ...?". A personal column, or a class with a spelling the mask withholds, names none and gives only the count.
+- The repair guard treats `value_split` like `value_not_found`. The readings door drops a split reading instead of offering it as a card. A column with more than 50,000 distinct values is not indexed.
+- Tests: `tests/test_value_variant_split_01.py` through `POST /v1/chat/ask` with `assert_envelope_valid`. With the split check cut, 12 of 17 fail and the five controls pass. D-027, D-031, D-035 and D-038 XPASSed strict and are held as `VARIANT_SPLIT_HOLDS`.
+- Cost, measured locally on a 1M-row table with a 40-value column: p50 141 ms cold and 123 ms warm per string filter, against 68 ms without the check. Not in this PR: the two pick cards, V12 and the all-readings-split ask-back.
+
+## 2026-12-03 - F-TBD-110 PR1c: clause 1 probes each list member and each condition under OR, CASE and FILTER (#901)
+
+- **Fixed.** Clause 1 probed each top-level AND conjunct as a whole, so a value that is not stored passed in five shapes: one dead member hidden by a live one in `IN`, a dead member in `NOT IN`, `status = 'a' OR status = 'b'`, `CASE WHEN`, and `COUNT(*) FILTER (WHERE ...)`. Reproduced on main `939ac5ef` as 4, 36, 0, 0.0 and 0 served. The PRD agent's run on the warehouse copy found 189 vs 666, 524 vs 496, 0 vs 3,877, 0.0 % vs 23.72 % and 0 vs 2,846. No flag.
+- **Changed.** Each `IN` / `NOT IN` member and each comparison under OR, in CASE WHEN and in FILTER is probed on its own. The refusal says one value among others. A stored value that yields 0 in combination still serves.
+- **Added.** `Measure.value_groups`: per column, groups that name one concept in each lake's encoding. A list is excused only if its literals exactly equal a union of declared groups, and each group needs one stored member. A declaration the measure's expression does not bear out is dropped at load. Groups are bound per ask from the loaded ontology, never kept across asks or Spaces. The demo measures `outbound_kg`, `outbound_value_myr` and `net_movement_kg` declare their encodings.
+- The repair guard frees an OR conjunct only when every branch filters the missed column. Not probed yet: BETWEEN, `NOT IN (subquery)`, NOT over a parenthesised group, an unqualified column in a multi-table ON, LEFT JOIN ON.
+- Tests: `tests/test_impossible_filter_zero_01.py` through `POST /v1/chat/ask`. Eight shapes refuse (16 cases) and serve as controls when the values are stored. Cutting the per-member probe fails 11, the group exemption 4, the OR guard 2, the load check 3, a process-global registry 3. Local: that file with `test_gen_path_climb02/03/05/07` and `test_no_word_rules_ast`, 113 passed; a wider set, 359 passed, 34 xfailed. A known cost: `net_movement_kg` asks back on a lake with no WRITE_OFF row.
+
+## 2026-12-03 - F-TBD-118: the demo-pack door re-checks rule 16 and clause 1 before it stamps L1 (#900)
+
+- **Fixed.** `demo_pack.maybe_pack_ask` checked grants and hostile SQL, then submitted the phrase's stored SQL and stamped `L1_GOVERNED_METRIC` with neither rule 16 nor the clause-1 value probe. On a lake with CHAR-padded keys it served a broken join under L1. No flag.
+- **Added.** `demo_pack.pack_recheck_reason(sql, lake, grantable, dialect)` runs `demo_join_reason` and `missing_filter_value_reason` on the file `submit` executes on, before submit. A check that cannot finish refuses (`unverified_join:check_unavailable`). An unnamed file refuses `unverified_join:check_unavailable:engine_lake_not_named`. The file comes from the new shared `warehouse_identity.executed_lake`: the Executor's own file, else an existing `CORTEX_WAREHOUSE_DB` / `DMS_ORACLE_WAREHOUSE`, never `warehouse_path()`.
+- **Deploy note.** A default install must set `CORTEX_WAREHOUSE_DB` for the pack to serve; `Start-DMSStack.ps1` already sets it. Not closed here: the generative and contract doors on the armed path with `DMS_ASK_ENGINE_LAKE` off. That is F-TBD-121.
+- Tests: `tests/redteam/test_pack_door_recheck_01.py` through the red-team harness (`POST /v1/chat/ask`, Cortex and model stubbed, no network). D-062, D-063 and D-064 were `L1_GOVERNED_METRIC` with wrong figures on main `939ac5ef` and now abstain naming the broken link. A pack filter value gone is refused before submit. A clean seed still serves L1, CORRECT. P4 (D-065) stays a strict xfail until F-TBD-117. CI green at `8b7fd292`.
+
+## 2026-12-03 - BRONZE-SPACE-NAME-01 (F-TBD-111): one file name in two Spaces keeps two tables (#877)
+
+- **Fixed.** Bronze tables were named `bronze.<stem>` and claimed per file name only, so Space B uploading `customers.csv` after Space A replaced A's table. A's next ask or drill-through read B's rows under A's grant. `ingest_csv_bytes` now claims the name inside the canonical Space, keyed by `filename` or `filename#sheet`. A name another Space or file holds gets the `{stem[:31]}_{sha8}` name, and the receipt says `name 'x' already holds '...'; stored separately`. `batch_ingest` copies that note into the batch receipt. A Space re-uploading its own file still replaces its own table.
+- **Changed.** For sheets, the registry `filename` (shown as `source` in the data map) reads `ledger.xlsx#Sheet1` instead of `ledger_Sheet1.csv`. Sheet rows written before this change keep their table through a legacy-owner rule. Part (b), the Library listing, is F-TBD-112 (#878).
+- Tests: `tests/test_bronze_space_name_01.py`, 9 cases (KESTREL customers total 398, BANYAN 220). On main `1ebdbbfd`, 6 failed and 2 passed (A answered 220). At head `24530601`, 9 passed. The legacy-owner case failed at `3cd302a4`. Drill-through uses a fake Cortex. Neighbour suites: 177 passed at `3cd302a4`.
+
+## 2026-12-03 - D-family red team: nine dirty-value wrong figures pinned as strict xfails (#899)
+
+- **Tests.** `tests/redteam/test_redteam_findings.py` now pins nine D-family cases that serve a confident wrong figure on main `939ac5ef`: D-035, D-038, D-053, D-054, D-058, D-062, D-063, D-064, D-065. D-062 to D-065 serve under `L1_GOVERNED_METRIC`. Each xfail reason ends `[fixed by F-TBD-1xx ...]` from the new `FIXED_BY` map: F-TBD-117 (grouping), F-TBD-118 (pack door), F-TBD-120 (flag spellings).
+- New empty tuples `VARIANT_GROUP_HOLDS` (117), `PACK_DOOR_HOLDS` (118) and `FLAG_SPELLING_HOLDS` (120). The fixing PR moves its ids in when they XPASS strict. D-032 gets a held guard (`JOIN_KEY_GUARDS`): ABSTAIN naming `unverified_join`, no values, never the short join's 4.
+- Measured: 22 passed, 34 xfailed locally. The nine xfail as WRONG, not as harness errors. Tests only; no product code. Until A2 reruns the d family on each merge commit, the figures are claims.
+
+## 2026-12-03 - F-TBD-110 PR1b: agreeing readings and a remembered pick probe the filter value (#891)
+
+- **Fixed.** `askback_specific._serve_reading` built an `L2_VALIDATED` answer from probed rows without the filter-value probe. Two readings on a value the column does not store both return 0, agree, and were served at L2 ("The readings I considered all return this same result"). A remembered pick (`DMS_PICK_MEMORY`) whose value had left the lake replayed 0 at L2. Now `_serve_reading` runs `missing_filter_value_reason` on the turn's own lake and returns the `value_not_found` envelope, keeping the turn's assumptions. No flag.
+- **Fixed.** The clicked-pick refusal text was hard-coded ("That reading did not pass the check"). A `value_not_found` refusal now names the column and its stored values. `repair_protected_sql` now resolves a renamed CTE column to its base column, so a writer's repair of `carrier AS courier` is no longer refused as `filter_dropped`.
+- Tests: `tests/test_impossible_filter_zero_01.py`, 22 passed, through `POST /v1/chat/ask` and `/v1/chat/clarify/pick`. With the `_serve_reading` probe cut, the agree case and the remembered-pick case each serve at L2_VALIDATED. The floor door is PR2, not here.
+
+## 2026-12-03 - F-TBD-110 IMPOSSIBLE-FILTER-ZERO-01: a string filter that matches no row is not served as a confident 0 (#884)
+
+- **Fixed.** On the live VM two answers were served as confident zeros under `L2_VALIDATED`: R09 `UPPER(carrier)='DHL'` (stored `DHL MY`, true count 477) and R22 `destination_location_id ILIKE '%shah%alam%'` (true count 585). The inverse, `status <> 'Cancelled'` in the wrong case, excluded nothing and served an inflated total. No flag.
+- **Added.** Clause 1, `stated_values.missing_filter_value_reason`: each top-level AND conjunct of WHERE, INNER-join ON and HAVING that compares one text column of a granted base relation to string literals is run alone as `SELECT 1 FROM <relation> WHERE <conjunct> LIMIT 1` on the read-only serving cursor. No row refuses as `value_not_found:<sentence>`, naming `relation.column` and up to 40 stored values (masked where personal). A probe that cannot finish refuses. A real 0 still serves. It runs at every `total_guard` call site: the generative door, the contract door, the held Yes, the card pick and the verified-query door. `value_not_found` joins `GAP_REASONS` and offers a reconfirm. The loop gets one repair that may change only the named column's filter.
+- Redteam holds B-044, B-057, E-039 and E-077 XPASSed strict, so their markers came off (`FILTER_ZERO_HOLDS`). Two fixtures that planted a no-match string filter now use a numeric one.
+- Tests: `tests/test_impossible_filter_zero_01.py`, 11 cases through `POST /v1/chat/ask`. With the clause returning None, 8 of 11 fail (R09 and R22 serve 0 at L2_VALIDATED). Regression set: 868 passed, 2 failed (the two VQ-01 cases, fixed in the second commit), 1 skipped, 19 xfailed. Open: held-Yes and VQ doors are wired but not route-tested here, and the contract door is not probed when no engine file is named.
+
+## 2026-12-02 - F-TBD-104 N3: the AI floor gives an ungranted statement one named retry (#866)
+
+- **Changed.** `DMS_AI_FLOOR` stays default off. At both floor seams (Insights and `DMS_AI_FLOOR_DIRECT`), the first ungranted refusal goes back to the writer once. The retry names the granted tables (up to 40) and tells it to say it cannot answer if the data is not in them (`CANNOT:` in DIRECT). A second ungranted refusal or a decline stops. File paths, PII and destructive statements still stop at once. DIRECT's uncapped re-ask is now the one retry.
+- **Added.** Receipt fields `ai_floor.refused_sql` (ungranted names dropped), `ai_floor.retried`, `ai_floor.substitution`, and an `ai_floor: grant_retry=<0|1> refused=<n>[ substitution=1]` assumption.
+- **Added.** Substitution guard. No retry when the question names the refused table's entity. A retried answer whose columns are named for a refused table's entity abstains as plain `ungranted`. A grant retry skips the self-consistency vote. A retry that answers a different question from granted data with no entity-named column is not caught mechanically.
+- Tests: `tests/test_floor_grant_retry_01.py` (5, through `POST /v1/chat/ask`, stand-in OpenVault); all 5 fail against the floor before this change, and the substitution case serves "supplier=WH-D, late_shipments=1" with its guard removed. `test_ai_floor_01` now pins one named retry then abstain. 108 tests passed locally across the floor suites, with the same wall-clock sell_profile assertion failing in a slow combined run and passing alone. Main's out-of-grant sets (proof v1, 23 questions, plus v2) were not re-run here.
+
+## 2026-12-02 - FIGURE-DRILL: paged figure drill-through behind `DMS_FIGURE_DRILL` (#852)
+
+- **Added.** `DMS_FIGURE_DRILL`, default off, exact digit `1` only (`" 1 "` and `"1\n"` stay off). Off, `POST /v1/chat/drillthrough` is byte-identical to before, and `figure_drill` / `refusal_evidence` stay off the ask envelope even if Cortex sends them.
+- On, the route pages `{token, figure_ref, offset, limit}` (limit capped at 100, offset at 100000), drops columns outside the grant, lists declared label columns (ID-LABEL-01) and mints an HMAC permalink bound to caller, Space, token and a 1-hour expiry. A client `filter` is refused `forged_filter` (`masked_column_filter` on a PII column). A permalink from another caller is 403 `space_mismatch`. Other refusals: `token_expired`, `token_invalid`, `hmac_unconfigured` (empty pepper).
+- Builds against Cortex#533 (cortex-contract 1.13.0). The pin stays `cortex-contract>=1.2.0,<2` and the vendored OpenAPI is unchanged. Not done: the Cortex engine populating `figure_drill`, the pin bump, the UI, and a live drill-through.
+- Tests: `tests/test_figure_drill_01.py` and `tests/test_features_read_01.py`, 20 passed offline against a fake Cortex. ruff and mypy clean. The 52-pack was not run (no model call).
+
+## 2026-12-02 - F-TBD-104 check 2: the AI floor refuses a figure in an unasked currency (#838)
+
+- **Fixed.** Asked for inventory value in USD, a model that wrote `SUM(quantity_kg * unit_cost_myr) AS value_usd` was served as ringgit labelled dollars. The floor's `_gate` now also runs `sql_currency.currency_mismatch_reason` after `validate_compiled_sql` and TOTAL-GUARD-01. A mismatch is a miss: the model is told why. If it never writes the asked currency the ask abstains with "I can't answer this in the currency you asked for: the figures are not certified in it and no conversion is certified. No figure was returned." `checks=` gains `currency`. `DMS_AI_FLOOR` stays default off.
+- Tests: `tests/test_floor_currency_01.py` through `POST /v1/chat/ask`. USD asked: nothing submitted, ABSTAIN, empty rows and values, receipt `currency_mismatch`. MYR asked: served with the real total. The USD test fails with the check removed. The pinned checks lists in `test_ai_floor_01` and `test_sell_profile_01` were updated.
+
+## 2026-12-02 - CREATE-DECK-ENGINE-01: a model designs the deck, DMS and the engine govern it (#690)
+
+- **Added.** `DMS_CREATE_DECK_ENGINE`, default off. It turns on only for the exact digit 1 and only with `DECK_ENGINE_URL` set. Off, Create makes no engine call and files are byte-identical.
+- On, a shown slides or doc draft becomes engine evidence (40 rows and 12 columns per table at most, secret-shaped tokens redacted, PII cells masked in the model copy). One OpenVault design turn names a role (`reason`, or `DMS_CREATE_OV_ROLE`), never a model or provider. Every figure must trace to the evidence. `POST /check` must report 0 fails. One repair turn, then the engine's no-model layout ships and the view says why (`deck.source`, `deck.replaced_because`). `POST /render` returns a strict zip. An engine refusal, an unreachable engine, or an edited draft falls back to `render_artifact`. Runbook: `docs/CREATE_DECK_ENGINE.md`.
+- Tests: `tests/test_create_deck_engine_01.py` (18). Local: `pytest -k "create or invariant"` 234 passed, 5 errors (Postgres fixtures, no database on the laptop). `scripts/create_deck_engine_e2e.py` against a real engine on fictional data: the designed deck ships at score 100, the invented one is sent back once and the engine layout ships.
+- Live check not run (needs an operator `ov_` key). Known gaps: `create_generator._NUM` misses figures glued to Chinese text, the draft turn sends no `max_tokens`, the built-in renderer has no CJK font, and evidence carries no `result_id`. Did not route through prd-agent.
+
+## 2026-12-02 - LIBRARY-WH-LAKE-01 (F-TBD-112): the warehouse listing and preview show the Space's own lake (#878)
+
+- **Fixed.** `list_warehouse_tables` and `preview_warehouse_table` read the DMS fixture through `warehouse_path()` while a demo Space's answers come from `ask_lake_default()`. On a two-file host the Library showed the 7-row fixture as Finance's warehouse. Any Space that was not a DR-0002 seed also listed `COMPANY_SCOPED` tables (`locations`, `inventory`) that its ask never grants.
+- **Changed.** With no explicit path, the listing, tree, data-map and preview read `ask_lake_default()`. A file other than the DMS file is opened read-only with `connect_serving` and never seeded. A table the file lacks is left out, not counted 0. A table dropped before its preview gives 404, not 500. A non-seeded Space lists only demo tables its own grant names, with the flag off too. The flag-off file read for seeded Spaces is unchanged. `list_promote_targets` is untouched.
+- Tests: `tests/test_library_wh_lake_01.py`, two files through the routes. At `90f37dfc`, Finance with `DMS_ASK_ENGINE_LAKE=1` listed the fixture counts and a customer Space listed `locations` and `inventory`; both fail there and pass here (Finance shows `{locations: 2, inventory: 3}`, the customer Space shows `[]` and `/warehouse/locations/preview` is 403 `warehouse_not_in_space`). Existing library and warehouse suites: 30 passed with the new file.
+
+## 2026-12-02 - ASKBACK-CARDS deadline test: the readings call is bounded on the deadline the stub noted (#847)
+
+- **Tests.** `test_with_time_left_the_readings_call_fits_inside_the_ask_deadline` (from #810) compared the readings call against a clock read before the request, which ran up to 0.36 s earlier than the deadline the stub noted, so it failed under load while the call ended 1 s before the real deadline. It now bounds the call on `cortex.ask_deadline - 1.0`. Same property, no flake.
+- Product code unchanged. Measured: `tests/test_askback_cards_01.py -k "deadline or time"`, 4 passed locally.
+
+## 2026-12-02 - UX-LIVE-PROGRESS-01: never a silent wait on Ask or Create (#830)
+
+- **Added.** While an Ask or Create run is in flight the UI shows a live step ladder with `ask-breath` and elapsed seconds. `AskStages` seeds "Understanding your question" at submit even when SSE has sent nothing. `useAskStages` no longer turns streaming off on a 404, a flag-off `{enabled:false}` frame or an EventSource error. Chat no longer falls back to a lone "Thinking..." line. Create surface, Create app and Create docs seed the same ladder. Create surface polls `GET /v1/studio/create/sessions/{id}/progress` (#833); a 404 or empty tick keeps the seed. Reduced motion is honoured.
+- UI only. No `/v1/chat/ask`, SQL, badge or envelope change. This PR does not add `GET /v1/studio/create/live/{token}`, token minting, `note_poll` or `create_progress.py`.
+- Tests: vitest AskStages 8 passed and ResultView 12 passed; Playwright `apps/ui/e2e/live-progress.spec.ts` 5 passed (now in the CI list); `tests/test_ux_live_progress_01.py` 2 passed with `--noconftest`. #833 was unmerged, so live Create ticks land when it is on main. Not PASS.
+
+## 2026-12-02 - F-TBD-109: docs say the CCA proposer no longer reads `ANTHROPIC_API_KEY` (#865)
+
+- **Docs.** One line in `docs/DEPLOY.md` (Keys and OpenVault) said `DMS_CCA_PROPOSER` still reads `ANTHROPIC_API_KEY`. EGRESS-GATE-01 (#757) removed the `anthropic` recogniser. `proposer.py` lists it in `REMOVED` and `get_proposer` raises `ProposerUnavailable` for it. `git grep ANTHROPIC_API_KEY -- packages apps` finds only the comment that records the removal. The remaining env-key path, `DMS_CREATE_GENERATOR=cursor_api` (`CURSOR_API_KEY`), is kept in the sentence; `DMS_HARNESS_SEC=1` refuses it.
+- Docs only. Checked on main `1ebdbbfd`. Not measured.
+
+## 2026-12-02 - F-TBD-104 check 1: the AI floor runs TOTAL-GUARD-01 before submit (#836)
+
+- **Fixed.** The floor checked grant, read-only and explain, then ran whatever the model wrote. On the demo inventory, `SELECT SUM(w) FROM (SELECT SUM(quantity_kg) OVER () AS w FROM inventory)` served N times the real stock. `run_floor` now gates every statement through one `_gate`: `validate_compiled_sql`, then `total_guard.repeated_input_reason`. That covers the first write, the repair, the self-consistency vote and the learned-memory rerun. A refusal is a miss: the model gets the reason and may repair. Three misses abstain with no figure. `checks=` on the receipt gains `total_guard`. `DMS_AI_FLOOR` stays default off.
+- Tests: `tests/test_floor_total_guard_01.py` through `POST /v1/chat/ask` with `assert_envelope_valid`. Fanned SUM then clean SUM: only the clean SQL is submitted and the rows and text carry the real total. Fanned SUM only: ABSTAIN, empty values and rows, `repeated_input` on the receipt. Both fail with the guard removed. `test_ai_floor_01` and `test_sell_profile_01` now expect `total_guard`.
+- Measured locally: the new test passes 2/2; the floor suites pass except one wall-clock sell_profile assertion that failed in a slow combined run and passed alone.
+
+## 2026-12-02 - F-TBD-108: a route-level test drives the real Space-catalog read for the handoff ask-back (#850)
+
+- **Tests.** `tests/test_handoff_catalog_route_01.py` drives `POST /v1/chat/ask` with `DMS_SPACE_CATALOG=1`, `DMS_ONTO_FROM_DATA=1`, `DMS_ONTO_SPACE_SCOPE=1` and a Cortex stub that hands off. The onto_data store, `approve_version`, `load_space_catalog_ontology`, `session_space_catalog` and `handoff_reason` run unstubbed. It asserts ABSTAIN, no rows, `abstain_reason == "space_catalog"`, text naming `order_total`, no "no approved measure", `suggestions == ["order_total"]`, and that a second Space's measure never appears.
+- Why: reports of "This Space has no approved measure" on Spaces with approved items duplicated F-TBD-92 (#792, fixed), but no test drove the real read through the route. Test only; no product, flag or invariant change.
+- Measured: with #792's two hunks reverted on a scratch copy, three of four cases fail (the database-landing cases and the derived-catalog case with one view off) with the old "no approved measure" text. All pass on main. No model call.
+
+## 2026-12-02 - ASKBACK-CARD-LAKE-01 (F-TBD-106, P0): a clicked card serves the ask's file, never the DMS fixture (#848)
+
+- **Fixed.** `offer_reconfirm` built cards and choices on `self._warehouse or warehouse_path()`, the 7-row fixture, while the ask read `ask_lake_default()`. On the live VM at `4637a174`, clicking card 1 on Q24 served PACKAGING 4,300 kg under `L2_VALIDATED`; the truth on the serving file is ELECTRONICS 164,273. `Executor._ask_lake()` now gives cards and choices the ask's file for the schema prompt, the probes, the stored entry and the pick. No `warehouse_path()` fallback is left in those paths.
+- **Added.** A guard at the pick. `_run_specific_reading` resolves the file again. A stored entry with no file, or a different one, abstains `reading_lake_changed` with no rows, values or SQL, so a card stored before the deploy shows no figure and no green badge. The card stays clickable. `reasonCopy.ts` has plain copy for it.
+- **Tests.** `tests/test_askback_card_lake_01.py` through `POST /v1/chat/ask` and `POST /v1/chat/clarify/pick`. On main `7c10d9a3` the card pick served 4300.0 at L2_VALIDATED. On this head it serves the ELECTRONICS row equal to a rerun of `sql_used`. New invariant `tests/invariants/test_served_rows_reproduce.py` (INVARIANT-CHANGE in the commit body) with an AST guard against `<x> or warehouse_path()` in the card, choice and pick code.
+- Local: `tests/test_askback_*.py`, `test_ux_plain_01` and the invariant, 67 passed and 1 failed (the #810 deadline timing test, fixed in #847). After deploy, the proof harness should recheck all 17 clicked cards.
+
+## 2026-12-02 - UX-STATE-STEADY-01: scope chip, lists and Library stop flickering (#829)
+
+- **Fixed.** The scope chip said "0 sources" before the count arrived, Library blanked to Loading on refetch, and a later Space fetch could insert a row the user did not create. `scopeChipLabel` prints `… sources` while the count is null, and AppContext keeps the last `/library/sources` count per Space. `AsyncBoundary` has `keepLast`, and `useAsync` keeps the last payload on reload and across a remount. Library keeps the last tree and shows "Refreshing…" over it. A failed refetch is the error with Try again, and the old rows are not painted under the banner. `applyFetchedSpaces` updates rows already shown and never inserts or reorders. `addSpace` still appends, and Refresh list is the explicit replace.
+- UI only. No serving, SQL, badge or contract change. No new flag.
+- Tests: vitest 41 passed; Playwright 10 passed (`apps/ui/e2e/state-steady.spec.ts` with empty-guide); `npx tsc --noEmit` clean. Not PASS.
+
+## 2026-12-02 - Studio image: a non-root static image for the Studio SPA (#824)
+
+- **Added.** `apps/ui` builds into a static image served by nginx as non-root (uid 101) on port 8080, for studio.netie.ai on a NAS behind a Cloudflare Tunnel. `DMS_API_BASE` is the only runtime value written into `env.js` (a path such as `/api`, or an absolute URL only when it is the page's own origin); unset, the browser calls same-origin `/api`. Other `DMS_*` flags, tokens and keys are not written. nginx sends `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options` and a Content-Security-Policy on every location. The healthcheck requests `/` and looks for `name="dms-shell"`; it does not call the API.
+- **Added.** `.github/workflows/ui-image.yml` (PRs build with `contents: read` and do not push; a push to `main` has a separate `push` job with `packages: write`; base images digest-pinned, actions pinned to SHAs) and `.github/workflows/gitleaks.yml` (scans only the new commit range, no allowlist).
+- Measured locally on image `dms-studio` (nginx 1.27.5): `/`, `/studio`, `/library` and `/spaces` returned 200 with zero CSP violations; a hostile `DMS_API_BASE` was escaped; Docker health reached `healthy`; vitest (`publicEnv`, `session`, `sourcePanel`), `tsc --noEmit` and `test_bank04_tls_appliance.py::test_docker_build_context_leaves_secrets_out_and_keeps_what_the_api_image_copies` passed. The full pytest suite was not run.
+- Known: authenticated or keyed calls may fail on the NAS (OpenVault loopback limitation, not fixed here). The SPA status poll still calls `/api/health`. A full-history gitleaks scan still finds 36 historical hits, left for Security Agent triage.
+
+## 2026-12-02 - C7: an engine abstain after L2 execute maps to ABSTAIN on the customer envelope (#823)
+
+- **Tests.** One test added to `tests/test_ask_mapping.py`: an engine `needs_clarification` abstain after SQL has executed, with the stated figure present in the rows, maps to `ABSTAIN` on the customer envelope, not `L2_VALIDATED`. The reason is `plausibility` (`audit_receipt.unsure.why` and `unsure.status`) and the route stays `needs_clarification`. The fixture answer is `Revenue was 100.00.` with `sql_used` `SELECT SUM(x) FROM t`.
+- Revived from the laptop backup `c7-plausibility-abstain`, cherry-picked with `-x`. No source, CI or gate change. `DMS_L2_ENABLED` not set. Measured: `pytest tests/test_ask_mapping.py`, 15 passed, on main `4637a17` plus the branch.
+
+## 2026-12-02 - ABLATE-ZERO-ARMS-01: ablate arms can set a flag to 0, and fde can run named companies (#832)
+
+- **Added.** `ablate.py` arm tokens may be `DMS_NAME=0`, alone or inside a profile (`DMS_AI_FIRST+DMS_RULES_LEGACY=0`). Before, an arm only set names to `1`, so a `DMS_RULES_LEGACY` arm silently ran the default (on unless the digit 0) and the flip could not be measured. Only `=0` is accepted; `=1` is the bare name and any other value is refused before the run. The artifact directory differs from the `=1` arm's. `DMS_AI_FIRST=0` does not pass `--keep-ai-first`.
+- **Added.** `--companies` (fde only) narrows the FDE pack and its eval-exclusion check to the named companies and passes `--companies` to `foreign_armed.py`. An unknown company, or `--companies` without `fde`, refuses before any ask.
+- Scripts and tests only. Nothing in serving, flag defaults or routes changes.
+- Tests: `pytest tests/test_ablate.py`, 24 passed. New: the zero arm, the 37-question hr and retail pack, and the refusal of non-flag names.
+
+## 2026-12-02 - F-TBD-105 DEEPSEEK-ARM: DeepSeek routing plan marked superseded, P-DMS-15 gets its unlock condition (#837)
+
+- **Docs.** `DMS_PRICING_AND_TIMELINE.md` section 3 presented a DeepSeek routing tier and a budget SQL writer as the plan. A one-line note says it is superseded by the 2026-08-22 DeepSeek exclusion and F-TBD-104 N2, and points to F-TBD-105. The price table stays for the S1 measurement arm.
+- `PARKING_LOT.md` P-DMS-15 gets the unlock condition the file law requires: for measurement, the F-TBD-105 S1 DeepSeek arm report on #638; for any serving use, the founder's F-TBD-105 S3 words.
+- Docs only, 4 lines added, nothing removed. No code or protected path. Not measured.
+
+## 2026-12-02 - F-TBD-105 DEEPSEEK-ARM: `verify_l2_vs_l1` rotate hints default to auto only (#835)
+
+- **Fixed.** `scripts/verify_l2_vs_l1.py` `DEFAULT_MODELS` only feeds printed rotate hints; the script calls no model and sends no data. The hints told an operator to pin `deepseek/deepseek-chat` (excluded since 2026-08-22), `llama-3.3-70b-versatile` (shut down on Groq), `qwen/qwen-2.5-72b-instruct` and `mistral-small-latest` (not allowed pins). Through OpenVault an off-catalog pin is refused or swapped, so a hint mislabelled the run. `DEFAULT_MODELS = ["auto"]`. `--models` still rotates on purpose.
+- `L0_L1_CASES` and `L2_CASES` are byte-identical to main (AST source segment), because `scripts/cca_engagement.py:272` parses them. `git grep -n -i deepseek scripts/verify_l2_vs_l1.py` is empty.
+- Tests: `tests/test_cca_engagement.py`, 11 passed locally.
+
+## 2026-12-02 - HANDOFF-REASON-01 (#654, F-TBD-104 item 3): a handoff ask-back names its code, not unspecified (#831)
+
+- **Fixed.** The Space-catalog handoff reconfirm (`handoff_reconfirm`) led its text with `no_declared_measure.`, `insights_no_sql.`, `generated_sql_not_served.` or `space_catalog.` but never passed the code as `abstain_reason`, so the reason fell through to `unspecified` (15 in one A2 FDE arm at `e0d9df22`; 8 hr plus 4 retail in another). It now passes `named_reason=handoff_code(catalog, generate_miss)`. Only under `DMS_SPACE_CATALOG=1`, as before. No new flag.
+- **Added.** `reasonCopy.ts` has plain copy for `insights_no_sql`, `generated_sql_not_served` and `space_catalog`.
+- Tests: `tests/test_handoff_reason_01.py`, all four causes through `POST /v1/chat/ask` with `assert_envelope_valid`: `abstain_reason == <code>`, text leads with the code, no rows or values, the true figure absent. All 4 fail on the old code with `abstain_reason` None. With `test_insights_no_sql_01`, `test_space_catalog_01` and `test_ux_plain_01`: 25 passed locally.
+- Not fixed here: "This Space has no approved measure" on Spaces with 26 and 61 approved items is a catalog-read problem, routed to A2/B.
+
+## 2026-12-02 - UX-EMPTY-GUIDE-01: empty Ontology, Amend, Audit and Runs say what to do first (#828)
+
+- **Changed.** After a successful empty load, Ontology says to ingest a source in Studio so a steward can confirm the draft (links to `/studio`, or `/spaces` for `space_required`). Amend says "No proposals yet. Type a correction above and Propose it." Audit links only to `/studio`, with no `/amend` link. Runs links its ingest first step to `/studio`. Empty Insights pins add how to pin. A failed load is not the empty sentence: a 5xx on Amend is "Could not load proposals" with Try again, and `store_unreadable` or a fetch error on Ontology shows no ingest line.
+- No new rules. No `/ask` or contract change.
+- Tests: vitest (Ontology, Amend, Audit, Runs, Insights P0, ontologyRead, LibraryErrors) and Playwright `apps/ui/e2e/empty-guide.spec.ts`. Stub 52 was not run (no ask-path change).
+
+## 2026-12-02 - ID-LABEL-01 (F-TBD-100): a grouped answer names the declared label it left out (#818)
+
+- **Fixed.** "For each warehouse" was served with `warehouse_id` only (1 -> 8, 2 -> 4). The counts were right but the answer could not be read.
+- **Added.** An approved object item may carry an optional `label`, one plain column name, loaded into `ObjectType.label`. It is never inferred. A label that is not one identifier is ignored, and old ontologies load unchanged. After a generated answer is served, `id_label.attach_label_note` reads the served SQL. If it groups by the labelled object's own single-column key, or by the single from-column of a declared link to a labelled object, and the label is neither projected nor returned, the text gains one sentence ("district_id is shown without its label bronze.public_districts.name"), an `id_label_missing: <key> -> <relation>.<label>` assumption is added, and the first suggestion asks again with names. Rows, figure and badge are untouched. No wire change to Cortex.
+- Tests: `tests/test_id_label_01.py`, 3 passed through `POST /v1/chat/ask` with `assert_envelope_valid` (the rt08 shape gets the note, SQL returning `d.name` gets none, no declared label is unchanged). With the executor hook reverted, the rt08 text has no label. 1201 passed, 3 skipped, 20 xfailed across the touching test files; one failure caught a `"duckdb"` literal, now `SERVING_DIALECT`.
+- Follow-ups not built: putting the label in the schema context (`DMS_SCHEMA_CONTEXT`) so the model selects it, and the drafter proposing labels.
+
+## 2026-12-02 - F111: model-written SQL with invented weights must not earn a confident badge (strict xfail) (#822)
+
+- **Tests.** New `tests/test_locked_measure_not_bypassed.py` (+195 lines). A control test shows the certified formula returns the gold order. A strict-xfail test pins that model-written SQL with invented weights must not earn a confident badge (F111, `generative_ask.py`).
+- Revived from the laptop backup branch `test/f111-locked-measure-red`, cherry-picked with `-x`. No source, CI or gate change.
+- Measured on main `4637a17` plus the branch: 1 passed, 1 xfailed. The strict xfail still fails as expected, so the F111 bug is still reproducible on main.
+
+## 2026-12-02 - SUBMIT-422-01 (#647): a Cortex refusal sent as 422 raises UnexpectedStatus (#802)
+
+- **Fixed.** The generated `submit` parser read every 422 as FastAPI's `HTTPValidationError`. Cortex's named refusal is `{"detail": {"code", "message"}}`, so a 422 with that body raised a bare `ValueError` and lost the status and the code, while a 403 raised `UnexpectedStatus(403, body)`. `CortexClient.submit` now sends the generated request itself, and a 422 whose `detail` is an object with a string `code` raises `UnexpectedStatus(422, body)`. Every other response, including FastAPI validation 422s, goes through the generated `_build_response` unchanged. `generated/` is not edited.
+- This is step (a) of the 403 -> 422 change. The Cortex status mapping follows once this is deployed on the VM. Independent of #799 (SUBMIT-STATUS-01).
+- Tests: `tests/test_submit_422_01.py`, 5 passed (refusal 422 and 403 each raise with status and body intact; the generated path alone on the same 422 raises a non-`UnexpectedStatus` error, the before; a validation 422 and a 200 are unchanged). Every test file that builds a real `CortexClient`, 759 passed; `test_grade52_armed.py`, 10 passed after commit. 52-pack, flags off: before ai=0 rule=43, after ai=0 rule=43. ruff and mypy clean on `client.py`.
+
+## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
+
+- **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
+- AI floor catalog (`ai_floor._catalog`): role + schema + ontology + tools is the first user content part, marked ephemeral. Examples, question, and tool_result follow. The hidden `floor_cache` key is gone. `sql_vote_messages` is stripped before the Insights POST (InsightsAskIn has no parts or system field). Sell-profile `ov_messages` sends those parts through the existing `ov_chat.post_chat`. A catalog without parts keeps today's two-string body.
+- Tests: `tests/test_floor_cache_layout_01.py`. Bake-off `evals/heldout` is not on main (#834); shop pack is under the 512-token minimum. Live OpenVault two-call check is OpenVault PR 1, not this repo. Not PASS.
+
+## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
+
+## 2026-12-02 - NL61-ASKBACK-CHOICES: an unchecked ask-back offers model choices
+
+- **Added.** `DMS_ASKBACK_CHOICES` default off. Only the exact digit 1 turns it on. A padded or word value stays off. Off, `offer_reconfirm` returns before the new module is imported, and the SQL-writer question is the same string.
+- On, an ask-back that has no card yet is one OpenVault call (role `reason`, tool `offer_choices`, `tool_choice` auto, a strict JSON schema). The model sees the granted schema, the ontology, verified examples, and the earlier attempt, with the question last. It returns 2 to 4 choices:
+  - `reading`: the column or metric, plus one SELECT. A pick runs that stored SELECT. The model is not called again and the ask is not recomputed.
+  - `connect`: the granted schema has nothing that can answer, so the choice asks to add a connector or upload data.
+  - `define`: a business constant is not in the schema or the definitions, so the choice asks for the number or the definition.
+  - A connect or define pick returns the stored sentence and the plan id. It does not call the model.
+- The three blanket gates stay gates. Each can change which rows count, so they are not loosened. `JoinChecker.check` still refuses a set operation (`space_ontology.py` 1485-1486), a CTE over a join (1487-1488), and a filter in a LEFT JOIN ON (1524). Those codes are the earlier attempt the model reads. This module does not branch on them. A closed refusal (PII, a destructive statement) stays closed. A model failure, or fewer than two probed choices, leaves the original envelope.
+- **Output contract.** On the same flag, the SQL writer is told to reply with `sql` and `output_columns`, and the SELECT list is exactly that list (a name column when the question asks for a name and the schema also has an id). A declared list the SELECT does not match is a repair reason. Nothing strips a column after the fact.
+- Studio renders a choice (kind `reading`, `connect`, or `define`) as a button that names the column and shows a CSS progress track. Plain clarify cards stay 1 to 3 readings and have no track. Reduced motion stops the track.
+- Tests: `tests/test_askback_choices_01.py` (the pytest shard, no skip) and `apps/ui/src/components/studio/clarifyCards.test.tsx`.
+- A stored or offered SELECT is join-checked with the Space ontology, so a set operation, a CTE over a join, a LEFT JOIN filter, and a join with no declared link are not served. A choice is bound to the SSO principal, else the session, else the Space. A pick from another owner is the same 404 as an unknown id, and the plan is not consumed.
+- **Not measured.** Stub 52 was not re-run on the first commit. The 37-question armed pack was not re-run on this machine: OpenVault is not here. The recorded run this replaces, #638 at `6762eead`, was 3 correct, 6 WRONG, 28 ask-backs, and 13 of those 28 were the three gates above (8 CTE, 4 LEFT JOIN filter, 1 set operation). Not PASS.
+
+## 2026-12-02 - ONTO-ALIAS-MODEL-01: grain aliases come from the draft (`DMS_ONTO_MODEL_ALIASES`)
+
+- `DMS_ONTO_MODEL_ALIASES` defaults off and turns on only for the exact digit 1. On, grain aliases are the names in the ontology draft plus the `main_` / `public_` landing-prefix strip. Off, the English singular rule stays, including `status` -> `statu`.
+
+## 2026-12-02 - SILENT-CAPS-01 answer side (F-TBD-69, F-TBD-70): a cut-off landing is never answered as whole, and as_of is the pull time (#770)
+
+- **Fixed.**
+- F-TBD-69: `db_connector` lands at most `max_rows` and records `truncated`, but the answer ignored it, so a total over 3 of 4 landed rows was served as `L2_VALIDATED` (300.75 where the real total is 310.75). `build_answer_envelope` now reads the registry for the cited sources and the `bronze.*` tables the SQL reads. Over a truncated table it abstains, naming the table, for a total, count, GROUP BY, DISTINCT, window, ORDER BY + LIMIT, unfiltered read or unreadable SQL. A key-filtered row read is served with a caveat and a badge capped at L2. The landed row count goes in `assumptions`, not the text.
+- F-TBD-70: `as_of` is the oldest `extracted_at` among the cited sources and bronze tables read, never newer than the caller's `as_of`.
+- Tests: `tests/test_connect_truth_01.py` through `/v1/studio/sources/sql` then `/v1/chat/ask` with `assert_envelope_valid`; 14 pass, three red on main. Refs #762, #178.
+
+## 2026-12-02 - CI-SHARD-BALANCE-01: pytest runs in four shards balanced by measured duration (#803)
+
+- **CI.**
+- Shard 3 of 3 hit the job timeout. `scripts/ci_pytest_balance.py` assigns test files to shards by recorded duration (longest first), keeping pytest's order inside a shard; a file with no recorded duration gets the median. `scripts/ci_test_durations.json` holds the durations from run 46812602155. `ci_pytest_shard.sh` pipes into the balancer, and `ci.yml` runs 4 shards and `verify 4`, so no file is skipped or run twice.
+- Tests: `tests/test_ci_shard_balance_01.py`. F-TBD-98.
+
+## 2026-12-02 - DEMO-JOIN-RULE-01 follow-up: a replayed verified query on a demo Space meets the demo join rule (#798)
+
+- **Fixed.**
+- `verified_queries.replay_join_reason` sent a demo Space down the ontology join check. A demo Space has no ontology, so the rule-16 check there is `demo_join_reason`; replay now calls it with the lake and the grantable tables.
+- Tests: `tests/test_vq_replay_demo_join_01.py`. Refs #520 CONNECT-ASK-03.
+
+## 2026-12-02 - STALL-BOUND-01 (F-TBD-97): the BANK-02 stall tests time each adversarial family against a same-length control (#795)
+
+- **Tests.**
+- The two BANK-02 stall tests flaked on slow runners: the GIL makes a benign ask wait for the adversarial ask's CPU time, so a fixed bound measured the runner, not a stall. Both tests now warm up and time a same-length benign control on the same stack. They assert the adversarial ask stays under 3.0 s and within 3x the control plus 0.5 s, and that every audit-export row keeps its SQL and question. The PRD ruling is recorded as F-TBD-97.
+- File: `tests/test_bank_02_audit_export.py`. Supersedes #794.
+
+## 2026-12-02 - F-TBD-92: Cortex's Space catalog holds the approved draft (#792)
+
+- **Fixed.**
+- With `DMS_SPACE_CATALOG` on, the catalog built at bind read only derived source catalogs and approved links, never `Ontology.from_store`, so a database landing sent Cortex an empty catalog and hr16 replied "This Space has no approved measure" with 28 items approved. `load_space_catalog_ontology` now reads what `live_ask` reads, binding the Space first; `space_catalog_after_ask` does the same when the ask had none. With `DMS_ONTO_FROM_DATA` off, nothing changes.
+- Tests: `test_space_catalog_approved_01` asserts the wire catalog, the envelope text, and that another Space's measure appears in neither. Lane B, under #178.
+
+## 2026-12-02 - F-TBD-93: the drafter proposes grain aliases, so plans find objects by name (#793)
+
+- **Fixed.**
+- rt11 failed `unknown_object: cannot group by unknown object 'product'`: the drafter stored objects under the landed table name and proposed no `grain` items. `onto_propose._alias_items` now proposes grain items for each kept object (its label, the table stem without the `main_`/`public_` prefix, and the stem's singular) for the steward to confirm with the draft. A name two objects claim is dropped as `ambiguous_alias`.
+- Tests: `test_onto_alias_01` (nothing resolves before the confirm; after it, rows `{Widget: 170, Gadget: 50}`). Refs #541, #281.
+
+## 2026-12-02 - ONTO-DRAFT-CAP-01 (F-TBD-89): send an output budget; the drafter drafts a cut-off reply in parts (#787)
+
+- **Fixed.**
+- With no `max_tokens`, OpenVault bounds the call to its 1024 default, which cut the hr ontology draft (`output_invalid`) and judge replies. `dms_core.ov_chat.output_budget(n)` sets `max_tokens` on any body that names none (a body's own value wins; clamped 1..32000), for both `post_chat` and the ao_vendor path.
+- The drafter asks for 8192. If a reply still does not parse, the tables are halved and drafted in parts down to one table; each part sees the others by name, so cross-part links survive, and a table that never drafts is listed in `dropped` as `draft_output_invalid`. `onto_gap` and `fde_advisor` ask for 2048, `estate_catalog` for 8192.
+- Tests: `test_onto_draft_split_01` (through `POST /v1/chat/ask` after a confirm), `test_ov_output_budget_01`.
+
+## 2026-12-02 - ONTO-JOURNEY-01: a fresh database reaches a first answer with one confirm (#782)
+
+- **Tests.**
+- One public-route journey: `POST /v1/studio/sources/sql` with `DMS_AUTO_ONTO=1` drafts (proposed, not served); the two-table ask abstains before the confirm; one approve; then `POST /v1/chat/ask` returns rows `{North: 150, South: 100}` with `assert_envelope_valid`. Production auto-draft needs `DMS_ONTO_PG=1`. Connect-v2 sources are not covered. Refs #282, #283, #541.
+
+## 2026-12-02 - ONTO-AUTODRAFT-01 inclusion hints: measured link candidates reach the drafting model (#781)
+
+- **Added (flag `DMS_ONTO_PROPOSE_HINTS`, off).**
+- The drafter's context carries `link_candidates` measured by #731 (names and counts only, no values). The model still proposes and `_check_link` re-measures every link. Provenance records `prompt: onto-propose-02/v2-hints`. Off, the wire is the v1 prompt byte for byte.
+- Tests: `tests/test_onto_propose_hints_01.py`.
+
+## 2026-12-02 - F-TBD-76: a database's tables are not one workbook's sheets (#776)
+
+- **Fixed.**
+- `envelope._sheet_siblings` read the `main_`/`public_` landing prefix as one workbook with two sheets, so the F32 scope-conflict guard abstained on a confirmed database join. Where the ingest registry knows a label, it decides: a `source_kind='sql'` table is never a sheet, and labels from different uploaded files are not one workbook. Unknown labels keep the name-shape rule.
+- Tests: `tests/test_f32_sql_source_siblings_01.py`; #773's strict xfail now passes. Refs #647, #541.
+
+## 2026-12-01 - F-TBD-74 pinned: a database landing drafts and confirms in one call (#773)
+
+- **Tests.**
+- `test_a_database_landing_is_drafted_and_confirmed_in_one_call` passes. `test_the_confirmed_database_space_answers_a_join` was added as a strict xfail for F-TBD-74 and was flipped to pass by #776. Refs #282, #283, #541, #647.
+
+## 2026-12-01 - PROFILE-CARD-01 fix: a system sample that reads no row is redone as a seeded reservoir (#765)
+
+- **Fixed.**
+- A `USING SAMPLE x PERCENT (system)` read keeps or drops whole 2048-row vectors, so it could read no row (about 7% in the test), which flaked other lanes' CI. `profile_card._read_stats` redoes an empty sample as `reservoir(PROFILE_SAMPLE_ROWS ROWS) REPEATABLE (7)` under its own scan budget. The card gains `sample_method`.
+- Test: `test_a_sample_that_reads_no_row_is_redone_as_a_fixed_reservoir`. Refs #647, #741.
+
+## 2026-12-02 - FDE-ONBOARD-ITEMS-01: the onboard arm keeps what it approved
+
+- **Why.** Arm (c) at 328cdfa4 refused hr09 with `unknown_measure: no measure named 'expired_last_month'`, and lane B asked which measures the hr draft had. Nobody could say: the run approves into the in-memory ontology store, which dies with the process, and `grade52.json` kept only counts per kind.
+- **What.** `foreign_armed.onboard_spaces` adds `items` (each approved item's `kind` and `payload`) and `dropped_items` (what the checks dropped, as returned) to `onboard.companies.<co>` in `grade52.json`. No new flag, no new call: both come from the propose reply the run already reads.
+- **Tests (local, Windows).** `test_foreign_armed.py`: 14 passed; the onboard test asserts the items and dropped items per company. ruff is clean. Live: the scripts ran as an overlay in A2's arm (c) runs on 2026-12-02 at 109bab5b, 18d15fc1 and 6762eead. The hr item list showed lane B the draft had no hires measure, so hr09's 'expired_last_month' came from Cortex, not the draft (#638).
+
+## 2026-12-02 - SCALE-13: nightly scale gate at 1M rows (governed path)
+
+- **CI.** `.github/workflows/scale-nightly.yml` runs `scripts/verify/scale_nightly_gate.py` on a cron and `workflow_dispatch` with `DMS_SCALE_LAKE=1`, fails on WRONG, governed p95 above 1 s at 5 callers, or peak RSS above 1 GiB (env thresholds), and uploads `scale_nightly.json`.
+
+## 2026-12-02 - FDE-ONBOARD-ARM-01: an armed FDE arm on AI-drafted, steward-confirmed (simulated) Spaces
+
+- **Why.** The armed FDE runner landed each company and asked straight away, with no ontology. The flow we sell is land, then the AI drafts the ontology, then a steward confirms, then ask. At e0d9df22 the profile arm answered 0 of the first 72 FDE questions on Spaces with no ontology.
+- **What.** `foreign_armed.py`: when the arm sets `DMS_ONTO_PROPOSE_AI=1` and `DMS_ONTO_CONFIRM=1`, it runs these steps on each Space before the first question:
+  1. `POST /v1/ontology/data/propose`, the route `scripts/fde/onboard.py` drives;
+  2. `POST /v1/ontology/data/versions/{id}/approve`: the version is approved exactly as drafted, with no edits.
+  The run refuses (exit 2) if `DMS_ONTO_FROM_DATA` is off, because no confirmed item would be served. `grade52.json` gets `onboard: {label: "AI-draft, steward-confirmed (simulated)", companies: {kept, dropped, kinds, approved, reason, t0, t1}}`; t0/t1 bound the draft spend in the OpenVault ledger. `fde_scenarios.armed` gains a `before_asks(client, spaces)` hook.
+- **Tests (local, Windows).** `test_foreign_armed.py` adds 2 tests: draft then approve-whole per Space; both flags are needed, and the run refuses without the read flag. With test_fde_scenarios_01: 21 passed. ruff is clean. No live run in this entry.
+
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: one surviving reading also offers "Neither" (F-TBD-81)
+
+- **Changed.** On the live VM at 7f988e72, W1 ("How many shipments are currently delayed?") got one reading card: only one reading survived the grant check, and a one-choice pick reads like a Yes/No. When exactly one reading is runnable, the card now adds a second button, "Neither of these: I'll rephrase". It also appears in the text after the reading.
+- Picking "Neither" runs no SQL and states no figure. The reply is "Type the question the way you mean it, and I will ask that instead." (`clarify_neither`, no ticket). The card stays, so the reading can still be picked.
+- The "Neither" card is kept server side as a `kind: neither` reading with no SQL. `askback_specific._attach_picks` takes it as an optional `neither`. Callers that pass nothing (SPECIFIC, PICK, DIFF) are unchanged. Two or more readings get no "Neither" card.
+- Tests: `tests/test_askback_cards_01.py`, now 19, on `POST /v1/chat/ask` and `/v1/chat/clarify/pick`. One reading gives r1 plus r2 `neither`. The "Neither" pick abstains with no rows or values, and r1 still runs after it. Two readings get no "Neither" card. `assert_envelope_valid` holds.
+
+## 2026-12-02 - SUBMIT-STATUS-01: a refused submit says which refusal it was (#647 AI-FLOOR-01)
+
+- **Fixed.** In A2's FDE arm (c) at 18d15fc1, 9 answers passed every DMS check and then abstained as a bare `submit_failed`. Cortex's journal showed 9 HTTP 403s on `POST /v1/contract/submit`, and its body names the cause. Cortex maps `sql_gate_abstain` and every other unlisted status to 403.
+- What dropped the cause:
+  - the generated client raises `UnexpectedStatus(status_code, content)`;
+  - `classify_submit_error` matched only known words in its text, so it said `submit_failed`;
+  - `generative_ask` dropped the exception.
+- Now:
+  - `classify_submit_error` reads the body's `{"detail": {"code", "message"}}` and keeps the code and HTTP status. `SubmitError` gains `status`.
+  - The abstain keeps `GEN-01: submit_failed` and adds the assumption `submit_status: HTTP 403, sql_gate_abstain`. The pipeline-failure ticket reason carries the same line.
+  - A side effect: `manifest_expired` sent over HTTP now reaches the existing one-time re-mint, and `path_not_allowed` reaches the security-event log. Both were text matches that never saw the body.
+- Tests: `tests/test_submit_status_01.py`.
+  - Envelope via `POST /v1/chat/ask` with a Cortex that refuses the SQL submit with the generated client's real `UnexpectedStatus(403, ...)`. Nothing executes, the abstain reason is unchanged, and the status note is present.
+  - Classifier cases: a Cortex code in the body, a listed code in the body, a non-JSON body, and plain errors.
+
+## 2026-12-02 - DEMO-JOIN-RULE-01: rule 16 runs on the demo Spaces and on the judge's fixed SQL, and reads two derived-table shapes (F-TBD-74, #520)
+
+- **Bug.** On the Ops and Finance demo Spaces no join rule ran: `space_onto` was None there and `no_ontology_join_reason` returned None for a demo Space. "What is the total warehouse capacity?" with `SUM(l.capacity_kg) FROM locations l JOIN inventory i` served 630,000 at `L2_VALIDATED`; the truth is 450,000. The derived-table and CTE forms served 630,000 too.
+- **Fix (demo Spaces).** `no_ontology_join_reason` runs `demo_join_reason` for a demo Space: `unverified_join_reason` over the demo ontology's links, renamed to the base tables the SQL reads and measured with `verify()` on the lake the ask checks (cached per file, mtime and size). No Space id (benches) is unchanged. A lake that cannot be read is `unverified_join:check_unavailable`, never a pass.
+- **Fix (rule 16, every Space).** A derived table in FROM is read when it is one of two shapes over one base table, with no filter, join, DISTINCT, LIMIT, sample, window or set-returning function inside. (a) `SELECT *[, per-row extras] FROM t` is read as `t`. (b) `SELECT k..., AGG(...) FROM t GROUP BY k...` is one row per `k`: joined on exactly `k` it is a parent with no declared link needed; joined on anything else it must spell a verified link like any table. A parent value of either shape still goes through the fan-trap check. Twins refuse: grouped on another key (when no verified link covers it), a filter inside, a join inside, `SELECT DISTINCT`.
+- **Fix (rewritten SQL).** With the judge on, its `fixed_sql` was checked by grants, EXPLAIN and the word rules only: a fan-out fix served its inflated total at `L2_VALIDATED` (readiness audit 2026-12-02, item 2). `_structural_reason` and the post-judge `_sql_checks` (also the scale-miss replacement) now run `rewritten_sql_reason`: the ask's own checker (`ai_lane_sql_check`, then `repeated_input_reason`), bound per ask by `_maybe_generative_ask_impl` and reset by `maybe_generative_ask`. Unbound, it is the no-ontology rule then the total guard. No new gate.
+- **Red-team catch while building (a).** `SELECT * REPLACE (school_id AS district_id)` rebinds a column name; the first draft read it as the base table and `test_onto_derive_01` round 2 caught it. Only a bare star counts; REPLACE, EXCLUDE and RENAME refuse.
+- **Effect on the 52 (replay of A2's e0d9df22 SQL, no live run).** The three Cortex compiles that part A alone refused now pass: `cq_sales_top3_volume`, `cq_chemicals_list`, `ops_chemicals_list`. Five model answers still refuse with `derived_table_over_join` and ask back: `trap_categoty`, `cq_top3_category_syn_value`, `_show`, `_plain`, `_typo` (`JOIN (SELECT DISTINCT sku, category FROM inventory)`). A live uniqueness proof for that shape is the follow-up.
+- **Known limit.** Links are measured on the lake the ask checks. Where that is the DMS fixture and Cortex runs on another lake, a link verified on the fixture may not hold where the SQL runs. Shapes (a) and (b) are structural and do not depend on it. Before this change a demo Space had no join check at all.
+- **Tests (local, Windows).** `tests/test_rewrite_check_01.py`, 3 passed: a fan-out fix on a no-ontology file Space (400 for a true 250) and on the Ops demo Space (630,000 for 450,000) abstains, the figure absent and the fix never run; a one-table fix still runs and serves 250. With `rewritten_sql_reason` stubbed to None both fan-out cases serve at `L2_VALIDATED`. `tests/test_demo_join_rule_01.py`, 16 passed, through `POST /v1/chat/ask` with `assert_envelope_valid`: fan-out joins (flat, derived, CTE) abstain on both demo Spaces with the wrong total absent; a one-table total and a child-to-parent join still serve; the Cortex top-3 compile serves with its rows; a key-grouped dimension serves correct rows on a lake where one SKU has two lots; five twins abstain and their SQL never runs. The 35 red-team join cases keep their verdicts; `test_onto_derive_01` round 2 passes, and its key-grouped district count now passes rule 16 (a filter inside it still refuses). ruff clean; mypy clean on the two modules.
+- **CI follow-up (143 failures on db85ecd3).** On a demo Space the rule ran before the named gates, so `statement_not_allowed`, `hostile_sql:`, `sql_relation_not_granted` and `validate:ungranted` came back as `unverified_join:` reasons. `_demo_join_subject` now hands those shapes back to their gates: a non-query, several statements, a read of a relation the Space does not grant, a qualified name, a table function or a `LATERAL` table macro. A one-table read is also handed back, since it can fan nothing out, which fixes `WITH c AS (TABLE locations)` being refused as `scope`. Cortex's `warehouse_<table>` alias of a granted demo table is read as that table, as the grant gate reads it. `relation_columns` opens the serving cursor: its write lease failed while an ask held a read, and a Finance gold answer abstained as `check_unavailable`.
+- **Pins moved, by name.** Red-team A-013, A-021 and A-025 (fan-out) and D-005 (NOT IN over an unlinked table) XPASSed strict and lose their markers. The #451 fan-out residue on the Finance demo Space is now empty (it was five). Offline 52, generative: `cq_low_stock_wh_a` and `ops_low_stock_wh_a` were WRONG at `L2_VALIDATED` (two rows for one, a join duplicate) and now abstain; 0/26/11/15/0 became 0/26/13/13/0. With `demo_join_reason` stubbed to None, the old counts come back exactly. grant_struct_02's self-join, correlated EXISTS and self-UNION fixtures now pass the grant gate and meet the join rule, and are asserted that way.
+
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: cards after an ungranted read say the table is not granted (F-TBD-81)
+
+- **Fixed.** When the model's SQL read a table this Space is not granted (`validate:ungranted`, `sql_relation_not_granted`), `DMS_ASKBACK_CARDS=1` still offered cards. With `DMS_GRANT_ASKBACK` off that is acceptable only if the card text says the asked-for table is not granted. It did not. The readings lead was "Which reading should I run? ..." with the refusal sentence dropped, and the action lead kept only the generic "I cannot certify ..." sentence.
+- Every card offered after an ungranted read now leads with one fixed sentence: the question needs a table this Space is not granted, so it cannot be answered as asked, and each option answers a narrower question from the tables the Space can see. It names no table. It is on both the readings and the action cards, including the short fallback lead.
+- On that path a reading whose text only repeats the question is dropped, so a granted table is never offered under the asked question's wording. The readings prompt asks the model for the narrower question each SQL answers.
+- Other refusals (an unspecified judge, an either/or Yes) keep their text unchanged.
+- Tests: `tests/test_askback_cards_01.py`, now 17. On `POST /v1/chat/ask` they assert the exact card text for both card kinds after an ungranted read, and that an echo reading is not a card. `assert_envelope_valid` holds, with no rows or values.
+
+## 2026-12-02 - SPACE-COLUMNS-01: a Space's Insights body names its columns (#647 AI-FLOOR-01)
+
+- **Fixed.** For a Space with its own ontology, `generative_ask._space_insights_body` sent the granted table names and nothing else (`schema: [{"table": t}]`). The column list went only with `DMS_SCHEMA_CONTEXT`, which was off. In A2's arm (c) at 328cdfa4, every join the model wrote named columns the tables do not have (`employee_id` and `department_name` for `emp_id` and `dept_name`). The join rule refused all 24 joins, correctly. 0 correct, 0 WRONG.
+- `_space_schema` now reads each granted table's columns from the lake and sends `schema: [{table, columns}]`, the shape Cortex's caller ontology already takes. Names only: no types and no values, so custody is unchanged (the demo context already sends column names). Provenance columns (`_src`, `_ingest_id`) and non-identifier names are left out. The caps are Cortex's 256 columns a table, and half of `WIRE_MAX_BYTES` for all lists, so objects and links keep the rest. A table that cannot be read or does not fit is sent bare, as before. With columns declared, Cortex also checks the model's columns against them.
+- `DMS_SCHEMA_CONTEXT` is unchanged and still adds the richer prompt on top.
+- Tests: `tests/test_space_columns_01.py`, 5 tests.
+  - On `POST /v1/chat/ask` with the flag off: the body names every granted table's real columns, and the correct join serves the oracle rows. A guessed column still abstains `unverified_join:column_unresolved` with nothing executed.
+  - On the FDE HR data from arm (c): `emp_id`, `dept_id` and `dept_name` are on the wire.
+  - The wire caps hold.
+
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: an either/or judge Yes and a bare generated refusal get cards (F-TBD-81)
+
+- **Gap.** Live on VM 331901f7 with `DMS_ASKBACK_CARDS=1` (Warehouse Ops): W1 "How many shipments are currently delayed?" stayed one Yes/No. The judge (`qualifier_ai:unsure`) named an either/or question, and cards left a Yes that names another question alone. "which products are doing best" stayed a bare "I cannot certify" refusal, because the model's own SQL read an ungranted table (`GEN-01: validate:ungranted`) and cards treated every direct code as closed.
+- **Change.** Any reconfirm Yes that only re-asks one question is replaced by cards, and its question is the readings hint. Held SQL, a Cortex confirm, and a filed definition still keep their Yes. Of the closed codes, `ungranted` and `sql_relation_not_granted` no longer stop cards: every reading is re-checked against the grant before it is a card, so a card never widens it. PII and a destructive statement in the question, a file read (`ungranted:file`), and a non-read statement stay closed. The reconfirm's own question is a rephrase card only when the model wrote no reading.
+- **Tests.** `tests/test_askback_cards_01.py` through `POST /v1/chat/ask`, with `assert_envelope_valid`, rows and text: the W1 shape gives two reading cards with their counts, and a pick runs its SQL; the bare-refusal shape gives a reading card, the ungranted reading is not one, and with no runnable reading it gives rephrase and one-table cards; a PII question and a file read stay closed. 16 pass; neighbouring suites 210 pass.
+
+## 2026-12-02 - STUDIO-SIGNIN-01: a person signs in to Studio, and a SQL connect is theirs (F-TBD-87)
+
+- **Why.** With `DMS_CONNECT_AUTH=1` (#774) an anonymous `POST /v1/studio/sources/sql` is 401, and the Studio form sent no `Authorization`, so nobody could connect a source from Studio. The fix is never to put the OpenVault service bearer in browser code.
+- **Sign-in.** Uses the existing `DMS_SSO=1` login. The UI asks `GET /v1/auth/me`: 404 means sign-in is off and nothing changes; 401 shows a sign-in screen, and nothing else loads until a person signs in. One fetch wrapper (`lib/session.ts`) adds that person's session bearer to same-origin `/api` calls. It never adds it to another origin, and never overrides an `Authorization` the caller set. A 401 ends the session in the UI and brings the sign-in screen back. The TopBar (and, on phones, the menu) shows who is signed in, with Sign out.
+- **Server.** On the SQL connect and on derive with a source, the gate actor is the signed-in user (`connect_actor`), so the F5 event names the person. The service bearer keeps the deployment actor. New `POST /v1/auth/logout` (gated; any signed-in role) drops the session.
+- **Persistence.** People come from `DMS_SSO_BOOTSTRAP_FILE`, so they survive a restart. Sessions are in memory, so a restart signs everyone out. No Postgres needed.
+- **Tests.** `tests/test_studio_signin_01.py`: signed-in steward connects and the gate names them; signed out is 401 with no gate call and no connection; Sign out revokes the token; an analyst may sign out but not connect; the service bearer keeps the deployment actor; signed-in chat answers with a valid envelope (abstention text, no figure). `apps/ui/e2e/signin.spec.ts`: the sign-in screen alone when signed out; a wrong password in words; the SQL connect and every later call carry the person's bearer; Sign out ends it; a server-ended session brings sign-in back; chat asks carry the bearer. Unit: `session.test.ts`, `SignInGate.test.tsx`.
+
+## 2026-12-02 - GATE-CARRY-01 follow-up: the F5 event names the calling service bearer (#778)
+
+- fix(connect): the F5 event names the calling service bearer (#778, GATE-CARRY-01 follow-up, F-TBD-70 under #267). #766 drops metadata keys that match the secret rule, and `token_id` matched it, so connect.* events lost which service bearer called. The five connect gate sites now send the bearer's hash-prefix id as `service_principal`; an AST test fails if any connect gate key would be dropped as a secret.
+
+## 2026-12-02 - ASKBACK-CARDS-01 follow-up: a reading that matched nothing is not offered as a run (F-TBD-81, rule 12)
+
+- **Defect.** Armed 52 on dms#780's head (7c17515f): the `cq_spend_by_country` card offered a reading whose probe ran and returned 0 rows (a `txn_type IN ('purchase', 'receipt')` filter on values the column does not hold), next to readings with rows. A pick would serve a plausible empty result: the rule-12 failure.
+- **Fix.** Under `DMS_ASKBACK_CARDS=1`, a probed reading with no rows is not a run card. Its wording can still be a rephrase card, whose pick asks it on the normal path. When every reading is empty, the card offers actions, not runs.
+- **Tests.** `tests/test_askback_cards_01.py` through `POST /v1/chat/ask`: a 0-row reading next to a 2-row one leaves only the 2-row card and the text names only it; a lone 0-row reading becomes a rephrase card with no row count. 12 pass.
+
+## 2026-12-02 - webhooks: the secret resolver reads the OpenVault token deployments set (F-TBD-73 second site, Refs #267, dms#777)
+
+- `routes/webhooks.py` `_openvault_resolver` now reads the token through `dms_core.ov_service_token.read_service_token`: the env `DMS_OV_SERVICE_TOKEN`, else the file named by `DMS_OV_SERVICE_TOKEN_FILE`. Before, it read the env only, so a deployment that set only the file sent no bearer and every OpenVault-held webhook secret failed. Only matters with `DMS_PIPELINE_HOOKS=1`.
+- Tests: `tests/test_webhook_token_file_01.py` (fails on main with no Authorization header).
+
+## 2026-12-02 - STUDIO-CONNECT-AUTH-01: a SQL connect needs a caller under DMS_CONNECT_AUTH (#774)
+
+- **Security.**
+- STUDIO-CONNECT-AUTH-01: new switch `DMS_CONNECT_AUTH` (exactly `1`; `DMS_HARNESS_SEC=1` implies it). On, a route that makes the server connect to a caller-supplied host refuses an anonymous caller with 401 `connect_auth_required` before the compliance gate and before any connection: `POST /v1/studio/sources/sql`, `POST /v1/spaces/{id}/ontology/derive` (with a `source`), `POST /v1/studio/skills/fetch`, `POST /v1/pipeline/webhooks`. A verified SSO principal or the OpenVault service bearer (`service_bearer_id`, as `/v1/connect` uses) passes. Off (default): unchanged. Not on the ask path. The Studio SQL form sends no Authorization header, so it is refused with the switch on and SSO off. DEPLOY.md: required on any host reachable from outside.
+
+## 2026-12-02 - HARNESS-BUDGET-01 (F-TBD-73): the budget probe reads the token deployments set (#771)
+
+- **Fixed.**
+- HARNESS-BUDGET-01 (F-TBD-73, under #267): the per-tenant budget probe
+  (`cortex_client/harness_budget.ov_remaining`) now reads the OpenVault service
+  token as the rest of DMS does: `DMS_OV_SERVICE_TOKEN`, else the 0600 file named
+  by `DMS_OV_SERVICE_TOKEN_FILE` (new `dms_core.ov_service_token`). A missing or
+  unreadable file still denies. Denial is unchanged: OpenVault has no
+  `/v1/tenants/{t}/budget`, so `DMS_HARNESS_SEC=1` asks still abstain
+  `tenant_budget_denied` until founder decision F23.
+- `tests/fixtures/openvault_routes.json` vendors the OV routes DMS calls (OV
+  1139743e); `tests/test_openvault_route_contract.py` pins DMS's OV paths to it.
+  Strict xfails: `/v1/tenants/{t}/budget` (F23) and `/v1/web-insight` (unrouted).
+
+## 2026-12-02 - GATE-CARRY-01 (F-TBD-70): F5 sees what the request is about (#766)
+
+- **Defect.** `compliance_gate` posted only `task_id`, `actor`, `accepted` and an explicit `filled_template` to Cortex `POST /dms/tasks/choose`. Every other metadata key was dropped. 162 of 191 call sites pass metadata without `filled_template` (AST count at bb27b00d; 15 set it, 14 pass none) (`question`, `space_id`, `tool`, ...), so the F5 event for an ask said `chat.ask` and nothing else.
+- **Change.** `cortex_client.gate.carry_template` builds `filled_template` centrally: the caller's explicit `filled_template` first (values unchanged, so actions.py and insight_proof.py send the same bytes), then `resource`, then every other metadata key the template did not set. Never carried: `task_id` and `filled_template` (routing); the keys Cortex F5 reads to decide a verdict (`doc_type`, `task_action`, `quote_total_myr`, `pickup_address`, `customer_verified`, `value_myr`, `human_acknowledged`, `verdict`, `force_pass`), so a carried key cannot flip a verdict; secret-like keys, dropped at any depth, not redacted (substrings token, secret, password, passwd, api_key, apikey, authorization, cookie, bearer, credential, private_key; plain `key` as the whole name or a `_key` / `-key` / camelCase `Key` suffix).
+- **Caps.** 4000 chars per string with a `...[truncated N of M chars]` marker, 16000 string chars per call, 32 keys per mapping (`__more_keys__` counts the rest), 32 items per list (`[+N more]`), nested depth 3 (deeper is stringified), non-JSON values stringified, NaN/inf as strings, bytes as `<N bytes>`.
+- **Routes.** `/v1/chat/clarify/pick` peeks the card (new `Executor.clarify_pending`, read only) and adds the reading's text, the card's question and its Space, never the stored SQL. `/v1/chat/ask/confirm` peeks the pending entry before the gate and sends the question Yes would run, its original question, the Space and the choice; the confirm token prefix is no longer sent.
+- **Wording.** Comments in gatekeeping.py, audit.py, insights.py, insight_proof.py and DR-0012 now say a read's gate call is an audited pass with no read policy until founder decision F21.
+- **Tests.** `tests/test_gate_carry_01.py` (17): real gate over httpx.MockTransport, asserting the wire body on /v1/chat/ask, /v1/chat/clarify/pick (reading and free text), /v1/chat/ask/confirm and /v1/mcp/call, plus secrets, caps, precedence, task_id and verdict-key isolation. Committed first: 15 of 17 failed on main's gate.py. `test_askback_pick_gate_01.py` exact-metadata literal extended with the three new keys (still exact, so SQL cannot ride along).
+- **CI catch.** First push failed `tests/invariants/test_boundaries.py::test_no_local_gate_policy_functions`: two new chat.py helpers were named `*_gate_*`. Renamed to `_clarify_event_context` / `_confirm_event_context`; the invariant was not touched.
+- **Not done.** Cortex F5 has no rule for any read task, so read-path F5 stays an audited pass until F21. Cortex stores `filled_template` unredacted in `dms_task_events`, now with the question text: a retention question for F21 and EPIC-BANK-01.
+
+## 2026-12-02 - HEALTH-SHA-01: /health names the running build (#768)
+
+- **Added.**
+- HEALTH-SHA-01 (#768): `/health` carries `build: {sha, source, dirty}`, resolved once per process (DMS_BUILD_SHA, else `git rev-parse HEAD` in the repo root with a 2 s timeout and no shell, else `unknown`; junk env is `unknown:invalid`). No subprocess per request. DEPLOY.md: automatic on the systemd git checkout; checklist names the field.
+
+- **Fixed (docs).**
+- DEPLOY.md no longer says a per-tenant OpenVault budget can be set: with DMS_HARNESS_SEC=1 every provider call is refused (`tenant_budget_denied`) until HARNESS-BUDGET-01 (F-TBD-73); per-route USD caps in the OV route policy still apply.
+
+## 2026-12-02 - EGRESS-GATE-01: every model call declares what it sends and meets the leave gate (F-TBD-69 under #272)
+
+- **Change.** `dms_core.ov_chat.post_chat` takes a required `egress=Egress(role, sends)` (content classes `Sends`: question, schema, samples, rows, docs; `local` defaults False). A missing or untyped declaration is a `TypeError` before anything is sent, and a body role that differs from the declared role is `ValueError("egress_role_mismatch")`. All 11 `post_chat` call sites declare.
+- **Leave gate.** `DMS_EGRESS_GATE=1` (digit 1 only, default off) makes `post_chat` call `require_leave()`: `POST {OPENVAULT_URL}/api/gate/check` with `action=leave`, `destination=dms:<role>`, the `ov_` bearer, 5 s timeout. Only `allowed: true` allows. Anything else is `EgressDenied`, code `egress_denied:<why>` (vault_sealed, no_keys, no_provider_key, gate_unreachable, gate_unauthorized, gate_http_<n>, gate_unconfigured, denied). A declared local hop is not a leave (F20 pending). Flag off: nothing is asked and every send is unchanged.
+- **Bypasses closed.** The cca `anthropic` recogniser (direct Anthropic SDK, outside OpenVault) is removed; `DMS_CCA_PROPOSER=anthropic` is a loud `ProposerUnavailable`. The `anthropic` dev and `llm` extras are dropped. `web_insight.default_transport` and the Cursor launch/follow-up POST in `create_generator.default_cursor` now go through `post_chat` with a declaration (Cursor HTTP stays its own `post` seam: Basic auth, retries, error names unchanged). `strict_pin` declares `EGRESS` (empty sends, fixed probe text) and asks `require_leave` itself.
+- **Callers keep the name.** ai_floor_direct stops its attempt loop on a denied leave; ao_vendor maps it to `AoLlmError("egress_denied:...")`, sticky; ready_flow returns it as a 503 code; web_insight raises it as the `SkillError` code; Cursor as the `GeneratorError` code; strict_pin as an `unavailable` PinShot.
+- **Tests.** `tests/test_egress_gate_01.py`: AST scan (no provider SDK import, every `post_chat` call has `egress=`, no POST to an OV chat/insight path or provider host around `post_chat`, strict_pin declares and asks the gate), role scan incl. `ready_flow.ROLE_QUESTIONS` and literal chat-body `"role"` keys, runtime gate cases, and each closed bypass. Must-fail run on the tests-only commit first. `test_ov_wait_01` calls declare; `test_cca_proposer` parse tests retargeted to `_proposal_from_payload`.
+- **Not yet.** No masking (F19 question text; data classes later under #272). Every OpenVault-routed call counts as a leave because DMS cannot see the hop OpenVault picks (F20). Cortex untouched. `ready_flow` role `questions` is not an OpenVault route (422), held as a strict xfail and routed as a defect. Not run on a live stack; the flag stays off until it is.
+
+## 2026-12-02 - VM-PROVE-01 docs half: a clean-host install path (#751)
+
+- docs(deploy): VM-PROVE-01 docs half (Refs #635, lane-D P23). docs/DEPLOY.md host install rewritten as a step-by-step clean Ubuntu 24.04 path (apt over IPv4, Node 22 tarball, per-service venvs, Postgres on loopback, systemd units, nginx the only off-loopback service, operator vault unseal with auto-unlock disabled, steward identity step, acceptance checklist). New: deploy/systemd/ (3 units, 3 launchers, render.sh), deploy/nginx/netie-studio.conf, deploy/wheelhouse/prefetch.py (DuckDB httpfs/iceberg/delta + connector extras), scripts/ops/preflight_steward.py, scripts/verify/vm_prove.py, tests/test_vm_prove_01.py. Not proven on a clean VM yet.
+
+## 2026-12-02 - VQ-03 replay join rule: a replayed verified query meets rule 16 (salvage plan row 2b, PR #750)
+
+- **Hole.** `maybe_verified_ask` replayed a stored verified query at L0_CERTIFIED with the total guard (#714) but no rule-16 join check. A stored statement joining over a link verify() rejects, on columns no link declares, or with no link at all, served a wrong figure at L0.
+- **Fix.** `verified_queries.replay_join_reason` resolves the Space ontology as `live_ask` does for the generate door (stored Space ontology; `Ontology.from_store` under `use_ask_space` with `DMS_ONTO_FROM_DATA`; #728's one view over the derived base), measures it with `load_verified_ontology`, and runs the existing `space_ontology.unverified_join_reason`. No ontology is zero links (one table passes). A store or lake that cannot be read abstains `unverified_join:check_unavailable` (#706). Refusal is an ABSTAIN envelope with no rows; the stored SQL never reaches Cortex submit. space_ontology.py untouched.
+- **Demo Spaces.** Not gated with flags off, as on the generate door (founder decision F2).
+- **Coverage cost.** A correct matched-row count over a link verify() rejects now abstains; any replay abstains while the ontology store is unreadable; a correct multi-table replay in a non-demo Space with no ontology abstains `no_ontology`.
+- **Tests.** `tests/test_vq_replay_join_rule.py` (envelope, rule 10a): 5 red on main, all green with the fix; verified join and one-table replay still L0.
+- **Routing.** Salvage plan 2026-12-02 row 2(b), existing ticket VQ-03 under EPIC-019 #38; no new scope.
+
+## 2026-12-02 - GRANT-IDENT-01: the grant check names the relation the engine reads (F-TBD-65, Refs #411, dms#747)
+
+- **What this was.** A grant check whose answer depended on the engine's position rules. It was not a confirmed read of an ungranted table: no ungranted rows were shown to be served in CI (DuckDB 1.5.6). It was first reported as a grant bypass (intake F-TBD-65); that description is corrected here.
+- **Leftover (filed on #411).** Grant tokens still trim edge ASCII spaces, as on main, so a grant " zz " covers `zz`. DMS ingest can no longer create "zz ", but a live source table with an edge space is not covered.
+- **Hole.** sqlglot reads U+00A0 as whitespace (Python `str.isspace`), so `validate_compiled_sql("SELECT ... FROM zz<U+00A0> t", grantable={"zz"})` accepted the statement as a read of `zz`. DuckDB 1.5.6 drops U+00A0 in some positions (so those reads hit the granted `zz` in CI) and keeps it in the name at the end of a statement (where it reads the table "zz<U+00A0>"). A live source engine's scanner keeps it. Which table ran depended on where the character sat, not on the grant. Must-fail run on the tests-only commit fc6fd1e3: CI 46732121134 (32 failures). Fix head 9e904d38: CI 46738190907 all green; one timing-test rerun in shard 2, in the PII masker, which this PR does not touch. A second form: a grant token "zz<U+00A0>" was trimmed with `str.strip` and keyed the different table `zz`.
+- **Fix (grant check, `grant_struct.py`).** `serve_gap` first refuses, as `sql_relation_unresolved`, any Unicode Zs/Zl/Zp/Cf/Cc character other than ASCII whitespace that sits outside a string literal or a quoted identifier. DuckDB's own tokenizer (`duckdb.tokenize`) places the characters; no second parser. Statements without such a character skip this (fast path). Every relation part sqlglot reads and every part DuckDB's own parse resolves (`json_serialize_sql`) is refused the same way when it holds one (U+0020 aside: every parser keeps it inside a quoted name and the key compares it exactly). Grant tokens are trimmed of ASCII whitespace only, and a token holding a hidden character grants nothing.
+- **Values untouched (rule 12).** ZWJ/ZWNJ and U+00A0 inside a string literal still serve; a quoted column header holding U+00A0 still serves.
+- **Ingest.** The file, sheet and connector name folds (`ident_safe`) already land ASCII names. The two sinks that take a caller's name verbatim now refuse a hidden character (ASCII space included): `ingest_csv_bytes(table_name=)` quarantines with `table_name_refused: the name holds U+XXXX (...)`, and `write_bronze_rows` raises `ValueError` before the lake opens. New `bronze.table_name_refusal`.
+- **Coverage cost.** A hidden character in a comment that DuckDB's tokenizer folds into a bare token abstains; an unquoted identifier holding one abstains; backtick or bracket quoted names in MySQL/T-SQL statements are not recognised as quoted and abstain when they hold one.
+- **Tests.** `tests/test_grant_ident_01.py` (envelope through `POST /v1/chat/ask` with `assert_envelope_valid`, rendered text and rows); the strict xfail on the U+00A0 case in `tests/test_safe_01_corpus.py` is removed and passes.
+
+## 2026-12-02 - SAFE-01: a parenthesised UNION is a read, plus the corpus as tests (salvage of #454, #736)
+
+- fix(executor): a parenthesised `(SELECT ...) UNION ALL (SELECT ...)` is a read; `reject_hostile_chat_sql` reads the head word past leading parentheses. `(DELETE ...)`, `((INSERT ...))`, `(SELECT 1); DROP ...` still refused. Adds tests/test_safe_01_corpus.py (SAFE-01 corpus; LITERAL_ONLY as strict xfail, routed to the judge track). Salvage of #454, plan 2026-12-02 row 6.
+
+## 2026-12-02 - TOTAL-GUARD-01: a total the query multiplied is refused, not served (Refs #531, #714)
+
+- **Bug.** One table's total, after the statement repeated its own rows (ROLLUP/CUBE/GROUPING SETS, UNPIVOT, a window total summed per row, a list concatenated with itself), was served `L2_VALIDATED` with the multiplied figure: 214 for a true 107. Must-fail CI run 46659889958: 48 of 48 issue-table envelope tests served the wrong figure on all three doors (first generate, extract loop, contract `sql_used`); the held Yes door served 500 for 250.
+- **Fix.** `dms_executor.total_guard.repeated_input_reason` (the class rule and proof of single reads from #532), called last at the first generate, the extract loop's check, the AI-first ladder's climb checks, the contract ask's `sql_used`, held SQL on Yes, and a stored verified query's replay. Not on DMS's own compiled SQL. Reason head `repeated_input:<why>`.
+- **Cost, named.** Correct statements that now abstain are pinned by name in `tests/test_total_guard_01.py`, `tests/test_grant_struct_02.py` (4) and `tests/test_join_hole_01.py` (5). PR #451's 37 fan-out cases: 5 still served on every door, pinned in `tests/test_total_guard_01_fanout_451.py`.
+
+## 2026-12-02 - GOLD-LEAK-01: answer serving never reads the scoring fixture (dms#710, supersedes #435)
+
+- **Leak.** The ask path read `tests/fixtures/curated_ceo`, the answer key. `demo_pack.load_score_pack_metrics` turned the oracle SQL of five graded ids (`cq_sku_count`, `cq_sales_top3_volume`, `cq_sku_count_by_category`, `cq_supplier_ranking`, `trap_categoty`) into pack metrics. With flags off they served `L1_GOVERNED_METRIC`. Under `DMS_AI_FIRST=1` the gold SQL went to the model as an `l1` example. `curated_pack_metric_miss` rewrote graded l0 abstains to "exact-match miss: pack-metric miss".
+- **Change.** `_exact_pack_metrics()` is the ten in-code `PACK_METRICS` only. The loader, its cache, the l0-norm reader and the named miss are removed, with no replacement rule. Those questions now take the normal path: generate, ladder, compile or abstain. `SCORE_PACK_EXACT_IDS` moves to `scripts/verify/grade52.py`. `/health` `curated_pack_status` is kept: it reports presence only and decides nothing.
+- **Tests.** New `tests/test_gold_leak_01.py`, flags off and AI-first:
+  - a planted oracle never reaches an answer, a submit or the model;
+  - an ask that raises on any fixture read still returns 200 with no read attempt.
+
+  Pins that held fixture-served output are re-pinned, and the PR lists each one. The flag-off capture tests (boot_crash_386, c_loop_b, one_path_check_01 shadow) share `tests/gold_leak_keyed.py`. Fixture-keyed captures are asserted not fixture-served. The rest stay byte-pinned.
+- **Counts.** The seven pack-gold ids (the five plus two ops twins) moved:
+  - exact-ladder 52 quint: from 0/23/29/0/0 to 0/16/36/0/0;
+  - gen01 AI-error tally: from correct 23 / abstain 29 to 16/36;
+  - grade52 stub-exec: from L1=23 compile=20 to L1=16 compile=27, so rule-served stays 43 because those ids compile from the in-code ontology.
+
+  Scores on these five ids were contaminated before this change.
+- **Behaviour change.** `ops_supplier_rank_boundary` is no longer the named "grants fail" refusal, which came from an exact match on a score-pack phrase. It still abstains with no rows. Proven by CI only (fleet rule), with no local suite. Not PASS.
+
+## 2026-12-01 - FIG-FIDELITY-01 (#508, P0): masking never changes a rendered figure (E14) (#715)
+
+- **Defect.** The PII text scanner read digits inside a decimal as a phone (`(?<!\d)`/`(?!\d)` treat `.` as a boundary), so the answer showed `total_cost_myr=1610511.DMSMASK_phone_01` for `1610511.0500000012` under `L1_GOVERNED_METRIC`. The renderers also cut the listing at 12 without saying so, and `assert_envelope_valid` passed both.
+- **Fix (the PR-b path of #508).** `dms_core.pii` counts every mask that rewrites a figure (`figure_hits`); the mask itself is never undone, so masking only widens (#318). `build_answer_envelope` withholds such an answer, and `assert_envelope_valid` gains **E14**: no mask token inside a number; every listed `k=v` figure, bare integers included, is a cell of column `k`; "Found N row(s)" is the row count and a cut listing says "Showing n of N". One listing writer, `row_listing.found_rows_text`, replaces five copies and prints numbers with main's `envelope.cell_text` (#700).
+- **Not here.** PR-a (leave a figure's digits unmasked) waits on the founder. DECIMAL-EXACT-01 (#540), ENVELOPE-GATE-01 (#590) and BIRD-ALLOWLIST-01 (#304) from the track branch #539 follow separately.
+
+## 2026-11-30 - DMS-CREATE-01: figures in Chinese text are traced (#691)
+
+- **Bug.** The draft judge read a CJK character as a word character. A figure glued to Chinese text (revenue 9999 wan yuan, written with no spaces) was never read, so an invented one passed. English drafts were not affected.
+- **Fix.** Only ASCII letters, digits, and `_` glue to a number, so `Q3`, `v2`, and `abc123` are still not figures. A full-width percent (U+FF05) is a percent. Wan (U+4E07) and yi (U+4EBF) scale a figure by 1e4 and 1e8, the way K, M, and B do. A Chinese full stop, exclamation mark, or question mark ends a sentence, so a percent is held only to the chart its own sentence names.
+- **Effect.** ASCII text reads the same figures as before. A Chinese draft with an invented figure is refused. Figures in a Chinese row value or chart label now count toward the trace. No flag: this is the default judge. Not routed through prd-agent.
+
+## 2026-11-27 - OV-MINT-TOKEN-ATOMIC-01 (#377) fix 2: a close error after issue stays a named failure
+
+- **Finding.** A second Opus verifier reproduced, with `RLIMIT_FSIZE=0`, that the write wrapper added in fix 1 was not enough: the buffered text handle re-flushed at `close()` and its raw `OSError` replaced the named `ov_mint_failed`, which callers (they catch only `OpenVaultTokenError`) would turn into an unnamed failure. The fix-1 test used a fake that never reached a real `close()`.
+- **Fix.** The token goes through a raw unbuffered `wb` handle. A short write, a write error or a close error after the token was issued is `OpenVaultTokenError(ov_mint_failed, "register succeeded but the token was not stored: write ...")`, the descriptor is closed on every path, and the temp file is removed. `fsync` stays best effort. The test now wraps the real handle and fails write, flush and close (two cases).
+- **Proof, CI as the runner.** Test alone `eb7201e`: 2 failed, 2186 passed, exactly the two new cases ([run 46026068051](https://github.com/Netie-AI/dms/actions/runs/46026068051)). Fix `799e4f8`. Final Opus check: PASS-WITH-FINDINGS, no HIGH or MEDIUM; with a real file-size limit (0, 5 and 30 bytes), a full tmpfs, `/dev/full` and bind mounts, the first mint raised the named error and left no partial file.
+- **Left open, LOW.** If the in-place fallback fails after the temp file was fully written, the temp file is deleted although it holds the only intact copy of the token (recovery is an OpenVault admin rotate, the same as a lost response); keeping it 0600 and naming it in the error would allow manual recovery. A suppressed `fsync` error could, on a filesystem with delayed allocation and a crash after the rename, leave an empty token file; the next boot gets a named `ov_service_token_missing`. Not PASS.
+
+## 2026-11-27 - OV-MINT-TOKEN-ATOMIC-01 (#377): a failed first mint leaves no token file
+
+- **Fix.** `_first_mint` makes a 0600 temp file beside `DMS_OV_SERVICE_TOKEN_FILE` (`mkstemp`, exclusive, before the register call), calls `POST /keys/services`, and only then writes, flushes and renames it into place. A failed register, a lost response or a refused rename leaves no file and no empty file, and an existing file keeps its bytes, mode and inode. A symlink at the path is replaced, not written through. The token must be one printable word and never appears in an error. A rename that is refused (a bind-mounted single file) falls back to an in-place write of an existing regular file, after success only, with a warning that names no value. Root-cause class: a file a later boot trusts was written before the step that makes it valid had succeeded.
+- **Verifier finding fixed.** An `OSError` from `fsync` or the write after OV had issued the token escaped as a raw `OSError` and deleted the only copy. A write error is now a named `ov_mint_failed` ("register succeeded but the token was not stored"), and a refused `fsync` is best effort. Two tests, and the 0600 temp-file assertion no longer skips silently.
+- **Carried from `claude/ov-mint-token-atomic-01-377` @72ffd6f**, 3-way merged onto main's `manifest.py` (main added `match_service_bearer`). Not carried: its `docs/subagents_findings/` note, which is a sixth file; its content is here and in the PR. Three assertions in `test_ov_mint_bearer_01.py` went from "file stays empty" to "file does not exist" (tightened: the old check passed on the defect itself).
+- **Proof, CI as the runner (no `cortex_contract` in the authoring session).** Tests alone `c434c86`: 47 failed, all in the two #377 files, the FIFO test now fails in 20s instead of hanging the job ([run 46019961267](https://github.com/Netie-AI/dms/actions/runs/46019961267)). Fix `f7edb48`: green ([run 46021986653](https://github.com/Netie-AI/dms/actions/runs/46021986653)). Empty token file created before register (`9e8d213`): shard 3, 35 failed ([run 46024590691](https://github.com/Netie-AI/dms/actions/runs/46024590691)), reverted by a new commit.
+- **Verifier (Opus, did not write it): PASS-WITH-FINDINGS, no HIGH.** Left open, LOW: a hard kill between the register answer and the rename leaves a 0600 `.name.*.tmp` holding the token that nothing cleans up (recovery is an OpenVault admin rotate, as for a lost response); the in-place write goes through a hard link; a token with a space or non-printable character is refused after issue (OV tokens are opaque single words in every fixture; real format not checked); the bind-mount case is proven only by patching `os.replace`, with no live OpenVault. Unit tests mock OpenVault. Not PASS.
+
+## 2026-11-21 - ENV-EXAMPLE-SENTINEL (#388): a placeholder left in a secret refuses boot, by name
+
+- **Sentinel.** Root `.env.example` ships `CHANGE_ME` in `DATABASE_URL` instead of `change-me`. `get_settings()` raises `placeholder_secret: <VARIABLE>` for any of `DATABASE_URL`, `CORTEX_API_KEY`, `OPENVAULT_API_KEY`, `DMS_OV_SERVICE_TOKEN` that holds it (any case, `- _ .` or space between the words, percent-encoded or not, alone or inside a URL). The message names the variable, never the value. `app = create_app()` runs at import, so `import dms_api.app` and the container entrypoint (which imports `dms_api` before migrating) both exit non-zero before any connection. No new config key.
+- **Proof, CI as the runner (no `cortex_contract` in the authoring session).** Tests alone: 24 failed, all in `tests/test_env_example_sentinel_388.py`, 4059 passed ([run 44858685949](https://github.com/Netie-AI/dms/actions/runs/44858685949), `8a1f446`). With the fix: green ([run 44860979364](https://github.com/Netie-AI/dms/actions/runs/44860979364), `215c8e5`). Guard disabled in `get_settings` (`a5f5d5a`): 9 failed, all in that file ([run 44862792154](https://github.com/Netie-AI/dms/actions/runs/44862792154)); reverted by a new commit.
+- **Verifier (Opus, did not write it): PASS-WITH-FINDINGS, no HIGH.** Left as LOW: fullwidth, zero-width and Cyrillic spellings of the sentinel are not caught (nothing ships them); `OPENVAULT_API_KEY` and `DMS_OV_SERVICE_TOKEN` are guarded in the process environment only, which is where the packages read them, not in a `.env` file; the guard scans the whole `DATABASE_URL`, so a real password such as `ChangeMe123!` is refused (fail closed, named). Not PASS.
+
+## 2026-11-21 - TLS-HOST-VALIDATE (#387) fix 2: an all-numeric host must be a dotted IPv4 address
+
+- **Guard.** An Opus adversary found the guard took any RFC 1123 name, so `2130706433`, `999.999.999.999`, `1.2.3.4.5`, `0x7f.1` and `0.0.0.0` reached Caddy as site names while the docs say "dotted IPv4". A host whose last label is all digits now has to be four parts, 0-255, no leading zero, and not `0.0.0.0`; anything else exits 1 at the guard with a named reason. Run in the real `caddy:2-alpine` ash as well as sh, dash and bash.
+- **Known and accepted (LOW).** With `default_sni`, a client that sends no SNI (a scanner on the bare IP) now gets the configured host's certificate, so the host name is visible; before, the handshake failed. A wrong SNI is still refused. An upper-case host is lowercased in the site address but kept as typed in `default_sni`; handshakes with no SNI and with an upper-case SNI both worked live.
+
+## 2026-11-21 - TLS-HOST-VALIDATE (#387): DMS_TLS_HOST is checked before Caddy reads it
+
+- **Guard.** The `ui` entry command admits only RFC 1123 labels (letters, digits, hyphens, dots; 253 total, 63 per label), which includes a dotted IPv4 address, and exits 1 before Caddy starts with one fixed line naming `DMS_TLS_HOST` and the reason, never the value. No port, no IPv6, no raw IDN (use `xn--`). On main a value with a newline and braces added a second site and a `respond` directive to the rendered config.
+- **IPv4 served.** The guard admits an IPv4 host, but a client sends no SNI for an IP address and the handshake failed (`tlsv1 alert internal error`) on main and on the carried branch. The Caddyfile global block now has `default_sni {$DMS_TLS_HOST:localhost}`. Same variable, same guard, no new key.
+- **Proof.** `tests/test_tls_host_validate_387.py`; live in the real `caddy:2-alpine` with the shipped Caddyfile and `ui` command: DNS name, `localhost`, `127.0.0.1` and `10.1.2.3` answer 200 over a certificate that verifies; a second-site payload is refused at the guard. `scripts/compose_tls_smoke.sh` sections F1, F2 and three refusals; the full smoke needs the private `cortex_contract` wheel and was not run here. Not PASS.
+
+## 2026-12-02 - JUDGE-TOKENS-01: the judge names its output budget, so its verdict is not cut off (#647)
+
+- **Defect.** A2's live 15 on the VM at 770c81b5 (which has JUDGE-PARSE-01): F4 "Which 5 SKUs had the most stock written off, in kg?" and W1 "How many shipments are currently delayed?" still rendered "I could not run the answer check". JUDGE-PARSE-01's record in the VM's default `/tmp/dms-pipeline-failures.jsonl` names the shape: both `finish_reason: length`, 1,336 and 1,133 characters, six braces opened and five closed. The reply was cut at its token cap, so no parser could read it. The judge body named no `max_tokens`, so OpenVault reserved its default of 1024 output tokens, and a reasoning model on the `reason` role spends most of those before the reply.
+- **Fix.** `qualifier_ai.request_body` sends `max_tokens: 4096` (`JUDGE_MAX_TOKENS`). OpenVault still lowers it to its own ceiling, and billing is by tokens used. No new config key.
+- **Still fail closed.** A reply cut at the new budget is still `judge_unparseable` and serves nothing.
+- **Tests.** `tests/test_judge_tokens_01.py` posts `POST /v1/chat/ask` in the Ops demo Space with a provider that stops at the body's `max_tokens` (1024 when none is named) after hidden reasoning, and a 1,300-character honored verdict. With the budget, the count is served (rows and text). Without it, the live F4/W1 shape is reproduced: abstain, no rows, recorded as `finish_reason: length`.
+- **A claim until measured.** That 4096 covers the live judge's reasoning is a claim until the next live run on the merge commit shows F4 and W1 judged.
+
+## 2026-12-02 - K5-GRADER-01: K5 and the armed FDE runner grade with eval_pack's grader plus the envelope check
+
+- **Why.** The readiness audit (2026-12-02, section 5 item 3) found that the K5 accuracy kit graded with `fde_scenarios.judge_live`, which is weaker than FDE-EVAL-PACK-01's grader (#612): it is not tie-aware, has no `alt` readings, and does not check the rendered text. So an answer whose rows were right but whose text stated another figure counted as CORRECT.
+- **What.**
+  - `scripts/fde/eval_pack.py` adds `grade_envelope(q, env, gold)`. It checks, in order:
+    1. a demo fallback is WRONG;
+    2. any `assert_envelope_valid` (E1–E14) failure is WRONG, reason `envelope:E<n>`, so E4/E14 catch a figure the text invents;
+    3. a confident answer to a clarify/refuse question is WRONG;
+    4. an unconfident envelope is RECONFIRM or ABSTAIN;
+    5. a confident answer goes through `grade_rows`: tie-aware at `LIMIT n`, `alt` readings as `correct_alt`, cells to the cent.
+  - `kits/accuracy.py` (K5) grades with it and reports `correct_alt`.
+  - `foreign_armed.py` regrades every FDE ask with it and adds `by_company` (n, served, correct, wrong, ask-back, abstain) to `grade52.json`.
+- **Checked.** `assert_envelope_valid` passes on all 104 real envelopes from the 2026-12-02 armed curated-52 run at e0d9df22 (73 confident, 25 reconfirm, 6 abstain), so the new check adds no false WRONG on today's product.
+- **Tests (local, Windows).** `test_fde_inspect_accuracy_01.py` now builds its envelopes with the product's `build_answer_envelope` and adds 2 tests: an invented text figure is `envelope:E4`; a tie and an alt reading are not WRONG. `test_foreign_armed.py` adds the `by_company` test. With test_fde_eval_pack, test_fde_scenarios_01, test_fde_kit_01 and test_ablate: 102 passed. ruff is clean. No live run.
+
+## 2026-12-02 - ASKBACK-CARDS-01: every ask-back offers cards (F-TBD-81, #654)
+
+- **Gap.** Live on VM 770c81b5 (ask-back flags on): "which products are doing best" came back as a reconfirm whose text named two readings (sales value or quantity sold) with no card and no runnable suggestion; "show me the late ones" was a plain `insights_refused` refusal. A2's baseline (#638) has 14 such `unspecified` judge ask-backs, whose Yes only re-asks the asked words.
+- **Change.** `DMS_ASKBACK_CARDS=1` (digit 1 only, default off). After the reconfirm is built, an ask-back with no card gets one on the clarify card the client already renders. One model reply (OpenVault role `reason`, the reply so far as the hint) writes readings with their own SELECT; each is checked and probed read-only, and only one that ran is a card, with its row count and first rows. A pick runs that SQL and nothing else (E9: no card offers a figure it did not execute). When no reading runs: up to two rephrase cards (a pick asks that wording) and one-table cards (a pick asks the original question on that granted table only). The model unreachable still leaves the one-table cards when three or fewer tables are granted.
+- **Left alone.** PII, destructive and direct refusals, transport retries, OV busy, an access or clarify card already there, and a reconfirm whose Yes runs held SQL, answers Cortex, or names a question other than the asked one. Granting a table stays the access card (`DMS_GRANT_ASKBACK`). The envelope stays an abstain: no rows, no values, no SQL used; the replaced Yes token is spent.
+- **Tests.** `tests/test_askback_cards_01.py` through `POST /v1/chat/ask` and `/v1/chat/clarify/pick`, asserting text and rows with `assert_envelope_valid`: named readings become probed cards and a pick runs its SQL; no runnable reading gives rephrase and one-table cards whose picks re-ask; model down; flag off; a destructive ask; an ungranted reading; a judge echo replaced; a judge naming another question kept.
+
 ## 2026-12-02 - NON-ANSWER-JUDGE-01: the judge is handed the governed definition and the asked shape (#647, #638)
 
 - **Bug.** A2's armed run on dms 04a7dadc (dms#638) served two WRONG answers at L2_VALIDATED through `_submit_validated`. "Which suppliers have an audit overdue?" got a 1-year rule the model wrote, so 2 of 4 suppliers were served, while the governed `audit_overdue` measure is "> 90 days". "Top 3 SKUs by quantity sold" got SQL with no ORDER BY and no LIMIT 3, so 7 unsorted rows were served. The QUALIFIER_AI judge ran at that site but was handed neither fact: the catalog keeps measure expressions off the Cortex wire, and the shape check only runs in the extract loop.

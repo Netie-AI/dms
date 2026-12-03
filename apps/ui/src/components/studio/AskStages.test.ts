@@ -39,6 +39,42 @@ describe("AskStages", () => {
     expect(empty).toBe("");
   });
 
+  it("seeds Understanding your question with a breath while in flight and empty", () => {
+    const markup = renderToStaticMarkup(
+      createElement(AskStages, { stages: [], inFlight: true, onCancel: () => undefined }),
+    );
+    expect(markup).toContain('data-testid="ask-stages"');
+    expect(markup).toContain("Understanding your question");
+    expect(markup).toContain('data-testid="ask-breath"');
+    expect(markup).toContain('data-stage="understand" data-status="started"');
+    expect(markup).toContain("ask-stages-cancel");
+  });
+
+  it("names Create steps on the same ladder", () => {
+    const markup = renderToStaticMarkup(
+      createElement(AskStages, {
+        stages: [
+          { stage: "schema", t_ms: 400, status: "done" },
+          { stage: "generate", t_ms: 1200, status: "started" },
+        ],
+        heading: "Create progress",
+        testId: "create-stages",
+        inFlight: true,
+      }),
+    );
+    expect(markup).toContain('data-testid="create-stages"');
+    expect(markup).toContain("Create progress");
+    expect(markup).toContain("Reading the schema");
+    expect(markup).toContain("Generate");
+    expect(markup).toContain('data-testid="ask-breath"');
+    expect(stageLabel({ stage: "app", t_ms: 1, status: "started" })).toBe("Writing the app");
+    expect(stageLabel({ stage: "opening", t_ms: 1, status: "started" })).toBe("Opening");
+    expect(stageLabel({ stage: "open", t_ms: 1, status: "started" })).toBe("Opening");
+    expect(stageLabel({ stage: "cursor", t_ms: 1, status: "started" })).toBe(
+      "The Cursor agent is working",
+    );
+  });
+
   it("names the live floor steps and breathes on the open one", () => {
     const live: AskStageEvent[] = [
       { stage: "understand", t_ms: 20, status: "done" },

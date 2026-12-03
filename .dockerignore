@@ -1,8 +1,9 @@
 # BANK-04 (#271): keep secrets and the private checkout out of the docker build
-# context. The only image built from the repo root is apps/api/Dockerfile, which
-# COPYs pyproject.toml, README.md, alembic.ini, packages/, apps/api/, contract/,
-# alembic/ and deploy/wheelhouse/. None of those is listed here; a test keeps it
-# that way.
+# context. Two images build from this context: apps/api/Dockerfile and
+# apps/ui/Dockerfile. The API image COPYs pyproject.toml, README.md,
+# alembic.ini, packages/, apps/api/, contract/, alembic/ and
+# deploy/wheelhouse/. None of those is listed here; a test keeps it that way.
+# The Studio image runs npm ci itself, so env files and node_modules stay out.
 #
 # CI checks the private Cortex repo out to _cortex/ with a token; the wheel is
 # built from it into deploy/wheelhouse/ and nothing else of it is needed.
@@ -14,3 +15,7 @@ _cortex/
 **/.env
 deploy/compose/.env
 deploy/compose/tls/
+# .env.local and the rest. The exact .env lines above stay for the API test.
+.env*
+**/.env*
+**/node_modules

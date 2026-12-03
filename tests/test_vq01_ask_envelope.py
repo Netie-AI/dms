@@ -272,6 +272,11 @@ def test_exact_categoty_pack_miss_does_not_fall_through_to_query_skill(
     the phrase was the graded "show top 3 categoty sales", a pack phrase only
     because the ask path read the scoring fixture; now an in-code base metric.
     """
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+
+    # F-TBD-118: the pack rechecks the file its SQL would run on before submit.
+    # Named here, so the dead submit (not an unnamed file) is what refuses.
+    monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(ensure_demo_warehouse(None)))
     cortex = _StubCortex(
         _certified_response(
             _ORACLE_RANKS,

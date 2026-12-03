@@ -27,7 +27,7 @@ Use this order. Long material goes first and the question goes last, as the offi
 3. **The user's words last**, in `<question>`, unedited. Pass today's date and the user's language as context.
 4. **The output shape.** Prefer a tool call with `strict: true` or a structured output schema over "reply in a sql block". Say what to do when the model cannot answer: ask back with two to four concrete readings, or say which data is missing. Never ask it to guess.
 
-Keep the stable parts (system prompt, tool list, schema, ontology, examples) byte-identical between calls and put anything that changes per call after them, so prompt caching works. A timestamp, a request id or an unsorted JSON dump near the top silently defeats the cache.
+Keep the stable parts (system prompt, tool list, schema, ontology) byte-identical between calls and put anything that changes per call after them (question, date, attempts, retrieved examples), so prompt caching works. Mark the last stable block with `cache_control: {"type": "ephemeral"}`. Do not use top-level automatic caching: that breakpoint sits on the last block, which is the question. A timestamp, a request id or an unsorted JSON dump near the top silently defeats the cache. InsightsAskIn has no parts field, so the Insights floor still concatenates the prefix into `question` and sends the marked parts through `ov_chat.post_chat` (sell-profile and the direct floor).
 
 ## 3. Wording
 

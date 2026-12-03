@@ -90,6 +90,11 @@ const LAYER_COPY: Record<BadgeKind, { headline: string; detail: string }> = {
     detail:
       "The history came from a checked query. A forecasting model was backtested on it and beat the seasonal-naive baseline; the ranges show its 80% and 95% intervals. Treat the figures as estimates.",
   },
+  AI_SQL_RAN: {
+    headline: "The model wrote this SQL. It ran. It was not checked.",
+    detail:
+      "This is the plain path. The query ran on granted tables and the figures are in the rows. Cortex did not validate it, so read the rows before acting on it.",
+  },
   ABSTAIN: {
     headline: "No answer, on purpose.",
     detail:

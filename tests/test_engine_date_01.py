@@ -323,7 +323,10 @@ def test_ab_offline_counts_unchanged(
     # GOLD-LEAK-01: was (0, 23, 29, 0, 0) while seven graded ids served from the
     # scoring fixture's oracle SQL.
     assert quint(exact) == (0, 16, 36, 0, 0)
-    assert quint(gen) == (0, 26, 11, 15, 0)
+    # DEMO-JOIN-RULE-01: cq_low_stock_wh_a and ops_low_stock_wh_a were WRONG at
+    # L2_VALIDATED (2 rows for 1, a join duplicate); rule 16 on the demo Spaces
+    # abstains them. Was 0/26/11/15/0.
+    assert quint(gen) == (0, 26, 13, 13, 0)
     assert exact["invalid"] == 0
     assert gen["invalid"] == 0
     assert exact["n"] == 52

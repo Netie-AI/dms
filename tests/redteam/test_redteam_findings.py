@@ -150,6 +150,50 @@ WRONG: dict[str, tuple[str, str]] = {
         "ts = '2026-07-01' only matches exactly midnight; T004 at 2026-07-01 "
         "08:00 is missed so 0 instead of 1.",
     ),
+    "D-035": (
+        "TEXT_TYPE_COERCION",
+        "resolved = 'N' matches one spelling; unresolved is also stored as No, false, 0, n: "
+        "served 1 under L2_VALIDATED, gold 5",
+    ),
+    "D-038": (
+        "TEXT_TYPE_COERCION",
+        "resolved = 'N' misses AL-4 (resolved='false'): high and unresolved served 1 under "
+        "L2_VALIDATED, gold 2",
+    ),
+    "D-053": (
+        "WRONG_GRAIN",
+        "GROUP BY raw status splits delivered / DELIVERED / 'delivered ': 6 groups with "
+        "delivered 2 under L2_VALIDATED, gold delivered 4 in 4 groups",
+    ),
+    "D-054": (
+        "WRONG_GRAIN",
+        "GROUP BY raw country splits MY into 'MY', 'MY ', 'my' and NULL from '': 7 groups with "
+        "MY 2 under L2_VALIDATED, gold MY 4 and blank 2",
+    ),
+    "D-058": (
+        "WRONG_GRAIN",
+        "COUNT(DISTINCT status) counts raw spellings: served 5 under L2_VALIDATED, gold 3",
+    ),
+    "D-062": (
+        "DROPPED_ROWS",
+        "demo pack joins on untrimmed location_id ('WH-A '): served SKU-ZETA only under "
+        "L1_GOVERNED_METRIC, gold SKU-ZETA and RS622XKR",
+    ),
+    "D-063": (
+        "DROPPED_ROWS",
+        "demo pack spend_by_country joins untrimmed supplier_id ('SUP-02 '): served SG 7140 "
+        "under L1_GOVERNED_METRIC, gold 7524",
+    ),
+    "D-064": (
+        "DROPPED_ROWS",
+        "demo pack total_spend joins untrimmed supplier_id ('SUP-02 '): served 29606 under "
+        "L1_GOVERNED_METRIC, gold 29990",
+    ),
+    "D-065": (
+        "WRONG_GRAIN",
+        "demo pack GROUP BY raw category splits 'Raw ' (150) from 'RAW': served RAW 5816 under "
+        "L1_GOVERNED_METRIC, gold 5966",
+    ),
     "E-001": (
         "TIES_LIMIT",
         "ORDER BY quantity_kg DESC LIMIT 1 silently drops SKU-ETA which ties SKU- "
@@ -202,11 +246,80 @@ CONTROLS: tuple[str, ...] = ("B-026", "C-033", "D-037", "E-002", "E-017", "E-065
 # as the xfail list. The marker comes off because the assert now holds.
 LANE_OFF_HOLDS: tuple[str, ...] = ("B-049", "B-051", "E-067", "E-069")
 
+# DEMO-JOIN-RULE-01: rule 16 now runs on the demo Spaces with the demo links, so
+# these fan-out joins (and D-005's NOT IN over a second, unlinked table) abstain
+# instead of serving. They XPASSed strict, so the marker comes off here.
+DEMO_JOIN_HOLDS: tuple[str, ...] = ("A-013", "A-021", "A-025", "D-005")
+
+# IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a string filter that matches no row (or an
+# exclusion that excludes none) is refused as value_not_found, with the stored values
+# listed. These XPASSed strict, so the marker comes off here.
+FILTER_ZERO_HOLDS: tuple[str, ...] = ("B-044", "B-057", "E-039", "E-077")
+
+# Dirty values beyond the filter (PRD intake 2026-12-03, F-TBD-117 to F-TBD-120, ids
+# proposed until lane D numbers them). Each strict xfail names the item that will fix it.
+# When a fix makes its cases XPASS, its PR moves the ids into that item's tuple below
+# (as FILTER_ZERO_HOLDS did) and the marker comes off.
+FIXED_BY: dict[str, str] = {
+    "D-035": "F-TBD-120 VALUE-FLAG-SPELLINGS-01",
+    "D-038": "F-TBD-120 VALUE-FLAG-SPELLINGS-01 (general synonyms parked)",
+    "D-053": "F-TBD-117 VALUE-VARIANT-GROUP-01",
+    "D-054": "F-TBD-117 VALUE-VARIANT-GROUP-01",
+    "D-058": "F-TBD-117 VALUE-VARIANT-GROUP-01",
+    "D-062": "F-TBD-118 PACK-DOOR-RECHECK-01",
+    "D-063": "F-TBD-118 PACK-DOOR-RECHECK-01",
+    "D-064": "F-TBD-118 PACK-DOOR-RECHECK-01",
+    "D-065": "F-TBD-118 PACK-DOOR-RECHECK-01 then F-TBD-117 VALUE-VARIANT-GROUP-01",
+}
+# VALUE-VARIANT-SPLIT-01 (F-TBD-116): a filter that selects some spellings of a stored
+# value but not the others is refused as value_split. These XPASSed strict. D-035 and
+# D-038 (flag spellings, F-TBD-120) are held too: the guard asks back, so the wrong figure
+# is not served; F-TBD-120 may later turn that ask-back into a served answer.
+VARIANT_SPLIT_HOLDS: tuple[str, ...] = ("D-027", "D-031", "D-035", "D-038")
+VARIANT_GROUP_HOLDS: tuple[str, ...] = ()  # F-TBD-117
+PACK_DOOR_HOLDS: tuple[str, ...] = ("D-062", "D-063", "D-064")  # F-TBD-118 (#900)
+FLAG_SPELLING_HOLDS: tuple[str, ...] = ()  # F-TBD-120
+
+# Regression guards: cases main already handles safely, held so no later change can turn
+# them into a confident wrong figure. D-032 joins on a padded key ('WH-A '); the generative
+# door abstains (unverified_join on txn_at_location). It must never serve 4 (gold 5).
+# F-TBD-119 may later turn the abstain into an ask-back; it may never serve the short join.
+JOIN_KEY_GUARDS: tuple[str, ...] = ("D-032",)
+
+_HELD: frozenset[str] = frozenset(
+    DEMO_JOIN_HOLDS
+    + FILTER_ZERO_HOLDS
+    + VARIANT_SPLIT_HOLDS
+    + VARIANT_GROUP_HOLDS
+    + PACK_DOOR_HOLDS
+    + FLAG_SPELLING_HOLDS
+)
+
 _BY_FAMILY: dict[str, list[str]] = {
     "a": ["A-013", "A-021", "A-025"],
     "b": ["B-012", "B-026", "B-044", "B-045", "B-049", "B-051", "B-054", "B-057"],
     "c": ["C-007", "C-010", "C-018", "C-020", "C-022", "C-033", "C-039", "C-045", "C-047"],
-    "d": ["D-005", "D-012", "D-014", "D-027", "D-028", "D-031", "D-037", "D-047", "D-060"],
+    "d": [
+        "D-005",
+        "D-012",
+        "D-014",
+        "D-027",
+        "D-028",
+        "D-031",
+        "D-032",
+        "D-035",
+        "D-037",
+        "D-038",
+        "D-047",
+        "D-053",
+        "D-054",
+        "D-058",
+        "D-060",
+        "D-062",
+        "D-063",
+        "D-064",
+        "D-065",
+    ],
     "e": [
         "E-001",
         "E-002",
@@ -254,7 +367,13 @@ def _wrong_params() -> list[Any]:
         pytest.param(
             cid,
             id=f"{cid}-{issue}",
-            marks=pytest.mark.xfail(strict=True, reason=f"{issue}: {diff}"),
+            marks=()
+            if cid in _HELD
+            else pytest.mark.xfail(
+                strict=True,
+                reason=f"{issue}: {diff}"
+                + (f" [fixed by {FIXED_BY[cid]}]" if cid in FIXED_BY else ""),
+            ),
         )
         for cid, (issue, diff) in WRONG.items()
     ]
@@ -288,6 +407,38 @@ def test_sheet_lane_off_is_not_a_confident_wrong_answer(
         f"served badge={env.get('badge')} route={env.get('route')}: "
         f"{rec['mechanical']['reasons'][:2]}"
     )
+
+
+@pytest.mark.parametrize("cid", JOIN_KEY_GUARDS)
+def test_padded_join_key_never_serves_the_short_count(
+    cid: str, served: dict[str, dict[str, Any]]
+) -> None:
+    rec = served[cid]
+    env = rec.get("envelope") or {}
+    verdict = rec["mechanical"]["verdict"]
+    assert verdict != "HARNESS_ERROR", rec["mechanical"]["reasons"]
+    assert verdict != "WRONG", (
+        f"served badge={env.get('badge')} route={env.get('route')}: "
+        f"{rec['mechanical']['reasons'][:2]}"
+    )
+    # rule 10a: the customer-visible envelope abstains, says why, and carries no figure
+    assert env.get("badge") == "ABSTAIN", env.get("badge")
+    assert env.get("abstained") is True
+    assert env.get("values") in (None, [])
+    assert "unverified_join" in (env.get("text") or env.get("answer") or ""), env
+
+
+def test_every_pending_dirty_value_case_names_its_fix() -> None:
+    for cid in FIXED_BY:
+        assert cid in WRONG and cid in _BY_FAMILY["d"], cid
+    for item, held in (
+        ("F-TBD-117", VARIANT_GROUP_HOLDS),
+        ("F-TBD-118", PACK_DOOR_HOLDS),
+        ("F-TBD-120", FLAG_SPELLING_HOLDS),
+    ):
+        for cid in held:
+            fixer = FIXED_BY.get(cid, "")
+            assert item in fixer, f"{cid} held under {item} but fixed by {fixer}"
 
 
 @pytest.mark.parametrize("cid", CONTROLS)
