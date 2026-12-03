@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - fde_land.py sends the bearer on the SQL connect (FDE-LAND-BEARER-01, #948)
+
+- **What.** `scripts/verify/fde_land.py` sent no `Authorization` on `POST /v1/studio/sources/sql`, so on the host install (`DMS_CONNECT_AUTH=1`, no SSO) the landing stopped at step 1 with 401. It now sends `FDE_DMS_BEARER` there too, and a `connect_auth_required` stop names what to set. Without the bearer the request is unchanged.
+- **Tests.** `tests/test_fde_land_01.py`: with the switch on, no bearer stops at connect named and runs nothing else; the bearer lands and every answer equals the source; a wrong bearer is refused and never echoed. The first two are red on main.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.

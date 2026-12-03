@@ -6,7 +6,7 @@ Start with [README.md](README.md): what the engagement builds, the agent you ope
 
 Companion pieces:
 - `scripts/verify/fde_scenarios.py` and `tests/fde_scenarios/` (FDE-SCENARIOS-01): five practice companies on four engines. Rehearse here before touching a customer.
-- `scripts/verify/fde_land.py` (FDE-LAND-01, #506): walks connect, ontology and ask with receipts against one warehouse.
+- `scripts/verify/fde_land.py` (FDE-LAND-01, #506): walks connect, ontology and ask with receipts against one warehouse. On the host install (`DMS_CONNECT_AUTH=1` or `DMS_HARNESS_SEC=1`, no SSO) set `FDE_DMS_BEARER` to the DMS service bearer, or the connect stops 401 `connect_auth_required`.
 - `docs/NEXT_COMPANY_ONTOLOGY_SCALE.md`: what to copy from the demo and what not to.
 
 House rules that apply on every engagement:
