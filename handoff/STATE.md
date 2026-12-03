@@ -124,13 +124,13 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-03 11:00 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-03 12:03 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `01659a15` docs(fde): Monday 7 Dec ServerOne deploy-day checklist (#851)
+main: `73340231` feat(ask): DMS_PLAIN_PATH, off unless the value is 1 (#825)
 
-open PRs: 50 (cap 60)
+open PRs: 49 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
@@ -170,7 +170,6 @@ open PRs: 50 (cap 60)
 | #833 | y | `9ca2c934` | - | no checks | UX-CREATE-PREMIUM-01: Cursor v1 Create, live progress, premium Studio preview |
 | #827 | y | `e63a41b3` | - | 19 ok | feat(ui): first-run tour for Chat, Library, Trust, and Create |
 | #826 | y | `821c7043` | - | 26 ok | Publish dms-api and dms-ui images and pin Postgres 18 |
-| #825 | y | `c5586d98` | - | 15 ok, 3 running | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 |
 | #821 | y | `d80e4f81` | - | no checks | Held-out vault: OpenVault arms scored on gold the runtime cannot import |
 | #819 | y | `5a04ed77` | - | 15 ok | AUD-02/AUD-03: eval leak gate and result provenance |
 | #816 | y | `e80f491e` | - | 15 ok | feat(verify): judge loop answers ask-backs and grades rows |
@@ -180,8 +179,8 @@ open PRs: 50 (cap 60)
 | #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
 | #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #739 | n | `f0147733` | tier:fast | 19 ok | handoff: state refresh |
-| #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
+| #739 | n | `9e29b579` | tier:fast | 19 ok | handoff: state refresh |
+| #713 | y | `a6f18565` | tier:full | 14 ok, 4 running | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
 
