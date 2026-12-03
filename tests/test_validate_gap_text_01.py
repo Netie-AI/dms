@@ -106,9 +106,10 @@ def test_the_source_scan_finds_the_known_codes() -> None:
         assert code in found, code
 
 
+@pytest.mark.parametrize("prefix", ["validate:", "checker:"])
 @pytest.mark.parametrize("code", sorted(_check_codes()))
-def test_every_check_code_has_a_named_sentence(code: str) -> None:
-    for reason in (f"validate:{code}", f"validate:{code}:{_TAIL}"):
+def test_every_check_code_has_a_named_sentence(prefix: str, code: str) -> None:
+    for reason in (f"{prefix}{code}", f"{prefix}{code}:{_TAIL}"):
         text = customer_abstain_text(reason)
         assert text != _GENERIC, f"{reason} has no named sentence"
         assert "(gap: " in text, reason

@@ -90,10 +90,11 @@ _GRANT_UNREADABLE_TEXT = (
 _HEAD_ONLY_GAPS = frozenset({"no_declared_measure"})
 
 #: F-TBD-23 VALIDATE-GAP-TEXT-01: the SQL check's own codes. ``validate:<code>``,
-#: or the bare code ``sql_refusal_envelope`` shows, names the check that stopped
-#: the query. What follows the code (a table, a scanner code, an exception class)
-#: never reaches the sentence; it stays in the ticket and the assumptions.
-VALIDATE_PREFIX = "validate:"
+#: ``checker:<code>`` (the C-loop-B label for the same check), or the bare code
+#: ``sql_refusal_envelope`` shows, names the check that stopped the query. What
+#: follows the code (a table, a scanner code, an exception class) never reaches
+#: the sentence; it stays in the ticket and the assumptions.
+CHECK_PREFIXES = ("validate:", "checker:")
 _GRANT_GAP = (
     "it reads data this Space has not been granted",
     "Ask a Space admin to grant that data in Studio, then ask again.",
@@ -119,8 +120,9 @@ _CHECK_TEXT: dict[str, tuple[str, str]] = {
 
 def _check_gap_text(gap: str) -> str | None:
     """Named sentence for a SQL-check refusal, or None when ``gap`` is not one."""
-    prefixed = gap.startswith(VALIDATE_PREFIX)
-    code = gap[len(VALIDATE_PREFIX) :].strip() if prefixed else gap
+    prefix = next((p for p in CHECK_PREFIXES if gap.startswith(p)), "")
+    prefixed = bool(prefix)
+    code = gap[len(prefix) :].strip()
     key = code if code in _CHECK_TEXT else code.split(":", 1)[0].strip()
     if key not in _CHECK_TEXT or (not prefixed and key in GAP_REASONS):
         return None
