@@ -321,6 +321,8 @@ from dms_executor.stated_values import (
     normalise_filter_values,
     reset_ask_values,
 )
+from dms_executor.tag_check import TagCheck
+from dms_executor.tag_check import refusal_text as tag_refusal_text
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
 from dms_executor.verified_queries import (
@@ -2337,6 +2339,16 @@ class Executor:
         except Exception:  # noqa: BLE001 - doubt binds nothing
             return None
 
+    def non_personal_tag_check(self, table: str, column: str) -> Any:
+        """ONTO-CONFIRM-UX-01: may a steward tag ``table.column`` ``non_personal``?
+
+        Reads the file an ask reads (``_ask_lake``), so the sample is the one the
+        F-TBD-124 listing would read. Returns a ``tag_check.TagCheck``; doubt refuses.
+        """
+        from dms_executor.tag_check import check_non_personal_tag
+
+        return check_non_personal_tag(self._ask_lake(), table, column)
+
     def _demo_turn_ontology(self, space_id: str | None) -> Any:
         """The demo ontology a demo Space's ask compiles from, over the lake it probes.
 
@@ -3601,6 +3613,8 @@ __all__ = [
     "sync_bronze_to_serving",
     "tables_read_by_sql",
     "tables_read_checked_by_sql",
+    "TagCheck",
+    "tag_refusal_text",
     "demote_insight",
     "insight_proof_enabled",
     "prove_for_space",

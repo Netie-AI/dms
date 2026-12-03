@@ -1085,6 +1085,17 @@ _ONTOLOGY_REASONS = {
 }
 
 
+def tag_refusal_text(table: str, column: str, check: Any) -> str:
+    """ONTO-CONFIRM-UX-01: the refusal sentence for a ``non_personal`` tag.
+
+    Names the column and the PII kind found, never a value. No check is an
+    unread column.
+    """
+    if not isinstance(check, dms_executor.TagCheck):
+        check = dms_executor.TagCheck(ok=False, code="unreadable")
+    return dms_executor.tag_refusal_text(table, column, check)
+
+
 def read_live_ontology(section: str, *, space_id: str | None) -> dict[str, Any]:
     """The ontology page body for one Space.
 

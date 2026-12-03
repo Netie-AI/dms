@@ -37,6 +37,12 @@ import psycopg
 from dms_core.control_plane.session import set_tenant_context
 
 KINDS = ("object", "link", "measure", "grain", "pii")
+#: ONTO-CONFIRM-UX-01: a steward's ``non_personal`` tag on one ``table.column``. It is
+#: not a proposal kind: no compile, import or model draft can carry one (``KINDS``
+#: filters them). Only ``store_tag`` writes it, approved, after the tag-time PII check
+#: (amendment 2026-12-03g), so no approve door can serve an unchecked tag.
+TAG_KIND = "non_personal"
+STORED_KINDS = (*KINDS, TAG_KIND)
 STATUSES = ("proposed", "approved", "revoked")
 SCOPE_FLAG = "DMS_ONTO_SPACE_SCOPE"
 #: FEAT-SEMANTIC-IMPORT-01. A file import uses ``import:<format>`` and the
@@ -475,6 +481,61 @@ def proposal_provenance(body: Mapping[str, Any], *, version: bool) -> dict[str, 
     return out
 
 
+TAG_SOURCE = "steward:tag"
+
+
+def tag_payload(table: str, column: str, *, source: str, field: str) -> dict[str, str]:
+    """The stored ``non_personal`` entry: what ``schema_context._ontology_tags`` reads.
+
+    ``name`` is ``table.column``, so a second tag on the same column has the same
+    identity. ``source`` and ``field`` are the steward's evidence (both non-empty).
+    """
+    table = str(table or "").strip()
+    column = str(column or "").strip()
+    source = str(source or "").strip()
+    field = str(field or "").strip()
+    if not (table and column and source and field):
+        raise ValueError("a non_personal tag needs a table, column, source and field")
+    return {
+        "name": f"{table}.{column}",
+        "table": table,
+        "column": column,
+        "source": source,
+        "field": field,
+    }
+
+
+def _tag_rows(
+    payload: Mapping[str, Any], *, actor: str, space_id: str | None, tenant_id: str, ts: str
+) -> tuple[VersionRow, ItemRow]:
+    """One version holding one approved ``non_personal`` item, written by a steward."""
+    ref = str(uuid4())
+    version = VersionRow(
+        id=str(uuid4()),
+        tenant_id=tenant_id,
+        space_id=space_id,
+        source=TAG_SOURCE,
+        provenance={"served": False, "tag": TAG_KIND},
+        created_by=actor,
+        ts=ts,
+    )
+    item = ItemRow(
+        id=str(uuid4()),
+        tenant_id=tenant_id,
+        version_id=version.id,
+        kind=TAG_KIND,
+        payload=dict(payload),
+        status="approved",
+        source=TAG_SOURCE,
+        provenance=_approval_provenance(ref, actor),
+        created_by=actor,
+        approved_by=actor,
+        ts=ts,
+        approval_ref=ref,
+    )
+    return version, item
+
+
 def ensure_tenant_row(conn: psycopg.Connection, tenant_id: str) -> str:
     """Insert ``dms.tenants`` when this uuid is missing. Return the uuid.
 
@@ -573,6 +634,22 @@ class OntologyDataStore:
 
     def get_item(self, item_id: str) -> ItemRow | None:
         return self._items.get(item_id)
+
+    def store_tag(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        actor: str,
+        space_id: str | None = None,
+        tenant_id: str = "",
+    ) -> ItemRow:
+        """Write one approved ``non_personal`` tag. The caller ran the PII check."""
+        version, item = _tag_rows(
+            payload, actor=actor, space_id=space_id, tenant_id=tenant_id, ts=_now()
+        )
+        self._versions[version.id] = version
+        self._items[item.id] = item
+        return item
 
     def approve(self, item_id: str, *, actor: str) -> ItemRow | None:
         row = self._items.get(item_id)
@@ -793,6 +870,74 @@ class PostgresOntologyDataStore:
             },
             body,
         )
+
+    def store_tag(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        actor: str,
+        space_id: str | None = None,
+        tenant_id: str = "",
+    ) -> ItemRow:
+        """Write one approved ``non_personal`` tag. The caller ran the PII check."""
+        tenant = self._tenant(tenant_id)
+        created = _uuid_text(actor)
+        space = _uuid_text(space_id)
+        now = datetime.now(UTC)
+        version, item = _tag_rows(
+            payload, actor=actor, space_id=space, tenant_id=tenant, ts=_iso(now)
+        )
+        conn = self._connect()
+        try:
+            ensure_tenant_row(conn, tenant)
+            set_tenant_context(conn, tenant, role="steward")
+            conn.execute(
+                """
+                INSERT INTO dms.ontology_versions (
+                  id, tenant_id, space_id, source, provenance, created_by, ts
+                ) VALUES (%s, %s, %s, %s, %s::jsonb, %s, %s)
+                """,
+                (
+                    version.id,
+                    tenant,
+                    space,
+                    version.source,
+                    json.dumps(version.provenance),
+                    created,
+                    now,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO dms.ontology_items (
+                  id, tenant_id, version_id, kind, payload, status, source,
+                  provenance, created_by, approved_by, approval_ref, ts
+                ) VALUES (
+                  %s, %s, %s, %s, %s::jsonb, 'approved', %s,
+                  %s::jsonb, %s, %s, %s, %s
+                )
+                """,
+                (
+                    item.id,
+                    tenant,
+                    item.version_id,
+                    item.kind,
+                    json.dumps(item.payload),
+                    item.source,
+                    json.dumps(item.provenance),
+                    created,
+                    actor,
+                    item.approval_ref,
+                    now,
+                ),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+        return item
 
     def approve(self, item_id: str, *, actor: str) -> ItemRow | None:
         item = _uuid_text(item_id)
