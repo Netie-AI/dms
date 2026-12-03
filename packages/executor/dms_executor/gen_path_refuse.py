@@ -117,7 +117,9 @@ REASON_SENTENCES: dict[str, str] = {
     ),
     "envelope_demoted": "The result could not be certified, so no figure was given.",
     "execute_failed": "That reading could not be run, so no figure was given.",
-    "explain": "The database could not describe how this query would run, so no figure was given.",
+    "explain": (
+        "I cannot answer this: the database could not check the query. No figure was returned."
+    ),
     "explain_repair": (
         "The fixed query still did not fit the data, so no figure was given until you choose."
     ),
@@ -139,7 +141,9 @@ REASON_SENTENCES: dict[str, str] = {
     "held_sql_not_served": (
         "The confirmed query did not run through the governed path, so no figure was given."
     ),
-    "hostile_sql": "That is not a read of the data, so it was not run.",
+    "hostile_sql": (
+        "I cannot answer this: the safety check refused the query. No figure was returned."
+    ),
     "insights_ai_error": "The analysis service returned an error, so no figure was given.",
     "insights_bearer_insecure_transport": (
         "The analysis service refused an insecure connection, so no figure was given."
@@ -189,7 +193,10 @@ REASON_SENTENCES: dict[str, str] = {
     "missing_ontology": "No approved model is loaded for this Space, so no figure was given.",
     "missing_table": "The query names a table that is not in the data, so no figure was given.",
     "model_unreachable": "I could not reach the model just now; ask again in a minute",
-    "multi_statement": "More than one statement was produced, so no figure was given.",
+    "multi_statement": (
+        "I cannot answer this: the query held more than one statement, and I run "
+        "only one read-only query. No figure was returned."
+    ),
     "no_candidate": "Nothing checked was available to answer, so no figure was given.",
     "no_declared_measure": "That measure is not declared for this Space, so no figure was given.",
     "no_path": "No join connects that question to the data, so no figure was given.",
@@ -237,7 +244,10 @@ REASON_SENTENCES: dict[str, str] = {
         "The query could count the same value more than once, so no figure was given."
     ),
     "report_problem": "You reported a problem. It was logged for review.",
-    "reserved_param": "That question uses a reserved date setting, so no figure was given.",
+    "reserved_param": (
+        "I cannot answer this: the query sets a date parameter that only the system may set. "
+        "No figure was returned."
+    ),
     "retry": "A later try can answer this. Nothing was served just now.",
     "revoked_measure": "That measure was revoked, so no figure was given.",
     "row_cap": "The query returned more rows than the limit, so no figure was given.",
@@ -262,15 +272,23 @@ REASON_SENTENCES: dict[str, str] = {
     "sql_column_not_granted": (
         "This Space is not allowed to read that column, so no figure was given."
     ),
-    "sql_dialect_unknown": "The database dialect is unknown, so no figure was given.",
+    "sql_dialect_unknown": (
+        "I cannot answer this: the query is in a SQL dialect I cannot check. "
+        "No figure was returned."
+    ),
     "sql_not_analyzable": "The query could not be read, so no figure was given.",
     "sql_relation_not_granted": (
-        "This Space is not allowed to read that table, so no figure was given."
+        "I cannot answer this: the data it needs has not been granted to this Space. "
+        "Ask the steward who manages this Space to grant it in Studio, then ask again. "
+        "No figure was returned."
     ),
     "sql_relation_unresolved": (
-        "A table in the query could not be resolved, so no figure was given."
+        "I cannot answer this: I could not read which table the query uses, "
+        "so I did not run it. No figure was returned."
     ),
-    "statement_not_allowed": "That statement is not a read, so it was not run.",
+    "statement_not_allowed": (
+        "I cannot answer this: that statement is not a read-only query. No figure was returned."
+    ),
     "statement_timeout": "The query took longer than the time limit, so no figure was given.",
     "submit_failed": "The query could not be submitted, so no figure was given.",
     "syntax": "The query was not valid, so no figure was given.",
@@ -289,7 +307,15 @@ REASON_SENTENCES: dict[str, str] = {
     "undeclared_join": (
         "That join is not declared for this Space, so no figure was given until you confirm it."
     ),
-    "ungranted": "This Space is not allowed to use that table, so no figure was given.",
+    "ungranted": (
+        "I cannot answer this: the data it needs has not been granted to this Space. "
+        "Ask the steward who manages this Space to grant it in Studio, then ask again. "
+        "No figure was returned."
+    ),
+    "ungranted:unparsed": (
+        "I cannot answer this: I could not read which table the query uses, "
+        "so I did not run it. No figure was returned."
+    ),
     "ungranted_table": "That table is not shared with this Space, so no figure was given.",
     "ungrounded_measure": "That measure is not tied to this Space's data, so no figure was given.",
     "ungrounded_qualifier": (
@@ -320,7 +346,10 @@ REASON_SENTENCES: dict[str, str] = {
     ),
     "value_exists_pending": "Whether that value exists is still unchecked, so no figure was given.",
     "value_not_found": "That filter is not a stored value, so no figure was given.",
-    "warehouse_missing": "The data file for this Space is missing, so no figure was given.",
+    "warehouse_missing": (
+        "I cannot answer this: the data file for this Space is not available right now. "
+        "No figure was returned."
+    ),
     "wrong_grain": (
         "You said this answer was at the wrong level of detail. It was logged for review."
     ),
@@ -330,15 +359,61 @@ REASON_SENTENCES: dict[str, str] = {
 
 
 def reason_sentence(reason: str) -> str:
-    """Plain sentence for a reason code. Unknown codes do not raise."""
+    """Plain sentence for a reason code. Unknown codes do not raise.
+
+    SQL-check codes (``validate:`` / ``checker:``) read ``VALIDATE_SENTENCES``
+    when that map exists (VALIDATE-SENTENCE-01 / #958) so a grant miss never
+    has two wordings depending on ``DMS_EXPLAIN``.
+    """
     gap = str(reason or "").strip()
     if not gap:
         return REASON_SENTENCES["unspecified"]
+    named = _sql_check_sentence(gap)
+    if named:
+        return named
     found = REASON_SENTENCES.get(gap)
     if found:
         return found
-    head = gap.split(":", 1)[0].strip()
+    text = _strip_check_prefix(gap)
+    found = REASON_SENTENCES.get(text)
+    if found:
+        return found
+    head, _, detail = text.partition(":")
+    head = head.strip()
+    if head == "ungranted" and detail.strip().lower() == "unparsed":
+        return REASON_SENTENCES.get("ungranted:unparsed", _GENERIC_ABSTAIN)
     return REASON_SENTENCES.get(head, _GENERIC_ABSTAIN)
+
+
+def _strip_check_prefix(reason: str) -> str:
+    text = reason
+    lowered = text.lower()
+    while lowered.startswith(("validate:", "checker:")):
+        text = text.split(":", 1)[1].strip()
+        lowered = text.lower()
+    return text
+
+
+def _sql_check_sentence(reason: str) -> str | None:
+    """Prefer VALIDATE-SENTENCE-01 when that map is on the module."""
+    lookup = globals().get("validate_sentence")
+    if callable(lookup):
+        named = lookup(reason)
+        if named:
+            return named
+        named = lookup(reason, bare=True)
+        if named:
+            return named
+    validate = globals().get("VALIDATE_SENTENCES")
+    if not isinstance(validate, dict):
+        return None
+    text = _strip_check_prefix(reason)
+    head, _, detail = text.partition(":")
+    head = head.strip().lower()
+    if head == "ungranted" and detail.strip().lower() == "unparsed":
+        return validate.get("sql_relation_unresolved")
+    found = validate.get(text) or validate.get(head)
+    return found if isinstance(found, str) and found.strip() else None
 
 
 #: GRANT-READ-02 (dms#307): the Space's grant could not be read or was empty.

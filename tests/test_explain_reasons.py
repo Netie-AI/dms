@@ -6,6 +6,7 @@ text. Flag off keeps the generic fallthrough bytes.
 
 from __future__ import annotations
 
+from dms_executor import gen_path_refuse as gpr
 from dms_executor.gen_path_refuse import (
     _GENERIC_ABSTAIN,
     REASON_SENTENCES,
@@ -14,9 +15,30 @@ from dms_executor.gen_path_refuse import (
 )
 from test_ux_plain_01 import emitted_reason_codes
 
+_SQL_CHECK_CODES = (
+    "ungranted",
+    "sql_relation_not_granted",
+    "sql_relation_unresolved",
+    "hostile_sql",
+    "multi_statement",
+    "statement_not_allowed",
+    "sql_dialect_unknown",
+    "reserved_param",
+    "warehouse_missing",
+    "explain",
+)
+
+
+def _covered() -> set[str]:
+    covered = set(REASON_SENTENCES)
+    extra = getattr(gpr, "VALIDATE_SENTENCES", None)
+    if isinstance(extra, dict):
+        covered |= set(extra)
+    return covered
+
 
 def test_every_build_abstain_code_has_a_sentence() -> None:
-    missing = sorted(emitted_reason_codes() - set(REASON_SENTENCES))
+    missing = sorted(emitted_reason_codes() - _covered())
     assert not missing, missing
     for code, sentence in REASON_SENTENCES.items():
         assert sentence.strip(), code
@@ -49,3 +71,30 @@ def test_flag_on_replaces_generic_fallthrough(monkeypatch) -> None:
     # Named gaps keep the gap token so hard rule 10 still holds.
     named = customer_abstain_text("unknown_measure: no measure named 'profit'")
     assert "gap:" in named
+
+
+def test_sql_check_codes_are_one_map_and_apostrophe_free() -> None:
+    """VALIDATE-SENTENCE-01 (#958) owns SQL-check wording. Do not fork it."""
+    validate = getattr(gpr, "VALIDATE_SENTENCES", None)
+    for code in _SQL_CHECK_CODES:
+        text = reason_sentence(code)
+        assert text.strip(), code
+        assert "'" not in text and "\u2019" not in text, code
+        assert reason_sentence(f"validate:{code}") == text
+        assert reason_sentence(f"checker:{code}") == text
+        if isinstance(validate, dict) and code in validate:
+            assert text == validate[code], code
+            ours = REASON_SENTENCES.get(code)
+            assert ours in (None, validate[code]), code
+
+
+def test_grant_miss_names_the_steward_and_not_a_table() -> None:
+    for code in ("ungranted", "sql_relation_not_granted", "validate:ungranted"):
+        text = reason_sentence(code)
+        assert "has not been granted to this Space" in text, code
+        assert "steward" in text, code
+        assert "'" not in text, code
+    unread = reason_sentence("validate:ungranted:unparsed")
+    assert "has not been granted to this Space" not in unread
+    assert "could not read" in unread
+    assert "'" not in unread
