@@ -189,3 +189,69 @@ def test_a_replay_whose_check_cannot_finish_refuses_without_claiming_a_split(
     assert_envelope_valid(env)
     assert world.cortex.submits == before
     assert body["proof"]["code"] == "label_unchecked"
+
+
+# -- the label check reads the file the SQL runs on, never the DMS seed ------------------
+
+
+def _seed_and_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, named: bool, engine_edits: tuple[str, ...]
+) -> _World:
+    """Production shape: the Executor names no file of its own. ``DMS_WAREHOUSE_DB`` is
+    the DMS seed (clean); Cortex submits on the engine file, named by
+    ``CORTEX_WAREHOUSE_DB`` only when ``named``."""
+    seed = _seed_sales(tmp_path / "seed.duckdb")
+    engine = _seed_sales(tmp_path / "engine.duckdb")
+    for sql in engine_edits:
+        _update(engine, sql)
+    monkeypatch.setenv("DMS_WAREHOUSE_DB", str(seed))
+    if named:
+        monkeypatch.setenv("CORTEX_WAREHOUSE_DB", str(engine))
+    else:
+        monkeypatch.delenv("CORTEX_WAREHOUSE_DB", raising=False)
+    w = _build(monkeypatch, seed, approved_store=True, grants=_B_GRANTS)
+    w.cortex.warehouse = engine  # every submit runs on the engine file
+    w.client.app.state.ask_service._warehouse = None
+    return w
+
+
+def test_a_split_only_in_the_engine_file_is_refused_on_the_run(
+    flag_on: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _seed_and_engine(tmp_path, monkeypatch, named=True, engine_edits=(_SPLITS["upper"],))
+    body = w.run().json()
+    assert _label_insights(body) == [], [i["envelope"]["text"] for i in body["insights"]]
+    refused = [r for r in body["refused"] if _LABEL in r["candidate"]]
+    assert [r["code"] for r in refused] == ["label_split"]
+    assert refused[0]["text"] == ip.REFUSALS["label_split"]
+    assert _label_submits(w) == []
+
+
+def test_an_engine_file_dms_cannot_name_refuses_unchecked_not_the_seed(
+    flag_on: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _seed_and_engine(tmp_path, monkeypatch, named=False, engine_edits=())
+    body = w.run().json()
+    assert _label_insights(body) == []
+    refused = [r for r in body["refused"] if _LABEL in r["candidate"]]
+    assert [r["code"] for r in refused] == ["label_unchecked"]
+    assert refused[0]["text"] == ip.REFUSALS["label_unchecked"]
+    assert _label_submits(w) == []
+
+
+def test_a_replay_reads_the_engine_file_for_a_new_spelling(
+    flag_on: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    w = _seed_and_engine(tmp_path, monkeypatch, named=True, engine_edits=())
+    asset_id, pre, _ = _pin(w)
+    assert pre["envelope"]["text"] == _B_HEADLINE
+    _update(w.cortex.warehouse, _SPLITS["upper"])  # the engine file only; the seed is clean
+    before = list(w.cortex.submits)
+    body = w.replay(asset_id).json()
+    env = body["envelope"]
+    assert env["badge"] == "ABSTAIN" and env["abstained"] is True
+    assert env["text"] == ir.TEXTS["label_split"]
+    assert env["rows"] == [] and env["values"] == []
+    assert_envelope_valid(env)
+    assert w.cortex.submits == before
+    assert body["proof"]["code"] == "label_split"

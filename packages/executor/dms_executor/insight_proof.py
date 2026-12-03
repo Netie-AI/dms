@@ -1518,6 +1518,9 @@ class _Ctx:
     #: Readable under a row predicate other than TRUE (INS-PROOF-02). Refused as
     #: ``ungranted:row_policy``: the proof hash would describe filtered rows.
     policy: set[str] = field(default_factory=set)
+    #: F-TBD-117: the file the submitted SQL runs on (``executed_lake``), where the label
+    #: check reads. None: DMS cannot name it, and every label refuses ``label_unchecked``.
+    lake: Path | None = None
     refused: list[dict[str, Any]] = field(default_factory=list)
     skipped: list[dict[str, str]] = field(default_factory=list)
     built: list[tuple[float, ProvenInsight]] = field(default_factory=list)
@@ -1560,13 +1563,25 @@ def _refuse(
     return entry
 
 
-def label_split(sql: str, warehouse: Path) -> str | None:
-    """F-TBD-117, read on the lake before any submit: ``label_split`` when merging the
-    stored spellings of a label ``sql`` groups by changes its rows, ``label_unchecked``
-    when the check could not finish (no split is claimed), else None."""
+#: ``prove_insights(lake=...)`` default: the label check reads ``warehouse``.
+_WAREHOUSE = object()
+
+
+def _lake_or_none(lake: object) -> Path | None:
+    return Path(lake) if isinstance(lake, (str, Path)) else None
+
+
+def label_split(sql: str, lake: Path | None) -> str | None:
+    """F-TBD-117, read before any submit on ``lake``, the file the SQL runs on
+    (``warehouse_identity.executed_lake``), never the DMS seed: ``label_split`` when
+    merging the stored spellings of a label ``sql`` groups by changes its rows,
+    ``label_unchecked`` when the file is not named or not there, or the check could not
+    finish (no split is claimed), else None."""
     from dms_executor.value_variants import group_split_reason, split_unchecked
 
-    reason = group_split_reason(sql, warehouse)
+    if lake is None or not Path(lake).is_file():
+        return "label_unchecked"
+    reason = group_split_reason(sql, Path(lake))
     if reason is None:
         return None
     return "label_unchecked" if split_unchecked(reason) else "label_split"
@@ -1591,8 +1606,13 @@ def prove_insights(
     watermarks: Callable[..., Any] = bronze.lookup_ingest_watermarks,
     policy_tables: Collection[str] = (),
     want: str | None = None,
+    lake: Path | None | object = _WAREHOUSE,
 ) -> InsightRun:
     """Proven insights over the verified ontology, or the reason each was refused.
+
+    ``lake`` is the file ``submit`` runs on, where the F-TBD-117 label check reads. By
+    default it is ``warehouse`` (a caller whose submit runs on that file); a Space run
+    passes ``executed_lake``, which is None when the engine file is not named.
 
     ``policy_tables`` are readable only under a row predicate; a candidate that
     reads one is refused ``ungranted:row_policy`` before any submit.
@@ -1628,6 +1648,7 @@ def prove_insights(
         onto=loaded,
         source=source,
         policy={str(t) for t in policy_tables if str(t).strip()},
+        lake=Path(warehouse) if lake is _WAREHOUSE else _lake_or_none(lake),
     )
     if not loaded.measures:
         _refuse(ctx, "ontology", "no_approved_measure")
@@ -1774,7 +1795,7 @@ def _prove_candidate(
             if stmt is not None and _statement_gap(stmt, ctx.granted) is not None:
                 _refuse(ctx, candidate, "ungranted")
                 return "refused"
-        split = label_split(sql, ctx.warehouse)
+        split = label_split(sql, ctx.lake)
         if split is not None:
             _refuse(ctx, candidate, split)
             return "refused"
@@ -2210,6 +2231,8 @@ class SpaceAccess:
     granted: frozenset[str]
     policy: frozenset[str]
     submit: Callable[[str], Any]
+    #: The file ``submit`` runs on (``executed_lake``); None when DMS cannot name it.
+    lake: Path | None = None
 
 
 def space_access(executor: Any, *, space_id: str | None, session_id: str | None) -> SpaceAccess:
@@ -2226,8 +2249,11 @@ def space_access(executor: Any, *, space_id: str | None, session_id: str | None)
             sql, space_id=space_id, session_id=session_id, tables=None
         )
 
-    warehouse = getattr(executor, "_warehouse", None) or warehouse_path()
-    return SpaceAccess(Path(warehouse), granted, policy, submit)
+    from dms_executor.warehouse_identity import executed_lake
+
+    own = getattr(executor, "_warehouse", None)
+    warehouse = own or warehouse_path()
+    return SpaceAccess(Path(warehouse), granted, policy, submit, executed_lake(own))
 
 
 def space_run(
@@ -2251,6 +2277,7 @@ def space_run(
         watermarks=watermarks,
         policy_tables=access.policy,
         want=want,
+        lake=access.lake,
     )
 
 

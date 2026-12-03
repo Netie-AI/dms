@@ -1031,7 +1031,7 @@ def _execute(executor: Any, pin: Mapping[str, Any]) -> _Replayed:
             return _refused(pin, "ungranted")
     # F-TBD-117: a label that has since gained a spelling splits one value across
     # rows. Refused before any submit, never re-stamped L0 or L1.
-    split = ip.label_split(sql, wh)
+    split = ip.label_split(sql, access.lake)
     if split is not None:
         return _refused(pin, split)
     executed_trace.begin()
