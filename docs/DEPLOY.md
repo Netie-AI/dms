@@ -347,7 +347,7 @@ Only nginx may appear on a non-loopback address. `sshd` on `:22` will show too: 
 sudo -u netie /opt/netie/dms/.venv/bin/python scripts/verify/vm_prove.py --out /var/log/netie/vm_prove --estate-pack /srv/netie/estate10
 ```
 
-It runs the live 52, the ESTATE-10 pack and `scripts/verify/scale_smoke.py` at 1,000,000 rows, scans the listeners, and writes `vm_prove.json` with WRONG, correct, p50, p95 and cost. Exit 1 when WRONG is above 0, when a scale_smoke p95 is over 2x the recorded 47/112/379 ms (1/5/20 concurrent), or when anything but nginx listens off loopback. A measurement that could not run is a failure. Cost not stamped on an answer is reported as `cost_unknown`, never as 0. Reading the listeners of other users needs root; run it with `sudo` if `ss` shows no process names.
+It runs the live 52, the ESTATE-10 pack and `scripts/verify/scale_smoke.py` at 1,000,000 rows, scans the listeners, and writes `vm_prove.json` with WRONG, correct, p50, p95 and cost. Exit 1 when WRONG is above 0, when a scale_smoke p95 is over 2x the recorded 47/112/379 ms (1/5/20 concurrent), or when anything but nginx listens off loopback. A measurement that could not run is a failure. Cost not stamped on an answer is reported as `cost_unknown`, never as 0. Reading the listeners of other users needs root; run it with `sudo` if `ss` shows no process names. Until a live model call is allowed, add `--no-model --expect-sha <deployed 40-hex DMS commit>` (and drop `--estate-pack`): it runs only the health, `build.sha`, `dirty`, Postgres backend, connect-auth 401, scale_smoke and listener checks, makes no model call, and writes `vm_prove.no_model.json`, whose `ok` is never a full prove.
 
 ### Acceptance checklist (VM-PROVE-01, #635)
 

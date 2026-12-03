@@ -19,6 +19,15 @@ could not run is a failure, never a pass. Cost that is not stamped is reported a
 grade52 --armed needs CORTEX_BASE_URL, the armed key and sha settings it documents.
 Pure parts (thresholds, parsing, the report) are unit-tested in tests/test_vm_prove_01.py;
 the stack-facing parts have not been run (no clean VM yet).
+
+``--no-model`` (VM-PROVE-NOMODEL-01) runs only what needs no model call: DMS, Cortex
+and OpenVault health (``build.sha``, ``dirty``, Postgres backend), the anonymous
+connect probe that must answer 401 ``connect_auth_required``, scale_smoke and the
+listener scan. It writes ``vm_prove.no_model.json``, never ``vm_prove.json``, and its
+``ok`` covers those boxes only: the live 52 and ESTATE-10 are reported as not run.
+
+  sudo python scripts/verify/vm_prove.py --no-model --out /var/log/netie/vm_prove \
+      --expect-sha <40-hex DMS commit>
 """
 
 from __future__ import annotations
@@ -193,6 +202,102 @@ def check_listeners(
     return fails
 
 
+_SHA40 = re.compile(r"[0-9a-f]{40}")
+CONNECT_PROBE_PATH = "/v1/studio/sources/sql"
+# DEPLOY.md acceptance: a documentation host (RFC 5737), so a wrong answer opens nothing real.
+CONNECT_PROBE_BODY = {"kind": "postgresql", "host": "192.0.2.1", "database": "x", "user": "x"}
+
+
+def check_dms_health(status: int | None, body: Any, expect_sha: str | None = None) -> list[str]:
+    """DMS ``/health`` against the DEPLOY.md acceptance boxes. Empty list is a pass."""
+    if status is None:
+        return ["dms health: unreachable"]
+    if status != 200 or not isinstance(body, Mapping):
+        return [f"dms health: HTTP {status}"]
+    fails: list[str] = []
+    if body.get("status") != "ok":
+        fails.append(f"dms health: status {body.get('status')!r}, not 'ok'")
+    raw_build = body.get("build")
+    build: Mapping[str, Any] = raw_build if isinstance(raw_build, Mapping) else {}
+    sha = str(build.get("sha") or "")
+    if not _SHA40.fullmatch(sha):
+        fails.append("dms health: build.sha is not a 40-hex commit")
+    elif expect_sha and sha != expect_sha.strip().lower():
+        fails.append(f"dms health: build.sha {sha[:12]} is not the deployed {expect_sha[:12]}")
+    if build.get("dirty") is not False:
+        fails.append("dms health: build.dirty is not false")
+    if body.get("backend") != "postgres":
+        fails.append(f"dms health: backend {body.get('backend')!r}, not 'postgres'")
+    return fails
+
+
+def check_up(name: str, status: int | None) -> list[str]:
+    """A dependency health route answers 200."""
+    if status is None:
+        return [f"{name} health: unreachable"]
+    if status != 200:
+        return [f"{name} health: HTTP {status}"]
+    return []
+
+
+def check_connect_probe(status: int | None, body: Any) -> list[str]:
+    """Anonymous SQL connect must be 401 ``connect_auth_required`` (DMS_CONNECT_AUTH=1)."""
+    if status is None:
+        return ["connect-auth probe: DMS unreachable"]
+    detail = body.get("detail") if isinstance(body, Mapping) else None
+    code = detail.get("code") if isinstance(detail, Mapping) else None
+    if status == 401 and code == "connect_auth_required":
+        return []
+    shown = f"HTTP {status} {code or ''}".rstrip()
+    return [
+        f"connect-auth probe: {shown}, not 401 connect_auth_required: "
+        "an anonymous caller can make the server connect"
+    ]
+
+
+def build_no_model_report(
+    *,
+    checks: Mapping[str, Sequence[str]],
+    scale: Mapping[int, Mapping[str, float]] | None,
+    listeners: Sequence[Mapping[str, Any]] | None,
+    allowed_ports: Sequence[int] = (),
+    expect_sha: str | None = None,
+) -> dict[str, Any]:
+    """The no-model JSON. ``ok`` covers these boxes only; the model packs are not run."""
+    fails: list[str] = []
+    for found in checks.values():
+        fails.extend(found)
+    if scale is None:
+        fails.append("scale_smoke: not measured")
+    else:
+        fails.extend(check_scale(scale))
+    if listeners is None:
+        fails.append("port check: not measured")
+    else:
+        fails.extend(check_listeners(listeners, allowed_ports))
+    return {
+        "schema": SCHEMA,
+        "mode": "no_model",
+        "expected_dms_sha": expect_sha,
+        "ok": not fails,
+        "ok_covers": "no-model boxes only; this is not a full VM prove",
+        "failures": fails,
+        "checks": {name: list(found) for name, found in checks.items()},
+        "live52": "not run (--no-model)",
+        "estate10": "not run (--no-model)",
+        "scale_smoke": {
+            "rows": SCALE_ROWS,
+            "baseline_p95_ms": {str(k): v for k, v in BASELINE_P95_MS.items()},
+            "factor": SCALE_FACTOR,
+            "measured": {str(k): dict(v) for k, v in (scale or {}).items()},
+        },
+        "ports": {
+            "allowed_extra_ports": list(allowed_ports),
+            "listeners": [dict(x) for x in (listeners or [])],
+        },
+    }
+
+
 def build_report(
     *,
     live52: Mapping[str, Any] | None,
@@ -309,6 +414,46 @@ def scan_listeners() -> list[dict[str, Any]] | None:
     return parse_ss(proc.stdout)
 
 
+def http_json(
+    url: str, *, body: Mapping[str, Any] | None = None, timeout: float = 5.0
+) -> tuple[int | None, Any]:
+    """(status, parsed JSON or None). Status None when nothing answered. No auth header."""
+    import urllib.error
+    import urllib.request
+
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as res:  # noqa: S310 (loopback URLs)
+            status, raw = res.status, res.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read()
+    except (urllib.error.URLError, OSError, ValueError):
+        return None, None
+    try:
+        return status, json.loads(raw.decode("utf-8") or "null")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return status, None
+
+
+def run_no_model_checks(
+    dms_url: str, cortex_url: str, openvault_url: str, expect_sha: str | None
+) -> dict[str, list[str]]:
+    """Every check here is a GET or the refused connect: no model call, no ask."""
+    dms = dms_url.rstrip("/")
+    status, body = http_json(f"{dms}/health")
+    checks = {"dms_health": check_dms_health(status, body, expect_sha)}
+    checks["cortex_health"] = check_up("cortex", http_json(f"{cortex_url.rstrip('/')}/health")[0])
+    checks["openvault_health"] = check_up(
+        "openvault", http_json(f"{openvault_url.rstrip('/')}/api/healthz")[0]
+    )
+    status, body = http_json(f"{dms}{CONNECT_PROBE_PATH}", body=CONNECT_PROBE_BODY)
+    checks["connect_auth"] = check_connect_probe(status, body)
+    return checks
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -317,8 +462,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--estate-pack",
         type=Path,
-        required=True,
-        help="the ESTATE-10 pack dir (questions.yaml + oracles.yaml), outside this tree",
+        default=None,
+        help="the ESTATE-10 pack dir (questions.yaml + oracles.yaml), outside this tree; "
+        "required unless --no-model",
+    )
+    parser.add_argument(
+        "--no-model",
+        action="store_true",
+        help="run only checks that make no model call (health, connect-auth 401, "
+        "scale_smoke, listeners); the live 52 and ESTATE-10 are not run",
+    )
+    parser.add_argument("--dms-url", default="http://127.0.0.1:8090")
+    parser.add_argument("--cortex-url", default="http://127.0.0.1:8010")
+    parser.add_argument("--openvault-url", default="http://127.0.0.1:5000")
+    parser.add_argument(
+        "--expect-sha", default=None, help="the 40-hex DMS commit deployed (tenant sheet)"
     )
     parser.add_argument(
         "--allow-port",
@@ -328,7 +486,29 @@ def main(argv: list[str] | None = None) -> int:
         help="a TCP port allowed off loopback besides nginx (recorded in the report)",
     )
     args = parser.parse_args(argv)
+    if args.no_model and not _SHA40.fullmatch((args.expect_sha or "").strip().lower()):
+        # The acceptance box is "build.sha is the commit you deployed", not "any commit".
+        parser.error("--no-model needs --expect-sha, the 40-hex DMS commit deployed")
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.no_model:
+        report = build_no_model_report(
+            expect_sha=args.expect_sha.strip().lower(),
+            checks=run_no_model_checks(
+                args.dms_url, args.cortex_url, args.openvault_url, args.expect_sha
+            ),
+            scale=run_scale(SCALE_ROWS),
+            listeners=scan_listeners(),
+            allowed_ports=args.allow_port,
+        )
+        dest = args.out / "vm_prove.no_model.json"
+        dest.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        verdict = "OK (no-model boxes only)" if report["ok"] else "FAILED"
+        print(f"vm_prove --no-model {verdict}: {dest}")
+        for line in report["failures"]:
+            print(f"  - {line}", file=sys.stderr)
+        return 0 if report["ok"] else 1
+    if args.estate_pack is None:
+        parser.error("--estate-pack is required unless --no-model")
     errors: list[str] = []
     if not args.estate_pack.is_dir():
         errors.append(f"estate10: pack dir {args.estate_pack} not found")

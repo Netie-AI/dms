@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - vm_prove --no-model for an install with no model GO (VM-PROVE-NOMODEL-01, #944)
+
+- **What.** `scripts/verify/vm_prove.py --no-model` runs only the checks that make no model call: DMS, Cortex and OpenVault health (`build.sha` against `--expect-sha`, `dirty`, Postgres backend), the anonymous connect probe that must be 401 `connect_auth_required`, scale_smoke and the listener scan. It writes `vm_prove.no_model.json`, reports the live 52 and ESTATE-10 as not run, and its `ok` is never a full prove. Without the flag the script is unchanged.
+- **Tests.** `tests/test_vm_prove_nomodel_01.py` over real HTTP against a loopback stand-in: each box fails by name, unreachable is a failure, the probe is anonymous to the documentation host, and no model pack runs.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
