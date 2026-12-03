@@ -70,6 +70,8 @@ GAP_REASONS = frozenset(
         # VALUE-VARIANT-SPLIT-01 (F-TBD-116): a filter that selects some spellings of a
         # stored value but not the others.
         "value_split",
+        # PARSE-COVERAGE-01 (dms#947): an aggregate over a TRY_CAST that parsed no row.
+        "no_parseable_value",
     }
 )
 
@@ -104,7 +106,7 @@ def customer_abstain_text(reason: str) -> str:
     if gap.startswith("currency_mismatch:"):
         body = gap.split(":", 1)[1].strip()
         return body if body else _GENERIC_ABSTAIN
-    for named in ("value_not_found", "value_split"):
+    for named in ("value_not_found", "value_split", "no_parseable_value"):
         if gap.startswith(f"{named}:"):
             # F-TBD-110 / F-TBD-116: the sentence names the column and its stored values.
             body = gap.split(":", 1)[1].strip()

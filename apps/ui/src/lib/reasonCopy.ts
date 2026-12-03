@@ -91,6 +91,8 @@ export const REASON_COPY: Record<string, string> = {
   multi_statement: "More than one statement was produced, so no figure was given.",
   no_candidate: "Nothing checked was available to answer, so no figure was given.",
   no_declared_measure: "That measure is not declared for this Space, so no figure was given.",
+  no_parseable_value:
+    "None of the selected values could be read as a number, so no figure was given.",
   no_path: "No join connects that question to the data, so no figure was given.",
   no_plan: "No plan was produced for that question, so no figure was given.",
   no_space: "No Space was selected, so no figure was given.",
