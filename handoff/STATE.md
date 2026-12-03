@@ -124,19 +124,17 @@ Claude Code takes the top NEXT item of a lane only when it is concrete, or after
 ## Machine block
 
 <!-- MACHINE:BEGIN -->
-Generated 2026-12-03 08:07 SGT by scripts/handoff/update_state.py. Do not hand-edit.
+Generated 2026-12-03 09:00 SGT by scripts/handoff/update_state.py. Do not hand-edit.
 
 ### Netie-AI/dms
 
-main: `e3ed413c` fix(executor): the contract door rechecks the file Cortex ran on, and fails closed (F-TBD-121a) (#90
+main: `3f29ff85` docs(changelog): batch entries for 33 PRs merged 2026-12-02 and 2026-12-03 (#802 to #907) (#909)
 
-open PRs: 53 (cap 60)
+open PRs: 51 (cap 60)
 
 | PR | draft | head | tier | CI on head | title |
 |---|---|---|---|---|---|
-| #908 | n | `8acacdd8` | - | 14 ok, 4 running | fix(executor): a filter literal in another spelling of one stored value is read  |
-| #907 | y | `3aa36891` | - | 14 ok, 4 running | fix(deploy): the engine-lake preflight checks Cortex's file and the flag (F-TBD- |
-| #898 | y | `63cc15db` | - | 19 ok | docs(parking): F-TBD-119 JOIN-KEY-VARIANT-01 and general value synonyms |
+| #910 | n | `c7874603` | - | 9 ok, 9 running | fix(executor): a served pick, Yes or held run states its figure (F-TBD-125) |
 | #890 | y | `0c7eb99c` | - | 19 ok | feat(executor): the floor measures a join's keys on a Space with no declared lin |
 | #889 | n | `424aae62` | - | 19 ok | Add the AI work-replication proposal and research notes |
 | #888 | y | `7b4815ee` | - | 19 ok | feat(ui): Studio live explain steps and How I got here (EXPL-09) |
@@ -173,7 +171,7 @@ open PRs: 53 (cap 60)
 | #833 | y | `9ca2c934` | - | no checks | UX-CREATE-PREMIUM-01: Cursor v1 Create, live progress, premium Studio preview |
 | #827 | y | `e63a41b3` | - | 19 ok | feat(ui): first-run tour for Chat, Library, Trust, and Create |
 | #826 | y | `821c7043` | - | 26 ok | Publish dms-api and dms-ui images and pin Postgres 18 |
-| #825 | y | `36606c1b` | - | 13 ok, 1 FAIL, 4 running | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 |
+| #825 | y | `4d5a2cf5` | - | 15 ok, 1 FAIL, 2 running | feat(ask): DMS_PLAIN_PATH, off unless the value is 1 |
 | #821 | y | `d80e4f81` | - | no checks | Held-out vault: OpenVault arms scored on gold the runtime cannot import |
 | #819 | y | `5a04ed77` | - | 15 ok | AUD-02/AUD-03: eval leak gate and result provenance |
 | #816 | y | `e80f491e` | - | 15 ok | feat(verify): judge loop answers ask-backs and grades rows |
@@ -183,7 +181,7 @@ open PRs: 53 (cap 60)
 | #808 | y | `4c598b35` | - | no checks | SCALE-11: guard ensure_demo_warehouse against unmarked operator DuckDB files |
 | #806 | y | `f473b871` | - | 15 ok | docs(fde): two-week deployment playbook, must-fix list, access letter, sensor gu |
 | #805 | y | `fe7f7e35` | - | 15 ok | docs(handoff): north star, Grok/Claude contract, auto-dispatch design (HANDOFF-C |
-| #739 | n | `a322de31` | tier:fast | 19 ok | handoff: state refresh |
+| #739 | n | `b8dd9970` | tier:fast | 19 ok | handoff: state refresh |
 | #713 | y | `f012d30c` | tier:full | 14 ok | FORECAST-TOOL-01: a backtested forecast from governed history, or it says naive  |
 | #672 | y | `dc00a0ba` | - | 14 ok | SCIM-01: SCIM 2.0 user and group provisioning behind DMS_SCIM |
 | #601 | y | `f84b3ec0` | - | 14 ok | UX-SIGNIN-01: in-app sign-in behind DMS_APP_LOGIN (default off) |
