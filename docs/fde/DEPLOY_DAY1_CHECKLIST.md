@@ -350,6 +350,11 @@ a model.
 
 Tick only what you measured. Source: `docs/DEPLOY.md:352-366`. VM-PROVE-01
 is not yet proven on a clean VM (`docs/DEPLOY.md:366`).
+With no founder GO for a live model call, the record for the no-model boxes
+below is `sudo -u netie /opt/netie/dms/.venv/bin/python
+scripts/verify/vm_prove.py --no-model --out /var/log/netie/vm_prove
+--expect-sha <deployed DMS sha>` (VM-PROVE-NOMODEL-01). Attach
+`vm_prove.no_model.json`; it is not a full prove.
 
 - [ ] `/health` green on DMS `:8090`, Cortex `:8010`, OpenVault
       `/api/healthz` `:5000` (`docs/DEPLOY.md:356`).
