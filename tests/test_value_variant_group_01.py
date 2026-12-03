@@ -16,6 +16,7 @@ rows, values and ``sql_used``. No live model: the model SQL is planted.
 
 from __future__ import annotations
 
+import json
 import random
 import re
 from collections import Counter
@@ -214,6 +215,9 @@ def test_g10_a_personal_column_names_no_value(
     text = _not_served(asked.env)
     assert "shipments.manager_name" in text, text
     assert "mei ling" not in text.lower() and "Ops Lead" not in text, text
+    # Nowhere in the envelope, not only the text (as F-TBD-116's V9 checks).
+    whole = json.dumps(asked.env, default=str).lower()
+    assert "mei ling" not in whole and "ops lead" not in whole
     assert not asked.env.get("clarify"), asked.env.get("clarify")
 
 
@@ -268,6 +272,8 @@ _KEY_TABLE = [
     "a-_-b",
     "",
     "   ",
+    "İstanbul",
+    "İ",
 ]
 
 
@@ -326,3 +332,74 @@ def test_a_plain_count_does_not_open_the_lake(
     monkeypatch.setattr(vv, "connect_serving", _no_open)
     assert vv.group_split_reason("SELECT COUNT(*) AS n FROM shipments", db) is None
     assert vv.group_split_reason("SELECT COUNT(status) AS n FROM shipments", db) is None
+
+
+# -- Grok on #912: shapes past one level of wrapper, and shapes with no GROUP BY ------------
+
+_SHAPES = {
+    "computed-derived": (
+        "SELECT st, COUNT(*) AS n FROM (SELECT UPPER(carrier) AS st FROM shipments) t GROUP BY st",
+        _GROUP_Q,
+    ),
+    "coalesce-derived": (
+        "SELECT st, COUNT(*) AS n FROM (SELECT COALESCE(TRIM(carrier), 'none') AS st "
+        "FROM shipments) t GROUP BY st",
+        _GROUP_Q,
+    ),
+    "case-substring-derived": (
+        "SELECT st, COUNT(*) AS n FROM (SELECT CASE WHEN carrier IS NULL THEN 'x' "
+        "ELSE substring(carrier, 1, 6) END AS st FROM shipments) t GROUP BY st",
+        _GROUP_Q,
+    ),
+    "select-distinct": ("SELECT DISTINCT status FROM shipments", _GROUP_Q),
+    "count-over-distinct": (
+        "SELECT COUNT(*) AS n FROM (SELECT DISTINCT status FROM shipments) t",
+        _DISTINCT_Q,
+    ),
+    "window-partition": (
+        "SELECT status, COUNT(*) OVER (PARTITION BY status) AS n FROM shipments",
+        _GROUP_Q,
+    ),
+    "union-all-branches": (
+        "SELECT st, COUNT(*) AS n FROM (SELECT status AS st FROM shipments "
+        "WHERE shipment_id < 'SH-030' UNION ALL SELECT status FROM shipments "
+        "WHERE shipment_id >= 'SH-030') u GROUP BY st",
+        _GROUP_Q,
+    ),
+    "union-dedup": (
+        "SELECT status FROM shipments UNION SELECT status FROM shipments WHERE quantity_kg > 0",
+        _GROUP_Q,
+    ),
+}
+
+
+@pytest.mark.parametrize("shape", sorted(_SHAPES))
+def test_a_split_in_every_shape_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shape: str
+) -> None:
+    from dms_executor.value_variants import group_split_reason
+
+    sql, asked_q = _SHAPES[shape]
+    asked = _group_ask(monkeypatch, tmp_path, sql, asked=asked_q)
+    column = "carrier" if "carrier" in sql else "status"
+    if shape.startswith("union"):
+        # Rule 16 already refuses a set operation on every ask door
+        # (unverified_join:set_operation), so the route shows no figure either way. The
+        # split check refuses it too, for any door that comes to serve set operations.
+        env = asked.env
+        assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
+        assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
+        why = group_split_reason(sql, asked.db) or ""
+        assert why.startswith("value_split:") and f"shipments.{column}" in why, why
+        return
+    text = _not_served(asked.env)
+    assert f"shipments.{column}" in text, text
+
+
+def test_distinct_on_a_clean_column_is_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # grade stores A, A- and B: three keys, no collision.
+    sql = "SELECT DISTINCT grade FROM shipments"
+    asked = _group_ask(monkeypatch, tmp_path, sql)
+    _served(asked.env, asked.db, sql)

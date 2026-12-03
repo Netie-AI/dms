@@ -48,7 +48,6 @@ from dms_executor.stated_values import (
     _STRING_TYPES,
     _VALUES_SHOWN,
     REASON_VALUE_SPLIT,
-    _base_column,
     _collisions,
     _granted,
     _lake_relations,
@@ -73,9 +72,15 @@ _JOIN = r"([\pL\pN])[ _-]+([\pL\pN])"
 
 
 def fold_sql(expr: str) -> str:
-    """``fold_key`` as a DuckDB expression over the VARCHAR ``expr``."""
+    """``fold_key`` as a DuckDB expression over the VARCHAR ``expr``.
+
+    ``str.lower`` maps U+0130 (dotted capital I) to ``i`` plus U+0307; DuckDB's ``lower``
+    maps it to ``i``. It is spelled out first so the two keys agree. Known residual: a
+    capital sigma at the end of a word, which ``str.lower`` makes final and DuckDB does not.
+    """
     trimmed = f"regexp_replace({expr}, '^{_SPACE}+|{_SPACE}+$', '', 'g')"
-    once = f"regexp_replace(lower({trimmed}), '{_JOIN}', '\\1\\2', 'g')"
+    dotted = f"replace({trimmed}, chr(304), 'i' || chr(775))"
+    once = f"regexp_replace(lower({dotted}),'{_JOIN}', '\\1\\2', 'g')"
     return f"regexp_replace({once}, '{_JOIN}', '\\1\\2', 'g')"
 
 
@@ -92,7 +97,7 @@ class _Key:
     rel: str
     relation: str
     column: str
-    kind: str  # "group" or "distinct"
+    kind: str  # "group", "distinct" or "list"
     classes: dict[str, tuple[str, ...]]
 
 
@@ -141,30 +146,139 @@ def _distinct_args(select: exp.Select) -> list[exp.Expression]:
     return out
 
 
+def _selects(scope: Scope) -> list[Scope]:
+    """The SELECT scopes a scope reads rows from: itself, or each branch of a set operation."""
+    if isinstance(scope.expression, exp.Select):
+        return [scope]
+    out: list[Scope] = []
+    for branch in getattr(scope, "union_scopes", None) or []:
+        out.extend(_selects(branch))
+    return out
+
+
+def _projected(select: exp.Select, name: str, index: int | None) -> exp.Expression | None:
+    """The expression a SELECT projects under ``name`` (or at ``index``, for a later
+    set-operation branch, whose names come from the first branch)."""
+    projections = list(select.expressions)
+    if index is not None:
+        if index >= len(projections):
+            return None
+        picked = projections[index]
+        return picked.this if isinstance(picked, exp.Alias) else picked
+    for proj in projections:
+        if isinstance(proj, exp.Star) or (
+            isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star)
+        ):
+            continue
+        if proj.alias_or_name.lower() == name.lower():
+            return proj.this if isinstance(proj, exp.Alias) else proj
+    return None
+
+
+def _trace(expr: exp.Expression, scope: Scope, depth: int = 0) -> list[tuple[exp.Table, str]]:
+    """Each base (table, column) a scalar expression over one column reads.
+
+    Clause 1's walk (``_base_column``), widened as F-TBD-117 needs: a projection one or
+    more levels in may itself be computed (``UPPER(carrier) AS st``, ``COALESCE``,
+    ``CASE``, ``substring``), and a set-operation source is traced branch by branch.
+    """
+    col = _one_column(expr)
+    if col is None or depth >= 8:
+        return []
+    if col.table:
+        src = scope.sources.get(col.table) or scope.sources.get(col.table.lower())
+    elif len(scope.sources) == 1:
+        src = next(iter(scope.sources.values()))
+    else:
+        return []
+    if isinstance(src, exp.Table):
+        return [(src, col.name)]
+    if not isinstance(src, Scope):
+        return []
+    branches = _selects(src)
+    out: list[tuple[exp.Table, str]] = []
+    index: int | None = None
+    for i, branch in enumerate(branches):
+        select = branch.expression
+        inner = _projected(select, col.name, index if i else None)
+        if inner is None and i == 0:
+            stars = [
+                p
+                for p in select.expressions
+                if isinstance(p, exp.Star)
+                or (isinstance(p, exp.Column) and isinstance(p.this, exp.Star))
+            ]
+            if stars and len(branch.sources) == 1:
+                out.extend(_trace(exp.column(col.name), branch, depth + 1))
+            continue
+        if inner is None:
+            continue
+        if i == 0 and len(branches) > 1:
+            names = [p.alias_or_name.lower() for p in select.expressions]
+            index = names.index(col.name.lower()) if col.name.lower() in names else None
+        out.extend(_trace(inner, branch, depth + 1))
+    return out
+
+
+def _windows(select: exp.Select) -> list[exp.Expression]:
+    """Each PARTITION BY expression of a window in this SELECT itself."""
+    out: list[exp.Expression] = []
+    for window in select.find_all(exp.Window):
+        if window.find_ancestor(exp.Select) is not select:
+            continue
+        out.extend(window.args.get("partition_by") or [])
+    return out
+
+
+def _listed(select: exp.Select) -> list[exp.Expression]:
+    """``SELECT DISTINCT`` (or ``DISTINCT ON``): the expressions it deduplicates on."""
+    distinct = select.args.get("distinct")
+    if distinct is None:
+        return []
+    on = distinct.args.get("on")
+    if on is not None:
+        return list(on.expressions) if isinstance(on, exp.Tuple) else [on]
+    return [
+        p.this if isinstance(p, exp.Alias) else p
+        for p in select.expressions
+        if not p.find(exp.AggFunc, exp.Window)
+    ]
+
+
+def _targets(scopes: list[Scope]) -> list[tuple[exp.Expression, str, Scope]]:
+    """(expression, kind, the scope to trace it in) for every shape that can split a value:
+    GROUP BY keys, COUNT(DISTINCT) arguments, SELECT DISTINCT, PARTITION BY, and each
+    branch of a deduplicating set operation (UNION, INTERSECT, EXCEPT)."""
+    out: list[tuple[exp.Expression, str, Scope]] = []
+    for scope in scopes:
+        node = scope.expression
+        if isinstance(node, exp.Select):
+            out += [(k, "group", scope) for k in _group_keys(node)]
+            out += [(a, "distinct", scope) for a in _distinct_args(node)]
+            out += [(k, "list", scope) for k in _listed(node)]
+            out += [(k, "group", scope) for k in _windows(node)]
+        elif isinstance(node, exp.SetOperation) and node.args.get("distinct") is not False:
+            for branch in _selects(scope):
+                out += [
+                    (p.this if isinstance(p, exp.Alias) else p, "list", branch)
+                    for p in branch.expression.expressions
+                    if not p.find(exp.AggFunc, exp.Window)
+                ]
+    return out
+
+
 def _keys(
     con: Any,
-    scopes: list[Scope],
+    targets: list[tuple[exp.Expression, str, Scope]],
     warehouse: Path,
     grantable: Iterable[str] | None,
 ) -> list[_Key]:
     lake = _lake_relations(con)
     types: dict[str, dict[str, tuple[str, str]]] = {}
     out: list[_Key] = []
-    seen: set[tuple[int, str, str]] = set()
-    for scope in scopes:
-        select = scope.expression
-        if not isinstance(select, exp.Select):
-            continue
-        targets = [(k, "group") for k in _group_keys(select)]
-        targets += [(a, "distinct") for a in _distinct_args(select)]
-        for expr, kind in targets:
-            col = _one_column(expr)
-            if col is None:
-                continue
-            based = _base_column(col, scope)
-            if based is None:
-                continue
-            table, name = based
+    seen: set[tuple[int, str]] = set()
+    for expr, kind, scope in targets:
+        for table, name in _trace(expr, scope):
             resolved = _resolve(table, lake)
             if resolved is None or not _granted(*resolved, grantable):
                 continue
@@ -177,7 +291,7 @@ def _keys(
             named = types[rel].get(name.lower())
             if named is None or not any(t in named[1] for t in _STRING_TYPES):
                 continue
-            mark = (id(table), named[0].lower(), kind)
+            mark = (id(table), named[0].lower())
             if mark in seen:
                 continue
             seen.add(mark)
@@ -271,6 +385,8 @@ def _sentence(con: Any, key: _Key) -> str:
     where = f"{key.relation}.{key.column}"
     if key.kind == "distinct":
         head = f"Counting distinct values of {where} counts one value once per stored spelling."
+    elif key.kind == "list":
+        head = f"Listing distinct values of {where} lists one value once per stored spelling."
     else:
         head = f"Grouping by {where} splits one value across its stored spellings."
     ident = quote_ident(key.column)
@@ -327,12 +443,9 @@ def group_split_reason(
         scopes = [s for r in roots for s in traverse_scope(r)]
     except Exception:  # noqa: BLE001 - the parse gates refuse SQL that does not parse
         return None
-    # Only a GROUP BY or a COUNT(DISTINCT) opens the lake: a plain COUNT(*) costs nothing.
-    if not any(
-        isinstance(s.expression, exp.Select)
-        and (s.expression.args.get("group") is not None or _distinct_args(s.expression))
-        for s in scopes
-    ):
+    # Only a shape that can split a value opens the lake: a plain COUNT(*) costs nothing.
+    targets = _targets(scopes)
+    if not targets:
         return None
     try:
         con = connect_serving(Path(warehouse))
@@ -340,7 +453,7 @@ def group_split_reason(
         return _unchecked(None)
     key: _Key | None = None
     try:
-        keys = _keys(con, scopes, Path(warehouse), grantable)
+        keys = _keys(con, targets, Path(warehouse), grantable)
         if not keys:
             return None
         key = keys[0]
