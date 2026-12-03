@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - PLAIN-GRANT-01: the plain-path and AI floor grant check runs the structural grant check (#916)
+
+- **Why.** A scripted hostile model read an ungranted table through `ai_floor_direct.check_sql`. A CTE named like the ungranted table elsewhere in the query, or DuckDB `query_table('t')` / `query('...')`, passed. The rows reached the model and were served as `AI_SQL_RAN`. `duckdb_tables()` and SQLite `pragma_table_info` listed ungranted metadata.
+- **What.** `check_sql` also runs `grant_struct.serve_gap`, the scope-aware checker that `verified_queries`, `harness_sql` and `abstain` already use. A refusal is `grant_struct_refused: <code>`. That code does not start with `ungranted`, so a hidden read is never turned into an ask-back naming the table. The AI floor DIRECT door stops on it. This affects `DMS_PLAIN_PATH`, `DMS_AI_FLOOR` and ml_studio, all off by default. No word, phrase or regex rule.
+- **Tests.** `tests/test_plain_path_hostile_01.py`: the six attack shapes are refused, nothing from the ungranted table reaches the model, the user or the envelope, and granted reads and a plain ungranted ask-back are unchanged. Red on `0672e3b`.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.

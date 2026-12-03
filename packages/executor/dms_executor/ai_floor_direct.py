@@ -315,10 +315,24 @@ def check_sql(sql: str, dialect: str, grantable: set[str] | None) -> str | None:
             qual = f"{table.db}.{table.name}".lower() if table.db else name
             if name and name not in ctes and name not in grantable and qual not in grantable:
                 return f"ungranted: {table.name}"
+        # PLAIN-GRANT-01 (#916). The loop above reads CTE names over the whole
+        # tree and skips a table function, so a CTE that shadows an ungranted
+        # name, or query_table('t'), passes it. The structural checker is
+        # scope-aware and refuses table functions. Its code does not start
+        # with "ungranted": a hidden read is refused, never turned into an
+        # ask-back that names the table.
+        from dms_executor.grant_struct import serve_gap
+
+        gap = serve_gap(sql, grantable=set(grantable), dialect=dialect)
+        if gap:
+            return f"{GRANT_STRUCT_REFUSED}: {gap}"
     return None
 
 
-_DIRECT_STOP = ("ungranted", "statement_not_allowed", "multi_statement")
+#: A read the structural grant check refuses (``grant_struct.serve_gap``).
+GRANT_STRUCT_REFUSED = "grant_struct_refused"
+
+_DIRECT_STOP = ("ungranted", "statement_not_allowed", "multi_statement", GRANT_STRUCT_REFUSED)
 
 
 _DECLINE = re.compile(r"^(CANNOT|ASK)\s*:\s*(.+)$", re.S | re.I)
