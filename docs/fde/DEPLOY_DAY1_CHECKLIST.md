@@ -194,6 +194,9 @@ FDE + OPERATOR. `docs/DEPLOY.md:224-290`.
       auth wiring.
 - [ ] Never set `DMS_AUTH_DISABLED` or `CORTEX_DEV_MODE`
       (`docs/DEPLOY.md:290`).
+- [ ] `sudo python3 scripts/ops/lint_dms_env.py --env-file
+      /etc/netie/dms.env` prints `dms.env ok` and no `WARN` line before the
+      first start (DMS-ENV-LINT-01).
 
 `DMS_SSO=1` is optional (`docs/DEPLOY.md:244-258`). Turning it on is
 **FOUNDER** (auth). Hash passwords with
