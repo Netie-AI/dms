@@ -526,6 +526,11 @@ _PER_GROUP_ASK = re.compile(
 _GROUP_BY = re.compile(r"\bgroup\s+by\b", re.I)
 
 
+#: E10-NAMED-AGENT-01: "sites managed by Siti Nurhaliza" names who, not a grouping.
+#: A passive verb, then ``by``, then a capitalised name. "shipped by carrier" stays a group.
+_NAMED_AGENT_BY = re.compile(r"\b[a-z]+(?:ed|en)\s+by\s+[A-Z][a-z]")
+
+
 def _requests_multiple_rows(question: str | None) -> bool:
     q = question or ""
     m = _TOP_N_ASK.search(q)
@@ -535,7 +540,34 @@ def _requests_multiple_rows(question: str | None) -> bool:
                 return True
         except ValueError:
             pass
-    return bool(_PER_GROUP_ASK.search(q))
+    # Where each passive "by <Name>" starts, to skip that one ``by`` hit only.
+    agent_by = {a.start() + a.group(0).index(" by ") + 1 for a in _NAMED_AGENT_BY.finditer(q)}
+    for hit in _PER_GROUP_ASK.finditer(q):
+        if hit.group(0).lower().startswith("by") and hit.start() in agent_by:
+            continue
+        return True
+    return False
+
+
+#: E10-PIVOT-01: a conditional aggregate, one per asked group, side by side.
+_CONDITIONAL_AGG = re.compile(
+    r"\bfilter\s*\(\s*where\b|\b(?:sum|count|avg|min|max)\s*\(\s*case\s+when\b", re.I
+)
+
+
+def _conditional_pivot(sql: str, rows: list[dict[str, Any]]) -> bool:
+    """One row whose figures are conditional aggregates: the groups are its columns.
+
+    "June vs May, which month more" answered as ``count(*) FILTER (WHERE May)``
+    beside ``count(*) FILTER (WHERE June)`` is a breakdown laid out across one
+    row, not a substituted total. Needs at least two conditional aggregates and
+    at least two numeric cells; one plain total still demotes.
+    """
+    if len(_CONDITIONAL_AGG.findall(sql)) < 2:
+        return False
+    cells = rows[0].values() if rows and isinstance(rows[0], dict) else ()
+    numeric = [v for v in cells if isinstance(v, (int, float, Decimal)) and not isinstance(v, bool)]
+    return len(numeric) >= 2
 
 
 def _should_demote_shape_mismatch(
@@ -578,7 +610,9 @@ def _should_demote_shape_mismatch(
     stripped = _SQL_COMMENT.sub("", str(sql))
     if not stripped.strip():
         return False
-    return not _GROUP_BY.search(stripped)
+    if _GROUP_BY.search(stripped):
+        return False
+    return not _conditional_pivot(stripped, rows)
 
 
 _XLSX_IN_ASK = re.compile(r"[\w.-]+\.xlsx", re.I)
@@ -1184,17 +1218,36 @@ def _value_nums(values: list[dict[str, Any]] | None) -> list[float]:
     return out
 
 
+def without_column_labels(text: str, rows: list[dict[str, Any]] | None) -> str:
+    """E4-LABEL-01: drop ``<column>=`` labels whose name holds a figure.
+
+    An unaliased expression column (``(100.0 * count_star())``) is printed by the
+    listing as its own name. The ``100.0`` in that name is not a stated figure,
+    so E4 does not read it. Only the exact ``name=`` label of a column this
+    result holds is dropped; every value, and every other figure, is still read.
+    """
+    out = text or ""
+    names = {str(col) for row in rows or [] if isinstance(row, dict) for col in row}
+    for name in sorted(names, key=len, reverse=True):
+        if _money_like(name):
+            out = out.replace(f"{name}=", "=")
+    return out
+
+
 def orphan_money_figures(
     text: str,
     values: list[dict[str, Any]] | None,
+    rows: list[dict[str, Any]] | None = None,
 ) -> list[float]:
     """Money-like prose figures with no matching entry in ``values[]`` (E4).
 
     Same filter ``assert_envelope_valid`` uses: bare integers are ranks / years /
-    SKU tails and are ignored.
+    SKU tails and are ignored. With ``rows``, a result column's own name label
+    is not prose (``without_column_labels``).
     """
     have = _value_nums(values)
-    return [n for n in _money_like(text or "") if not any(_close(n, h) for h in have)]
+    scanned = without_column_labels(text or "", rows)
+    return [n for n in _money_like(scanned) if not any(_close(n, h) for h in have)]
 
 
 def _cell_float(val: Any) -> float | None:
@@ -2178,7 +2231,7 @@ def build_answer_envelope(
         values_out = values_out + _grounded_prose_figures(
             text or "", values_out, rows_out
         )
-        orphans = orphan_money_figures(text or "", values_out)
+        orphans = orphan_money_figures(text or "", values_out, rows_out)
         if orphans:
             badge_out = "ABSTAIN"
             abstained = True
@@ -2511,7 +2564,12 @@ def assert_envelope_valid(envelope: dict[str, Any]) -> None:
 
     # E4 — money-like / decimal literals in prose must appear in values[]
     if values and text and not abstained:
-        orphans = orphan_money_figures(text, values if isinstance(values, list) else [])
+        env_rows_e4 = envelope.get("rows")
+        orphans = orphan_money_figures(
+            text,
+            values if isinstance(values, list) else [],
+            env_rows_e4 if isinstance(env_rows_e4, list) else [],
+        )
         assert not orphans, (
             f"E4: orphan number {orphans[0]} in text not in "
             f"values[]={_value_nums(values if isinstance(values, list) else [])}"
