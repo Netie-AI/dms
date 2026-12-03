@@ -687,6 +687,11 @@ class Ontology:
                     if isinstance(item_id, str):
                         served.append(item_id)
                     _remember_approved(onto, row)
+        # ONTO-CONFIRM-UX-01: a steward's non_personal tag clears a column for the
+        # F-TBD-124 value listing. It serves no figure, so it is not a served id.
+        for row in approved:
+            if str(row.get("kind") or "") == "non_personal":
+                _apply_stored_item(onto, row)
         onto.__dict__["_served_ids"] = tuple(served)
         return onto
 
@@ -2333,6 +2338,15 @@ def _apply_stored_item(onto: Ontology, row: Mapping[str, Any]) -> bool:
         if not name:
             return False
         onto.__dict__.setdefault("_pii", []).append(dict(payload))
+        return True
+    if kind == "non_personal":
+        # The shape ``schema_context._ontology_tags`` reads: table, column, source, field.
+        entry = {
+            k: str(payload.get(k) or "").strip() for k in ("table", "column", "source", "field")
+        }
+        if not all(entry.values()):
+            return False
+        onto.__dict__.setdefault("non_personal", []).append(entry)
         return True
     return False
 
