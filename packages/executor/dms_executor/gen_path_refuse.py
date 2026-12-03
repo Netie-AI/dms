@@ -89,6 +89,48 @@ _GRANT_UNREADABLE_TEXT = (
 #: The customer sentence shows the head only. The measure name stays in assumptions.
 _HEAD_ONLY_GAPS = frozenset({"no_declared_measure"})
 
+#: F-TBD-23 VALIDATE-GAP-TEXT-01: the SQL check's own codes. ``validate:<code>``,
+#: or the bare code ``sql_refusal_envelope`` shows, names the check that stopped
+#: the query. What follows the code (a table, a scanner code, an exception class)
+#: never reaches the sentence; it stays in the ticket and the assumptions.
+VALIDATE_PREFIX = "validate:"
+_GRANT_GAP = (
+    "it reads data this Space has not been granted",
+    "Ask a Space admin to grant that data in Studio, then ask again.",
+)
+_UNCHECKABLE = ("the query could not be checked against this Space's grants", "")
+_NOT_ONE_READ = ("the query is not one read-only statement", "")
+_CHECK_TEXT: dict[str, tuple[str, str]] = {
+    "ungranted": _GRANT_GAP,
+    "sql_relation_not_granted": _GRANT_GAP,
+    "ungranted:file": ("it reads a file instead of a granted table", ""),
+    "ungranted:unparsed": _UNCHECKABLE,
+    "sql_relation_unresolved": _UNCHECKABLE,
+    "sql_dialect_unknown": _UNCHECKABLE,
+    "multi_statement": _NOT_ONE_READ,
+    "statement_not_allowed": _NOT_ONE_READ,
+    "hostile_sql": _NOT_ONE_READ,
+    "explain": ("the database could not plan the query", ""),
+    "warehouse_missing": ("this Space's data store is not available", ""),
+    "reserved_param": ("the query sets a parameter DMS reserves", ""),
+    "keep_gt_empty": ("no row passed the threshold in the question", ""),
+}
+
+
+def _check_gap_text(gap: str) -> str | None:
+    """Named sentence for a SQL-check refusal, or None when ``gap`` is not one."""
+    prefixed = gap.startswith(VALIDATE_PREFIX)
+    code = gap[len(VALIDATE_PREFIX) :].strip() if prefixed else gap
+    key = code if code in _CHECK_TEXT else code.split(":", 1)[0].strip()
+    if key not in _CHECK_TEXT or (not prefixed and key in GAP_REASONS):
+        return None
+    why, then = _CHECK_TEXT[key]
+    text = (
+        f"I cannot certify a query for that question: {why} (gap: {key}), "
+        "so I am not executing one."
+    )
+    return f"{text} {then}" if then else text
+
 
 def gap_reason_name(reason: str) -> str | None:
     """Head token of a compile/ranking refusal, or None if not a named gap."""
@@ -101,6 +143,9 @@ def customer_abstain_text(reason: str) -> str:
     gap = str(reason or "").strip()
     if gap == GRANT_UNREADABLE:
         return _GRANT_UNREADABLE_TEXT
+    checked = _check_gap_text(gap)
+    if checked is not None:
+        return checked
     if gap.startswith("currency_mismatch:"):
         body = gap.split(":", 1)[1].strip()
         return body if body else _GENERIC_ABSTAIN
