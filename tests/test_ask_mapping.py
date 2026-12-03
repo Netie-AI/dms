@@ -288,20 +288,24 @@ def test_c7_plausibility_abstain_stays_abstain_on_customer_envelope():
     """C7-03: a confident figure after execute must not map to L2_VALIDATED.
 
     SQL ran and the stated figure is in those rows, so E9-03 and the figure
-    checks do not abstain. Only the needs_clarification mapping does. The
-    customer reason is the engine's plausibility note, exactly.
+    checks do not abstain. The engine badge is generated (L2 ran) and
+    abstained is False on the constructed object, so AskResponse's
+    needs_clarification validator and E9-03 cannot save the test. Only
+    mapping that route to a refusal does.
     """
     reason = "plausibility"
-    resp = AskResponse.model_validate(
-        {
-            "answer": "Revenue was 100.00.",
-            "audit_id": "aud_c703",
-            "route": "needs_clarification",
-            "provenance": {"badge": "abstain", "layer": "abstain"},
-            "assumptions": [reason],
-            "sql_used": "SELECT SUM(x) FROM t",
-            "rows": [{"revenue_myr": 100.0}],
-        }
+    resp = AskResponse.model_construct(
+        answer="Revenue was 100.00.",
+        audit_id="aud_c703",
+        receipt_id="aud_c703",
+        route="needs_clarification",
+        badge="generated",
+        assumptions=[reason],
+        sql_used="SELECT SUM(x) FROM t",
+        rows=[{"revenue_myr": 100.0}],
+        abstained=False,
+        values=[],
+        suggestions=[],
     )
     env = map_ask_response_to_envelope(resp, space_id="sp_x", session_id="ses_c703")
     assert env["badge"] == "ABSTAIN"
