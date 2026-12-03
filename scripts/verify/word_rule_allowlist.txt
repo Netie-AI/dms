@@ -49,36 +49,36 @@ packages/executor/dms_executor/bronze_sheet_ask.py:180	regex	maybe_bronze_sheet_
 packages/executor/dms_executor/bronze_sheet_ask.py:205	regex	maybe_bronze_sheet_ask	_TOTAL.search(question or "")	#1
 packages/executor/dms_executor/cca/geo.py:246	regex	_cased_ok	_WORD.findall(question or "")	#1
 packages/executor/dms_executor/cca/geo.py:262	regex	propose_region	_WORD.findall(question or "")	#1
-packages/executor/dms_executor/demo_ask.py:258	regex	_excluded_skus	re.finditer( r"\b(?:ignor(?:e|ing)|exclud(?:e|ing)|remov(?:e|ing)|drop(?:ping)?|without|except)\s+(?:the\s+)?(.+)", question, flags=re.I, )	#1
-packages/executor/dms_executor/demo_ask.py:158	regex	_is_predictive	_PREDICTIVE.search(question or "")	#1
-packages/executor/dms_executor/demo_ask.py:317	regex	_rank_window	re.search( r"\b(?:number|numbers|nos?|ranks?|positions?)\s*" r"(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b", q, )	#1
-packages/executor/dms_executor/demo_ask.py:327	regex	_rank_window	re.search( r"\b(?:sku|skus|rank|revenue|sales)\b.*\b" r"(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b", q, )	#1
-packages/executor/dms_executor/demo_ask.py:322	regex	_rank_window	re.search( r"\b(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b" r".*\b(?:sku|skus|rank|revenue|sales)\b", q, )	#1
-packages/executor/dms_executor/demo_ask.py:166	regex	_scale_factor	re.search(r"(?:/|÷)\s*(\d+(?:\.\d+)?)", q)	#1
-packages/executor/dms_executor/demo_ask.py:172	regex	_scale_factor	re.search(r"\b(?:scale|split)\b.*?\b(?:by|/)\s*(\d+(?:\.\d+)?)", q)	#1
-packages/executor/dms_executor/demo_ask.py:163	regex	_scale_factor	re.search(r"\bdivid(?:e|ed|ing)\b.*?\bby\s+(\d+(?:\.\d+)?)", q)	#1
-packages/executor/dms_executor/demo_ask.py:169	regex	_scale_factor	re.search(r"\bone\s+fifth\b", q)	#1
-packages/executor/dms_executor/demo_ask.py:179	regex	_top_n	re.search(r"\btop\s+(\d+)\b", question.lower())	#1
-packages/executor/dms_executor/demo_ask.py:408	in	answer_demo_question	"alert" in q	#1
-packages/executor/dms_executor/demo_ask.py:405	in	answer_demo_question	"below" in q	#1
-packages/executor/dms_executor/demo_ask.py:397	in	answer_demo_question	"capacity" in q	#1
-packages/executor/dms_executor/demo_ask.py:370	in	answer_demo_question	"divid" in q	#1
-packages/executor/dms_executor/demo_ask.py:405	in	answer_demo_question	"reorder" in q	#1
-packages/executor/dms_executor/demo_ask.py:370	in	answer_demo_question	"revenue" in q	#1
-packages/executor/dms_executor/demo_ask.py:370	in	answer_demo_question	"sales" in q	#1
-packages/executor/dms_executor/demo_ask.py:405	in	answer_demo_question	"sku" in q	#1
-packages/executor/dms_executor/demo_ask.py:370	in	answer_demo_question	"total" in q	#1
-packages/executor/dms_executor/demo_ask.py:397	in	answer_demo_question	"utilisation" in q	#1
-packages/executor/dms_executor/demo_ask.py:397	in	answer_demo_question	"utilization" in q	#1
-packages/executor/dms_executor/demo_ask.py:400	regex	answer_demo_question	re.search( r"\btotal\b.*\b(revenue|sales)\b", q )	#1
-packages/executor/dms_executor/demo_ask.py:400	regex	answer_demo_question	re.search(r"\b(revenue|sales)\b", q)	#1
-packages/executor/dms_executor/demo_ask.py:377	regex	answer_demo_question	re.search(r"\b(sell|sold|revenue|sales|sku|skus|revnue|revanue)\b", q)	#1
-packages/executor/dms_executor/demo_ask.py:379	regex	answer_demo_question	re.search(r"\b(top|best|highest|most)\b", q)	#1
-packages/executor/dms_executor/demo_ask.py:380	regex	answer_demo_question	re.search(r"\btop\s+\d+\b", q)	#1
-packages/executor/dms_executor/demo_ask.py:242	regex	normalize_ask_question	_NO_EXCLUSION_CHIP.search(q)	#1
-packages/executor/dms_executor/demo_ask.py:246	regex	normalize_ask_question	_WITHOUT_EXCLUSION_DECLINE.search(q)	#1
-packages/executor/dms_executor/demo_ask.py:232	in	with_grounded_scope	t.lower() not in q.lower()	#1
-packages/executor/dms_executor/demo_ask.py:232	in	with_grounded_scope	t.split(".", 1)[-1].lower() not in q.lower()	#1
+packages/executor/dms_executor/demo_ask.py:261	regex	_excluded_skus	re.finditer( r"\b(?:ignor(?:e|ing)|exclud(?:e|ing)|remov(?:e|ing)|drop(?:ping)?|without|except)\s+(?:the\s+)?(.+)", question, flags=re.I, )	#1
+packages/executor/dms_executor/demo_ask.py:161	regex	_is_predictive	_PREDICTIVE.search(question or "")	#1
+packages/executor/dms_executor/demo_ask.py:320	regex	_rank_window	re.search( r"\b(?:number|numbers|nos?|ranks?|positions?)\s*" r"(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b", q, )	#1
+packages/executor/dms_executor/demo_ask.py:330	regex	_rank_window	re.search( r"\b(?:sku|skus|rank|revenue|sales)\b.*\b" r"(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b", q, )	#1
+packages/executor/dms_executor/demo_ask.py:325	regex	_rank_window	re.search( r"\b(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b" r".*\b(?:sku|skus|rank|revenue|sales)\b", q, )	#1
+packages/executor/dms_executor/demo_ask.py:169	regex	_scale_factor	re.search(r"(?:/|÷)\s*(\d+(?:\.\d+)?)", q)	#1
+packages/executor/dms_executor/demo_ask.py:175	regex	_scale_factor	re.search(r"\b(?:scale|split)\b.*?\b(?:by|/)\s*(\d+(?:\.\d+)?)", q)	#1
+packages/executor/dms_executor/demo_ask.py:166	regex	_scale_factor	re.search(r"\bdivid(?:e|ed|ing)\b.*?\bby\s+(\d+(?:\.\d+)?)", q)	#1
+packages/executor/dms_executor/demo_ask.py:172	regex	_scale_factor	re.search(r"\bone\s+fifth\b", q)	#1
+packages/executor/dms_executor/demo_ask.py:182	regex	_top_n	re.search(r"\btop\s+(\d+)\b", question.lower())	#1
+packages/executor/dms_executor/demo_ask.py:411	in	answer_demo_question	"alert" in q	#1
+packages/executor/dms_executor/demo_ask.py:408	in	answer_demo_question	"below" in q	#1
+packages/executor/dms_executor/demo_ask.py:400	in	answer_demo_question	"capacity" in q	#1
+packages/executor/dms_executor/demo_ask.py:373	in	answer_demo_question	"divid" in q	#1
+packages/executor/dms_executor/demo_ask.py:408	in	answer_demo_question	"reorder" in q	#1
+packages/executor/dms_executor/demo_ask.py:373	in	answer_demo_question	"revenue" in q	#1
+packages/executor/dms_executor/demo_ask.py:373	in	answer_demo_question	"sales" in q	#1
+packages/executor/dms_executor/demo_ask.py:408	in	answer_demo_question	"sku" in q	#1
+packages/executor/dms_executor/demo_ask.py:373	in	answer_demo_question	"total" in q	#1
+packages/executor/dms_executor/demo_ask.py:400	in	answer_demo_question	"utilisation" in q	#1
+packages/executor/dms_executor/demo_ask.py:400	in	answer_demo_question	"utilization" in q	#1
+packages/executor/dms_executor/demo_ask.py:403	regex	answer_demo_question	re.search( r"\btotal\b.*\b(revenue|sales)\b", q )	#1
+packages/executor/dms_executor/demo_ask.py:403	regex	answer_demo_question	re.search(r"\b(revenue|sales)\b", q)	#1
+packages/executor/dms_executor/demo_ask.py:380	regex	answer_demo_question	re.search(r"\b(sell|sold|revenue|sales|sku|skus|revnue|revanue)\b", q)	#1
+packages/executor/dms_executor/demo_ask.py:382	regex	answer_demo_question	re.search(r"\b(top|best|highest|most)\b", q)	#1
+packages/executor/dms_executor/demo_ask.py:383	regex	answer_demo_question	re.search(r"\btop\s+\d+\b", q)	#1
+packages/executor/dms_executor/demo_ask.py:245	regex	normalize_ask_question	_NO_EXCLUSION_CHIP.search(q)	#1
+packages/executor/dms_executor/demo_ask.py:249	regex	normalize_ask_question	_WITHOUT_EXCLUSION_DECLINE.search(q)	#1
+packages/executor/dms_executor/demo_ask.py:235	in	with_grounded_scope	t.lower() not in q.lower()	#1
+packages/executor/dms_executor/demo_ask.py:235	in	with_grounded_scope	t.split(".", 1)[-1].lower() not in q.lower()	#1
 packages/executor/dms_executor/demo_pack.py:304	in	is_uncertified_paraphrase	qn in _UNCERTIFIED_PARAPHRASE	#1
 packages/executor/dms_executor/envelope.py:905	regex	_forecast_history_pad	_FORECAST_ASK.search(question or "")	#1
 packages/executor/dms_executor/envelope.py:689	regex	_negated_concepts	_NEGATION_MARK.finditer(question)	#1

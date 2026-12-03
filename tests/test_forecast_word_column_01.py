@@ -1,9 +1,11 @@
-"""FORECAST-WORD-COLUMN-01: a forecast word that is the asker's own column word decides nothing.
+"""FORECAST-WORD-COLUMN-01: "by expected arrival" and "were expected to" are history.
 
-The regex router refused every question about ``shipments.expected_arrival`` as a
+The regex router refused questions about ``shipments.expected_arrival`` as a
 forecast ("history is not a forecast"), because ``expected`` is a forecast word.
 Found by the offline v3 proof run: 6 of 100 answerable questions refused with the
-correct SQL in hand. Asserted on the POST /v1/chat/ask envelope (rules 10, 10a).
+correct SQL in hand. The pattern now skips ``expected`` after by, vs, versus,
+than, was and were. "cost expected in Q2" and "expected next month" still refuse.
+Asserted on the POST /v1/chat/ask envelope (rules 10, 10a).
 No model: the SQL is planted; a stand-in Cortex runs exactly what DMS submits.
 """
 
@@ -16,7 +18,6 @@ import duckdb
 import pytest
 
 OPS_SPACE = "dddddddd-dddd-dddd-dddd-dddddddddddd"  # locations, inventory, shipments
-FINANCE_SPACE = "cccccccc-cccc-cccc-cccc-cccccccccccc"  # no shipments
 
 MAY_SQL = (
     "SELECT COUNT(*) AS shipments FROM shipments "
@@ -153,11 +154,12 @@ def _predictive(body: dict[str, Any]) -> bool:
 @pytest.mark.parametrize(
     "question",
     [
-        "how many GDEX shipments have an expected arrival date",
-        "GDEX shipments expected, how many",
+        "how many GDEX shipments were expected to arrive",
+        "how many GDEX shipments came later than expected",
+        "how many GDEX shipments have a date to compare vs expected",
     ],
 )
-def test_expected_is_the_column_word_and_the_count_is_served(
+def test_a_stored_expectation_is_history_and_the_count_is_served(
     question: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Red on main: refused as 'predictive: history is not a forecast'."""
@@ -175,9 +177,11 @@ def test_expected_is_the_column_word_and_the_count_is_served(
 @pytest.mark.parametrize(
     "question",
     [
-        "what will shipments be next month",  # a hard word: will, next month
-        "forecast shipments expected in July 2026",  # forecast decides even beside a column word
-        "projected shipments for May 2026",  # projected is no column word here
+        "what will shipments be next month",  # will, next month
+        "forecast shipments expected in July 2026",  # forecast decides
+        "projected shipments for May 2026",
+        "how many GDEX shipments are expected",  # a bare "are expected" is a forecast
+        "GDEX shipments expected, how many",
     ],
 )
 def test_a_real_forecast_word_still_refuses(
@@ -193,28 +197,21 @@ def test_a_real_forecast_word_still_refuses(
     assert submitted == []
 
 
-def test_a_column_the_space_is_not_granted_excuses_nothing(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """``expected_arrival`` is in the file but not in Finance's grant."""
-    body, submitted = _ask(
-        monkeypatch,
-        tmp_path,
-        question="expected transaction amount in May 2026",
-        space_id=FINANCE_SPACE,
-        sql="SELECT SUM(amount) AS amount FROM transactions",
-    )
-    assert _predictive(body), body.get("assumptions")
-    assert body["abstained"] is True
-    assert body["rows"] == []
-    assert submitted == []
+def test_the_v3_wordings() -> None:
+    from dms_executor.demo_ask import _is_predictive
 
-
-def test_column_words_are_whole_words() -> None:
-    from dms_executor.demo_ask import _is_predictive, column_words
-
-    words = column_words(["expected_arrival", "project_id", "Estimated Cost"])
-    assert words >= {"expected", "arrival", "project", "estimated", "cost"}
-    assert _is_predictive("shipments expected in May 2026", columns=words) is False
-    assert _is_predictive("projected spend in May 2026", columns=words) is True
-    assert _is_predictive("shipments expected in May 2026") is True  # no columns: old rule
+    history = [
+        "June vs May shipments (by expected arrival) - how much did the count change",
+        "delivered in April: avg days late vs expected? (negative = early)",
+        "how many shipments were expected to arrive in May 2026",
+        "How many shipments Were Expected to arrive",
+    ]
+    forecast = [
+        "total shipment cost expected in Q2 2026",
+        "how many shipments are expected next month",
+        "what revenue do we expect in July",
+        "shipments by expected arrival: what will June be",
+        "expected revenue for Q3",
+    ]
+    assert [q for q in history if _is_predictive(q)] == []
+    assert [q for q in forecast if not _is_predictive(q)] == []
