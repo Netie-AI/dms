@@ -1,0 +1,12 @@
+---
+description: 写或改 docs 下的 Markdown 文档时的格式要求
+globs: docs/**/*.md
+alwaysApply: false
+---
+
+- 结构：标题 → 一句话结论 → 正文（表格优先）→ 待确认 → 来源。
+- 每个列表最多 5 项，多了就分组。
+- 外部事实必须附链接；内部事实没有来源就写「待确认」。
+- 数字写原始口径和单位；估算值写「估算」。
+- 不改 `docs/source/` 下的文件（那是原始文档的转换版）；新结论写新文件。
+- 研究结果写到 `docs/research/findings/R*.md`，提案写到 `docs/proposal/`。

@@ -1,0 +1,14 @@
+digraph G {
+  graph [rankdir=TB, newrank=true, fontname="Noto Sans CJK SC", fontsize=17, nodesep=0.2, ranksep=0.35, bgcolor="white", pad=0.1, labeljust=l];
+  node  [shape=box, style="rounded,filled", fontname="Noto Sans CJK SC", fontsize=16, color="#BFBFBF", fillcolor="#EEF2F8", fontcolor="#1F3864", margin="0.12,0.06"];
+  edge  [color="#2E75B6", arrowsize=0.7, fontname="Noto Sans CJK SC", fontsize=13, fontcolor="#595959"];
+  user [label="WeLink 项目群 / 命令行\n用一句话提需求", fillcolor="#C6EFCE", fontcolor="#006100"];
+  hub [label="平台总入口 hub\n调度员选动作 → 校验 → 人确认 → 执行", fillcolor="#1F3864", fontcolor="white"];
+  subgraph cluster_a { label="能力"; fontcolor="#2E75B6"; color="#BFBFBF"; style=rounded;
+    ag [label="角色 / 个人 agent\nskill 库"]; cr [label="协作链\n工勘 → 计划 → 移交"]; kb [label="知识库检索\n资料投放 · Support · 3MS"]; rec [label="录屏 → 时间线\n→ SOP → SKILL"]; mg [label="团队包汇总\n部门 / 团队 / 角色"]; }
+  model [label="内网模型 DeepSeek / 千问 / 智谱\n（可选视觉模型）", fillcolor="#DAE9F7"];
+  log [label="频道记录 · 运行日志 · 成效追踪", fillcolor="#FFEB9C", fontcolor="#9C5700"];
+  user -> hub; hub -> {ag cr kb rec mg};
+  {ag cr rec} -> model [style=dashed]; kb -> ag [style=dashed, label=" 相关段落"];
+  {ag cr} -> log [style=dashed]; cr -> user [style=dotted, label=" 结果发回群", constraint=false];
+}

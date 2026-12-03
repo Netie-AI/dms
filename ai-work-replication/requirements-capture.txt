@@ -1,0 +1,5 @@
+-r requirements.txt
+sherpa-onnx
+numpy
+rapidocr_onnxruntime
+pillow>=10.1
