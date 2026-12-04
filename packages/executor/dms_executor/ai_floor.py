@@ -44,7 +44,7 @@ _SCHEMA_TOKENS = 4000
 # longer cap when a measured pack shows the third call still helps.
 _MAX_CALLS = 3
 _DEADLINE_MARGIN_S = 0.25
-_CHECKS = ("grant", "read_only", "explain", "total_guard", "currency", "shape")
+_CHECKS = ("grant", "read_only", "explain", "total_guard", "currency", "stated_values", "shape")
 _ROLE = (
     "You are the analyst for this Space. "
     "The harness executes SQL, caps the rows, and checks the grant. "
@@ -932,6 +932,7 @@ def run_floor(
     Self-consistency, value link, and learned memory run only when their own
     flag is the digit 1. Off, this is main's harness.
     """
+    from cortex_client.qualifiers import unhonored_qualifier_reason
     from dms_core.ask_stream import note_stage
     from dms_core.ov_chat import OvBusy, busy_reason
 
@@ -947,7 +948,7 @@ def run_floor(
     spoken = dialect or SERVING_DIALECT
 
     def _vet_sql(statement: str) -> str | None:
-        """The generative path's SQL checks, TOTAL-GUARD-01, currency, then values.
+        """The generative path's SQL checks, TOTAL-GUARD-01, currency, values, qualifiers.
 
         A statement that can read one input value twice into an aggregate is a
         miss the model may repair, never a figure (dms#531). So is a figure in
@@ -955,7 +956,9 @@ def run_floor(
         So is a filter whose value no row holds (FLOOR-VALUE-01, F-TBD-141):
         "fedex shipments" counted ``carrier = 'FedEx'`` on a lake with no FedEx
         and served 0 under a green badge. The miss names the stored values,
-        as it does on the generative path (IMPOSSIBLE-FILTER-ZERO-01).
+        as it does on the generative path (IMPOSSIBLE-FILTER-ZERO-01). So is a
+        qualifier the question states (a named filter, a rank window, a time
+        grain) that the SQL leaves open (F-TBD-104 check 3).
         """
         return (
             validate_compiled_sql(
@@ -969,6 +972,12 @@ def run_floor(
             or missing_filter_value_reason(
                 statement, warehouse, grantable=set(grantable), dialect=spoken
             )
+            # Stated values: the qualifier guard only (F-TBD-104 check 3, option A).
+            # STATED-VALUE-01 (dropped_stated_value_reason) stays off the floor: it
+            # refused Harborline gold q04 ("late-delivery rate" read as the stored
+            # value "Late delivery") and probes every granted table per statement
+            # (~160 s for three attempts on a 50-table Space). Routed to PRD intake.
+            or unhonored_qualifier_reason(question, sql=statement)
         )
     calls = 0
     executes = 0
