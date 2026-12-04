@@ -2098,6 +2098,29 @@ def build_answer_envelope(
             "scalar ask answered by a grouped ranking: shape mismatch (E12/ANS-02)"
         )
 
+    # WALL-CLOCK-01 (F-TBD-133) — the SQL compares the data with today, and the
+    # data it reads ends well before today: the figure counts the gap, not the
+    # business. Reads the SQL and the lake the answer ran on, never the question.
+    if not abstained and _executed_query(sql_used):
+        from dms_executor.wall_clock import stale_clock
+        from dms_executor.warehouse_identity import executed_lake
+
+        stale = stale_clock(sql_used, executed_lake())
+        if stale is not None:
+            badge_out = "ABSTAIN"
+            abstained = True
+            text = (
+                f"This query compares the data with today's date ({stale.today:%d %b %Y}), "
+                f"but the newest date in the data it reads is {stale.data_end:%d %b %Y}. "
+                "A figure from it would count everything after that date as if it "
+                "had happened, so I'm not showing it. Ask again with a date inside "
+                f"the data, for example \"as of {stale.data_end:%d %b %Y}\"."
+            )
+            assumptions_list.append(
+                f"query reads today's date but its data ends {stale.data_end.isoformat()} "
+                f"({', '.join(stale.columns)}): figure withheld (WALL-CLOCK-01)"
+            )
+
     # Named-workbook ask answered from the demo warehouse (not bronze).
     if not abstained and _should_demote_xlsx_ask_hit_demo_warehouse(
         question=question, sql=sql_used
