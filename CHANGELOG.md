@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - FLOOR-PII-01: the AI floor DIRECT prompt withholds personal-data values (#931)
+
+- **Why.** With `DMS_AI_FLOOR=1` and `DMS_AI_FLOOR_DIRECT=1`, `ai_floor_direct.describe()` put raw sample values and three raw example rows into the prompt. An earlier attempt's result head and a database error went back to the model raw as well. For a synthetic table, the provider got an email, a name and a phone number.
+- **What.** `dms_core.pii.classify_column` (column name plus sampled values) marks a personal-data column. Its samples become `[values withheld: personal data]`, and `example_rows` withholds its cells. An earlier result head withholds a column by output name, by value, or by any source column its lineage traces to (`sql_currency.served_column_sources`). An error goes through `sql_loop.mask_feedback_text`. Values are withheld, not tokenised, because a token literal in a filter would match nothing (rule 12). No word or regex rule. Both flags are off by default.
+- **Tests.** `tests/test_floor_direct_pii_01.py`, SQLite and DuckDB, asserts on every message the scripted provider got. Red on `0672e3b` (6 failed). A mutation of each channel (samples, result head, error) turns its test red.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
