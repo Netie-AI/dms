@@ -652,6 +652,26 @@ def budget_space_block(space: Mapping[str, Any], *, used: int) -> dict[str, Any]
     return out
 
 
+#: SILENT-CAPS-01: how many cut names ``space_block_cut`` lists per kind.
+SPACE_CUT_SHOWN = 10
+
+
+def space_block_cut(space: Mapping[str, Any], sent: Mapping[str, Any]) -> dict[str, Any]:
+    """SILENT-CAPS-01: the objects and links ``budget_space_block`` kept from Cortex.
+
+    ``{}`` when nothing was cut. Otherwise ``objects`` and/or ``links``, each
+    ``{count, first}`` with up to ``SPACE_CUT_SHOWN`` names. Names only. Cortex
+    is still sent only the ``space_truncated`` flag; this is for the envelope.
+    """
+    out: dict[str, Any] = {}
+    for key in ("objects", "links"):
+        kept = sent.get(key) or {}
+        missing = [str(name) for name in (space.get(key) or {}) if name not in kept]
+        if missing:
+            out[key] = {"count": len(missing), "first": missing[:SPACE_CUT_SHOWN]}
+    return out
+
+
 def _wire_id(name: str) -> str | None:
     """A link id Cortex will accept (one identifier part), or None."""
     if unicode_ident_enabled() and has_non_ascii(name):

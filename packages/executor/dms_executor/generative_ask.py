@@ -178,6 +178,7 @@ from dms_executor.space_ontology import (
     WIRE_MAX_BYTES,
     budget_space_block,
     relation_columns,
+    space_block_cut,
     space_catalog,
     unverified_join_reason,
 )
@@ -2363,7 +2364,18 @@ SPACE_MAX_COLUMNS = 256
 SPACE_COLUMNS_BYTES = WIRE_MAX_BYTES // 2
 
 
+#: SILENT-CAPS-01: how many names ``space_schema_cut`` lists per entry.
+SPACE_SCHEMA_CUT_SHOWN = 10
+
+
 def _space_schema(tables: Sequence[str], warehouse: Path | None) -> list[dict[str, Any]]:
+    """``[{table, columns}]`` for each granted table. See :func:`_space_schema_cut`."""
+    return _space_schema_cut(tables, warehouse)[0]
+
+
+def _space_schema_cut(
+    tables: Sequence[str], warehouse: Path | None
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """``[{table, columns}]`` for each granted table, with the real column names.
 
     SPACE-COLUMNS-01 (#647): the body sent table names only. With no column
@@ -2373,36 +2385,71 @@ def _space_schema(tables: Sequence[str], warehouse: Path | None) -> list[dict[st
     types and no values, the same names the demo context already sends.
     Provenance columns are left out. A table whose columns cannot be read, or
     that does not fit the budget, is sent bare as before.
+
+    SILENT-CAPS-01: the second value names what the model was not sent, for
+    the envelope only (never for Cortex). ``bare`` counts the tables sent with
+    no column list, by reason; ``columns`` lists, per table that was sent with
+    columns, the ones left out (past ``SPACE_MAX_COLUMNS``, or not a plain
+    identifier). Provenance columns are left out by design and not counted.
+    ``{}`` when nothing was cut or there is no lake to read.
     """
     out: list[dict[str, Any]] = [{"table": t} for t in tables]
     if warehouse is None or not Path(warehouse).is_file() or not tables:
-        return out
+        return out, {}
     try:
         con = connect_serving(Path(warehouse))
     except Exception:  # noqa: BLE001 - no lake: send table names as before
-        return out
+        return out, {}
     used = 0
+    bare: list[tuple[str, str]] = []
+    left_out: list[dict[str, Any]] = []
     try:
         for row in out:
-            relation = ".".join(f'"{part}"' for part in str(row["table"]).split("."))
+            name = str(row["table"])
+            relation = ".".join(f'"{part}"' for part in name.split("."))
             try:
                 described = con.execute(f"DESCRIBE SELECT * FROM {relation}").fetchall()
             except Exception:  # noqa: BLE001 - this table goes bare
+                bare.append((name, "describe_failed"))
                 continue
-            cols = [
-                str(r[0])
-                for r in described
-                if _SPACE_IDENT.fullmatch(str(r[0]))
-                and str(r[0]).lower() not in PROVENANCE_COLUMNS
-            ][:SPACE_MAX_COLUMNS]
+            wanted = [
+                str(r[0]) for r in described if str(r[0]).lower() not in PROVENANCE_COLUMNS
+            ]
+            cols = [c for c in wanted if _SPACE_IDENT.fullmatch(c)][:SPACE_MAX_COLUMNS]
             cost = len(json.dumps(cols)) + 16
-            if not cols or used + cost > SPACE_COLUMNS_BYTES:
+            if not cols:
+                bare.append((name, "no_sendable_column"))
+                continue
+            if used + cost > SPACE_COLUMNS_BYTES:
+                bare.append((name, "byte_budget"))
                 continue
             row["columns"] = cols
             used += cost
+            sent = set(cols)
+            missing = [c for c in wanted if c not in sent]
+            if missing:
+                left_out.append(
+                    {
+                        "table": name,
+                        "count": len(missing),
+                        "first": missing[:SPACE_SCHEMA_CUT_SHOWN],
+                    }
+                )
     finally:
         con.close()
-    return out
+    cut: dict[str, Any] = {}
+    if bare:
+        reasons: dict[str, int] = {}
+        for _name, why in bare:
+            reasons[why] = reasons.get(why, 0) + 1
+        cut["bare"] = {
+            "count": len(bare),
+            "reasons": reasons,
+            "first": [name for name, _why in bare[:SPACE_SCHEMA_CUT_SHOWN]],
+        }
+    if left_out:
+        cut["columns"] = {"cap": SPACE_MAX_COLUMNS, "by_table": left_out}
+    return out, cut
 
 
 def _space_insights_body(
@@ -2411,6 +2458,7 @@ def _space_insights_body(
     schema_context: str | None = None,
     *,
     warehouse: Path | None = None,
+    schema_cut: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Insights body for a Space that has its own ontology.
 
@@ -2421,10 +2469,13 @@ def _space_insights_body(
     and counted in the budget below.
     """
     tables = sorted(t for t in allowed if _space_table_ok(t))
+    schema, cut = _space_schema_cut(tables, warehouse)
+    if schema_cut is not None:
+        schema_cut.update(cut)
     out: dict[str, Any] = {
         "source": "space",
         "tables": tables,
-        "schema": _space_schema(tables, warehouse),
+        "schema": schema,
     }
     if schema_context:
         out[SCHEMA_CONTEXT_FIELD] = schema_context
@@ -4015,12 +4066,22 @@ def _maybe_generative_ask_impl(
     # What Insights is asked with. A Space asks with its own ontology, and so does
     # every retry of the extract loop: a retry on the demo context would put the
     # model on another ontology than the one the join rule checks against.
+    # SILENT-CAPS-01: filled with what the Space body's schema left out.
+    schema_cut: dict[str, Any] = {}
     insights_ctx = (
         _space_insights_body(
-            allowed, space_block, ctx.get(SCHEMA_CONTEXT_FIELD), warehouse=lake
+            allowed,
+            space_block,
+            ctx.get(SCHEMA_CONTEXT_FIELD),
+            warehouse=lake,
+            schema_cut=schema_cut,
         )
         if space_block is not None
         else ctx
+    )
+    # SILENT-CAPS-01: what the Cortex budget kept out of the Space ontology, by name.
+    space_cut = (
+        space_block_cut(space_block, insights_ctx) if space_block is not None else {}
     )
     example_rows: list[dict[str, Any]] = []
     if vq_rag_enabled():
@@ -4302,6 +4363,10 @@ def _maybe_generative_ask_impl(
         from dms_executor.ai_first import stamp_examples
 
         stamp_examples(stamped)
+        if space_cut and isinstance(stamped, dict):
+            stamped["space_ontology_cut"] = dict(space_cut)
+        if schema_cut and isinstance(stamped, dict):
+            stamped["space_schema_cut"] = dict(schema_cut)
         prov = gate_state.get("provenance")
         if isinstance(prov, dict) and isinstance(stamped, dict):
             stamped["ontology_provenance"] = dict(prov)
