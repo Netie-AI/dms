@@ -545,7 +545,12 @@ def _attach_picks(
 
     clarify_id = mint_id("clr")
     readings = [
-        {"id": f"r{n}", "text": str(item["text"]), "sql": str(item["sql"])}
+        {
+            "id": f"r{n}",
+            "text": str(item["text"]),
+            "sql": str(item["sql"]),
+            **({"question": str(item["question"])} if item.get("question") else {}),
+        }
         for n, item in enumerate(runnable, start=1)
     ]
     shown: list[dict[str, Any]] = [

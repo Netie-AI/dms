@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-04 - OFFTOPIC-ASKBACK-01 (#975): a question that is not about the Space's data asks back
+
+- **Why.** Live, "What is the capital of France?" and "asdf qwer zxcv" returned ABSTAIN with "I cannot certify an ontology-grounded query for that question (gap: insights_refused), so I am not executing one." Internal jargon, no reason in plain words, no way forward. Founder decision 2026-12-04: ask back, never guess.
+- **Change.** `DMS_ASKBACK_OFFTOPIC` (digit 1 only, default off, with `DMS_ASKBACK_CARDS=1`). The one readings call the card path already makes also returns `about_space`, the model's own verdict on the question against the granted schema. No keyword, phrase or regex rule decides it. On `false`, the reply is one fixed sentence ("That question is not about the data in this Space, so I did not run a query.") and up to 3 questions the model wrote from the schema. A suggestion is offered only when its own SELECT reads a granted table. One that ran and returned rows is a run card; any other is a rephrase card that asks that wording on the normal path. No one-table card, which would ask the off-topic question again. The refusal text is not sent to the model as a hint. Founder ruling 2026-12-04 ("can say not related but it is who"): for a real question the model also writes a short general answer (`general_answer`, at most 500 characters, else dropped), placed in the text only under the label "General knowledge, not from your data, not checked:". Gibberish gets none. The envelope stays an abstain: no rows, no values, no SQL used, no drillthrough token, no green badge.
+- **Pick.** A run card's SQL was written for the suggestion, not the asked question, so `clarify.py` and `_attach_picks` carry the suggestion as the reading's own `question`. The pick gates and stores that question (#645). A missing key keeps the asked question, as before.
+- **Unchanged.** Flag off is the existing card path and prompt. An ungranted read, a missing verdict, and `about_space: true` keep the existing cards.
+- **Tests.** `tests/test_offtopic_askback_01.py`: off-topic, gibberish, a data question in the wrong Space, rephrase cards, an ungrounded suggestion dropped, no grounded suggestion, verdict true or missing, flag off, ungranted. Each asserts the rendered text and the envelope (`assert_envelope_valid`). Armed live model run not done. Stub 52 not remeasured. Not PASS.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
