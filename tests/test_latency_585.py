@@ -4,8 +4,9 @@ Phase 1. A loopback Cortex delays every hop by a scripted amount (gate,
 generate, ontology GET, session bind, submit, ledger append, contract ask,
 suggestion). Through ``POST /v1/chat/ask`` the named steps add up to the
 total within 1 s, and each delayed hop lands in its own step. Before this
-change the bind, the ledger append and the contract ask ran with no span,
-and a bind inside ``submit_execute`` was counted twice.
+change the bind, the ledger append and the contract ask had no span of their
+own, and on the served path a submit nested in a same-name ``submit_execute``
+span (which also held the bind) was counted twice.
 
 Phase 2. No model is called. The stub stands at the deepest seam DMS owns
 in this sandbox: the HTTP socket to Cortex ``/v1/insights`` (the query step;
@@ -683,6 +684,8 @@ def test_matrix_never_serves_a_figure_past_a_cut(
                     if env["rows"]:
                         assert env["abstained"] is False and not cut, reason
                         assert env.get("served_provider"), "a served figure names its provider"
+                        assert [row.get("location_code") for row in env["rows"]] == ["WH-C"]
+                        assert "WH-C" in str(env["text"])
                     else:
                         _assert_no_figure(env)
                         assert cut, reason
