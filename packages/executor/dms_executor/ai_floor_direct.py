@@ -475,7 +475,10 @@ def run_direct(
             "model": prior.get("model"),
         }
         attempts.append(rec)
-        if sql:
+        if sql and prior.get("rejected"):
+            # It ran; the floor's checks refused it. Re-running only hides why.
+            rec["error"] = str(prior.get("error") or "checker: refused")
+        elif sql:
             res = try_sql(sql, rec)
             if res is not None:
                 # A prior SQL that runs is not served unseen: the model sees it
@@ -631,6 +634,27 @@ def _trace(*, stopped: bool, **fields: Any) -> dict[str, Any]:
     return fields
 
 
+def _mark_rejected(kept: list[dict[str, Any]], miss: Any) -> None:
+    """FLOOR-MISS-01 (F-TBD-140): the floor refused the SQL this writer returned.
+
+    The refusal (the value check's stored values, the currency, the total guard, a
+    demotion's sentence) becomes that attempt's error, so the next prompt lists it
+    under the attempts that failed. Before, the attempt was re-run, shown as "ran,
+    not yet accepted" with no reason, and the model resubmitted the same SQL.
+    """
+    if not isinstance(miss, dict) or not miss.get("error"):
+        return
+    sql = str(miss.get("sql") or "").strip()
+    for attempt in reversed(kept):
+        if attempt.get("error") or not attempt.get("sql"):
+            continue
+        if sql and str(attempt["sql"]).strip() != sql:
+            return
+        attempt["error"] = f"checker: {miss['error']}"
+        attempt["rejected"] = True
+        return
+
+
 def floor_compute(
     question: str,
     *,
@@ -649,7 +673,8 @@ def floor_compute(
     """
     kept: list[dict[str, Any]] = []
 
-    def compute(_catalog: Any) -> dict[str, Any]:
+    def compute(catalog: Any) -> dict[str, Any]:
+        _mark_rejected(kept, catalog.get("floor_miss") if isinstance(catalog, dict) else None)
         db = Db(
             db_path,
             "sqlite" if str(dialect).lower() == "sqlite" else SERVING_DIALECT,

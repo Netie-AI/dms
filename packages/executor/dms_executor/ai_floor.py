@@ -688,11 +688,41 @@ def _catalog(
             }
         ],
     }
+    miss = _miss_of(tool_result)
+    if miss is not None:
+        # FLOOR-MISS-01 (F-TBD-140): the direct writer reads this; Cortex never sees it.
+        catalog["floor_miss"] = miss
     if escalate:
         catalog["route_hint"] = "escalate"
     if timeout is not None:
         catalog["floor_timeout_s"] = timeout
     return catalog
+
+
+def _demotion_reason(env: dict[str, Any]) -> str:
+    """``coverage_invalid: <the envelope's own sentence>``; the bare code when it has none."""
+    text = " ".join(str(env.get("text") or "").split())[:400]
+    return f"coverage_invalid: {text}" if text else "coverage_invalid"
+
+
+def _miss_of(tool_result: str) -> dict[str, str] | None:
+    """``{"sql", "error"}`` from a ``_tool_error`` block, or None.
+
+    The floor wrote that block itself (escaped by ``_xml``), so it parses as XML.
+    The error is already masked (``mask_feedback_text``).
+    """
+    if not tool_result:
+        return None
+    from xml.etree import ElementTree
+
+    try:
+        root = ElementTree.fromstring(tool_result)
+    except ElementTree.ParseError:
+        return None
+    error = (root.findtext("error") or "").strip()
+    if not error:
+        return None
+    return {"sql": (root.findtext("sql") or "").strip(), "error": error}
 
 
 def _shape(rows: list[dict[str, Any]]) -> str | None:
@@ -829,7 +859,9 @@ def _publish(
     except Exception:
         return "envelope_failed"
     if env.get("abstained") is True:
-        return str(env.get("abstain_reason") or "coverage_invalid")
+        # FLOOR-MISS-01 (F-TBD-140): a demotion with no named reason still says
+        # why, so the retry is not blind (U014 resubmitted identical SQL 3 times).
+        return str(env.get("abstain_reason") or _demotion_reason(env))
     with_plan_source(env, "other")
     with_plan_origin(env, PLAN_ORIGIN_GENERATE_SQL)
     if _named_model(payload):
