@@ -173,7 +173,12 @@ def loop_answer(
     except Exception:  # noqa: BLE001 -- the live path reports a grant it cannot read
         return None
     warehouse = getattr(service, "_warehouse", None)
-    lake = Path(warehouse) if warehouse else None
+    # F-TBD-145: the live Executor has no warehouse_path, so this was None and
+    # the intent call read ``schema: []``. The loop reads the lake the ask runs
+    # on, as the AI floor does.
+    from dms_executor.warehouse_identity import ask_lake
+
+    lake = ask_lake(Path(warehouse) if warehouse else None)
     reset_intent_cache()
     clear_current_plan()
     verdict = None

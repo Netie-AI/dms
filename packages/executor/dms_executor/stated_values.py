@@ -1905,6 +1905,14 @@ def normalise_filter_values(
         return Normalised(sql, refusal=first)
     finally:
         con.close()
+    # A stored value the statement already names is not read a second time: the fold
+    # would make ``SUM(CASE WHEN s = 'in-transit' ..) + SUM(CASE WHEN s = 'IN_TRANSIT' ..)``
+    # count that value twice (F-TBD-115 PR-b review).
+    written = {
+        str(lit.this) for root in roots for lit in root.find_all(exp.Literal) if lit.is_string
+    }
+    if any(r.stored in written for r in reads):
+        return Normalised(sql, refusal=first)
     for edit in edits:
         edit()
     rewritten = "; ".join(r.sql(dialect=read) for r in roots)

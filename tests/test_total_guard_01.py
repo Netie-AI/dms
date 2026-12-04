@@ -704,7 +704,9 @@ ADVERSARY_SHAPES: dict[str, tuple[str, str, int | float, int | float, str]] = {
         f"WITH tot AS (SELECT SUM({N}) AS t FROM {T}) SELECT SUM(t) AS total FROM {T} CROSS JOIN tot",
         428,
         107,
-        SELF_JOIN,
+        # F-TBD-139: ``tot`` is one row, so it reads as a scalar; SUM(t) adds that
+        # one total once per row of T. Still refused, under the scalar's name.
+        WINDOW,
     ),
     "two_derived_tables_over_one_table": (
         Q,

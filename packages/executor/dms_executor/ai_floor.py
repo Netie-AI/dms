@@ -81,6 +81,10 @@ _READ_ONLY_HEADS = frozenset(
     }
 )
 _CURRENCY_HEAD = "currency_mismatch"
+#: F-TBD-142: the writer answered ASK or CANNOT. That is its answer, not a miss.
+_DECLINE_HEADS = frozenset({"model_asks", "model_cannot"})
+#: A year may stand in the model's words ("2025 or 2026?"); any other digit may not.
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
 _GRANT_HEADS = frozenset(
     {
         "ungranted",
@@ -235,6 +239,36 @@ def _grant_retry_text(granted: list[str]) -> str:
         "only. If the question needs data that is not in them, do not write SQL: "
         "say you cannot answer it from this Space."
     )
+
+
+def _declined(error: str) -> tuple[str, str] | None:
+    """``(code, words)`` when the writer said ASK or CANNOT (F-TBD-142).
+
+    The words are the model's, masked. They are dropped when they carry any
+    digit but a year: no query ran, so the model has no figure to state.
+    """
+    head = _head(error)
+    if head not in _DECLINE_HEADS:
+        return None
+    from dms_executor.sql_loop import mask_feedback_text
+
+    words = mask_feedback_text(str(error).split(":", 1)[1].strip())
+    if re.search(r"\d", _YEAR.sub("", words)):
+        words = ""
+    return head, words
+
+
+def _decline_sentence(code: str, words: str) -> str:
+    if code == "model_asks":
+        if words:
+            return f"I need one more detail before I can answer: {words}"
+        return "I need one more detail before I can answer. No figure was returned."
+    if words:
+        return (
+            f"I can't answer this from the data this Space grants: {words} "
+            "No figure was returned."
+        )
+    return "I can't answer this from the data this Space grants. No figure was returned."
 
 
 def _sentence(reason: str) -> str:
@@ -688,11 +722,41 @@ def _catalog(
             }
         ],
     }
+    miss = _miss_of(tool_result)
+    if miss is not None:
+        # FLOOR-MISS-01 (F-TBD-140): the direct writer reads this; Cortex never sees it.
+        catalog["floor_miss"] = miss
     if escalate:
         catalog["route_hint"] = "escalate"
     if timeout is not None:
         catalog["floor_timeout_s"] = timeout
     return catalog
+
+
+def _demotion_reason(env: dict[str, Any]) -> str:
+    """``coverage_invalid: <the envelope's own sentence>``; the bare code when it has none."""
+    text = " ".join(str(env.get("text") or "").split())[:400]
+    return f"coverage_invalid: {text}" if text else "coverage_invalid"
+
+
+def _miss_of(tool_result: str) -> dict[str, str] | None:
+    """``{"sql", "error"}`` from a ``_tool_error`` block, or None.
+
+    The floor wrote that block itself (escaped by ``_xml``), so it parses as XML.
+    The error is already masked (``mask_feedback_text``).
+    """
+    if not tool_result:
+        return None
+    from xml.etree import ElementTree
+
+    try:
+        root = ElementTree.fromstring(tool_result)
+    except ElementTree.ParseError:
+        return None
+    error = (root.findtext("error") or "").strip()
+    if not error:
+        return None
+    return {"sql": (root.findtext("sql") or "").strip(), "error": error}
 
 
 def _shape(rows: list[dict[str, Any]]) -> str | None:
@@ -749,6 +813,7 @@ def _abstain(
     executes: int,
     stage: str,
     stages_ms: dict[str, int] | None = None,
+    text: str | None = None,
 ) -> dict[str, Any]:
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import assert_envelope_valid
@@ -758,7 +823,7 @@ def _abstain(
         question=question,
         stage="generative",
         answer_id="ans_ai_floor",
-        text=_sentence(reason),
+        text=text or _sentence(reason),
         values=[],
         rows=[],
         sql_used=None,
@@ -829,7 +894,9 @@ def _publish(
     except Exception:
         return "envelope_failed"
     if env.get("abstained") is True:
-        return str(env.get("abstain_reason") or "coverage_invalid")
+        # FLOOR-MISS-01 (F-TBD-140): a demotion with no named reason still says
+        # why, so the retry is not blind (U014 resubmitted identical SQL 3 times).
+        return str(env.get("abstain_reason") or _demotion_reason(env))
     with_plan_source(env, "other")
     with_plan_origin(env, PLAN_ORIGIN_GENERATE_SQL)
     if _named_model(payload):
@@ -872,6 +939,7 @@ def run_floor(
     from dms_executor.lake_registry import SERVING_ERRORS
     from dms_executor.manifest import OpenVaultTokenError
     from dms_executor.sql_currency import currency_mismatch_reason
+    from dms_executor.stated_values import missing_filter_value_reason
     from dms_executor.total_guard import repeated_input_reason
     from dms_executor.verified_queries import rows_from_submit_result
 
@@ -879,11 +947,15 @@ def run_floor(
     spoken = dialect or SERVING_DIALECT
 
     def _vet_sql(statement: str) -> str | None:
-        """The generative path's SQL checks, TOTAL-GUARD-01, then currency (F-TBD-104).
+        """The generative path's SQL checks, TOTAL-GUARD-01, currency, then values.
 
         A statement that can read one input value twice into an aggregate is a
         miss the model may repair, never a figure (dms#531). So is a figure in
         a currency the question did not ask for: no FX is certified (dms#261).
+        So is a filter whose value no row holds (FLOOR-VALUE-01, F-TBD-141):
+        "fedex shipments" counted ``carrier = 'FedEx'`` on a lake with no FedEx
+        and served 0 under a green badge. The miss names the stored values,
+        as it does on the generative path (IMPOSSIBLE-FILTER-ZERO-01).
         """
         return (
             validate_compiled_sql(
@@ -894,6 +966,9 @@ def run_floor(
             )
             or repeated_input_reason(statement, spoken)
             or currency_mismatch_reason(question, statement, warehouse=warehouse)
+            or missing_filter_value_reason(
+                statement, warehouse, grantable=set(grantable), dialect=spoken
+            )
         )
     calls = 0
     executes = 0
@@ -956,7 +1031,7 @@ def run_floor(
             n += 1
         stages_ms[f"{name}_{n}"] = ms
 
-    def _stop(reason: str) -> dict[str, Any]:
+    def _stop(reason: str, text: str | None = None) -> dict[str, Any]:
         return _mark(_abstain(
             question,
             reason,
@@ -967,6 +1042,7 @@ def run_floor(
             executes=executes,
             stage=stage,
             stages_ms=stages_ms,
+            text=text,
         ))
 
     tick = time.perf_counter()
@@ -1214,6 +1290,14 @@ def run_floor(
             # Told the granted tables, the writer declined: that is the answer.
             note_stage("write", "failed")
             return _stop(first_reason or "ungranted")
+        declined = _declined(refused_by_writer)
+        if declined is not None:
+            # F-TBD-142: ASK or CANNOT ends the ask with the model's words. A
+            # retry would list them as a failure to fix and push it into SQL.
+            # After a grant retry the grant reason above still names the cause.
+            note_stage("write", "failed")
+            code, words = declined
+            return _stop(code, _decline_sentence(code, words))
         if not sql:
             _note(_fail_name(body))
             misses += 1

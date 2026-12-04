@@ -37,6 +37,14 @@ of the table and no structure tells them apart from a wanted figure. Joins
 are rule 16's. A figure made smaller (a sample, a LIMIT under the aggregate)
 is not this class.
 
+ONE-ROW-01 (F-TBD-139, dms#531): a relation that returns at most one row (a
+``LIMIT 1``, or an aggregate with no GROUP BY) repeats no row of what it is
+joined to: each row there meets it at most once. Its reads do not count toward
+a self-join. Its own values reach every row it meets, so beside another source
+its columns are scalar values: listed, filtered on, grouped by, never
+aggregated. "Total cost of the top supplier" (a top-1 CTE joined back to the
+table it ranked) is one read of that table.
+
 Pure structure: nothing here executes SQL or reads the lake. Fail closed: a
 statement the analysis cannot finish refuses.
 """
@@ -182,6 +190,8 @@ class _Rel:
     carried: str = ""
     #: Base tables and CTE names read to build it, with how often.
     reads: dict[str, int] = field(default_factory=dict)
+    #: At most one row comes out (ONE-ROW-01).
+    one_row: bool = False
 
     def kind(self, name: str) -> str:
         return self.cols[name] if name in self.cols else self.carried
@@ -202,6 +212,34 @@ def _sum_reads(*rels: _Rel) -> dict[str, int]:
 _ROW_ADDING_FUNCTIONS = frozenset(
     {"unnest", "unlist", "generate_subscripts", "regexp_split_to_table"}
 )
+
+
+def one_row_select(select: exp.Select) -> bool:
+    """At most one row: ``LIMIT 0``/``LIMIT 1`` (no percent), or a plain aggregate.
+
+    The aggregate form: an aggregate in the SELECT list, no GROUP BY, no window
+    function and no function that adds rows (``unnest(list(x))`` is many rows).
+    """
+    limit = select.args.get("limit")
+    if isinstance(limit, exp.Limit):
+        n = limit.expression
+        if (
+            not limit.args.get("limit_options")
+            and isinstance(n, exp.Literal)
+            and not n.is_string
+            and str(n.this) in {"0", "1"}
+        ):
+            return True
+    if select.args.get("group") is not None:
+        return False
+    own = list(_own(select))
+    mine = [n for n in own if n.find_ancestor(exp.Select) is select]
+    if any(isinstance(n, exp.Window) or _adds_rows(n) for n in mine):
+        return False
+    return any(
+        _aggregates(p.unalias()) and p.unalias().find(exp.Window) is None
+        for p in select.expressions
+    )
 
 
 def _adds_rows(node: exp.Expression) -> bool:
@@ -515,7 +553,7 @@ class _Guard:
         """``AS q(c1, c2)`` renames by position: no name can be followed."""
         alias = item.args.get("alias")
         if isinstance(alias, exp.TableAlias) and alias.columns:
-            return _Rel(rel.repeats, {}, _any(rel), rel.reads)
+            return _Rel(rel.repeats, {}, _any(rel), rel.reads, one_row=rel.one_row)
         return rel
 
     def source(self, item: exp.Expression) -> _Rel:
@@ -582,6 +620,8 @@ class _Guard:
         try:
             if isinstance(node, exp.Select):
                 rel = self.select(node)
+                if one_row_select(node):
+                    rel = _Rel(rel.repeats, rel.cols, rel.carried, rel.reads, one_row=True)
             elif isinstance(node, _SET_OPS):
                 left, right = self.query(node.this), self.query(node.expression)
                 kinds = [left.carried, right.carried, *left.cols.values(), *right.cols.values()]
@@ -678,6 +718,7 @@ class _Guard:
                     {k: _worst(v, prior) for k, v in rel.cols.items()},
                     _worst(rel.carried, prior),
                     rel.reads,
+                    one_row=rel.one_row,  # at most one row per row it meets
                 )
             rels.append(rel)
             alias = str(item.alias_or_name or "").lower()
@@ -685,6 +726,22 @@ class _Guard:
                 # Two sources under one alias cannot be told apart: take the worse.
                 seen = srcs.get(alias)
                 srcs[alias] = rel if seen is None else _Rel(None, {}, _any(seen, rel))
+        if len(rels) > 1 and any(r.one_row for r in rels):
+            # ONE-ROW-01: beside another source, a one-row relation's values reach
+            # every row it meets (scalar values), and its reads repeat nothing.
+            scalar = {
+                id(r): _Rel(
+                    r.repeats,
+                    {k: _worst(v, _WINDOW) for k, v in r.cols.items()},
+                    _worst(r.carried, _WINDOW),
+                    {},
+                    one_row=True,
+                )
+                for r in rels
+                if r.one_row
+            }
+            rels = [scalar.get(id(r), r) for r in rels]
+            srcs = {a: scalar.get(id(r), r) for a, r in srcs.items()}
         repeats = next((r.repeats for r in rels if r.repeats), None)
         if select.args.get("sample") is not None or any(
             isinstance(i, exp.Expression) and i.args.get("sample") is not None for i in items
@@ -903,10 +960,16 @@ class _Guard:
 # they name keeps its reason.
 #
 # Proven, per SELECT that feeds an aggregate:
-#   row sources  a base table (no sample, no PIVOT), a CTE read once, or a
-#                derived table that is itself proven; joined only with ON or
-#                USING (no comma, CROSS, NATURAL, POSITIONAL or ASOF join); no
-#                LATERAL; no base table or CTE read twice in one FROM chain.
+#   row sources  a base table (no sample, no PIVOT), a CTE, or a derived table
+#                that is itself proven; no NATURAL, POSITIONAL or ASOF join; no
+#                LATERAL.
+#   repeats      a comma or CROSS join, or a base table or CTE read twice in one
+#                FROM tree (through derived tables and CTE bodies), can put one
+#                input row in many output rows. Such a SELECT may list, filter
+#                and order those rows; neither it nor any SELECT reading its
+#                rows aggregates or windows. A CTE read once in FROM and again
+#                in a filter or scalar subquery is two separate proven reads
+#                (F-TBD-132: ``WHERE n = (SELECT MAX(n) FROM t)``, ``FROM lo, hi``).
 #   grouping     a plain list of expressions (no ROLLUP, CUBE, GROUPING SETS).
 #   aggregates   the scalar ones only (``_SCALAR_AGGS``, or a catalog aggregate
 #                that returns a scalar); their arguments are row values: no
@@ -966,14 +1029,34 @@ def _scalar_aggregate(node: exp.Expression) -> bool:
     return isinstance(node, _SCALAR_AGGS)
 
 
+@dataclass
+class _Rows:
+    """What a proven query hands the SELECT that reads it.
+
+    ``carries``: its output holds a window value or a scalar subquery's value.
+    ``repeats``: one input row may appear in more than one output row (a
+    relation read twice in one FROM tree, or a join with no ON or USING).
+    ``ctes``: how many times each CTE is read through this FROM tree.
+    """
+
+    carries: bool = False
+    repeats: bool = False
+    ctes: dict[int, int] = field(default_factory=dict)
+
+
+def _add_reads(into: dict[int, int], more: dict[int, int]) -> None:
+    for key, n in more.items():
+        into[key] = into.get(key, 0) + n
+
+
 class _Proof:
     def __init__(self, root: exp.Expression) -> None:
         self.root = root
-        self.cte_reads: dict[int, int] = {}
+        self.cte_rows: dict[int, _Rows] = {}
 
     # -- queries ----------------------------------------------------------------
-    def query(self, node: exp.Expression, scope: dict[str, exp.CTE]) -> bool:
-        """Prove a query. Returns True when its output carries a non-row value."""
+    def query(self, node: exp.Expression, scope: dict[str, exp.CTE]) -> _Rows:
+        """Prove a query and say what its output rows hold."""
         if isinstance(node, exp.Subquery):
             if node.args.get("sample") or node.args.get("pivots"):
                 raise _Unproven
@@ -1002,7 +1085,7 @@ class _Proof:
         return out
 
     # -- one SELECT -------------------------------------------------------------
-    def select(self, select: exp.Select, scope: dict[str, exp.CTE]) -> bool:
+    def select(self, select: exp.Select, scope: dict[str, exp.CTE]) -> _Rows:
         if select.args.get("sample") or select.args.get("pivots"):
             raise _Unproven
         if select.args.get("laterals"):
@@ -1012,30 +1095,37 @@ class _Proof:
             raise _Unproven
         from_ = select.args.get("from") or select.args.get("from_")
         items: list[exp.Expression] = [from_.this] if from_ is not None else []
+        repeats = False
         for join in select.args.get("joins") or []:
             method = str(join.args.get("method") or "").upper()
             kind = str(join.args.get("kind") or "").upper()
-            if method in _BAD_JOIN_METHODS or kind == "CROSS":
-                raise _Unproven
-            if not join.args.get("on") and not join.args.get("using"):
+            if method in _BAD_JOIN_METHODS:
                 raise _Unproven
             if join.args.get("pivots"):
                 raise _Unproven
+            if kind == "CROSS" or (not join.args.get("on") and not join.args.get("using")):
+                repeats = True  # every row of one side, once per row of the other
             items.append(join.this)
         reads: dict[str, int] = {}
+        ctes: dict[int, int] = {}
         carries = False
         for item in items:
-            carries = self.source(item, scope, reads) or carries
-        if any(n > 1 for n in reads.values()):
-            raise _Unproven
+            rows = self.source(item, scope, reads)
+            carries = carries or rows.carries
+            repeats = repeats or rows.repeats
+            _add_reads(ctes, rows.ctes)
+        if any(n > 1 for n in reads.values()) or any(n > 1 for n in ctes.values()):
+            repeats = True  # a self-join, or a CTE reached twice in this FROM tree
         uses = self.own(select, scope)
         if carries and uses["aggregates"]:
             raise _Unproven
-        return carries or uses["carries"]
+        if repeats and uses["aggregates"]:
+            raise _Unproven
+        return _Rows(carries=carries or uses["carries"], repeats=repeats, ctes=ctes)
 
     def source(
         self, item: exp.Expression, scope: dict[str, exp.CTE], reads: dict[str, int]
-    ) -> bool:
+    ) -> _Rows:
         ref = _table_form(item)
         if ref is not None:
             return self.source(ref, scope, reads)
@@ -1050,16 +1140,19 @@ class _Proof:
             if cte is not None:
                 key = f"cte:{id(cte)}"
                 reads[key] = reads.get(key, 0) + 1
-                self.cte_reads[id(cte)] = self.cte_reads.get(id(cte), 0) + 1
-                if self.cte_reads[id(cte)] > 1:
-                    raise _Unproven
-                # A CTE sees the CTEs before it, as written; the outer scope is a
-                # superset, which is enough for a proof of single reads.
-                return self.query(cte.this, scope)
+                body = self.cte_rows.get(id(cte))
+                if body is None:
+                    # A CTE sees the CTEs before it, as written; the outer scope is a
+                    # superset, which is enough for a proof of single reads.
+                    body = self.query(cte.this, scope)
+                    self.cte_rows[id(cte)] = body
+                ctes = dict(body.ctes)
+                ctes[id(cte)] = ctes.get(id(cte), 0) + 1
+                return _Rows(carries=body.carries, repeats=body.repeats, ctes=ctes)
             parts = (item.args.get("catalog"), item.args.get("db"), item.this)
             key = ".".join(str(p.name).lower() for p in parts if p)
             reads[key] = reads.get(key, 0) + 1
-            return False
+            return _Rows()
         if isinstance(item, exp.Subquery):
             return self.query(item, scope)
         raise _Unproven  # VALUES, UNNEST, LATERAL, anything else
@@ -1243,4 +1336,9 @@ def repeated_input_reason(sql: str, dialect: str | None = SERVING_DIALECT) -> st
     return None
 
 
-__all__ = ["REASON_REPEATED_INPUT", "REASON_UNPROVEN", "repeated_input_reason"]
+__all__ = [
+    "REASON_REPEATED_INPUT",
+    "REASON_UNPROVEN",
+    "one_row_select",
+    "repeated_input_reason",
+]
