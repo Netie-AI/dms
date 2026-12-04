@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import ast
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -205,11 +206,17 @@ def _lead(node: ast.AST) -> str | None:
     return None
 
 
+_HEAD = re.compile(r"[A-Za-z0-9_-]+")
+
+
 def _validate_literals(path: Path) -> set[str]:
     """Heads of every literal ``validate:<head>`` code written in ``path``.
 
     ``validate:{why}`` and ``"validate:" + why`` have no literal head;
-    VALIDATE-SENTENCE-01 scans the codes ``why`` can hold.
+    VALIDATE-SENTENCE-01 scans the codes ``why`` can hold. Any head made of
+    letters, digits, ``_`` or ``-`` counts, in its written case: the renderers
+    look a code up in lower case, so ``validate:MixedCase`` must fail here too.
+    Not read: a code assembled with ``+=``, ``%``, ``.format`` or ``.join``.
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
     # The left side of a ``+`` is read with its whole chain, never on its own:
@@ -227,7 +234,7 @@ def _validate_literals(path: Path) -> set[str]:
         if text is None or not text.startswith("validate:"):
             continue
         head = text[len("validate:") :].split(":", 1)[0].strip()
-        if head and head.replace("_", "").isalnum() and head.islower():
+        if _HEAD.fullmatch(head):
             heads.add(head)
     return heads
 
@@ -240,10 +247,18 @@ def test_the_scan_reads_a_code_built_with_plus(tmp_path: Path) -> None:
         'b = "validate:chain" + "_code" + ":" + detail\n'
         'c = f"validate:fstr_code:{detail}"\n'
         'd = "validate:" + why\n'
-        'e = f"validate:{why}"\n',
+        'e = f"validate:{why}"\n'
+        'f = "validate:" + "MixedCase"\n'
+        'g = "validate:hyphen-code"\n',
         encoding="utf-8",
     )
-    assert _validate_literals(lane) == {"plus_code", "chain_code", "fstr_code"}
+    assert _validate_literals(lane) == {
+        "plus_code",
+        "chain_code",
+        "fstr_code",
+        "MixedCase",
+        "hyphen-code",
+    }
 
 
 def test_every_validate_code_a_lane_writes_has_a_named_sentence() -> None:
