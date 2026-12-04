@@ -70,7 +70,7 @@ from dms_api.settings import get_settings
 from dms_api.store.binding import StoreBinding
 from dms_api.store.memory import DemoSpaceStore
 from dms_api.tenant_http import install as install_tenant_errors
-from dms_api.wiring import build_ask_service
+from dms_api.wiring import IngestWaitTimeout, build_ask_service
 
 logger = logging.getLogger(__name__)
 
@@ -245,6 +245,21 @@ def create_app() -> FastAPI:
     ) -> JSONResponse:
         return JSONResponse(
             status_code=422, content={"detail": _validation_detail_without_input(exc)}
+        )
+
+    # The shared warehouse file is held by another process (Cortex mid-ask) past
+    # the bounded wait, or an ingest waited out its lease: a named 503, not a 500.
+    @app.exception_handler(IngestWaitTimeout)
+    async def warehouse_busy_handler(_request: Request, exc: IngestWaitTimeout) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            headers={"Retry-After": "5"},
+            content={
+                "detail": {
+                    "code": exc.code,
+                    "message": "The data file is busy. Nothing was saved. Send it again shortly.",
+                }
+            },
         )
 
     # A missing dms.tenants row is a 409 on every write route. The body is the

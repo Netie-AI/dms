@@ -22,6 +22,7 @@ from dms_executor.bronze import (
 )
 from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse, warehouse_path
 from dms_executor.document_chunks import index_unstructured_upload
+from dms_executor.lake_registry import IngestWaitTimeout
 from dms_executor.lake_schema import ensure_lake_schemas
 from dms_executor.triage import classify_bytes, parse_csv_grid
 from dms_executor.warehouse_identity import maybe_sync_bronze_to_serving, sync_receipt_state
@@ -428,6 +429,10 @@ def ingest_batch(
                         SheetClass.MULTI_TABLE,
                     ):
                         need_attention += 1  # ingested but needs attention
+            except IngestWaitTimeout:
+                # The file is held by another process. Not a bad file: the
+                # whole upload is refused (503) and can be sent again.
+                raise
             except Exception as exc:  # noqa: BLE001
                 tr.ingested = False
                 tr.reason = f"ingest_error:{exc}"[:180]
