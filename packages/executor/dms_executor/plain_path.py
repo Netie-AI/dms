@@ -1073,7 +1073,9 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         checked = _joined_answer(state).strip()
         if not checked or state.failed in {"figure_not_in_rows", "mask_token_leak"}:
             text = "I can't state a figure that is not in the query result."
-            rows = _served_rows(state)
+            # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows. The
+            # executed rows are unjudged figures, and E13 requires row_count 0.
+            rows: list[dict[str, Any]] = []
             env = build_abstain(
                 reason=state.failed or "figure_not_in_rows",
                 question=state.question,
