@@ -2,37 +2,37 @@
 # Do not add a key. Remove a line when that site is deleted.
 # A moved statement may replace its line number. Columns: path:line, kind, qualname, snippet.
 packages/cortex_client/cortex_client/compute.py:1197	in	question_with_examples	sql in question	#1
-packages/cortex_client/cortex_client/qualifiers.py:432	regex	_by_phrase_tokens	_BY_PHRASE_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:309	regex	_entity_hits	pat.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:324	regex	_excluded_noun	_EXCL_TOP_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:327	regex	_excluded_noun	_NOUN_AFTER_RE.match(qn, excl.end())	#1
-packages/cortex_client/cortex_client/qualifiers.py:526	regex	_plain_ranking_spans	rx.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:489	regex	_window_blanks	_BY_PHRASE_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:470	regex	_window_blanks	_EXCL_TOP_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:474	regex	_window_blanks	_NEXT_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:486	regex	_window_blanks	_SELLING_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:474	regex	_window_blanks	_SHOW_N_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:478	regex	_window_blanks	_TOP_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:716	regex	extract_qualifiers	_GRAIN_PHRASE_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:721	regex	extract_qualifiers	_LY_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:704	regex	extract_qualifiers	_NAMED_MONTH_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:711	regex	extract_qualifiers	_NAMED_YEAR_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:747	regex	extract_qualifiers	_QUOTED_RE.finditer(q)	#1
-packages/cortex_client/cortex_client/qualifiers.py:696	regex	extract_qualifiers	_TIME_FILTER_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:755	regex	extract_qualifiers	_WH_A_RE.finditer(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:705	regex	extract_qualifiers	re.search(r"\bin\s+may\b", qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:402	regex	parse_rank_window	_BY_PHRASE_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:366	regex	parse_rank_window	_EXCL_TOP_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:370	regex	parse_rank_window	_NEXT_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:389	regex	parse_rank_window	_ORD_RANGE_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:385	regex	parse_rank_window	_RANKS_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:406	regex	parse_rank_window	_SELLING_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:370	regex	parse_rank_window	_SHOW_N_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:376	regex	parse_rank_window	_TOP_RE.search(rest)	#1
-packages/cortex_client/cortex_client/qualifiers.py:622	regex	rank_window_measure	_QTY_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:623	regex	rank_window_measure	_REVENUE_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:624	regex	rank_window_measure	_SELLING_RE.search(qn)	#1
-packages/cortex_client/cortex_client/qualifiers.py:621	regex	rank_window_measure	_UNIT_WORD_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:462	regex	_by_phrase_tokens	_BY_PHRASE_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:339	regex	_entity_hits	pat.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:354	regex	_excluded_noun	_EXCL_TOP_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:357	regex	_excluded_noun	_NOUN_AFTER_RE.match(qn, excl.end())	#1
+packages/cortex_client/cortex_client/qualifiers.py:556	regex	_plain_ranking_spans	rx.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:519	regex	_window_blanks	_BY_PHRASE_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:500	regex	_window_blanks	_EXCL_TOP_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:504	regex	_window_blanks	_NEXT_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:516	regex	_window_blanks	_SELLING_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:504	regex	_window_blanks	_SHOW_N_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:508	regex	_window_blanks	_TOP_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:748	regex	extract_qualifiers	_GRAIN_PHRASE_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:753	regex	extract_qualifiers	_LY_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:734	regex	extract_qualifiers	_NAMED_MONTH_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:743	regex	extract_qualifiers	_NAMED_YEAR_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:779	regex	extract_qualifiers	_QUOTED_RE.finditer(q)	#1
+packages/cortex_client/cortex_client/qualifiers.py:726	regex	extract_qualifiers	_TIME_FILTER_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:787	regex	extract_qualifiers	_WH_A_RE.finditer(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:735	regex	extract_qualifiers	re.search(r"\bin\s+may\b", qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:432	regex	parse_rank_window	_BY_PHRASE_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:396	regex	parse_rank_window	_EXCL_TOP_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:400	regex	parse_rank_window	_NEXT_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:419	regex	parse_rank_window	_ORD_RANGE_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:415	regex	parse_rank_window	_RANKS_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:436	regex	parse_rank_window	_SELLING_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:400	regex	parse_rank_window	_SHOW_N_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:406	regex	parse_rank_window	_TOP_RE.search(rest)	#1
+packages/cortex_client/cortex_client/qualifiers.py:652	regex	rank_window_measure	_QTY_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:653	regex	rank_window_measure	_REVENUE_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:654	regex	rank_window_measure	_SELLING_RE.search(qn)	#1
+packages/cortex_client/cortex_client/qualifiers.py:651	regex	rank_window_measure	_UNIT_WORD_RE.search(qn)	#1
 packages/executor/dms_executor/bronze_sheet_ask.py:108	regex	bronze_lane_table	_CATEGORY.search(question or "")	#1
 packages/executor/dms_executor/bronze_sheet_ask.py:113	regex	bronze_lane_table	_FOR_FILTER.search(question or "")	#1
 packages/executor/dms_executor/bronze_sheet_ask.py:114	regex	bronze_lane_table	_MEASURE.search(question or "")	#1
@@ -49,49 +49,49 @@ packages/executor/dms_executor/bronze_sheet_ask.py:180	regex	maybe_bronze_sheet_
 packages/executor/dms_executor/bronze_sheet_ask.py:205	regex	maybe_bronze_sheet_ask	_TOTAL.search(question or "")	#1
 packages/executor/dms_executor/cca/geo.py:246	regex	_cased_ok	_WORD.findall(question or "")	#1
 packages/executor/dms_executor/cca/geo.py:262	regex	propose_region	_WORD.findall(question or "")	#1
-packages/executor/dms_executor/demo_ask.py:258	regex	_excluded_skus	re.finditer( r"\b(?:ignor(?:e|ing)|exclud(?:e|ing)|remov(?:e|ing)|drop(?:ping)?|without|except)\s+(?:the\s+)?(.+)", question, flags=re.I, )	#1
-packages/executor/dms_executor/demo_ask.py:158	regex	_is_predictive	_PREDICTIVE.search(question or "")	#1
-packages/executor/dms_executor/demo_ask.py:317	regex	_rank_window	re.search( r"\b(?:number|numbers|nos?|ranks?|positions?)\s*" r"(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b", q, )	#1
-packages/executor/dms_executor/demo_ask.py:327	regex	_rank_window	re.search( r"\b(?:sku|skus|rank|revenue|sales)\b.*\b" r"(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b", q, )	#1
-packages/executor/dms_executor/demo_ask.py:322	regex	_rank_window	re.search( r"\b(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b" r".*\b(?:sku|skus|rank|revenue|sales)\b", q, )	#1
-packages/executor/dms_executor/demo_ask.py:166	regex	_scale_factor	re.search(r"(?:/|÷)\s*(\d+(?:\.\d+)?)", q)	#1
-packages/executor/dms_executor/demo_ask.py:172	regex	_scale_factor	re.search(r"\b(?:scale|split)\b.*?\b(?:by|/)\s*(\d+(?:\.\d+)?)", q)	#1
-packages/executor/dms_executor/demo_ask.py:163	regex	_scale_factor	re.search(r"\bdivid(?:e|ed|ing)\b.*?\bby\s+(\d+(?:\.\d+)?)", q)	#1
-packages/executor/dms_executor/demo_ask.py:169	regex	_scale_factor	re.search(r"\bone\s+fifth\b", q)	#1
-packages/executor/dms_executor/demo_ask.py:179	regex	_top_n	re.search(r"\btop\s+(\d+)\b", question.lower())	#1
-packages/executor/dms_executor/demo_ask.py:408	in	answer_demo_question	"alert" in q	#1
-packages/executor/dms_executor/demo_ask.py:405	in	answer_demo_question	"below" in q	#1
-packages/executor/dms_executor/demo_ask.py:397	in	answer_demo_question	"capacity" in q	#1
-packages/executor/dms_executor/demo_ask.py:370	in	answer_demo_question	"divid" in q	#1
-packages/executor/dms_executor/demo_ask.py:405	in	answer_demo_question	"reorder" in q	#1
-packages/executor/dms_executor/demo_ask.py:370	in	answer_demo_question	"revenue" in q	#1
-packages/executor/dms_executor/demo_ask.py:370	in	answer_demo_question	"sales" in q	#1
-packages/executor/dms_executor/demo_ask.py:405	in	answer_demo_question	"sku" in q	#1
-packages/executor/dms_executor/demo_ask.py:370	in	answer_demo_question	"total" in q	#1
-packages/executor/dms_executor/demo_ask.py:397	in	answer_demo_question	"utilisation" in q	#1
-packages/executor/dms_executor/demo_ask.py:397	in	answer_demo_question	"utilization" in q	#1
-packages/executor/dms_executor/demo_ask.py:400	regex	answer_demo_question	re.search( r"\btotal\b.*\b(revenue|sales)\b", q )	#1
-packages/executor/dms_executor/demo_ask.py:400	regex	answer_demo_question	re.search(r"\b(revenue|sales)\b", q)	#1
-packages/executor/dms_executor/demo_ask.py:377	regex	answer_demo_question	re.search(r"\b(sell|sold|revenue|sales|sku|skus|revnue|revanue)\b", q)	#1
-packages/executor/dms_executor/demo_ask.py:379	regex	answer_demo_question	re.search(r"\b(top|best|highest|most)\b", q)	#1
-packages/executor/dms_executor/demo_ask.py:380	regex	answer_demo_question	re.search(r"\btop\s+\d+\b", q)	#1
-packages/executor/dms_executor/demo_ask.py:242	regex	normalize_ask_question	_NO_EXCLUSION_CHIP.search(q)	#1
-packages/executor/dms_executor/demo_ask.py:246	regex	normalize_ask_question	_WITHOUT_EXCLUSION_DECLINE.search(q)	#1
-packages/executor/dms_executor/demo_ask.py:232	in	with_grounded_scope	t.lower() not in q.lower()	#1
-packages/executor/dms_executor/demo_ask.py:232	in	with_grounded_scope	t.split(".", 1)[-1].lower() not in q.lower()	#1
+packages/executor/dms_executor/demo_ask.py:261	regex	_excluded_skus	re.finditer( r"\b(?:ignor(?:e|ing)|exclud(?:e|ing)|remov(?:e|ing)|drop(?:ping)?|without|except)\s+(?:the\s+)?(.+)", question, flags=re.I, )	#1
+packages/executor/dms_executor/demo_ask.py:161	regex	_is_predictive	_PREDICTIVE.search(question or "")	#1
+packages/executor/dms_executor/demo_ask.py:320	regex	_rank_window	re.search( r"\b(?:number|numbers|nos?|ranks?|positions?)\s*" r"(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b", q, )	#1
+packages/executor/dms_executor/demo_ask.py:330	regex	_rank_window	re.search( r"\b(?:sku|skus|rank|revenue|sales)\b.*\b" r"(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b", q, )	#1
+packages/executor/dms_executor/demo_ask.py:325	regex	_rank_window	re.search( r"\b(\d{1,3})(?:st|nd|rd|th)?\s*(?:to|-|–|—|through)\s*(\d{1,3})(?:st|nd|rd|th)?\b" r".*\b(?:sku|skus|rank|revenue|sales)\b", q, )	#1
+packages/executor/dms_executor/demo_ask.py:169	regex	_scale_factor	re.search(r"(?:/|÷)\s*(\d+(?:\.\d+)?)", q)	#1
+packages/executor/dms_executor/demo_ask.py:175	regex	_scale_factor	re.search(r"\b(?:scale|split)\b.*?\b(?:by|/)\s*(\d+(?:\.\d+)?)", q)	#1
+packages/executor/dms_executor/demo_ask.py:166	regex	_scale_factor	re.search(r"\bdivid(?:e|ed|ing)\b.*?\bby\s+(\d+(?:\.\d+)?)", q)	#1
+packages/executor/dms_executor/demo_ask.py:172	regex	_scale_factor	re.search(r"\bone\s+fifth\b", q)	#1
+packages/executor/dms_executor/demo_ask.py:182	regex	_top_n	re.search(r"\btop\s+(\d+)\b", question.lower())	#1
+packages/executor/dms_executor/demo_ask.py:411	in	answer_demo_question	"alert" in q	#1
+packages/executor/dms_executor/demo_ask.py:408	in	answer_demo_question	"below" in q	#1
+packages/executor/dms_executor/demo_ask.py:400	in	answer_demo_question	"capacity" in q	#1
+packages/executor/dms_executor/demo_ask.py:373	in	answer_demo_question	"divid" in q	#1
+packages/executor/dms_executor/demo_ask.py:408	in	answer_demo_question	"reorder" in q	#1
+packages/executor/dms_executor/demo_ask.py:373	in	answer_demo_question	"revenue" in q	#1
+packages/executor/dms_executor/demo_ask.py:373	in	answer_demo_question	"sales" in q	#1
+packages/executor/dms_executor/demo_ask.py:408	in	answer_demo_question	"sku" in q	#1
+packages/executor/dms_executor/demo_ask.py:373	in	answer_demo_question	"total" in q	#1
+packages/executor/dms_executor/demo_ask.py:400	in	answer_demo_question	"utilisation" in q	#1
+packages/executor/dms_executor/demo_ask.py:400	in	answer_demo_question	"utilization" in q	#1
+packages/executor/dms_executor/demo_ask.py:403	regex	answer_demo_question	re.search( r"\btotal\b.*\b(revenue|sales)\b", q )	#1
+packages/executor/dms_executor/demo_ask.py:403	regex	answer_demo_question	re.search(r"\b(revenue|sales)\b", q)	#1
+packages/executor/dms_executor/demo_ask.py:380	regex	answer_demo_question	re.search(r"\b(sell|sold|revenue|sales|sku|skus|revnue|revanue)\b", q)	#1
+packages/executor/dms_executor/demo_ask.py:382	regex	answer_demo_question	re.search(r"\b(top|best|highest|most)\b", q)	#1
+packages/executor/dms_executor/demo_ask.py:383	regex	answer_demo_question	re.search(r"\btop\s+\d+\b", q)	#1
+packages/executor/dms_executor/demo_ask.py:245	regex	normalize_ask_question	_NO_EXCLUSION_CHIP.search(q)	#1
+packages/executor/dms_executor/demo_ask.py:249	regex	normalize_ask_question	_WITHOUT_EXCLUSION_DECLINE.search(q)	#1
+packages/executor/dms_executor/demo_ask.py:235	in	with_grounded_scope	t.lower() not in q.lower()	#1
+packages/executor/dms_executor/demo_ask.py:235	in	with_grounded_scope	t.split(".", 1)[-1].lower() not in q.lower()	#1
 packages/executor/dms_executor/demo_pack.py:304	in	is_uncertified_paraphrase	qn in _UNCERTIFIED_PARAPHRASE	#1
-packages/executor/dms_executor/envelope.py:905	regex	_forecast_history_pad	_FORECAST_ASK.search(question or "")	#1
-packages/executor/dms_executor/envelope.py:689	regex	_negated_concepts	_NEGATION_MARK.finditer(question)	#1
-packages/executor/dms_executor/envelope.py:693	regex	_negated_concepts	_WORD.finditer(tail)	#1
-packages/executor/dms_executor/envelope.py:694	regex	_negated_concepts	re.search(r"[?!.;]", tail[last_end : tok.start()])	#1
-packages/executor/dms_executor/envelope.py:538	regex	_requests_multiple_rows	_PER_GROUP_ASK.search(q)	#1
-packages/executor/dms_executor/envelope.py:531	regex	_requests_multiple_rows	_TOP_N_ASK.search(q)	#1
-packages/executor/dms_executor/envelope.py:620	regex	_requests_single_total	_TOTAL_ASK.search(question or "")	#1
+packages/executor/dms_executor/envelope.py:933	regex	_forecast_history_pad	_FORECAST_ASK.search(question or "")	#1
+packages/executor/dms_executor/envelope.py:717	regex	_negated_concepts	_NEGATION_MARK.finditer(question)	#1
+packages/executor/dms_executor/envelope.py:721	regex	_negated_concepts	_WORD.finditer(tail)	#1
+packages/executor/dms_executor/envelope.py:722	regex	_negated_concepts	re.search(r"[?!.;]", tail[last_end : tok.start()])	#1
+packages/executor/dms_executor/envelope.py:542	regex	_requests_multiple_rows	_PER_GROUP_ASK.search(q)	#1
+packages/executor/dms_executor/envelope.py:535	regex	_requests_multiple_rows	_TOP_N_ASK.search(q)	#1
+packages/executor/dms_executor/envelope.py:648	regex	_requests_single_total	_TOTAL_ASK.search(question or "")	#1
 packages/executor/dms_executor/envelope.py:390	in	_scope_uniquely_named	bare.lower() in q_low	#1
 packages/executor/dms_executor/envelope.py:394	in	_scope_uniquely_named	stem in q_low	#1
 packages/executor/dms_executor/envelope.py:405	regex	_scope_uniquely_named	_EXPLICIT_SHEET.search(q)	#1
-packages/executor/dms_executor/envelope.py:602	regex	_should_demote_xlsx_ask_hit_demo_warehouse	_XLSX_IN_ASK.search(question or "")	#1
-packages/executor/dms_executor/envelope.py:884	regex	asked_calendar_years	_CALENDAR_YEAR.findall(question)	#1
+packages/executor/dms_executor/envelope.py:630	regex	_should_demote_xlsx_ask_hit_demo_warehouse	_XLSX_IN_ASK.search(question or "")	#1
+packages/executor/dms_executor/envelope.py:912	regex	asked_calendar_years	_CALENDAR_YEAR.findall(question)	#1
 packages/executor/dms_executor/keyword_routes.py:146	in	_group_from_hints	n in qn	#1
 packages/executor/dms_executor/keyword_routes.py:84	regex	asks_for_dimension	_ENTITY_PREFIX.search(q)	#1
 packages/executor/dms_executor/keyword_routes.py:84	regex	asks_for_dimension	_NEEDS_DIM.search(q)	#1
