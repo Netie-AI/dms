@@ -658,7 +658,11 @@ def _compose(state: _Loop, chat: Chat) -> float:
     repair = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
     _note_model(state, repair)
     ok, again = settle(state, repair, chat)
-    if not ok:
+    if ok:
+        # The repair passed the same checks as a first answer, so the first
+        # answer's failure no longer stands.
+        state.failed = ""
+    else:
         state.answer = ""
         state.explanation = ""
         state.chart_hint = ""
