@@ -20,7 +20,7 @@ import copy
 import json
 import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -157,6 +157,7 @@ from dms_executor.route_stamp import (
 from dms_executor.row_listing import found_rows_text
 from dms_executor.schema_context import (
     SCHEMA_CONTEXT_ENVELOPE_KEY,
+    SCHEMA_INDEX_SKIPPED_KEY,
     SCHEMA_INDEX_STAMP_KEY,
     join_key_facts,
     prepare_generate_context,
@@ -202,7 +203,12 @@ from dms_executor.sql_vote import (
     reconfirm_from_payload,
     reconfirm_prompt,
 )
-from dms_executor.stated_values import dropped_stated_value_reason, missing_filter_value_reason
+from dms_executor.stated_values import (
+    Normalised,
+    dropped_stated_value_reason,
+    missing_filter_value_reason,
+    normalise_filter_values,
+)
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.verified_queries import (
     examples_text,
@@ -1591,6 +1597,69 @@ def validated_sql_reason(
     )
 
 
+def _as_written(sql: str, voted: dict[str, Any]) -> dict[str, Any]:
+    """A vote envelope whose rows came from the folded statement, named by the reading
+    as written: the door's publish folds it again and carries the read line."""
+    if isinstance(voted, dict) and voted.get("abstained") is False:
+        return {**voted, "sql_used": sql}
+    return voted
+
+
+def _reads_in(statement: str, reads: Sequence[Any]) -> tuple[Any, ...]:
+    """The reads ``statement`` still filters on: its stored value is one of its string
+    literals. A rewrite that dropped the filter drops the read's line (F-TBD-115 PR-b)."""
+    if not reads:
+        return ()
+    try:
+        roots = [r for r in sqlglot.parse(statement, read=SERVING_DIALECT) if r is not None]
+        literals = {
+            str(lit.this) for root in roots for lit in root.find_all(exp.Literal) if lit.is_string
+        }
+        patterns = {
+            str(node.expression.this)
+            for root in roots
+            for node in root.find_all(exp.ILike)
+            if isinstance(node.expression, exp.Literal)
+        }
+    except Exception:  # noqa: BLE001 - a statement we cannot read keeps no line
+        return ()
+
+    def kept(r: Any) -> bool:
+        if getattr(r, "like", None) is None:
+            return r.stored in literals
+        # A LIKE read became ILIKE on the pattern as written (masked: any ILIKE).
+        return (r.written in patterns) if r.written is not None else bool(patterns)
+
+    return tuple(r for r in reads if kept(r))
+
+
+class _Folds:
+    """LITERAL-NORMALISE-01 PR-b (F-TBD-115): clause 1 at a generative door.
+
+    A string filter whose literal differs from exactly one stored value only by case or
+    separators is read as that value (``stated_values.normalise_filter_values``, the
+    PR-a rules). The door's clause-1 check takes the rewritten statement's refusal, and
+    its submit runs the rewritten statement with its read-as lines (``reads`` on
+    ``_submit_validated``). One pass per statement, kept so the check and the submit
+    read the same result. A foldable miss costs no repair call.
+    """
+
+    def __init__(self, warehouse: Path | None, grantable: Iterable[str], dialect: str | None):
+        self._warehouse = warehouse
+        self._grantable = {str(name) for name in grantable or ()}
+        self._dialect = dialect
+        self._seen: dict[str, Normalised] = {}
+
+    def __call__(self, sql: str) -> Normalised:
+        hit = self._seen.get(sql)
+        if hit is None:
+            hit = normalise_filter_values(
+                sql, self._warehouse, grantable=self._grantable, dialect=self._dialect
+            )
+            self._seen[sql] = hit
+        return hit
+
+
 def _submit_validated(
     sql: str,
     *,
@@ -1612,7 +1681,20 @@ def _submit_validated(
     grantable: set[str] | None = None,
     hint: str = "",
     qualifier_notes: tuple[str, ...] = (),
+    reads: Sequence[Any] = (),
 ) -> dict[str, Any]:
+    # F-TBD-115 PR-b: ``sql`` is the door's normalised statement; each read is said in
+    # the text and kept as a ``value_normalised:`` assumption. A later rewrite (qualifier
+    # repair, qualifier AI) keeps only the reads its statement still filters on.
+    base_lead, base_notes = lead, tuple(notes)
+
+    def _with_reads(statement: str) -> tuple[str, tuple[str, ...], tuple[Any, ...]]:
+        kept = _reads_in(statement, reads)
+        said = " ".join(part for part in (base_lead, *(r.line() for r in kept)) if part)
+        return said, (*base_notes, *(r.assumption() for r in kept)), kept
+
+    lead, notes, reads = _with_reads(sql)
+
     def _sql_checks(statement: str, *, rewritten: bool = False) -> dict[str, Any] | None:
         """Qualifier, currency, and numeric checks. None means the SQL may be served.
 
@@ -1673,7 +1755,7 @@ def _submit_validated(
                     session_id=session_id,
                     submit=submit,
                     ledger_append=ledger_append,
-                    notes=notes,
+                    notes=base_notes,
                     plan_source=plan_source,
                     keep_gt=keep_gt,
                     measure=measure,
@@ -1681,9 +1763,10 @@ def _submit_validated(
                     where_paths=where_paths,
                     warehouse=warehouse,
                     plan_origin=plan_origin,
-                    lead=lead,
+                    lead=base_lead,
                     served_route=served_route,
                     grantable=grantable,
+                    reads=_reads_in(repaired, reads),
                 )
             return qualifier_reconfirm(
                 question,
@@ -1702,7 +1785,8 @@ def _submit_validated(
             )
         return None
 
-    stopped = _sql_checks(sql)
+    # A read statement is not the one the door's join and total gates saw: re-gate it.
+    stopped = _sql_checks(sql, rewritten=bool(reads))
     if stopped is not None:
         return stopped
     from dms_executor.ai_first import NO_MODEL_SQL, compile_example, note_example
@@ -1769,6 +1853,7 @@ def _submit_validated(
         rewritten = reviewed.get("sql")
         if reviewed.get("repaired") and isinstance(rewritten, str) and rewritten.strip():
             sql = rewritten.strip()
+            lead, notes, reads = _with_reads(sql)
             if served_route in {ROUTE_COMPILE, ROUTE_LADDER}:
                 served_route = ROUTE_MODEL
                 if not plan_origin:
@@ -3003,6 +3088,7 @@ def _run_extract_loop(
 
     held: dict[str, Any] = {}
     grounded_defs = list(grounded or [])
+    folds = _Folds(warehouse, grantable, dialect)
 
     def model_sql(body: dict[str, Any] | None) -> str | None:
         if not isinstance(body, dict):
@@ -3050,22 +3136,27 @@ def _run_extract_loop(
         # share ai_lane_sql_check). The reason goes back to the retry.
         # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a string filter that matches no
         # row; its reason lists the column's stored values for the one repair.
-        return repeated_input_reason(sql, dialect) or missing_filter_value_reason(
-            sql, warehouse, grantable=grantable, dialect=dialect
-        )
+        return repeated_input_reason(sql, dialect) or folds(sql).refusal
 
     def vote_rows(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
-        return _vote_rows(
+        # F-TBD-115 PR-b: the vote runs the statement the door would serve (the fold),
+        # so two readings that miss only on spelling do not agree at 0. The reading stays
+        # the statement as written: publishing it folds it again and says so.
+        return _as_written(
             sql,
-            warehouse,
-            question=question,
-            space_id=space_id,
-            session_id=session_id,
+            _vote_rows(
+                folds(sql).sql,
+                warehouse,
+                question=question,
+                space_id=space_id,
+                session_id=session_id,
+            ),
         )
 
     def submit_sql(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
+        folded = folds(sql)
         env = _submit_validated(
-            sql,
+            folded.sql,
             question=question,
             space_id=space_id,
             session_id=session_id,
@@ -3073,11 +3164,12 @@ def _run_extract_loop(
             ledger_append=ledger_append,
             notes=("GEN-01 Cortex ontology_plan SQL",),
             plan_source=PLAN_SOURCE_ONTOLOGY,
-            coverage=coverage_from_sql_path(sql=sql),
+            coverage=coverage_from_sql_path(sql=folded.sql),
             warehouse=warehouse,
             grantable=grantable,
             plan_origin=PLAN_ORIGIN_GENERATE_SQL,
             served_route=_sql_route(payload),
+            reads=folded.reads,
         )
         prov = held.get("provenance")
         if isinstance(prov, dict):
@@ -3248,6 +3340,7 @@ def _run_extract_loop(
                 abstain=abstain,
                 empty_answer=empty_answer,
                 publish=submit_sql,
+                fold=lambda statement: folds(statement).sql,
                 attempts=attempts,
                 space_id=space_id,
                 session_id=session_id,
@@ -3331,8 +3424,13 @@ def _second_reading(
     grantable: set[str],
     budget: AskCallBudget,
     schema_ladder: Any = None,
+    fold: Callable[[str], str] = lambda statement: statement,
 ) -> dict[str, Any]:
-    """One plan-then-SQL prompt. Same checker. Same call cap as the first reading."""
+    """One plan-then-SQL prompt. Same checker. Same call cap as the first reading.
+
+    ``fold``: the statement the door serves for a written one (F-TBD-115 PR-b). The
+    vote runs, compares and keeps that statement, never the one as written.
+    """
     first_sql = str(first.get("sql_used") or "")
     if not budget.allow():
         for item in reversed(attempts):
@@ -3363,12 +3461,15 @@ def _second_reading(
     second_attempts: list[dict[str, Any]] = []
 
     def vote_submit(sql: str, _attempts: list[dict[str, Any]]) -> dict[str, Any]:
-        return _vote_rows(
+        return _as_written(
             sql,
-            warehouse,
-            question=question,
-            space_id=space_id,
-            session_id=session_id,
+            _vote_rows(
+                fold(sql),
+                warehouse,
+                question=question,
+                space_id=space_id,
+                session_id=session_id,
+            ),
         )
 
     second = run_model_loop(
@@ -3408,8 +3509,8 @@ def _second_reading(
     if checked and readings_agree(
         prompt_a=reading_prompt(question, reading=1),
         prompt_b=second_prompt,
-        sql_a=first_sql,
-        sql_b=second_sql,
+        sql_a=fold(first_sql),
+        sql_b=fold(second_sql),
         rows_a=first_rows,
         rows_b=second_rows,
         dialect=dialect,
@@ -3425,7 +3526,7 @@ def _second_reading(
             route = published.get("served_route")
             maybe_save_checked_sql(
                 question=question,
-                sql=first_sql,
+                sql=fold(first_sql),
                 space_id=space_id,
                 warehouse=warehouse,
                 grantable=grantable,
@@ -3968,6 +4069,7 @@ def _maybe_generative_ask_impl(
     note_stage("retrieve_context", "done")
     envelope_prompt = ""
     index_stamp = ""
+    index_skipped: dict[str, Any] = {}
     from dms_executor.value_match import publish_match, value_match_enabled
 
     if value_match_enabled():
@@ -3992,6 +4094,9 @@ def _maybe_generative_ask_impl(
         held_stamp = ctx.pop(SCHEMA_INDEX_STAMP_KEY, "")
         if isinstance(held_stamp, str):
             index_stamp = held_stamp
+        held_skipped = ctx.pop(SCHEMA_INDEX_SKIPPED_KEY, None)
+        if isinstance(held_skipped, dict):
+            index_skipped = held_skipped
         from dms_executor.value_match import take_clarify_envelope
 
         if value_match_enabled():
@@ -4217,6 +4322,7 @@ def _maybe_generative_ask_impl(
     validate_why: str | None = None
     loop_attempts: list[dict[str, Any]] = []
     gate_state: dict[str, Any] = {}
+    folds = _Folds(lake, allowed, dialect)
     if ladder_on and vote_budget is not None and submit is not None and ledger_append is not None:
         from dms_executor.ask_ladder import ClimbSession, bind_climb
 
@@ -4240,11 +4346,9 @@ def _maybe_generative_ask_impl(
                     sql, grantable=set(allowed), warehouse=lake, dialect=dialect
                 )
                 or repeated_input_reason(sql, dialect)
-                or missing_filter_value_reason(
-                    sql, lake, grantable=allowed, dialect=dialect
-                ),
+                or folds(sql).refusal,
                 submit=lambda sql, payload: _submit_validated(
-                    sql,
+                    folds(sql).sql,
                     question=q,
                     space_id=space_id,
                     session_id=session_id,
@@ -4252,10 +4356,11 @@ def _maybe_generative_ask_impl(
                     ledger_append=ledger_append,
                     notes=(),
                     plan_source=PLAN_SOURCE_OTHER,
-                    coverage=coverage_from_sql_path(sql=sql),
+                    coverage=coverage_from_sql_path(sql=folds(sql).sql),
                     warehouse=lake,
                     grantable=set(allowed),
                     served_route=_sql_route(payload if isinstance(payload, dict) else None),
+                    reads=folds(sql).reads,
                 ),
             )
         )
@@ -4289,6 +4394,9 @@ def _maybe_generative_ask_impl(
                 stamped[SCHEMA_CONTEXT_FIELD] = envelope_prompt
             if index_stamp:
                 stamped["index_stamp"] = index_stamp
+            if index_skipped:
+                # SILENT-CAPS-01: a partial value index names what it never read.
+                stamped["index_skipped"] = dict(index_skipped)
             # Through PII-01, not after it. Hint values are already tokens.
             stamped = mask_unknown_keys(stamped)
         from dms_executor.ai_first import stamp_examples
@@ -5017,9 +5125,8 @@ def _maybe_generative_ask_impl(
             # TOTAL-GUARD-01 (dms#531): the statement passed every other check
             # and is about to be served. An aggregate that can read one input
             # value twice is the plausible wrong total; refuse it by name.
-            repeat_why = repeated_input_reason(sql, dialect) or missing_filter_value_reason(
-                sql, lake, grantable=allowed, dialect=dialect
-            )
+            folded = folds(sql)
+            repeat_why = repeated_input_reason(sql, dialect) or folded.refusal
             if repeat_why:
                 return _stamp(
                     _abstain(
@@ -5033,7 +5140,7 @@ def _maybe_generative_ask_impl(
             sql_route = _sql_route(payload if isinstance(payload, dict) else None)
             return _stamp(
                 _submit_validated(
-                    sql,
+                    folded.sql,
                     question=q,
                     space_id=space_id,
                     session_id=session_id,
@@ -5041,11 +5148,12 @@ def _maybe_generative_ask_impl(
                     ledger_append=ledger_append,
                     notes=("GEN-01 Cortex ontology_plan SQL",),
                     plan_source=source,
-                    coverage=coverage_from_sql_path(sql=sql),
+                    coverage=coverage_from_sql_path(sql=folded.sql),
                     warehouse=lake,
                     grantable=allowed,
                     plan_origin=origin,
                     served_route=sql_route,
+                    reads=folded.reads,
                 )
             )
     if kind != "plan":
@@ -5374,6 +5482,7 @@ def _climb_after_silent_verdict(
     served: dict[str, Any] | None = None
     if submit is not None and ledger_append is not None:
         attempts: list[dict[str, Any]] = []
+        folds = _Folds(warehouse, grantable, dialect)
         session = ClimbSession(
             compute=compute,
             budget=AskCallBudget(),
@@ -5394,11 +5503,9 @@ def _climb_after_silent_verdict(
                 dialect=dialect,
             )
             or repeated_input_reason(sql, dialect)
-            or missing_filter_value_reason(
-                sql, warehouse, grantable=grantable, dialect=dialect
-            ),
+            or folds(sql).refusal,
             submit=lambda sql, payload: _submit_validated(
-                sql,
+                folds(sql).sql,
                 question=question,
                 space_id=space_id,
                 session_id=session_id,
@@ -5406,10 +5513,11 @@ def _climb_after_silent_verdict(
                 ledger_append=ledger_append,
                 notes=(),
                 plan_source=PLAN_SOURCE_OTHER,
-                coverage=coverage_from_sql_path(sql=sql),
+                coverage=coverage_from_sql_path(sql=folds(sql).sql),
                 warehouse=warehouse,
                 grantable=set(grantable),
                 served_route=_sql_route(payload if isinstance(payload, dict) else None),
+                reads=folds(sql).reads,
             ),
             reserve=False,
         )

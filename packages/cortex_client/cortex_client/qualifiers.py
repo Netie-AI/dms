@@ -143,11 +143,41 @@ _GRAIN_PHRASE_RE = re.compile(
     r"\b(?:per|by|each)\s+(days?|weeks?|months?|quarters?|years?)\b",
     re.I,
 )
+_MONTH_ALT = "|".join(_MONTH_NAMES)
+#: A named month, with its year when written. QUAL-DATE-SPAN-01: with a day and
+#: a year ("15 June 2026", "June 15, 2026") the match is that one day.
 _NAMED_MONTH_RE = re.compile(
-    r"\b(" + "|".join(_MONTH_NAMES) + r")\b(?:\s+(19|20)\d{2})?",
+    r"(?:(?<!top\s)(?<!bottom\s)(?<!first\s)(?<!last\s)"
+    r"\b(?P<day_before>\d{1,2})(?:st|nd|rd|th)?\s+"
+    r"(?=(?:" + _MONTH_ALT + r")\s+(?:19|20)\d{2}\b))?"
+    r"\b(?P<month>" + _MONTH_ALT + r")\b"
+    r"(?:\.?\s+(?P<day_after>\d{1,2})(?:st|nd|rd|th)?,?(?=\s+(?:19|20)\d{2}\b))?"
+    r"(?:\s+(?P<year>(?:19|20)\d{2}))?",
     re.I,
 )
 _NAMED_YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+
+
+def _month_number(name: str) -> int | None:
+    head = (name or "").lower()[:3]
+    for i, full in enumerate(_MONTH_NAMES[:12], start=1):
+        if full.startswith(head):
+            return i
+    return None
+
+
+def _day_date(m: re.Match[str]) -> str | None:
+    """ISO date of a ``_NAMED_MONTH_RE`` match with a day and a year, else None."""
+    import datetime as _dt
+
+    day = m.group("day_before") or m.group("day_after")
+    if not day or not m.group("year"):
+        return None
+    try:
+        month = _month_number(m.group("month")) or 0
+        return _dt.date(int(m.group("year")), month, int(day)).isoformat()
+    except ValueError:
+        return None
 _QUOTED_RE = re.compile(r"'([^']+)'|\"([^\"]+)\"")
 _WH_A_RE = re.compile(r"\b(warehouse a|wh-a)\b", re.I)
 _WH_A_ALIASES = ("warehouse a", "wh-a", "wh_a", "warehouse_a")
@@ -706,7 +736,9 @@ def extract_qualifiers(question: str) -> tuple[tuple[str, str], ...]:
             continue
         if not _take(m.start(), m.end()):
             continue
-        _add(KIND_TIME_FILTER, "month=" + m.group(1).lower())
+        # QUAL-DATE-SPAN-01: "15 June 2026", "June 15, 2026" is one day, not the month.
+        day = _day_date(m)
+        _add(KIND_TIME_FILTER, "date=" + day if day else "month=" + m.group("month").lower())
 
     for m in _NAMED_YEAR_RE.finditer(qn):
         if not _take(m.start(), m.end()):
@@ -781,6 +813,66 @@ def _sql_group_blob(sql: str | None) -> str:
     return (m.group(1) if m else "").lower()
 
 
+def _top_level_split(text: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for i, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(text[start:i])
+            start = i + 1
+    parts.append(text[start:])
+    return [p.strip() for p in parts]
+
+
+def _positional_group_items(sql: str | None) -> str:
+    """QUAL-DATE-SPAN-01: ``GROUP BY 1, 2`` names the select items at those places.
+
+    Reads the SELECT list at the GROUP BY's own paren depth, so a positional
+    key never resolves against another query level. No parse tree: an
+    unreadable shape resolves to nothing and the check stays as strict as before.
+    """
+    if not sql:
+        return ""
+    group = re.search(r"\bgroup\s+by\b", sql, flags=re.I)
+    if group is None:
+        return ""
+    depth_at = sql[: group.start()].count("(") - sql[: group.start()].count(")")
+    select_at = -1
+    for m in re.finditer(r"\bselect\b", sql[: group.start()], flags=re.I):
+        before = sql[: m.start()]
+        if before.count("(") - before.count(")") == depth_at:
+            select_at = m.end()
+    if select_at < 0:
+        return ""
+    head = sql[select_at : group.start()]
+    depth = 0
+    from_at = -1
+    for m in re.finditer(r"[()]|\bfrom\b", head, flags=re.I):
+        tok = m.group(0)
+        if tok == "(":
+            depth += 1
+        elif tok == ")":
+            depth -= 1
+        elif depth == 0:
+            from_at = m.start()
+            break
+    if from_at < 0:
+        return ""
+    items = _top_level_split(head[:from_at])
+    keys = _sql_group_blob(sql)
+    picked = []
+    for key in _top_level_split(keys):
+        raw = key.strip().rstrip(")").strip()  # a subquery's GROUP BY 1) ends at its paren
+        if raw.isdigit() and 1 <= int(raw) <= len(items):
+            picked.append(items[int(raw) - 1])
+    return " ".join(picked).lower()
+
+
 def _sql_where_blob(sql: str | None) -> str:
     if not sql:
         return ""
@@ -799,7 +891,11 @@ def _honors_time_grain(grain: str, *, sql: str | None, plan: dict[str, Any] | No
         return True
     if re.search(rf"\b{re.escape(g)}\s*\(", sql_l):
         return True
-    if g in _sql_group_blob(sql):
+    grouped = _sql_group_blob(sql) + " " + _positional_group_items(sql)
+    if g in grouped:
+        return True
+    # QUAL-DATE-SPAN-01: a key cast to a date is a day grain.
+    if g == "day" and re.search(r"\bas\s+date\b|::\s*date\b", grouped):
         return True
     blob = _plan_blob(plan)
     if g in blob:
@@ -818,7 +914,7 @@ def _honors_group_by(dim: str, *, sql: str | None, plan: dict[str, Any] | None) 
         aliases.update({"location_code", "warehouse"})
     if token == "plant":
         aliases.update({"location_code", "plant_id"})
-    group_sql = _sql_group_blob(sql)
+    group_sql = _sql_group_blob(sql) + " " + _positional_group_items(sql)
     plan_l = _plan_blob(plan)
     hay = group_sql + " " + plan_l
     return any(a in hay for a in aliases)
@@ -833,6 +929,59 @@ def _honors_named_filter(value: str, *, sql: str | None, plan: dict[str, Any] | 
     return any(_norm(a) and _norm(a) in _norm(blob) for a in aliases)
 
 
+_SQL_DATE_LITERAL_RE = re.compile(r"'((?:19|20)\d{2})-(\d{2})-(\d{2})(?:[ t][0-9:.]*)?'", re.I)
+
+
+def _sql_dates(sql: str | None) -> set[str]:
+    """ISO days the SQL names as quoted literals (``DATE '2026-06-01'``, ``'2026-06-01 00:00'``)."""
+    return {f"{y}-{m}-{d}" for y, m, d in _SQL_DATE_LITERAL_RE.findall(sql or "")}
+
+
+def _honors_day(day: str, sql: str | None) -> bool:
+    """QUAL-DATE-SPAN-01: the asked day bounds the SQL: that day, or the next as ``<``."""
+    import datetime as _dt
+
+    try:
+        asked = _dt.date.fromisoformat(day)
+    except ValueError:
+        return False
+    named = _sql_dates(sql)
+    return asked.isoformat() in named or (asked + _dt.timedelta(days=1)).isoformat() in named
+
+
+def _honors_month_span(name: str, sql: str | None) -> bool:
+    """QUAL-DATE-SPAN-01: the SQL bounds exactly that month by date literals.
+
+    The first day and the end (the next month's first day, or the month's last
+    day) must both be named, in the same year. A span that starts or ends in
+    another month does not honour it. ``month(x) = 6`` style also counts.
+    """
+    import calendar
+    import datetime as _dt
+
+    number = _month_number(name)
+    if number is None:
+        return False
+    text = (sql or "").lower()
+    part = (
+        rf"(?:month\s*\(|extract\s*\(\s*month\s+from|date_part\s*\(\s*'month'\s*,)"
+        rf"[^=<>]*?\)\s*=\s*'?0?{number}'?(?!\d)"
+    )
+    if re.search(part, text):
+        return True
+    named = _sql_dates(sql)
+    years = {int(d[:4]) for d in named}
+    for year in years:
+        first = _dt.date(year, number, 1)
+        last = _dt.date(year, number, calendar.monthrange(year, number)[1])
+        after = last + _dt.timedelta(days=1)
+        if first.isoformat() in named and (
+            after.isoformat() in named or last.isoformat() in named
+        ):
+            return True
+    return False
+
+
 def _honors_time_filter(value: str, *, sql: str | None, plan: dict[str, Any] | None) -> bool:
     blob = ((sql or "") + " " + _plan_blob(plan)).lower()
     if "where" not in blob and "filter" not in blob:
@@ -841,9 +990,11 @@ def _honors_time_filter(value: str, *, sql: str | None, plan: dict[str, Any] | N
                 return False
     if value.startswith("year="):
         return value.split("=", 1)[1] in blob
+    if value.startswith("date="):
+        return _honors_day(value.split("=", 1)[1], sql)
     if value.startswith("month="):
         name = value.split("=", 1)[1]
-        return name in blob
+        return name in blob or _honors_month_span(name, sql)
     unit = value.rsplit("_", 1)[-1]
     return bool(_sql_where_blob(sql)) or ("interval" in blob) or (unit in blob and "where" in blob)
 

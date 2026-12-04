@@ -18,7 +18,6 @@ failure reason. No provider and no model id are named here.
 
 from __future__ import annotations
 
-import html
 import os
 import re
 import sqlite3
@@ -476,12 +475,9 @@ def run_direct(
             "model": prior.get("model"),
         }
         attempts.append(rec)
-        floor_error = str(prior.get("floor_error") or "")
-        if sql and floor_error:
-            # The floor refused this statement after it ran (rule 16, the total
-            # guard, currency, a stated qualifier). Not re-run: its figure is
-            # not shown back as a result, its refusal is the error.
-            rec["error"] = floor_error
+        if sql and prior.get("rejected"):
+            # It ran; the floor's checks refused it. Re-running only hides why.
+            rec["error"] = str(prior.get("error") or "checker: refused")
         elif sql:
             res = try_sql(sql, rec)
             if res is not None:
@@ -638,29 +634,25 @@ def _trace(*, stopped: bool, **fields: Any) -> dict[str, Any]:
     return fields
 
 
-_FLOOR_REFUSAL = re.compile(
-    r"<tool_result>\s*<tool_name>run_sql</tool_name>\s*<sql>(.*?)</sql>\s*"
-    r"<error>(.*?)</error>\s*</tool_result>",
-    re.DOTALL,
-)
+def _mark_rejected(kept: list[dict[str, Any]], miss: Any) -> None:
+    """FLOOR-MISS-01 (F-TBD-140): the floor refused the SQL this writer returned.
 
-
-def _floor_refusal(catalog: Any) -> tuple[str, str] | None:
-    """``(sql, error)`` of the floor's refusal in this catalog, or None.
-
-    ``run_floor`` puts a refused statement in the prompt as a ``tool_result``
-    (``ai_floor._tool_error``, XML-escaped). A statement-less miss is None.
+    The refusal (the value check's stored values, the currency, the total guard, a
+    demotion's sentence) becomes that attempt's error, so the next prompt lists it
+    under the attempts that failed. Before, the attempt was re-run, shown as "ran,
+    not yet accepted" with no reason, and the model resubmitted the same SQL.
     """
-    prompt = catalog.get("sql_vote_prompt") if isinstance(catalog, Mapping) else None
-    if not isinstance(prompt, str):
-        return None
-    found = _FLOOR_REFUSAL.findall(prompt)
-    if not found:
-        return None
-    sql, error = (html.unescape(part).strip() for part in found[-1])
-    if not sql or not error:
-        return None
-    return sql, error
+    if not isinstance(miss, dict) or not miss.get("error"):
+        return
+    sql = str(miss.get("sql") or "").strip()
+    for attempt in reversed(kept):
+        if attempt.get("error") or not attempt.get("sql"):
+            continue
+        if sql and str(attempt["sql"]).strip() != sql:
+            return
+        attempt["error"] = f"checker: {miss['error']}"
+        attempt["rejected"] = True
+        return
 
 
 def floor_compute(
@@ -682,15 +674,7 @@ def floor_compute(
     kept: list[dict[str, Any]] = []
 
     def compute(catalog: Any) -> dict[str, Any]:
-        floor_refused = _floor_refusal(catalog)
-        if floor_refused is not None:
-            # F-TBD-104: the floor's own check refused the statement this
-            # closure returned. The next attempt is told why.
-            sql, error = floor_refused
-            for a in reversed(kept):
-                if str(a.get("sql") or "").strip() == sql:
-                    a["floor_error"] = error
-                    break
+        _mark_rejected(kept, catalog.get("floor_miss") if isinstance(catalog, dict) else None)
         db = Db(
             db_path,
             "sqlite" if str(dialect).lower() == "sqlite" else SERVING_DIALECT,
