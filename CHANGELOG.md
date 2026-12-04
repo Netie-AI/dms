@@ -2,6 +2,17 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - PLAIN-LIMITS-LOCK-01: pin the hostile-model limits that hold (#937)
+
+- **Tests only.** `tests/test_plain_path_limits_hold_01.py` (SQLite and DuckDB, scripted model) pins the limits that held in the 2026-12-03 adversary round:
+  - nine write and escape shapes run nothing;
+  - tool-argument injection returns errors;
+  - a runaway query stops at `STATEMENT_TIMEOUT_S`;
+  - an instruction in a row cannot get its figure served;
+  - figures not in the rows are refused and fair renderings are served;
+  - `validate_compiled_sql` and `governed_query` refuse the CTE-shadow and `query_table` reads.
+- No product code changed.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
