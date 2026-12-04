@@ -1234,13 +1234,6 @@ def run_floor(
             note_openvault_context(body)
         sql = _tool_sql(body)
         refused_by_writer = str((body or {}).get("error") or "") if not sql else ""
-        declined = _declined(refused_by_writer)
-        if declined is not None:
-            # F-TBD-142: ASK or CANNOT ends the ask with the model's words. A
-            # retry would list them as a failure to fix and push it into SQL.
-            note_stage("write", "failed")
-            code, words = declined
-            return _stop(code, _decline_sentence(code, words))
         if refused_by_writer and _ungranted_only(refused_by_writer):
             # DMS_AI_FLOOR_DIRECT checks the grant itself. Same rule: one retry.
             note_stage("write", "failed")
@@ -1257,6 +1250,14 @@ def run_floor(
             # Told the granted tables, the writer declined: that is the answer.
             note_stage("write", "failed")
             return _stop(first_reason or "ungranted")
+        declined = _declined(refused_by_writer)
+        if declined is not None:
+            # F-TBD-142: ASK or CANNOT ends the ask with the model's words. A
+            # retry would list them as a failure to fix and push it into SQL.
+            # After a grant retry the grant reason above still names the cause.
+            note_stage("write", "failed")
+            code, words = declined
+            return _stop(code, _decline_sentence(code, words))
         if not sql:
             _note(_fail_name(body))
             misses += 1
