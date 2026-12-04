@@ -434,7 +434,7 @@ def test_every_hop_of_a_served_ask_is_in_a_named_step(
     # A slow submit: before this change it was counted twice (outer and inner span).
     delays["submit"] = _SLOW_S
     status, env = api.ask("ses_585_served")
-    assert status == 200
+    assert status == 200, env
     assert_envelope_valid(env)
     assert env["abstained"] is False
     assert [row.get("location_code") for row in env["rows"]] == ["WH-C"]
@@ -458,7 +458,7 @@ def test_every_hop_of_a_contract_ask_is_in_a_named_step(
     delays.update({name: _HOP_S for name in ("gate", "suggest")})
     delays.update({"bind": _SLOW_S / 2, "contract_ask": _SLOW_S / 2})
     status, env = api.ask("ses_585_contract", grounded_tables=["locations"])
-    assert status == 200
+    assert status == 200, env
     assert_envelope_valid(env)
     assert env["abstained"] is True
     assert env["rows"] == []
@@ -478,7 +478,7 @@ def test_flag_off_envelope_has_no_timings(
     api, _delays = stack
     monkeypatch.delenv("DMS_ASK_TIMINGS", raising=False)
     status, env = api.ask("ses_585_off")
-    assert status == 200
+    assert status == 200, env
     assert_envelope_valid(env)
     assert "timings" not in env
     assert [row.get("location_code") for row in env["rows"]] == ["WH-C"]
@@ -539,7 +539,7 @@ def test_query_step_cut_is_a_labelled_timeout_at_three_asks(
     _scale_limits(monkeypatch, 0.1)
     delays["generate"] = 20.0 * 0.1
     for status, env in api.burst(3, "cut"):
-        assert status == 200
+        assert status == 200, env
         assert_envelope_valid(env)
         _assert_no_figure(env)
         assert "insights_timeout" in _named_reason(env)
@@ -565,7 +565,7 @@ def test_slow_judge_ends_in_a_named_deadline_abstain(
     _scale_limits(monkeypatch, 0.1)
     delays.update({"generate": 0.05, "judge": 30.0 * 0.1})
     status, env = api.ask("ses_585_judge_slow")
-    assert status == 200
+    assert status == 200, env
     assert_envelope_valid(env)
     _assert_no_figure(env)
     assert env["abstain_reason"] in {"serving_deadline_reserve", "serving_deadline_exceeded"}
@@ -590,7 +590,7 @@ def test_timely_judge_serves_and_names_both_providers(
     _scale_limits(monkeypatch, 0.1)
     delays.update({"generate": 1.0 * 0.1, "judge": 2.0 * 0.1})
     for status, env in api.burst(3, "timely"):
-        assert status == 200
+        assert status == 200, env
         assert_envelope_valid(env)
         assert env["abstained"] is False
         assert [row.get("location_code") for row in env["rows"]] == ["WH-C"]
@@ -613,7 +613,7 @@ def test_judge_with_no_reply_is_named_and_serves_no_figure(
     delays["generate"] = 0.05
     api.loop.judge_status = 500
     status, env = api.ask("ses_585_judge_down")
-    assert status == 200
+    assert status == 200, env
     assert_envelope_valid(env)
     _assert_no_figure(env)
     assert "judge_unavailable" in _named_reason(env)
@@ -627,7 +627,7 @@ def test_judge_label_is_absent_with_the_judge_off(
 ) -> None:
     api, _delays = stack
     status, env = api.ask("ses_585_judge_off")
-    assert status == 200
+    assert status == 200, env
     assert_envelope_valid(env)
     assert env["abstained"] is False
     assert "judge_served" not in env
@@ -664,7 +664,7 @@ def test_matrix_never_serves_a_figure_past_a_cut(
                 delays.update({"generate": query * scale, "judge": judge * scale})
                 started = time.perf_counter()
                 for status, env in api.burst(at_once, f"m{query}_{judge}_{at_once}"):
-                    assert status == 200
+                    assert status == 200, env
                     assert_envelope_valid(env)
                     reason = _named_reason(env)
                     cut = any(name in reason for name in _TIME_REASONS)
