@@ -127,6 +127,12 @@ VALIDATE_SENTENCES: dict[str, str] = {
         + _NO_FIGURE
     ),
     "explain": "I cannot answer this: the database could not check the query. " + _NO_FIGURE,
+    # VALIDATE-SENTENCE-02: a code a lane writes under ``validate:`` itself, after
+    # the query ran. tests/test_validate_sentence_02.py fails when one has none.
+    "keep_gt_empty": (
+        "I cannot answer this: the query ran, but no row is above the value the "
+        "question set, and I do not certify an empty list. " + _NO_FIGURE
+    ),
 }
 _GRANT_MISS_HEADS = frozenset({"ungranted", "sql_relation_not_granted"})
 #: Stage prefixes the generative lane (``validate:``) and the repair loop
