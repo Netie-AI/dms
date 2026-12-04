@@ -3,7 +3,7 @@
 VALIDATE-SENTENCE-01 (#958) gave each code the SQL check returns its own
 sentence, and its scan reads the checker's ``return`` codes. It does not read
 the codes a lane writes under ``validate:`` itself. One of them,
-``validate:keep_gt_empty`` (the query ran and no row passed the threshold), fell
+``validate:keep_gt_empty`` (the query ran and no row was kept above the threshold), fell
 through to the generic "I cannot certify an
 ontology-grounded query for that question, so I am not executing one." That
 sentence names no gap, and it says no query ran when one did.
@@ -174,7 +174,9 @@ def test_no_row_above_the_bar_is_told_as_that_not_as_a_query_that_never_ran(
     assert _GENERIC not in text, text
     assert "not executing" not in text, text
     assert "the query ran" in text, text
-    assert "no row passed the threshold" in text, text
+    assert "could not confirm that any row it returned is above the threshold" in text, text
+    # Not "no row passed": a rewrite that renames the measure drops rows unread.
+    assert "no row passed" not in text, text
 
 
 def _literal(node: ast.AST) -> str | None:

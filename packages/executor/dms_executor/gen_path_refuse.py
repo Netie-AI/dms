@@ -130,10 +130,13 @@ VALIDATE_SENTENCES: dict[str, str] = {
     # VALIDATE-SENTENCE-02: a code a lane writes under ``validate:`` itself, after
     # the query ran. tests/test_validate_sentence_02.py fails when one has none.
     # The threshold can come from the question, a pack metric id or the model's
-    # plan, so the sentence does not say who set it.
+    # plan, so the sentence does not say who set it. It does not say a row was
+    # compared either: when a rewrite names the measure column differently,
+    # ``_rows_gt`` drops rows it cannot read, even ones above the threshold.
     "keep_gt_empty": (
-        "I cannot answer this: the query ran, but no row passed the threshold, "
-        "and I do not certify an empty list. " + _NO_FIGURE
+        "I cannot answer this: the query ran, but I could not confirm that any row "
+        "it returned is above the threshold, and I do not certify an empty list. "
+        + _NO_FIGURE
     ),
 }
 _GRANT_MISS_HEADS = frozenset({"ungranted", "sql_relation_not_granted"})
