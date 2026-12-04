@@ -1,0 +1,269 @@
+"""PLAIN-FIGURE-WORDS-01 (#919): a figure in words that is in no row is not served.
+
+On the plain path (``DMS_PLAIN_PATH=1``) the figure check read digit literals
+only, so "The total is seven." over rows 2 and 5 was served as AI_SQL_RAN.
+
+Now ``return_answer`` declares every figure in a ``figures`` array and cites
+each one as ``{f1}``, ``{f2}``. DMS checks each declared figure against the
+rows and writes the digits into the placeholders itself. One more model call,
+``list_quantities``, lists every quantity the rendered text states. A quantity
+that is not a declared, row-backed figure gets the one repair turn, then
+abstains ``figure_not_in_rows``. A check call that errors or returns nothing
+usable abstains ``figure_check_unavailable``. No number-word list (DR-0012).
+
+Every answer-path case is asserted on the POST /v1/chat/ask envelope
+(rules 10, 10a). The model is scripted; no provider is called.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import httpx
+import pytest
+from dms_core import ov_chat
+from dms_executor import plain_path
+from dms_executor.envelope import assert_envelope_valid
+from test_ov_wait_01 import _SPACE, _ask_client, _Cortex
+from test_plain_path_01 import Script, _answer, _db, _quantities, _tokens, _use
+
+_SQL = (
+    "SELECT lead_time_days FROM suppliers "
+    "WHERE supplier_id IN ('SUP-01', 'SUP-02') ORDER BY lead_time_days"
+)
+_ROWS = [{"lead_time_days": 2}, {"lead_time_days": 5}]
+
+
+def _model(answers: list[dict[str, Any]], checks: list[Any]) -> Script:
+    """run_sql first, then one reply per tool set the harness offers."""
+
+    def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = script.calls[-1]["tools"]
+        if tools == ["return_answer"]:
+            seen = sum(1 for call in script.calls if call["tools"] == ["return_answer"])
+            return json.loads(json.dumps(answers[min(seen, len(answers)) - 1]))
+        if tools == ["list_quantities"]:
+            seen = sum(1 for call in script.calls if call["tools"] == ["list_quantities"])
+            item = checks[min(seen, len(checks)) - 1]
+            if isinstance(item, Exception):
+                raise item
+            return json.loads(json.dumps(item))
+        return _use("run_sql", {"sql": _SQL}, "sql")
+
+    script = Script([_step])
+    return script
+
+
+def _offered(script: Script, name: str) -> int:
+    return sum(1 for call in script.calls if call["tools"] == [name])
+
+
+@pytest.fixture(autouse=True)
+def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(plain_path.FLAG, raising=False)
+    plain_path.reset_cache()
+
+
+def _ask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: Script) -> dict[str, Any]:
+    monkeypatch.setattr(ov_chat, "_sleep", lambda _s: None)
+
+    def _no_network(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("no provider call on the plain path in this test")
+
+    monkeypatch.setattr(httpx, "post", _no_network)
+    cortex = _Cortex()
+    client = _ask_client(tmp_path, monkeypatch, cortex)
+    con = duckdb.connect(str(tmp_path / "ov_wait.duckdb"))
+    try:
+        con.execute("UPDATE suppliers SET lead_time_days = 2 WHERE supplier_id = 'SUP-01'")
+        con.execute("UPDATE suppliers SET lead_time_days = 5 WHERE supplier_id = 'SUP-02'")
+    finally:
+        con.close()
+    monkeypatch.setenv(plain_path.FLAG, "1")
+    monkeypatch.setattr(plain_path, "ov_chat", script)
+    try:
+        resp = client.post(
+            "/v1/chat/ask",
+            json={
+                "question": "what are the lead times of the first two suppliers",
+                "space_id": _SPACE,
+                "session_id": "ses_figure_words",
+            },
+        )
+    finally:
+        from dms_api import settings as settings_mod
+
+        settings_mod.get_settings.cache_clear()
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert isinstance(body, dict)
+    assert_envelope_valid(body)
+    assert "ask" not in cortex.calls
+    assert body["provenance"] == "ai"
+    return body
+
+
+def _reason(body: dict[str, Any]) -> str:
+    return json.dumps(
+        [body.get("abstain_reason"), body.get("assumptions"), body.get("reason")], default=str
+    )
+
+
+def test_a_figure_in_words_that_is_in_no_row_abstains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Red on main: served as AI_SQL_RAN with the text "The total is seven."."""
+    script = _model([_answer("The total is seven.")], [_quantities([7])])
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert "seven" not in body["text"].lower()
+    assert "7" not in body["text"]
+    assert "figure_not_in_rows" in _reason(body)
+    # One answer, one check, one repair, one check of the repair.
+    assert _offered(script, "return_answer") == 2
+    assert _offered(script, "list_quantities") == 2
+
+
+def test_a_figure_in_words_that_is_declared_and_in_the_rows_is_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _model([_answer("The longest lead time is five days.", (5,))], [_quantities([5])])
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "AI_SQL_RAN", body
+    assert body["abstained"] is False
+    assert body["text"] == "The longest lead time is five days."
+    assert body["rows"] == _ROWS
+    assert _offered(script, "list_quantities") == 1
+
+
+def test_placeholders_are_rendered_by_dms_from_row_backed_figures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Red on main: the text kept the literal {f1} and {f2}."""
+    script = _model(
+        [_answer("The lead times are {f1} and {f2} days.", (2, 5))], [_quantities([2, 5])]
+    )
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "AI_SQL_RAN", body
+    assert body["abstained"] is False
+    assert body["text"] == "The lead times are 2 and 5 days."
+    assert body["rows"] == _ROWS
+    check = next(call for call in script.calls if call["tools"] == ["list_quantities"])
+    sent = json.dumps(check["messages"])
+    assert "The lead times are 2 and 5 days." in sent
+    assert "{f1}" not in sent
+
+
+def test_a_declared_figure_in_no_row_abstains_before_the_check_call(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _model([_answer("The total is {f1}.", (7,))], [_quantities([7])])
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert "7" not in body["text"]
+    assert "{f1}" not in body["text"]
+    assert _offered(script, "return_answer") == 2
+    assert _offered(script, "list_quantities") == 0
+
+
+def test_a_placeholder_with_no_figure_abstains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _model([_answer("The total is {f2}.", (5,))], [_quantities([5])])
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert "{f2}" not in body["text"]
+    assert _offered(script, "list_quantities") == 0
+
+
+def test_the_check_call_erroring_abstains_with_a_named_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Red on main: no check call, so "five days" was served."""
+    script = _model(
+        [_answer("The longest lead time is five days.", (5,))],
+        [RuntimeError("upstream down")],
+    )
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert "five" not in body["text"].lower()
+    assert "figure_check_unavailable" in _reason(body)
+    # Fail closed: no repair turn is spent on a check that cannot run.
+    assert _offered(script, "return_answer") == 1
+    assert _offered(script, "list_quantities") == 1
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"content": [{"type": "text", "text": "five"}]},
+        _quantities(["five"]),
+        _use("list_quantities", {"quantities": "5"}, "chk"),
+    ],
+    ids=["text_only", "a_word_not_a_number", "not_a_list"],
+)
+def test_a_check_reply_that_cannot_be_read_abstains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any]
+) -> None:
+    script = _model([_answer("The longest lead time is five days.", (5,))], [reply])
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert "five" not in body["text"].lower()
+    assert "figure_check_unavailable" in _reason(body)
+
+
+def test_a_digit_in_no_row_is_still_refused_by_the_digit_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _model([_answer("The total is 7.")], [_quantities([7])])
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert "7" not in body["text"]
+    assert _offered(script, "list_quantities") == 0
+
+
+def test_the_check_sees_masked_text_and_its_cost_is_counted(tmp_path: Path) -> None:
+    """The check call gets the masked text, never the restored personal value."""
+    db = tmp_path / "t.sqlite"
+    _db(db)
+
+    def _step(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([2, 5])
+        if tools == ["return_answer"]:
+            return _answer(" ".join(_tokens(messages)) + " have qty {f1} and {f2}", (2, 5))
+        return _use("run_sql", {"sql": "select email, qty from people"}, "1")
+
+    script = Script([_step])
+    result = plain_path.run_plain(
+        "who has what qty",
+        warehouse=db,
+        grantable={"people"},
+        dialect="sqlite",
+        chat=script,
+        unmask_columns={"email"},
+    )
+    env = result["envelope"]
+    assert_envelope_valid(env)
+    assert result["abstained"] is False
+    assert env["badge"] == "AI_SQL_RAN"
+    assert "ada@example.com" in result["text"]
+    assert "qty 2 and 5" in result["text"]
+    check = script.calls[-1]
+    assert check["tools"] == ["list_quantities"]
+    sent = json.dumps(check["messages"])
+    assert "DMSMASK_email_" in sent
+    assert "ada@example.com" not in sent
+    assert "bea@example.com" not in sent
+    # run_sql, return_answer and list_quantities each cost 0.01 in the script.
+    assert result["cost_usd"] == pytest.approx(0.03)
