@@ -3,8 +3,8 @@
 VALIDATE-SENTENCE-01 (#958) gave each code the SQL check returns its own
 sentence, and its scan reads the checker's ``return`` codes. It does not read
 the codes a lane writes under ``validate:`` itself. One of them,
-``validate:keep_gt_empty`` (the query ran and no row was above the value the
-question set), fell through to the generic "I cannot certify an
+``validate:keep_gt_empty`` (the query ran and no row passed the threshold), fell
+through to the generic "I cannot certify an
 ontology-grounded query for that question, so I am not executing one." That
 sentence names no gap, and it says no query ran when one did.
 
@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from test_ai_floor_01 import _minter
 from test_ask_reconfirm_01 import OPS_SPACE, _armed_ask
 
 _EXECUTOR = Path(__file__).resolve().parents[1] / "packages" / "executor" / "dms_executor"
@@ -72,16 +73,20 @@ def _plan_ask(
     space_id: str,
     plan: dict[str, Any],
 ) -> tuple[dict[str, Any], list[str]]:
-    """POST /v1/chat/ask on the armed lane. The plan is planted; submit runs it."""
+    """POST /v1/chat/ask on the armed lane. The plan is planted; submit runs it.
+
+    Not ``_armed_ask``: its stub returns ``query_sql`` (``keep_gt`` is read from a
+    typed plan only) and its ``submit`` and ``ledger_append`` raise, while the
+    threshold is checked after a submit that ran.
+    """
     from cortex_client import CortexClient
     from cortex_client.models import LedgerAppendResponse
-    from cortex_contract.execution import Manifest, QueryResult
+    from cortex_contract.execution import QueryResult
     from dms_api.app import create_app
     from dms_api.settings import Settings, get_settings
     from dms_executor import Executor
     from dms_executor.demo_warehouse import connect_serving, ensure_demo_warehouse
     from dms_executor.envelope import assert_envelope_valid
-    from dms_executor.manifest import ManifestMinter, SessionAcl
     from dms_executor.reconfirm import _reset_reconfirm
 
     _reset_reconfirm()
@@ -121,30 +126,10 @@ def _plan_ask(
         def complete(self, _prompt: str) -> str:
             return "closest question"
 
-    minter = ManifestMinter()
-
-    def _mint(acl: SessionAcl) -> Manifest:
-        return Manifest(
-            session_id=acl.session_id,
-            org_id=acl.org_id,
-            space_id=acl.space_id,
-            pool_id=acl.pool_id,
-            issuer_key_id="test-kid",
-            allowed_paths=list(acl.allowed_paths),
-            row_predicates=dict(acl.row_predicates),
-            issued_at="2026-12-04T00:00:00+00:00",
-            expires_at="2026-12-04T01:00:00+00:00",
-            signature="dGVzdHNpZw",
-        )
-
-    monkeypatch.setattr(minter, "mint_manifest", _mint)
-    monkeypatch.setattr(minter, "fetch_intermediate", lambda: None)
-    monkeypatch.setattr(minter, "close", lambda: None)
-    monkeypatch.setattr(minter, "invalidate", lambda *_a, **_k: None)
     product = _Product("http://127.0.0.1:9")
     try:
         app = create_app()
-        app.state.ask_service = Executor(cortex=product, minter=minter, warehouse_path=db)
+        app.state.ask_service = Executor(cortex=product, minter=_minter(), warehouse_path=db)
         app.state.cortex = _RouteCortex()
         app.dependency_overrides[get_settings] = lambda: Settings(
             _env_file=None,  # type: ignore[call-arg]
@@ -188,31 +173,77 @@ def test_no_row_above_the_bar_is_told_as_that_not_as_a_query_that_never_ran(
     assert _GENERIC not in text, text
     assert "not executing" not in text, text
     assert "the query ran" in text, text
-    assert "above the value the question set" in text, text
+    assert "no row passed the threshold" in text, text
+
+
+def _literal(node: ast.AST) -> str | None:
+    """The whole text of a string, or of a ``+`` chain of strings, else None."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _literal(node.left), _literal(node.right)
+        return None if left is None or right is None else left + right
+    return None
+
+
+def _lead(node: ast.AST) -> str | None:
+    """The literal text an expression starts with, or None.
+
+    A string, the literal start of an f-string, or the literal start of a ``+``
+    chain: ``"validate:" + "keep_gt_empty"`` reads as ``validate:keep_gt_empty``.
+    """
+    whole = _literal(node)
+    if whole is not None:
+        return whole
+    if isinstance(node, ast.JoinedStr):
+        return _lead(node.values[0]) if node.values else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left = _literal(node.left)
+        if left is None:
+            return _lead(node.left)
+        return left + (_lead(node.right) or "")
+    return None
 
 
 def _validate_literals(path: Path) -> set[str]:
     """Heads of every literal ``validate:<head>`` code written in ``path``.
 
-    A plain string, or the literal start of an f-string. ``validate:{why}`` has
-    no literal head; VALIDATE-SENTENCE-01 scans the codes ``why`` can hold.
+    ``validate:{why}`` and ``"validate:" + why`` have no literal head;
+    VALIDATE-SENTENCE-01 scans the codes ``why`` can hold.
     """
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    # The left side of a ``+`` is read with its whole chain, never on its own:
+    # ``"validate:keep" + "_gt"`` must not also count ``keep`` as a head.
+    inner = {
+        id(node.left)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add)
+    }
     heads: set[str] = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.JoinedStr):
-            first = node.values[0] if node.values else None
-            text = first.value if isinstance(first, ast.Constant) else None
-        elif isinstance(node, ast.Constant):
-            text = node.value
-        else:
+        if id(node) in inner:
             continue
-        if not isinstance(text, str) or not text.startswith("validate:"):
+        text = _lead(node)
+        if text is None or not text.startswith("validate:"):
             continue
         head = text[len("validate:") :].split(":", 1)[0].strip()
         if head and head.replace("_", "").isalnum() and head.islower():
             heads.add(head)
     return heads
+
+
+def test_the_scan_reads_a_code_built_with_plus(tmp_path: Path) -> None:
+    """A code split across a ``+`` chain is read whole, so it cannot pass unseen."""
+    lane = tmp_path / "lane.py"
+    lane.write_text(
+        'a = "validate:" + "plus_code"\n'
+        'b = "validate:chain" + "_code" + ":" + detail\n'
+        'c = f"validate:fstr_code:{detail}"\n'
+        'd = "validate:" + why\n'
+        'e = f"validate:{why}"\n',
+        encoding="utf-8",
+    )
+    assert _validate_literals(lane) == {"plus_code", "chain_code", "fstr_code"}
 
 
 def test_every_validate_code_a_lane_writes_has_a_named_sentence() -> None:
