@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-04 - CI publishes the two images the NAS compose pulls
+
+- **What.** `.github/workflows/ui-image.yml`: a push to `main` now also tags the Studio build `ghcr.io/netie-ai/studio:main` and `:sha-<short sha>` (the `dms-studio` tags stay), and a new `push-api` job builds `apps/api/Dockerfile` and pushes `ghcr.io/netie-ai/dms-api:main` and `:sha-<short sha>`. The cortex-contract wheel comes from the same sparse checkout, token and `python -m build --outdir deploy/wheelhouse` step as `compose-tls-smoke` in `ci.yml`. No Dockerfile changed. Actions are SHA-pinned like the rest of the file.
+- **Checks.** YAML parses; actionlint 1.7.12 with shellcheck reports no errors. The workflow has not run on GitHub yet.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
