@@ -569,6 +569,12 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
     why, cited = _check(state, statement)
+    if not why:
+        from dms_executor.plain_guards import vet
+
+        # The checks every other model-SQL door runs (plain_guards).
+        vetted = vet(statement, state.mapped["path"], state.grants, state.mapped["dialect"])
+        statement, why = vetted.sql, vetted.refusal
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
         _note_ungranted(state, table)
