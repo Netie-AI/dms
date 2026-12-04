@@ -23,6 +23,7 @@ from dms_executor.abstain import build_abstain
 from dms_executor.bronze import bronze_table_for_sheet
 from dms_executor.demo_warehouse import connect_serving
 from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
+from dms_executor.plain_reasons import plain_text
 from dms_executor.row_listing import found_rows_text
 from dms_executor.stated_values import dropped_stated_value_reason
 from dms_executor.warehouse_identity import ingest_warehouse_path, serving_warehouse_path
@@ -133,7 +134,7 @@ def bronze_grant_abstain(
         question=question,
         stage="bronze",
         answer_id="ans_bronze_grant",
-        text=f"ABSTAIN {reason}",
+        text=plain_text(reason, f"ABSTAIN {reason}"),
         rows=[],
         values=[],
         sql_used=None,

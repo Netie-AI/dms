@@ -24,6 +24,7 @@ from dms_executor.bronze import (
     unicode_ident_enabled,
 )
 from dms_executor.demo_warehouse import DEMO_TABLES, RESERVED_PARAM_AS_OF, clear_engine_clock
+from dms_executor.plain_reasons import EMPTY_RESULT, plain_text
 
 ALLOWED_BADGES = frozenset(
     {
@@ -2022,6 +2023,7 @@ def build_answer_envelope(
             "(e.g. BETA vs SKU-BETA, KL vs Kuala Lumpur). Use the exact value "
             "from the data, or ask without that filter."
         )
+        text = plain_text(EMPTY_RESULT, text)
         assumptions_list.append(
             "empty result after executed SQL: withheld (hard rule 12)"
         )
