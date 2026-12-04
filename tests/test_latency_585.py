@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import socket
 import threading
 import time
@@ -305,8 +306,16 @@ def stack(
     """Real app on uvicorn, real CortexClient, loopback Cortex and OpenVault."""
     lake = tmp_path / "latency585.duckdb"
     ensure_demo_warehouse(lake)
+    # The loopback stands for Cortex, which reads the lake in its own process,
+    # so it reads its own copy. DuckDB keeps one database instance per file in
+    # a process. A loopback connection on the DMS file kept the serving
+    # instance, and its locked config, alive past the registry's close, and
+    # the next serving open failed its SET, so some runs got HTTP 503.
+    assert not Path(f"{lake}.wal").exists(), "the seeded lake must be checkpointed"
+    cortex_lake = tmp_path / "latency585_cortex.duckdb"
+    shutil.copyfile(lake, cortex_lake)
     delays: dict[str, float] = {}
-    loop = _Loopback(lake, delays)
+    loop = _Loopback(cortex_lake, delays)
     monkeypatch.setenv("DMS_WAREHOUSE_DB", str(lake))
     monkeypatch.setenv("DMS_ASK_MODE", "live")
     monkeypatch.setenv("DMS_DEMO_FALLBACK", "0")
