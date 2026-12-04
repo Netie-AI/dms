@@ -37,14 +37,20 @@ _SQL = (
 _ROWS = [{"lead_time_days": 2}, {"lead_time_days": 5}]
 
 
-def _model(answers: list[dict[str, Any]], checks: list[Any]) -> Script:
-    """run_sql first, then one reply per tool set the harness offers."""
+def _model(answers: list[Any], checks: list[Any]) -> Script:
+    """run_sql first, then one reply per tool set the harness offers.
+
+    An item that is an exception is raised in place of that reply.
+    """
 
     def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
         tools = script.calls[-1]["tools"]
         if tools == ["return_answer"]:
             seen = sum(1 for call in script.calls if call["tools"] == ["return_answer"])
-            return json.loads(json.dumps(answers[min(seen, len(answers)) - 1]))
+            answer = answers[min(seen, len(answers)) - 1]
+            if isinstance(answer, Exception):
+                raise answer
+            return json.loads(json.dumps(answer))
         if tools == ["list_quantities"]:
             seen = sum(1 for call in script.calls if call["tools"] == ["list_quantities"])
             item = checks[min(seen, len(checks)) - 1]
@@ -267,3 +273,138 @@ def test_the_check_sees_masked_text_and_its_cost_is_counted(tmp_path: Path) -> N
     assert "bea@example.com" not in sent
     # run_sql, return_answer and list_quantities each cost 0.01 in the script.
     assert result["cost_usd"] == pytest.approx(0.03)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["The total is seven.", "The total is 7."],
+    ids=["in_words", "in_digits"],
+)
+def test_a_rejected_figure_is_not_served_when_the_repair_call_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    """The first answer fails the check, then the repair call times out.
+
+    The rejected answer must not be what is served. Rows are 2 and 5.
+    """
+    script = _model(
+        [_answer(text), ov_chat.OvCallError("ov_unreachable", timed_out=True)],
+        [_quantities([7])],
+    )
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert "seven" not in body["text"].lower()
+    assert "7" not in body["text"]
+    assert body["rows"] == []
+    assert "OvCallError" in _reason(body)
+    assert _offered(script, "return_answer") == 2
+
+
+def test_a_check_reply_split_over_two_calls_is_read_in_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check model lists its quantities in two list_quantities calls.
+
+    The second call names 7, which is in no row, so the answer is not served.
+    """
+    split = {
+        "content": [
+            {
+                "type": "tool_use",
+                "id": "c1",
+                "name": "list_quantities",
+                "input": {"quantities": [5]},
+            },
+            {
+                "type": "tool_use",
+                "id": "c2",
+                "name": "list_quantities",
+                "input": {"quantities": [7]},
+            },
+        ]
+    }
+    script = _model(
+        [_answer("The longest lead time is {f1} days, seven days more than the shortest.", (5,))],
+        [split],
+    )
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert "seven" not in body["text"].lower()
+    assert body["rows"] == []
+    assert "figure_not_in_rows" in _reason(body)
+
+
+def test_a_check_reply_split_over_two_calls_with_row_backed_figures_is_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    split = {
+        "content": [
+            {
+                "type": "tool_use",
+                "id": "c1",
+                "name": "list_quantities",
+                "input": {"quantities": [2]},
+            },
+            {
+                "type": "tool_use",
+                "id": "c2",
+                "name": "list_quantities",
+                "input": {"quantities": [5]},
+            },
+        ]
+    }
+    script = _model([_answer("The lead times are {f1} and {f2} days.", (2, 5))], [split])
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "AI_SQL_RAN", body
+    assert body["abstained"] is False
+    assert body["text"] == "The lead times are 2 and 5 days."
+    assert body["rows"] == _ROWS
+
+
+def test_a_check_reply_split_over_two_calls_with_one_unreadable_abstains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    split = {
+        "content": [
+            {
+                "type": "tool_use",
+                "id": "c1",
+                "name": "list_quantities",
+                "input": {"quantities": [5]},
+            },
+            {
+                "type": "tool_use",
+                "id": "c2",
+                "name": "list_quantities",
+                "input": {"quantities": "7"},
+            },
+        ]
+    }
+    script = _model([_answer("The longest lead time is five days.", (5,))], [split])
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert "five" not in body["text"].lower()
+    assert "figure_check_unavailable" in _reason(body)
+
+
+def test_a_declared_figure_in_no_row_written_in_words_abstains(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The model declares 7 and writes it in words with no placeholder.
+
+    The check model reads 7 and 7 is declared, so only the declared-figure row
+    check stops it. Rows are 2 and 5.
+    """
+    script = _model([_answer("The total is seven.", (7,))], [_quantities([7])])
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert "seven" not in body["text"].lower()
+    assert "7" not in body["text"]
+    assert body["rows"] == []
+    assert "figure_not_in_rows" in _reason(body)
+    # The row check refuses the declared figure before any check call.
+    assert _offered(script, "list_quantities") == 0

@@ -45,8 +45,17 @@ def settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> tu
     """Apply one return_answer reply, render its figures and check them.
 
     Returns whether the answer may be served and what the check call cost.
-    A failure sets ``state.failed``. The check call sees the masked text only.
+    A failure sets ``state.failed`` and drops the answer, so a repair call
+    that then errors leaves nothing to serve. The check call sees the masked
+    text only.
     """
+    ok, cost = _settle(state, reply, chat)
+    if not ok:
+        _drop(state)
+    return ok, cost
+
+
+def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> tuple[bool, float]:
     from dms_core.pii import NUMBER_LITERAL
 
     from dms_executor import plain_path as pp
@@ -69,7 +78,6 @@ def settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> tu
         return True, 0.0
     stated, cost = _stated(text, chat)
     if stated is None:
-        _drop(state)
         state.failed = CHECK_UNAVAILABLE
         return False, cost
     for value in stated:
@@ -199,10 +207,18 @@ def _stated(text: str, chat: Callable[..., Any]) -> tuple[list[Decimal] | None, 
     if not isinstance(reply, Mapping):
         return None, 0.0
     cost = _cost(reply)
-    for call in _tool_calls(reply):
-        if call["name"] == CHECK_TOOL:
-            return _numbers(call["args"].get("quantities")), cost
-    return None, cost
+    # Every list_quantities call counts: a listing split over parallel calls
+    # is read in full, and one unreadable call fails the whole check closed.
+    calls = [call for call in _tool_calls(reply) if call["name"] == CHECK_TOOL]
+    if not calls:
+        return None, cost
+    stated: list[Decimal] = []
+    for call in calls:
+        values = _numbers(call["args"].get("quantities"))
+        if values is None:
+            return None, cost
+        stated.extend(values)
+    return stated, cost
 
 
 def _renders_declared(value: Decimal, figures: Sequence[Decimal]) -> bool:
