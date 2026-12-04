@@ -458,6 +458,7 @@ class _Loop:
         self.rows: list[dict[str, Any]] | None = None
         self.rows_masked: list[dict[str, Any]] | None = None
         self.sql: str | None = None
+        self.reads: tuple[Any, ...] = ()
         self.ungranted: list[str] = []
         self.ask_back = False
         self.failed = ""
@@ -573,8 +574,14 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         from dms_executor.plain_guards import vet
 
         # The checks every other model-SQL door runs (plain_guards).
-        vetted = vet(statement, state.mapped["path"], state.grants, state.mapped["dialect"])
-        statement, why = vetted.sql, vetted.refusal
+        vetted = vet(
+            statement,
+            state.mapped["path"],
+            state.grants,
+            state.mapped["dialect"],
+            recheck=lambda sql: _check(state, sql)[0],
+        )
+        statement, why, state.reads = vetted.sql, vetted.refusal, vetted.reads
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
         _note_ungranted(state, table)
@@ -1094,7 +1101,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 ask_mode="live",
             )
             return _stamp(_restore(env, text=text, rows=rows, served=False), state)
-        text = _served_text(state).strip()
+        lead = " ".join(r.line() for r in state.reads)
+        text = f"{lead}\n{_served_text(state).strip()}".strip()
         rows = _served_rows(state)
         env = build_answer_envelope(
             answer_id=mint_id("ans"),
@@ -1103,6 +1111,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             abstained=False,
             sql_used=state.sql,
             rows=rows,
+            assumptions=[r.assumption() for r in state.reads],
             space_id=space_id,
             session_id=session_id,
             question=state.question,

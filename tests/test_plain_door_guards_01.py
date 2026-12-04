@@ -328,3 +328,84 @@ def test_531_a_total_a_rollup_doubled_is_not_served(
     text = _withheld(asked.env, "repeated_input")
     assert str(doubled) not in text, text
     assert asked.env.get("sql_used") is None
+
+
+# -- dms#892 (plain part): a literal in another case or separator spelling ------------
+
+
+def test_892_a_value_in_another_case_is_read_as_the_stored_value_and_rerun(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sql = "SELECT COUNT(*) AS n FROM shipments WHERE status <> 'cancelled'"
+    asked = _plain(
+        monkeypatch,
+        tmp_path,
+        question="How many shipments are not cancelled?",
+        sql=[sql],
+        compose=_there_are,
+    )
+    inflated = _rows(asked.db, sql)[0]["n"]
+    truth = _rows(asked.db, "SELECT COUNT(*) AS n FROM shipments WHERE status <> 'CANCELLED'")
+    assert inflated > truth[0]["n"]  # main served the un-excluded count
+    text = _served(asked.env)
+    # The rewritten statement is the one that ran and the one the rows came from.
+    assert asked.env["rows"] == truth
+    assert "'CANCELLED'" in str(asked.env["sql_used"]), asked.env["sql_used"]
+    assert f"There are {truth[0]['n']} shipments." in text, text
+    assert f"There are {inflated}" not in text, text
+    assert "I read 'cancelled' as CANCELLED, the value stored in shipments.status." in text
+    stamps = asked.env["assumptions"]
+    assert "value_normalised:shipments.status:cancelled->CANCELLED" in stamps, stamps
+
+
+def test_892_a_like_in_another_case_is_read_without_case_and_rerun(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    sql = "SELECT COUNT(*) AS n FROM shipments WHERE status LIKE '%transit%'"
+    asked = _plain(
+        monkeypatch,
+        tmp_path,
+        question="How many shipments are in transit?",
+        sql=[sql],
+        compose=_there_are,
+    )
+    assert _rows(asked.db, sql) == [{"n": 0}]  # the confident 0 main served
+    truth = _rows(asked.db, "SELECT COUNT(*) AS n FROM shipments WHERE status = 'IN_TRANSIT'")
+    assert truth[0]["n"] > 0
+    text = _served(asked.env)
+    assert asked.env["rows"] == truth
+    assert "ILIKE" in str(asked.env["sql_used"]).upper(), asked.env["sql_used"]
+    assert f"There are {truth[0]['n']} shipments." in text, text
+    assert "There are 0" not in text, text
+    assert "without regard to case; it matches only IN_TRANSIT" in text, text
+
+
+def test_892_a_read_statement_takes_the_door_check_again_before_it_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The read statement is not the one checked: the door's check sees it, and a
+    refusal there means nothing runs and nothing is served."""
+    from dms_executor import plain_path
+
+    written = "SELECT COUNT(*) AS n FROM shipments WHERE status <> 'cancelled'"
+    real = plain_path._check
+    seen: list[str] = []
+
+    def _check(state: Any, sql: str) -> tuple[str | None, list[str]]:
+        seen.append(sql)
+        if "'CANCELLED'" in sql:
+            return "unverified_join:recheck", []
+        return real(state, sql)
+
+    monkeypatch.setattr(plain_path, "_check", _check)
+    asked = _plain(
+        monkeypatch,
+        tmp_path,
+        question="How many shipments are not cancelled?",
+        sql=[written],
+        compose=_there_are,
+    )
+    assert seen[0] == written and "'CANCELLED'" in seen[1], seen
+    text = _withheld(asked.env, "unverified_join")
+    assert "There are" not in text, text
+    assert asked.env.get("sql_used") is None
