@@ -130,6 +130,22 @@ class IngestWaitTimeout(Exception):
         super().__init__(f"ingest_wait_timeout after {waited_s:.3f}s")
 
 
+class WarehouseBusy(IngestWaitTimeout):
+    """Another process holds the lake file and did not let go within the wait.
+
+    Cortex serves reads from its own read-only instance of the shared file,
+    and DuckDB lets no process open the file read-write beside it. That hold
+    is short (one ask). This is the named refusal when it was not: the API
+    answers 503 ``warehouse_busy`` and the caller retries. Nothing was written.
+    """
+
+    code = "warehouse_busy"
+
+    def __init__(self, waited_s: float) -> None:
+        super().__init__(waited_s)
+        self.args = (f"warehouse_busy after {waited_s:.3f}s",)
+
+
 class ServingLeaseCap(Exception):
     """A queued serving lease waited out ``DMS_LAKE_SERVING_LEASE_WAIT_S``."""
 
@@ -778,10 +794,44 @@ def _open_parent(key: str, *, write: bool) -> duckdb.DuckDBPyConnection:
         _OPENING.on = False
 
 
+#: Pause between tries while another process holds the file.
+_FOREIGN_LOCK_STEP_S = 0.1
+
+
+def _is_foreign_lock(exc: BaseException) -> bool:
+    """DuckDB's refusal when another process holds the file's lock."""
+    if not isinstance(exc, duckdb.IOException):
+        return False
+    text = str(exc).lower()
+    return "could not set lock" in text or "conflicting lock" in text
+
+
+def _connect_write_waiting(key: str) -> duckdb.DuckDBPyConnection:
+    """Read-write open that waits out another process's hold, bounded.
+
+    The shared serving file is also open read-only in the Cortex process while
+    it answers. That hold ends with the ask, so a short bounded retry turns a
+    temporary lock into a delay. Past ``DMS_LAKE_INGEST_WAIT_S`` it is
+    ``WarehouseBusy``, never a bare driver error. Other errors pass through.
+    """
+    wait = ingest_wait_s()
+    started = time.monotonic()
+    while True:
+        try:
+            return duckdb.connect(key)
+        except duckdb.IOException as exc:
+            if not _is_foreign_lock(exc):
+                raise
+            waited = time.monotonic() - started
+            if waited >= wait:
+                raise WarehouseBusy(waited) from None
+        time.sleep(min(_FOREIGN_LOCK_STEP_S, max(0.0, wait - (time.monotonic() - started))))
+
+
 def _open_parent_raw(key: str, *, write: bool) -> duckdb.DuckDBPyConnection:
     if write:
         # Ingest path. Not the connection chat, schema, or value reads use.
-        return duckdb.connect(key)
+        return _connect_write_waiting(key)
     # Serving instance. Memory and threads are set before the config lock so
     # a later SET cannot raise them. External access is off, then the config
     # is locked. Cursors inherit all of it. The lock is this connection only:

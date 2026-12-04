@@ -16,6 +16,9 @@ from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
+# The app maps this to a named 503 (the lake file is held by another process).
+IngestWaitTimeout = dms_executor.lake_registry.IngestWaitTimeout
+
 
 def build_ask_service(
     cortex: CortexClient | None,
