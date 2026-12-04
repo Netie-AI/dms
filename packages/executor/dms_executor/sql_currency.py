@@ -132,9 +132,12 @@ _WORD_ISO: tuple[tuple[re.Pattern[str], str], ...] = (
 )
 
 # Whole-token ISO after NFKC. Underscore keeps revenue_usd from counting as USD.
+# BHD counts only when written as the code (capitals) and not after SDN: "Bhd" is
+# Berhad, the suffix on most Malaysian company names (SDN-BHD-01, F-TBD-136).
 _ISO_TOKEN = re.compile(
-    r"(?<![A-Za-z0-9_])(" + "|".join(sorted(_ISO)) + r")(?![A-Za-z0-9_])",
-    re.I,
+    r"(?<![A-Za-z0-9_])((?i:"
+    + "|".join(sorted(_ISO - {"BHD"}))
+    + r")|(?<!SDN\s)BHD)(?![A-Za-z0-9_])",
 )
 
 _CURRENCY_COL = frozenset(
