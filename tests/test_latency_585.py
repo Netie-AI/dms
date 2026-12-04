@@ -491,6 +491,7 @@ def test_flag_off_envelope_has_no_timings(
     assert_envelope_valid(env)
     assert "timings" not in env
     assert [row.get("location_code") for row in env["rows"]] == ["WH-C"]
+    assert "WH-C" in str(env["text"])
 
 
 # --------------------------------------------------------------- phase 2
@@ -639,6 +640,8 @@ def test_judge_label_is_absent_with_the_judge_off(
     assert status == 200, env
     assert_envelope_valid(env)
     assert env["abstained"] is False
+    assert [row.get("location_code") for row in env["rows"]] == ["WH-C"]
+    assert "WH-C" in str(env["text"])
     assert "judge_served" not in env
     assert "judge" not in api.loop.calls
 
