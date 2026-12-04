@@ -302,3 +302,29 @@ def test_894_a_distinct_count_inflated_by_spellings_is_not_served(
     assert inflated == 6  # four statuses counted as six
     text = _withheld(asked.env, "value_split")
     assert f"There are {inflated}" not in text, text
+
+
+# -- dms#531: a total the statement multiplied by rereading its rows ------------------
+
+_ROLLUP = (
+    "SELECT SUM(t) AS total FROM ("
+    "SELECT status, COUNT(*) AS t FROM shipments GROUP BY ROLLUP(status))"
+)
+
+
+def test_531_a_total_a_rollup_doubled_is_not_served(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked = _plain(
+        monkeypatch,
+        tmp_path,
+        question="What is the total number of shipments?",
+        sql=[_ROLLUP],
+        compose=lambda rows: f"The total is {rows[0]['total']}.",
+    )
+    true = _rows(asked.db, "SELECT COUNT(*) AS n FROM shipments")[0]["n"]
+    doubled = _rows(asked.db, _ROLLUP)[0]["total"]
+    assert doubled == 2 * true  # what main served
+    text = _withheld(asked.env, "repeated_input")
+    assert str(doubled) not in text, text
+    assert asked.env.get("sql_used") is None
