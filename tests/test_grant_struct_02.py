@@ -1341,10 +1341,11 @@ def test_generators_are_not_relations_but_a_scalar_unnest_serves(
         serve_gap("SELECT * FROM generate_series(1, 3)", grantable=grants, dialect="duckdb")
         == "sql_relation_not_granted"
     )
-    # GEN-SERIES-01 (F-TBD-138): a literal series beside a granted table is a
-    # calendar and serves; alone it still refuses (above).
     series_join = "SELECT COUNT(*) AS n FROM orders JOIN generate_series(1, 3) g ON TRUE"
-    assert serve_gap(series_join, grantable=grants, dialect="duckdb") is None
+    assert (
+        serve_gap(series_join, grantable=grants, dialect="duckdb")
+        == "sql_relation_not_granted"
+    )
     joined_reader = "SELECT * FROM orders JOIN read_csv('x.csv') t ON TRUE"
     gap = serve_gap(joined_reader, grantable=grants, dialect="duckdb")
     assert gap
@@ -1386,8 +1387,10 @@ def test_generators_are_not_relations_but_a_scalar_unnest_serves(
     assert "explain:" not in json.dumps(alone)
     series = exe.answer_user_sql(series_join, space_id=OPS, session_id="ses_series_join")
     assert_envelope_valid(series)
-    assert series["abstained"] is False
-    assert series["rows"] == [{"n": 3}]
+    assert series["abstained"] is True
+    assert series["rows"] == []
+    assert series["sql_used"] is None
+    assert "sql_relation_not_granted" in _reason(series)
     unnest = exe.answer_user_sql(unnest_sql, space_id=OPS, session_id="ses_unnest")
     assert_envelope_valid(unnest)
     assert unnest["abstained"] is False

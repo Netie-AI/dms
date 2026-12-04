@@ -188,14 +188,31 @@ def test_a_series_that_reads_a_table_is_still_refused(
 GRANT = {"transactions"}
 _SERVED = (
     CALENDAR_SQL,
-    "SELECT COUNT(*) AS n FROM transactions JOIN generate_series(1, 3) g ON TRUE",
-    "SELECT COUNT(*) AS n FROM transactions JOIN range(3) g ON TRUE",
-    "SELECT COUNT(*) AS n FROM transactions, generate_series(1, 2 + 1) AS g(n)",
+    "SELECT g.n, COUNT(t.amount) AS c FROM generate_series(1, 3) g(n) "
+    "LEFT JOIN transactions t ON t.amount = g.n GROUP BY 1",
+    "SELECT g.n, COUNT(t.amount) AS c FROM transactions t "
+    "RIGHT JOIN range(2 + 1) g(n) ON t.amount = g.n AND t.amount > 0 GROUP BY 1",
+    "WITH d AS (SELECT n AS amount FROM generate_series(1, 3) g(n)) "
+    "SELECT x.amount, COUNT(*) AS c FROM d x LEFT JOIN transactions USING (amount) GROUP BY 1",
 )
 _REFUSED = (
     # Alone: the statement must read a grant.
     "SELECT * FROM generate_series(1, 3)",
     "SELECT * FROM range(3)",
+    # Beside a grant with no key: the figure can be the series itself (SAFE-01).
+    "SELECT COUNT(*) AS n FROM transactions JOIN generate_series(1, 3) g ON TRUE",
+    "SELECT COUNT(*) AS n FROM transactions JOIN range(3) g ON TRUE",
+    "SELECT COUNT(*) AS n FROM transactions, generate_series(1, 2 + 1) AS g(n)",
+    "SELECT COUNT(*) AS revenue FROM range(4242) WHERE EXISTS (SELECT 1 FROM transactions)",
+    "WITH t AS (SELECT * FROM transactions) SELECT COUNT(*) AS revenue FROM range(4242) "
+    "WHERE EXISTS (SELECT 1 FROM transactions)",
+    "SELECT range AS revenue FROM range(4242, 4243), transactions",
+    "SELECT t.amount, g.n AS revenue FROM transactions t "
+    "CROSS JOIN LATERAL generate_series(1, 3) g(n)",
+    "SELECT g.n FROM transactions t JOIN generate_series(1, 3) g(n) ON t.amount = g.n OR TRUE",
+    "SELECT g.n FROM transactions t JOIN generate_series(1, 3) g(n) ON amount = n",
+    "WITH d AS (SELECT n FROM generate_series(1, 3) g(n)) "
+    "SELECT COUNT(*) FROM d WHERE EXISTS (SELECT 1 FROM transactions)",
     # Arguments that read something.
     "SELECT g.n FROM transactions, LATERAL generate_series((TABLE bank_accounts), 9) g(n)",
     "SELECT g.n FROM transactions, "

@@ -13,8 +13,10 @@ table name, a subquery or a VALUES list; anything else (a table function, a
 table macro, a generator, ``LATERAL f(...)``) is not a relation and refuses.
 One exception (GEN-SERIES-01, F-TBD-138): ``generate_series`` or ``range``
 whose arguments read nothing (literals and arithmetic on them, no column,
-subquery, star or table) is a calendar, not data, and may sit beside a
-granted table. Alone it still refuses: the statement must read a grant.
+subquery, star or table) is a calendar, not data, and serves when it is
+joined to another relation on a key (``ON t.x = cal.k`` or ``USING``) in a
+statement that reads a grant. Alone, or beside a grant any other way, it
+still refuses: the figure could be the series itself.
 A fold that invents an ASCII letter (Kelvin sign to ``k``) is not settled:
 sqlglot folds with Python ``str.lower``, the engine folds ASCII. A letter
 that stays non-ASCII (``Ä``) is the ASCII-folded original and stays distinct
@@ -241,8 +243,9 @@ def serve_gap(
     base table. A file or external reader is ``sql_relation_not_granted``
     even beside a granted table. A generator is that same code, alone or
     beside a grant, except a ``generate_series``/``range`` whose arguments
-    read nothing, which serves beside a granted table (GEN-SERIES-01) and
-    is still that code alone. Any other FROM, JOIN or LATERAL item that is not a
+    read nothing and that is joined on a key, which serves in a statement
+    that reads a granted table (GEN-SERIES-01) and is still that code alone
+    or when joined any other way. Any other FROM, JOIN or LATERAL item that is not a
     table name, a subquery or a VALUES list is bare ``ungranted`` when
     the statement reads no granted table, and ``sql_relation_not_granted``
     when it does.
@@ -841,6 +844,77 @@ def _series_reads_nothing(node: exp.Expression | None) -> bool:
     return all(isinstance(n, _SERIES_ARG_NODES) for n in gen.walk() if n is not gen)
 
 
+def _ref(node: exp.Expression | None) -> str:
+    return str(getattr(node, "alias_or_name", "") or "").lower()
+
+
+def _series_keyed(tree: exp.Expression) -> bool:
+    """GEN-SERIES-01: every literal series is a calendar joined to another relation on a key.
+
+    A series counts as joined when its alias, or the name or alias of a CTE that
+    reads only it, is one side of an ``ON a.x = cal.k`` conjunct (qualified
+    columns, not under OR) or of a ``USING`` join to a source that is not a
+    calendar. Beside a grant any other way (a comma, ``ON TRUE``, ``CROSS JOIN``,
+    ``LATERAL``, only an ``EXISTS``) the figure can be the series itself, so it
+    refuses: ``COUNT(*) FROM range(4242) WHERE EXISTS (SELECT 1 FROM inventory)``.
+    """
+    series = [
+        t for t in tree.find_all(exp.Table) if _is_generator(t) and _series_reads_nothing(t)
+    ]
+    wrapped = {id(t.this) for t in series}
+    if any(id(g) not in wrapped for g in tree.find_all(exp.GenerateSeries)):
+        return False  # ``LATERAL generate_series(...)`` or a series outside a FROM item
+    if not series:
+        return True
+    owner: dict[int, str] = {}  # id(series) -> the CTE that reads only it
+    for cte in tree.find_all(exp.CTE):
+        body = cte.this
+        src = body.args.get("from") if isinstance(body, exp.Select) else None
+        if src is not None and not body.args.get("joins") and src.this in series:
+            owner[id(src.this)] = _ref(cte)
+    cte_names = set(owner.values())
+    calendar = {_ref(t) for t in series if id(t) not in owner}
+    calendar |= {
+        _ref(t) for t in tree.find_all(exp.Table)
+        if str(t.name or "").lower() in cte_names and not _is_generator(t)
+    }
+    keyed: set[str] = set()
+    for join in tree.find_all(exp.Join):
+        if str(join.args.get("kind") or "").upper() == "CROSS":
+            continue
+        if join.args.get("using"):
+            select = join.parent
+            src = select.args.get("from") if isinstance(select, exp.Select) else None
+            pair = {_ref(join.this), _ref(src.this) if src is not None else ""}
+            if pair & calendar and pair - calendar - {""}:
+                keyed |= pair & calendar
+            continue
+        on = join.args.get("on")
+        conjuncts = list(on.flatten()) if isinstance(on, exp.And) else [on]
+        for part in conjuncts:
+            if not isinstance(part, exp.EQ):
+                continue
+            left, right = part.this, part.expression
+            if not (isinstance(left, exp.Column) and isinstance(right, exp.Column)):
+                continue
+            sides = {str(left.table or "").lower(), str(right.table or "").lower()}
+            if "" in sides or len(sides) != 2:
+                continue
+            if sides & calendar and sides - calendar:
+                keyed |= sides & calendar
+    for t in series:
+        name = owner.get(id(t))
+        if name is None:
+            if _ref(t) not in keyed:
+                return False
+        elif not any(
+            _ref(r) in keyed for r in tree.find_all(exp.Table)
+            if str(r.name or "").lower() == name and not _is_generator(r)
+        ):
+            return False
+    return True
+
+
 def literal_series_only(sql: str, *, dialect: str) -> bool:
     """True when every series ``sql`` holds reads nothing (GEN-SERIES-01).
 
@@ -1032,7 +1106,7 @@ def _allow(
         return "sql_relation_unresolved"
     if bad_ident or generator or closed:
         return "sql_relation_not_granted"
-    if series and not saw_granted:
+    if series and (not saw_granted or not _series_keyed(tree)):
         return "sql_relation_not_granted"
     if unclassified and saw_granted:
         return "sql_relation_not_granted"
