@@ -692,8 +692,11 @@ def test_plain_path_empty_result_is_one_plain_sentence(
     def _chat(_messages: list[dict[str, Any]], **_kwargs: Any) -> dict[str, Any]:
         calls.append(1)
         sql = sqls[min(len(calls) - 1, len(sqls) - 1)]
-        tool = {"type": "tool_use", "id": f"t{len(calls)}", "name": "run_sql"}
-        return {"content": [{**tool, "input": {"sql": sql}}], "cost_usd": 0.0}
+        # The OpenAI tool wire, which the plain path reads before and after #986.
+        fn = {"name": "run_sql", "arguments": json.dumps({"sql": sql})}
+        call = {"id": f"t{len(calls)}", "type": "function", "function": fn}
+        message = {"role": "assistant", "content": None, "tool_calls": [call]}
+        return {"choices": [{"message": message, "finish_reason": "tool_calls"}], "cost_usd": 0.0}
 
     monkeypatch.setattr(plain_path, "ov_chat", _chat)
     try:
