@@ -6,12 +6,17 @@ the clock read 2026-12-04, so every shipment not yet delivered counted as late:
 "how many J&T shipments are delayed" was served as 1471 under a green badge
 (140 are DELAYED), "how many shipments are late" as 9005 (1031 or 2986).
 
-The rule reads the SQL and the data, never the question: when the served SQL calls
-the wall clock and the newest value of every date or timestamp column it reads is
-more than a day behind today, the figure counts the gap between the data and the
-clock, so it is withheld. One day of slack covers a lake loaded in UTC and read in
-UTC+8. When the lake, a column type or a maximum cannot be read, the rule stays
-silent: it names a cause it can prove and never guesses one.
+The rule reads the SQL and the data, never the question. The served SQL calls the
+wall clock. The columns the clock judges (``expected_arrival < CURRENT_DATE``) may be
+forward dates, so they do not say when the data ends; the other date and timestamp
+columns of the tables it reads do (``actual_arrival``, ``last_restocked``). When the
+newest value among those is more than a day behind today, a row's outcome after
+that date is not in the data, and the figure counts the gap as if it had happened,
+so it is withheld. One day of slack covers a lake loaded in UTC and read in UTC+8.
+
+When a table has no date column besides the judged one ("which items are expired"
+over an expiry date alone), or the lake, a type or a maximum cannot be read, the
+rule stays silent: it names a cause it can prove and never guesses one.
 """
 
 from __future__ import annotations
@@ -48,16 +53,39 @@ class Stale:
 
 
 def _reads_clock(tree: object) -> bool:
+    return any(_is_clock(n) for n in tree.walk())  # type: ignore[attr-defined]
+
+
+def _is_clock(node: object) -> bool:
     from sqlglot import exp
 
+    if isinstance(node, (exp.CurrentDate, exp.CurrentTimestamp, exp.CurrentTime)):
+        return True
+    if isinstance(node, exp.Anonymous) and str(node.name).lower() in _CLOCK_FUNCS:
+        return True
+    return isinstance(node, exp.Func) and str(node.sql_name()).lower() in _CLOCK_FUNCS
+
+
+def _judged(tree: object) -> set[str]:
+    """Names of the columns the clock is compared with or subtracted from.
+
+    From each clock call up to the nearest comparison (or, with none, the item
+    of the SELECT, WHERE or ON it sits in): every column under that node.
+    """
+    from sqlglot import exp
+
+    out: set[str] = set()
+    stops = (exp.Select, exp.Where, exp.Having, exp.Join, exp.Qualify, exp.Subquery)
     for node in tree.walk():  # type: ignore[attr-defined]
-        if isinstance(node, (exp.CurrentDate, exp.CurrentTimestamp, exp.CurrentTime)):
-            return True
-        if isinstance(node, exp.Anonymous) and str(node.name).lower() in _CLOCK_FUNCS:
-            return True
-        if isinstance(node, exp.Func) and str(node.sql_name()).lower() in _CLOCK_FUNCS:
-            return True
-    return False
+        if not _is_clock(node):
+            continue
+        top = node
+        while top.parent is not None and not isinstance(top, exp.Predicate):
+            if isinstance(top.parent, stops):
+                break
+            top = top.parent
+        out |= {str(c.name).lower() for c in top.find_all(exp.Column) if c.name}
+    return out
 
 
 def _tables(tree: object) -> dict[str, str]:
@@ -78,12 +106,15 @@ def _tables(tree: object) -> dict[str, str]:
 
 
 def stale_clock(sql: str | None, lake: Path | None, *, today: date | None = None) -> Stale | None:
-    """``Stale`` when ``sql`` reads the clock and every temporal column it reads ends early."""
+    """``Stale`` when ``sql`` reads the clock and the data it reads ends before today.
+
+    The data's end is the newest value of the date and timestamp columns of the
+    tables ``sql`` reads, leaving out the columns the clock judges.
+    """
     if not sql or lake is None or not Path(lake).is_file():
         return None
     try:
         import sqlglot
-        from sqlglot import exp
 
         from dms_executor.demo_warehouse import SERVING_DIALECT
 
@@ -95,14 +126,7 @@ def stale_clock(sql: str | None, lake: Path | None, *, today: date | None = None
     tables = _tables(tree)
     if not tables:
         return None
-    wanted: set[tuple[str | None, str]] = set()
-    for col in tree.find_all(exp.Column):
-        name = str(col.name or "").lower()
-        if name:
-            qual = str(col.table or "").lower() or None
-            wanted.add((tables.get(qual) if qual else None, name))
-    if not wanted:
-        return None
+    judged = _judged(tree)
     from dms_executor.demo_warehouse import connect_serving
 
     physical = sorted(set(tables.values()))
@@ -119,20 +143,21 @@ def stale_clock(sql: str | None, lake: Path | None, *, today: date | None = None
             physical,
         ).fetchall()
         temporal = [
-            (t, c)
-            for t, c, dt in typed
-            if str(dt).startswith(_TEMPORAL)
-            and ((t, c) in wanted or (None, c) in wanted)
+            (t, c) for t, c, dt in typed if str(dt).startswith(_TEMPORAL) and c not in judged
         ]
         if not temporal:
             return None
         ends: list[date] = []
+        used: list[tuple[str, str]] = []
         for t, c in temporal:
             row = con.execute(f'SELECT max("{c}") FROM "{t}"').fetchone()
             top = row[0] if row else None
             if top is None:
-                return None
+                continue  # an empty column says nothing about where the data ends
             ends.append(top.date() if isinstance(top, datetime) else top)
+            used.append((t, c))
+        if not ends:
+            return None
     except Exception:  # noqa: BLE001 -- a column that cannot be read proves nothing
         return None
     finally:
@@ -144,5 +169,5 @@ def stale_clock(sql: str | None, lake: Path | None, *, today: date | None = None
     data_end = max(ends)
     if data_end >= now - SLACK:
         return None
-    columns = tuple(f"{t}.{c}" for t, c in sorted(temporal))
+    columns = tuple(f"{t}.{c}" for t, c in sorted(used))
     return Stale(today=now, data_end=data_end, columns=columns)

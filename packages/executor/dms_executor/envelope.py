@@ -2111,7 +2111,7 @@ def build_answer_envelope(
             abstained = True
             text = (
                 f"This query compares the data with today's date ({stale.today:%d %b %Y}), "
-                f"but the newest date in the data it reads is {stale.data_end:%d %b %Y}. "
+                f"but the data it reads ends on {stale.data_end:%d %b %Y}. "
                 "A figure from it would count everything after that date as if it "
                 "had happened, so I'm not showing it. Ask again with a date inside "
                 f"the data, for example \"as of {stale.data_end:%d %b %Y}\"."

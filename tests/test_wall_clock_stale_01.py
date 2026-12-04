@@ -25,7 +25,7 @@ OLD = (date(2026, 7, 9) - datetime.now(UTC).date()).days  # the proof lake ends 
 
 
 def _lake(path: Path, shift: int) -> Path:
-    """Three J&T shipments, newest date = today + ``shift`` days."""
+    """Three J&T shipments. The last arrival (the data's end) is today + ``shift`` days."""
     end = datetime.now(UTC).date() + timedelta(days=shift)
     con = duckdb.connect(str(path))
     con.execute(
@@ -36,10 +36,7 @@ def _lake(path: Path, shift: int) -> Path:
         "INSERT INTO shipments VALUES (?, ?, ?, ?, ?)",
         [
             ("S-1", "J&T Express", "DELAYED", end - timedelta(days=9), None),
-            (
-                "S-2", "J&T Express", "DELIVERED",
-                end - timedelta(days=20), end - timedelta(days=18),
-            ),
+            ("S-2", "J&T Express", "DELIVERED", end - timedelta(days=2), end),
             ("S-3", "J&T Express", "PENDING", end, None),
         ],
     )
@@ -169,7 +166,7 @@ def test_a_clock_figure_on_old_data_is_withheld(
     assert body["values"] == []
     assert "WALL-CLOCK-01" in str(body.get("assumptions")), body.get("assumptions")
     assert "delayed_count=3" not in body["text"]
-    assert "newest date in the data it reads is 09 Jul 2026" in body["text"], body["text"]
+    assert "the data it reads ends on 09 Jul 2026" in body["text"], body["text"]
 
 
 def test_the_same_question_with_a_dated_query_is_served(
@@ -218,4 +215,31 @@ def test_the_rule_reads_sql_and_data_only(tmp_path: Path) -> None:
     assert stale_clock(CLOCK_SQL, db, today=date(2026, 7, 10)) is None
     hit = stale_clock(CLOCK_SQL, db, today=today)
     assert hit is not None and hit.data_end == date(2026, 7, 9)
-    assert hit.columns == ("shipments.actual_arrival", "shipments.expected_arrival")
+    # The clock judges expected_arrival; the data's end is read off actual_arrival.
+    assert hit.columns == ("shipments.actual_arrival",)
+
+
+def test_an_expiry_date_alone_says_nothing_about_where_the_data_ends(tmp_path: Path) -> None:
+    """"Which items are expired" over an expiry date alone is not withheld.
+
+    An expiry date is a forward date: its maximum is not the data's end. With no
+    other date column in the tables read, staleness cannot be shown, so the rule
+    is silent (the curated cq_expired_items question on the demo lake).
+    """
+    from dms_executor.wall_clock import stale_clock
+
+    db = tmp_path / "stock.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("CREATE TABLE inventory (sku VARCHAR, expiry_date DATE)")
+    con.execute("INSERT INTO inventory VALUES ('A', DATE '2020-01-15'), ('B', NULL)")
+    con.close()
+    expired = "SELECT sku FROM inventory WHERE expiry_date < CURRENT_DATE"
+    assert stale_clock(expired, db) is None
+    # With a restock date, the stock data has an end: expiring since then is unknown.
+    con = duckdb.connect(str(db))
+    con.execute("ALTER TABLE inventory ADD COLUMN last_restocked DATE")
+    con.execute("UPDATE inventory SET last_restocked = DATE '2026-06-25'")
+    con.close()
+    hit = stale_clock(expired, db, today=date(2026, 12, 4))
+    assert hit is not None and hit.data_end == date(2026, 6, 25)
+    assert hit.columns == ("inventory.last_restocked",)
