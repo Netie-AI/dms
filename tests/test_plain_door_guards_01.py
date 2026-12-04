@@ -409,3 +409,36 @@ def test_892_a_read_statement_takes_the_door_check_again_before_it_runs(
     text = _withheld(asked.env, "unverified_join")
     assert "There are" not in text, text
     assert asked.env.get("sql_used") is None
+
+
+# -- dms#508 (E14): a demote the builder made stays made -------------------------------
+
+
+def _swapped(rows: list[dict[str, Any]]) -> str:
+    """The first destination stated with the second destination's figure."""
+    first, second = rows[0], rows[1]
+    return (
+        f"destination_location_id={first['destination_location_id']}, total_kg={second['total_kg']}"
+    )
+
+
+def test_508_a_figure_the_builder_withheld_is_not_put_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked = _plain(
+        monkeypatch,
+        tmp_path,
+        question="What is the shipped weight per destination?",
+        sql=[_BY_DEST],
+        compose=_swapped,
+    )
+    rows = _rows(asked.db, _BY_DEST)
+    assert rows[0]["total_kg"] != rows[1]["total_kg"]
+    env = asked.env
+    assert env["abstained"] is True, (env.get("badge"), env.get("text"))
+    assert env["badge"] == "ABSTAIN"
+    assert env["rows"] == [] and env["values"] == []
+    text = str(env.get("text") or "")
+    assert "does not match the query result" in text, text
+    assert str(rows[1]["total_kg"]) not in text, text
+    assert any("(E14 b:" in str(a) for a in env.get("assumptions") or []), env["assumptions"]

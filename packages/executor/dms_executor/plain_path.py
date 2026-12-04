@@ -1175,10 +1175,14 @@ def _restore(
 ) -> dict[str, Any]:
     """Write the served text and rows after the envelope masker.
 
-    ``text`` and ``rows`` already follow the caller's column grant. A served
-    answer keeps ``AI_SQL_RAN`` if the builder dropped it while the text held
-    mask tokens. Cortex L2 did not run, so the badge is not ``L2_VALIDATED``.
+    ``text`` and ``rows`` already follow the caller's column grant. Cortex L2
+    did not run, so the badge is not ``L2_VALIDATED``. An answer the builder
+    withheld (E14, E4, ONTOLOGY-AUDIT or another of its demotes) stays withheld:
+    its text, badge and empty rows are what the asker gets (dms#508).
     """
+    if served and env.get("abstained") is True:
+        env.pop("chart_hint", None)
+        return env
     env["text"] = text
     env["rows"] = [dict(row) for row in rows]
     if served:
