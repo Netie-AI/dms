@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-04, OFFTOPIC-ASKBACK-01 (#975) draft
+**Tip:** `DMS_ASKBACK_OFFTOPIC` default off (digit 1 only, needs `DMS_ASKBACK_CARDS=1`). On, the model says whether a question is about the Space. If not, the reply is one plain sentence and up to 3 model-written questions grounded in granted tables, each a card whose pick runs the gates as that question. A real question also gets a short model-written general answer in the text, labelled not from your data and not checked (founder 2026-12-04). No figure, no green badge. Off, unchanged. Stub 52 not remeasured. Armed not run. Not PASS.
 **Last updated:** 2026-12-03, plain path checks joins, masks by column grant, badge AI_SQL_RAN
 **Tip:** `DMS_PLAIN_PATH` is off unless the raw value is the exact string `1`. A typed bool is honoured as given. On, the ask skips the rule lanes. The model gets a cached schema map, ontology lines and masked samples, calls `list_tables`, `describe_table`, `sample_rows` and `run_sql` (6 turns, a repeat stops), and a composition step unmasks the answer for the authorised user. A number that is not in the rows is not served. Ask-back only for an ungranted table. Provenance `ai`. Stub 52 flags off on base e3ed413c and on this branch: ai=0 rule=43. Not PASS.
 **Last updated:** 2026-12-02, CREATE-DECK-ENGINE-01 rebased onto main

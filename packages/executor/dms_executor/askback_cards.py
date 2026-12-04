@@ -45,11 +45,21 @@ from types import SimpleNamespace
 from typing import Any
 
 ENV = "DMS_ASKBACK_CARDS"
+#: OFFTOPIC-ASKBACK-01 (dms#975). Digit 1 only, default off, and only with ``ENV``.
+OFFTOPIC_ENV = "DMS_ASKBACK_OFFTOPIC"
 _CAP = 3
 _REPHRASE_CAP = 2
 #: A model reply that names no question. Compared with a model output, never a question.
 _EMPTY = frozenset({"", "none", "null", "n/a", "no"})
 _READINGS_LEAD = "Which reading should I run?"
+#: Fixed copy. The model says whether the question is about this Space
+#: (``about_space``), may add a short general-knowledge answer for a real question
+#: (founder ruling 2026-12-04), and writes the questions below it. The answer sits
+#: in the text only, under a label that says it is not from the data and not checked.
+_GENERAL_LABEL = "General knowledge, not from your data, not checked:"
+_GENERAL_MAX = 500
+_OFFTOPIC_LEAD = "That question is not about the data in this Space, so I did not run a query."
+_OFFTOPIC_READINGS = "These are questions I can answer from this Space:"
 _ACTIONS_LEAD = "Pick one of these to try next."
 #: The second button when only one reading survives: a one-choice pick reads
 #: as a Yes/No. It runs nothing; the reply asks the user to type the question.
@@ -75,6 +85,11 @@ Reply = Callable[[str], Any]
 def enabled() -> bool:
     """True only when ``DMS_ASKBACK_CARDS`` is the digit 1."""
     return os.environ.get(ENV, "0").strip() == "1"
+
+
+def offtopic_enabled() -> bool:
+    """True only when ``DMS_ASKBACK_OFFTOPIC`` is the digit 1."""
+    return os.environ.get(OFFTOPIC_ENV, "0").strip() == "1"
 
 
 def attach_cards(
@@ -218,13 +233,39 @@ def _carded(
         warehouse=warehouse, grantable=grantable, dialect=dialect or "", space_id=space_id
     )
     ungranted = _ungranted(env)
+    # An ungranted read is its own card (the asked-for table is not granted); it is
+    # never "not about this Space".
+    probe_topic = offtopic_enabled() and not ungranted
     items: list[dict[str, str]] = []
+    about_space: bool | None = None
     if callable(reply) and grantable:
         try:
-            prompt = _prompt(question, schema_block(turn), _hint(env), ungranted=ungranted)
-            items = _items(reply(prompt))
+            # The earlier reply carries the internal refusal, so the topic call omits it.
+            prompt = _prompt(
+                question,
+                schema_block(turn),
+                "" if probe_topic else _hint(env),
+                ungranted=ungranted,
+                topic=probe_topic,
+            )
+            raw_reply = reply(prompt)
+            items = _items(raw_reply)
+            about_space = _about_space(raw_reply) if probe_topic else None
         except Exception:
             items = []
+    if about_space is False:
+        return _offtopic(
+            env,
+            turn=turn,
+            question=question,
+            items=items,
+            general=_general_answer(raw_reply),
+            space_id=space_id,
+            session_id=session_id,
+            warehouse=warehouse,
+            grantable=grantable,
+            dialect=dialect,
+        )
     if ungranted:
         # A granted table never stands in for the asked one: a reading that only
         # repeats the question would read as its answer.
@@ -296,6 +337,127 @@ def _carded(
     return env
 
 
+def _about_space(reply: Any) -> bool | None:
+    """The model's own verdict (``about_space``). None when it gave none."""
+    from dms_executor.askback_specific import _json_dict
+
+    payload: dict[str, Any] | None = None
+    if isinstance(reply, dict):
+        payload = reply
+        if "about_space" not in payload:
+            for key in ("text", "answer", "content"):
+                body = payload.get(key)
+                if isinstance(body, str):
+                    payload = _json_dict(body) or payload
+                    break
+    elif isinstance(reply, str):
+        payload = _json_dict(reply)
+    verdict = payload.get("about_space") if isinstance(payload, dict) else None
+    return verdict if isinstance(verdict, bool) else None
+
+
+def _general_answer(reply: Any) -> str:
+    """The model's short general-knowledge answer, or "" (gibberish, unsure, too long)."""
+    from dms_executor.askback_specific import _json_dict
+
+    payload: dict[str, Any] | None = reply if isinstance(reply, dict) else None
+    if payload is None and isinstance(reply, str):
+        payload = _json_dict(reply)
+    elif payload is not None and "general_answer" not in payload:
+        for key in ("text", "answer", "content"):
+            body = payload.get(key)
+            if isinstance(body, str):
+                payload = _json_dict(body) or payload
+                break
+    raw = payload.get("general_answer") if isinstance(payload, dict) else None
+    text = " ".join(raw.split()) if isinstance(raw, str) else ""
+    return text if 0 < len(text) <= _GENERAL_MAX else ""
+
+
+def _offtopic(
+    env: dict[str, Any],
+    *,
+    turn: Any,
+    question: str,
+    items: list[dict[str, str]],
+    general: str,
+    space_id: str | None,
+    session_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str | None,
+) -> dict[str, Any]:
+    """The model said the question is not about this Space (dms#975).
+
+    The reply is a fixed sentence plus up to three questions the model wrote from the
+    granted schema. A question is offered only when its own SELECT reads a granted
+    table; one whose SELECT ran and returned rows is a run card, any other is a
+    rephrase card (a pick asks it on the normal path, through every gate). Never a
+    one-table card, which would ask the off-topic question again. Nothing is answered
+    here: no rows, no values, no SQL used, no figure from the data. The optional
+    general-knowledge answer is text only, labelled, and never a badge or a value.
+    """
+    from dms_executor.askback_specific import _attach_picks, _probe
+    from dms_executor.envelope import assert_envelope_valid
+
+    asked = " ".join(question.split()).rstrip("?").casefold()
+    grounded = [
+        item
+        for item in items
+        if item["text"].rstrip("?").casefold() != asked
+        and item.get("sql")
+        and _named_tables([item], grantable, dialect)
+    ]
+    runnable = [
+        {**item, "question": str(item["text"])}
+        for item in _probe(turn, grounded)
+        if int(item.get("row_count") or 0) > 0
+    ]
+    out = dict(env)
+    block = out.pop("reconfirm", None)
+    assumptions = list(out.get("assumptions") or [])
+    if runnable:
+        out["assumptions"] = [*assumptions, "askback_cards:offtopic"]
+        _attach_picks(
+            out,
+            question=question,
+            runnable=runnable,
+            space_id=space_id,
+            session_id=session_id,
+            warehouse=str(warehouse) if warehouse is not None else "",
+        )
+        texts = [str(item["text"]) for item in runnable]
+    else:
+        actions = [
+            {"kind": "rephrase", "text": i["text"], "ask_question": i["text"], "ask_tables": None}
+            for i in grounded
+        ][:_CAP]
+        if actions:
+            _attach_actions(
+                out,
+                question=question,
+                actions=actions,
+                space_id=space_id,
+                session_id=session_id,
+            )
+            out["assumptions"] = [*assumptions, "askback_cards:offtopic"]
+        texts = [str(a["text"]) for a in actions]
+    out["askback_cards"] = "offtopic"
+    head = f"{_OFFTOPIC_LEAD} {_GENERAL_LABEL} {general}" if general else _OFFTOPIC_LEAD
+    tail = f"{_OFFTOPIC_READINGS} " + " | ".join(texts)
+    candidates = [f"{head} {tail}"] if texts else []
+    candidates += [head, _OFFTOPIC_LEAD] if general else [_OFFTOPIC_LEAD]
+    for text in candidates:
+        out["text"] = text
+        try:
+            assert_envelope_valid(out)
+        except AssertionError:
+            continue
+        _drop_token(block)
+        return out
+    return env
+
+
 def _value_lists(turn: Any, env: dict[str, Any]) -> list[dict[str, Any]]:
     """VALUE-LIST-CLEAR-01 (F-TBD-124a): a ``value_not_found`` refusal that withheld every
     stored value of its column offers one reading that lists them.
@@ -356,10 +518,31 @@ def _hint(env: dict[str, Any]) -> str:
     return "\n".join(parts)[:1200]
 
 
-def _prompt(question: str, schema: str, hint: str, *, ungranted: bool = False) -> str:
+def _prompt(
+    question: str,
+    schema: str,
+    hint: str,
+    *,
+    ungranted: bool = False,
+    topic: bool = False,
+) -> str:
     lines = [
         "Reply with a JSON object and nothing else. "
-        "The key readings is an array of up to 3 items. "
+        + (
+            "The key about_space is true when the question asks about the data in the "
+            "granted schema, and false when it is general knowledge, small talk, "
+            "gibberish, or about data this schema does not hold. "
+            "When about_space is false, the key general_answer is a short answer "
+            "(at most two sentences, no figures about the user's data) from general "
+            "knowledge when the question is a real question, and an empty string when "
+            "it is gibberish or you are unsure. "
+            "Also when about_space is false, write each reading as a question the granted "
+            "schema can answer, plain words, no table or column names, no codes, and "
+            "never an answer to the question. "
+            if topic
+            else ""
+        )
+        + "The key readings is an array of up to 3 items. "
         "Each item has text and sql. "
         "text is one reading of this question, written as a question the user could ask. "
         "sql is one read-only SELECT for that reading, using only the granted schema.",
@@ -599,4 +782,4 @@ def readings_reply() -> Reply:
     return _reply
 
 
-__all__ = ["ENV", "attach_cards", "enabled", "readings_reply"]
+__all__ = ["ENV", "OFFTOPIC_ENV", "attach_cards", "enabled", "offtopic_enabled", "readings_reply"]
