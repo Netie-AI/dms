@@ -4122,6 +4122,8 @@ def _maybe_generative_ask_impl(
         if space_block is not None
         else ctx
     )
+    # CITE-EXAMPLE-01: examples that were in the prompt. Empty unless the flag is on.
+    cited_examples: list[dict[str, str]] = []
     example_rows: list[dict[str, Any]] = []
     if vq_rag_enabled():
         example_rows = retrieve_verified_examples(
@@ -4136,6 +4138,11 @@ def _maybe_generative_ask_impl(
         if block:
             insights_ctx = dict(insights_ctx)
             insights_ctx["vq_examples"] = block
+        from dms_executor.cite_example import cite_enabled
+        from dms_executor.cite_example import cited_examples as _cited
+
+        if block and cite_enabled():
+            cited_examples[:] = _cited(example_rows)
     # Flag off: this list stays empty and the catalog is not copied.
     # On the demo path `onto` is the demo ontology. Outside demo it is the
     # Space's own, never a demo ontology loaded beside it.
@@ -4402,6 +4409,9 @@ def _maybe_generative_ask_impl(
         from dms_executor.ai_first import stamp_examples
 
         stamp_examples(stamped)
+        from dms_executor.cite_example import stamp_cited
+
+        stamp_cited(stamped, cited_examples)
         prov = gate_state.get("provenance")
         if isinstance(prov, dict) and isinstance(stamped, dict):
             stamped["ontology_provenance"] = dict(prov)

@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-04 - CITE-EXAMPLE-01: the envelope names the verified example that shaped an answer (#981)
+
+- **What.** `DMS_CITE_EXAMPLE` is off unless a true token. On, a served answer lists each steward-approved verified example that was in the model's prompt as `verified_examples` (`question`, `approver`) on the `POST /v1/chat/ask` envelope, and Studio shows "Based on verified example: <question> (approved by <approver>)". The stored SQL and answer are never listed; the example stays context and the model still writes the SQL (DR-0012).
+- **Rules.** Only a row with a recorded approver is cited (a user Yes row or pick memory has none). At most 3. An abstain lists none. Off, the envelope and the Studio markup are unchanged. The key is a DMS stamp like `ai_first`, not a `contract/` field. An approver that looks like an email is masked by the existing PII pass.
+- **Tests.** `tests/test_cite_example_01.py` (envelope, rendered text and rows, on and off, off byte-identical) and `ResultView.test.ts`.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.

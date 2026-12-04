@@ -591,13 +591,19 @@ def _example_ok(row: dict[str, Any], allowed: set[str], dialect: str | None) -> 
 def _example_public(row: dict[str, Any]) -> dict[str, Any]:
     schema = row.get("schema_hash")
     provenance = row.get("provenance")
-    return {
+    out = {
         "asset_id": str(row.get("asset_id") or ""),
         "question": str(row.get("question") or ""),
         "sql": str(row.get("sql") or ""),
         "schema_hash": str(schema) if isinstance(schema, str) else "",
         "provenance": str(provenance) if isinstance(provenance, str) else "",
     }
+    from dms_executor.cite_example import cite_enabled
+
+    # CITE-EXAMPLE-01: the approver rides along only when the flag is on.
+    if cite_enabled() and isinstance(row.get("actor"), str):
+        out["actor"] = row["actor"]
+    return out
 
 
 def examples_text(rows: list[dict[str, Any]]) -> str:

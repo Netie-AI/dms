@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-04, CITE-EXAMPLE-01 (#981)
+**Tip:** `DMS_CITE_EXAMPLE` default off (true token only). On, a served answer lists the steward-approved verified examples that were in the prompt as `verified_examples` (question, approver) and Studio shows "Based on verified example: ... (approved by ...)". Off, envelope and Studio unchanged. Not PASS. Stub 52 not remeasured.
 **Last updated:** 2026-12-03, plain path checks joins, masks by column grant, badge AI_SQL_RAN
 **Tip:** `DMS_PLAIN_PATH` is off unless the raw value is the exact string `1`. A typed bool is honoured as given. On, the ask skips the rule lanes. The model gets a cached schema map, ontology lines and masked samples, calls `list_tables`, `describe_table`, `sample_rows` and `run_sql` (6 turns, a repeat stops), and a composition step unmasks the answer for the authorised user. A number that is not in the rows is not served. Ask-back only for an ungranted table. Provenance `ai`. Stub 52 flags off on base e3ed413c and on this branch: ai=0 rule=43. Not PASS.
 **Last updated:** 2026-12-02, CREATE-DECK-ENGINE-01 rebased onto main
