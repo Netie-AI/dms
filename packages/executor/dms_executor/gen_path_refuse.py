@@ -19,6 +19,7 @@ from cortex_client.compute import (
 )
 
 from dms_executor.ontology import Ontology
+from dms_executor.plain_reasons import plain_refusal
 from dms_executor.semantic_retrieve import intent_slots, load_measure_aliases
 
 GAP_REASONS = frozenset(
@@ -164,6 +165,7 @@ def gap_reason_name(reason: str) -> str | None:
     return head if head in GAP_REASONS else None
 
 
+@plain_refusal
 def customer_abstain_text(reason: str) -> str:
     """Rendered ABSTAIN text. Named gaps appear in the sentence (hard rule 10)."""
     gap = str(reason or "").strip()
