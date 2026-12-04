@@ -903,10 +903,16 @@ class _Guard:
 # they name keeps its reason.
 #
 # Proven, per SELECT that feeds an aggregate:
-#   row sources  a base table (no sample, no PIVOT), a CTE read once, or a
-#                derived table that is itself proven; joined only with ON or
-#                USING (no comma, CROSS, NATURAL, POSITIONAL or ASOF join); no
-#                LATERAL; no base table or CTE read twice in one FROM chain.
+#   row sources  a base table (no sample, no PIVOT), a CTE, or a derived table
+#                that is itself proven; no NATURAL, POSITIONAL or ASOF join; no
+#                LATERAL.
+#   repeats      a comma or CROSS join, or a base table or CTE read twice in one
+#                FROM tree (through derived tables and CTE bodies), can put one
+#                input row in many output rows. Such a SELECT may list, filter
+#                and order those rows; neither it nor any SELECT reading its
+#                rows aggregates or windows. A CTE read once in FROM and again
+#                in a filter or scalar subquery is two separate proven reads
+#                (F-TBD-132: ``WHERE n = (SELECT MAX(n) FROM t)``, ``FROM lo, hi``).
 #   grouping     a plain list of expressions (no ROLLUP, CUBE, GROUPING SETS).
 #   aggregates   the scalar ones only (``_SCALAR_AGGS``, or a catalog aggregate
 #                that returns a scalar); their arguments are row values: no
@@ -966,14 +972,34 @@ def _scalar_aggregate(node: exp.Expression) -> bool:
     return isinstance(node, _SCALAR_AGGS)
 
 
+@dataclass
+class _Rows:
+    """What a proven query hands the SELECT that reads it.
+
+    ``carries``: its output holds a window value or a scalar subquery's value.
+    ``repeats``: one input row may appear in more than one output row (a
+    relation read twice in one FROM tree, or a join with no ON or USING).
+    ``ctes``: how many times each CTE is read through this FROM tree.
+    """
+
+    carries: bool = False
+    repeats: bool = False
+    ctes: dict[int, int] = field(default_factory=dict)
+
+
+def _add_reads(into: dict[int, int], more: dict[int, int]) -> None:
+    for key, n in more.items():
+        into[key] = into.get(key, 0) + n
+
+
 class _Proof:
     def __init__(self, root: exp.Expression) -> None:
         self.root = root
-        self.cte_reads: dict[int, int] = {}
+        self.cte_rows: dict[int, _Rows] = {}
 
     # -- queries ----------------------------------------------------------------
-    def query(self, node: exp.Expression, scope: dict[str, exp.CTE]) -> bool:
-        """Prove a query. Returns True when its output carries a non-row value."""
+    def query(self, node: exp.Expression, scope: dict[str, exp.CTE]) -> _Rows:
+        """Prove a query and say what its output rows hold."""
         if isinstance(node, exp.Subquery):
             if node.args.get("sample") or node.args.get("pivots"):
                 raise _Unproven
@@ -1002,7 +1028,7 @@ class _Proof:
         return out
 
     # -- one SELECT -------------------------------------------------------------
-    def select(self, select: exp.Select, scope: dict[str, exp.CTE]) -> bool:
+    def select(self, select: exp.Select, scope: dict[str, exp.CTE]) -> _Rows:
         if select.args.get("sample") or select.args.get("pivots"):
             raise _Unproven
         if select.args.get("laterals"):
@@ -1012,30 +1038,37 @@ class _Proof:
             raise _Unproven
         from_ = select.args.get("from") or select.args.get("from_")
         items: list[exp.Expression] = [from_.this] if from_ is not None else []
+        repeats = False
         for join in select.args.get("joins") or []:
             method = str(join.args.get("method") or "").upper()
             kind = str(join.args.get("kind") or "").upper()
-            if method in _BAD_JOIN_METHODS or kind == "CROSS":
-                raise _Unproven
-            if not join.args.get("on") and not join.args.get("using"):
+            if method in _BAD_JOIN_METHODS:
                 raise _Unproven
             if join.args.get("pivots"):
                 raise _Unproven
+            if kind == "CROSS" or (not join.args.get("on") and not join.args.get("using")):
+                repeats = True  # every row of one side, once per row of the other
             items.append(join.this)
         reads: dict[str, int] = {}
+        ctes: dict[int, int] = {}
         carries = False
         for item in items:
-            carries = self.source(item, scope, reads) or carries
-        if any(n > 1 for n in reads.values()):
-            raise _Unproven
+            rows = self.source(item, scope, reads)
+            carries = carries or rows.carries
+            repeats = repeats or rows.repeats
+            _add_reads(ctes, rows.ctes)
+        if any(n > 1 for n in reads.values()) or any(n > 1 for n in ctes.values()):
+            repeats = True  # a self-join, or a CTE reached twice in this FROM tree
         uses = self.own(select, scope)
         if carries and uses["aggregates"]:
             raise _Unproven
-        return carries or uses["carries"]
+        if repeats and uses["aggregates"]:
+            raise _Unproven
+        return _Rows(carries=carries or uses["carries"], repeats=repeats, ctes=ctes)
 
     def source(
         self, item: exp.Expression, scope: dict[str, exp.CTE], reads: dict[str, int]
-    ) -> bool:
+    ) -> _Rows:
         ref = _table_form(item)
         if ref is not None:
             return self.source(ref, scope, reads)
@@ -1050,16 +1083,19 @@ class _Proof:
             if cte is not None:
                 key = f"cte:{id(cte)}"
                 reads[key] = reads.get(key, 0) + 1
-                self.cte_reads[id(cte)] = self.cte_reads.get(id(cte), 0) + 1
-                if self.cte_reads[id(cte)] > 1:
-                    raise _Unproven
-                # A CTE sees the CTEs before it, as written; the outer scope is a
-                # superset, which is enough for a proof of single reads.
-                return self.query(cte.this, scope)
+                body = self.cte_rows.get(id(cte))
+                if body is None:
+                    # A CTE sees the CTEs before it, as written; the outer scope is a
+                    # superset, which is enough for a proof of single reads.
+                    body = self.query(cte.this, scope)
+                    self.cte_rows[id(cte)] = body
+                ctes = dict(body.ctes)
+                ctes[id(cte)] = ctes.get(id(cte), 0) + 1
+                return _Rows(carries=body.carries, repeats=body.repeats, ctes=ctes)
             parts = (item.args.get("catalog"), item.args.get("db"), item.this)
             key = ".".join(str(p.name).lower() for p in parts if p)
             reads[key] = reads.get(key, 0) + 1
-            return False
+            return _Rows()
         if isinstance(item, exp.Subquery):
             return self.query(item, scope)
         raise _Unproven  # VALUES, UNNEST, LATERAL, anything else

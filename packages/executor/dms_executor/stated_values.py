@@ -1499,7 +1499,23 @@ def missing_filter_value_reason(
         from dms_executor.value_variants import group_split_reason
 
         return group_split_reason(sql, warehouse, grantable=grantable, dialect=dialect)
-    return f"{misses[0].reason_head}:{misses[0].sentence()}"
+    reason = f"{misses[0].reason_head}:{misses[0].sentence()}"
+    if len(misses) == 1 and misses[0].kind == "split":
+        _offer_filter_split(sql, reason, warehouse, grantable, dialect)
+    return reason
+
+
+def _offer_filter_split(
+    sql: str,
+    reason: str,
+    warehouse: Path | None,
+    grantable: Iterable[str] | None,
+    dialect: str | None,
+) -> None:
+    """F-TBD-116 picks: a filter split the customer can settle is offered (``pick_kinds``)."""
+    from dms_executor.value_split_picks import offer_split
+
+    offer_split(sql, reason, warehouse, grantable, dialect)
 
 
 _MISS_COLUMN = re.compile(
@@ -1868,6 +1884,8 @@ def normalise_filter_values(
         split = group_split_reason(sql, warehouse, grantable=grantable, dialect=dialect)
         return Normalised(sql, refusal=split) if split else Normalised(sql)
     first = f"{misses[0].miss.reason_head}:{misses[0].miss.sentence()}"
+    if len(misses) == 1 and misses[0].miss.kind == "split":
+        _offer_filter_split(sql, first, warehouse, grantable, dialect)
     if warehouse is None:
         return Normalised(sql, refusal=first)
     try:

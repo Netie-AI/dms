@@ -35,17 +35,16 @@ from dms_executor.total_guard import repeated_input_reason
 _Q = "How many schools are there?"
 
 #: TOTAL-GUARD-01 (dms#531) coverage cost, named. Correct one-table statements
-#: the join rule passes and the guard's proof of single reads does not: a CTE
-#: read twice (a filter or divisor over its own aggregate), a CROSS JOIN to a
-#: one-row constant, and WITH RECURSIVE. They served the right figure before
-#: the guard and abstain ``repeated_input:unproven_single_read`` now.
+#: the join rule passes and the guard's proof of single reads does not: an
+#: aggregate over a CROSS JOIN to a one-row constant, and WITH RECURSIVE. They
+#: served the right figure before the guard and abstain
+#: ``repeated_input:unproven_single_read`` now. F-TBD-132 took three off this
+#: list: a CTE read again in a filter or a scalar subquery is its own proven
+#: read (its own average, its own total, its own count).
 _PROOF_ABSTAINS = frozenset(
     {
-        "cte_filtered_against_its_own_average",
-        "cte_divided_by_its_own_total",
         "one_row_constant_cross_join",
         "recursive_keyword_without_recursion",
-        "cte_scalar_count_reread",
     }
 )
 _ONE_READ = {**od.JOIN_HOLE_STILL, **od.JOIN_HOLE_KEEP}
