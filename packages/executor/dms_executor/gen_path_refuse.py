@@ -101,6 +101,10 @@ _UNREADABLE_SQL_TEXT = (
     "I cannot answer this: I could not read which table the query uses, "
     "so I did not run it. " + _NO_FIGURE
 )
+_FILE_READ_TEXT = (
+    "I cannot answer this: the query tried to read a file, and I read only the "
+    "tables granted to this Space. " + _NO_FIGURE
+)
 #: One sentence per head the SQL check (``validate_compiled_sql``, ``serve_gap``)
 #: can return. tests/test_validate_sentence_01.py fails when a new head has none.
 VALIDATE_SENTENCES: dict[str, str] = {
@@ -127,6 +131,11 @@ VALIDATE_SENTENCES: dict[str, str] = {
         + _NO_FIGURE
     ),
     "explain": "I cannot answer this: the database could not check the query. " + _NO_FIGURE,
+    #: F-TBD-23: the generative lane's post-run threshold filter, under the same
+    #: ``validate:`` prefix, left no row (generative_ask ``validate:keep_gt_empty``).
+    "keep_gt_empty": (
+        "I cannot answer this: no row passed the threshold in the question. " + _NO_FIGURE
+    ),
 }
 _GRANT_MISS_HEADS = frozenset({"ungranted", "sql_relation_not_granted"})
 #: Stage prefixes the generative lane (``validate:``) and the repair loop
@@ -142,6 +151,7 @@ def validate_sentence(reason: str, *, bare: bool = False) -> str | None:
     any other bare SQL-check code too, unless it is a named gap with its own
     ``(gap: ...)`` sentence. The detail (a table name) is never shown.
     ``ungranted:unparsed`` is SQL the checker could not read, not a grant miss.
+    ``ungranted:file`` is a file read, not a grant miss either (F-TBD-23).
     No sentence uses an apostrophe: a one-letter table name must not appear as a
     word in it (name_echo scans the envelope for ungranted names).
     """
@@ -153,6 +163,8 @@ def validate_sentence(reason: str, *, bare: bool = False) -> str | None:
     head = head.strip().lower()
     if head == "ungranted" and detail.strip().lower() == "unparsed":
         return _UNREADABLE_SQL_TEXT
+    if head == "ungranted" and detail.strip().lower() == "file":
+        return _FILE_READ_TEXT
     if prefixed or head in _GRANT_MISS_HEADS or (bare and head not in GAP_REASONS):
         return VALIDATE_SENTENCES.get(head)
     return None
