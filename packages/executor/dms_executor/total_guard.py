@@ -37,6 +37,16 @@ of the table and no structure tells them apart from a wanted figure. Joins
 are rule 16's. A figure made smaller (a sample, a LIMIT under the aggregate)
 is not this class.
 
+GEN-SERIES-01 (F-TBD-138): one generator is not a repeat. A calendar
+(``generate_series`` or ``range`` whose arguments read nothing and whose step
+is a non-zero literal) has distinct values, so a SELECT that joins it to ONE
+other source by an equality on a calendar column (``ON o.day = cal.day`` or
+``USING (day)``) hands each row of that source on at most once. That SELECT may
+aggregate. A calendar column passed through a SELECT over the calendar alone
+stays distinct as the plain column, or cast to DATE when the step is whole days
+or longer. Every other generator shape is still ``row_generator``: alone in a
+join without that key, beside two sources, cast from an hourly step.
+
 ONE-ROW-01 (F-TBD-139, dms#531): a relation that returns at most one row (a
 ``LIMIT 1``, or an aggregate with no GROUP BY) repeats no row of what it is
 joined to: each row there meets it at most once. Its reads do not count toward
@@ -66,6 +76,15 @@ REASON_REPEATED_INPUT = "repeated_input"
 
 _WINDOW = "window_value"
 _COLLECTION = "collection"
+#: A literal series (GEN-SERIES-01): its values are distinct; see ``_calendar``.
+_CALENDAR = "calendar"
+_SERIES_ARG_NODES = (
+    exp.Literal, exp.Cast, exp.DataType, exp.Interval, exp.Var, exp.Neg, exp.Paren,
+    exp.Add, exp.Sub, exp.Mul, exp.Div,
+)
+_WHOLE_DAY_UNITS = frozenset(
+    {"DAY", "DAYS", "WEEK", "WEEKS", "MONTH", "MONTHS", "QUARTER", "QUARTERS", "YEAR", "YEARS"}
+)
 
 #: What the retry is told, per refusal. The code before the bracket is stable.
 _HINTS = {
@@ -190,6 +209,10 @@ class _Rel:
     carried: str = ""
     #: Base tables and CTE names read to build it, with how often.
     reads: dict[str, int] = field(default_factory=dict)
+    #: A calendar's columns whose values are distinct (GEN-SERIES-01).
+    unique: frozenset[str] = frozenset()
+    #: A calendar whose step is a whole day or longer: a cast to DATE stays distinct.
+    whole_days: bool = False
     #: At most one row comes out (ONE-ROW-01).
     one_row: bool = False
 
@@ -212,6 +235,88 @@ def _sum_reads(*rels: _Rel) -> dict[str, int]:
 _ROW_ADDING_FUNCTIONS = frozenset(
     {"unnest", "unlist", "generate_subscripts", "regexp_split_to_table"}
 )
+
+
+def _step_literal(step: exp.Expression | None) -> exp.Literal | None:
+    if step is None:
+        return exp.Literal.number(1)
+    if isinstance(step, exp.Neg):
+        step = step.this
+    if isinstance(step, exp.Interval):
+        step = step.this
+    return step if isinstance(step, exp.Literal) else None
+
+
+def _calendar(item: exp.Expression) -> _Rel | None:
+    """A literal series as a FROM item: one named column, distinct values.
+
+    ``generate_series``/``range`` (sqlglot: GenerateSeries) whose arguments are
+    literals, casts, intervals and arithmetic on them, with a non-zero literal
+    step and an alias naming its one column. Anything else is not a calendar.
+    """
+    if not isinstance(item, exp.Table) or item.args.get("pivots") or item.args.get("sample"):
+        return None
+    series = item.this
+    if not isinstance(series, exp.GenerateSeries):
+        return None
+    if any(
+        not isinstance(n, _SERIES_ARG_NODES) for n in series.walk() if n is not series
+    ):
+        return None
+    step = series.args.get("step")
+    lit = _step_literal(step)
+    try:
+        if lit is None or float(str(lit.this).strip()) == 0:
+            return None
+    except ValueError:
+        return None
+    alias = item.args.get("alias")
+    cols = alias.columns if isinstance(alias, exp.TableAlias) else []
+    if len(cols) != 1:
+        return None
+    unit = step.args.get("unit") if isinstance(step, exp.Interval) else None
+    whole = (
+        isinstance(step, exp.Interval)
+        and unit is not None
+        and str(unit.name).upper() in _WHOLE_DAY_UNITS
+        and float(str(lit.this)) == int(float(str(lit.this)))
+    )
+    return _Rel(
+        repeats=_CALENDAR, unique=frozenset({cols[0].name.lower()}), whole_days=whole
+    )
+
+
+def _key_column(node: exp.Expression, alias: str, unique: frozenset[str]) -> bool:
+    return (
+        isinstance(node, exp.Column)
+        and str(node.table or "").lower() == alias
+        and not node.args.get("db")
+        and node.name.lower() in unique
+    )
+
+
+def _keyed_join(
+    join: exp.Join, cal_alias: str, other_alias: str, unique: frozenset[str]
+) -> bool:
+    """``ON other.x = cal.k`` (either order) or ``USING (k)``: k a calendar column."""
+    if str(join.args.get("kind") or "").upper() == "CROSS" or join.args.get("method"):
+        return False
+    using = join.args.get("using") or []
+    on = join.args.get("on")
+    if using and on is None:
+        return len(using) == 1 and str(using[0].name).lower() in unique
+    if not isinstance(on, exp.EQ) or using:
+        return False
+    left, right = on.this, on.expression
+    for cal_side, other_side in ((left, right), (right, left)):
+        if (
+            _key_column(cal_side, cal_alias, unique)
+            and isinstance(other_side, exp.Column)
+            and str(other_side.table or "").lower() == other_alias
+            and other_alias != cal_alias
+        ):
+            return True
+    return False
 
 
 def one_row_select(select: exp.Select) -> bool:
@@ -579,6 +684,9 @@ class _Guard:
             elif isinstance(item.this, exp.Identifier):
                 rel = _Rel(reads={self._table_key(item): 1})  # a base table
             else:
+                cal = _calendar(item)
+                if cal is not None:
+                    return cal  # GEN-SERIES-01: its one column is named by the alias
                 rel = _Rel(repeats="row_generator")  # range(n), read_csv(...)
         elif isinstance(item, exp.Subquery):
             rel = self.query(item.this)
@@ -742,7 +850,12 @@ class _Guard:
             }
             rels = [scalar.get(id(r), r) for r in rels]
             srcs = {a: scalar.get(id(r), r) for a, r in srcs.items()}
-        repeats = next((r.repeats for r in rels if r.repeats), None)
+        solo_calendar = self._calendar_rows(select, items, rels)
+        repeats = next(
+            (r.repeats for r in rels if r.repeats and r.repeats != _CALENDAR), None
+        )
+        if any(r.repeats == _CALENDAR for r in rels) and solo_calendar is None:
+            repeats = repeats or "row_generator"
         if select.args.get("sample") is not None or any(
             isinstance(i, exp.Expression) and i.args.get("sample") is not None for i in items
         ):
@@ -939,7 +1052,83 @@ class _Guard:
                 known[name] = _worst(known.get(name, ""), out.cols[name])
             if known == before:
                 break
+        if solo_calendar is not None and not out.repeats:
+            self._hand_on_calendar(select, solo_calendar, own, out)
         return out
+
+    # -- GEN-SERIES-01 ----------------------------------------------------
+
+    @staticmethod
+    def _calendar_rows(
+        select: exp.Select, items: list[exp.Expression], rels: list[_Rel]
+    ) -> tuple[str, _Rel] | None:
+        """(alias, calendar) when the calendar in this SELECT repeats no row.
+
+        Either the calendar is the only source, or there is exactly one other
+        source and the one join is keyed on a calendar column. None otherwise,
+        including when there is no calendar.
+        """
+        cal = [i for i, r in enumerate(rels) if r.repeats == _CALENDAR]
+        if len(cal) != 1 or len(items) != len(rels) or select.args.get("laterals"):
+            return None
+        at = cal[0]
+        rel = rels[at]
+        alias = str(items[at].alias_or_name or "").lower()
+        if not alias or not rel.unique:
+            return None
+        if len(rels) == 1:
+            return alias, rel
+        joins = select.args.get("joins") or []
+        if len(rels) != 2 or len(joins) != 1:
+            return None
+        other = str(items[1 - at].alias_or_name or "").lower()
+        if not other or not _keyed_join(joins[0], alias, other, rel.unique):
+            return None
+        return alias, rel
+
+    @staticmethod
+    def _hand_on_calendar(
+        select: exp.Select,
+        solo: tuple[str, _Rel],
+        own: list[exp.Expression],
+        out: _Rel,
+    ) -> None:
+        """A SELECT over the calendar alone hands on the columns that stay distinct.
+
+        When no column provably does (an hourly step cast to DATE, ``n % 2``, a
+        cast to INTEGER, a GROUP BY), what it hands on is a row generator again.
+        A keyed join with the calendar in it hands on the other source's rows.
+        """
+        alias, cal = solo
+        if len(select.args.get("joins") or []):
+            return
+        out.repeats = "row_generator"
+        if select.args.get("group") is not None:
+            return
+        if any(_aggregates(n) or isinstance(n, exp.Window) for n in own):
+            return
+        unique: set[str] = set()
+        for proj in select.expressions:
+            inner = proj.unalias()
+            if isinstance(inner, exp.Star) and not any(inner.args.values()):
+                unique |= cal.unique
+                continue
+            if (
+                isinstance(inner, exp.Cast)
+                and cal.whole_days
+                and inner.to.is_type(exp.DataType.Type.DATE)
+            ):
+                inner = inner.this
+            if (
+                isinstance(inner, exp.Column)
+                and str(inner.table or alias).lower() == alias
+                and inner.name.lower() in cal.unique
+            ):
+                unique.add(str(proj.alias_or_name).lower())
+        if unique:
+            out.repeats = _CALENDAR
+            out.unique = frozenset(unique)
+            out.whole_days = cal.whole_days
 
     @staticmethod
     def _value_kind(proj: exp.Expression) -> str:
@@ -1134,6 +1323,8 @@ class _Proof:
             if any(item.args.get(k) for k in held):
                 raise _Unproven
             if not isinstance(item.this, exp.Identifier):
+                if _calendar(item) is not None:
+                    return _Rows()  # GEN-SERIES-01: reads no table; _Guard keys its join
                 raise _Unproven  # a table function: range, read_csv, ...
             name = str(item.name).lower()
             cte = scope.get(name) if not item.args.get("db") else None
