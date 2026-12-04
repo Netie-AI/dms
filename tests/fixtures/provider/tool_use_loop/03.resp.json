@@ -1,0 +1,25 @@
+{
+  "status": 200,
+  "headers": {
+    "content-type": "application/json",
+    "request-id": "req_011CaHqBc3Gh6Jk9Mn2Pq5Rs"
+  },
+  "body": {
+    "id": "msg_01Tu7Vw0XyZa4BcDe6FgHj9K",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-5-5",
+    "content": [
+      {
+        "type": "text",
+        "text": "There are 2 warehouses in Sabah."
+      }
+    ],
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 1302,
+      "output_tokens": 12
+    }
+  }
+}

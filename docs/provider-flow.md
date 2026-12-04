@@ -306,3 +306,75 @@ The first pass traced the checked-out feature branches. It was discarded once th
 be hundreds of commits behind main (D12).
 
 Audit 2026-12-04: 25 rows sampled against DMS `e7960dab`, Cortex `c37fef87`, OpenVault `070a102e`. Load-bearing claims a-f held. Claim g (served_* reaches the DMS envelope) held for the insights path only. Fixes applied: K1 check location and codes, served_* scope (A7, A17, Finding 3, Section 3), drifted line cites, `ov_chat.refusal()` conditions, C3 and M3 corrections, side findings D13-D15, stream-skip provider divergence.
+
+---
+
+## 8. The seam as built (Phases 2 to 5)
+
+Seam S-A, inside OpenVault only. DMS and Cortex do not change: they keep calling OpenVault, and
+OpenVault decides who answers its Anthropic hop.
+
+| Setting `NETIE_PROVIDER` | Anthropic hop goes to | Stamped `served_provider` / `x-netie-provider` |
+|---|---|---|
+| `api` | `https://api.anthropic.com/v1/messages` (the stored record `base_url` is still never used for the key) | `anthropic` / `api` |
+| `mock` | `http://127.0.0.1:8790/v1/messages` (fixture replay, `tests/provider_standins/mock_anthropic.py`) | `mock` / `mock` |
+| `claude-cli` | `http://127.0.0.1:8791/v1/messages` (`claude -p --output-format json` on the plan login, `tests/provider_standins/claude_cli_messages.py`) | `claude-cli` / `claude-cli` |
+| unset or anything else | nothing is sent. The walk ends with HTTP 500 `openvault_netie_provider_invalid`; no fall-through to a free hop | none |
+
+Rules the code enforces (OpenVault `vault/netie_provider.py`, branch `feat/netie-provider-seam`):
+
+- `NETIE_PROVIDER_URL` may move a stand-in, but only to a loopback address. An off-box URL refuses the
+  walk the same way as an unknown provider.
+- Identity both ways: a stand-in must stamp its own name in `x-netie-provider`; the `api` hop must come
+  back unstamped. Either mismatch is HTTP 502 `openvault_netie_provider_mismatch`, not a fall-through.
+- The key check (`precheck`) follows the same setting, and with no setting it reports an error without
+  sending anything.
+- Both stand-ins refuse any bind that does not resolve to loopback (`common.require_loopback`, every
+  `getaddrinfo` result must be loopback; exit 2). The claude-cli shim also needs a per-run local key
+  (`CLAUDE_CLI_SHIM_KEY`), serves one request at a time, never passes `--bare`, and turns tools and
+  setting sources off.
+- Stand-ins live under `tests/`. `tests/test_provider_standins_never_ship.py` fails if a Dockerfile copies
+  `tests/` or the whole tree, if packaging picks up `tests/`, or if any file under `apps/` or `packages/`
+  names a stand-in.
+
+Deploy note: a real OpenVault install must set `NETIE_PROVIDER=api`. Without it the Anthropic hop
+refuses by design.
+
+### How to run the suite
+
+```
+python tests/provider_standins/provider_suite.py --provider mock --out mock.json
+python tests/provider_standins/provider_suite.py --provider claude-cli --out cli.json
+python tests/provider_standins/provider_suite.py --provider mock --break-gate key --scenarios wrong_key --out red.json
+```
+
+`--ov-src` points at an OpenVault `OpenMW` checkout that has the seam; `--wh` at a lake copy. The suite starts a
+private OpenVault (`ov_testserver.py`: temp vault, one anthropic record holding the stand-in's test key, a
+priced and capped policy, a minted `ov_` key for DMS) and drives DMS `POST /v1/chat/ask` in process.
+`--provider api` exits 3 (rung 4: stop and ask with a USD estimate). Fixtures are in
+`tests/fixtures/provider/<scenario>/NN.req.json` and `NN.resp.json`, all labelled SIMULATED.
+
+### Results 2026-12-04 (DMS `e7960dab` + this branch, OpenVault `4ef72ed3`)
+
+Asked: "How many warehouses are in Sabah?" Oracle: 2. Floor lane unless stated. Checks are on the DMS
+envelope from `POST /v1/chat/ask` and on `assert_envelope_valid`.
+
+| Scenario | mock | claude-cli | What the DMS user sees |
+|---|---|---|---|
+| happy_path | FAIL (figure 2 correct; `served_provider` null, no test badge) | FAIL (same) | L2_VALIDATED, "warehouse_count=2", Details "Answered by claude-sonnet-5-5", nothing says a stand-in answered |
+| wrong_key | PASS (401 matches the recorded fixture) | PASS | ABSTAIN, no figure, no provider credited |
+| rate_limit | PASS (429 x3, abstains) | FAIL: cannot be induced on a plan login | ABSTAIN, no figure |
+| tool_use_loop | FAIL: DMS plain lane makes 0 upstream calls (OpenVault refuses tools on the anthropic hop); SDK replay of 3 turns PASS | FAIL: same DMS refusal; live loop PASS (4 turns, figure 2) | ABSTAIN, note "OvCallError" |
+| stream_cut | PASS (SDK sees stop_reason None, no message_stop; OpenVault refuses `stream:true` typed, 0 upstream calls) | FAIL: a cut cannot be induced; the OpenVault refusal PASS | no DMS path streams from OpenVault |
+| wrong_key, mock key check broken (`--break-gate key`) | FAIL, as intended: L2_VALIDATED figure on a bad key | n/a | proves the gate is load-bearing |
+
+The happy_path failure is the provider-identity finding: `ai_floor_direct.compute` returns `served_model`
+and drops the `served_provider` OpenVault stamped. Returning it as well (2 lines) turns the mock happy_path
+green with the badge shown. That file is held by open PRs, so the fix is routed, not committed here.
+
+User lens (a Sonnet agent that saw only the rendered cards, anonymised, not the scenario names): the mock,
+claude-cli and broken-key happy_path cards are indistinguishable ("L2_VALIDATED", "2", "Answered by
+claude-sonnet-5-5"). With the 2-line probe the card shows "PROVIDER: mock · fixture replay, not a model",
+but Details still says "Answered by claude-sonnet-5-5", which the agent read as a contradiction: OpenVault
+passes the fixture's `model` through as `served_model`. The tool-loop refusal shows the bare code
+"OvCallError", and the same ABSTAIN pill covers "cannot answer" and "call failed".

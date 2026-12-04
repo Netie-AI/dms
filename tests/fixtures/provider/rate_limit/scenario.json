@@ -1,0 +1,13 @@
+{
+  "scenario": "rate_limit",
+  "label": "SIMULATED",
+  "checked_against": null,
+  "description": "Anthropic 429 rate_limit_error with retry-after and anthropic-ratelimit-* headers; same reply served for up to 3 attempts.",
+  "calls": 3,
+  "source": "Provider/User/Recorder simulation 2026-12-04; Provider = Sonnet subagent that saw only the requests",
+  "notes": [
+    "Fixture holds one 429 reply, written as 01, 02, 03 (retries). Retry requests carry extra 'EARLIER ATTEMPTS' text in the prompt; the mock logs that as divergence (shape fields only), which is expected.",
+    "Requests 02 and 03 are copies of the 01 request.",
+    "claude-cli 2026-12-04: not checkable. A plan login cannot be made to answer 429; only the mock can."
+  ]
+}
