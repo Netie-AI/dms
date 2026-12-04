@@ -375,6 +375,22 @@ confirms (ONTO-CONFIRM-UX-01), and an A2 count of synonym splits on a real or be
 Space. Then a confirmed synonym joins the value's class as an equivalence, ask-back
 only.
 
+## PII-MASK-02 (#318) - close the dms#303 three-path FAILs
+
+dms#303's three-path table (PR #309, `cdd3ae2a`) shows 116 FAIL of 285 cells on
+the generate context, the export and the payload bound for Cortex: name-shaped
+values, Malaysian landlines in free text, passports, addresses and locations, and
+account numbers in URLs. Parked by the north star's staffing call (option B,
+2026-12-03). The BIRD block and dms#284's live block on customer tables stay in
+force. F-TBD-124's side gaps (`manager_name` matches no name pattern; address-shaped
+values get no PII kind) wait here with it. P1 once unlocked.
+**Unlock:** the first customer Space on the new connectors, or with steward
+`non_personal` tags armed, serves an answer. The ServerOne deploy (#851, Mon 7 Dec)
+could trip it: its day-1 checklist serves no answer (the test call is connect-auth
+401, no `POST /v1/chat/ask`, no live model without founder GO item 7), and customer
+databases are connected through RUNBOOK.md, not on day 1. A founder GO for a live
+ask on a connected Space trips it.
+
 ## Move out of parking lot
 
 Claim in STATUS, then strike here.
