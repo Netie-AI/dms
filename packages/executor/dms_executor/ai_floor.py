@@ -44,7 +44,16 @@ _SCHEMA_TOKENS = 4000
 # longer cap when a measured pack shows the third call still helps.
 _MAX_CALLS = 3
 _DEADLINE_MARGIN_S = 0.25
-_CHECKS = ("grant", "read_only", "explain", "total_guard", "currency", "shape")
+_CHECKS = (
+    "grant",
+    "read_only",
+    "explain",
+    "total_guard",
+    "join_rule",
+    "currency",
+    "stated_values",
+    "shape",
+)
 _ROLE = (
     "You are the analyst for this Space. "
     "The harness executes SQL, caps the rows, and checks the grant. "
@@ -315,6 +324,133 @@ def _ontology(warehouse: Path | None, space_id: str | None) -> Any:
         raise
     except Exception:
         return None
+
+
+#: F-TBD-104 check 4 (A): the visible line on a join no declared link checks.
+UNLINKED_JOIN_LINE = (
+    "The join in this answer is not verified for this Space: no links are declared "
+    "between its tables, so a total over the joined rows may count a row more than once."
+)
+UNLINKED_BADGE = "L2_ANOMALOUS"
+
+
+class _JoinCheck:
+    """Rule 16 for one floor ask. ``unlinked`` holds the joins served unchecked."""
+
+    def __init__(self, reason: Callable[[str], str | None], unlinked: set[str]) -> None:
+        self._reason = reason
+        self.unlinked = unlinked
+
+    def __call__(self, statement: str) -> str | None:
+        return self._reason(statement)
+
+
+def _cap_unlinked(env: dict[str, Any], sql: str | None, unlinked: set[str]) -> dict[str, Any]:
+    """A served join on a Space with no declared links: amber badge, receipt, one line.
+
+    F-TBD-104 check 4, Main's option A: the floor keeps serving it (q04 and the
+    wide Spaces need joins), never under a confident badge.
+    """
+    if not sql or sql not in unlinked or env.get("abstained") is True:
+        return env
+    from dms_executor.envelope import assert_envelope_valid
+
+    env["badge"] = UNLINKED_BADGE
+    text = str(env.get("text") or "").rstrip()
+    env["text"] = f"{text}\n\n{UNLINKED_JOIN_LINE}" if text else UNLINKED_JOIN_LINE
+    floor = env.get("ai_floor")
+    if isinstance(floor, dict):
+        floor["join_rule"] = "unlinked"
+    assumptions = [str(item) for item in (env.get("assumptions") or [])]
+    assumptions.append("ai_floor: join_rule=unlinked")
+    env["assumptions"] = assumptions
+    assert_envelope_valid(env)
+    return env
+
+
+def _join_rule(
+    *,
+    space_id: str | None,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str | None,
+) -> _JoinCheck:
+    """Rule 16 for one floor ask, the generative path's join rule (F-TBD-104 check 4).
+
+    A Space with a stored ontology is verified against the lake once per ask;
+    each statement then runs ``unverified_join_reason`` with that evidence. A
+    demo Space and no Space id go through ``no_ontology_join_reason`` (demo
+    links, ungated). A check that cannot finish refuses
+    ``unverified_join:check_unavailable``.
+
+    A customer Space with no stored ontology has no link to check a join
+    against. On the generative path that refuses (``unverified_join:no_ontology``).
+    On the floor (Main, option A) the join is served, recorded in ``unlinked``
+    and capped by ``_cap_unlinked``: amber badge, ``join_rule=unlinked``, one
+    visible line. Fan-trap detection from the lake's keys is PRD intake.
+    """
+    from dms_executor.demo_grants import is_demo_space
+    from dms_executor.demo_warehouse import connect_serving
+    from dms_executor.generative_ask import join_check_unavailable, no_ontology_join_reason
+    from dms_executor.ontology import Ontology
+    from dms_executor.space_ontology import (
+        load_space_ontology,
+        relation_columns,
+        unverified_join_reason,
+    )
+
+    loaded: dict[str, Any] = {}
+    unlinked: set[str] = set()
+
+    def _space() -> Any:
+        if not space_id or is_demo_space(space_id):
+            return None
+        onto = load_space_ontology(space_id)
+        if onto is None:
+            return None
+        if warehouse is None or not Path(warehouse).is_file():
+            raise FileNotFoundError("warehouse")
+        con = connect_serving(Path(warehouse))
+        try:
+            violations = list(onto.verify(con))
+        finally:
+            con.close()
+        return onto, violations, relation_columns(onto, warehouse, sorted(grantable))
+
+    def _reason(statement: str) -> str | None:
+        if "space" not in loaded:
+            try:
+                loaded["space"] = _space()
+            except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05: fail closed
+                loaded["space"] = exc
+        space = loaded["space"]
+        if isinstance(space, Exception):
+            return join_check_unavailable(space)
+        if space is None and space_id and not is_demo_space(space_id):
+            # No stored ontology: zero declared links. A join is served capped.
+            try:
+                empty = Ontology()
+                cols = relation_columns(empty, warehouse, sorted(grantable))
+                if unverified_join_reason(statement, empty, [], columns_of=cols):
+                    unlinked.add(statement)
+            except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+                return join_check_unavailable(exc)
+            return None
+        if space is None:
+            return no_ontology_join_reason(
+                statement,
+                space_id=space_id,
+                warehouse=warehouse,
+                grantable=grantable,
+                dialect=dialect,
+            )
+        onto, violations, cols = space
+        try:
+            return unverified_join_reason(statement, onto, violations, columns_of=cols)
+        except Exception as exc:  # noqa: BLE001 - CONNECT-ASK-05
+            return join_check_unavailable(exc)
+
+    return _JoinCheck(_reason, unlinked)
 
 
 def _granted_tables(described: Any, grantable: set[str]) -> list[str]:
@@ -932,6 +1068,7 @@ def run_floor(
     Self-consistency, value link, and learned memory run only when their own
     flag is the digit 1. Off, this is main's harness.
     """
+    from cortex_client.qualifiers import unhonored_qualifier_reason
     from dms_core.ask_stream import note_stage
     from dms_core.ov_chat import OvBusy, busy_reason
 
@@ -946,16 +1083,24 @@ def run_floor(
     started = time.perf_counter()
     spoken = dialect or SERVING_DIALECT
 
-    def _vet_sql(statement: str) -> str | None:
-        """The generative path's SQL checks, TOTAL-GUARD-01, currency, then values.
+    _join_why = _join_rule(
+        space_id=space_id, warehouse=warehouse, grantable=set(grantable), dialect=spoken
+    )
 
-        A statement that can read one input value twice into an aggregate is a
-        miss the model may repair, never a figure (dms#531). So is a figure in
-        a currency the question did not ask for: no FX is certified (dms#261).
-        So is a filter whose value no row holds (FLOOR-VALUE-01, F-TBD-141):
-        "fedex shipments" counted ``carrier = 'FedEx'`` on a lake with no FedEx
-        and served 0 under a green badge. The miss names the stored values,
-        as it does on the generative path (IMPOSSIBLE-FILTER-ZERO-01).
+    def _vet_sql(statement: str) -> str | None:
+        """The generative path's SQL checks, TOTAL-GUARD-01, rule 16, currency, values,
+        qualifiers.
+
+        F-TBD-104. A statement that can read one input value twice into an
+        aggregate is a miss the model may repair, never a figure (dms#531). So
+        is a join along no verified link, or a fan trap (rule 16). So is a
+        figure in a currency the question did not ask for: no FX is certified
+        (dms#261). So is a filter whose value no row holds (FLOOR-VALUE-01,
+        F-TBD-141): "fedex shipments" counted ``carrier = 'FedEx'`` on a lake with
+        no FedEx and served 0 under a green badge; the miss names the stored values,
+        as it does on the generative path (IMPOSSIBLE-FILTER-ZERO-01). So is a
+        qualifier the question states (a named filter, a rank window, a time
+        grain) that the SQL leaves open.
         """
         return (
             validate_compiled_sql(
@@ -965,10 +1110,18 @@ def run_floor(
                 dialect=spoken,
             )
             or repeated_input_reason(statement, spoken)
+            # Rule 16 after the grant: an ungranted read stays a grant refusal.
+            or _join_why(statement)
             or currency_mismatch_reason(question, statement, warehouse=warehouse)
             or missing_filter_value_reason(
                 statement, warehouse, grantable=set(grantable), dialect=spoken
             )
+            # Stated values: the qualifier guard only (F-TBD-104 check 3, option A).
+            # STATED-VALUE-01 (dropped_stated_value_reason) stays off the floor: it
+            # refused Harborline gold q04 ("late-delivery rate" read as the stored
+            # value "Late delivery") and probes every granted table per statement
+            # (~160 s for three attempts on a 50-table Space). Routed to PRD intake.
+            or unhonored_qualifier_reason(question, sql=statement)
         )
     calls = 0
     executes = 0
@@ -1106,14 +1259,18 @@ def run_floor(
                         dialect=spoken,
                     )
                     kept["learned_memory_rerun"] = True
-                    return _stamp(
-                        kept,
-                        started=started,
-                        calls=0,
-                        executes=executes,
-                        stage="memory",
-                        checks=_CHECKS,
-                        stages_ms=stages_ms,
+                    return _cap_unlinked(
+                        _stamp(
+                            kept,
+                            started=started,
+                            calls=0,
+                            executes=executes,
+                            stage="memory",
+                            checks=_CHECKS,
+                            stages_ms=stages_ms,
+                        ),
+                        remembered,
+                        _join_why.unlinked,
                     )
 
     voted = False
@@ -1182,14 +1339,18 @@ def run_floor(
                     dialect=spoken,
                 )
                 picked["self_consistency"] = stamp
-                return _stamp(
-                    picked,
-                    started=started,
-                    calls=calls,
-                    executes=executes,
-                    stage="self_consistency",
-                    checks=_CHECKS,
-                    stages_ms=stages_ms,
+                return _cap_unlinked(
+                    _stamp(
+                        picked,
+                        started=started,
+                        calls=calls,
+                        executes=executes,
+                        stage="self_consistency",
+                        checks=_CHECKS,
+                        stages_ms=stages_ms,
+                    ),
+                    outcome.sql,
+                    _join_why.unlinked,
                 )
             if _direct(picked):
                 return _stop(picked)
@@ -1408,14 +1569,18 @@ def run_floor(
                 dialect=spoken,
             )
             return _mark(
-                _stamp(
-                    published,
-                    started=started,
-                    calls=calls,
-                    executes=executes,
-                    stage=stage,
-                    checks=_CHECKS,
-                    stages_ms=stages_ms,
+                _cap_unlinked(
+                    _stamp(
+                        published,
+                        started=started,
+                        calls=calls,
+                        executes=executes,
+                        stage=stage,
+                        checks=_CHECKS,
+                        stages_ms=stages_ms,
+                    ),
+                    sql,
+                    _join_why.unlinked,
                 )
             )
         if isinstance(published, str):

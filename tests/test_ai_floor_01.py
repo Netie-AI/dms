@@ -179,7 +179,9 @@ def test_floor_serves_checked_model_sql_in_one_call(
         "read_only",
         "explain",
         "total_guard",
+        "join_rule",
         "currency",
+        "stated_values",
         "shape",
     ]
     assert len(cortex.insights) == 1
