@@ -178,6 +178,7 @@ from dms_executor.space_ontology import (
     WIRE_MAX_BYTES,
     budget_space_block,
     relation_columns,
+    space_block_cut,
     space_catalog,
     unverified_join_reason,
 )
@@ -4022,6 +4023,10 @@ def _maybe_generative_ask_impl(
         if space_block is not None
         else ctx
     )
+    # SILENT-CAPS-01: what the Cortex budget kept out of the Space ontology, by name.
+    space_cut = (
+        space_block_cut(space_block, insights_ctx) if space_block is not None else {}
+    )
     example_rows: list[dict[str, Any]] = []
     if vq_rag_enabled():
         example_rows = retrieve_verified_examples(
@@ -4302,6 +4307,8 @@ def _maybe_generative_ask_impl(
         from dms_executor.ai_first import stamp_examples
 
         stamp_examples(stamped)
+        if space_cut and isinstance(stamped, dict):
+            stamped["space_ontology_cut"] = dict(space_cut)
         prov = gate_state.get("provenance")
         if isinstance(prov, dict) and isinstance(stamped, dict):
             stamped["ontology_provenance"] = dict(prov)
