@@ -33,20 +33,20 @@ packages/cortex_client/cortex_client/qualifiers.py:652	regex	rank_window_measure
 packages/cortex_client/cortex_client/qualifiers.py:653	regex	rank_window_measure	_REVENUE_RE.search(qn)	#1
 packages/cortex_client/cortex_client/qualifiers.py:654	regex	rank_window_measure	_SELLING_RE.search(qn)	#1
 packages/cortex_client/cortex_client/qualifiers.py:651	regex	rank_window_measure	_UNIT_WORD_RE.search(qn)	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:108	regex	bronze_lane_table	_CATEGORY.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:113	regex	bronze_lane_table	_FOR_FILTER.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:114	regex	bronze_lane_table	_MEASURE.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:96	regex	bronze_lane_table	_NO_SQL.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:98	regex	bronze_lane_table	_SCOPED.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:107	regex	bronze_lane_table	_TOP_N.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:115	regex	bronze_lane_table	_TOTAL.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:181	regex	maybe_bronze_sheet_ask	_CATEGORY.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:203	regex	maybe_bronze_sheet_ask	_FOR_FILTER.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:185	regex	maybe_bronze_sheet_ask	_MEASURE.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:204	regex	maybe_bronze_sheet_ask	_MEASURE.search(question or "")	#2
-packages/executor/dms_executor/bronze_sheet_ask.py:170	regex	maybe_bronze_sheet_ask	_SCOPED.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:180	regex	maybe_bronze_sheet_ask	_TOP_N.search(question or "")	#1
-packages/executor/dms_executor/bronze_sheet_ask.py:205	regex	maybe_bronze_sheet_ask	_TOTAL.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:109	regex	bronze_lane_table	_CATEGORY.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:114	regex	bronze_lane_table	_FOR_FILTER.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:115	regex	bronze_lane_table	_MEASURE.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:97	regex	bronze_lane_table	_NO_SQL.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:99	regex	bronze_lane_table	_SCOPED.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:108	regex	bronze_lane_table	_TOP_N.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:116	regex	bronze_lane_table	_TOTAL.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:182	regex	maybe_bronze_sheet_ask	_CATEGORY.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:204	regex	maybe_bronze_sheet_ask	_FOR_FILTER.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:186	regex	maybe_bronze_sheet_ask	_MEASURE.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:205	regex	maybe_bronze_sheet_ask	_MEASURE.search(question or "")	#2
+packages/executor/dms_executor/bronze_sheet_ask.py:171	regex	maybe_bronze_sheet_ask	_SCOPED.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:181	regex	maybe_bronze_sheet_ask	_TOP_N.search(question or "")	#1
+packages/executor/dms_executor/bronze_sheet_ask.py:206	regex	maybe_bronze_sheet_ask	_TOTAL.search(question or "")	#1
 packages/executor/dms_executor/cca/geo.py:246	regex	_cased_ok	_WORD.findall(question or "")	#1
 packages/executor/dms_executor/cca/geo.py:262	regex	propose_region	_WORD.findall(question or "")	#1
 packages/executor/dms_executor/demo_ask.py:261	regex	_excluded_skus	re.finditer( r"\b(?:ignor(?:e|ing)|exclud(?:e|ing)|remov(?:e|ing)|drop(?:ping)?|without|except)\s+(?:the\s+)?(.+)", question, flags=re.I, )	#1
@@ -80,18 +80,18 @@ packages/executor/dms_executor/demo_ask.py:249	regex	normalize_ask_question	_WIT
 packages/executor/dms_executor/demo_ask.py:235	in	with_grounded_scope	t.lower() not in q.lower()	#1
 packages/executor/dms_executor/demo_ask.py:235	in	with_grounded_scope	t.split(".", 1)[-1].lower() not in q.lower()	#1
 packages/executor/dms_executor/demo_pack.py:304	in	is_uncertified_paraphrase	qn in _UNCERTIFIED_PARAPHRASE	#1
-packages/executor/dms_executor/envelope.py:982	regex	_forecast_history_pad	_FORECAST_ASK.search(question or "")	#1
-packages/executor/dms_executor/envelope.py:766	regex	_negated_concepts	_NEGATION_MARK.finditer(question)	#1
-packages/executor/dms_executor/envelope.py:770	regex	_negated_concepts	_WORD.finditer(tail)	#1
-packages/executor/dms_executor/envelope.py:771	regex	_negated_concepts	re.search(r"[?!.;]", tail[last_end : tok.start()])	#1
-packages/executor/dms_executor/envelope.py:542	regex	_requests_multiple_rows	_PER_GROUP_ASK.search(q)	#1
-packages/executor/dms_executor/envelope.py:535	regex	_requests_multiple_rows	_TOP_N_ASK.search(q)	#1
-packages/executor/dms_executor/envelope.py:697	regex	_requests_single_total	_TOTAL_ASK.search(question or "")	#1
-packages/executor/dms_executor/envelope.py:390	in	_scope_uniquely_named	bare.lower() in q_low	#1
-packages/executor/dms_executor/envelope.py:394	in	_scope_uniquely_named	stem in q_low	#1
-packages/executor/dms_executor/envelope.py:405	regex	_scope_uniquely_named	_EXPLICIT_SHEET.search(q)	#1
-packages/executor/dms_executor/envelope.py:679	regex	_should_demote_xlsx_ask_hit_demo_warehouse	_XLSX_IN_ASK.search(question or "")	#1
-packages/executor/dms_executor/envelope.py:961	regex	asked_calendar_years	_CALENDAR_YEAR.findall(question)	#1
+packages/executor/dms_executor/envelope.py:983	regex	_forecast_history_pad	_FORECAST_ASK.search(question or "")	#1
+packages/executor/dms_executor/envelope.py:767	regex	_negated_concepts	_NEGATION_MARK.finditer(question)	#1
+packages/executor/dms_executor/envelope.py:771	regex	_negated_concepts	_WORD.finditer(tail)	#1
+packages/executor/dms_executor/envelope.py:772	regex	_negated_concepts	re.search(r"[?!.;]", tail[last_end : tok.start()])	#1
+packages/executor/dms_executor/envelope.py:543	regex	_requests_multiple_rows	_PER_GROUP_ASK.search(q)	#1
+packages/executor/dms_executor/envelope.py:536	regex	_requests_multiple_rows	_TOP_N_ASK.search(q)	#1
+packages/executor/dms_executor/envelope.py:698	regex	_requests_single_total	_TOTAL_ASK.search(question or "")	#1
+packages/executor/dms_executor/envelope.py:391	in	_scope_uniquely_named	bare.lower() in q_low	#1
+packages/executor/dms_executor/envelope.py:395	in	_scope_uniquely_named	stem in q_low	#1
+packages/executor/dms_executor/envelope.py:406	regex	_scope_uniquely_named	_EXPLICIT_SHEET.search(q)	#1
+packages/executor/dms_executor/envelope.py:680	regex	_should_demote_xlsx_ask_hit_demo_warehouse	_XLSX_IN_ASK.search(question or "")	#1
+packages/executor/dms_executor/envelope.py:962	regex	asked_calendar_years	_CALENDAR_YEAR.findall(question)	#1
 packages/executor/dms_executor/keyword_routes.py:146	in	_group_from_hints	n in qn	#1
 packages/executor/dms_executor/keyword_routes.py:84	regex	asks_for_dimension	_ENTITY_PREFIX.search(q)	#1
 packages/executor/dms_executor/keyword_routes.py:84	regex	asks_for_dimension	_NEEDS_DIM.search(q)	#1
