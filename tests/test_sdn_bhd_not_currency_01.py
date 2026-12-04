@@ -163,7 +163,9 @@ def test_a_berhad_company_name_is_not_a_currency(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
     """Red on main: refused as currency_mismatch ... no BHD conversion is certified."""
-    body, submitted = _ask(monkeypatch, tmp_path, question=question, space_id=FINANCE_SPACE, sql=sql)
+    body, submitted = _ask(
+        monkeypatch, tmp_path, question=question, space_id=FINANCE_SPACE, sql=sql
+    )
     assert "currency_mismatch" not in str(body.get("assumptions")), body.get("assumptions")
     assert body["abstained"] is False, body["text"]
     assert body["badge"] != "ABSTAIN"
@@ -177,7 +179,8 @@ def test_the_code_written_as_a_code_still_names_the_currency() -> None:
 
     assert asked_currencies("revenue in BHD") == frozenset({"BHD"})
     assert asked_currencies("revenue in usd") == frozenset({"USD"})
-    assert asked_currencies("revenue in USD for Malaysia Supplier 077 Sdn Bhd") == frozenset({"USD"})
+    named = asked_currencies("revenue in USD for Malaysia Supplier 077 Sdn Bhd")
+    assert named == frozenset({"USD"})
     assert asked_currencies("Malaysia Supplier 077 Sdn Bhd") == frozenset()
     assert asked_currencies("MALAYSIA SUPPLIER 077 SDN BHD") == frozenset()
     assert asked_currencies("Penang Freight Bhd") == frozenset()
