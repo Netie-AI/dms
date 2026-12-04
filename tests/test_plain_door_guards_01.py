@@ -59,7 +59,7 @@ class _Model:
     ) -> dict[str, Any]:
         _ = timeout
         self.calls += 1
-        names = [tool["name"] for tool in tools]
+        names = [_tool_name(tool) for tool in tools]
         if "run_sql" in names:
             if self.sql:
                 sql = self.sql.pop(0)
@@ -73,9 +73,25 @@ class _Model:
         return _answer(text, self.stated)
 
 
+def _tool_name(tool: dict[str, Any]) -> str:
+    """A tool's name in the Anthropic shape or the OpenAI function shape."""
+    return str(tool.get("name") or tool["function"]["name"])
+
+
 def _use(name: str, args: dict[str, Any], tool_id: str) -> dict[str, Any]:
+    """One tool call in the OpenAI wire shape, which the plain path reads (#978)."""
+    call = {
+        "id": tool_id,
+        "type": "function",
+        "function": {"name": name, "arguments": json.dumps(args)},
+    }
     return {
-        "content": [{"type": "tool_use", "id": tool_id, "name": name, "input": args}],
+        "choices": [
+            {
+                "message": {"role": "assistant", "content": None, "tool_calls": [call]},
+                "finish_reason": "tool_calls",
+            }
+        ],
         "cost_usd": 0.0,
     }
 
