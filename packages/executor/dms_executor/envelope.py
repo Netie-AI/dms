@@ -606,7 +606,56 @@ def _should_demote_shape_mismatch(
         return False
     if _GROUP_BY.search(stripped):
         return False
+    if _place_in_ranking(stripped, rows):
+        return False
     return not _conditional_pivot(stripped, rows)
+
+
+def _place_in_ranking(sql: str, rows: list[dict[str, Any]]) -> bool:
+    """E10-RANK-PLACE-01 (F-TBD-137, refs #48): one entity's place in a full ranking.
+
+    "Where does Klang rank on capacity" answered as ``RANK() OVER (ORDER BY
+    capacity DESC)`` over every location, filtered to Klang, is the grouped
+    ranking with one row picked out by a name. It is not a dropped grouping.
+    Read off the SQL only: a ranking window whose value the returned row
+    carries, no predicate on that value anywhere, and no ``LIMIT 1``. "Top 3"
+    answered with ``WHERE rn = 1``, ``QUALIFY rn <= 1`` or ``LIMIT 1`` still
+    demotes. A statement that does not parse is not this shape.
+    """
+    if len(rows) != 1 or not isinstance(rows[0], dict):
+        return False
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        from dms_executor.demo_warehouse import SERVING_DIALECT
+
+        trees = [t for t in sqlglot.parse(sql, read=SERVING_DIALECT) if t is not None]
+    except Exception:  # noqa: BLE001 - unparsed is not the shape
+        return False
+    if len(trees) != 1:
+        return False
+    tree = trees[0]
+    ranks = (exp.Rank, exp.DenseRank, exp.RowNumber, exp.PercentRank, exp.CumeDist, exp.Ntile)
+    names: set[str] = set()
+    for win in tree.find_all(exp.Window):
+        if isinstance(win.this, ranks) and isinstance(win.parent, exp.Alias):
+            names.add(str(win.parent.alias).lower())
+    if not names:
+        return False
+    if not names & {str(k).lower() for k in rows[0]}:
+        return False
+    for lim in tree.find_all(exp.Limit, exp.Fetch):
+        n = lim.args.get("expression") or lim.args.get("count")
+        if not isinstance(n, exp.Literal) or n.is_string or str(n.this) in {"0", "1"}:
+            return False
+    for clause in tree.find_all(exp.Where, exp.Qualify, exp.Having):
+        for col in clause.find_all(exp.Column):
+            if col.name.lower() in names:
+                return False
+        if clause.find(exp.Window) is not None:
+            return False
+    return True
 
 
 _XLSX_IN_ASK = re.compile(r"[\w.-]+\.xlsx", re.I)
