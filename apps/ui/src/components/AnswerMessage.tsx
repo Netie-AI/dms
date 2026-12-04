@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { Badge } from "@/components/Badge";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
+import { TestProviderBadge } from "@/components/TestProviderBadge";
 import { SimpleChart } from "@/components/SimpleChart";
 import { AccessCard } from "@/components/AccessCard";
 import { ClarifyCard, clarifyPickBody } from "@/components/studio/ClarifyCard";
@@ -1063,6 +1064,7 @@ export function AnswerMessage({
       data-testid="answer-message"
       className="border border-[var(--color-line)] bg-[var(--color-surface)]/70 px-4 py-4 max-lg:flex max-lg:scroll-mt-3 max-lg:flex-col"
     >
+      <TestProviderBadge envelope={envelope} />
       {isLg ? (
         <>
           <div className="mb-3 flex flex-wrap items-center gap-2">
