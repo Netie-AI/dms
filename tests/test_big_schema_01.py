@@ -282,7 +282,8 @@ def test_prepare_sql_is_read_only_and_capped() -> None:
     capped, why = prepare_sql("SELECT amount FROM fact_revenue")
     assert why is None
     assert capped is not None
-    assert "LIMIT 200" in capped
+    # One row past the cap, so a cut is visible (BIG-SCHEMA-ROW-CAP-01).
+    assert "LIMIT 201" in capped
     assert "SELECT amount FROM fact_revenue" in capped
     tight, why = prepare_sql("SELECT amount FROM fact_revenue LIMIT 10")
     assert why is None
@@ -290,7 +291,9 @@ def test_prepare_sql_is_read_only_and_capped() -> None:
     wide, why = prepare_sql("SELECT amount FROM fact_revenue LIMIT 5000")
     assert why is None
     assert wide is not None
-    assert "LIMIT 200" in wide
+    assert "LIMIT 201" in wide
+    tight200, why = prepare_sql("SELECT amount FROM fact_revenue LIMIT 200")
+    assert (tight200, why) == ("SELECT amount FROM fact_revenue LIMIT 200", None)
     rows, count, hit = bound_rows([{"n": index} for index in range(500)])
     assert len(rows) == ROW_CAP
     assert count == 500
@@ -397,7 +400,7 @@ def test_aggregate_runs_in_the_database(tmp_path: Path, monkeypatch: pytest.Monk
     assert_envelope_valid(env)
     assert env["abstained"] is False
     assert submitted
-    assert "LIMIT 200" in submitted[0]
+    assert "LIMIT 201" in submitted[0]
     assert pushes_aggregation(submitted[0]) is True
     assert _totals(env["rows"]) == {"north": NORTH, "south": SOUTH}
     assert len(env["rows"]) == 2
@@ -452,8 +455,9 @@ def test_row_cap_limits_what_the_ui_receives(
         }
 
     def submit(sql: str) -> QueryResult:
-        assert "LIMIT 200" in sql
-        rows = [{"amount": index} for index in range(500)]
+        # The engine honours the bound: one row past the cap comes back.
+        assert "LIMIT 201" in sql
+        rows = [{"amount": index} for index in range(500)][:201]
         return QueryResult(ok=True, status="ok", run_id="run_cap", output={"rows": rows})
 
     env = run_floor(
@@ -468,9 +472,15 @@ def test_row_cap_limits_what_the_ui_receives(
         session_id="ses_big_schema",
     )
     assert_envelope_valid(env)
-    assert len(env["rows"]) == 200
-    assert env["big_schema"]["row_count"] == 500
-    assert env["big_schema"]["returned"] == 200
+    # BIG-SCHEMA-ROW-CAP-01: a cut result is never served as the answer. Before,
+    # the first 200 of 500 rows were served and read as the whole.
+    assert env["abstained"] is True, (env.get("badge"), env.get("text"))
+    assert env["rows"] == []
+    assert env["values"] == []
+    assert "Found 200" not in str(env.get("text") or "")
+    # The model was told, every retry.
+    assert len(prompts) >= 2
+    assert all("result_truncated" in p for p in prompts[1:]), prompts[1:]
     assert SENTINEL not in prompts[0]
 
 
