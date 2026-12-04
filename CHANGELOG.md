@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-04 - PLAIN-TOOLS-WIRE-01: the plain path speaks the OpenAI tool wire (#978)
+
+- **Why.** OpenVault `/v1/chat/completions` is OpenAI-compatible. The plain path sent Anthropic tools (`input_schema`, `tool_choice {"type":"auto"}`) and read `content[].tool_use`. The Anthropic hop answered 400 `openvault_anthropic_unsupported` and OpenAI-compatible hops answered 400, so every `DMS_PLAIN_PATH` ask ended `OvCallError` and abstained.
+- **What.** Tools are `{"type":"function","function":{name,description,parameters}}`, `tool_choice` is `"auto"`, calls are read from `choices[0].message.tool_calls`, and results go back as `{"role":"tool","tool_call_id",...}` after an assistant message carrying `tool_calls`. Every call id gets a tool message, including a call the loop skips. The Anthropic `tool_use` parse is removed. Grants, number-not-in-rows, masking and `MAX_TOOL_TURNS` are unchanged. `apps/api/Dockerfile` now copies `prompts/` so `prompt_dir()` resolves in the image.
+- **Tests.** `tests/test_plain_tools_wire_978.py` (a strict fake OpenVault that 400s a non-OpenAI request, recorded OpenAI-format replies, rendered text, rows and `assert_envelope_valid`). Five tests fail on the previous head and pass now.
+- **Not done.** No live model run (needs the NAS and an `ov_` key; `OPENVAULT_API_KEY` must be set next to `DMS_PLAIN_PATH`). `askback_choices.py` still sends a non-OpenAI tool shape; see the PR.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.

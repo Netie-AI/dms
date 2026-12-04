@@ -9,7 +9,10 @@ The model writes the SQL and the answer. This module is the harness:
   a schema map of granted tables, column types, foreign keys and 3 samples,
   built once per database and cached
   that map, the ontology lines and masked sample rows sit in a static
-  system prefix with Anthropic ``cache_control``
+  system prefix with ``cache_control``
+  tools and replies use the OpenAI wire (OpenVault /v1/chat/completions):
+  type function tools, tool_choice auto, choices[0].message.tool_calls, and
+  role tool messages carrying tool_call_id
   few-shot examples come from the learned SQL cache only
   tools list_tables, describe_table, sample_rows, run_sql
   at most 6 tool turns, and a repeated call stops
@@ -284,7 +287,7 @@ def ov_chat(
     }
     if tools:
         body["tools"] = tools
-        body["tool_choice"] = {"type": "auto"}
+        body["tool_choice"] = "auto"
     reply = post_chat(
         body,
         egress=Egress(
@@ -493,6 +496,7 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
         state.tool_turns += 1
         state.messages.append(_assistant_message(reply, explore))
         stop = False
+        answered = 0
         for call in explore:
             key = call["name"] + "\n" + json.dumps(call["args"], sort_keys=True, default=str)
             if key in state.seen_calls:
@@ -502,9 +506,14 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
             state.seen_calls.add(key)
             payload, is_error, done = _dispatch(state, call)
             state.messages.append(_tool_result(call, payload, is_error))
+            answered += 1
             if done:
                 stop = True
                 break
+        # Every tool_call id needs a tool message, or the next request is invalid.
+        for call in explore[answered:]:
+            skipped = json.dumps({"error": "skipped"})
+            state.messages.append(_tool_result(call, skipped, True))
         if stop or state.rows is not None:
             break
     else:
@@ -894,22 +903,14 @@ def _tool(
     }
     if required:
         schema["required"] = required
-    return {"name": name, "description": description, "input_schema": schema}
+    return {
+        "type": "function",
+        "function": {"name": name, "description": description, "parameters": schema},
+    }
 
 
 def _tool_calls(reply: Mapping[str, Any]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
-    content = reply.get("content")
-    if isinstance(content, list):
-        for block in content:
-            if not isinstance(block, Mapping) or block.get("type") != "tool_use":
-                continue
-            name = str(block.get("name") or "")
-            raw = block.get("input")
-            args = raw if isinstance(raw, dict) else {}
-            found.append(
-                {"id": str(block.get("id") or f"toolu_{len(found)}"), "name": name, "args": args}
-            )
     choices = reply.get("choices")
     message: Any = None
     if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
@@ -926,7 +927,7 @@ def _tool_calls(reply: Mapping[str, Any]) -> list[dict[str, Any]]:
                 args = _load_args(fn.get("arguments"))
                 found.append(
                     {
-                        "id": str(call.get("id") or f"toolu_{len(found)}"),
+                        "id": str(call.get("id") or f"call_{len(found)}"),
                         "name": str(fn.get("name") or ""),
                         "args": args,
                     }
@@ -985,33 +986,27 @@ def _load_args(raw: Any) -> dict[str, Any]:
 
 
 def _assistant_message(reply: Mapping[str, Any], calls: list[dict[str, Any]]) -> dict[str, Any]:
-    content = reply.get("content")
-    if isinstance(content, list):
-        return {"role": "assistant", "content": content}
-    blocks = [
-        {
-            "type": "tool_use",
-            "id": call["id"],
-            "name": call["name"],
-            "input": call["args"],
-        }
-        for call in calls
-    ]
-    return {"role": "assistant", "content": blocks}
+    """The assistant turn in OpenAI shape, carrying the calls that get a result."""
+    return {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": call["id"],
+                "type": "function",
+                "function": {
+                    "name": call["name"],
+                    "arguments": json.dumps(call["args"], default=str),
+                },
+            }
+            for call in calls
+        ],
+    }
 
 
 def _tool_result(call: dict[str, Any], payload: str, is_error: bool) -> dict[str, Any]:
-    return {
-        "role": "user",
-        "content": [
-            {
-                "type": "tool_result",
-                "tool_use_id": call["id"],
-                "is_error": is_error,
-                "content": payload,
-            }
-        ],
-    }
+    """One tool message. The payload already carries an ``error`` key on a failure."""
+    return {"role": "tool", "tool_call_id": call["id"], "content": payload}
 
 
 def _system_message(prefix: str) -> dict[str, Any]:

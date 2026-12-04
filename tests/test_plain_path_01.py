@@ -52,7 +52,11 @@ class Script:
         self, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]], timeout: float
     ) -> dict[str, Any]:
         self.calls.append(
-            {"messages": messages, "tools": [tool["name"] for tool in tools], "timeout": timeout}
+            {
+                "messages": messages,
+                "tools": [tool["function"]["name"] for tool in tools],
+                "timeout": timeout,
+            }
         )
         step = self.steps[min(len(self.calls) - 1, len(self.steps) - 1)]
         reply = step(messages) if callable(step) else step
@@ -61,7 +65,24 @@ class Script:
 
 
 def _use(name: str, args: dict[str, Any], tool_id: str = "t") -> dict[str, Any]:
-    return {"content": [{"type": "tool_use", "id": tool_id, "name": name, "input": args}]}
+    return {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": tool_id,
+                            "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(args)},
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ]
+    }
 
 
 def _answer(text: str) -> dict[str, Any]:
