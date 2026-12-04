@@ -1,7 +1,11 @@
 name: Studio image
 
-# pull_request builds the image and does not push it.
-# A push to main builds and pushes ghcr.io/netie-ai/dms-studio.
+# pull_request builds the Studio image and does not push it. The API image's
+# PR build proof stays in ci.yml (compose-tls-smoke).
+# A push to main builds and pushes:
+#   ghcr.io/netie-ai/dms-studio:<sha> and :latest (unchanged)
+#   ghcr.io/netie-ai/studio:main and :sha-<short sha> (what the NAS compose pulls)
+#   ghcr.io/netie-ai/dms-api:main and :sha-<short sha> (what the NAS compose pulls)
 
 on:
   pull_request:
@@ -48,6 +52,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Short SHA
+        id: sha
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f7ce87c1d6bead3e36075b2ce75da1f6cc28aaca # v3.9.0
 
@@ -67,3 +75,67 @@ jobs:
           tags: |
             ghcr.io/netie-ai/dms-studio:${{ github.sha }}
             ghcr.io/netie-ai/dms-studio:latest
+            ghcr.io/netie-ai/studio:main
+            ghcr.io/netie-ai/studio:sha-${{ steps.sha.outputs.short }}
+
+  push-api:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # apps/api/Dockerfile wants exactly one cortex_contract wheel in
+      # deploy/wheelhouse/. Same sparse checkout, token and wheel build as the
+      # compose-tls-smoke job in ci.yml. .dockerignore keeps _cortex/ out of the
+      # build context.
+      - name: Checkout cortex-contract package
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: Netie-AI/Cortex
+          path: _cortex
+          sparse-checkout: |
+            packages/cortex_contract
+          sparse-checkout-cone-mode: true
+          token: ${{ secrets.CORTEX_CONTRACT_TOKEN }}
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.11"
+
+      - name: Build cortex-contract wheel into the API image wheelhouse
+        run: |
+          python -m pip install --upgrade pip wheel build
+          python -m build --wheel --outdir deploy/wheelhouse ./_cortex/packages/cortex_contract
+
+      - name: Short SHA
+        id: sha
+        run: echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@f7ce87c1d6bead3e36075b2ce75da1f6cc28aaca # v3.9.0
+
+      - name: Login to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@4f58ea79222b3b9dc2c8bbdd6debcef730109a75 # v6.9.0
+        with:
+          context: .
+          file: apps/api/Dockerfile
+          push: true
+          tags: |
+            ghcr.io/netie-ai/dms-api:main
+            ghcr.io/netie-ai/dms-api:sha-${{ steps.sha.outputs.short }}
