@@ -997,6 +997,16 @@ def _cte_names(root: exp.Expression) -> set[str]:
     }
 
 
+def _cte_bodies(root: exp.Expression) -> dict[str, exp.Expression]:
+    """CTE name -> body. A name defined twice is left out: it cannot be followed."""
+    seen: dict[str, list[exp.Expression]] = {}
+    for cte in root.find_all(exp.CTE):
+        name = str(cte.alias_or_name or "").lower()
+        if name and isinstance(cte.this, exp.Expression):
+            seen.setdefault(name, []).append(cte.this)
+    return {name: bodies[0] for name, bodies in seen.items() if len(bodies) == 1}
+
+
 def _recursive_self(root: exp.Expression) -> bool:
     """True when a CTE body names itself. The RECURSIVE keyword alone does not."""
     for cte in root.find_all(exp.CTE):
@@ -1048,15 +1058,69 @@ def _times_outer_count(root: exp.Expression) -> bool:
     return False
 
 
-def _row_sources(select: exp.Select) -> list[exp.Expression] | None:
+def _one_row_query(item: exp.Expression, ctes: Mapping[str, exp.Expression]) -> bool:
+    """ONE-ROW-01 (F-TBD-139): a derived table or CTE that returns at most one row.
+
+    ``LIMIT 1`` or an aggregate with no GROUP BY (``total_guard.one_row_select``).
+    Joined to its own base table it repeats no row there: "the top supplier's
+    total" is one read of that table, not a join.
+    """
+    from dms_executor.total_guard import one_row_select
+
+    node: exp.Expression | None = item
+    if isinstance(node, exp.Table) and isinstance(node.this, exp.Identifier):
+        if node.db or node.catalog:
+            return False
+        node = ctes.get(str(node.name).lower())
+    while isinstance(node, exp.Subquery):
+        node = node.this
+    return isinstance(node, exp.Select) and one_row_select(node)
+
+
+def _one_row_selects(root: exp.Expression) -> set[int]:
+    """ids of the SELECTs used as one-row FROM items (CTE bodies or derived tables)."""
+    bodies = _cte_bodies(root)
+    out: set[int] = set()
+    for select in root.find_all(exp.Select):
+        for item in _from_items(select) or []:
+            if not _one_row_query(item, bodies):
+                continue
+            node: exp.Expression | None = item
+            if isinstance(node, exp.Table):
+                node = bodies.get(str(node.name).lower())
+            while isinstance(node, exp.Subquery):
+                node = node.this
+            if isinstance(node, exp.Select):
+                out.add(id(node))
+    return out
+
+
+def _within(node: exp.Expression, selects: set[int]) -> bool:
+    cur: exp.Expression | None = node
+    while cur is not None:
+        if id(cur) in selects:
+            return True
+        cur = cur.parent
+    return False
+
+
+def _row_sources(
+    select: exp.Select, ctes: Mapping[str, exp.Expression] | None = None
+) -> list[exp.Expression] | None:
     """FROM items that can return more than one row. A one-row constant is not one.
 
+    Nor is a one-row query (ONE-ROW-01), when ``ctes`` (name -> body) is given.
     None when a JOIN is opaque.
     """
     items = _from_items(select)
     if items is None:
         return None
-    return [item for item in items if not _one_row_constant(item)]
+    return [
+        item
+        for item in items
+        if not _one_row_constant(item)
+        and not (ctes is not None and _one_row_query(item, ctes))
+    ]
 
 
 def _one_base_tables(root: exp.Expression) -> set[str] | None:
@@ -1066,12 +1130,13 @@ def _one_base_tables(root: exp.Expression) -> set[str] | None:
     opaque JOIN or an unknown row source (VALUES, UNNEST) is None.
     """
     ctes = _cte_names(root)
+    bodies = _cte_bodies(root)
     selects = list(root.find_all(exp.Select))
     if not selects:
         return None
     bases: set[str] = set()
     for select in selects:
-        sources = _row_sources(select)
+        sources = _row_sources(select, bodies)
         if sources is None or len(sources) > 1:
             return None
         if not sources:
@@ -1476,8 +1541,12 @@ class _JoinRule:
                 raise _Refuse("table_function")
         # One physical table is not one read. A CTE self-join names that table
         # once and joins the CTE to itself; it takes these same checks.
-        # A scalar reread and a one-row constant are not joins.
-        if len(tables) <= 1 and _one_base_read(root_expr):
+        # A scalar reread and a one-row constant are not joins. Nor is a one-row
+        # query (ONE-ROW-01): its table is not counted here, and _one_base_read
+        # still proves every SELECT has one multi-row source over one base table.
+        inside = _one_row_selects(root_expr)
+        counted = [t for t in tables if not _within(t, inside)]
+        if len(counted) <= 1 and _one_base_read(root_expr):
             return
         # UNION ALL SELECT 0 changes the rows and can be wrong. Show the SQL.
         if len(tables) <= 1 and _rowset_reconfirm(root_expr):

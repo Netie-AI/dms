@@ -37,6 +37,14 @@ of the table and no structure tells them apart from a wanted figure. Joins
 are rule 16's. A figure made smaller (a sample, a LIMIT under the aggregate)
 is not this class.
 
+ONE-ROW-01 (F-TBD-139, dms#531): a relation that returns at most one row (a
+``LIMIT 1``, or an aggregate with no GROUP BY) repeats no row of what it is
+joined to: each row there meets it at most once. Its reads do not count toward
+a self-join. Its own values reach every row it meets, so beside another source
+its columns are scalar values: listed, filtered on, grouped by, never
+aggregated. "Total cost of the top supplier" (a top-1 CTE joined back to the
+table it ranked) is one read of that table.
+
 Pure structure: nothing here executes SQL or reads the lake. Fail closed: a
 statement the analysis cannot finish refuses.
 """
@@ -182,6 +190,8 @@ class _Rel:
     carried: str = ""
     #: Base tables and CTE names read to build it, with how often.
     reads: dict[str, int] = field(default_factory=dict)
+    #: At most one row comes out (ONE-ROW-01).
+    one_row: bool = False
 
     def kind(self, name: str) -> str:
         return self.cols[name] if name in self.cols else self.carried
@@ -202,6 +212,34 @@ def _sum_reads(*rels: _Rel) -> dict[str, int]:
 _ROW_ADDING_FUNCTIONS = frozenset(
     {"unnest", "unlist", "generate_subscripts", "regexp_split_to_table"}
 )
+
+
+def one_row_select(select: exp.Select) -> bool:
+    """At most one row: ``LIMIT 0``/``LIMIT 1`` (no percent), or a plain aggregate.
+
+    The aggregate form: an aggregate in the SELECT list, no GROUP BY, no window
+    function and no function that adds rows (``unnest(list(x))`` is many rows).
+    """
+    limit = select.args.get("limit")
+    if isinstance(limit, exp.Limit):
+        n = limit.expression
+        if (
+            not limit.args.get("limit_options")
+            and isinstance(n, exp.Literal)
+            and not n.is_string
+            and str(n.this) in {"0", "1"}
+        ):
+            return True
+    if select.args.get("group") is not None:
+        return False
+    own = list(_own(select))
+    mine = [n for n in own if n.find_ancestor(exp.Select) is select]
+    if any(isinstance(n, exp.Window) or _adds_rows(n) for n in mine):
+        return False
+    return any(
+        _aggregates(p.unalias()) and p.unalias().find(exp.Window) is None
+        for p in select.expressions
+    )
 
 
 def _adds_rows(node: exp.Expression) -> bool:
@@ -515,7 +553,7 @@ class _Guard:
         """``AS q(c1, c2)`` renames by position: no name can be followed."""
         alias = item.args.get("alias")
         if isinstance(alias, exp.TableAlias) and alias.columns:
-            return _Rel(rel.repeats, {}, _any(rel), rel.reads)
+            return _Rel(rel.repeats, {}, _any(rel), rel.reads, one_row=rel.one_row)
         return rel
 
     def source(self, item: exp.Expression) -> _Rel:
@@ -582,6 +620,8 @@ class _Guard:
         try:
             if isinstance(node, exp.Select):
                 rel = self.select(node)
+                if one_row_select(node):
+                    rel = _Rel(rel.repeats, rel.cols, rel.carried, rel.reads, one_row=True)
             elif isinstance(node, _SET_OPS):
                 left, right = self.query(node.this), self.query(node.expression)
                 kinds = [left.carried, right.carried, *left.cols.values(), *right.cols.values()]
@@ -678,6 +718,7 @@ class _Guard:
                     {k: _worst(v, prior) for k, v in rel.cols.items()},
                     _worst(rel.carried, prior),
                     rel.reads,
+                    one_row=rel.one_row,  # at most one row per row it meets
                 )
             rels.append(rel)
             alias = str(item.alias_or_name or "").lower()
@@ -685,6 +726,22 @@ class _Guard:
                 # Two sources under one alias cannot be told apart: take the worse.
                 seen = srcs.get(alias)
                 srcs[alias] = rel if seen is None else _Rel(None, {}, _any(seen, rel))
+        if len(rels) > 1 and any(r.one_row for r in rels):
+            # ONE-ROW-01: beside another source, a one-row relation's values reach
+            # every row it meets (scalar values), and its reads repeat nothing.
+            scalar = {
+                id(r): _Rel(
+                    r.repeats,
+                    {k: _worst(v, _WINDOW) for k, v in r.cols.items()},
+                    _worst(r.carried, _WINDOW),
+                    {},
+                    one_row=True,
+                )
+                for r in rels
+                if r.one_row
+            }
+            rels = [scalar.get(id(r), r) for r in rels]
+            srcs = {a: scalar.get(id(r), r) for a, r in srcs.items()}
         repeats = next((r.repeats for r in rels if r.repeats), None)
         if select.args.get("sample") is not None or any(
             isinstance(i, exp.Expression) and i.args.get("sample") is not None for i in items
@@ -1279,4 +1336,9 @@ def repeated_input_reason(sql: str, dialect: str | None = SERVING_DIALECT) -> st
     return None
 
 
-__all__ = ["REASON_REPEATED_INPUT", "REASON_UNPROVEN", "repeated_input_reason"]
+__all__ = [
+    "REASON_REPEATED_INPUT",
+    "REASON_UNPROVEN",
+    "one_row_select",
+    "repeated_input_reason",
+]
