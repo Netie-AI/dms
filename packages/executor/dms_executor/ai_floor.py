@@ -872,6 +872,7 @@ def run_floor(
     from dms_executor.lake_registry import SERVING_ERRORS
     from dms_executor.manifest import OpenVaultTokenError
     from dms_executor.sql_currency import currency_mismatch_reason
+    from dms_executor.stated_values import missing_filter_value_reason
     from dms_executor.total_guard import repeated_input_reason
     from dms_executor.verified_queries import rows_from_submit_result
 
@@ -879,11 +880,15 @@ def run_floor(
     spoken = dialect or SERVING_DIALECT
 
     def _vet_sql(statement: str) -> str | None:
-        """The generative path's SQL checks, TOTAL-GUARD-01, then currency (F-TBD-104).
+        """The generative path's SQL checks, TOTAL-GUARD-01, currency, then values.
 
         A statement that can read one input value twice into an aggregate is a
         miss the model may repair, never a figure (dms#531). So is a figure in
         a currency the question did not ask for: no FX is certified (dms#261).
+        So is a filter whose value no row holds (FLOOR-VALUE-01, F-TBD-141):
+        "fedex shipments" counted ``carrier = 'FedEx'`` on a lake with no FedEx
+        and served 0 under a green badge. The miss names the stored values,
+        as it does on the generative path (IMPOSSIBLE-FILTER-ZERO-01).
         """
         return (
             validate_compiled_sql(
@@ -894,6 +899,9 @@ def run_floor(
             )
             or repeated_input_reason(statement, spoken)
             or currency_mismatch_reason(question, statement, warehouse=warehouse)
+            or missing_filter_value_reason(
+                statement, warehouse, grantable=set(grantable), dialect=spoken
+            )
         )
     calls = 0
     executes = 0
