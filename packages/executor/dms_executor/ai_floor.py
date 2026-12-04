@@ -81,6 +81,10 @@ _READ_ONLY_HEADS = frozenset(
     }
 )
 _CURRENCY_HEAD = "currency_mismatch"
+#: F-TBD-142: the writer answered ASK or CANNOT. That is its answer, not a miss.
+_DECLINE_HEADS = frozenset({"model_asks", "model_cannot"})
+#: A year may stand in the model's words ("2025 or 2026?"); any other digit may not.
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
 _GRANT_HEADS = frozenset(
     {
         "ungranted",
@@ -235,6 +239,36 @@ def _grant_retry_text(granted: list[str]) -> str:
         "only. If the question needs data that is not in them, do not write SQL: "
         "say you cannot answer it from this Space."
     )
+
+
+def _declined(error: str) -> tuple[str, str] | None:
+    """``(code, words)`` when the writer said ASK or CANNOT (F-TBD-142).
+
+    The words are the model's, masked. They are dropped when they carry any
+    digit but a year: no query ran, so the model has no figure to state.
+    """
+    head = _head(error)
+    if head not in _DECLINE_HEADS:
+        return None
+    from dms_executor.sql_loop import mask_feedback_text
+
+    words = mask_feedback_text(str(error).split(":", 1)[1].strip())
+    if re.search(r"\d", _YEAR.sub("", words)):
+        words = ""
+    return head, words
+
+
+def _decline_sentence(code: str, words: str) -> str:
+    if code == "model_asks":
+        if words:
+            return f"I need one more detail before I can answer: {words}"
+        return "I need one more detail before I can answer. No figure was returned."
+    if words:
+        return (
+            f"I can't answer this from the data this Space grants: {words} "
+            "No figure was returned."
+        )
+    return "I can't answer this from the data this Space grants. No figure was returned."
 
 
 def _sentence(reason: str) -> str:
@@ -749,6 +783,7 @@ def _abstain(
     executes: int,
     stage: str,
     stages_ms: dict[str, int] | None = None,
+    text: str | None = None,
 ) -> dict[str, Any]:
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import assert_envelope_valid
@@ -758,7 +793,7 @@ def _abstain(
         question=question,
         stage="generative",
         answer_id="ans_ai_floor",
-        text=_sentence(reason),
+        text=text or _sentence(reason),
         values=[],
         rows=[],
         sql_used=None,
@@ -956,7 +991,7 @@ def run_floor(
             n += 1
         stages_ms[f"{name}_{n}"] = ms
 
-    def _stop(reason: str) -> dict[str, Any]:
+    def _stop(reason: str, text: str | None = None) -> dict[str, Any]:
         return _mark(_abstain(
             question,
             reason,
@@ -967,6 +1002,7 @@ def run_floor(
             executes=executes,
             stage=stage,
             stages_ms=stages_ms,
+            text=text,
         ))
 
     tick = time.perf_counter()
@@ -1198,6 +1234,13 @@ def run_floor(
             note_openvault_context(body)
         sql = _tool_sql(body)
         refused_by_writer = str((body or {}).get("error") or "") if not sql else ""
+        declined = _declined(refused_by_writer)
+        if declined is not None:
+            # F-TBD-142: ASK or CANNOT ends the ask with the model's words. A
+            # retry would list them as a failure to fix and push it into SQL.
+            note_stage("write", "failed")
+            code, words = declined
+            return _stop(code, _decline_sentence(code, words))
         if refused_by_writer and _ungranted_only(refused_by_writer):
             # DMS_AI_FLOOR_DIRECT checks the grant itself. Same rule: one retry.
             note_stage("write", "failed")
