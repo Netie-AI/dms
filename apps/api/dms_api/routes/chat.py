@@ -402,14 +402,15 @@ def chat_ask(
                 },
                 client=cortex,
             )
-        guard_feature(settings, "ask")
-        cleaned = guard_text(settings, body.question, source="ask")
-        if cleaned != body.question:
-            body.question = cleaned
-        if body.context:
-            cleaned_context = guard_text(settings, body.context, source="ask")
-            if cleaned_context != body.context:
-                body.context = cleaned_context
+        with span("ask_guard"):
+            guard_feature(settings, "ask")
+            cleaned = guard_text(settings, body.question, source="ask")
+            if cleaned != body.question:
+                body.question = cleaned
+            if body.context:
+                cleaned_context = guard_text(settings, body.context, source="ask")
+                if cleaned_context != body.context:
+                    body.context = cleaned_context
 
         # BANK-02 (dms#269): one audit row per ask, written once the outcome is known.
         # Asks that never reach the gate (the lane refusal, an unknown Space) are

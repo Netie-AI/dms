@@ -134,6 +134,51 @@ _REPAIR: ContextVar[Repair | None] = ContextVar("dms_qualifier_ai_repair", defau
 #: NON-ANSWER-JUDGE-01: the verified ontology of the ask, so the judge sees the
 #: governed definition of the measure the question names.
 _ONTOLOGY: ContextVar[Any] = ContextVar("dms_qualifier_ai_ontology", default=None)
+#: LATENCY-585: who answered each judge call this ask, as OpenVault stamped it.
+#: A pure label. Copied from ``served_provider`` / ``served_model`` on the
+#: reply, null when OpenVault did not say, and ``failed`` names a call that
+#: returned no reply (a timeout, busy, no key). Never a key or a reply body.
+#: Swap scenario: when the judge moves behind Cortex, the same two fields are
+#: copied from the Cortex payload instead and this list goes away.
+JUDGE_SERVED_KEY = "judge_served"
+_JUDGE_SERVED: ContextVar[list[dict[str, Any]] | None] = ContextVar(
+    "dms_qualifier_ai_judge_served", default=None
+)
+
+
+def begin_judge_turn() -> Token[list[dict[str, Any]] | None]:
+    """Start an empty judge record for this ask."""
+    return _JUDGE_SERVED.set([])
+
+
+def end_judge_turn(token: Token[list[dict[str, Any]] | None]) -> None:
+    _JUDGE_SERVED.reset(token)
+
+
+def _label(value: Any) -> str | None:
+    return value.strip()[:128] if isinstance(value, str) and value.strip() else None
+
+
+def _note_judge_served(payload: Any, failed: str | None = None) -> None:
+    seen = _JUDGE_SERVED.get()
+    if seen is None:
+        return
+    body = payload if isinstance(payload, dict) else {}
+    entry: dict[str, Any] = {
+        "served_provider": _label(body.get("served_provider")),
+        "served_model": _label(body.get("served_model")),
+    }
+    if failed:
+        entry["failed"] = failed
+    seen.append(entry)
+
+
+def stamp_judge_served(env: dict[str, Any]) -> dict[str, Any]:
+    """Put this ask's judge calls on the envelope. No judge call, no key."""
+    seen = _JUDGE_SERVED.get()
+    if seen:
+        env[JUDGE_SERVED_KEY] = [dict(item) for item in seen]
+    return env
 
 
 class QualifierCallError(RuntimeError):
@@ -387,8 +432,19 @@ def review_candidate(
             notes=notes,
             facts=judge_facts(asked, sql),
         )
-        with output_budget(JUDGE_MAX_TOKENS):
-            payload = fn(body) if fn is not None else default_transport(body)
+        from cortex_client.ask_clock import span
+
+        # LATENCY-585: the judge's model call is its own step.
+        with output_budget(JUDGE_MAX_TOKENS), span("judge"):
+            try:
+                payload = fn(body) if fn is not None else default_transport(body)
+            except QualifierCallError as exc:
+                _note_judge_served(None, failed=exc.code)
+                raise
+            except Exception:
+                _note_judge_served(None, failed="error")
+                raise
+        _note_judge_served(payload)
         parsed = parse_qualifier_reply(payload)
         if parsed.get("code") == JUDGE_UNPARSEABLE:
             _record_unparseable(payload, str(parsed.get("why") or ""))
