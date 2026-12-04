@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-03 - PLAIN-ROW-CAP-01: the plain path never serves a cut result as whole (#950)
+
+- **Why.** The plain path fetched `ROW_LIMIT + 1` rows, then stored and served the first 200. `truncated` reached only the model's tool payload. A 300-group `GROUP BY` let the model state the top of the first 200 ("r199 with 1199"), which passed the figure check and was served `AI_SQL_RAN`. The true top was r299 at 1299. This is the same class as #940 on the big-schema door.
+- **What.** A cut result is not stored or served. The model gets the tool error `result_truncated`, which asks for SQL that fits (aggregate further, or ORDER BY with LIMIT 200 or fewer). It counts as an SQL miss: one retry, then the ask abstains with reason `result_truncated`. Rows are counted; no question text is read. `DMS_PLAIN_PATH` is off by default.
+- **Tests.** `tests/test_plain_path_row_cap_01.py`, SQLite and DuckDB: a cut result abstains, a bounded retry serves the true top, and exactly 200 rows is still served. Red on `0672e3b` (4 failed, 2 passed). Mutation: no truncation check gives 4 failed.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
