@@ -324,6 +324,7 @@ from dms_executor.stated_values import (
 )
 from dms_executor.tag_check import TagCheck
 from dms_executor.tag_check import refusal_text as tag_refusal_text
+from dms_executor.tag_check import sample_digest as tag_sample_digest
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid
 from dms_executor.verified_queries import (
@@ -3816,6 +3817,7 @@ __all__ = [
     "tables_read_checked_by_sql",
     "TagCheck",
     "tag_refusal_text",
+    "tag_sample_digest",
     "demote_insight",
     "insight_proof_enabled",
     "prove_for_space",

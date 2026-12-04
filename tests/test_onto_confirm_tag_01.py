@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,22 @@ ROOT = Path(__file__).resolve().parents[1]
 TAG = "/v1/ontology/data/tags/non-personal"
 OPS = "dddddddd-dddd-dddd-dddd-dddddddddddd"
 EMAIL = "ops@harborline.my"
+
+
+PREVIEW = TAG + "/preview"
+NO_DIGEST = "0" * 64
+
+
+def _confirm(client: TestClient, column: str = "location_name") -> Any:
+    """What the confirm screen does: preview, then POST the digest it was shown.
+
+    A refused preview POSTs a digest of nothing: the check refuses before any digest is
+    compared, so the POST's refusal is asserted the same way.
+    """
+    where = {"space_id": OPS, "table": "locations", "column": column}
+    seen = client.get(PREVIEW, params=where)
+    digest = seen.json()["digest"] if seen.status_code == 200 else NO_DIGEST
+    return client.post(TAG, json={**where, "digest": digest})
 
 
 class _Gate:
@@ -104,12 +121,7 @@ def _tagged_ask(
     def _before(client: TestClient, db: Path) -> None:
         lake(client, db)
         if tag:
-            seen.append(
-                client.post(
-                    TAG,
-                    json={"space_id": OPS, "table": "locations", "column": "location_name"},
-                )
-            )
+            seen.append(_confirm(client))
 
     env = _ask(monkeypatch, tmp_path, asked=PLACE_Q, planted=[PLACE_SQL], before=_before).env
     return (seen[0] if seen else None), env
@@ -165,8 +177,11 @@ def test_a_clean_place_column_tags_and_v1_lists_it_through_the_ask(
     assert item["payload"]["column"] == "location_name"
     assert item["payload"]["source"] and item["payload"]["field"], item
     assert len(_tags()) == 1
-    assert [a for a, _m in _rig.calls] == ["ontology.tag_non_personal"]
-    assert _rig.calls[0][1]["column"] == "locations.location_name"
+    assert [a for a, _m in _rig.calls] == [
+        "ontology.tag_non_personal.preview",
+        "ontology.tag_non_personal",
+    ]
+    assert all(m["column"] == "locations.location_name" for _a, m in _rig.calls)
     # V1 (F-TBD-124b): the refusal now lists every stored place; no figure is served.
     assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("text")
     assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
@@ -208,11 +223,7 @@ def test_an_email_in_either_of_two_files_refuses_the_tag(
         assert Path(exe._engine_lake()).resolve() == Path(db).resolve()
         # The regression: the clean file alone passes.
         assert check_non_personal_tag(clean, "locations", "location_name").ok
-        seen.append(
-            client.post(
-                TAG, json={"space_id": OPS, "table": "locations", "column": "location_name"}
-            )
-        )
+        seen.append(_confirm(client))
 
     asked = _ask(
         monkeypatch,
@@ -251,7 +262,8 @@ def test_s3_one_file_named_twice_is_read_once_and_the_tag_is_stored(
     monkeypatch.setattr(tag_check, "check_non_personal_tag", _counted)
     response, _env = _tagged_ask(monkeypatch, tmp_path, _lake)
     assert response.status_code == 200, response.text
-    assert len(reads) == 1, reads
+    # Once per request (the preview, then the POST), never twice in one.
+    assert len(reads) == 2 and len(set(reads)) == 1, reads
     assert len(_tags()) == 1
 
 
@@ -269,7 +281,7 @@ def test_an_engine_file_dms_cannot_name_is_unchecked(
     monkeypatch.delenv("DMS_ASK_ENGINE_LAKE", raising=False)
     app = create_app()
     app.state.ask_service = Executor(cortex=None)  # type: ignore[arg-type]
-    r = TestClient(app).post(TAG, json={"space_id": OPS, "table": "locations", "column": "name"})
+    r = _confirm(TestClient(app), column="name")
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["code"] == "tag_unchecked"
     assert _tags() == []
@@ -295,7 +307,9 @@ def _client() -> TestClient:
 
 def test_flag_off_is_404_and_stores_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("DMS_ONTO_REVIEW_UI", raising=False)
-    r = _client().post(TAG, json={"space_id": OPS, "table": "locations", "column": "x"})
+    r = _client().post(
+        TAG, json={"space_id": OPS, "table": "locations", "column": "x", "digest": NO_DIGEST}
+    )
     assert r.status_code == 404 and r.json()["detail"] == "onto_review_off"
     assert _tags() == []
 
@@ -305,7 +319,9 @@ def test_a_denied_steward_is_403_before_the_gate(_rig: _Gate) -> None:
     from dms_core.control_plane.onto_data import ontology_data_store
 
     ontology_data_store().deny_steward(get_settings().dms_actor_user_id)
-    r = _client().post(TAG, json={"space_id": OPS, "table": "locations", "column": "x"})
+    r = _client().post(
+        TAG, json={"space_id": OPS, "table": "locations", "column": "x", "digest": NO_DIGEST}
+    )
     assert r.status_code == 403 and r.json()["detail"] == "steward_grant_required"
     assert _rig.calls == [] and _tags() == []
 
@@ -320,9 +336,7 @@ def test_an_unreadable_column_is_refused_not_tagged(
     db = ensure_demo_warehouse(tmp_path / "warehouse.duckdb")
     app = create_app()
     app.state.ask_service = Executor(cortex=None, warehouse_path=db)  # type: ignore[arg-type]
-    r = TestClient(app).post(
-        TAG, json={"space_id": OPS, "table": "locations", "column": "no_such_column"}
-    )
+    r = _confirm(TestClient(app), column="no_such_column")
     assert r.status_code == 409, r.text
     detail = r.json()["detail"]
     assert detail["code"] == "tag_unchecked" and detail["kind"] is None, detail
@@ -408,3 +422,107 @@ def test_migration_0016_adds_the_kind_and_its_downgrade_removes_it() -> None:
     assert "DELETE FROM dms.ontology_items WHERE kind = 'non_personal'" in down
     assert "CHECK (kind IN ('object', 'link', 'measure', 'grain', 'pii'))" in down
     assert down.index("NO FORCE ROW LEVEL SECURITY") < down.index("DELETE FROM")
+
+
+# -- 124c TAG-PREVIEW (PRD amendment i, P1-P4; P5 is apps/ui/e2e/tag-preview.spec.ts) ----
+
+
+def _own_app(tmp_path: Path, lake: Any) -> tuple[TestClient, Path]:
+    """An app whose Executor owns one lake (ask lake and engine file are one file)."""
+    from dms_api.app import create_app
+    from dms_executor import Executor
+    from dms_executor.demo_warehouse import ensure_demo_warehouse
+
+    db = ensure_demo_warehouse(tmp_path / "warehouse.duckdb")
+    lake(None, db)
+    app = create_app()
+    app.state.ask_service = Executor(cortex=None, warehouse_path=db)  # type: ignore[arg-type]
+    return TestClient(app), db
+
+
+WHERE = {"space_id": OPS, "table": "locations", "column": "location_name"}
+
+
+def test_p1_the_preview_shows_the_set_v1_then_lists_through_the_ask(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    previews: list[Any] = []
+
+    def _before(client: TestClient, db: Path) -> None:
+        _lake(client, db)
+        seen = client.get(PREVIEW, params=WHERE)
+        previews.append(seen)
+        assert client.post(TAG, json={**WHERE, "digest": seen.json()["digest"]}).status_code == 200
+
+    env = _ask(monkeypatch, tmp_path, asked=PLACE_Q, planted=[PLACE_SQL], before=_before).env
+    body = previews[0].json()
+    assert previews[0].status_code == 200, previews[0].text
+    assert body["column"] == "locations.location_name"
+    assert set(body["values"]) == set(PLACES) and len(body["values"]) == len(PLACES)
+    assert len(body["digest"]) == 64
+    text = str(env["text"])
+    assert env["abstained"] is True and env["rows"] == [] and env["values"] == []
+    for value in body["values"]:
+        assert value in text, (value, text)
+
+
+def test_p2_the_preview_of_an_email_column_is_refused_with_the_kind_only(
+    tmp_path: Path, _rig: _Gate
+) -> None:
+    client, _db = _own_app(tmp_path, _one_email)
+    r = client.get(PREVIEW, params=WHERE)
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "tag_refused_personal" and detail["kind"] == "email", detail
+    assert set(detail) == {"code", "column", "kind", "message"}, detail
+    assert "digest" not in r.json() and "values" not in r.json()
+    assert EMAIL not in r.text and "harborline" not in r.text
+    for place in PLACES[1:]:
+        assert place not in r.text, place
+    assert _tags() == []
+
+
+def test_p3_a_sample_that_changed_after_the_preview_is_not_tagged(tmp_path: Path) -> None:
+    client, db = _own_app(tmp_path, _lake)
+    seen = client.get(PREVIEW, params=WHERE)
+    assert seen.status_code == 200, seen.text
+    con = duckdb.connect(str(db))
+    try:
+        con.execute(
+            "UPDATE locations SET location_name = 'Lim Wei Ming' WHERE location_name = ?",
+            [PLACES[5]],
+        )
+    finally:
+        con.close()
+    r = client.post(TAG, json={**WHERE, "digest": seen.json()["digest"]})
+    assert r.status_code == 409, r.text
+    detail = r.json()["detail"]
+    assert detail["code"] == "tag_sample_changed", detail
+    assert "Lim Wei Ming" not in r.text and PLACES[0] not in r.text
+    assert _tags() == []
+
+
+def test_p4_a_post_without_a_digest_is_422_and_stores_nothing(tmp_path: Path) -> None:
+    client, _db = _own_app(tmp_path, _lake)
+    r = client.post(TAG, json=WHERE)
+    assert r.status_code == 422, r.text
+    r = client.post(TAG, json={**WHERE, "digest": "not-a-digest"})
+    assert r.status_code == 422, r.text
+    assert _tags() == []
+
+
+def test_preview_values_are_not_logged_or_put_on_gate_metadata(
+    tmp_path: Path, _rig: _Gate, caplog: pytest.LogCaptureFixture
+) -> None:
+    client, _db = _own_app(tmp_path, _lake)
+    with caplog.at_level(logging.DEBUG):
+        seen = client.get(PREVIEW, params=WHERE)
+        r = client.post(TAG, json={**WHERE, "digest": seen.json()["digest"]})
+    assert seen.status_code == 200 and r.status_code == 200, r.text
+    logged = "\n".join(rec.getMessage() for rec in caplog.records)
+    gate = json.dumps([m for _a, m in _rig.calls])
+    stored = json.dumps(_tags())
+    for place in PLACES:
+        assert place not in logged, place
+        assert place not in gate, place
+        assert place not in stored, place

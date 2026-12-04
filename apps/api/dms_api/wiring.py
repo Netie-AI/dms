@@ -1096,6 +1096,13 @@ def tag_refusal_text(table: str, column: str, check: Any) -> str:
     return dms_executor.tag_refusal_text(table, column, check)
 
 
+def tag_sample_digest(check: Any) -> str | None:
+    """124c: the digest of a clear check's samples, or None when it holds none."""
+    if not isinstance(check, dms_executor.TagCheck) or not check.ok:
+        return None
+    return dms_executor.tag_sample_digest(check.samples)
+
+
 def read_live_ontology(section: str, *, space_id: str | None) -> dict[str, Any]:
     """The ontology page body for one Space.
 
@@ -1309,11 +1316,20 @@ def _object_row(raw: dict[str, Any]) -> dict[str, Any] | None:
                 break
         if not prop:
             continue
+        column = attr.get("source_column")
         properties.append(
-            {"name": prop, "type": str(attr.get("type") or ""), "agent_visible": True}
+            {
+                "name": prop,
+                "type": str(attr.get("type") or ""),
+                "agent_visible": True,
+                # 124c: the stored column a steward's non_personal tag names.
+                "column": column.strip() if isinstance(column, str) and column.strip() else prop,
+            }
         )
+    relation = raw.get("relation") or raw.get("table") or raw.get("source_table")
     return {
         "id": name,
+        "relation": relation.strip() if isinstance(relation, str) and relation.strip() else None,
         "description": str(raw.get("description") or ""),
         "primary_key": _key_text(raw.get("key")),
         "properties": properties,

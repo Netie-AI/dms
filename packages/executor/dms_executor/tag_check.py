@@ -23,8 +23,10 @@ are PII-MASK-02 (#318).
 
 from __future__ import annotations
 
+import hashlib
+import json
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 #: The kinds ``dms_core.pii`` names, in the words a steward reads. Never a value.
@@ -42,11 +44,17 @@ KIND_WORDS: dict[str, str] = {
 @dataclass(frozen=True)
 class TagCheck:
     """``ok`` True: the tag may be written. ``code`` is ``clear``, ``personal`` or
-    ``unreadable``. ``kind`` is the PII kind for ``personal``, else None."""
+    ``unreadable``. ``kind`` is the PII kind for ``personal``, else None.
+
+    ``samples`` (124c TAG-PREVIEW) is set only on a clear check: per lake checked, in
+    order, the values that lake's listing door would print. A refusal never carries a
+    value. It is left out of ``repr`` so a logged check holds no value.
+    """
 
     ok: bool
     code: str
     kind: str | None = None
+    samples: tuple[tuple[str, ...], ...] = field(default=(), repr=False)
 
 
 def _relation(table: str) -> str:
@@ -118,7 +126,7 @@ def check_non_personal_tag(lake: Path | None, table: str, column: str) -> TagChe
     relation = str(table).split(".")[-1].strip()
     if column_classed_personal(relation, column, values):
         return TagCheck(ok=False, code="personal", kind=_kind(relation, column, values))
-    return TagCheck(ok=True, code="clear")
+    return TagCheck(ok=True, code="clear", samples=(tuple(values),))
 
 
 def check_non_personal_tag_on(lakes: Sequence[Path | None], table: str, column: str) -> TagCheck:
@@ -132,6 +140,7 @@ def check_non_personal_tag_on(lakes: Sequence[Path | None], table: str, column: 
         return TagCheck(ok=False, code="unreadable")
     seen: set[str] = set()
     refused: TagCheck | None = None
+    samples: list[tuple[str, ...]] = []
     for lake in named:
         key = str(Path(lake).resolve()).lower()
         if key in seen:
@@ -142,7 +151,18 @@ def check_non_personal_tag_on(lakes: Sequence[Path | None], table: str, column: 
             return check
         if not check.ok and refused is None:
             refused = check
-    return refused or TagCheck(ok=True, code="clear")
+        samples.extend(check.samples)
+    return refused or TagCheck(ok=True, code="clear", samples=tuple(samples))
+
+
+def sample_digest(samples: Sequence[Sequence[str]]) -> str:
+    """124c: sha256 of the per-lake samples the steward was shown, in order.
+
+    The tag POST carries it. A sample that changed between preview and store has
+    another digest, so the tag records only what the steward saw. Holds no value.
+    """
+    canon = json.dumps([list(s) for s in samples], ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(canon.encode("utf-8")).hexdigest()
 
 
 def refusal_text(table: str, column: str, check: TagCheck) -> str:

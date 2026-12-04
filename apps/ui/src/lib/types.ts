@@ -200,12 +200,16 @@ export type OntologyProperty = {
   type: string;
   /** false = withheld from the agent (was semantic_layer sensitive_columns) */
   agent_visible: boolean;
+  /** The stored column behind the property (124c: the tag target). */
+  column?: string;
 };
 
 export type OntologyObject = {
   id: string;
   description: string;
   primary_key: string;
+  /** The stored relation the object reads, when known (124c: the tag target). */
+  relation?: string | null;
   properties: OntologyProperty[];
   property_count: number;
   sensitive_count: number;
