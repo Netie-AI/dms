@@ -52,6 +52,8 @@ export type StudioAskEnvelope = AbstainFields & {
   chart_spec?: unknown;
   chart_adjust?: unknown;
   audit_id?: string | null;
+  /** CITE-EXAMPLE-01. Question and approver only. Absent when DMS_CITE_EXAMPLE is off. */
+  verified_examples?: { question?: string; approver?: string }[] | null;
 };
 
 const PAGE_SIZE = 10;
@@ -213,6 +215,15 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
             {plainShownReason(namedAbstainReason(shown))}
           </p>
         </div>
+      ) : null}
+      {!reconfirm && !abstained && citedExamples(shown).length > 0 ? (
+        <ul data-testid="studio-verified-examples" className="mt-3 space-y-1 text-xs text-[var(--color-ink-muted)]">
+          {citedExamples(shown).map((item) => (
+            <li key={item.question}>
+              Based on verified example: {item.question} (approved by {item.approver})
+            </li>
+          ))}
+        </ul>
       ) : null}
       {!reconfirm && !abstained ? (
         <div data-testid="studio-insight" className="mt-3 text-sm text-[var(--color-ink)]">
@@ -431,6 +442,16 @@ function chip(active: boolean): string {
   return active
     ? "border border-[var(--color-accent)] bg-[var(--color-panel)] px-2 py-1 text-xs text-[var(--color-ink)]"
     : "border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-xs text-[var(--color-ink)] hover:border-[var(--color-accent)]";
+}
+
+function citedExamples(env: StudioAskEnvelope): { question: string; approver: string }[] {
+  const raw = env.verified_examples;
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item) =>
+    item && typeof item.question === "string" && typeof item.approver === "string" && item.question && item.approver
+      ? [{ question: item.question, approver: item.approver }]
+      : [],
+  );
 }
 
 function listRows(rows: StudioAskEnvelope["rows"]): Record<string, unknown>[] {

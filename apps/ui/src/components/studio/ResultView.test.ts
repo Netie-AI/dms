@@ -250,3 +250,35 @@ describe("Studio result view", () => {
     expect(studio).not.toContain("studioEnvelope");
   });
 });
+
+describe("Studio verified example citation (CITE-EXAMPLE-01)", () => {
+  it("shows the question and approver as a sentence", () => {
+    const markup = html(
+      answered({
+        verified_examples: [{ question: "Total order value overall", approver: "steward-lim" }],
+      }),
+    );
+    expect(markup).toContain('data-testid="studio-verified-examples"');
+    expect(markup).toContain(
+      "Based on verified example: Total order value overall (approved by steward-lim)",
+    );
+  });
+
+  it("renders nothing, and the same markup, when the envelope has no list", () => {
+    const plain = html(answered());
+    expect(plain).not.toContain("studio-verified-examples");
+    expect(plain).not.toContain("Based on verified example");
+    expect(html(answered({ verified_examples: [] }))).toBe(plain);
+    expect(html(answered({ verified_examples: [{ question: "q" }] }))).toBe(plain);
+  });
+
+  it("shows none on an abstain", () => {
+    const markup = html({
+      badge: "ABSTAIN",
+      abstained: true,
+      text: "I cannot answer that.",
+      verified_examples: [{ question: "q", approver: "s" }],
+    });
+    expect(markup).not.toContain("Based on verified example");
+  });
+});
