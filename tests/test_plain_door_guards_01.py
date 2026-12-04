@@ -42,7 +42,9 @@ class _Model:
 
     In the tool loop it runs the next planted statement with ``run_sql``; when none is
     left it stops with ``return_answer`` (it gives up). Asked to compose, it states
-    ``compose(rows)`` over the rows the harness last returned.
+    ``compose(rows)`` over the rows the harness last returned, declares the figures it
+    wrote, and answers a ``list_quantities`` check (PLAIN-FIGURE-WORDS-01, #919) with
+    those same figures. Where that check is not offered, the extra field is unused.
     """
 
     def __init__(self, sql: list[str], compose: Compose) -> None:
@@ -50,6 +52,7 @@ class _Model:
         self.compose = compose
         self.ran: list[str] = []
         self.calls = 0
+        self.stated: list[float] = []
 
     def __call__(
         self, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]], timeout: float
@@ -63,7 +66,11 @@ class _Model:
                 self.ran.append(sql)
                 return _use("run_sql", {"sql": sql}, f"t{self.calls}")
             return _answer("I could not answer that from the data.")
-        return _answer(self.compose(_last_rows(messages)))
+        if names == ["list_quantities"]:
+            return _use("list_quantities", {"quantities": self.stated}, f"q{self.calls}")
+        text = self.compose(_last_rows(messages))
+        self.stated = _figures(text)
+        return _answer(text, self.stated)
 
 
 def _use(name: str, args: dict[str, Any], tool_id: str) -> dict[str, Any]:
@@ -73,12 +80,25 @@ def _use(name: str, args: dict[str, Any], tool_id: str) -> dict[str, Any]:
     }
 
 
-def _answer(text: str) -> dict[str, Any]:
+def _answer(text: str, figures: list[float] | None = None) -> dict[str, Any]:
     return _use(
         "return_answer",
-        {"direct_answer": text, "explanation": "none", "chart_hint": "none", "caveats": "none"},
+        {
+            "direct_answer": text,
+            "explanation": "none",
+            "chart_hint": "none",
+            "caveats": "none",
+            "figures": list(figures or []),
+        },
         "ans",
     )
+
+
+def _figures(text: str) -> list[float]:
+    """The figures the scripted text states in digits, as the model declares them."""
+    from dms_core.pii import NUMBER_LITERAL
+
+    return [float(m.group(0).replace(",", "")) for m in NUMBER_LITERAL.finditer(text)]
 
 
 def _last_rows(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
