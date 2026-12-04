@@ -458,6 +458,7 @@ class _Loop:
         self.rows: list[dict[str, Any]] | None = None
         self.rows_masked: list[dict[str, Any]] | None = None
         self.sql: str | None = None
+        self.reads: tuple[Any, ...] = ()
         self.ungranted: list[str] = []
         self.ask_back = False
         self.failed = ""
@@ -569,6 +570,18 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
     why, cited = _check(state, statement)
+    if not why:
+        from dms_executor.plain_guards import vet
+
+        # The checks every other model-SQL door runs (plain_guards).
+        vetted = vet(
+            statement,
+            state.mapped["path"],
+            state.grants,
+            state.mapped["dialect"],
+            recheck=lambda sql: _check(state, sql)[0],
+        )
+        statement, why, state.reads = vetted.sql, vetted.refusal, vetted.reads
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
         _note_ungranted(state, table)
@@ -1088,7 +1101,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 ask_mode="live",
             )
             return _stamp(_restore(env, text=text, rows=rows, served=False), state)
-        text = _served_text(state).strip()
+        lead = " ".join(r.line() for r in state.reads)
+        text = f"{lead}\n{_served_text(state).strip()}".strip()
         rows = _served_rows(state)
         env = build_answer_envelope(
             answer_id=mint_id("ans"),
@@ -1097,6 +1111,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             abstained=False,
             sql_used=state.sql,
             rows=rows,
+            assumptions=[r.assumption() for r in state.reads],
             space_id=space_id,
             session_id=session_id,
             question=state.question,
@@ -1160,10 +1175,14 @@ def _restore(
 ) -> dict[str, Any]:
     """Write the served text and rows after the envelope masker.
 
-    ``text`` and ``rows`` already follow the caller's column grant. A served
-    answer keeps ``AI_SQL_RAN`` if the builder dropped it while the text held
-    mask tokens. Cortex L2 did not run, so the badge is not ``L2_VALIDATED``.
+    ``text`` and ``rows`` already follow the caller's column grant. Cortex L2
+    did not run, so the badge is not ``L2_VALIDATED``. An answer the builder
+    withheld (E14, E4, ONTOLOGY-AUDIT or another of its demotes) stays withheld:
+    its text, badge and empty rows are what the asker gets (dms#508).
     """
+    if served and env.get("abstained") is True:
+        env.pop("chart_hint", None)
+        return env
     env["text"] = text
     env["rows"] = [dict(row) for row in rows]
     if served:

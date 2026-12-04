@@ -17,6 +17,8 @@ dependencies = [
   "dms-ledger",
   "cortex-contract>=1.2.0,<2",
   "fastapi>=0.110",
+  # Bound, not a new dep: opentelemetry-api 1.46 breaks fastapi 0.142-0.165.1 (get_logger TypeError on every request). Drop once a fastapi release supports 1.46.
+  "opentelemetry-api<1.46",
   "uvicorn[standard]>=0.27",
   "httpx>=0.27",
   "pydantic>=2.6",
