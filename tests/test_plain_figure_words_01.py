@@ -63,6 +63,20 @@ def _model(answers: list[Any], checks: list[Any], sql: str = _SQL) -> Script:
     return script
 
 
+def _wire(*calls: tuple[str, dict[str, Any]]) -> dict[str, Any]:
+    """One reply carrying several tool calls, in the OpenAI tool wire (#978)."""
+    tool_calls = [
+        {
+            "id": f"c{i}",
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)},
+        }
+        for i, (name, args) in enumerate(calls, start=1)
+    ]
+    message = {"role": "assistant", "content": None, "tool_calls": tool_calls}
+    return {"choices": [{"message": message, "finish_reason": "tool_calls"}]}
+
+
 def _offered(script: Script, name: str) -> int:
     return sum(1 for call in script.calls if call["tools"] == [name])
 
@@ -315,22 +329,10 @@ def test_a_check_reply_split_over_two_calls_is_read_in_full(
 
     The second call names 7, which is in no row, so the answer is not served.
     """
-    split = {
-        "content": [
-            {
-                "type": "tool_use",
-                "id": "c1",
-                "name": "list_quantities",
-                "input": {"quantities": [5]},
-            },
-            {
-                "type": "tool_use",
-                "id": "c2",
-                "name": "list_quantities",
-                "input": {"quantities": [7]},
-            },
-        ]
-    }
+    split = _wire(
+        ("list_quantities", {"quantities": [5]}),
+        ("list_quantities", {"quantities": [7]}),
+    )
     script = _model(
         [_answer("The longest lead time is {f1} days, seven days more than the shortest.", (5,))],
         [split],
@@ -346,22 +348,10 @@ def test_a_check_reply_split_over_two_calls_is_read_in_full(
 def test_a_check_reply_split_over_two_calls_with_row_backed_figures_is_served(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    split = {
-        "content": [
-            {
-                "type": "tool_use",
-                "id": "c1",
-                "name": "list_quantities",
-                "input": {"quantities": [2]},
-            },
-            {
-                "type": "tool_use",
-                "id": "c2",
-                "name": "list_quantities",
-                "input": {"quantities": [5]},
-            },
-        ]
-    }
+    split = _wire(
+        ("list_quantities", {"quantities": [2]}),
+        ("list_quantities", {"quantities": [5]}),
+    )
     script = _model([_answer("The lead times are {f1} and {f2} days.", (2, 5))], [split])
     body = _ask(tmp_path, monkeypatch, script)
     assert body["badge"] == "AI_SQL_RAN", body
@@ -373,22 +363,10 @@ def test_a_check_reply_split_over_two_calls_with_row_backed_figures_is_served(
 def test_a_check_reply_split_over_two_calls_with_one_unreadable_abstains(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    split = {
-        "content": [
-            {
-                "type": "tool_use",
-                "id": "c1",
-                "name": "list_quantities",
-                "input": {"quantities": [5]},
-            },
-            {
-                "type": "tool_use",
-                "id": "c2",
-                "name": "list_quantities",
-                "input": {"quantities": "7"},
-            },
-        ]
-    }
+    split = _wire(
+        ("list_quantities", {"quantities": [5]}),
+        ("list_quantities", {"quantities": "7"}),
+    )
     script = _model([_answer("The longest lead time is five days.", (5,))], [split])
     body = _ask(tmp_path, monkeypatch, script)
     assert body["badge"] == "ABSTAIN", body["text"]
