@@ -21,6 +21,8 @@ The model writes the SQL and the answer. This module is the harness:
   one composition call on the masked rows
   the served text and rows stay masked unless unmask_columns names the column
   every number in the answer has to appear in the rows
+  the answer declares its figures; DMS renders them and one list_quantities
+  call checks the text (plain_figures.py), so a compose is at most 4 calls
   the badge is AI_SQL_RAN: the SQL ran, and Cortex L2 did not
 
 Provenance of a plain-path envelope is ``ai``. No provider and no model id
@@ -618,6 +620,8 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
 
 
 def _compose(state: _Loop, chat: Chat) -> float:
+    from dms_executor.plain_figures import CHECK_UNAVAILABLE, settle
+
     masked = state.rows_masked if state.rows_masked is not None else []
     state.messages.append(
         {
@@ -629,35 +633,42 @@ def _compose(state: _Loop, chat: Chat) -> float:
                 + _xml(state.sql or "")
                 + "\n</sql>\n"
                 "Call return_answer. Every number must appear in these rows. "
+                "List each figure in figures and cite it as {f1}, {f2}. "
                 "Copy DMSMASK tokens exactly."
             ),
         }
     )
     reply = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
     _note_model(state, reply)
-    _apply_answer(state, reply)
-    if _answer_ok(state):
-        return _cost(reply)
+    ok, spent = settle(state, reply, chat)
+    if ok or state.failed == CHECK_UNAVAILABLE:
+        # A check that cannot run fails closed: settle dropped the answer.
+        return _cost(reply) + spent
     state.messages.append(
         {
             "role": "user",
             "content": (
                 "<check>\nThe previous answer used a number that is not in the rows, "
-                "or left a mask token that could not be restored. "
+                "stated a quantity that is not in figures, cited a placeholder with "
+                "no figure, or left a mask token that could not be restored. "
                 "Call return_answer again using only the rows above.\n</check>"
             ),
         }
     )
     repair = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
     _note_model(state, repair)
-    _apply_answer(state, repair)
-    if not _answer_ok(state):
+    ok, again = settle(state, repair, chat)
+    if ok:
+        # The repair passed the same checks as a first answer, so the first
+        # answer's failure no longer stands.
+        state.failed = ""
+    else:
         state.answer = ""
         state.explanation = ""
         state.chart_hint = ""
         state.caveats = ""
         state.failed = state.failed or "figure_not_in_rows"
-    return _cost(reply) + _cost(repair)
+    return _cost(reply) + _cost(repair) + spent + again
 
 
 def _apply_answer(state: _Loop, reply: Mapping[str, Any]) -> None:
@@ -871,6 +882,11 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "direct_answer states the result. explanation is one or two sentences. "
                 "chart_hint is a chart kind or none. caveats names a limit or none. "
                 "Every number must appear in the rows. Copy mask tokens exactly. "
+                "figures lists every quantity the answer states, as numbers from the rows. "
+                "Write each one in the text as {f1} for the first figure, {f2} for the "
+                "second; DMS checks each figure against the rows and writes its digits in. "
+                "A quantity in the text that is not in figures, written in digits or in "
+                "words, stops the answer. "
                 "Do not call this until run_sql has returned."
             ),
             {
@@ -878,8 +894,13 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "explanation": {"type": "string"},
                 "chart_hint": {"type": "string"},
                 "caveats": {"type": "string"},
+                "figures": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "Every quantity the answer states. figures[0] is {f1}.",
+                },
             },
-            ["direct_answer"],
+            ["direct_answer", "figures"],
         )
     ]
 
@@ -1073,7 +1094,9 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         checked = _joined_answer(state).strip()
         if not checked or state.failed in {"figure_not_in_rows", "mask_token_leak"}:
             text = "I can't state a figure that is not in the query result."
-            rows = _served_rows(state)
+            # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows. The
+            # executed rows are unjudged figures, and E13 requires row_count 0.
+            rows: list[dict[str, Any]] = []
             env = build_abstain(
                 reason=state.failed or "figure_not_in_rows",
                 question=state.question,
@@ -1086,6 +1109,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 space_id=space_id,
                 session_id=session_id,
                 ask_mode="live",
+                assumptions=[state.failed or "figure_not_in_rows"],
             )
             return _stamp(_restore(env, text=text, rows=rows, served=False), state)
         text = _served_text(state).strip()
