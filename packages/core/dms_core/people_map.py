@@ -5,22 +5,38 @@ the data sources each person owns (connected in-place databases and uploaded
 files), who may retrieve/query each source, who may gather/collect data from
 others, and data requests (requested, received, overdue).
 
-Credentials never leave ``InplaceSourceConfig`` in serialized dicts or reprs.
+Persists durably across ``dms-api`` restarts via:
+1. PostgreSQL ``dms.space_*`` tables (Alembic ``0017_space_people_map``) when
+   the control-plane ``DATABASE_URL`` is bound; or
+2. A warehouse-paired SQLite catalog (``<DMS_WAREHOUSE_DB>.people_map.sqlite3``
+   or ``DMS_PEOPLE_MAP_DB``, migrated idempotently to ``0017_space_people_map``)
+   when running in single-warehouse / file mode without PostgreSQL.
+
+Credentials never leave ``InplaceSourceConfig`` in serialized dicts, logs, or DB rows.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import sqlite3
 from collections.abc import Callable, Iterable, Sequence
 from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from pathlib import Path
 from threading import RLock
 from typing import Any, Literal
 
+import psycopg
+
 from dms_core.control_plane.connect_secrets import value_has_secret_shape
+from dms_core.control_plane.session import set_tenant_context
 
 RequestStatus = Literal["requested", "received", "overdue"]
+
+MIGRATION_REVISION = "0017_space_people_map"
 
 INPLACE_KINDS = frozenset(
     {
@@ -57,6 +73,83 @@ VIRTUAL_MAP_TABLES = (
     "space_data_requests",
 )
 
+_SQLITE_MIGRATION_DDL = """
+CREATE TABLE IF NOT EXISTS _schema_migrations (
+  revision TEXT PRIMARY KEY,
+  applied_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS space_catalog (
+  space_id TEXT PRIMARY KEY,
+  space_name TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS space_people (
+  space_id TEXT NOT NULL,
+  person_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  job_role TEXT NOT NULL,
+  team TEXT NOT NULL,
+  location TEXT NOT NULL,
+  chat_channel TEXT NOT NULL DEFAULT '',
+  can_gather INTEGER NOT NULL DEFAULT 0,
+  gather_scope TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (space_id, person_id)
+);
+
+CREATE TABLE IF NOT EXISTS space_data_sources (
+  space_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  owner_person_id TEXT NOT NULL,
+  location TEXT NOT NULL,
+  tables_json TEXT NOT NULL DEFAULT '[]',
+  query_person_ids TEXT NOT NULL DEFAULT '["*"]',
+  origin_uri TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  in_place INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (space_id, source_id)
+);
+
+CREATE TABLE IF NOT EXISTS space_inplace_sources (
+  space_id TEXT NOT NULL,
+  source_id TEXT NOT NULL,
+  alias TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  host TEXT NOT NULL DEFAULT '',
+  port INTEGER NOT NULL DEFAULT 0,
+  database_name TEXT NOT NULL DEFAULT '',
+  db_user TEXT NOT NULL DEFAULT '',
+  cred_ref TEXT NOT NULL DEFAULT '',
+  tls INTEGER NOT NULL DEFAULT 0,
+  tables_json TEXT NOT NULL DEFAULT '[]',
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (space_id, source_id),
+  UNIQUE (space_id, alias)
+);
+
+CREATE TABLE IF NOT EXISTS space_data_requests (
+  space_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  requested_by_person_id TEXT NOT NULL,
+  target_person_id TEXT NOT NULL,
+  source_id TEXT,
+  status TEXT NOT NULL,
+  due_date TEXT,
+  requested_at TEXT NOT NULL,
+  received_at TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (space_id, request_id)
+);
+"""
+
 
 def _utc_now() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -80,7 +173,11 @@ def _clean_id(value: str, field_name: str) -> str:
 
 
 def _clean_text(
-    value: str, field_name: str, *, allow_empty: bool = False, max_len: int = 400
+    value: str,
+    field_name: str,
+    *,
+    allow_empty: bool = False,
+    max_len: int = 400,
 ) -> str:
     text = str(value or "").strip()
     if not text and not allow_empty:
@@ -302,8 +399,619 @@ class DataRequestRecord:
         }
 
 
+# ------------------------------------------------------------------ durable backends
+def _default_sqlite_path() -> Path | None:
+    explicit = os.environ.get("DMS_PEOPLE_MAP_DB", "").strip()
+    if explicit:
+        return Path(explicit).resolve()
+    wh = os.environ.get("DMS_WAREHOUSE_DB", "").strip()
+    if wh:
+        return Path(f"{wh}.people_map.sqlite3").resolve()
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        root = Path(__file__).resolve().parents[3]
+        return (root / "data" / "dms_people_map.sqlite3").resolve()
+    return None
+
+
+def _as_list(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [str(x) for x in raw]
+    if isinstance(raw, str) and raw.strip():
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, list):
+                return [str(x) for x in loaded]
+        except ValueError:
+            return []
+    return []
+
+
+class _SqliteMapBackend:
+    """Warehouse-paired SQLite store with idempotent schema migration."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.key = f"sqlite:{path}"
+        self._migrated = False
+
+    def _connect(self) -> sqlite3.Connection:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        con = sqlite3.connect(str(self.path), timeout=10.0)
+        con.execute("PRAGMA journal_mode = WAL")
+        if not self._migrated:
+            con.executescript(_SQLITE_MIGRATION_DDL)
+            con.execute(
+                "INSERT OR IGNORE INTO _schema_migrations (revision, applied_at) VALUES (?, ?)",
+                (MIGRATION_REVISION, _utc_now()),
+            )
+            con.commit()
+            self._migrated = True
+        return con
+
+    def applied_revisions(self) -> list[str]:
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT revision FROM _schema_migrations ORDER BY revision"
+            ).fetchall()
+        return [str(r[0]) for r in rows]
+
+    def note_space(self, space_id: str, space_name: str) -> None:
+        if not space_name:
+            return
+        with self._connect() as con:
+            con.execute(
+                "INSERT INTO space_catalog (space_id, space_name, updated_at) VALUES (?, ?, ?) "
+                "ON CONFLICT(space_id) DO UPDATE SET space_name=excluded.space_name, "
+                "updated_at=excluded.updated_at",
+                (space_id, space_name, _utc_now()),
+            )
+            con.commit()
+
+    def list_saved_spaces(self) -> list[tuple[str, str]]:
+        if not self.path.is_file():
+            return []
+        with self._connect() as con:
+            rows = con.execute(
+                "SELECT space_id, space_name FROM space_catalog ORDER BY updated_at"
+            ).fetchall()
+        return [(str(r[0]), str(r[1])) for r in rows]
+
+    def save_person(self, rec: PersonRecord) -> None:
+        with self._connect() as con:
+            con.execute(
+                """
+                INSERT INTO space_people (
+                  space_id, person_id, name, job_role, team, location,
+                  chat_channel, can_gather, gather_scope, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(space_id, person_id) DO UPDATE SET
+                  name=excluded.name,
+                  job_role=excluded.job_role,
+                  team=excluded.team,
+                  location=excluded.location,
+                  chat_channel=excluded.chat_channel,
+                  can_gather=excluded.can_gather,
+                  gather_scope=excluded.gather_scope,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    rec.space_id,
+                    rec.person_id,
+                    rec.name,
+                    rec.job_role,
+                    rec.team,
+                    rec.location,
+                    rec.chat_channel,
+                    1 if rec.can_gather else 0,
+                    json.dumps(list(rec.gather_scope)),
+                    _utc_now(),
+                ),
+            )
+            con.commit()
+
+    def save_source(self, rec: MappedSourceRecord) -> None:
+        with self._connect() as con:
+            con.execute(
+                """
+                INSERT INTO space_data_sources (
+                  space_id, source_id, name, kind, owner_person_id, location,
+                  tables_json, query_person_ids, origin_uri, description, in_place, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(space_id, source_id) DO UPDATE SET
+                  name=excluded.name,
+                  kind=excluded.kind,
+                  owner_person_id=excluded.owner_person_id,
+                  location=excluded.location,
+                  tables_json=excluded.tables_json,
+                  query_person_ids=excluded.query_person_ids,
+                  origin_uri=excluded.origin_uri,
+                  description=excluded.description,
+                  in_place=excluded.in_place,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    rec.space_id,
+                    rec.source_id,
+                    rec.name,
+                    rec.kind,
+                    rec.owner_person_id,
+                    rec.location,
+                    json.dumps(list(rec.tables)),
+                    json.dumps(list(rec.query_person_ids)),
+                    rec.origin_uri,
+                    rec.description,
+                    1 if rec.in_place else 0,
+                    _utc_now(),
+                ),
+            )
+            con.commit()
+
+    def save_inplace(self, cfg: InplaceSourceConfig) -> None:
+        if cfg.opener is not None and not cfg.database and not cfg.host:
+            return
+        with self._connect() as con:
+            con.execute(
+                """
+                INSERT INTO space_inplace_sources (
+                  space_id, source_id, alias, name, kind, host, port,
+                  database_name, db_user, cred_ref, tls, tables_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(space_id, source_id) DO UPDATE SET
+                  alias=excluded.alias,
+                  name=excluded.name,
+                  kind=excluded.kind,
+                  host=excluded.host,
+                  port=excluded.port,
+                  database_name=excluded.database_name,
+                  db_user=excluded.db_user,
+                  cred_ref=excluded.cred_ref,
+                  tls=excluded.tls,
+                  tables_json=excluded.tables_json,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    cfg.space_id,
+                    cfg.source_id,
+                    cfg.alias,
+                    cfg.name,
+                    cfg.kind,
+                    cfg.host,
+                    cfg.port,
+                    cfg.database,
+                    cfg.user,
+                    cfg.cred_ref,
+                    1 if cfg.tls else 0,
+                    json.dumps(list(cfg.tables)),
+                    _utc_now(),
+                ),
+            )
+            con.commit()
+
+    def save_request(self, rec: DataRequestRecord) -> None:
+        with self._connect() as con:
+            con.execute(
+                """
+                INSERT INTO space_data_requests (
+                  space_id, request_id, title, description, requested_by_person_id,
+                  target_person_id, source_id, status, due_date, requested_at,
+                  received_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(space_id, request_id) DO UPDATE SET
+                  title=excluded.title,
+                  description=excluded.description,
+                  requested_by_person_id=excluded.requested_by_person_id,
+                  target_person_id=excluded.target_person_id,
+                  source_id=excluded.source_id,
+                  status=excluded.status,
+                  due_date=excluded.due_date,
+                  requested_at=excluded.requested_at,
+                  received_at=excluded.received_at,
+                  updated_at=excluded.updated_at
+                """,
+                (
+                    rec.space_id,
+                    rec.request_id,
+                    rec.title,
+                    rec.description,
+                    rec.requested_by_person_id,
+                    rec.target_person_id,
+                    rec.source_id,
+                    rec.status,
+                    rec.due_date,
+                    rec.requested_at,
+                    rec.received_at,
+                    _utc_now(),
+                ),
+            )
+            con.commit()
+
+    def load_space(
+        self, space_id: str
+    ) -> tuple[
+        dict[str, PersonRecord],
+        dict[str, InplaceSourceConfig],
+        dict[str, MappedSourceRecord],
+        dict[str, DataRequestRecord],
+    ]:
+        if not self.path.is_file():
+            return {}, {}, {}, {}
+        people: dict[str, PersonRecord] = {}
+        inplace: dict[str, InplaceSourceConfig] = {}
+        sources: dict[str, MappedSourceRecord] = {}
+        requests: dict[str, DataRequestRecord] = {}
+        with self._connect() as con:
+            for row in con.execute(
+                "SELECT person_id, name, job_role, team, location, chat_channel, "
+                "can_gather, gather_scope FROM space_people WHERE space_id = ? ORDER BY rowid",
+                (space_id,),
+            ).fetchall():
+                rec = PersonRecord(
+                    person_id=str(row[0]),
+                    space_id=space_id,
+                    name=str(row[1]),
+                    job_role=str(row[2]),
+                    team=str(row[3]),
+                    location=str(row[4]),
+                    chat_channel=str(row[5] or ""),
+                    can_gather=bool(row[6]),
+                    gather_scope=tuple(_as_list(row[7])),
+                )
+                people[rec.person_id] = rec
+
+            for row in con.execute(
+                "SELECT source_id, alias, name, kind, host, port, database_name, "
+                "db_user, cred_ref, tls, tables_json "
+                "FROM space_inplace_sources WHERE space_id = ? ORDER BY rowid",
+                (space_id,),
+            ).fetchall():
+                try:
+                    icfg = InplaceSourceConfig(
+                        source_id=str(row[0]),
+                        space_id=space_id,
+                        alias=str(row[1]),
+                        name=str(row[2]),
+                        kind=str(row[3]),
+                        host=str(row[4] or ""),
+                        port=int(row[5] or 0),
+                        database=str(row[6] or ""),
+                        user=str(row[7] or ""),
+                        cred_ref=str(row[8] or ""),
+                        tls=bool(row[9]),
+                        tables=tuple(_as_list(row[10])),
+                    )
+                    inplace[icfg.source_id] = icfg
+                except ValueError:
+                    continue
+
+            for row in con.execute(
+                "SELECT source_id, name, kind, owner_person_id, location, tables_json, "
+                "query_person_ids, origin_uri, description, in_place "
+                "FROM space_data_sources WHERE space_id = ? ORDER BY rowid",
+                (space_id,),
+            ).fetchall():
+                srec = MappedSourceRecord(
+                    source_id=str(row[0]),
+                    space_id=space_id,
+                    name=str(row[1]),
+                    kind=str(row[2]),
+                    owner_person_id=str(row[3]),
+                    location=str(row[4]),
+                    tables=tuple(_as_list(row[5])),
+                    query_person_ids=tuple(_as_list(row[6]) or ["*"]),
+                    origin_uri=str(row[7] or ""),
+                    description=str(row[8] or ""),
+                    in_place=bool(row[9]),
+                )
+                sources[srec.source_id] = srec
+
+            for row in con.execute(
+                "SELECT request_id, title, description, requested_by_person_id, "
+                "target_person_id, source_id, status, due_date, requested_at, received_at "
+                "FROM space_data_requests WHERE space_id = ? ORDER BY rowid",
+                (space_id,),
+            ).fetchall():
+                status_val = str(row[6] or "requested")
+                rstatus: RequestStatus = (
+                    status_val  # type: ignore[assignment]
+                    if status_val in {"requested", "received", "overdue"}
+                    else "requested"
+                )
+                rrec = DataRequestRecord(
+                    request_id=str(row[0]),
+                    space_id=space_id,
+                    title=str(row[1]),
+                    description=str(row[2] or ""),
+                    requested_by_person_id=str(row[3]),
+                    target_person_id=str(row[4]),
+                    source_id=str(row[5]) if row[5] else None,
+                    status=rstatus,
+                    due_date=str(row[7]) if row[7] else None,
+                    requested_at=str(row[8]),
+                    received_at=str(row[9]) if row[9] else None,
+                )
+                requests[rrec.request_id] = rrec
+        return people, inplace, sources, requests
+
+
+class _PostgresMapBackend:
+    """PostgreSQL durable backend over ``dms.space_*`` (Alembic ``0017_space_people_map``)."""
+
+    def __init__(self, database_url: str, tenant_id: str) -> None:
+        self.database_url = database_url
+        self.tenant_id = str(tenant_id)
+        self.key = f"pg:{database_url}:{self.tenant_id}"
+
+    def _conn(self) -> psycopg.Connection:
+        return psycopg.connect(self.database_url, connect_timeout=5)
+
+    def note_space(self, space_id: str, space_name: str) -> None:
+        _ = space_id, space_name
+
+    def list_saved_spaces(self) -> list[tuple[str, str]]:
+        return []
+
+    def save_person(self, rec: PersonRecord) -> None:
+        with self._conn() as conn:
+            set_tenant_context(conn, self.tenant_id, role="steward")
+            conn.execute(
+                """
+                INSERT INTO dms.space_people (
+                  tenant_id, space_id, person_id, name, job_role, team, location,
+                  chat_channel, can_gather, gather_scope, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, now())
+                ON CONFLICT (tenant_id, space_id, person_id) DO UPDATE SET
+                  name=EXCLUDED.name,
+                  job_role=EXCLUDED.job_role,
+                  team=EXCLUDED.team,
+                  location=EXCLUDED.location,
+                  chat_channel=EXCLUDED.chat_channel,
+                  can_gather=EXCLUDED.can_gather,
+                  gather_scope=EXCLUDED.gather_scope,
+                  updated_at=now()
+                """,
+                (
+                    self.tenant_id,
+                    rec.space_id,
+                    rec.person_id,
+                    rec.name,
+                    rec.job_role,
+                    rec.team,
+                    rec.location,
+                    rec.chat_channel,
+                    rec.can_gather,
+                    json.dumps(list(rec.gather_scope)),
+                ),
+            )
+
+    def save_source(self, rec: MappedSourceRecord) -> None:
+        with self._conn() as conn:
+            set_tenant_context(conn, self.tenant_id, role="steward")
+            conn.execute(
+                """
+                INSERT INTO dms.space_data_sources (
+                  tenant_id, space_id, source_id, name, kind, owner_person_id, location,
+                  tables_json, query_person_ids, origin_uri, description, in_place, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb, %s, %s, %s, now())
+                ON CONFLICT (tenant_id, space_id, source_id) DO UPDATE SET
+                  name=EXCLUDED.name,
+                  kind=EXCLUDED.kind,
+                  owner_person_id=EXCLUDED.owner_person_id,
+                  location=EXCLUDED.location,
+                  tables_json=EXCLUDED.tables_json,
+                  query_person_ids=EXCLUDED.query_person_ids,
+                  origin_uri=EXCLUDED.origin_uri,
+                  description=EXCLUDED.description,
+                  in_place=EXCLUDED.in_place,
+                  updated_at=now()
+                """,
+                (
+                    self.tenant_id,
+                    rec.space_id,
+                    rec.source_id,
+                    rec.name,
+                    rec.kind,
+                    rec.owner_person_id,
+                    rec.location,
+                    json.dumps(list(rec.tables)),
+                    json.dumps(list(rec.query_person_ids)),
+                    rec.origin_uri,
+                    rec.description,
+                    rec.in_place,
+                ),
+            )
+
+    def save_inplace(self, cfg: InplaceSourceConfig) -> None:
+        if cfg.opener is not None and not cfg.database and not cfg.host:
+            return
+        safe_host = cfg.host if ("@" not in cfg.host and "://" not in cfg.host) else ""
+        with self._conn() as conn:
+            set_tenant_context(conn, self.tenant_id, role="steward")
+            conn.execute(
+                """
+                INSERT INTO dms.space_inplace_sources (
+                  tenant_id, space_id, source_id, alias, name, kind, host, port,
+                  database_name, db_user, cred_ref, tls, tables_json, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, now())
+                ON CONFLICT (tenant_id, space_id, source_id) DO UPDATE SET
+                  alias=EXCLUDED.alias,
+                  name=EXCLUDED.name,
+                  kind=EXCLUDED.kind,
+                  host=EXCLUDED.host,
+                  port=EXCLUDED.port,
+                  database_name=EXCLUDED.database_name,
+                  db_user=EXCLUDED.db_user,
+                  cred_ref=EXCLUDED.cred_ref,
+                  tls=EXCLUDED.tls,
+                  tables_json=EXCLUDED.tables_json,
+                  updated_at=now()
+                """,
+                (
+                    self.tenant_id,
+                    cfg.space_id,
+                    cfg.source_id,
+                    cfg.alias,
+                    cfg.name,
+                    cfg.kind,
+                    safe_host,
+                    cfg.port,
+                    cfg.database,
+                    cfg.user,
+                    cfg.cred_ref,
+                    cfg.tls,
+                    json.dumps(list(cfg.tables)),
+                ),
+            )
+
+    def save_request(self, rec: DataRequestRecord) -> None:
+        with self._conn() as conn:
+            set_tenant_context(conn, self.tenant_id, role="steward")
+            conn.execute(
+                """
+                INSERT INTO dms.space_data_requests (
+                  tenant_id, space_id, request_id, title, description,
+                  requested_by_person_id, target_person_id, source_id,
+                  status, due_date, requested_at, received_at, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, now())
+                ON CONFLICT (tenant_id, space_id, request_id) DO UPDATE SET
+                  title=EXCLUDED.title,
+                  description=EXCLUDED.description,
+                  requested_by_person_id=EXCLUDED.requested_by_person_id,
+                  target_person_id=EXCLUDED.target_person_id,
+                  source_id=EXCLUDED.source_id,
+                  status=EXCLUDED.status,
+                  due_date=EXCLUDED.due_date,
+                  requested_at=EXCLUDED.requested_at,
+                  received_at=EXCLUDED.received_at,
+                  updated_at=now()
+                """,
+                (
+                    self.tenant_id,
+                    rec.space_id,
+                    rec.request_id,
+                    rec.title,
+                    rec.description,
+                    rec.requested_by_person_id,
+                    rec.target_person_id,
+                    rec.source_id,
+                    rec.status,
+                    rec.due_date,
+                    rec.requested_at,
+                    rec.received_at,
+                ),
+            )
+
+    def load_space(
+        self, space_id: str
+    ) -> tuple[
+        dict[str, PersonRecord],
+        dict[str, InplaceSourceConfig],
+        dict[str, MappedSourceRecord],
+        dict[str, DataRequestRecord],
+    ]:
+        people: dict[str, PersonRecord] = {}
+        inplace: dict[str, InplaceSourceConfig] = {}
+        sources: dict[str, MappedSourceRecord] = {}
+        requests: dict[str, DataRequestRecord] = {}
+        with self._conn() as conn:
+            set_tenant_context(conn, self.tenant_id, role="steward")
+            for row in conn.execute(
+                "SELECT person_id, name, job_role, team, location, chat_channel, "
+                "can_gather, gather_scope FROM dms.space_people "
+                "WHERE tenant_id = %s AND space_id = %s ORDER BY updated_at",
+                (self.tenant_id, space_id),
+            ).fetchall():
+                rec = PersonRecord(
+                    person_id=str(row[0]),
+                    space_id=space_id,
+                    name=str(row[1]),
+                    job_role=str(row[2]),
+                    team=str(row[3]),
+                    location=str(row[4]),
+                    chat_channel=str(row[5] or ""),
+                    can_gather=bool(row[6]),
+                    gather_scope=tuple(_as_list(row[7])),
+                )
+                people[rec.person_id] = rec
+
+            for row in conn.execute(
+                "SELECT source_id, alias, name, kind, host, port, database_name, "
+                "db_user, cred_ref, tls, tables_json FROM dms.space_inplace_sources "
+                "WHERE tenant_id = %s AND space_id = %s ORDER BY updated_at",
+                (self.tenant_id, space_id),
+            ).fetchall():
+                try:
+                    icfg = InplaceSourceConfig(
+                        source_id=str(row[0]),
+                        space_id=space_id,
+                        alias=str(row[1]),
+                        name=str(row[2]),
+                        kind=str(row[3]),
+                        host=str(row[4] or ""),
+                        port=int(row[5] or 0),
+                        database=str(row[6] or ""),
+                        user=str(row[7] or ""),
+                        cred_ref=str(row[8] or ""),
+                        tls=bool(row[9]),
+                        tables=tuple(_as_list(row[10])),
+                    )
+                    inplace[icfg.source_id] = icfg
+                except ValueError:
+                    continue
+
+            for row in conn.execute(
+                "SELECT source_id, name, kind, owner_person_id, location, tables_json, "
+                "query_person_ids, origin_uri, description, in_place "
+                "FROM dms.space_data_sources "
+                "WHERE tenant_id = %s AND space_id = %s ORDER BY updated_at",
+                (self.tenant_id, space_id),
+            ).fetchall():
+                srec = MappedSourceRecord(
+                    source_id=str(row[0]),
+                    space_id=space_id,
+                    name=str(row[1]),
+                    kind=str(row[2]),
+                    owner_person_id=str(row[3]),
+                    location=str(row[4]),
+                    tables=tuple(_as_list(row[5])),
+                    query_person_ids=tuple(_as_list(row[6]) or ["*"]),
+                    origin_uri=str(row[7] or ""),
+                    description=str(row[8] or ""),
+                    in_place=bool(row[9]),
+                )
+                sources[srec.source_id] = srec
+
+            for row in conn.execute(
+                "SELECT request_id, title, description, requested_by_person_id, "
+                "target_person_id, source_id, status, due_date, requested_at, received_at "
+                "FROM dms.space_data_requests "
+                "WHERE tenant_id = %s AND space_id = %s ORDER BY updated_at",
+                (self.tenant_id, space_id),
+            ).fetchall():
+                status_val = str(row[6] or "requested")
+                rstatus: RequestStatus = (
+                    status_val  # type: ignore[assignment]
+                    if status_val in {"requested", "received", "overdue"}
+                    else "requested"
+                )
+                rrec = DataRequestRecord(
+                    request_id=str(row[0]),
+                    space_id=space_id,
+                    title=str(row[1]),
+                    description=str(row[2] or ""),
+                    requested_by_person_id=str(row[3]),
+                    target_person_id=str(row[4]),
+                    source_id=str(row[5]) if row[5] else None,
+                    status=rstatus,
+                    due_date=str(row[7]) if row[7] else None,
+                    requested_at=str(row[8]),
+                    received_at=str(row[9]) if row[9] else None,
+                )
+                requests[rrec.request_id] = rrec
+        return people, inplace, sources, requests
+
+
 class SpaceDataMapStore:
-    """Thread-safe per-Space store for people, source ownership/permissions, and data requests."""
+    """Thread-safe per-Space store backed by Postgres or a warehouse-paired SQLite DB."""
 
     def __init__(self) -> None:
         self._lock = RLock()
@@ -311,19 +1019,106 @@ class SpaceDataMapStore:
         self._inplace: dict[str, dict[str, InplaceSourceConfig]] = {}
         self._sources: dict[str, dict[str, MappedSourceRecord]] = {}
         self._requests: dict[str, dict[str, DataRequestRecord]] = {}
+        self._loaded_spaces: set[str] = set()
+        self._pg_backend: _PostgresMapBackend | None = None
+        self._sqlite_cache: tuple[Path, _SqliteMapBackend] | None = None
+        self._last_backend_key: str = ""
+
+    def bind_postgres(self, database_url: str, tenant_id: str) -> None:
+        with self._lock:
+            self._pg_backend = _PostgresMapBackend(database_url, tenant_id)
+            self._clear_ram_unlocked()
+
+    def _clear_ram_unlocked(self) -> None:
+        self._people.clear()
+        self._inplace.clear()
+        self._sources.clear()
+        self._requests.clear()
+        self._loaded_spaces.clear()
+
+    def clear_memory_cache(self) -> None:
+        """Drop all in-memory state while keeping the durable backend intact (restart check)."""
+        with self._lock:
+            self._clear_ram_unlocked()
 
     def reset(self) -> None:
         with self._lock:
-            self._people.clear()
-            self._inplace.clear()
-            self._sources.clear()
-            self._requests.clear()
+            self._pg_backend = None
+            self._sqlite_cache = None
+            self._last_backend_key = ""
+            self._clear_ram_unlocked()
+
+    def _backend_unlocked(self) -> _PostgresMapBackend | _SqliteMapBackend | None:
+        if self._pg_backend is not None:
+            if self._last_backend_key != self._pg_backend.key:
+                self._clear_ram_unlocked()
+                self._last_backend_key = self._pg_backend.key
+            return self._pg_backend
+        sqlite_path = _default_sqlite_path()
+        if sqlite_path is None:
+            if self._last_backend_key != "mem":
+                self._clear_ram_unlocked()
+                self._last_backend_key = "mem"
+            return None
+        if self._sqlite_cache is None or self._sqlite_cache[0] != sqlite_path:
+            self._sqlite_cache = (sqlite_path, _SqliteMapBackend(sqlite_path))
+        backend = self._sqlite_cache[1]
+        if self._last_backend_key != backend.key:
+            self._clear_ram_unlocked()
+            self._last_backend_key = backend.key
+        return backend
+
+    def _ensure_loaded_unlocked(self, space_id: str) -> None:
+        backend = self._backend_unlocked()
+        if space_id in self._loaded_spaces:
+            return
+        self._loaded_spaces.add(space_id)
+        if backend is None:
+            return
+        try:
+            people, inplace, sources, requests = backend.load_space(space_id)
+        except Exception:
+            return
+        if people:
+            self._people.setdefault(space_id, {}).update(people)
+        if inplace:
+            existing_ip = self._inplace.setdefault(space_id, {})
+            for sid_key, cfg in inplace.items():
+                existing_ip.setdefault(sid_key, cfg)
+        if sources:
+            self._sources.setdefault(space_id, {}).update(sources)
+        if requests:
+            self._requests.setdefault(space_id, {}).update(requests)
+
+    def note_space_name(self, space_id: str, space_name: str) -> None:
+        sid = _norm_id(space_id)
+        name = str(space_name or "").strip()
+        if not sid or not name:
+            return
+        with self._lock:
+            backend = self._backend_unlocked()
+            if backend is not None:
+                try:
+                    backend.note_space(sid, name)
+                except Exception:
+                    return
+
+    def saved_spaces(self) -> list[tuple[str, str]]:
+        with self._lock:
+            backend = self._backend_unlocked()
+            if backend is None:
+                return []
+            try:
+                return backend.list_saved_spaces()
+            except Exception:
+                return []
 
     def has_space_ops(self, space_id: str | None) -> bool:
         sid = _norm_id(space_id)
         if not sid:
             return False
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             return bool(
                 self._people.get(sid)
                 or self._inplace.get(sid)
@@ -361,7 +1156,11 @@ class SpaceDataMapStore:
             gather_scope=scope_items,
         )
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             self._people.setdefault(sid, {})[pid] = rec
+            backend = self._backend_unlocked()
+            if backend is not None:
+                backend.save_person(rec)
         return rec
 
     def get_person(self, space_id: str, person_id: str | None) -> PersonRecord | None:
@@ -370,6 +1169,7 @@ class SpaceDataMapStore:
         if not sid or not wanted:
             return None
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             bucket = self._people.get(sid, {})
             for pid, rec in bucket.items():
                 if pid.casefold() == wanted:
@@ -379,6 +1179,7 @@ class SpaceDataMapStore:
     def list_people(self, space_id: str) -> list[PersonRecord]:
         sid = _norm_id(space_id)
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             return list(self._people.get(sid, {}).values())
 
     def register_inplace_source(
@@ -394,11 +1195,15 @@ class SpaceDataMapStore:
         sid = _clean_id(cfg.space_id, "space_id")
         src_id = _clean_id(cfg.source_id, "source_id")
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             bucket = self._inplace.setdefault(sid, {})
             for existing_id, existing in bucket.items():
                 if existing_id != src_id and existing.alias.casefold() == cfg.alias.casefold():
                     raise ValueError("alias_already_registered")
             bucket[src_id] = cfg
+            backend = self._backend_unlocked()
+            if backend is not None:
+                backend.save_inplace(cfg)
             if owner_person_id:
                 owner = self.get_person(sid, owner_person_id)
                 loc = str(location or (owner.location if owner else "") or "Headquarters").strip()
@@ -422,6 +1227,7 @@ class SpaceDataMapStore:
     def list_inplace_sources(self, space_id: str) -> list[InplaceSourceConfig]:
         sid = _norm_id(space_id)
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             return list(self._inplace.get(sid, {}).values())
 
     def get_inplace_source(self, space_id: str, id_or_alias: str) -> InplaceSourceConfig | None:
@@ -430,6 +1236,7 @@ class SpaceDataMapStore:
         if not sid or not needle:
             return None
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             for cfg in self._inplace.get(sid, {}).values():
                 if cfg.source_id.casefold() == needle or cfg.alias.casefold() == needle:
                     return cfg
@@ -455,6 +1262,7 @@ class SpaceDataMapStore:
         src_id = _clean_id(source_id, "source_id")
         owner_id = _clean_id(owner_person_id, "owner_person_id")
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             owner = self.get_person(sid, owner_id)
             resolved_loc = _clean_text(
                 location or (owner.location if owner else "Unspecified"),
@@ -489,12 +1297,16 @@ class SpaceDataMapStore:
                 in_place=bool(in_place or src_id in self._inplace.get(sid, {})),
             )
             self._sources.setdefault(sid, {})[src_id] = rec
+            backend = self._backend_unlocked()
+            if backend is not None:
+                backend.save_source(rec)
         return rec
 
     def get_mapped_source(self, space_id: str, source_id: str) -> MappedSourceRecord | None:
         sid = _norm_id(space_id)
         needle = _norm_id(source_id).casefold()
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             for sid_key, rec in self._sources.get(sid, {}).items():
                 if sid_key.casefold() == needle:
                     return rec
@@ -503,18 +1315,20 @@ class SpaceDataMapStore:
     def list_mapped_sources(self, space_id: str) -> list[MappedSourceRecord]:
         sid = _norm_id(space_id)
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             return list(self._sources.get(sid, {}).values())
 
     def update_source_tables(self, space_id: str, source_id: str, tables: Sequence[str]) -> None:
         """Sync introspected table names onto a mapped source if present."""
         sid = _norm_id(space_id)
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             rec = self._sources.get(sid, {}).get(source_id)
             if rec is None:
                 return
             merged = _clean_tables([*rec.tables, *tables])
             if merged != rec.tables:
-                self._sources[sid][source_id] = MappedSourceRecord(
+                updated = MappedSourceRecord(
                     source_id=rec.source_id,
                     space_id=rec.space_id,
                     name=rec.name,
@@ -527,6 +1341,10 @@ class SpaceDataMapStore:
                     description=rec.description,
                     in_place=rec.in_place,
                 )
+                self._sources[sid][source_id] = updated
+                backend = self._backend_unlocked()
+                if backend is not None:
+                    backend.save_source(updated)
 
     def can_person_query_source(
         self,
@@ -537,7 +1355,6 @@ class SpaceDataMapStore:
         """True when ``person_id`` may retrieve/query ``source_id`` in ``space_id``."""
         rec = self.get_mapped_source(space_id, source_id)
         if rec is None:
-            # Unmapped legacy or unowned source defaults to Space grant check.
             return True
         allowed = {item.casefold() for item in rec.query_person_ids}
         if "*" in allowed:
@@ -595,6 +1412,7 @@ class SpaceDataMapStore:
         if status not in {"requested", "received", "overdue"}:
             raise ValueError("invalid_request_status")
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             if self.get_person(sid, target_id) is None:
                 raise KeyError("target_person_not_found")
             if enforce_gather and not self.can_person_gather(sid, requester_id, target_id):
@@ -614,6 +1432,9 @@ class SpaceDataMapStore:
                 received_at=received_at or (_utc_now() if status == "received" else None),
             )
             self._requests.setdefault(sid, {})[req_id] = rec
+            backend = self._backend_unlocked()
+            if backend is not None:
+                backend.save_request(rec)
         return rec
 
     def update_data_request(
@@ -628,6 +1449,7 @@ class SpaceDataMapStore:
         sid = _clean_id(space_id, "space_id")
         req_id = _clean_id(request_id, "request_id")
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             bucket = self._requests.get(sid, {})
             existing = bucket.get(req_id)
             if existing is None:
@@ -655,6 +1477,9 @@ class SpaceDataMapStore:
                 received_at=next_received,
             )
             bucket[req_id] = updated
+            backend = self._backend_unlocked()
+            if backend is not None:
+                backend.save_request(updated)
         return updated
 
     def allowed_and_denied_tables(
@@ -669,6 +1494,7 @@ class SpaceDataMapStore:
         allowed_bare: set[str] = set()
         denied_bare_candidates: dict[str, dict[str, Any]] = {}
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             for src in self._sources.get(sid, {}).values():
                 ok = self.can_person_query_source(sid, src.source_id, caller_person_id)
                 owner = self.get_person(sid, src.owner_person_id)
@@ -705,6 +1531,7 @@ class SpaceDataMapStore:
         if not sid or not low:
             return None
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             for src in self._sources.get(sid, {}).values():
                 tables_low = {t.casefold() for t in src.tables}
                 tables_bare = {t.casefold().split(".")[-1] for t in src.tables}
@@ -736,6 +1563,7 @@ class SpaceDataMapStore:
         sid = _norm_id(space_id)
         ref_date = _clean_date(as_of_date) or _today_iso()
         with self._lock:
+            self._ensure_loaded_unlocked(sid)
             people = list(self._people.get(sid, {}).values())
             sources = list(self._sources.get(sid, {}).values())
             inplace = list(self._inplace.get(sid, {}).values())
@@ -817,12 +1645,11 @@ class SpaceDataMapStore:
                         days_overdue = max(0, delta.days)
                     except ValueError:
                         days_overdue = 0
+                req_by_name = requester.name if requester else req.requested_by_person_id
                 enriched = {
                     **raw_dict,
                     "days_overdue": days_overdue,
-                    "requested_by_name": requester.name
-                    if requester
-                    else req.requested_by_person_id,
+                    "requested_by_name": req_by_name,
                     "requested_by_role": requester.job_role if requester else "",
                     "responsible_name": responsible.name if responsible else req.target_person_id,
                     "responsible_role": responsible.job_role if responsible else "",
@@ -958,6 +1785,10 @@ def reset_caller(token: Token[str | None]) -> None:
 
 def current_caller() -> str | None:
     return _CALLER.get()
+
+
+def bind_people_map_postgres(database_url: str, tenant_id: str) -> None:
+    _STORE.bind_postgres(database_url, tenant_id)
 
 
 def space_map_store() -> SpaceDataMapStore:
