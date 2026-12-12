@@ -395,6 +395,20 @@ def test_dockerfile_matches_runner() -> None:
     assert 'user: "65534:65534"' in compose
 
 
+def test_container_outputs_are_copied_not_moved(reg, tmp_path):  # type: ignore[no-untyped-def]
+    # Container outputs are owned by uid 65534; the registry keeps its own copy.
+    out = tmp_path / "out"
+    out.mkdir()
+    pq.write_table(pa.table({"a": [1, 2]}), out / "t.parquet")
+    res = py_sandbox._register_outputs(out, reg, "sbx_x", "code", {}, {"backend": "docker"})
+    assert res["ok"], res
+    (rec,) = res["outputs"]
+    assert rec["row_count"] == 2
+    assert (out / "t.parquet").exists()
+    stored = reg.get(rec["result_id"])
+    assert stored is not None and Path(stored.path).stat().st_uid == os.getuid()
+
+
 def test_seccomp_program_builds_for_both_arches() -> None:
     for machine in ("x86_64", "aarch64"):
         prog = seccomp_program(machine)

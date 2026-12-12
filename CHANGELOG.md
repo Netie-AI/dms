@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - DMS-PYSBX-01: Python analysis sandbox and run_python tool (flag off)
+
+- **Why.** No analysis sandbox existed. Forecasting and ML (DMS-FCAST-01) need model-written Python over full query results, with limits, and outputs that become citable results.
+- **What.** `dms_executor.py_sandbox` runs code in a container (`deploy/sandbox`: network none, uid 65534, read-only root, cap-drop ALL, memory = memory-swap, read-only input mounts) or a local subprocess with the same bootstrap (`py_sandbox_boot`: seccomp with no sockets, exec, fork or chmod; Landlock where offered; DuckDB memory, threads, spill and external-access lock). Wall-clock and resident-memory caps; inputs fingerprinted after the run. `dms_executor.result_registry` registers every OUT file as a result (row count, columns, sha256). `dms_executor.agent_tools` serves `run_python` (strict schema) behind `DMS_PY_SANDBOX=1`. No runtime fails closed.
+- **Tests.** `tests/test_py_sandbox.py`: 18 passed locally. `scripts/pysbx_measure.py`: a 2,001,391,859-byte Parquet (63,000,000 rows) aggregated under a 4 GiB cap, DuckDB peak RSS 1,194,586,112 bytes, Polars 1,948,680,192 bytes, every figure equal to host truth.
+
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
 - **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).

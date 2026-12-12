@@ -270,6 +270,8 @@ def _path(raw: object) -> str | None:
 
 def _under(path: str, roots: tuple[str, ...]) -> bool:
     real = os.path.realpath(path)
+    if real == os.devnull:
+        return True
     return any(real == r or real.startswith(r + os.sep) for r in roots)
 
 

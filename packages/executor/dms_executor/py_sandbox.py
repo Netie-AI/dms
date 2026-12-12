@@ -46,10 +46,15 @@ from typing import Any
 
 from dms_executor.result_registry import KINDS, ResultRecord, ResultRegistry
 
+#: Default off: only the digit 1 lists ``run_python`` (agent_tools).
 FLAG_ENV = "DMS_PY_SANDBOX"
+#: Swap: ``docker`` (Docker or Podman) or ``local`` (dev and test hosts).
 BACKEND_ENV = "DMS_PY_SANDBOX_BACKEND"
+#: Swap: another image with the same bootstrap path and libraries.
 IMAGE_ENV = "DMS_PY_SANDBOX_IMAGE"
+#: Local backend interpreter. Swap: any venv from deploy/sandbox/requirements.txt.
 PYTHON_ENV = "DMS_PY_SANDBOX_PYTHON"
+#: Per-run work dirs (spill lives here). Swap: a larger or faster disk.
 WORK_ENV = "DMS_PY_SANDBOX_DIR"
 DEFAULT_IMAGE = "netie/dms-pysbx:0.1.0"
 BOOT = Path(__file__).with_name("py_sandbox_boot.py")
@@ -479,7 +484,7 @@ def run_analysis(
             )
         if status.get("code") == "guard_failed" or ran["exit"] == 70:
             return _error(
-                "guard_failed", "the sandbox guards did not install; nothing ran", **base_result
+                "guard_failed", "the sandbox guards did not take effect; nothing ran", **base_result
             )
         if ran["exit"] != 0 or not status.get("ok"):
             return _error(
@@ -545,7 +550,10 @@ def _register_outputs(
     try:
         for path in files:
             name = path.relative_to(out).with_suffix("").as_posix()
-            records.append(registry.register_file(path, name=name, source=source, move=True))
+            # A container output is owned by uid 65534: copy it so the
+            # registry owns (and can lock) its file. A local output is ours.
+            move = base.get("backend") == "local"
+            records.append(registry.register_file(path, name=name, source=source, move=move))
     except ValueError as exc:
         for record in records:
             registry.discard(record.result_id)
