@@ -85,7 +85,7 @@ def _use(name: str, args: dict[str, Any], tool_id: str = "t") -> dict[str, Any]:
     }
 
 
-def _answer(text: str) -> dict[str, Any]:
+def _answer(text: str, figures: tuple[float, ...] = ()) -> dict[str, Any]:
     return _use(
         "return_answer",
         {
@@ -93,9 +93,15 @@ def _answer(text: str) -> dict[str, Any]:
             "explanation": "none",
             "chart_hint": "none",
             "caveats": "none",
+            "figures": list(figures),
         },
         "ans",
     )
+
+
+def _quantities(values: list[float]) -> dict[str, Any]:
+    """The reply to the plain path's list_quantities check (#919)."""
+    return _use("list_quantities", {"quantities": values}, "chk")
 
 
 def _tokens(messages: list[dict[str, Any]]) -> list[str]:
@@ -137,7 +143,7 @@ def test_flag_is_exact_digit_and_honours_bools() -> None:
 
 
 def test_prompt_pack_is_versioned_and_has_no_eval_example() -> None:
-    assert prompt_version() == "1"
+    assert prompt_version() == "2"
     text = system_prompt()
     assert "return_answer" in text
     assert "DMSMASK_" in text
@@ -188,6 +194,8 @@ def test_tools_schema_cache_ontology_and_composition(
     monkeypatch.setattr("dms_executor.verified_queries.retrieve_verified_examples", _pack)
 
     def _explore(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if script.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([2, 5])
         if not any(call["tools"] == ["return_answer"] for call in script.calls):
             n = len(script.calls)
             if n == 1:
@@ -198,7 +206,7 @@ def test_tools_schema_cache_ontology_and_composition(
                 return _use("sample_rows", {"table": "people"}, "3")
             return _use("run_sql", {"sql": "select email, full_name, qty from people"}, "4")
         tokens = _tokens(messages)
-        return _answer(" ".join(tokens) + " qty 2 and 5")
+        return _answer(" ".join(tokens) + " qty 2 and 5", (2, 5))
 
     script = Script([_explore])
     onto = [
@@ -267,9 +275,11 @@ def test_caller_without_unmask_keeps_the_mask(tmp_path: Path) -> None:
     _db(db)
 
     def _step(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if script.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([2, 5])
         if not any(call["tools"] == ["return_answer"] for call in script.calls):
             return _use("run_sql", {"sql": "select email, full_name, qty from people"}, "1")
-        return _answer(" ".join(_tokens(messages)) + " qty 2 and 5")
+        return _answer(" ".join(_tokens(messages)) + " qty 2 and 5", (2, 5))
 
     script = Script([_step])
     result = run_plain(
@@ -357,7 +367,9 @@ def test_number_not_in_rows_is_not_served(tmp_path: Path) -> None:
     )
     assert result["abstained"] is True
     assert "999" not in str(result["text"])
-    assert result["rows"]
+    # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows (E13).
+    assert result["rows"] == []
+    assert_envelope_valid(result["envelope"])
     assert "DMSMASK_" not in str(result["text"])
     assert result["provenance"] == "ai"
 
@@ -368,17 +380,18 @@ def test_empty_result_retries_once_and_identical_sql_stops(tmp_path: Path) -> No
     seen: list[str] = []
 
     def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if retry.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([2, 5])
         if not seen:
             seen.append("empty")
             return _use("run_sql", {"sql": "select qty from people where qty = 99"}, "1")
         if seen == ["empty"]:
             seen.append("rows")
             return _use("run_sql", {"sql": "select qty from people"}, "2")
-        return _answer("qty 2 and 5")
+        return _answer("qty 2 and 5", (2, 5))
 
-    result = run_plain(
-        "qty", warehouse=db, grantable={"people"}, dialect="sqlite", chat=Script([_step])
-    )
+    retry = Script([_step])
+    result = run_plain("qty", warehouse=db, grantable={"people"}, dialect="sqlite", chat=retry)
     assert result["abstained"] is False
     assert result["envelope"]["plain_executes"] == 2
     assert {row["qty"] for row in result["rows"]} == {2, 5}
