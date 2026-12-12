@@ -547,8 +547,7 @@ def _build_map(
                 "fks": [{"column": c, "ref": r, "ref_column": rc} for c, r, rc in fks],
             }
     finally:
-        if db.dialect == "sqlite":
-            db.close()
+        db.close()
     onto = _ontology_text(space_id, list(tables), ontology_items)
     version = prompt_version()
     schema_body = "\n".join(sorted(names)) if agent else "\n\n".join(blocks)
@@ -838,8 +837,7 @@ def _sample_values(
     try:
         raw_vals = db.samples(info["name"], match, SAMPLE_VALUES)
     finally:
-        if db.dialect == "sqlite":
-            db.close()
+        db.close()
     values = [_mask_cell(state.mapped["masker"], info["name"], match, raw) for raw in raw_vals]
     return (
         json.dumps(
@@ -1212,13 +1210,11 @@ def _measure_catalog_join(sql: str, onto: Any, mapped: Mapping[str, Any]) -> str
     path = mapped["path"]
     if dialect != "sqlite":
         return check_sql_against_space(sql, onto, path, [])
-    db = Db(path, dialect)
-    try:
-        violations = onto.verify(_SqliteDescribe(db.con))
-    except Exception:  # noqa: BLE001 - an unfinished check proves no link
-        return "unverified_join:check_unavailable"
-    finally:
-        db.close()
+    with Db(path, dialect) as db:
+        try:
+            violations = onto.verify(_SqliteDescribe(db.con))
+        except Exception:  # noqa: BLE001 - an unfinished check proves no link
+            return "unverified_join:check_unavailable"
     return unverified_join_reason(sql, onto, violations, columns_of=_columns_of(mapped))
 
 
@@ -1275,8 +1271,7 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
         return None, f"{type(exc).__name__}: {str(exc)[:400]}"
     finally:
         timer.cancel()
-        if db.dialect == "sqlite":
-            db.close()
+        db.close()
     truncated = len(raw) > ROW_LIMIT
     rows = [dict(zip(cols, row, strict=False)) for row in raw[:ROW_LIMIT]]
     return {"columns": cols, "rows": rows, "truncated": truncated}, None

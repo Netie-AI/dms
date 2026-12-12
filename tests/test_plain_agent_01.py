@@ -11,8 +11,11 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+import duckdb
 import pytest
+from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.envelope import assert_envelope_valid
+from dms_executor.lake_registry import ServingLeaseCap, lease_refs, serving_read_holds
 from dms_executor.plain_path import (
     AGENT_FLAG,
     AGENT_TOOLS,
@@ -20,6 +23,10 @@ from dms_executor.plain_path import (
     FLAG,
     LEGACY_TOOLS,
     MAX_TOOL_TURNS,
+    _build_map,
+    _execute,
+    _Loop,
+    _sample_values,
     agent_enabled,
     agent_system_prompt,
     fixed_prompt_tokens,
@@ -365,3 +372,106 @@ def test_agent_timeout_only_ov_chat_retries_without_deadline(
     assert seen[0] == FIRST_CALL_S
     assert {row["qty"] for row in env["rows"]} == {2, 5}
     assert_envelope_valid(env)
+
+
+def _duck(path: Path) -> None:
+    con = duckdb.connect(str(path))
+    con.execute("create table people (qty integer)")
+    con.execute("insert into people values (2), (5)")
+    con.close()
+
+
+def _assert_idle(path: Path) -> None:
+    refs, holds = lease_refs(path), serving_read_holds(path)
+    assert refs == 0, refs
+    assert holds == 0, holds
+
+
+def test_agent_sample_values_releases_duckdb_lease(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(FLAG, "1")
+    monkeypatch.setenv(AGENT_FLAG, "1")
+    monkeypatch.setenv("DMS_LAKE_SERVING_LEASE_WAIT_S", "0.05")
+    reset_cache()
+    path = tmp_path / "lake.duckdb"
+    _duck(path)
+    mapped = _build_map(
+        path, {"people"}, dialect=SERVING_DIALECT, space_id=None, ontology_items=[]
+    )
+    _assert_idle(path)
+    state = _Loop(
+        question="qty",
+        mapped=mapped,
+        grants={"people"},
+        messages=[],
+        space_id=None,
+        unmask_columns=set(),
+    )
+    payload, failed, _ask_back, _cost = _sample_values(state, "people", "qty")
+    assert failed is False
+    assert "2" in payload and "5" in payload
+    _assert_idle(path)
+    rows, err = _execute(path, SERVING_DIALECT, "select qty from people")
+    assert err is None and rows is not None
+    _assert_idle(path)
+
+    from dms_executor.ai_floor_direct import Db
+
+    orig = Db.samples
+
+    def _boom(*_a: Any, **_k: Any) -> list[str]:
+        raise RuntimeError("sample failed")
+
+    Db.samples = _boom  # type: ignore[method-assign]
+    try:
+        with pytest.raises(RuntimeError, match="sample failed"):
+            _sample_values(state, "people", "qty")
+    finally:
+        Db.samples = orig  # type: ignore[method-assign]
+    _assert_idle(path)
+
+
+def test_agent_forty_idle_sample_values_do_not_hit_lease_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(FLAG, "1")
+    monkeypatch.setenv(AGENT_FLAG, "1")
+    monkeypatch.setenv("DMS_LAKE_SERVING_LEASE_WAIT_S", "0.05")
+    reset_cache()
+    path = tmp_path / "lake.duckdb"
+    _duck(path)
+    for _ in range(40):
+        reset_cache()
+        mapped = _build_map(
+            path, {"people"}, dialect=SERVING_DIALECT, space_id=None, ontology_items=[]
+        )
+        state = _Loop(
+            question="qty",
+            mapped=mapped,
+            grants={"people"},
+            messages=[],
+            space_id=None,
+            unmask_columns=set(),
+        )
+        payload, failed, _ask_back, _cost = _sample_values(state, "people", "qty")
+        assert failed is False
+        assert "2" in payload
+        _execute(path, SERVING_DIALECT, "select qty from people")
+        _assert_idle(path)
+    try:
+        _build_map(
+            path, {"people"}, dialect=SERVING_DIALECT, space_id=None, ontology_items=[]
+        )
+        state = _Loop(
+            question="qty",
+            mapped=mapped,
+            grants={"people"},
+            messages=[],
+            space_id=None,
+            unmask_columns=set(),
+        )
+        _sample_values(state, "people", "qty")
+    except ServingLeaseCap:
+        pytest.fail("ServingLeaseCap after idle sequential agent sample_values")
+    _assert_idle(path)

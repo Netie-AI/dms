@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - DMS_PLAIN_AGENT: close DuckDB serving leases
+
+- **Why.** `_build_map`, `_execute`, and `_sample_values` closed the `Db` handle only when `dialect == sqlite`. DuckDB `open_lake` leases never returned. After 32 asks the next one hit `ServingLeaseCap`.
+- **What.** `finally: db.close()` on every dialect. `_measure_catalog_join` and `floor_compute` use `with Db`. Same close as PR 1003 on the shared sites, plus `_sample_values`.
+- **Tests.** `tests/test_plain_agent_01.py`: sample_values / build_map / execute release on ok and raise; 40 sequential agent DuckDB samples stay at `lease_refs == 0`.
+
 ## 2026-12-12 - DMS_PLAIN_AGENT: tool-using loop on the direct path
 
 - **Why.** The merged direct path (#991) writes one SQL and retries. A prior proof had a tool-using agent beat a plain prompt (71% vs 51% on a BIRD sample) and at 321 tables used about 3.8k prompt tokens vs about 100k.
