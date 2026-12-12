@@ -49,6 +49,7 @@ from dms_api.routes import (
     ping,
     pipelines,
     profile,
+    query_jobs,
     ready,
     runs,
     semantic_import,
@@ -314,6 +315,8 @@ def create_app() -> FastAPI:
         app.include_router(web_insight.router)
     if ml_studio.enabled():
         app.include_router(ml_studio.router)
+    if query_jobs.enabled():
+        app.include_router(query_jobs.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
     # the package imports, so the UI can see enabled:false without Cortex.
     _mount_create_docs(app)
