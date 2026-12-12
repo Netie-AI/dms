@@ -1,0 +1,48 @@
+# DMS-PYSBX-01 analysis sandbox. Builds the image and holds the same limits
+# as dms_executor.py_sandbox.container_run_args, for a by-hand check:
+#
+#   docker compose -f deploy/sandbox/compose.yaml build
+#   JOB=/path/to/job OUT=/path/to/out SCRATCH=/path/to/scratch \
+#     docker compose -f deploy/sandbox/compose.yaml run --rm pysbx \
+#     python -I -B /opt/dms/py_sandbox_boot.py /job/config.json
+#
+# DMS itself does not use this file at run time: it calls `docker run` once
+# per analysis with one readonly bind mount per input result.
+services:
+  pysbx:
+    build:
+      context: ../..
+      dockerfile: deploy/sandbox/Dockerfile
+    image: netie/dms-pysbx:0.1.0
+    network_mode: none
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 256
+    mem_limit: 4g
+    memswap_limit: 4g
+    cpus: 4
+    ulimits:
+      nofile: 1024
+      core: 0
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      HOME: /scratch
+      TMPDIR: /scratch
+      MPLCONFIGDIR: /scratch
+      NUMBA_CACHE_DIR: /scratch
+      OMP_NUM_THREADS: "4"
+      POLARS_MAX_THREADS: "4"
+    volumes:
+      - type: bind
+        source: ${JOB:?set JOB}
+        target: /job
+        read_only: true
+      - type: bind
+        source: ${OUT:?set OUT}
+        target: /out
+      - type: bind
+        source: ${SCRATCH:?set SCRATCH}
+        target: /scratch
