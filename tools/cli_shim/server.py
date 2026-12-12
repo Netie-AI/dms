@@ -16,6 +16,7 @@ Swap: a customer install leaves this process off and uses OpenVault.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -84,10 +85,13 @@ class ShimConfig:
 
 
 class Job:
-    def __init__(self, prompt: str, model: str, had_tools: bool) -> None:
+    def __init__(
+        self, prompt: str, model: str, had_tools: bool, *, session_scope: str = ""
+    ) -> None:
         self.prompt = prompt
         self.model = model
         self.had_tools = had_tools
+        self.session_scope = session_scope
         self.event = threading.Event()
         self.status = 502
         self.payload: dict[str, Any] | None = None
@@ -181,6 +185,18 @@ def _text(value: Any) -> str:
                 parts.append(item["text"])
         return "\n".join(parts)
     return json.dumps(value, ensure_ascii=True)
+
+
+def _system_scope(messages: list[Any]) -> str:
+    sys_parts = [
+        _text(item.get("content"))
+        for item in messages
+        if isinstance(item, dict) and str(item.get("role") or "") == "system"
+    ]
+    joined = "\n".join(p for p in sys_parts if p).strip()
+    if not joined:
+        return ""
+    return hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
 
 
 def build_prompt(messages: list[Any], tools: list[Any] | None) -> str:
@@ -395,7 +411,8 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
         job.progress = f"backend={backend}"
         job.backend = backend
         used = backend
-        resume = sessions.get(backend)
+        skey = f"{backend}:{job.session_scope}" if job.session_scope else backend
+        resume = sessions.get(skey)
         status, raw = run_cli(backend, job.prompt, config, resume_id=resume)
         if status != 200 and resume:
             status, raw = run_cli(backend, job.prompt, config, resume_id=None)
@@ -403,7 +420,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
             last_status, last_raw = status, raw
             inner, sid = unwrap_cli_envelope(raw)
             if sid:
-                sessions[backend] = sid
+                sessions[skey] = sid
             message = parse_cli_output(inner, had_tools=job.had_tools)
             if message is None or _message_empty(message):
                 LOG.info("empty_reply backend=%s", backend)
@@ -439,7 +456,12 @@ def handle_chat(body: dict[str, Any], config: ShimConfig) -> tuple[int, dict[str
     if not isinstance(messages, list):
         return 400, {"error": {"type": "invalid_request", "message": "messages"}}, "bad_request"
     tools = body.get("tools") if isinstance(body.get("tools"), list) else None
-    job = Job(build_prompt(messages, tools), str(body.get("model") or "claude"), bool(tools))
+    job = Job(
+        build_prompt(messages, tools),
+        str(body.get("model") or "claude"),
+        bool(tools),
+        session_scope=_system_scope(messages),
+    )
     if not config.pool.submit(job):
         return 429, {"error": {"type": "busy", "message": "concurrency"}}, "busy"
     if not job.event.wait(config.timeout_s + 1.0):
@@ -545,6 +567,7 @@ class ShimHandler(BaseHTTPRequestHandler):
             build_prompt(messages, tools if tools else None),
             str(body.get("model") or "claude"),
             bool(tools),
+            session_scope=_system_scope(messages),
         )
         if not self.config.pool.submit(job):
             LOG.info(

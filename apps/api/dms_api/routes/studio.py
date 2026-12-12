@@ -53,6 +53,7 @@ class ReceiptOut(BaseModel):
     serving_sync: str | None = None
     serving_sync_detail: str | None = None
     chat_can_see_it: bool | None = None
+    logical_tables: list[dict[str, Any]] | None = None
 
 
 @router.post("/ingest")
@@ -102,6 +103,7 @@ async def ingest_file(
         serving_sync=receipt.get("serving_sync"),
         serving_sync_detail=receipt.get("serving_sync_detail"),
         chat_can_see_it=receipt.get("chat_can_see_it"),
+        logical_tables=receipt.get("logical_tables"),
     )
 
 
@@ -147,6 +149,7 @@ async def ingest_batch_files(
         serving_sync=receipt.get("serving_sync"),
         serving_sync_detail=receipt.get("serving_sync_detail"),
         chat_can_see_it=receipt.get("chat_can_see_it"),
+        logical_tables=receipt.get("logical_tables"),
     )
 
 

@@ -19,6 +19,7 @@ from dms_executor.bronze import (
     COLLISION_NOTE_SUFFIX,
     bronze_table_for_sheet,
     ingest_csv_bytes,
+    refresh_upload_groups,
 )
 from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse, warehouse_path
 from dms_executor.document_chunks import index_unstructured_upload
@@ -440,6 +441,27 @@ def ingest_batch(
     # failure cannot skip the audit of what landed.
     _write_land_row_log(db_path, ingest_id, log_rows)
 
+    logical_tables: list[dict[str, Any]] = []
+    if ingested_count:
+        shape_hashes: dict[str, str] = {}
+        for tr in results:
+            if tr.ingested and tr.table and tr.shape_fingerprint is not None:
+                fp = tr.shape_fingerprint
+                shape_hashes[tr.table] = (
+                    f"{fp.col_count}:{fp.header_text_hash}:{fp.type_signature}"
+                )
+        try:
+            member_to_group, logical_tables = refresh_upload_groups(
+                path=db_path,
+                space_id=space_id,
+                shape_hashes=shape_hashes,
+            )
+            for tr in results:
+                if tr.ingested and tr.table and tr.table in member_to_group:
+                    tr.logical_table = member_to_group[tr.table]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("upload group build skipped: %s", exc)
+
     # The sync outcome rides out on the receipt, not only in a log line. A
     # customer reads the receipt; nobody reads the warning (R-0011).
     sync_state = "not_attempted"
@@ -456,4 +478,5 @@ def ingest_batch(
         ingest_id=ingest_id,
         serving_sync=sync_state,
         serving_sync_detail=sync_detail,
+        logical_tables=logical_tables,
     )

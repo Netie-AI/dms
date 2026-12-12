@@ -733,7 +733,21 @@ class _Guard:
             elif isinstance(node, _SET_OPS):
                 left, right = self.query(node.this), self.query(node.expression)
                 kinds = [left.carried, right.carried, *left.cols.values(), *right.cols.values()]
-                rel = _Rel("set_operation", {}, _worst(*kinds), _sum_reads(left, right))
+                disjoint_union_all = (
+                    isinstance(node, exp.Union)
+                    and not node.args.get("distinct")
+                    and bool(left.reads)
+                    and bool(right.reads)
+                    and not left.repeats
+                    and not right.repeats
+                    and set(left.reads).isdisjoint(set(right.reads))
+                )
+                repeats = (
+                    ""
+                    if disjoint_union_all
+                    else (left.repeats or right.repeats or "set_operation")
+                )
+                rel = _Rel(repeats, {}, _worst(*kinds), _sum_reads(left, right))
             elif isinstance(node, exp.Summarize):
                 # SUMMARIZE aggregates every column of its input.
                 inner = self.query(node.this)
@@ -1226,11 +1240,18 @@ class _Rows:
     ``repeats``: one input row may appear in more than one output row (a
     relation read twice in one FROM tree, or a join with no ON or USING).
     ``ctes``: how many times each CTE is read through this FROM tree.
+    ``tables``: how many times each base table is read through this FROM tree.
     """
 
     carries: bool = False
     repeats: bool = False
     ctes: dict[int, int] = field(default_factory=dict)
+    tables: dict[str, int] = field(default_factory=dict)
+
+
+def _add_count_str(into: dict[str, int], more: dict[str, int]) -> None:
+    for key, n in more.items():
+        into[key] = into.get(key, 0) + n
 
 
 def _add_reads(into: dict[int, int], more: dict[int, int]) -> None:
@@ -1246,6 +1267,8 @@ class _Proof:
     # -- queries ----------------------------------------------------------------
     def query(self, node: exp.Expression, scope: dict[str, exp.CTE]) -> _Rows:
         """Prove a query and say what its output rows hold."""
+        if isinstance(node, exp.Paren):
+            return self.query(node.this, scope)
         if isinstance(node, exp.Subquery):
             if node.args.get("sample") or node.args.get("pivots"):
                 raise _Unproven
@@ -1254,7 +1277,34 @@ class _Proof:
             return self.query(node.this, scope)
         ref = _table_form(node)
         if ref is not None:
-            return self.source(ref, scope, {})
+            reads_one: dict[str, int] = {}
+            got = self.source(ref, scope, reads_one)
+            merged_t = dict(got.tables)
+            _add_count_str(merged_t, reads_one)
+            return _Rows(carries=got.carries, repeats=got.repeats, ctes=got.ctes, tables=merged_t)
+        if isinstance(node, exp.Union) and not node.args.get("distinct"):
+            scope = self._scope(node, scope)
+            left = self.query(node.this, scope)
+            right = self.query(node.expression, scope)
+            if (
+                not left.tables
+                or not right.tables
+                or left.repeats
+                or right.repeats
+                or not set(left.tables).isdisjoint(set(right.tables))
+                or not set(left.ctes).isdisjoint(set(right.ctes))
+            ):
+                raise _Unproven
+            merged_ctes = dict(left.ctes)
+            _add_reads(merged_ctes, right.ctes)
+            merged_tables = dict(left.tables)
+            _add_count_str(merged_tables, right.tables)
+            return _Rows(
+                carries=left.carries or right.carries,
+                repeats=False,
+                ctes=merged_ctes,
+                tables=merged_tables,
+            )
         if not isinstance(node, exp.Select):
             raise _Unproven  # set operations, VALUES, anything else
         scope = self._scope(node, scope)
@@ -1303,6 +1353,7 @@ class _Proof:
             carries = carries or rows.carries
             repeats = repeats or rows.repeats
             _add_reads(ctes, rows.ctes)
+            _add_count_str(reads, rows.tables)
         if any(n > 1 for n in reads.values()) or any(n > 1 for n in ctes.values()):
             repeats = True  # a self-join, or a CTE reached twice in this FROM tree
         uses = self.own(select, scope)
@@ -1310,7 +1361,12 @@ class _Proof:
             raise _Unproven
         if repeats and uses["aggregates"]:
             raise _Unproven
-        return _Rows(carries=carries or uses["carries"], repeats=repeats, ctes=ctes)
+        return _Rows(
+            carries=carries or uses["carries"],
+            repeats=repeats,
+            ctes=ctes,
+            tables=reads,
+        )
 
     def source(
         self, item: exp.Expression, scope: dict[str, exp.CTE], reads: dict[str, int]
@@ -1339,7 +1395,12 @@ class _Proof:
                     self.cte_rows[id(cte)] = body
                 ctes = dict(body.ctes)
                 ctes[id(cte)] = ctes.get(id(cte), 0) + 1
-                return _Rows(carries=body.carries, repeats=body.repeats, ctes=ctes)
+                return _Rows(
+                    carries=body.carries,
+                    repeats=body.repeats,
+                    ctes=ctes,
+                    tables=dict(body.tables),
+                )
             parts = (item.args.get("catalog"), item.args.get("db"), item.this)
             key = ".".join(str(p.name).lower() for p in parts if p)
             reads[key] = reads.get(key, 0) + 1
