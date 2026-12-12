@@ -775,7 +775,8 @@ def _ontology_from_schema(mapped: Mapping[str, Any]) -> Any:
         name = str(info.get("name") or "").strip()
         if not name:
             continue
-        cols = info.get("columns") if isinstance(info.get("columns"), list) else []
+        raw_cols = info.get("columns")
+        cols = raw_cols if isinstance(raw_cols, list) else []
         pks = [
             str(col.get("name") or "")
             for col in cols
@@ -795,7 +796,8 @@ def _ontology_from_schema(mapped: Mapping[str, Any]) -> Any:
         child = str(info.get("name") or "").strip()
         if child not in onto.objects:
             continue
-        fks = info.get("fks") if isinstance(info.get("fks"), list) else []
+        raw_fks = info.get("fks")
+        fks = raw_fks if isinstance(raw_fks, list) else []
         for fk in fks:
             if not isinstance(fk, Mapping):
                 continue

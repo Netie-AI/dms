@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - mypy union-attr on catalog FK column and FK lists
+
+- **Why.** `lint-type-test` on `dd147f23` failed mypy: `_ontology_from_schema` iterated `info.get("columns")` / `info.get("fks")` after a second `get` call, so the `isinstance(..., list)` check did not narrow (`plain_path.py:781` and `:799`).
+- **What.** Bind the list once, then iterate. No behaviour change.
+
 ## 2026-12-12 - ruff F402: ontology payload column key loop
 
 - **Why.** After pytest shards went green, `lint-type-test` ran ruff and failed: `for field in` in `_payload_columns` shadowed `from dataclasses import field` (`packages/executor/dms_executor/ontology.py:2213`).
