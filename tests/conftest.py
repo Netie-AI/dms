@@ -3,9 +3,9 @@
 ``DMS_CLOOP_B`` and ``DMS_LANE_ONTOLOGY_RANKED`` stay off unless a test sets
 them. The suite exercises those defaults.
 
-``DMS_PLAIN_PATH`` is on in the product unless the digit ``0``. Pytest pins
-``0``: the suite has no model, so the rule lanes stay the thing under test
-unless a case sets the flag.
+``DMS_PLAIN_PATH`` is on in the product unless the digit ``0``. ``DMS_PLAIN_AGENT``
+is the same default. Pytest pins both to ``0``: the suite has no model, so the
+rule lanes stay the thing under test unless a case sets the flag.
 
 Hermetic OpenVault (F125a, refs #273). ``dms_api.app`` runs ``create_app()`` at
 import, which runs ``Executor.startup()``: it probes OpenVault on :5000 and, if
@@ -46,6 +46,7 @@ from dms_executor.manifest import OV_MINT_FAILED, ManifestMinter, OpenVaultToken
 # fixtures ask (redteam harness, pack door, findings). A test of the on
 # path sets 1. A test of the default-on reading deletes the flag.
 os.environ["DMS_PLAIN_PATH"] = "0"
+os.environ["DMS_PLAIN_AGENT"] = "0"
 
 # The local live stack: OpenVault, Cortex, and the two sidecars beside them.
 LIVE_STACK_PORTS = frozenset({5000, 8010, 8011, 8090})
@@ -109,6 +110,7 @@ httpx.AsyncHTTPTransport.handle_async_request = _hermetic_handle_async  # type: 
 def _plain_path_off_before_module_asks() -> None:
     """Re-pin before a module fixture asks. Function autouse is too late."""
     os.environ["DMS_PLAIN_PATH"] = "0"
+    os.environ["DMS_PLAIN_AGENT"] = "0"
 
 
 @pytest.fixture(autouse=True)
@@ -124,6 +126,7 @@ def _plain_path_off_in_pytest() -> Iterator[None]:
     """
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("DMS_PLAIN_PATH", "0")
+        mp.setenv("DMS_PLAIN_AGENT", "0")
         yield
 
 

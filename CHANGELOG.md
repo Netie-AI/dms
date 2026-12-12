@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - DMS_PLAIN_AGENT: tool-using loop on the direct path
+
+- **Why.** The merged direct path (#991) writes one SQL and retries. A prior proof had a tool-using agent beat a plain prompt (71% vs 51% on a BIRD sample) and at 321 tables used about 3.8k prompt tokens vs about 100k.
+- **What.** `DMS_PLAIN_AGENT` is on unless the digit `0`. A typed bool is honoured. Unset is on. Pytest, CI, and the stub 52 pin `0`. On, the plain path is an agent: OpenAI-function tools `search_schema`, `describe_table`, `sample_values`, `run_sql`, `answer`, cap 6, one SQL retry, figure check unchanged. The fixed prompt is granted table names (no columns, no samples). Off, the compact schema map and `list_tables` / `describe_table` / `run_sql` / `return_answer` stay. Same `ov_chat` client, fail-fast first hop, and deadline kwargs. No new API keys.
+- **Tests.** `tests/test_plain_agent_01.py`: each tool, step budget, 321-table prefix under 5,000 tokens, flag off keeps legacy tools, deadline kwargs, timeout-only Chat retry.
+
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
 - **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).

@@ -366,6 +366,7 @@ def run_stub(out: Path) -> int:
     # Product default is on. The stub has no model, so the 52 stays on the
     # rule lanes. This does not change the product default.
     os.environ.setdefault("DMS_PLAIN_PATH", "0")
+    os.environ.setdefault("DMS_PLAIN_AGENT", "0")
     started = time.perf_counter()
     off = grade52.grade_main()
     on = grade52.grade_main(ai_first=True)
