@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - DMS_PLAIN_PATH default on: compact schema, catalog FK joins, learned SQL rerun
+
+- **Why.** On BIRD Mini-Dev 98 at `77fcad37` the default path scored 7/98 EX (7.1%), median 15 to 18 s. The plain model scored 72/98 (73.5%) at 1.6 s. The merged-but-off plain path scored 59 to 64%. Gate-cost on the default path: qualifier 33, unverified_join 28, fk_intact 11, serving deadline 7. The product still sent new questions through the rule lanes.
+- **What.** `DMS_PLAIN_PATH` is on unless the digit `0`. A typed bool is honoured. Unset is on. Pytest and the stub 52 pin `0` because they have no model. A new question takes the direct AI path first: the model writes SQL, the database aggregates, the prefix is a compact schema/ontology map (column value samples only, no raw rows, no `sample_rows` tool). An exact known question re-runs saved SQL live (`learned_memory.exact_action`). Thin info (empty result, no SQL, tool cap) asks back. Rule 16 stays: a Space with stored links is measured as before; a Space with none measures catalog foreign keys the same way (`Ontology.verify` then the allowlist). A join with no declared FK still refuses. Stacks draft PRs #986 (OpenAI tool wire), #987 (door checks), #988 (figure-in-words), #989 (plain reasons behind `DMS_PLAIN_REASONS`), #990 (`opentelemetry-api<1.46`). Does not merge, close, or delete those PRs.
+- **Tests.** `tests/test_plain_path_01.py` (default on, catalog FK join, guessed join refuses, learned rerun, thin ask-back, no `sample_rows`). `tests/test_plain_tools_wire_978.py` updated for figures and `list_quantities`. Prompt pack `VERSION` 3.
+- **Not done.** Live BIRD 98 was not remeasured here (no OpenVault key, no Claude spend). Stub 52 with the product default on is reconfirm without a model; CI pins `0` so the rule-lane label stays comparable. `fk_intact` and the figure check stay gates. Qualifier gates do not run while this path is on.
+
 ## 2026-12-04 - PLAIN-TOOLS-WIRE-01: the plain path speaks the OpenAI tool wire (#978)
 
 - **Why.** OpenVault `/v1/chat/completions` is OpenAI-compatible. The plain path sent Anthropic tools (`input_schema`, `tool_choice {"type":"auto"}`) and read `content[].tool_use`. The Anthropic hop answered 400 `openvault_anthropic_unsupported` and OpenAI-compatible hops answered 400, so every `DMS_PLAIN_PATH` ask ended `OvCallError` and abstained.

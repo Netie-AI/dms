@@ -1,8 +1,8 @@
-"""DMS_PLAIN_PATH. Flag off unless the raw value is the exact string 1.
+"""DMS_PLAIN_PATH. Default on unless the raw value is the digit 0.
 
-Covers the five founder additions: PII round-trip, ontology and samples,
-the versioned prompt pack, the tool loop, and answer composition with a
-number check. No eval-pack text is used as an example.
+Covers the compact schema map, catalog FK joins, learned SQL rerun, thin
+ask-back, the versioned prompt pack, the tool loop, and answer composition
+with a number check. No eval-pack text is used as an example.
 """
 
 from __future__ import annotations
@@ -124,29 +124,31 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
     reset_cache()
 
 
-def test_flag_is_exact_digit_and_honours_bools() -> None:
-    assert enabled() is False
+def test_flag_is_on_unless_digit_zero_and_honours_bools() -> None:
+    assert enabled() is True
+    assert enabled("0") is False
     assert enabled("1") is True
-    assert enabled("true") is False
-    assert enabled("True") is False
-    assert enabled("yes") is False
-    assert enabled("on") is False
-    assert enabled("1\n") is False
-    assert enabled(" 1") is False
-    assert enabled(1) is False
+    assert enabled("true") is True
+    assert enabled(" 0") is False
+    assert enabled("0\n") is False
+    assert enabled(0) is False
+    assert enabled(1) is True
     assert enabled(True) is True
     assert enabled(False) is False
     assert enabled(env={FLAG: True}) is True
     assert enabled(env={FLAG: False}) is False
+    assert enabled(env={FLAG: "0"}) is False
     assert enabled(env={FLAG: "1"}) is True
-    assert enabled(env={FLAG: "1 "}) is False
+    assert enabled(env={}) is True
 
 
 def test_prompt_pack_is_versioned_and_has_no_eval_example() -> None:
-    assert prompt_version() == "2"
+    assert prompt_version() == "3"
     text = system_prompt()
     assert "return_answer" in text
     assert "DMSMASK_" in text
+    assert "compact map" in text
+    assert "sample_rows" not in text
     packed = (prompt_dir() / "context.xml").read_text(encoding="utf-8")
     assert "<question>" in packed
     assert "<examples>" in packed
@@ -157,9 +159,12 @@ def test_prompt_pack_is_versioned_and_has_no_eval_example() -> None:
         assert "bird" not in body.lower()
 
 
-def test_flag_off_does_not_call_the_model(tmp_path: Path) -> None:
+def test_flag_off_does_not_call_the_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     db = tmp_path / "t.sqlite"
     _db(db)
+    monkeypatch.setenv(FLAG, "0")
 
     def _boom(*_a: Any, **_k: Any) -> dict[str, Any]:
         raise AssertionError("model called")
@@ -176,6 +181,29 @@ def test_flag_off_does_not_call_the_model(tmp_path: Path) -> None:
         )
         is None
     )
+
+
+def test_default_on_calls_the_model(tmp_path: Path) -> None:
+    db = tmp_path / "t.sqlite"
+    _db(db)
+    called = {"n": 0}
+
+    def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        called["n"] += 1
+        return _use("run_sql", {"sql": "select qty from people"}, "1")
+
+    env = take_plain(
+        "how many",
+        warehouse=db,
+        grantable={"people"},
+        dialect="sqlite",
+        space_id="s",
+        session_id="a",
+        chat=Script([_step]),
+    )
+    assert env is not None
+    assert called["n"] >= 1
+    assert env.get("provenance") == "ai"
 
 
 def test_tools_schema_cache_ontology_and_composition(
@@ -202,9 +230,7 @@ def test_tools_schema_cache_ontology_and_composition(
                 return _use("list_tables", {}, "1")
             if n == 2:
                 return _use("describe_table", {"table": "people"}, "2")
-            if n == 3:
-                return _use("sample_rows", {"table": "people"}, "3")
-            return _use("run_sql", {"sql": "select email, full_name, qty from people"}, "4")
+            return _use("run_sql", {"sql": "select email, full_name, qty from people"}, "3")
         tokens = _tokens(messages)
         return _answer(" ".join(tokens) + " qty 2 and 5", (2, 5))
 
@@ -246,11 +272,13 @@ def test_tools_schema_cache_ontology_and_composition(
     assert "who is listed" not in prefix["text"]
     assert "headcount" in prefix["text"]
     assert "A person row is one headcount." in prefix["text"]
-    assert prefix["text"] == script.calls[4]["messages"][0]["content"][0]["text"]
+    assert "<sample_rows>" not in prefix["text"]
+    assert "samples:" in prefix["text"]
+    assert prefix["text"] == script.calls[3]["messages"][0]["content"][0]["text"]
     user = script.calls[0]["messages"][1]["content"]
     assert "SELECT qty FROM people" in user
     assert "<question>" in user
-    assert script.calls[0]["tools"] == ["list_tables", "describe_table", "sample_rows", "run_sql"]
+    assert script.calls[0]["tools"] == ["list_tables", "describe_table", "run_sql"]
     text = str(first["text"])
     assert "ada@example.com" in text
     assert "bea@example.com" in text
@@ -404,7 +432,8 @@ def test_empty_result_retries_once_and_identical_sql_stops(tmp_path: Path) -> No
     )
     assert again["envelope"]["plain_executes"] == 1
     assert again["abstained"] is True
-    assert again["ask_back"] is False
+    assert again["ask_back"] is True
+    assert "enough to answer" in str(again["text"])
 
 
 def test_ungranted_asks_back_and_a_write_does_not(tmp_path: Path) -> None:
@@ -450,6 +479,7 @@ def test_tool_turns_stop_at_six_and_on_a_repeat(tmp_path: Path) -> None:
     assert capped["tool_turns"] == 6
     assert capped["envelope"]["plain_executes"] == 0
     assert len(looping.calls) == 6
+    assert capped["ask_back"] is True
 
     repeated = Script([_use("list_tables", {}, "1"), _use("list_tables", {}, "2")])
     stopped = run_plain(
@@ -459,3 +489,99 @@ def test_tool_turns_stop_at_six_and_on_a_repeat(tmp_path: Path) -> None:
     assert any(
         "repeated_tool" in str(item) for item in stopped["envelope"].get("assumptions") or []
     )
+
+
+def test_catalog_fk_join_runs_and_a_guessed_join_does_not(tmp_path: Path) -> None:
+    db = tmp_path / "fk.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table people (id integer primary key, qty integer)")
+    con.execute(
+        "create table orders (id integer primary key, "
+        "person_id integer not null references people(id), qty integer)"
+    )
+    con.execute("insert into people values (1, 2), (2, 5)")
+    con.execute("insert into orders values (10, 1, 3), (11, 2, 7)")
+    con.execute("create table notes (id integer primary key, body text)")
+    con.execute("insert into notes values (1, 'x')")
+    con.commit()
+    con.close()
+    sql = (
+        "select orders.qty from orders join people on orders.person_id = people.id"
+    )
+
+    def _ok(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if joined.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([3, 7])
+        if not any(call["tools"] == ["return_answer"] for call in joined.calls):
+            return _use("run_sql", {"sql": sql}, "1")
+        return _answer("qty 3 and 7", (3, 7))
+
+    joined = Script([_ok])
+    result = run_plain(
+        "joined qty",
+        warehouse=db,
+        grantable={"people", "orders"},
+        dialect="sqlite",
+        space_id="s",
+        chat=joined,
+    )
+    assert result["abstained"] is False
+    assert result["envelope"]["plain_executes"] == 1
+    assert {row["qty"] for row in result["rows"]} == {3, 7}
+    assert_envelope_valid(result["envelope"])
+
+    guessed = (
+        "select people.qty from people join notes on people.id = notes.id"
+    )
+
+    def _bad(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        return _use("run_sql", {"sql": guessed}, "1")
+
+    refused = run_plain(
+        "guessed join",
+        warehouse=db,
+        grantable={"people", "notes"},
+        dialect="sqlite",
+        space_id="s",
+        chat=Script([_bad]),
+    )
+    assumptions = " ".join(str(item) for item in refused["envelope"].get("assumptions") or [])
+    assert refused["envelope"]["plain_executes"] == 0
+    assert refused["abstained"] is True
+    assert "unverified_join" in assumptions
+
+
+def test_learned_sql_reruns_without_the_tool_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = tmp_path / "t.sqlite"
+    _db(db)
+    monkeypatch.setattr(
+        "dms_executor.learned_memory.exact_action",
+        lambda *_a, **_k: ("run", "select qty from people"),
+    )
+
+    def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([2, 5])
+        if tools == ["return_answer"]:
+            return _answer("qty 2 and 5", (2, 5))
+        raise AssertionError(f"tool loop ran with {tools}")
+
+    script = Script([_step])
+    result = run_plain(
+        "how many",
+        warehouse=db,
+        grantable={"people"},
+        dialect="sqlite",
+        space_id="s",
+        session_id="a",
+        asker="a",
+        chat=script,
+    )
+    assert result["abstained"] is False
+    assert result["tool_turns"] == 0
+    assert result["envelope"]["plain_executes"] == 1
+    assert {row["qty"] for row in result["rows"]} == {2, 5}
+    assert_envelope_valid(result["envelope"])

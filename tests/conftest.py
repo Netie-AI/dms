@@ -3,6 +3,10 @@
 ``DMS_CLOOP_B`` and ``DMS_LANE_ONTOLOGY_RANKED`` stay off unless a test sets
 them. The suite exercises those defaults.
 
+``DMS_PLAIN_PATH`` is on in the product unless the digit ``0``. Pytest pins
+``0``: the suite has no model, so the rule lanes stay the thing under test
+unless a case sets the flag.
+
 Hermetic OpenVault (F125a, refs #273). ``dms_api.app`` runs ``create_app()`` at
 import, which runs ``Executor.startup()``: it probes OpenVault on :5000 and, if
 one answers, loads the live intermediate signing key into the pytest process.
@@ -93,6 +97,16 @@ _ovd._candidate_urls = _hermetic_candidate_urls
 ManifestMinter.fetch_intermediate = _hermetic_fetch_intermediate  # type: ignore[method-assign]
 httpx.HTTPTransport.handle_request = _hermetic_handle  # type: ignore[method-assign]
 httpx.AsyncHTTPTransport.handle_async_request = _hermetic_handle_async  # type: ignore[method-assign]
+
+
+@pytest.fixture(autouse=True)
+def _plain_path_off_in_pytest(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Product default is on. The suite has no model, so it pins 0.
+
+    A test of the default-on reading deletes the flag. A test of the
+    plain path sets 1. A test of the old rule path keeps this pin.
+    """
+    monkeypatch.setenv("DMS_PLAIN_PATH", "0")
 
 
 @pytest.fixture

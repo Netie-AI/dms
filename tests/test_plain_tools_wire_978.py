@@ -25,7 +25,7 @@ from dms_executor.envelope import assert_envelope_valid
 from dms_executor.plain_path import FLAG, prompt_dir, reset_cache, run_plain
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOL_NAMES = ["list_tables", "describe_table", "sample_rows", "run_sql"]
+TOOL_NAMES = ["list_tables", "describe_table", "run_sql"]
 
 
 def _db(path: Path) -> None:
@@ -141,7 +141,9 @@ def _clean(monkeypatch: pytest.MonkeyPatch) -> None:
     reset_cache()
 
 
-def _answer_reply(text: str) -> Any:
+def _answer_reply(text: str, figures: list[float] | None = None) -> Any:
+    figs = list(figures) if figures is not None else []
+
     def _make(_body: dict[str, Any]) -> dict[str, Any]:
         return _tool_call_reply(
             "return_answer",
@@ -150,9 +152,17 @@ def _answer_reply(text: str) -> Any:
                 "explanation": "Summed the north orders.",
                 "chart_hint": "none",
                 "caveats": "none",
+                "figures": figs,
             },
             "call_ans",
         )
+
+    return _make
+
+
+def _quantities_reply(values: list[float]) -> Any:
+    def _make(_body: dict[str, Any]) -> dict[str, Any]:
+        return _tool_call_reply("list_quantities", {"quantities": values}, "call_qty")
 
     return _make
 
@@ -168,7 +178,8 @@ def test_full_tool_loop_on_the_openai_wire_serves_the_answer(
             _tool_call_reply("list_tables", {}, "call_1"),
             _tool_call_reply("describe_table", {"table": "orders"}, "call_2"),
             _tool_call_reply("run_sql", {"sql": sql}, "call_3"),
-            _answer_reply("The north region sold 200 in total."),
+            _answer_reply("The north region sold {f1} in total.", [200]),
+            _quantities_reply([200]),
         ]
     )
     monkeypatch.setattr("dms_core.ov_chat.post_chat", fake)
@@ -190,7 +201,7 @@ def test_full_tool_loop_on_the_openai_wire_serves_the_answer(
     assert "north region sold 200" in env["text"]
     assert env["rows"] == [{"north_total": 200}]
     assert result["tool_turns"] == 3
-    assert len(fake.bodies) == 4
+    assert len(fake.bodies) == 5
     first = fake.bodies[0]
     assert first["tool_choice"] == "auto"
     assert [t["function"]["name"] for t in first["tools"]] == TOOL_NAMES
@@ -229,7 +240,7 @@ def test_number_not_in_rows_still_abstains_on_the_openai_wire(
 
     assert result["abstained"] is True
     assert "999" not in str(result["text"])
-    assert result["rows"]
+    assert result["rows"] == []
 
 
 def test_ungranted_table_still_asks_back_on_the_openai_wire(
@@ -274,7 +285,13 @@ def test_two_calls_in_one_turn_each_get_a_tool_message(
     run = _tool_call_reply("run_sql", {"sql": sql}, "call_1")
     extra = _tool_call_reply("list_tables", {}, "call_2")
     run["choices"][0]["message"]["tool_calls"] += extra["choices"][0]["message"]["tool_calls"]
-    fake = FakeOpenVault([run, _answer_reply("The north region sold 200 in total.")])
+    fake = FakeOpenVault(
+        [
+            run,
+            _answer_reply("The north region sold {f1} in total.", [200]),
+            _quantities_reply([200]),
+        ]
+    )
     monkeypatch.setattr("dms_core.ov_chat.post_chat", fake)
 
     env = run_plain(

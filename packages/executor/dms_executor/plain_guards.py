@@ -1,6 +1,6 @@
 """The plain path's SQL checks: the ones every other model-SQL door already runs.
 
-``DMS_PLAIN_PATH=1`` answers the ask before any other door (``plain_path.take_plain``),
+When the plain path is on it answers the ask before any other door (``plain_path.take_plain``),
 so a check the generative doors and the AI floor run on model SQL does not run there
 unless this module runs it. Nothing here detects anything new. Each check is the shared
 entry point those doors call, in their order:

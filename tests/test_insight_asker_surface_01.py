@@ -72,9 +72,10 @@ def _flags(monkeypatch: pytest.MonkeyPatch) -> None:
         "DMS_AI_FIRST",
         "DMS_VQ_RAG",
         "DMS_SCHEMA_CONTEXT",
-        "DMS_PLAIN_PATH",
     ):
         monkeypatch.delenv(name, raising=False)
+    # Product default is on. This surface has no model, so pin the rule path.
+    monkeypatch.setenv("DMS_PLAIN_PATH", "0")
     # The measurement origin the run asks (F-TBD-104 N3).
     monkeypatch.setenv("DMS_AI_FLOOR", "1")
     from dms_executor.reconfirm import _reset_reconfirm

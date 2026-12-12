@@ -2,7 +2,8 @@
 
 On only when the raw value is the exact string ``1``. A typed bool is
 honoured as given. ``true``, ``yes``, ``on``, ``1`` with spaces or a newline,
-and an int ``1`` are off. The same reading as ``plain_path.enabled``.
+and an int ``1`` are off. Unset is off. ``DMS_PLAIN_PATH`` is a different
+flag (on unless digit ``0``).
 
 PLAIN-REASONS-01 (dms#980). One table from a refusal's reason code to the
 words a business user reads: one plain sentence, then the next step. It
