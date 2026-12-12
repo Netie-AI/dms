@@ -6,7 +6,7 @@ Append-only. Never edited, only added to. Newest first.
 
 - **Why.** No analysis sandbox existed. Forecasting and ML (DMS-FCAST-01) need model-written Python over full query results, with limits, and outputs that become citable results.
 - **What.** `dms_executor.py_sandbox` runs code in a container (`deploy/sandbox`: network none, uid 65534, read-only root, cap-drop ALL, memory = memory-swap, read-only input mounts) or a local subprocess with the same bootstrap (`py_sandbox_boot`: seccomp with no sockets, exec, fork or chmod; Landlock where offered; DuckDB memory, threads, spill and external-access lock). Wall-clock and resident-memory caps; inputs fingerprinted after the run. `dms_executor.result_registry` registers every OUT file as a result (row count, columns, sha256). `dms_executor.agent_tools` serves `run_python` (strict schema) behind `DMS_PY_SANDBOX=1`. No runtime fails closed.
-- **Tests.** `tests/test_py_sandbox.py`: 18 passed locally. `scripts/pysbx_measure.py`: a 2,001,391,859-byte Parquet (63,000,000 rows) aggregated under a 4 GiB cap, DuckDB peak RSS 1,194,586,112 bytes, Polars 1,948,680,192 bytes, every figure equal to host truth.
+- **Tests.** `tests/test_py_sandbox.py`: 19 passed locally. `scripts/pysbx_measure.py`: a 2,001,391,859-byte Parquet (63,000,000 rows) aggregated under a 4 GiB cap, DuckDB peak RSS 1,154,809,856 bytes in 4.193 s, Polars streaming 1,894,354,944 bytes in 3.745 s, every figure equal to host truth. At a 1 GiB cap DuckDB spilled and passed; Polars was killed `memory_limit`. Container build and run not verified (no Docker on the build host).
 
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
