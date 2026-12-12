@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { Badge } from "@/components/Badge";
+import { Badge, ConfidenceBadge } from "@/components/Badge";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
 import { SimpleChart } from "@/components/SimpleChart";
@@ -518,6 +518,9 @@ export function AnswerMessage({
     >
       <Badge kind={envelope.badge} />
     </button>
+    {envelope.confidence?.label ? (
+      <ConfidenceBadge label={envelope.confidence.label} />
+    ) : null}
     {(envelope.demo_fallback_used || envelope.ask_mode === "demo") && (
       <span className="border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-warn)]">
         {envelope.demo_fallback_used ? "fallback → demo" : "demo"}

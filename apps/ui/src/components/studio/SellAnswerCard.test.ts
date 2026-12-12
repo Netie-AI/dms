@@ -27,6 +27,16 @@ function envelope(): AnswerEnvelope {
 }
 
 describe("SellAnswerCard", () => {
+  it("shows the confidence chip when the envelope carries one", () => {
+    const env = envelope();
+    env.confidence = { label: "checked", score: 0.85, reasons: ["self_consistency"] };
+    const markup = renderToStaticMarkup(createElement(SellAnswerCard, { envelope: env }));
+    expect(markup).toContain("data-testid=\"confidence-badge\"");
+    expect(markup).toContain("data-confidence=\"checked\"");
+    expect(markup).toContain("checked");
+    expect(markup).not.toContain("—");
+  });
+
   it("puts the answer first and keeps SQL and rows behind buttons", () => {
     const markup = renderToStaticMarkup(createElement(SellAnswerCard, { envelope: envelope() }));
     expect(markup.indexOf("Here is stock by warehouse.")).toBeGreaterThan(-1);

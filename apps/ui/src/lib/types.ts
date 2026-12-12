@@ -10,6 +10,14 @@ export type BadgeKind =
   | "AI_SQL_RAN"
   | "ABSTAIN";
 
+export type ConfidenceLabel = "verified" | "checked" | "unsure";
+
+export type AnswerConfidence = {
+  label: ConfidenceLabel;
+  score: number;
+  reasons: string[];
+};
+
 export type AnswerValue = {
   id: string;
   value: number;
@@ -124,6 +132,8 @@ export type AnswerEnvelope = {
   text: string;
   values: AnswerValue[];
   badge: BadgeKind;
+  /** DMS-CALIB-01. verified / checked / unsure, with reasons. */
+  confidence?: AnswerConfidence;
   /** Phase 0 — must lockstep with badge===ABSTAIN */
   abstained?: boolean;
   sql_used?: string;

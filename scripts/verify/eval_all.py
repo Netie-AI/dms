@@ -33,6 +33,7 @@ for entry in (str(VERIFY), str(SCRIPTS)):
 
 import ambig_pack  # noqa: E402
 import grade52  # noqa: E402
+from eval_isolation import scoped_arm  # noqa: E402
 
 # Scripts and CI only. There is no DMS_* flag on the ask path.
 SERVING_FLAG = None
@@ -464,7 +465,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.stub == args.armed:
         raise SystemExit("eval_all: pass exactly one of --stub or --armed")
     if args.armed:
-        return run_armed(args.out)
+        with scoped_arm():
+            return run_armed(args.out)
     return run_stub(args.out)
 
 
