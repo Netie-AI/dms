@@ -10,6 +10,9 @@ import logging
 import os
 import re
 import uuid
+from collections import deque
+from collections.abc import Iterable, Iterator, Sequence
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -93,65 +96,106 @@ def _trim_before_land(classification: SheetClass, header_row: int | None) -> boo
     return classification == SheetClass.MULTI_TABLE or bool(header_row and header_row > 0)
 
 
-def _grid_fates(grid: list[list[Any]], header_row: int) -> list[_Fate]:
-    """Row fates for the trim path. Accepted cells are the CSV body, in order.
+_END = object()
+
+
+def iter_row_fates(rows: Iterable[Sequence[Any]], header_row: int) -> Iterator[_Fate]:
+    """Row fates for the trim path, one row at a time. Accepted cells are the body.
 
     Stop rules match the land trim: blank rows, trailing notes, totals, a
     repeated header, and a second table are not written. The header row itself
-    is the schema line, not a data row.
+    is the schema line, not a data row. Every row read gets exactly one fate,
+    including every row after a stop, so a caller can count conservation.
+
+    Streaming (DMS-INGEST-01): the rows are pulled once from any iterator, so a
+    sheet is never held whole. The only read-ahead is the section-break check,
+    which looks past blank rows to the next non-blank one; blank rows waiting in
+    that buffer are kept as empty lists.
     """
-    if header_row >= len(grid):
-        if not grid:
-            return [(1, "failed", "no_extractable_grid", None)]
-        return [(i + 1, "failed", "no_extractable_grid", None) for i in range(len(grid))]
-    rows = [_row_cells(r) for r in grid]
-    header_key = tuple(c.lower() for c in rows[header_row])
-    fates: list[_Fate] = [
-        (i + 1, "dropped", "above_header", None) for i in range(header_row)
-    ]
+    it = iter(rows)
+    lead = list(islice(it, header_row + 1))
+    if len(lead) <= header_row:
+        if not lead:
+            yield (1, "failed", "no_extractable_grid", None)
+            return
+        for i in range(len(lead)):
+            yield (i + 1, "failed", "no_extractable_grid", None)
+        return
+    for i in range(header_row):
+        yield (i + 1, "dropped", "above_header", None)
+    header_key = tuple(c.lower() for c in _row_cells(list(lead[header_row])))
+    pending: deque[list[str]] = deque()
+
+    def _pull() -> Any:
+        if pending:
+            return pending.popleft()
+        raw = next(it, _END)
+        if raw is _END:
+            return _END
+        return _row_cells(list(raw))
+
+    def _rest(start: int, reason: str) -> Iterator[_Fate]:
+        k = start
+        yield (k + 1, "dropped", reason, None)
+        while pending:
+            pending.popleft()
+            k += 1
+            yield (k + 1, "dropped", reason, None)
+        for _raw in it:
+            k += 1
+            yield (k + 1, "dropped", reason, None)
+
     i = header_row + 1
-    while i < len(rows):
-        cells = rows[i]
+    while True:
+        cells = _pull()
+        if cells is _END:
+            return
         if _blank_row(cells):
-            fates.append((i + 1, "dropped", "blank_row", None))
+            yield (i + 1, "dropped", "blank_row", None)
             i += 1
             continue
         nonempty = [c for c in cells if c]
         if len(nonempty) == 1 and len(nonempty[0]) > 40:
-            fates.extend(
-                (k + 1, "dropped", "trailing_note", None) for k in range(i, len(rows))
-            )
-            break
+            yield from _rest(i, "trailing_note")
+            return
         if nonempty and nonempty[0].lower() in {"total", "grand total", "sum"}:
-            fates.extend(
-                (k + 1, "dropped", "total_row", None) for k in range(i, len(rows))
-            )
-            break
+            yield from _rest(i, "total_row")
+            return
         row_key = tuple(c.lower() for c in cells)
         if row_key == header_key:
-            fates.append((i + 1, "dropped", "duplicate_header", None))
+            yield (i + 1, "dropped", "duplicate_header", None)
             i += 1
             continue
         if _looks_like_header(cells) and row_key != header_key:
-            fates.extend(
-                (k + 1, "dropped", "second_table", None) for k in range(i, len(rows))
-            )
-            break
+            yield from _rest(i, "second_table")
+            return
         if len(nonempty) == 1:
-            j = i + 1
-            while j < len(rows) and _blank_row(rows[j]):
-                j += 1
-            if j < len(rows) and _looks_like_header(rows[j]):
-                nxt = tuple(c.lower() for c in rows[j])
-                if nxt != header_key:
-                    fates.extend(
-                        (k + 1, "dropped", "section_break", None)
-                        for k in range(i, len(rows))
-                    )
+            nxt: list[str] | None = None
+            j = 0
+            while True:
+                if j < len(pending):
+                    ahead = pending[j]
+                else:
+                    raw = next(it, _END)
+                    if raw is _END:
+                        break
+                    ahead = _row_cells(list(raw))
+                    pending.append([] if _blank_row(ahead) else ahead)
+                if not _blank_row(ahead):
+                    nxt = ahead
                     break
-        fates.append((i + 1, "accepted", "landed", cells))
+                j += 1
+            if nxt is not None and _looks_like_header(nxt):
+                if tuple(c.lower() for c in nxt) != header_key:
+                    yield from _rest(i, "section_break")
+                    return
+        yield (i + 1, "accepted", "landed", cells)
         i += 1
-    return fates
+
+
+def _grid_fates(grid: list[list[Any]], header_row: int) -> list[_Fate]:
+    """Row fates for a grid already in memory. Same rule as ``iter_row_fates``."""
+    return list(iter_row_fates(grid, header_row))
 
 
 def _whole_file_fates(grid: list[list[Any]]) -> list[_Fate]:
