@@ -499,7 +499,20 @@ def test_multi_file_upload_grouping_status_ontology_and_six_business_questions(
     assert env_q1["rows"] == [{"total_sales": EXPECTED_TOTAL_SALES}]
     assert "9400" in env_q1["text"] or "9,400" in env_q1["text"]
 
-    # Verify schema prefix hides redundant 26 partition tables and surfaces bronze.invoices
+    # Verify bronze listing exposes ONLY the 7 logical tables (not 29 separate tables)
+    bronze_rows = client.get(f"/v1/studio/bronze?space_id={space_id}").json()
+    bronze_names = {r["table"] for r in bronze_rows}
+    assert bronze_names == {
+        "bronze.sales_orders",
+        "bronze.order_lines",
+        "bronze.invoices",
+        "bronze.inventory",
+        "bronze.customers",
+        "bronze.products_Sheet1",
+        "bronze.warehouses",
+    }
+
+    # Verify schema prefix surfaces bronze.invoices and no separate monthly tables
     sys_prefix = script_q1.calls[0]["messages"][0]["content"][0]["text"]
     assert "bronze.invoices" in sys_prefix
     assert "bronze.sales_orders" in sys_prefix
@@ -508,26 +521,51 @@ def test_multi_file_upload_grouping_status_ontology_and_six_business_questions(
         "grouped_files: sales_orders_2023_01.csv", ""
     )
 
-    # Q1b: Explicit UNION ALL across all 6 monthly tables also passes guards and records basis
-    union_orders_sql = " UNION ALL ".join(
-        f"SELECT order_id, total_amount FROM bronze.sales_orders_2023_0{i}" for i in range(1, 7)
+    # Q1b: Explicit UNION ALL across separate city warehouse sheets passes guards & records basis
+    city_upload = client.post(
+        "/v1/studio/ingest-batch",
+        data={"space_id": space_id},
+        files=[
+            (
+                "files",
+                (
+                    "wh_johor.xlsx",
+                    _xlsx_bytes(["sku_code", "qty"], [("SKU-1", 60), ("SKU-2", 40)]),
+                    XLSX_MIME,
+                ),
+            ),
+            (
+                "files",
+                (
+                    "wh_singapore.xlsx",
+                    _xlsx_bytes(["sku_code", "qty"], [("SKU-1", 50), ("SKU-3", 30)]),
+                    XLSX_MIME,
+                ),
+            ),
+        ],
+    )
+    assert city_upload.status_code == 200, city_upload.text
+    union_city_sql = (
+        "SELECT sku_code, qty FROM bronze.wh_johor_Sheet1 "
+        "UNION ALL "
+        "SELECT sku_code, qty FROM bronze.wh_singapore_Sheet1"
     )
     env_q1_union, _ = _ask_http(
         client,
         monkeypatch,
         space_id=space_id,
-        question="What are total sales across all 6 monthly order tables?",
-        sql=f"SELECT SUM(total_amount) AS total_sales FROM ({union_orders_sql}) u",
-        answer_template="Total sales across all 6 monthly tables are {f1}.",
-        figures=(float(EXPECTED_TOTAL_SALES),),
-        quantities=[float(EXPECTED_TOTAL_SALES), 6],
+        question="What is combined stock across Johor and Singapore sheets?",
+        sql=f"SELECT SUM(qty) AS combined_qty FROM ({union_city_sql}) u",
+        answer_template="Combined stock across Johor and Singapore is {f1}.",
+        figures=(180.0,),
+        quantities=[180],
     )
     assert env_q1_union["abstained"] is False, env_q1_union
-    assert env_q1_union["rows"] == [{"total_sales": EXPECTED_TOTAL_SALES}]
+    assert env_q1_union["rows"] == [{"combined_qty": 180}]
     assert any("union_all(" in b for b in env_q1_union.get("join_basis", []))
     assert (
         repeated_input_reason(
-            f"SELECT SUM(total_amount) AS total_sales FROM ({union_orders_sql}) u", "duckdb"
+            f"SELECT SUM(qty) AS combined_qty FROM ({union_city_sql}) u", "duckdb"
         )
         is None
     )
@@ -684,12 +722,13 @@ def test_multi_file_upload_grouping_status_ontology_and_six_business_questions(
     finally:
         con.close()
     assert violations == []
-    extra_members = [f"bronze.sales_orders_2023_0{i}" for i in range(1, 7)]
-    cols_of = relation_columns(loaded_onto, lake, extra_members)
+    cols_of = relation_columns(
+        loaded_onto, lake, ["bronze.wh_johor_Sheet1", "bronze.wh_singapore_Sheet1"]
+    )
     assert unverified_join_reason(top5_sql, loaded_onto, violations, columns_of=cols_of) is None
     assert (
         unverified_join_reason(
-            f"SELECT SUM(total_amount) AS total_sales FROM ({union_orders_sql}) u",
+            f"SELECT SUM(qty) AS combined_qty FROM ({union_city_sql}) u",
             loaded_onto,
             violations,
             columns_of=cols_of,
@@ -893,3 +932,353 @@ def test_cli_shim_scopes_session_resume_by_system_prompt(
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_acme_date_suffix_patterns_group_into_logical_bronze_tables(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    minter: ManifestMinter,
+    onto_store: OntologyStore,
+) -> None:
+    """Gap 1: YYYY_MM, YYYY-MM, YYYYMM, month names (jan2026/february2026/2026_march) and Q1-Q4."""
+    client, lake = _boot_client(tmp_path, monkeypatch, minter)
+    created = client.post("/v1/spaces", json={"name": "Acme Trading"})
+    assert created.status_code == 201, created.text
+    space_id = str(created.json()["space"]["id"])
+
+    acme_files = [
+        # YYYY_MM, YYYY-MM, YYYYMM
+        (
+            "files",
+            (
+                "sales_2026_01.csv",
+                _csv_bytes(["sale_id", "sku", "amount"], [("S1", "SKU-A", 100)]),
+                "text/csv",
+            ),
+        ),
+        (
+            "files",
+            (
+                "sales_2026-02.csv",
+                _csv_bytes(["sale_id", "sku", "amount"], [("S2", "SKU-B", 200)]),
+                "text/csv",
+            ),
+        ),
+        (
+            "files",
+            (
+                "sales_202603.csv",
+                _csv_bytes(["sale_id", "sku", "amount"], [("S3", "SKU-A", 300)]),
+                "text/csv",
+            ),
+        ),
+        # Month names: jan2026, february2026, 2026_march, apr-2026 (including date sheet names)
+        (
+            "files",
+            (
+                "orders_jan2026.xlsx",
+                _xlsx_bytes(["order_id", "units"], [("O1", 10)], sheet="Jan 2026"),
+                XLSX_MIME,
+            ),
+        ),
+        (
+            "files",
+            (
+                "orders_february2026.xlsx",
+                _xlsx_bytes(["order_id", "units"], [("O2", 20)], sheet="Feb 2026"),
+                XLSX_MIME,
+            ),
+        ),
+        (
+            "files",
+            (
+                "orders_2026_march.xlsx",
+                _xlsx_bytes(["order_id", "units"], [("O3", 30)], sheet="Orders"),
+                XLSX_MIME,
+            ),
+        ),
+        (
+            "files",
+            (
+                "orders_apr-2026.xlsx",
+                _xlsx_bytes(["order_id", "units"], [("O4", 40)], sheet="Sheet1"),
+                XLSX_MIME,
+            ),
+        ),
+        # Quarters Q1 to Q4
+        (
+            "files",
+            ("rebates_Q1.csv", _csv_bytes(["rebate_id", "rebate_usd"], [("R1", 15)]), "text/csv"),
+        ),
+        (
+            "files",
+            (
+                "rebates_2026_Q2.csv",
+                _csv_bytes(["rebate_id", "rebate_usd"], [("R2", 25)]),
+                "text/csv",
+            ),
+        ),
+        (
+            "files",
+            (
+                "rebates_2026-Q3.csv",
+                _csv_bytes(["rebate_id", "rebate_usd"], [("R3", 35)]),
+                "text/csv",
+            ),
+        ),
+        (
+            "files",
+            (
+                "rebates_Q4_2026.csv",
+                _csv_bytes(["rebate_id", "rebate_usd"], [("R4", 45)]),
+                "text/csv",
+            ),
+        ),
+    ]
+    res = client.post(
+        "/v1/studio/ingest-batch",
+        data={"space_id": space_id},
+        files=acme_files,
+    )
+    assert res.status_code == 200, res.text
+    receipt = res.json()
+    assert receipt["files_seen"] == 11
+    assert receipt["ingested"] == 11
+
+    # Receipt files point to the 3 grouped bronze.<stem> tables, not 11 separate tables
+    receipt_tables = {f["table"] for f in receipt["files"]}
+    assert receipt_tables == {"bronze.sales", "bronze.orders", "bronze.rebates"}
+
+    # Studio bronze list and Library data-map expose only the 3 grouped tables
+    bronze_listed = {
+        r["table"] for r in client.get(f"/v1/studio/bronze?space_id={space_id}").json()
+    }
+    assert bronze_listed == {"bronze.sales", "bronze.orders", "bronze.rebates"}
+
+    # Space source_count still counts all 11 uploaded files
+    sp = client.get(f"/v1/spaces/{space_id}").json()
+    assert sp["source_count"] == 11
+
+    # Row counts and _source_file lineage are exact
+    con = duckdb.connect(str(lake), read_only=True)
+    try:
+        sales_sum = con.execute("SELECT SUM(amount) FROM bronze.sales").fetchone()[0]
+        orders_sum = con.execute("SELECT SUM(units) FROM bronze.orders").fetchone()[0]
+        rebates_sum = con.execute("SELECT SUM(rebate_usd) FROM bronze.rebates").fetchone()[0]
+        order_files = {
+            str(r[0])
+            for r in con.execute("SELECT DISTINCT _source_file FROM bronze.orders").fetchall()
+        }
+    finally:
+        con.close()
+    assert (sales_sum, orders_sum, rebates_sum) == (600, 100, 120)
+    assert len(order_files) == 4
+
+
+def test_cross_source_reconcile_left_join_with_where_and_on_filters(
+    tmp_path: Path,
+) -> None:
+    """Gap 2: reconcile Q3 units sold in sales_db with on-hand stock in wh_johor.xlsx by SKU."""
+    from dms_executor.ontology import Ontology
+
+    db = tmp_path / "reconcile.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("CREATE SCHEMA IF NOT EXISTS bronze")
+    con.execute("CREATE SCHEMA IF NOT EXISTS sales_db")
+    # wh_johor.xlsx landed in bronze: SKU-PALM-01 has 640 on hand and 0 Q3 sales (only Q2!)
+    con.execute(
+        "CREATE TABLE bronze.wh_johor_Sheet1 ("
+        "sku_code VARCHAR, warehouse_city VARCHAR, on_hand_qty INTEGER, reorder_point INTEGER)"
+    )
+    con.executemany(
+        "INSERT INTO bronze.wh_johor_Sheet1 VALUES (?, ?, ?, ?)",
+        [
+            ("SKU-PALM-01", "Johor", 640, 200),
+            ("SKU-COFF-03", "Johor", 45, 60),
+            ("SKU-RUBB-04", "Johor", 230, 100),
+        ],
+    )
+    # Connected sales_db tables: SKU-PALM-01 sold 100 in Q2 (2026-05-14), 0 in Q3!
+    con.execute(
+        "CREATE TABLE sales_db.orders ("
+        "order_id VARCHAR PRIMARY KEY, order_date VARCHAR, region VARCHAR)"
+    )
+    con.executemany(
+        "INSERT INTO sales_db.orders VALUES (?, ?, ?)",
+        [
+            ("ORD-Q2", "2026-05-14", "Johor"),
+            ("ORD-Q3-A", "2026-08-03", "Johor"),
+            ("ORD-Q3-B", "2026-09-22", "Johor"),
+        ],
+    )
+    con.execute(
+        "CREATE TABLE sales_db.order_lines ("
+        "line_id INTEGER PRIMARY KEY, order_id VARCHAR, sku_code VARCHAR, "
+        "qty INTEGER, sale_date VARCHAR)"
+    )
+    con.executemany(
+        "INSERT INTO sales_db.order_lines VALUES (?, ?, ?, ?, ?)",
+        [
+            (1, "ORD-Q2", "SKU-PALM-01", 100, "2026-05-14"),
+            (2, "ORD-Q3-A", "SKU-COFF-03", 14, "2026-08-03"),
+            (3, "ORD-Q3-B", "SKU-RUBB-04", 50, "2026-09-22"),
+        ],
+    )
+    con.execute("CREATE TABLE bronze.unrelated_notes (note_title VARCHAR, note_body VARCHAR)")
+    con.execute("INSERT INTO bronze.unrelated_notes VALUES ('memo', 'check stock')")
+    con.close()
+
+    # 1. Model-style LEFT JOIN + WHERE filter on right side AND preserved side:
+    # Without moving s.sale_date into ON, SKU-PALM-01 (0 Q3 sales) would be dropped!
+    model_left_where_sql = (
+        "SELECT w.sku_code, w.on_hand_qty, COALESCE(SUM(s.qty), 0) AS q3_units_sold "
+        "FROM bronze.wh_johor_Sheet1 w "
+        "LEFT JOIN sales_db.order_lines s ON w.sku_code = s.sku_code "
+        "WHERE s.sale_date >= '2026-07-01' AND s.sale_date < '2026-10-01' "
+        "AND w.warehouse_city = 'Johor' "
+        "GROUP BY w.sku_code, w.on_hand_qty "
+        "ORDER BY w.sku_code"
+    )
+
+    def _reconcile_step(_msgs: list[dict[str, Any]]) -> dict[str, Any]:
+        if rec_script.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([45, 14, 640, 0, 230, 50])
+        if not any(c["tools"] == ["return_answer"] for c in rec_script.calls):
+            return _use("run_sql", {"sql": model_left_where_sql}, "1")
+        return _answer(
+            "SKU-COFF-03 has {f1} on hand and {f2} Q3 units sold; "
+            "SKU-PALM-01 has {f3} on hand and {f4} sold; "
+            "SKU-RUBB-04 has {f5} on hand and {f6} sold.",
+            (45.0, 14.0, 640.0, 0.0, 230.0, 50.0),
+        )
+
+    rec_script = Script([_reconcile_step])
+    res = run_plain(
+        "Reconcile Q3 units sold in sales_db with on-hand stock in wh_johor.xlsx by SKU.",
+        warehouse=db,
+        grantable={"bronze.wh_johor_Sheet1", "sales_db.order_lines", "sales_db.orders"},
+        dialect="duckdb",
+        space_id="sp-acme",
+        chat=rec_script,
+    )
+    assert res["abstained"] is False, res
+    assert res["rows"] == [
+        {"sku_code": "SKU-COFF-03", "on_hand_qty": 45, "q3_units_sold": 14},
+        {"sku_code": "SKU-PALM-01", "on_hand_qty": 640, "q3_units_sold": 0},
+        {"sku_code": "SKU-RUBB-04", "on_hand_qty": 230, "q3_units_sold": 50},
+    ]
+    basis_list = res["envelope"].get("join_basis") or []
+    assert any("sku_code" in b for b in basis_list), basis_list
+    assert any("left_join_filter(on:s)" in b for b in basis_list), basis_list
+    assert any("left_join_filter(preserved:w)" in b for b in basis_list), basis_list
+    assert_envelope_valid(res["envelope"])
+
+    # 2. Chained 2-hop LEFT JOIN (wh_johor -> order_lines -> orders) with WHERE date filter
+    chained_sql = (
+        "SELECT w.sku_code, w.on_hand_qty, COALESCE(SUM(ol.qty), 0) AS q3_units_sold "
+        "FROM bronze.wh_johor_Sheet1 w "
+        "LEFT JOIN sales_db.order_lines ol ON w.sku_code = ol.sku_code "
+        "JOIN sales_db.orders o ON ol.order_id = o.order_id "
+        "WHERE o.order_date >= '2026-07-01' AND o.order_date < '2026-10-01' "
+        "GROUP BY w.sku_code, w.on_hand_qty "
+        "ORDER BY w.sku_code"
+    )
+
+    def _chained_step(_msgs: list[dict[str, Any]]) -> dict[str, Any]:
+        if ch_script.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([45, 14, 640, 0, 230, 50])
+        if not any(c["tools"] == ["return_answer"] for c in ch_script.calls):
+            return _use("run_sql", {"sql": chained_sql}, "1")
+        return _answer(
+            "SKU-COFF-03: {f1} on hand ({f2} sold), SKU-PALM-01: {f3} ({f4}), "
+            "SKU-RUBB-04: {f5} ({f6}).",
+            (45.0, 14.0, 640.0, 0.0, 230.0, 50.0),
+        )
+
+    ch_script = Script([_chained_step])
+    res_chained = run_plain(
+        "Reconcile Q3 units sold from orders and order_lines with wh_johor stock by SKU.",
+        warehouse=db,
+        grantable={"bronze.wh_johor_Sheet1", "sales_db.order_lines", "sales_db.orders"},
+        dialect="duckdb",
+        space_id="sp-acme",
+        chat=ch_script,
+    )
+    assert res_chained["abstained"] is False, res_chained
+    assert res_chained["rows"] == [
+        {"sku_code": "SKU-COFF-03", "on_hand_qty": 45, "q3_units_sold": 14},
+        {"sku_code": "SKU-PALM-01", "on_hand_qty": 640, "q3_units_sold": 0},
+        {"sku_code": "SKU-RUBB-04", "on_hand_qty": 230, "q3_units_sold": 50},
+    ]
+    assert_envelope_valid(res_chained["envelope"])
+
+    # 3. Direct space_ontology.unverified_join_reason check (used by PR 1011 inplace_query):
+    # Both LEFT JOIN ... ON filter AND CTE LEFT JOIN + WHERE filter pass without left_join_filter!
+    onto = Ontology()
+    onto.add_object("bronze.wh_johor_Sheet1", "bronze.wh_johor_Sheet1", ["sku_code"])
+    onto.add_object("sales_db.orders", "sales_db.orders", ["order_id"])
+    onto.add_object("sales_db.order_lines", "sales_db.order_lines", ["line_id"])
+    onto.add_link("ol_order", "sales_db.order_lines", ["order_id"], "sales_db.orders", ["order_id"])
+    con = duckdb.connect(str(db), read_only=True)
+    try:
+        viols = onto.verify(con)
+    finally:
+        con.close()
+    assert viols == []
+    cols_map = relation_columns(onto, db)
+
+    on_filter_sql = (
+        "SELECT w.sku_code, w.on_hand_qty, COALESCE(SUM(s.qty), 0) AS q3_units_sold "
+        "FROM bronze.wh_johor_Sheet1 w "
+        "LEFT JOIN sales_db.order_lines s "
+        "ON w.sku_code = s.sku_code AND s.sale_date >= '2026-07-01' AND s.sale_date < '2026-10-01' "
+        "WHERE w.warehouse_city = 'Johor' "
+        "GROUP BY w.sku_code, w.on_hand_qty"
+    )
+    assert unverified_join_reason(on_filter_sql, onto, viols, columns_of=cols_map) is None
+
+    cte_left_sql = (
+        "WITH q3_sales AS ("
+        "  SELECT ol.sku_code, SUM(ol.qty) AS q3_units "
+        "  FROM sales_db.order_lines ol "
+        "  JOIN sales_db.orders o ON ol.order_id = o.order_id "
+        "  WHERE o.order_date >= '2026-07-01' AND o.order_date < '2026-10-01' "
+        "  GROUP BY ol.sku_code"
+        ") "
+        "SELECT w.sku_code, w.on_hand_qty, COALESCE(q3_sales.q3_units, 0) AS q3_units_sold "
+        "FROM bronze.wh_johor_Sheet1 w "
+        "LEFT JOIN q3_sales ON w.sku_code = q3_sales.sku_code "
+        "WHERE w.warehouse_city = 'Johor'"
+    )
+    assert unverified_join_reason(cte_left_sql, onto, viols, columns_of=cols_map) is None
+
+    # Dead ON filter under SELECT COUNT(*) that ignores right table still refuses left_join_filter
+    dead_on_sql = (
+        "SELECT COUNT(*) AS n FROM bronze.wh_johor_Sheet1 w "
+        "LEFT JOIN sales_db.order_lines s "
+        "ON w.sku_code = s.sku_code AND s.sale_date >= '2026-07-01'"
+    )
+    assert (
+        unverified_join_reason(dead_on_sql, onto, viols, columns_of=cols_map)
+        == "unverified_join:left_join_filter"
+    )
+
+    # 4. LEFT JOIN + WHERE when NO candidate key exists asks back with candidate choices
+    no_key_left_sql = (
+        "SELECT w.sku_code, n.note_body "
+        "FROM bronze.wh_johor_Sheet1 w "
+        "LEFT JOIN bronze.unrelated_notes n ON w.warehouse_city = n.note_title "
+        "WHERE n.note_body = 'check stock'"
+    )
+    no_key_res = run_plain(
+        "Left join wh_johor to unrelated notes",
+        warehouse=db,
+        grantable={"bronze.wh_johor_Sheet1", "bronze.unrelated_notes"},
+        dialect="duckdb",
+        space_id="sp-acme",
+        chat=Script([_use("run_sql", {"sql": no_key_left_sql}, "1")]),
+    )
+    assert no_key_res["abstained"] is True
+    assert no_key_res["ask_back"] is True
+    assert no_key_res["envelope"]["clarify"]["readings"]
+    assert_envelope_valid(no_key_res["envelope"])

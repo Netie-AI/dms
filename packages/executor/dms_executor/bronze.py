@@ -1486,33 +1486,24 @@ def _list_bronze_rows(
     return out
 
 
-_MONTH_TOKENS = frozenset(
-    {
-        "jan",
-        "feb",
-        "mar",
-        "apr",
-        "may",
-        "jun",
-        "jul",
-        "aug",
-        "sep",
-        "sept",
-        "oct",
-        "nov",
-        "dec",
-        "january",
-        "february",
-        "march",
-        "april",
-        "june",
-        "july",
-        "august",
-        "september",
-        "october",
-        "november",
-        "december",
-    }
+_MONTH_PAT = (
+    r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+)
+_MONTH_YEAR_RE = re.compile(
+    rf"^(?:{_MONTH_PAT}(?:\d{{2}}|\d{{4}})?|(?:\d{{2}}|\d{{4}}){_MONTH_PAT})$",
+    re.IGNORECASE,
+)
+_PERIOD_TOKEN_RE = re.compile(
+    r"^(?:(?:fy|cy)?(?:\d{2}|\d{4})?(?:q[1-4]|h[1-2]|m(?:0?[1-9]|1[0-2])|"
+    r"w(?:0?[1-9]|[1-4]\d|5[0-3]))(?:\d{2}|\d{4})?|(?:fy|cy)(?:\d{2}|\d{4}))$",
+    re.IGNORECASE,
+)
+_GLUED_TAIL_RE = re.compile(
+    rf"^([a-z]{{3,}})((?:19|20)\d{{2}}(?:0[1-9]|1[0-2])(?:\d{{2}})?|"
+    rf"{_MONTH_PAT}(?:\d{{2}}|\d{{4}})|(?:\d{{2}}|\d{{4}}){_MONTH_PAT}|"
+    rf"(?:19|20)\d{{2}}q[1-4]|q[1-4](?:\d{{2}}|\d{{4}}))$",
+    re.IGNORECASE,
 )
 _GENERIC_SHEET_RE = re.compile(r"^(sheet|tab|data|page|table)\d*$", re.IGNORECASE)
 _GROUP_PROVENANCE = frozenset({"_src", "_ingest_id", "_source_file", "_lineage"})
@@ -1522,7 +1513,9 @@ def _is_partition_token(tok: str) -> bool:
     low = tok.lower()
     if low.isdigit():
         return True
-    if low in _MONTH_TOKENS:
+    if _MONTH_YEAR_RE.match(low):
+        return True
+    if _PERIOD_TOKEN_RE.match(low):
         return True
     if re.fullmatch(r"[a-z]{1,4}\d+", low):
         return True
@@ -1539,6 +1532,11 @@ def _strip_partition_tokens(text: str) -> tuple[str, bool, list[str]]:
             stripped.append(tokens.pop())
         else:
             break
+    if len(tokens) == 1 and not stripped:
+        glued = _GLUED_TAIL_RE.match(tokens[0])
+        if glued:
+            tokens = [glued.group(1).lower()]
+            stripped.append(glued.group(2).lower())
     stem = "_".join(tokens) if tokens else "t"
     return stem, bool(stripped), stripped
 
@@ -1553,39 +1551,35 @@ def upload_group_stem(filename: str, sheet: str | None = None) -> tuple[str, boo
     file_stem, file_stripped, removed = _strip_partition_tokens(raw_file)
     if sheet_part:
         sheet_clean = re.sub(r"[^A-Za-z0-9]+", "", sheet_part).lower()
+        sheet_tokens = [t.lower() for t in re.split(r"[^A-Za-z0-9]+", sheet_part) if t]
+        sheet_all_part = bool(sheet_tokens) and all(
+            _is_partition_token(t) for t in sheet_tokens
+        )
         sheet_stem, sheet_stripped, _ = _strip_partition_tokens(sheet_part)
         if (
             _GENERIC_SHEET_RE.match(sheet_clean)
+            or sheet_all_part
             or sheet_clean == file_stem.replace("_", "")
+            or sheet_stem == file_stem
             or sheet_clean in {r.lower() for r in removed}
         ):
-            return ident_safe(file_stem[:40]), file_stripped
+            return (
+                ident_safe(file_stem[:40]),
+                (file_stripped or sheet_all_part or sheet_stripped),
+            )
         return ident_safe(f"{file_stem}_{sheet_stem}"[:40]), (file_stripped or sheet_stripped)
     return ident_safe(file_stem[:40]), file_stripped
 
 
 def _shapes_compatible(sig_a: str, sig_b: str) -> bool:
-    """True when two ``col_count:header_hash:type_sig`` fingerprints match."""
+    """True when two ``col_count:header_hash:type_sig`` fingerprints share header shape."""
     if not sig_a or not sig_b:
         return True
     pa = sig_a.split(":", 2)
     pb = sig_b.split(":", 2)
     if len(pa) < 2 or len(pb) < 2:
         return True
-    if pa[0] != pb[0] or pa[1] != pb[1]:
-        return False
-    if len(pa) == 3 and len(pb) == 3 and pa[2] and pb[2]:
-        ta = pa[2].split(",")
-        tb = pb[2].split(",")
-        if len(ta) == len(tb):
-            for a, b in zip(ta, tb, strict=False):
-                if a != b and a not in {"null", "empty", "unknown"} and b not in {
-                    "null",
-                    "empty",
-                    "unknown",
-                }:
-                    return False
-    return True
+    return pa[0] == pb[0] and pa[1] == pb[1]
 
 
 def refresh_upload_groups(
@@ -1620,31 +1614,45 @@ def refresh_upload_groups(
         if canon_space:
             rows = con.execute(
                 f"""
-                SELECT r.table_name, r.filename, r.sha256, r.shape_sig
+                SELECT r.table_name, r.filename, r.sha256, r.shape_sig, r.created_at
                   FROM {_REGISTRY} r
                   INNER JOIN information_schema.tables t
                     ON t.table_schema = 'bronze' AND t.table_name = r.table_name
                  WHERE r.space_id = ?
                    AND COALESCE(r.source_kind, 'file') = 'file'
-                 ORDER BY r.filename, r.table_name
+                 ORDER BY r.created_at DESC, r.table_name
                 """,
                 [canon_space],
             ).fetchall()
         else:
             rows = con.execute(
                 f"""
-                SELECT r.table_name, r.filename, r.sha256, r.shape_sig
+                SELECT r.table_name, r.filename, r.sha256, r.shape_sig, r.created_at
                   FROM {_REGISTRY} r
                   INNER JOIN information_schema.tables t
                     ON t.table_schema = 'bronze' AND t.table_name = r.table_name
                  WHERE r.space_id IS NULL
                    AND COALESCE(r.source_kind, 'file') = 'file'
-                 ORDER BY r.filename, r.table_name
+                 ORDER BY r.created_at DESC, r.table_name
                 """
             ).fetchall()
 
+        # Deduplicate re-uploads of the same source file (preferring newest over stale _part_).
+        seen_owners: set[str] = set()
+        deduped_rows: list[tuple[Any, ...]] = []
+        for row_item in rows:
+            tname_s = str(row_item[0])
+            fname_s = str(row_item[1] or tname_s)
+            if fname_s in seen_owners and tname_s.startswith("_part_"):
+                con.execute(f'DROP TABLE IF EXISTS bronze.{quote_ident(tname_s)}')
+                con.execute(f"DELETE FROM {_REGISTRY} WHERE table_name = ?", [tname_s])
+                continue
+            seen_owners.add(fname_s)
+            deduped_rows.append(row_item)
+        deduped_rows.sort(key=lambda r: (str(r[1] or ""), str(r[0])))
+
         buckets: dict[tuple[str, tuple[str, ...]], list[dict[str, Any]]] = {}
-        for tname_raw, fname_raw, sha_raw, sig_raw in rows:
+        for tname_raw, fname_raw, sha_raw, sig_raw, _created in deduped_rows:
             tname = str(tname_raw)
             fname = str(fname_raw or tname)
             cols = [
@@ -1675,6 +1683,7 @@ def refresh_upload_groups(
             buckets.setdefault((g_stem, col_key), []).append(
                 {
                     "table_name": tname,
+                    "orig_name": tname,
                     "filename": fname,
                     "sha256": str(sha_raw or ""),
                     "shape_sig": sig,
@@ -1695,22 +1704,43 @@ def refresh_upload_groups(
             if not all(_shapes_compatible(first_sig, m["shape_sig"]) for m in members[1:]):
                 continue
 
-            member_names = {m["table_name"] for m in members}
-            proposed = f"{g_stem}_all" if g_stem in member_names else g_stem
+            # Move member tables to internal _part_* tables so only bronze.<stem>
+            # appears as the user-visible bronze table while keeping partitions
+            # replaceable on later uploads.
+            con.execute("BEGIN TRANSACTION")
+            try:
+                for m in members:
+                    cur_name = m["table_name"]
+                    if not cur_name.startswith("_part_"):
+                        part_name = f"_part_{cur_name}"[:60]
+                        con.execute(f"DROP TABLE IF EXISTS bronze.{quote_ident(part_name)}")
+                        con.execute(
+                            f"ALTER TABLE bronze.{quote_ident(cur_name)} "
+                            f"RENAME TO {quote_ident(part_name)}"
+                        )
+                        con.execute(f"DELETE FROM {_REGISTRY} WHERE table_name = ?", [part_name])
+                        con.execute(
+                            f"UPDATE {_REGISTRY} SET table_name = ? WHERE table_name = ?",
+                            [part_name, cur_name],
+                        )
+                        m["table_name"] = part_name
+            except Exception:  # noqa: BLE001
+                con.execute("ROLLBACK")
+                raise
+            con.execute("COMMIT")
+
             owner_key = f"group://{g_stem}"
             digest = hashlib.sha256(
                 "|".join(f"{m['table_name']}:{m['sha256']}" for m in members).encode("utf-8")
             ).hexdigest()
             group_tbl, _note = _claim_table_name(
                 con,
-                stem=ident_safe(proposed),
+                stem=ident_safe(g_stem),
                 filename=owner_key,
                 digest=digest,
                 space_scoped=True,
                 space_id=canon_space,
             )
-            if group_tbl in member_names:
-                continue
 
             canon_cols = members[0]["cols"]
             staging = f"_grp_{uuid.uuid4().hex[:16]}"
@@ -1784,13 +1814,13 @@ def refresh_upload_groups(
             con.execute("COMMIT")
 
             qual_group = f"bronze.{group_tbl}"
-            member_quals = [f"bronze.{m['table_name']}" for m in members]
-            for mq in member_quals:
+            orig_quals = [f"bronze.{m['orig_name']}" for m in members]
+            for mq in orig_quals:
                 member_to_group[mq] = qual_group
             summaries.append(
                 {
                     "table": qual_group,
-                    "members": member_quals,
+                    "members": orig_quals,
                     "files": [m["filename"] for m in members],
                     "row_count": total_rows,
                 }
@@ -1888,15 +1918,38 @@ def bronze_source_counts_by_space(*, path: Path | None = None) -> dict[str, tupl
     except Exception:  # noqa: BLE001
         return {}
     try:
+        reg_cols = {
+            str(r[0])
+            for r in con.execute(
+                """
+                SELECT column_name FROM information_schema.columns
+                 WHERE table_schema = 'bronze' AND table_name = '_ingest_registry'
+                """
+            ).fetchall()
+        }
+        has_grp = "group_table" in reg_cols
+        grp_clause = (
+            "OR (r.group_table IS NOT NULL AND EXISTS ("
+            "SELECT 1 FROM information_schema.tables g "
+            "WHERE g.table_schema = 'bronze' AND g.table_name = r.group_table))"
+            if has_grp
+            else ""
+        )
         rows = con.execute(
             f"""
             SELECT r.space_id, r.filename, r.source_kind
-              FROM information_schema.tables t
-              INNER JOIN {_REGISTRY} r ON r.table_name = t.table_name
-             WHERE ((t.table_schema = 'bronze')
-                 OR (t.table_schema = 'main' AND t.table_name LIKE 'bronze_%'))
-               AND t.table_name NOT LIKE '\\_%' ESCAPE '\\'
-               AND r.space_id IS NOT NULL
+              FROM {_REGISTRY} r
+             WHERE r.space_id IS NOT NULL
+               AND (
+                 EXISTS (
+                   SELECT 1 FROM information_schema.tables t
+                    WHERE ((t.table_schema = 'bronze')
+                       OR (t.table_schema = 'main' AND t.table_name LIKE 'bronze_%'))
+                      AND t.table_name NOT LIKE '\\_%' ESCAPE '\\'
+                      AND t.table_name = r.table_name
+                 )
+                 {grp_clause}
+               )
             """
         ).fetchall()
     except (ServingDeadlineExceeded, ServingWaitCancelled):

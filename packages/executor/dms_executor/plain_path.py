@@ -801,6 +801,7 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
+    statement, lj_bases = _normalize_left_join_sql(statement, state.mapped)
     why, cited = _check(state, statement)
     if not why:
         from dms_executor.plain_guards import vet
@@ -814,6 +815,9 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
             recheck=lambda sql: _check(state, sql)[0],
         )
         statement, why, state.reads = vetted.sql, vetted.refusal, vetted.reads
+        for b in lj_bases:
+            if b not in state._pending_basis:
+                state._pending_basis.append(b)
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
         actual_ungranted = _known_ungranted(state, table)
@@ -1258,7 +1262,11 @@ def _build_draft_links(
                         continue
                     if _alnum(ccol) in _GENERIC_KEYS and _alnum(pcol) in _GENERIC_KEYS:
                         continue
-                    same_key = non_generic and ccol.lower() == pcol.lower()
+                    p_stem = _col_stem(pcol)
+                    same_key = non_generic and (
+                        ccol.lower() == pcol.lower()
+                        or (c_stem is not None and c_stem == p_stem)
+                    )
                     stem_hit = bool(
                         c_stem
                         and unique_stem_owner.get(c_stem, "").lower() == plow
@@ -1829,10 +1837,426 @@ def _col_stem(col: str) -> str | None:
     n = _alnum(col)
     if n in _GENERIC_KEYS:
         return None
-    for suf in ("ids", "id", "keys", "key", "code", "num", "nbr", "no"):
+    if n in {"sku", "skus"}:
+        return "sku"
+    for suf in ("ids", "id", "keys", "key", "codes", "code", "skus", "sku", "num", "nbr", "no"):
         if n.endswith(suf) and len(n) > len(suf):
             return n[: -len(suf)]
     return None
+
+
+def _normalize_left_join_sql(
+    sql: str, mapped: Mapping[str, Any]
+) -> tuple[str, list[str]]:
+    """Allow LEFT JOIN with filters by keeping preserved-side filters in WHERE
+    and hoisting nullable right-side filters into ON (preserving unmatched left rows).
+    """
+    from functools import reduce
+
+    from sqlglot import exp, parse_one
+
+    dialect_raw = str(mapped.get("dialect") or "")
+    read_dialect = "sqlite" if dialect_raw == "sqlite" else "duckdb"
+    try:
+        tree = parse_one(sql, read=read_dialect)
+    except Exception:  # noqa: BLE001
+        return sql, []
+    if not isinstance(tree, exp.Expression):
+        return sql, []
+
+    raw_tables = mapped.get("tables")
+    tables: Mapping[str, Any] = raw_tables if isinstance(raw_tables, Mapping) else {}
+    cte_cols: dict[str, set[str]] = {}
+    for cte in tree.find_all(exp.CTE):
+        cname = str(cte.alias_or_name or "").lower()
+        if cname and isinstance(cte.this, exp.Select):
+            cte_cols[cname] = {
+                str(p.alias_or_name or "").lower()
+                for p in cte.this.expressions
+                if not isinstance(p, exp.Star) and str(p.alias_or_name or "")
+            }
+
+    def _cols_for_item(item: exp.Expression) -> tuple[str, set[str], exp.Table | None]:
+        al = str(item.alias_or_name or "").lower()
+        cur = item.this if isinstance(item, exp.Alias) else item
+        if isinstance(cur, exp.Subquery) and isinstance(cur.this, exp.Select):
+            cols = {
+                str(p.alias_or_name or "").lower()
+                for p in cur.this.expressions
+                if not isinstance(p, exp.Star) and str(p.alias_or_name or "")
+            }
+            return al, cols, None
+        if isinstance(cur, exp.Table):
+            if not cur.db and not cur.catalog and str(cur.name).lower() in cte_cols:
+                return al, set(cte_cols[str(cur.name).lower()]), None
+            parts = [p for p in (cur.db, cur.name) if p]
+            key = ".".join(parts).lower()
+            info = tables.get(key)
+            if info is None:
+                bare = str(cur.name).lower()
+                for k, cand in tables.items():
+                    if k == bare or _bare(k) == bare:
+                        info = cand
+                        break
+            cols = set()
+            if isinstance(info, Mapping):
+                cols = {
+                    str(c.get("name") or "").lower()
+                    for c in (info.get("columns") or [])
+                    if isinstance(c, Mapping) and c.get("name")
+                }
+            return al, cols, cur
+        return al, set(), None
+
+    def _split_and(node: exp.Expression | None) -> list[exp.Expression]:
+        if node is None:
+            return []
+        cur = node
+        while isinstance(cur, exp.Paren):
+            cur = cur.this
+        if isinstance(cur, exp.And):
+            return _split_and(cur.this) + _split_and(cur.expression)
+        return [node]
+
+    filter_bases: list[str] = []
+    mutated = False
+
+    def _note_fb(b: str) -> None:
+        if b and b not in filter_bases:
+            filter_bases.append(b)
+
+    for sel in tree.find_all(exp.Select):
+        joins = list(sel.args.get("joins") or [])
+        if not any(
+            isinstance(j, exp.Join) and str(j.args.get("side") or "").upper() == "LEFT"
+            for j in joins
+        ):
+            continue
+        frm = sel.args.get("from") or sel.args.get("from_")
+        if not isinstance(frm, exp.From) or frm.this is None:
+            continue
+
+        alias_cols: dict[str, set[str]] = {}
+        alias_tables: dict[str, exp.Table | None] = {}
+        f_al, f_cols, f_tbl = _cols_for_item(frm.this)
+        if not f_al:
+            continue
+        alias_cols[f_al] = f_cols
+        alias_tables[f_al] = f_tbl
+        preserved: set[str] = {f_al}
+        left_joins: dict[str, exp.Join] = {}
+        chained_parent: dict[str, tuple[str, str, str, exp.Table]] = {}
+
+        def _col_owner(col: exp.Column) -> str | None:
+            qual = str(col.table or "").lower()
+            cname = col.name.lower()
+            if qual:
+                if qual in alias_cols:
+                    return qual
+                for a_k, tbl_node in alias_tables.items():
+                    if tbl_node is not None and str(tbl_node.name).lower() == qual:
+                        return a_k
+                return None
+            owners = [a_k for a_k, cset in alias_cols.items() if cname in cset]
+            return owners[0] if len(owners) == 1 else None
+
+        for j in joins:
+            if not isinstance(j, exp.Join) or j.this is None:
+                continue
+            j_al, j_cols, j_tbl = _cols_for_item(j.this)
+            if not j_al:
+                continue
+            alias_cols[j_al] = j_cols
+            alias_tables[j_al] = j_tbl
+            side = str(j.args.get("side") or "").upper()
+            on_expr = j.args.get("on")
+            if side == "LEFT":
+                left_joins[j_al] = j
+                for oc in _split_and(on_expr):
+                    is_eq_cols = (
+                        isinstance(oc, exp.EQ)
+                        and isinstance(_unwrap_col_expr(oc.this), exp.Column)
+                        and isinstance(_unwrap_col_expr(oc.expression), exp.Column)
+                        and len({_col_owner(x) for x in oc.find_all(exp.Column)} - {None}) >= 2
+                    )
+                    if not is_eq_cols:
+                        _note_fb(f"left_join_filter(on:{j_al})")
+            elif side == "" and on_expr is not None and j_tbl is not None:
+                # Check if an INNER JOIN chains solely off an already LEFT JOINed alias
+                eq_links: list[tuple[str, str, str]] = []
+                touches_preserved = False
+                for oc in _split_and(on_expr):
+                    if isinstance(oc, exp.EQ):
+                        lc = _unwrap_col_expr(oc.this)
+                        rc = _unwrap_col_expr(oc.expression)
+                        if isinstance(lc, exp.Column) and isinstance(rc, exp.Column):
+                            lo, ro = _col_owner(lc), _col_owner(rc)
+                            if lo in preserved or ro in preserved:
+                                touches_preserved = True
+                            elif lo in left_joins and ro == j_al:
+                                eq_links.append((lo, lc.name, rc.name))
+                            elif ro in left_joins and lo == j_al:
+                                eq_links.append((ro, rc.name, lc.name))
+                if eq_links and not touches_preserved:
+                    j.set("side", "LEFT")
+                    left_joins[j_al] = j
+                    p_al, p_col, o_col = eq_links[0]
+                    chained_parent[j_al] = (p_al, p_col, o_col, j_tbl)
+                    mutated = True
+                else:
+                    preserved.add(j_al)
+            else:
+                preserved.add(j_al)
+            if (
+                side == "LEFT"
+                and on_expr is not None
+                and j_tbl is not None
+                and j_al not in chained_parent
+            ):
+                for oc in _split_and(on_expr):
+                    if isinstance(oc, exp.EQ):
+                        lc = _unwrap_col_expr(oc.this)
+                        rc = _unwrap_col_expr(oc.expression)
+                        if isinstance(lc, exp.Column) and isinstance(rc, exp.Column):
+                            lo, ro = _col_owner(lc), _col_owner(rc)
+                            if lo in left_joins and lo != j_al and ro == j_al:
+                                chained_parent[j_al] = (lo, lc.name, rc.name, j_tbl)
+                            elif ro in left_joins and ro != j_al and lo == j_al:
+                                chained_parent[j_al] = (ro, rc.name, lc.name, j_tbl)
+
+        projected_left = {
+            own_a
+            for expr in sel.expressions
+            for col in expr.find_all(exp.Column)
+            if (own_a := _col_owner(col)) in left_joins
+        }
+
+        where_node = sel.args.get("where")
+        if not isinstance(where_node, exp.Where) or where_node.this is None:
+            continue
+        conjuncts = _split_and(where_node.this)
+        kept_where: list[exp.Expression] = []
+        where_changed = False
+        for conj in conjuncts:
+            has_sub = any(isinstance(q, exp.Select) for q in conj.find_all(exp.Select))
+            if has_sub or conj.find(exp.Null) is not None:
+                kept_where.append(conj)
+                continue
+            cols_in_c = list(conj.find_all(exp.Column))
+            owners_in_c = {_col_owner(c) for c in cols_in_c}
+            if not cols_in_c or None in owners_in_c:
+                kept_where.append(conj)
+                continue
+            if len(owners_in_c) == 1:
+                target = str(next(iter(owners_in_c)))
+                if target in left_joins and (
+                    target in projected_left
+                    or (
+                        target in chained_parent
+                        and chained_parent[target][0] in projected_left
+                    )
+                ):
+                    target_join = left_joins[target]
+                    cur_on = target_join.args.get("on")
+                    moved = conj.copy()
+                    target_join.set(
+                        "on", exp.and_(cur_on, moved) if cur_on is not None else moved
+                    )
+                    if target in chained_parent:
+                        p_al, p_col, o_col, o_tbl = chained_parent[target]
+                        sub_alias = f"_lj_{target}"
+                        sub_pred = conj.copy().transform(
+                            lambda n, sa=sub_alias: (
+                                exp.Column(
+                                    this=n.this,
+                                    table=exp.to_identifier(sa),
+                                )
+                                if isinstance(n, exp.Column)
+                                else n
+                            )
+                        )
+                        db_arg = o_tbl.args.get("db")
+                        sub_tbl = exp.Table(
+                            this=o_tbl.this.copy(),
+                            db=db_arg.copy() if isinstance(db_arg, exp.Expression) else None,
+                            alias=exp.TableAlias(this=exp.to_identifier(sub_alias)),
+                        )
+                        sub_sel = (
+                            exp.select(
+                                exp.Column(
+                                    this=exp.to_identifier(o_col),
+                                    table=exp.to_identifier(sub_alias),
+                                )
+                            )
+                            .from_(sub_tbl)
+                            .where(sub_pred)
+                        )
+                        in_pred = exp.In(
+                            this=exp.Column(
+                                this=exp.to_identifier(p_col),
+                                table=exp.to_identifier(p_al),
+                            ),
+                            query=exp.Subquery(this=sub_sel),
+                        )
+                        p_join = left_joins[p_al]
+                        p_on = p_join.args.get("on")
+                        p_join.set("on", exp.and_(p_on, in_pred) if p_on is not None else in_pred)
+                    where_changed = True
+                    mutated = True
+                    _note_fb(f"left_join_filter(on:{target})")
+                    continue
+                if target in preserved:
+                    _note_fb(f"left_join_filter(preserved:{target})")
+            kept_where.append(conj)
+
+        if where_changed:
+            if kept_where:
+                sel.set("where", exp.Where(this=reduce(exp.and_, kept_where)))
+            else:
+                sel.set("where", None)
+
+    if mutated:
+        return tree.sql(dialect=read_dialect), filter_bases
+    return sql, filter_bases
+
+
+def _col_by_name(info: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    out: dict[str, Mapping[str, Any]] = {}
+    for col in info.get("columns") or []:
+        if isinstance(col, Mapping) and str(col.get("name") or "").strip():
+            out[str(col["name"])] = col
+    return out
+
+
+def _object_key(info: Mapping[str, Any]) -> list[str]:
+    cols = [
+        col
+        for col in (info.get("columns") or [])
+        if isinstance(col, Mapping) and str(col.get("name") or "").strip()
+    ]
+    pks = [str(col["name"]) for col in cols if col.get("pk")]
+    if pks:
+        return pks
+    stem = _singular(_SHEET_TAIL_RE.sub("", _bare(str(info.get("name") or ""))))
+    hits = [str(col["name"]) for col in cols if _col_stem(str(col["name"])) == stem]
+    if len(hits) == 1:
+        return hits
+    ids = [str(col["name"]) for col in cols if _alnum(str(col["name"])) == "id"]
+    return ids if len(ids) == 1 else []
+
+
+def _parent_column(parent: Mapping[str, Any], child_col: str) -> str | None:
+    cols = _col_by_name(parent)
+    lower = {name.lower(): name for name in cols}
+    if child_col.lower() in lower:
+        return lower[child_col.lower()]
+    pks = [str(col["name"]) for col in cols.values() if col.get("pk")]
+    if len(pks) == 1:
+        return pks[0]
+    if "id" in lower:
+        return lower["id"]
+    stem = _singular(_SHEET_TAIL_RE.sub("", _bare(str(parent.get("name") or ""))))
+    hits = [name for name in cols if _col_stem(name) == stem]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _name_match_fks(tables: Mapping[str, Any]) -> list[tuple[str, str, str, str]]:
+    """High-confidence key-name matches (compatibility helper for in-place catalogs)."""
+    items = [
+        info
+        for info in tables.values()
+        if isinstance(info, Mapping) and str(info.get("name") or "").strip()
+    ]
+    stem_to: dict[str, list[str]] = {}
+    for info in items:
+        name = str(info["name"])
+        for stem in _table_stems(name):
+            stem_to.setdefault(stem, []).append(name)
+    unique = {stem: names[0] for stem, names in stem_to.items() if len(set(names)) == 1}
+    by_name = {str(info["name"]).lower(): info for info in items}
+    out: list[tuple[str, str, str, str]] = []
+    for info in items:
+        child = str(info["name"])
+        for col in info.get("columns") or []:
+            if not isinstance(col, Mapping):
+                continue
+            cname = str(col.get("name") or "").strip()
+            key_stem = _col_stem(cname)
+            if not key_stem:
+                continue
+            parent = unique.get(key_stem)
+            if not parent or parent.lower() == child.lower():
+                continue
+            parent_info = by_name.get(parent.lower())
+            if parent_info is None:
+                continue
+            ref = _parent_column(parent_info, cname)
+            if not ref:
+                continue
+            pcol = _col_by_name(parent_info).get(ref) or {}
+            if not _types_ok(str(col.get("type") or ""), str(pcol.get("type") or "")):
+                continue
+            out.append((child, cname, parent, ref))
+    return out
+
+
+def _attach_inferred_fks(tables: dict[str, dict[str, Any]]) -> None:
+    for child, col, parent, ref_col in _name_match_fks(tables):
+        info = tables.get(child.lower())
+        if info is None:
+            continue
+        fks = info.setdefault("fks", [])
+        if any(
+            isinstance(item, Mapping)
+            and str(item.get("column") or "") == col
+            and str(item.get("ref") or "").lower().split(".")[-1]
+            == parent.lower().split(".")[-1]
+            for item in fks
+        ):
+            continue
+        fks.append({"column": col, "ref": parent, "ref_column": ref_col})
+
+
+def _resolve_object(onto: Any, name: str) -> str | None:
+    if name in onto.objects:
+        return name
+    low = name.lower()
+    if low in onto.objects:
+        return low
+    bare = _bare(low)
+    for obj_name in onto.objects:
+        if obj_name.lower() == low or _bare(obj_name).lower() == bare:
+            return obj_name
+    return None
+
+
+def _absorb_stored(catalog: Any, stored: Any) -> Any:
+    """Copy stored objects and links onto the catalog under catalog names."""
+    for name, obj in stored.objects.items():
+        if _resolve_object(catalog, name) is not None:
+            continue
+        try:
+            catalog.add_object(name, obj.relation, obj.key)
+        except (KeyError, ValueError, TypeError):
+            continue
+    n = len(catalog.links)
+    for link in stored.links.values():
+        child = _resolve_object(catalog, link.from_object)
+        parent = _resolve_object(catalog, link.to_object)
+        if not child or not parent:
+            continue
+        n += 1
+        try:
+            catalog.add_link(
+                f"stored_{n}",
+                child,
+                list(link.from_columns),
+                parent,
+                list(link.to_columns),
+            )
+        except (KeyError, ValueError):
+            continue
+    return catalog
 
 
 def _type_family(typ: str) -> str:

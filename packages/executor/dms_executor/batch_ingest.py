@@ -459,6 +459,7 @@ def ingest_batch(
             for tr in results:
                 if tr.ingested and tr.table and tr.table in member_to_group:
                     tr.logical_table = member_to_group[tr.table]
+                    tr.table = member_to_group[tr.table]
         except Exception as exc:  # noqa: BLE001
             logger.warning("upload group build skipped: %s", exc)
 

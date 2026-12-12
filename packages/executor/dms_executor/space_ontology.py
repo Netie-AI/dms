@@ -424,7 +424,9 @@ def _upload_key_stem(col: str) -> str | None:
     n = _upload_alnum(col)
     if n in _UPLOAD_GENERIC_KEYS:
         return None
-    for suf in ("ids", "id", "keys", "key", "code", "num", "nbr", "no"):
+    if n in {"sku", "skus"}:
+        return "sku"
+    for suf in ("ids", "id", "keys", "key", "codes", "code", "skus", "sku", "num", "nbr", "no"):
         if n.endswith(suf) and len(n) > len(suf):
             return n[: -len(suf)]
     return None
@@ -1765,11 +1767,64 @@ def _only(node: exp.Expression, allowed: tuple[type, ...]) -> bool:
     return all(isinstance(n, allowed) for n in node.walk())
 
 
-def _derived_shape(src: Scope, columns_of: Mapping[str, set[str]]) -> _Derived:
-    """The ``_Derived`` this FROM item is, or ``_Refuse``. One base table, nothing else.
+def _inline_left_join_ctes(root_expr: exp.Expression) -> exp.Select | None:
+    """Inline non-recursive CTEs referenced at most once in a ``LEFT JOIN`` query."""
+    if not isinstance(root_expr, exp.Select) or _recursive_self(root_expr):
+        return None
+    with_clause = root_expr.args.get("with")
+    if not isinstance(with_clause, exp.With) or with_clause.args.get("recursive"):
+        return None
+    copied = root_expr.copy()
+    w = copied.args.get("with")
+    if not isinstance(w, exp.With):
+        return None
+    cte_defs: dict[str, exp.Expression] = {}
+    for cte in w.expressions:
+        if not isinstance(cte, exp.CTE) or not cte.alias_or_name:
+            return None
+        cname = str(cte.alias_or_name).lower()
+        if cname in cte_defs or not isinstance(cte.this, exp.Expression):
+            return None
+        cte_defs[cname] = cte.this.copy()
+    copied.set("with", None)
+    # Refuse if a CTE is referenced more than once (e.g. CTE self-join).
+    counts: dict[str, int] = {}
+    for tbl in copied.find_all(exp.Table):
+        if not tbl.db and not tbl.catalog and str(tbl.name).lower() in cte_defs:
+            counts[str(tbl.name).lower()] = counts.get(str(tbl.name).lower(), 0) + 1
+    if any(n > 1 for n in counts.values()):
+        return None
 
-    A filter, a join, DISTINCT, LIMIT, a sample, a window or a second source
-    inside refuses: each changes the rows the outer join counts on.
+    def _sub_cte(node: exp.Expression) -> exp.Expression:
+        if isinstance(node, exp.Table) and not node.db and not node.catalog:
+            low = str(node.name).lower()
+            if low in cte_defs:
+                alias = node.alias or node.name
+                return exp.Subquery(
+                    this=cte_defs[low].copy(),
+                    alias=exp.TableAlias(this=exp.to_identifier(alias)),
+                )
+        return node
+
+    out = copied.transform(_sub_cte)
+    return out if isinstance(out, exp.Select) else None
+
+
+def _derived_shape(
+    src: Scope,
+    columns_of: Mapping[str, set[str]],
+    *,
+    allow_filtered_grouped: bool = False,
+    onto: Ontology | None = None,
+    violations: Sequence[Violation] = (),
+) -> _Derived:
+    """The ``_Derived`` this FROM item is, or ``_Refuse``.
+
+    On an inner join, only one base table with no filter or inner join is
+    allowed. On a ``LEFT JOIN`` (``allow_filtered_grouped=True``), a ``GROUP BY``
+    subquery may filter rows (and join verified tables inside) because ``GROUP BY``
+    still guarantees at most one row per grouping key while the outer ``LEFT JOIN``
+    preserves every left-hand row.
     """
     select = src.expression
     if isinstance(select, exp.Union):
@@ -1777,8 +1832,52 @@ def _derived_shape(src: Scope, columns_of: Mapping[str, set[str]]) -> _Derived:
         if unioned is None:
             raise _Refuse("set_operation")
         return _Derived("whole", unioned[0], unioned[1], {})
-    if not isinstance(select, exp.Select) or len(src.sources) != 1:
+    if not isinstance(select, exp.Select):
         raise _Refuse("derived_table_over_join")
+    if len(src.sources) != 1:
+        if not allow_filtered_grouped or onto is None:
+            raise _Refuse("derived_table_over_join")
+        used_multi = {k for k, v in select.args.items() if v}
+        if not (used_multi <= {"expressions", "from", "joins", "where", "group"}) or (
+            "group" not in used_multi
+        ):
+            raise _Refuse("derived_table_over_join")
+        if unverified_join_reason(
+            select.sql(dialect=_DIALECT), onto, violations, columns_of=columns_of
+        ) is not None:
+            raise _Refuse("derived_table_over_join")
+        group = select.args["group"]
+        if {k for k, v in group.args.items() if v} != {"expressions"}:
+            raise _Refuse("derived_table_over_join")
+        if not all(isinstance(g, exp.Column) for g in group.expressions):
+            raise _Refuse("derived_table_over_join")
+        first_src = next(iter(src.sources.values()))
+        first_base = _source_label(first_src) if isinstance(first_src, exp.Table) else None
+        if not first_base:
+            raise _Refuse("derived_table_over_join")
+        g_cols = {g.name.lower() for g in group.expressions}
+        outputs_m: set[str] = set()
+        keys_m: dict[str, str] = {}
+        for p in select.expressions:
+            out_n = str(p.alias_or_name).lower()
+            inner_p = _unwrap(p)
+            if out_n in outputs_m or isinstance(inner_p, exp.Star):
+                raise _Refuse("derived_table_over_join")
+            outputs_m.add(out_n)
+            if isinstance(inner_p, exp.Column) and inner_p.name.lower() in g_cols:
+                keys_m[out_n] = inner_p.name.lower()
+                continue
+            if not _only(
+                inner_p, (*_ROW_NODES, exp.AggFunc, exp.Distinct, exp.Star, exp.IgnoreNulls)
+            ):
+                raise _Refuse("derived_table_over_join")
+            for c in inner_p.find_all(exp.Column):
+                if not any(isinstance(a, exp.AggFunc) for a in _ancestors(c)):
+                    raise _Refuse("derived_table_over_join")
+        if set(keys_m.values()) != g_cols:
+            raise _Refuse("derived_table_over_join")
+        return _Derived("grouped", first_base, outputs_m, keys_m)
+
     table = next(iter(src.sources.values()))
     if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
         raise _Refuse("derived_table_over_join")
@@ -1816,8 +1915,19 @@ def _derived_shape(src: Scope, columns_of: Mapping[str, set[str]]) -> _Derived:
                 own_column(c)
             outputs.add(name)
         return _Derived("whole", base, outputs, {})
-    if used != {"expressions", "from", "group"}:
+    allowed_grouped = (
+        {"expressions", "from", "group", "where"}
+        if allow_filtered_grouped
+        else {"expressions", "from", "group"}
+    )
+    if not (used <= allowed_grouped) or "group" not in used:
         raise _Refuse("derived_table_over_join")
+    if "where" in used:
+        w_expr = select.args["where"]
+        if _top_queries(w_expr) or w_expr.find(*_SET_OPS) or w_expr.find(exp.Window):
+            raise _Refuse("derived_table_over_join")
+        for c in w_expr.find_all(exp.Column):
+            own_column(c)
     group = select.args["group"]
     if {k for k, v in group.args.items() if v} != {"expressions"}:
         raise _Refuse("derived_table_over_join")  # ROLLUP, CUBE, GROUPING SETS, ALL
@@ -1894,6 +2004,9 @@ class _JoinRule:
         columns_of: Mapping[str, set[str]],
         scopes: Sequence[Scope],
     ) -> None:
+        self.onto = onto
+        self.violations = violations
+        self.failed_subjects = {v.subject.lower() for v in violations}
         self.usable = usable_links(onto, violations)
         self.keys = {
             name.lower(): {k.lower() for k in obj.key} for name, obj in onto.objects.items()
@@ -1913,6 +2026,8 @@ class _JoinRule:
 
     def link_for(self, cols: set[tuple[str, str, str, str]]) -> Any:
         """The verified link every (relA, colA, relB, colB) pair together spells."""
+        from dms_executor.ontology import LinkType
+
         rels = {c[0] for c in cols} | {c[2] for c in cols}
         names = " x ".join(sorted(rels))
         if len(rels) != 2:
@@ -1920,6 +2035,32 @@ class _JoinRule:
         wanted = {frozenset({(a, b), (c, d)}) for (a, b, c, d) in cols}
         candidates = self.by_pair.get(frozenset(rels), [])
         if not candidates:
+            if len(cols) == 1:
+                ra, ca, rb, cb = next(iter(cols))
+                same_non_gen = (
+                    ca == cb
+                    and _upload_alnum(ca) not in _UPLOAD_GENERIC_KEYS
+                    and _is_key_like_column(ca)
+                )
+                same_stem = (
+                    _upload_key_stem(ca) is not None
+                    and _upload_key_stem(ca) == _upload_key_stem(cb)
+                )
+                if (
+                    (same_non_gen or same_stem)
+                    and ra in self.keys
+                    and rb in self.keys
+                    and ra not in self.failed_subjects
+                    and rb not in self.failed_subjects
+                ):
+                    if self.keys.get(rb) == {cb} and self.keys.get(ra) != {ca}:
+                        return LinkType(
+                            "candidate_key", ra, (ca,), rb, (cb,), "many_to_one", 1, False
+                        )
+                    if self.keys.get(ra) == {ca} and self.keys.get(rb) != {cb}:
+                        return LinkType(
+                            "candidate_key", rb, (cb,), ra, (ca,), "many_to_one", 1, False
+                        )
             raise _Refuse(f"{names} has no declared link")
         for name, link in candidates:
             declared = {
@@ -2100,43 +2241,110 @@ class _JoinRule:
             if _same_shape_union_tables(unode, self.columns_of) is None:
                 raise _Refuse("set_operation")
         if root_expr.find(exp.With):
-            raise _Refuse("cte_over_join")
+            has_left = any(
+                isinstance(j, exp.Join) and str(j.args.get("side") or "").upper() == "LEFT"
+                for j in (root_expr.args.get("joins") or [])
+            )
+            inlined = _inline_left_join_ctes(root_expr) if has_left else None
+            if inlined is None:
+                raise _Refuse("cte_over_join")
+            re_scopes = traverse_scope(inlined)
+            _JoinRule(self.onto, self.violations, self.columns_of, re_scopes).check(inlined)
+            return
         root = self.scope_of.get(id(root_expr))
         if root is None:
             raise _Refuse("scope")
         own = _sources(root)
         self.root_id = rid = id(root)
+        left_joined_init = {
+            str(j.this.alias_or_name).lower()
+            for j in (root_expr.args.get("joins") or [])
+            if isinstance(j, exp.Join)
+            and j.this is not None
+            and str(j.args.get("side") or "").upper() == "LEFT"
+        }
         for alias, src in own.items():
             if not isinstance(src, exp.Table):
                 if not isinstance(src, Scope):
                     raise _Refuse("derived_table_over_join")
-                self.derived[alias] = _derived_shape(src, self.columns_of)
+                self.derived[alias] = _derived_shape(
+                    src,
+                    self.columns_of,
+                    allow_filtered_grouped=(alias in left_joined_init),
+                    onto=self.onto,
+                    violations=self.violations,
+                )
         order = {a: i for i, a in enumerate(own)}
+        ordered_aliases = list(own)
+        projected_nodes = {
+            self.node(col, root)
+            for proj in root_expr.expressions
+            for col in proj.find_all(exp.Column)
+            if _local(col, root)
+        }
 
         left_joined: set[str] = set()
         conj: list[exp.Expression] = []
         for join in root_expr.args.get("joins") or []:
             side = str(join.args.get("side") or "").upper()
             kind = str(join.args.get("kind") or "").upper()
-            if join.args.get("using") or join.args.get("method"):
+            if join.args.get("method"):
                 raise _Refuse("join_kind")
             if side not in ("", "LEFT") or kind not in ("", "INNER", "OUTER"):
                 raise _Refuse("join_kind")
             if kind == "OUTER" and side != "LEFT":
                 raise _Refuse("join_kind")
+            j_alias = str(join.this.alias_or_name).lower()
             if side == "LEFT":
-                left_joined.add(str(join.this.alias_or_name).lower())
+                left_joined.add(j_alias)
             on = _conjuncts(join.args.get("on"))
+            for uexpr in join.args.get("using") or []:
+                uname = str(uexpr.name if hasattr(uexpr, "name") else uexpr).strip('"')
+                j_pos = order.get(j_alias, len(ordered_aliases))
+                prev_match = None
+                for prev_a in ordered_aliases[:j_pos]:
+                    if _may_have(own[prev_a], uname.lower(), self.columns_of) is True:
+                        prev_match = prev_a
+                        break
+                if not prev_match:
+                    raise _Refuse("join_kind")
+                on.append(
+                    exp.EQ(
+                        this=exp.Column(
+                            this=exp.to_identifier(uname),
+                            table=exp.to_identifier(prev_match),
+                        ),
+                        expression=exp.Column(
+                            this=exp.to_identifier(uname),
+                            table=exp.to_identifier(j_alias),
+                        ),
+                    )
+                )
             if side == "LEFT":
-                # A filter in a LEFT JOIN's ON keeps every left row and only
-                # blanks the right side: it filters nothing (round 3).
+                kept_on: list[exp.Expression] = []
                 for c in on:
-                    if not (
+                    if (
                         isinstance(c, exp.EQ)
                         and isinstance(c.this, exp.Column)
                         and isinstance(c.expression, exp.Column)
+                        and len({self.node(x, root) for x in (c.this, c.expression)}) == 2
                     ):
-                        raise _Refuse("left_join_filter")
+                        kept_on.append(c)
+                        continue
+                    c_nodes = {
+                        self.node(x, root) for x in c.find_all(exp.Column) if _local(x, root)
+                    }
+                    # Allow a single-table ON filter on the right side of a LEFT JOIN
+                    # when SELECT actually reads or aggregates that joined source;
+                    # refuse a dead ON filter under a SELECT COUNT(*) that ignores it.
+                    if (
+                        not _top_queries(c)
+                        and c_nodes == {(rid, j_alias)}
+                        and (rid, j_alias) in projected_nodes
+                    ):
+                        continue
+                    raise _Refuse("left_join_filter")
+                on = kept_on
             conj.extend(on)
         where = root_expr.args.get("where")
         where_conj = _conjuncts(where.this if where is not None else None)
@@ -2208,7 +2416,13 @@ class _JoinRule:
             parent_of_child.setdefault(parent, set()).add(child)
             undirected.append(pair)
             if parent[1] not in left_joined and child[1] in left_joined:
-                raise _Refuse("join_kind")  # LEFT JOIN onto a child adds unmatched rows
+                child_shape = self.shape(child)
+                grouped_reconcile = (
+                    root_expr.args.get("group") is not None
+                    and order.get(parent[1], 0) < order.get(child[1], 0)
+                ) or (child_shape is not None and child_shape.kind == "grouped")
+                if not grouped_reconcile:
+                    raise _Refuse("join_kind")  # ungrouped LEFT JOIN onto child mixes grains
             if child[1] in left_joined and order.get(parent[1], 0) > order.get(child[1], 0):
                 raise _Refuse("join_kind")
         mine = {(rid, a) for a in own}
@@ -2268,7 +2482,24 @@ class _JoinRule:
                 )
             if isinstance(parent, exp.Window):
                 return cur is not parent.this
-            if isinstance(parent, (exp.Alias, exp.Paren, exp.Tuple)):
+            if isinstance(
+                parent,
+                (
+                    exp.Alias,
+                    exp.Paren,
+                    exp.Tuple,
+                    exp.Coalesce,
+                    exp.Nullif,
+                    exp.Binary,
+                    exp.Neg,
+                    exp.Cast,
+                    exp.TryCast,
+                    exp.Case,
+                    exp.If,
+                    exp.Round,
+                    exp.Abs,
+                ),
+            ):
                 cur, parent = parent, parent.parent
                 continue
             return False
