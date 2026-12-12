@@ -97,7 +97,11 @@ class DuckAnswerStore:
         (self.root / "results").mkdir(parents=True, exist_ok=True)
         (self.root / "parquet").mkdir(parents=True, exist_ok=True)
         self._db = self.root / "index.duckdb"
-        self._con = duckdb.connect(str(self._db))
+        # :memory: plus ATTACH: lake_registry owns warehouse files, not this sidecar.
+        self._con = duckdb.connect(":memory:")
+        dest = self._db.as_posix().replace("'", "''")
+        self._con.execute(f"ATTACH '{dest}' AS ans (READ_WRITE)")
+        self._con.execute("USE ans")
         self._ensure()
 
     def _ensure(self) -> None:

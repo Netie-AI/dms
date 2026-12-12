@@ -22,6 +22,8 @@ export const REASON_COPY: Record<string, string> = {
   as_of: "The as-of date could not be applied, so no figure was given.",
   budget: "This question used the time allowed for one answer, so it stopped.",
   budget_askback: "There is a choice to continue or to narrow the question before a figure is given.",
+  cache_equiv_askback:
+    "A saved answer looks close but is not the same question, so no figure was given until you choose.",
   checker: "A result check did not pass, so no figure was given.",
   clarify_ambiguous: "More than one reading fits, so no figure was given until you choose.",
   clarify_neither: "You chose neither reading, so nothing ran. Ask it again in your own words.",
