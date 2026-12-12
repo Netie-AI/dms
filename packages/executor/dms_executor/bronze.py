@@ -889,6 +889,15 @@ def ingest_csv_bytes(
         con.execute("COMMIT")
         # Count what the customer receives (R-0001), not what the parse produced.
         n = scalar_int(con.execute(f'SELECT COUNT(*) FROM bronze."{safe}"').fetchone())
+        # DMS-JOBS-01: summary tables that read this table are rebuilt on the
+        # same write lease. Flag off returns before touching ``con``. A failed
+        # rebuild is marked stale on the rollup and never fails the ingest.
+        try:
+            from dms_executor.summary_tables import refresh_on_ingest
+
+            refresh_on_ingest(con, [table_qual], ingest_id=ingest_id)
+        except Exception:  # noqa: BLE001
+            pass
     except Exception as exc:  # noqa: BLE001
         try:
             con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
