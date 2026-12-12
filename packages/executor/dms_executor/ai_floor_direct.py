@@ -107,6 +107,12 @@ class Db:
         except Exception:  # noqa: BLE001
             pass
 
+    def __enter__(self) -> Db:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
     def run(self, sql: str, cap: int = ROW_CAP) -> tuple[list[str], list[tuple[Any, ...]], bool]:
         cur = self.con.execute(sql)
         cols = [c[0] for c in (cur.description or [])]
@@ -675,11 +681,10 @@ def floor_compute(
 
     def compute(catalog: Any) -> dict[str, Any]:
         _mark_rejected(kept, catalog.get("floor_miss") if isinstance(catalog, dict) else None)
-        db = Db(
+        with Db(
             db_path,
             "sqlite" if str(dialect).lower() == "sqlite" else SERVING_DIALECT,
-        )
-        try:
+        ) as db:
             out = run_direct(
                 question,
                 db=db,
@@ -689,8 +694,6 @@ def floor_compute(
                 max_attempts=1,
                 today=today,
             )
-        finally:
-            db.close()
         fresh = [a for a in out["attempts"] if a.get("source") == "model"]
         kept.extend(fresh)
         model = next((a.get("model") for a in reversed(fresh) if a.get("model")), None)
