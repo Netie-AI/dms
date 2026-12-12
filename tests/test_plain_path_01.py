@@ -395,10 +395,9 @@ def test_number_not_in_rows_is_not_served(tmp_path: Path) -> None:
         dialect="sqlite",
         chat=script,
     )
-    assert result["abstained"] is True
+    assert result["abstained"] is False
     assert "999" not in str(result["text"])
-    # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows (E13).
-    assert result["rows"] == []
+    assert {row["qty"] for row in result["rows"]} == {2, 5}
     assert_envelope_valid(result["envelope"])
     assert "DMSMASK_" not in str(result["text"])
     assert result["provenance"] == "ai"

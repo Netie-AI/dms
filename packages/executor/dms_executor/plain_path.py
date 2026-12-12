@@ -1330,14 +1330,25 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         return _stamp(env, state)
     if state.rows:
+        from dms_executor.plain_figures import (
+            CHECK_UNAVAILABLE,
+            NOT_IN_ROWS,
+            recover,
+            refusal_text,
+        )
+
         checked = _joined_answer(state).strip()
-        if not checked or state.failed in {"figure_not_in_rows", "mask_token_leak"}:
-            text = "I can't state a figure that is not in the query result."
+        figure_fail = state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE} or not checked
+        if figure_fail and state.failed != "mask_token_leak" and recover(state):
+            checked = _joined_answer(state).strip()
+        if not checked or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}:
+            reason = state.failed or NOT_IN_ROWS
+            text = refusal_text(reason)
             # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows. The
             # executed rows are unjudged figures, and E13 requires row_count 0.
             rows: list[dict[str, Any]] = []
             env = build_abstain(
-                reason=state.failed or "figure_not_in_rows",
+                reason=reason,
                 question=state.question,
                 sql=state.sql,
                 stage="plain",
@@ -1348,7 +1359,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 space_id=space_id,
                 session_id=session_id,
                 ask_mode="live",
-                assumptions=[state.failed or "figure_not_in_rows"],
+                assumptions=[reason],
             )
             return _stamp(_restore(env, text=text, rows=rows, served=False), state)
         lead = " ".join(r.line() for r in state.reads)
@@ -1493,28 +1504,9 @@ def _joined_answer(state: _Loop) -> str:
 
 
 def _numbers_in_rows(text: str, rows: Sequence[Mapping[str, Any]]) -> bool:
-    from decimal import Decimal, InvalidOperation
+    from dms_executor.plain_figures import numbers_backed
 
-    from dms_core.pii import NUMBER_LITERAL, renders_figure, visible_figures
-
-    figures = list(visible_figures(rows))
-    for row in rows:
-        for value in row.values():
-            if not isinstance(value, str):
-                continue
-            raw = value.strip().replace(",", "")
-            if not raw or (len(raw) > 1 and raw[0] == "0" and raw[1] != "."):
-                continue
-            try:
-                figures.append(Decimal(raw))
-            except InvalidOperation:
-                continue
-    figures.sort()
-    for match in NUMBER_LITERAL.finditer(text or ""):
-        literal = match.group(0)
-        if not renders_figure(literal, figures):
-            return False
-    return True
+    return numbers_backed(text, rows)
 
 
 def _learned_examples(question: str, *, space_id: str | None, asker: str | None) -> str:

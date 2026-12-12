@@ -1,0 +1,204 @@
+"""PLAIN-CHECK-SILENT-01 (#996): figures that the rows back are not refused.
+
+On the founder's demo a count ran the right SQL and was dropped as
+``figure_not_in_rows`` because the check call could not run. BIRD refusals
+were the same code for an average, a percentage, and a one-cell aggregate.
+
+The check compares with rounding, grouping, and percent-vs-fraction. When it
+fails, the executed rows are shown with a sentence whose figures come from
+the cells. A number the rows do not support is still not served.
+
+Every answer-path case is asserted on POST /v1/chat/ask (rules 10, 10a).
+The model is scripted; no provider is called.
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+from dms_api.app import create_app
+from dms_api.settings import get_settings
+from dms_executor.plain_figures import (
+    CHECK_UNAVAILABLE,
+    figure_supported,
+    missing_prompts,
+    narrative_from_rows,
+    numbers_backed,
+    refusal_text,
+    row_figures,
+)
+from fastapi.testclient import TestClient
+from test_plain_figure_words_01 import (
+    _ask,
+    _model,
+    _offered,
+    _quantities,
+    _reason,
+)
+from test_plain_path_01 import _answer
+
+
+def test_count_from_996_is_served_when_the_check_cannot_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Rows [{discontinued_count: 8}], figures [8]. Check errors. Serve 8."""
+    import logging
+
+    sql = "SELECT 8 AS discontinued_count FROM suppliers WHERE supplier_id = 'SUP-01'"
+    script = _model(
+        [_answer("There are {f1} discontinued products.", (8,))],
+        [RuntimeError("ov_http_400")],
+        sql=sql,
+    )
+    with caplog.at_level(logging.ERROR, logger="dms_executor.plain_figures"):
+        body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
+    assert body["rows"] == [{"discontinued_count": 8}]
+    assert "8" in body["text"]
+    assert "The result is 8." in body["text"]
+    assert "not in the query result" not in body["text"]
+    assert "ov_http_400" in caplog.text or "RuntimeError" in caplog.text
+    assert _offered(script, "return_answer") == 1
+
+
+def test_an_average_with_decimals_is_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sql = (
+        "SELECT AVG(risk_score) AS avg_height FROM suppliers "
+        "WHERE supplier_id IN ('SUP-01', 'SUP-02')"
+    )
+    updates = (
+        "UPDATE suppliers SET risk_score = 1.234 WHERE supplier_id = 'SUP-01'",
+        "UPDATE suppliers SET risk_score = 1.234 WHERE supplier_id = 'SUP-02'",
+    )
+    script = _model(
+        [_answer("The average height is {f1}.", (1.23,))],
+        [_quantities([1.23])],
+        sql=sql,
+    )
+    body = _ask(tmp_path, monkeypatch, script, updates)
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
+    assert "1.23" in body["text"]
+    assert len(body["rows"]) == 1
+    assert body["rows"][0]["avg_height"] == pytest.approx(1.234)
+
+
+def test_a_percentage_of_a_fraction_in_the_rows_is_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sql = (
+        "SELECT AVG(CASE WHEN supplier_id = 'SUP-02' THEN 1.0 ELSE 0.0 END) AS share "
+        "FROM suppliers WHERE supplier_id IN ('SUP-01', 'SUP-02')"
+    )
+    script = _model(
+        [_answer("The share is {f1}%.", (50,))],
+        [_quantities([50])],
+        sql=sql,
+    )
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
+    assert "50" in body["text"]
+    assert "The share is 50%." in body["text"]
+    assert len(body["rows"]) == 1
+    assert body["rows"][0]["share"] == pytest.approx(0.5)
+
+
+def test_a_single_cell_aggregate_is_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sql = (
+        "SELECT COUNT(*) AS discontinued_count FROM suppliers "
+        "WHERE supplier_id IN ('SUP-01', 'SUP-02')"
+    )
+    script = _model(
+        [_answer("The count is {f1}.", (2,))],
+        [_quantities([2])],
+        sql=sql,
+    )
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
+    assert body["text"].startswith("The count is 2.")
+    assert body["rows"] == [{"discontinued_count": 2}]
+
+
+def test_a_hallucinated_number_is_not_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    script = _model([_answer("The total is {f1}.", (999,))], [_quantities([999])])
+    body = _ask(tmp_path, monkeypatch, script)
+    assert "999" not in body["text"]
+    assert "{f1}" not in body["text"]
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
+    assert body["rows"] == [{"lead_time_days": 2}, {"lead_time_days": 5}]
+    assert "Here are the query results." in body["text"]
+
+
+def test_when_recover_cannot_run_the_refusal_names_the_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dms_executor.plain_figures as figures
+
+    monkeypatch.setattr(figures, "recover", lambda _state: False)
+    script = _model(
+        [_answer("The longest lead time is five days.", (5,))],
+        [RuntimeError("upstream down")],
+    )
+    body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "ABSTAIN", body["text"]
+    assert body["abstained"] is True
+    assert body["rows"] == []
+    assert "could not check the figures" in body["text"]
+    assert "not in the query result" not in body["text"]
+    assert "figure_check_unavailable" in _reason(body)
+
+
+def test_figure_supported_rounding_percent_and_hallucination() -> None:
+    assert figure_supported(Decimal("1.23"), [Decimal("1.234")])
+    assert figure_supported(Decimal("8"), [Decimal("8")])
+    assert figure_supported(Decimal("50"), [Decimal("0.5")])
+    assert not figure_supported(Decimal("100"), [Decimal("1")])
+    assert not figure_supported(Decimal("999"), [Decimal("8")])
+    assert numbers_backed("The result is 8.", [{"discontinued_count": 8}])
+    assert numbers_backed("The share is 50%.", [{"share": 0.5}])
+    assert not numbers_backed("The total is 999.", [{"qty": 8}])
+    assert row_figures([{"discontinued_count": 8}]) == [Decimal("8")]
+    assert narrative_from_rows([{"discontinued_count": 8}]) == "The result is 8."
+    assert narrative_from_rows([{"a": 1}, {"a": 2}]) == "Here are the query results."
+
+
+def test_refusal_text_distinguishes_check_unavailable() -> None:
+    text = refusal_text(CHECK_UNAVAILABLE)
+    assert "could not check the figures" in text
+    assert "not in the query result" not in text
+    assert "'" not in text
+    assert "\u2014" not in text
+
+
+def test_missing_quantities_prompt_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DMS_PLAIN_PROMPT_DIR", str(tmp_path))
+    assert "quantities.md" in missing_prompts()
+
+
+def test_missing_quantities_prompt_degrades_health(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DMS_PLAIN_PROMPT_DIR", str(tmp_path))
+    get_settings.cache_clear()
+    client = TestClient(create_app())
+    try:
+        body = client.get("/health").json()
+    finally:
+        get_settings.cache_clear()
+    assert body["status"] == "degraded"
+    assert body["plain_prompts"]["ok"] is False
+    assert "quantities.md" in body["plain_prompts"]["missing"]

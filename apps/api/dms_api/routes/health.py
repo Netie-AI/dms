@@ -12,7 +12,7 @@ from fastapi import APIRouter
 
 from dms_api.build_info import build_info
 from dms_api.deps import SettingsDep, StoreBindingDep
-from dms_api.wiring import engine_clock_fields, health_pack_fields
+from dms_api.wiring import engine_clock_fields, health_pack_fields, health_plain_prompts
 
 router = APIRouter()
 
@@ -221,8 +221,13 @@ def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
     trust = _probe_openvault_trust(settings.openvault_url)
     ov_root = _openvault_root_hint()
     host = urlparse(settings.openvault_url).hostname or "127.0.0.1"
+    prompts = health_plain_prompts()
+    status = health_status(binding.persistent)
+    if not prompts.get("ok") and status == "ok":
+        status = "degraded"
     body = {
-        "status": health_status(binding.persistent),
+        "status": status,
+        "plain_prompts": prompts,
         "product": "dms",
         "version": "0.1.0",
         # HEALTH-SHA-01: the running commit, resolved once per process (never
