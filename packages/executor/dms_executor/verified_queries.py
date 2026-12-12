@@ -12,6 +12,9 @@ hash, and a provenance token (``yes:reconfirm`` or ``yes:vote``). A steward
 adjust (``DMS_STUDIO_ADJUST``, default off) stores provenance
 ``steward_adjusted`` plus the actor only when ``DMS_VQ_RAG`` is on, the same
 write gate as save-on-Yes. Lookup never replays that provenance.
+Learned memory (``DMS_LEARNED_MEMORY``) stores provenance ``learned_yes``
+with the asker and intent, independent of ``DMS_VQ_RAG``. That row is
+re-run live for that asker; it is not L0 replay and not a Space example.
 Revoked rows are not retrieved. A
 listed pack hash, SQL hash, or result hash is not written. Leading
 underscore hides the table from Library listings.
@@ -81,12 +84,15 @@ _FEEDBACK_PROVENANCE = frozenset(
 PROVENANCE_GRANT_PROPOSAL = "grant_askback_proposed"
 # LEARN-PICKS-01: a reading the user picked. Context only, never replayed.
 PROVENANCE_PICK = "pick_confirmed"
+# DMS-MEM-01: a Yes or Fix from learned memory. Re-run live, never L0 replay.
+PROVENANCE_LEARNED = "learned_yes"
 _NOT_REPLAYED = frozenset(
     {
         PROVENANCE_STEWARD_ADJUSTED,
         PROVENANCE_CREATE_ACCEPT,
         PROVENANCE_GRANT_PROPOSAL,
         PROVENANCE_PICK,
+        PROVENANCE_LEARNED,
     }
     | _FEEDBACK_PROVENANCE
 )
@@ -191,6 +197,7 @@ def _ensure(con: duckdb.DuckDBPyConnection) -> None:
             ("provenance", "VARCHAR"),
             ("revoked_at", "TIMESTAMPTZ"),
             ("actor", "VARCHAR"),
+            ("intent", "VARCHAR"),
         ):
             if column not in names:
                 con.execute(f"ALTER TABLE {_TABLE} ADD COLUMN {column} {decl}")
@@ -261,6 +268,7 @@ def _stored_row(row: tuple[Any, ...]) -> dict[str, Any]:
         "provenance": row[9] if len(row) > 9 else None,
         "revoked_at": revoked,
         "actor": row[11] if len(row) > 11 else None,
+        "intent": row[12] if len(row) > 12 else None,
     }
 
 
@@ -305,7 +313,8 @@ def _rows_for_space(db: Path, sid: str, *, seed: bool = True) -> list[dict[str, 
                 SELECT asset_id, space_id, question, question_norm, sql_text,
                        synonyms_json, created_at, {_expr(names, "pack_hash")},
                        {_expr(names, "schema_hash")}, {_expr(names, "provenance")},
-                       {_expr(names, "revoked_at")}, {_expr(names, "actor")}
+                       {_expr(names, "revoked_at")}, {_expr(names, "actor")},
+                       {_expr(names, "intent")}
                 FROM {_TABLE}
                 WHERE space_id = ?
                 ORDER BY created_at DESC
@@ -366,8 +375,12 @@ def register_verified_query(
         try:
             _ensure(con)
             con.execute(
-                f"DELETE FROM {_TABLE} WHERE space_id = ? AND question_norm = ?",
-                [sid, qn],
+                f"""
+                DELETE FROM {_TABLE}
+                WHERE space_id = ? AND question_norm = ?
+                  AND (provenance IS NULL OR provenance <> ?)
+                """,
+                [sid, qn, PROVENANCE_LEARNED],
             )
             con.execute(
                 f"""
@@ -393,7 +406,11 @@ def register_verified_query(
 def list_verified_queries(*, space_id: str, path: Path | None = None) -> list[dict[str, Any]]:
     sid = scope_key(space_id)
     db = path or warehouse_path()
-    return [_public_row(row) for row in _rows_for_space(db, sid)]
+    return [
+        _public_row(row)
+        for row in _rows_for_space(db, sid)
+        if row.get("provenance") != PROVENANCE_LEARNED
+    ]
 
 
 def list_gold_candidates(*, space_id: str, path: Path | None = None) -> list[dict[str, Any]]:
@@ -408,6 +425,7 @@ def list_gold_candidates(*, space_id: str, path: Path | None = None) -> list[dic
         for row in _rows_for_space(db, sid)
         if row.get("provenance") not in _FEEDBACK_PROVENANCE
         and row.get("provenance") != PROVENANCE_GRANT_PROPOSAL
+        and row.get("provenance") != PROVENANCE_LEARNED
     ]
 
 
@@ -578,6 +596,9 @@ def _example_ok(row: dict[str, Any], allowed: set[str], dialect: str | None) -> 
 
         if not pick_memory_enabled():
             return False
+    # Asker-scoped. Served only through learned_memory, never as a Space example.
+    if row.get("provenance") == PROVENANCE_LEARNED:
+        return False
     sql_text = str(row.get("sql") or "")
     if _sql_outside_space(sql_text, allowed):
         return False
@@ -806,8 +827,12 @@ def _save_example(
             _ensure(con)
             if not proposal:
                 con.execute(
-                    f"DELETE FROM {_TABLE} WHERE space_id = ? AND question_norm = ?",
-                    [sid, qn],
+                    f"""
+                    DELETE FROM {_TABLE}
+                    WHERE space_id = ? AND question_norm = ?
+                      AND (provenance IS NULL OR provenance <> ?)
+                    """,
+                    [sid, qn, PROVENANCE_LEARNED],
                 )
             con.execute(
                 f"""
@@ -845,6 +870,120 @@ def _save_example(
     if actor:
         out["actor"] = actor
     return out
+
+
+def save_learned_sql(
+    *,
+    question: str,
+    sql: str,
+    space_id: str | None,
+    actor: str,
+    intent: str,
+    warehouse: Path | None,
+) -> dict[str, Any] | None:
+    """Store one Yes/Fix SQL for this asker. Numbers are not stored.
+
+    Independent of ``DMS_VQ_RAG``. A listed eval-pack hash raises
+    ``scored_pack_write_blocked``. Another asker's row for the same question
+    is left in place.
+    """
+    sid = scope_key(space_id)
+    who = (actor or "").strip()
+    q = (question or "").strip()
+    sql_text = (sql or "").strip()
+    bound = (intent or "").strip()
+    if not sid or not who or not q or not sql_text or not bound:
+        return None
+    db = warehouse or warehouse_path()
+    try:
+        reject_hostile_chat_sql(sql_text)
+    except SecurityEvent:
+        return None
+    reject_scored_write({"sql": sql_text, "pack_hash": None}, warehouse=db)
+    qn = normalize_verified_question(q)
+    asset_id = f"vq_{uuid.uuid4().hex[:16]}"
+    created = datetime.now(UTC)
+    with _LOCK:
+        con = _connect(db, write=True)
+        try:
+            _ensure(con)
+            con.execute(
+                f"""
+                DELETE FROM {_TABLE}
+                WHERE space_id = ? AND actor = ? AND question_norm = ?
+                  AND intent = ? AND provenance = ?
+                """,
+                [sid, who, qn, bound, PROVENANCE_LEARNED],
+            )
+            con.execute(
+                f"""
+                INSERT INTO {_TABLE}
+                  (asset_id, space_id, question, question_norm, sql_text,
+                   synonyms_json, created_at, pack_hash, schema_hash,
+                   provenance, revoked_at, actor, intent)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                """,
+                [
+                    asset_id,
+                    sid,
+                    q,
+                    qn,
+                    sql_text,
+                    "[]",
+                    created,
+                    None,
+                    None,
+                    PROVENANCE_LEARNED,
+                    who,
+                    bound,
+                ],
+            )
+        finally:
+            con.close()
+    return {
+        "asset_id": asset_id,
+        "space_id": sid,
+        "question": q,
+        "sql": sql_text,
+        "provenance": PROVENANCE_LEARNED,
+        "actor": who,
+        "intent": bound,
+        "created_at": created.isoformat(),
+    }
+
+
+def list_learned_sql(
+    *,
+    space_id: str | None,
+    actor: str,
+    warehouse: Path | None,
+    grantable: set[str] | None = None,
+    dialect: str | None = None,
+) -> list[dict[str, Any]]:
+    """This asker's learned rows on this warehouse. Eval-pack hashes are gone."""
+    who = (actor or "").strip()
+    if not who:
+        return []
+    sid = scope_key(space_id)
+    db = warehouse or warehouse_path()
+    allowed = grantable
+    read = dialect if dialect is not None else SERVING_DIALECT
+    kept: list[dict[str, Any]] = []
+    for row in _rows_for_space(db, sid):
+        if row.get("provenance") != PROVENANCE_LEARNED:
+            continue
+        if (row.get("actor") or "") != who:
+            continue
+        if row.get("revoked_at"):
+            continue
+        sql_text = str(row.get("sql") or "")
+        if allowed is not None:
+            if _sql_outside_space(sql_text, allowed):
+                continue
+            if serve_gap(sql_text, grantable=allowed, dialect=read):
+                continue
+        kept.append(row)
+    return kept
 
 
 def revoke_verified_example(
@@ -985,8 +1124,9 @@ def lookup_verified_query(
     """Return ``{asset_id, sql}`` for a Space hit. Does not run SQL as the answer.
 
     ``DMS_VQ_RAG`` on: always None. The row is a few-shot example, not a replay.
-    ``steward_adjusted``, ``create_accept``, ``feedback_yes``, and
-    ``feedback_approved`` are never a hit, even when those flags are off.
+    ``steward_adjusted``, ``create_accept``, ``feedback_yes``,
+    ``feedback_approved``, and ``learned_yes`` are never a hit, even when
+    those flags are off.
     """
     if vq_rag_enabled() or tables:
         return None

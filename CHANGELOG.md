@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - DMS-MEM-01: learned SQL is durable on `_verified_queries`
+
+- **Why.** `DMS_LEARNED_MEMORY` kept Yes-confirmed SQL in process memory, so a restart forgot it. `DMS_VQ_RAG` save-on-Yes already wrote the Space warehouse table, but both flags were off.
+- **What.** Learned memory writes provenance `learned_yes` (asker + intent) on `main._verified_queries` per warehouse/Space. A later ask re-runs that SQL on live data. Eval-pack hashes are not stored or served. A second asker, or the same asker with different grants, gets no reuse. Studio start defaults `DMS_LEARNED_MEMORY=1` and `DMS_VQ_RAG=1` (start scripts, compose API) unless the operator set them. Product code is still digit 1. Cortex must set `CORTEX_VERIFIED_QUERY_PATH` to a file. No new keys. No cut-off of result rows.
+- **Tests.** `tests/test_learned_memory_durable_01.py`: restart + live rerun, eval-pack skip, grant isolation. Existing `tests/test_accuracy_levers_01.py` still binds Yes to the asker, question, and intent.
+
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
 - **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).

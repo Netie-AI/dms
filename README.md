@@ -78,6 +78,8 @@ uvicorn dms_api.app:app --reload --port 8090
 
 Desktop demo: double-click `scripts\windows\Start-DMS.bat` (ASCII-safe; do not double-click the .ps1).
 
+Studio start turns learned memory on (`DMS_LEARNED_MEMORY=1` and `DMS_VQ_RAG=1` in `Start-DMSStack.ps1`, `deploy/systemd/bin/start-dms.sh`, and the compose API unless the operator set them). Yes-confirmed SQL is stored on the Space warehouse `_verified_queries` table and re-run live. Product code still treats an unset flag as off (digit 1 only). Cortex must set `CORTEX_VERIFIED_QUERY_PATH` to a file; an unset path is process memory and is lost on restart.
+
 `Start-DMSStack.ps1` runs `alembic upgrade head` after compose postgres is
 reachable. The API image entrypoint and lifespan do the same (already-at-head
 is success). A fresh postgres volume then has `dms.spaces` without a manual

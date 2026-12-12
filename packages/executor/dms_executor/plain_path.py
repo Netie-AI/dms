@@ -219,7 +219,14 @@ def run_plain(
             started=started,
             cost=0.0,
         )
-    examples = _learned_examples(question, space_id=space_id, asker=asker or session_id)
+    examples = _learned_examples(
+        question,
+        space_id=space_id,
+        asker=asker or session_id,
+        warehouse=Path(warehouse),
+        grantable=grants,
+        dialect=dialect,
+    )
     messages: list[dict[str, Any]] = [
         _system_message(mapped["prefix"]),
         {"role": "user", "content": _user_block(question, examples)},
@@ -237,7 +244,12 @@ def run_plain(
         from dms_executor.learned_memory import exact_action
 
         action, remembered = exact_action(
-            question, space_id=space_id, asker=asker or session_id
+            question,
+            space_id=space_id,
+            asker=asker or session_id,
+            warehouse=Path(warehouse),
+            grantable=grants,
+            dialect=dialect,
         )
         remembered_rows = False
         if action == "run" and remembered:
@@ -1517,14 +1529,29 @@ def _numbers_in_rows(text: str, rows: Sequence[Mapping[str, Any]]) -> bool:
     return True
 
 
-def _learned_examples(question: str, *, space_id: str | None, asker: str | None) -> str:
+def _learned_examples(
+    question: str,
+    *,
+    space_id: str | None,
+    asker: str | None,
+    warehouse: Path | None = None,
+    grantable: set[str] | None = None,
+    dialect: str | None = None,
+) -> str:
     """Few-shot text from the learned SQL cache. Empty when that cache is off.
 
     This does not read verified-query seeds or an eval pack.
     """
     from dms_executor.learned_memory import examples_context
 
-    return examples_context(question, space_id=space_id, asker=asker)
+    return examples_context(
+        question,
+        space_id=space_id,
+        asker=asker,
+        warehouse=warehouse,
+        grantable=grantable,
+        dialect=dialect,
+    )
 
 
 def _note_model(state: _Loop, reply: Mapping[str, Any]) -> None:

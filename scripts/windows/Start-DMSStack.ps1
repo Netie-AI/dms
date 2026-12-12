@@ -221,6 +221,11 @@ if ($EnableL2) {
 # Force-clear accidental shell leftovers that leave the UI stuck in DEMO ASK MODE.
 if (-not $env:DMS_DEMO_FALLBACK) { $env:DMS_DEMO_FALLBACK = "0" }
 if ($env:DMS_ASK_MODE -eq "" -or $null -eq $env:DMS_ASK_MODE) { $env:DMS_ASK_MODE = "live" }
+# DMS-MEM-01: learned SQL is durable on the Space warehouse. Digit 1 only in
+# product code. Studio start turns both on unless the operator set them.
+# Cortex must set CORTEX_VERIFIED_QUERY_PATH to a file; unset is process memory.
+if (-not $env:DMS_LEARNED_MEMORY) { $env:DMS_LEARNED_MEMORY = "1" }
+if (-not $env:DMS_VQ_RAG) { $env:DMS_VQ_RAG = "1" }
 
 # Warehouse identity (S4 / TAS-DMS §6). Ingest writes DMS_WAREHOUSE_DB; Cortex
 # answers from CORTEX_HOME\data\dms_demo.duckdb unless pointed elsewhere.
@@ -385,6 +390,8 @@ if (-not $apiOk -and -not $NoLocalApiFallback) {
     "`$env:CORTEX_URL='$CortexUrl'",
     "`$env:DMS_ASK_MODE='$($env:DMS_ASK_MODE)'",
     "`$env:DMS_DEMO_FALLBACK='$($env:DMS_DEMO_FALLBACK)'",
+    "`$env:DMS_LEARNED_MEMORY='$($env:DMS_LEARNED_MEMORY)'",
+    "`$env:DMS_VQ_RAG='$($env:DMS_VQ_RAG)'",
     "`$env:DMS_INSIGHTS_TIMEOUT_S='$(if ($env:DMS_INSIGHTS_TIMEOUT_S) { $env:DMS_INSIGHTS_TIMEOUT_S } else { 60 })'",
     "`$env:DMS_WAREHOUSE_DB='$($env:DMS_WAREHOUSE_DB)'",
     "`$env:CORTEX_WAREHOUSE_DB='$($env:CORTEX_WAREHOUSE_DB)'",
