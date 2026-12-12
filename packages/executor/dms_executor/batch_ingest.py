@@ -129,7 +129,7 @@ def iter_row_fates(rows: Iterable[Sequence[Any]], header_row: int) -> Iterator[_
     def _pull() -> Any:
         if pending:
             return pending.popleft()
-        raw = next(it, _END)
+        raw: Any = next(it, _END)
         if raw is _END:
             return _END
         return _row_cells(list(raw))
@@ -176,10 +176,10 @@ def iter_row_fates(rows: Iterable[Sequence[Any]], header_row: int) -> Iterator[_
                 if j < len(pending):
                     ahead = pending[j]
                 else:
-                    raw = next(it, _END)
-                    if raw is _END:
+                    peeked: Any = next(it, _END)
+                    if peeked is _END:
                         break
-                    ahead = _row_cells(list(raw))
+                    ahead = _row_cells(list(peeked))
                     pending.append([] if _blank_row(ahead) else ahead)
                 if not _blank_row(ahead):
                     nxt = ahead

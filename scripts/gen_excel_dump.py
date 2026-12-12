@@ -46,8 +46,15 @@ DEFAULT_SEED = 20261212
 #: read as a header, and one ``measure`` column whose total the test re-sums.
 ENTITIES: dict[str, dict[str, Any]] = {
     "orders": {
-        "columns": ["order_id", "customer_id", "product_sku", "order_date", "qty",
-                    "unit_price_myr", "region"],
+        "columns": [
+            "order_id",
+            "customer_id",
+            "product_sku",
+            "order_date",
+            "qty",
+            "unit_price_myr",
+            "region",
+        ],
         "measure": "qty",
     },
     "customers": {
@@ -290,8 +297,9 @@ def generate_dump(
                 if big_every and f % big_every == 0 and s == 0:
                     kind, n = "orders", big_rows
                 grid, fx = _entity_sheet(kind, rng, n)
-                t = SheetTruth(rel, None, kind, len(grid), fx["data_rows"],
-                               measure_sum=fx["measure_sum"])
+                t = SheetTruth(
+                    rel, None, kind, len(grid), fx["data_rows"], measure_sum=fx["measure_sum"]
+                )
                 for reason, k in fx["drops"].items():
                     t.drop(reason, k)
             sheet_name = None if as_csv else f"{kind.capitalize()}{s + 1}"
@@ -329,8 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--big-every", type=int, default=0)
     ap.add_argument("--truth", type=Path, help="write the truth JSON here")
     args = ap.parse_args(argv)
-    truth = generate_dump(args.out, n_files=args.files, seed=args.seed,
-                          big_every=args.big_every)
+    truth = generate_dump(args.out, n_files=args.files, seed=args.seed, big_every=args.big_every)
     if args.truth:
         args.truth.write_text(json.dumps(truth, indent=1) + "\n", encoding="utf-8")
     print(json.dumps({k: truth[k] for k in ("seed", "n_files", "rows_total", "data_rows")}))

@@ -493,8 +493,13 @@ class _Lander:
                 full = Path(dirpath) / fn
                 rel = full.relative_to(self.source).as_posix()
                 if full.is_symlink():
-                    yield Receipt(source_file=rel, sheet=None, sha256=None,
-                                  status="refused", triage_reason="symlink_not_followed")
+                    yield Receipt(
+                        source_file=rel,
+                        sheet=None,
+                        sha256=None,
+                        status="refused",
+                        triage_reason="symlink_not_followed",
+                    )
                     continue
                 if full.suffix.lower() in _ZIP_EXT:
                     archive = self._file_input(full, rel)
@@ -518,8 +523,13 @@ class _Lander:
         try:
             zf = zipfile.ZipFile(archive)
         except (zipfile.BadZipFile, OSError) as exc:
-            yield Receipt(source_file=label, sheet=None, sha256=None, status="unreadable",
-                          triage_reason=f"zip_read_error:{type(exc).__name__}")
+            yield Receipt(
+                source_file=label,
+                sheet=None,
+                sha256=None,
+                status="unreadable",
+                triage_reason=f"zip_read_error:{type(exc).__name__}",
+            )
             return
         with zf:
             for info in sorted(zf.infolist(), key=lambda i: i.filename):
@@ -528,26 +538,43 @@ class _Lander:
                 member = f"{label}!{PurePosixPath(info.filename).as_posix()}"
                 suffix = PurePosixPath(info.filename).suffix.lower()
                 if suffix in _ZIP_EXT and depth >= 1:
-                    yield Receipt(source_file=member, sheet=None, sha256=None,
-                                  status="refused", triage_reason="nested_archive_not_expanded")
+                    yield Receipt(
+                        source_file=member,
+                        sheet=None,
+                        sha256=None,
+                        status="refused",
+                        triage_reason="nested_archive_not_expanded",
+                    )
                     continue
                 if info.file_size > self.limits.max_member_bytes:
-                    yield Receipt(source_file=member, sheet=None, sha256=None,
-                                  status="refused", triage_reason="member_too_large")
+                    yield Receipt(
+                        source_file=member,
+                        sheet=None,
+                        sha256=None,
+                        status="refused",
+                        triage_reason="member_too_large",
+                    )
                     continue
                 try:
                     with zf.open(info) as fh:
-                        sha, size, dest = self.raw.store(
-                            fh, suffix, self.limits.max_member_bytes
-                        )
+                        sha, size, dest = self.raw.store(fh, suffix, self.limits.max_member_bytes)
                 except ValueError:
-                    yield Receipt(source_file=member, sheet=None, sha256=None,
-                                  status="refused", triage_reason="member_too_large")
+                    yield Receipt(
+                        source_file=member,
+                        sheet=None,
+                        sha256=None,
+                        status="refused",
+                        triage_reason="member_too_large",
+                    )
                     continue
                 except (RuntimeError, zipfile.BadZipFile, OSError, EOFError) as exc:
-                    yield Receipt(source_file=member, sheet=None, sha256=None,
-                                  status="unreadable",
-                                  triage_reason=f"zip_member_error:{type(exc).__name__}")
+                    yield Receipt(
+                        source_file=member,
+                        sheet=None,
+                        sha256=None,
+                        status="unreadable",
+                        triage_reason=f"zip_member_error:{type(exc).__name__}",
+                    )
                     continue
                 if suffix in _ZIP_EXT:
                     item = _Input(member, dest, sha, size, dest.relative_to(self.out).as_posix())
@@ -557,8 +584,7 @@ class _Lander:
                 yield _Input(member, dest, sha, size, dest.relative_to(self.out).as_posix())
 
     def _manifest(self, item: _Input, duplicate_of: str | None) -> None:
-        entry = ManifestEntry(item.source_file, item.sha256, item.size, item.raw_path,
-                              duplicate_of)
+        entry = ManifestEntry(item.source_file, item.sha256, item.size, item.raw_path, duplicate_of)
         self.manifest_fh.write(json.dumps(asdict(entry), sort_keys=True) + "\n")
 
     # -- per file
@@ -571,12 +597,24 @@ class _Lander:
             self.report.duplicate_files += 1
             sheets = self.sheet_rows_by_sha.get(item.sha256, [])
             if not sheets:
-                self._add(Receipt(source_file=item.source_file, sheet=None, sha256=item.sha256,
-                                  status="duplicate", triage_reason=f"{DUPLICATE_FILE}_of:{first}"))
+                self._add(
+                    Receipt(
+                        source_file=item.source_file,
+                        sheet=None,
+                        sha256=item.sha256,
+                        status="duplicate",
+                        triage_reason=f"{DUPLICATE_FILE}_of:{first}",
+                    )
+                )
             for sheet, rows_in in sheets:
-                r = Receipt(source_file=item.source_file, sheet=sheet, sha256=item.sha256,
-                            status="duplicate", triage_reason=f"{DUPLICATE_FILE}_of:{first}",
-                            rows_in=rows_in)
+                r = Receipt(
+                    source_file=item.source_file,
+                    sheet=sheet,
+                    sha256=item.sha256,
+                    status="duplicate",
+                    triage_reason=f"{DUPLICATE_FILE}_of:{first}",
+                    rows_in=rows_in,
+                )
                 if rows_in:
                     r.drop(DUPLICATE_FILE, rows_in)
                 self._add(r)
@@ -584,18 +622,23 @@ class _Lander:
         self.first_by_sha[item.sha256] = item.source_file
         suffix = item.path.suffix.lower()
         if suffix not in _TABULAR_EXT:
-            reason = (
-                "xls_legacy_unsupported" if suffix == ".xls" else "not_tabular_file_type"
-            )
+            reason = "xls_legacy_unsupported" if suffix == ".xls" else "not_tabular_file_type"
             self.sheet_rows_by_sha[item.sha256] = []
-            self._add(Receipt(source_file=item.source_file, sheet=None, sha256=item.sha256,
-                              status="refused", triage_reason=reason))
+            self._add(
+                Receipt(
+                    source_file=item.source_file,
+                    sheet=None,
+                    sha256=item.sha256,
+                    status="refused",
+                    triage_reason=reason,
+                )
+            )
             return
         if suffix in {".csv", ".tsv"}:
-            sheets = [self._land_csv(item, delimiter="\t" if suffix == ".tsv" else ",")]
+            landed = [self._land_csv(item, delimiter="\t" if suffix == ".tsv" else ",")]
         else:
-            sheets = self._land_xlsx(item)
-        self.sheet_rows_by_sha[item.sha256] = [(r.sheet, r.rows_in) for r in sheets]
+            landed = self._land_xlsx(item)
+        self.sheet_rows_by_sha[item.sha256] = [(r.sheet, r.rows_in) for r in landed]
 
     def _land_csv(self, item: _Input, *, delimiter: str) -> Receipt:
         started = time.perf_counter()
@@ -613,22 +656,30 @@ class _Lander:
         try:
             wb = load_workbook(item.path, read_only=True, data_only=True)
         except Exception as exc:  # noqa: BLE001 - every unreadable file is named
-            r = Receipt(source_file=item.source_file, sheet=None, sha256=item.sha256,
-                        status="unreadable", triage_reason=f"xlsx_read_error:{type(exc).__name__}")
+            r = Receipt(
+                source_file=item.source_file,
+                sheet=None,
+                sha256=item.sha256,
+                status="unreadable",
+                triage_reason=f"xlsx_read_error:{type(exc).__name__}",
+            )
             self._add(r)
             return [r]
         try:
             if not wb.sheetnames:
-                r = Receipt(source_file=item.source_file, sheet=None, sha256=item.sha256,
-                            status="refused", triage_reason="xlsx_no_sheets")
+                r = Receipt(
+                    source_file=item.source_file,
+                    sheet=None,
+                    sha256=item.sha256,
+                    status="refused",
+                    triage_reason="xlsx_no_sheets",
+                )
                 self._add(r)
                 return [r]
             for name in wb.sheetnames:
                 started = time.perf_counter()
                 ws = wb[name]
-                receipt = self._land_sheet(
-                    item, name, ws.iter_rows(values_only=True), name
-                )
+                receipt = self._land_sheet(item, name, ws.iter_rows(values_only=True), name)
                 receipt.elapsed_ms = (time.perf_counter() - started) * 1000
                 self._add(receipt)
                 out.append(receipt)
@@ -639,8 +690,9 @@ class _Lander:
     def _land_sheet(
         self, item: _Input, sheet: str | None, rows: Iterable[Any], table_base: str
     ) -> Receipt:
-        receipt = Receipt(source_file=item.source_file, sheet=sheet, sha256=item.sha256,
-                          status="landed")
+        receipt = Receipt(
+            source_file=item.source_file, sheet=sheet, sha256=item.sha256, status="landed"
+        )
         self.report.sheets_seen += 1
         it = iter(rows)
         try:
@@ -699,9 +751,7 @@ class _Lander:
             raise
         except Exception as exc:  # noqa: BLE001 - rows read so far keep their fates
             receipt.status = "partial"
-            receipt.triage_reason += (
-                f"+read_error_after_row_{receipt.rows_in}:{type(exc).__name__}"
-            )
+            receipt.triage_reason += f"+read_error_after_row_{receipt.rows_in}:{type(exc).__name__}"
         # iter_row_fates gives the header row no fate: it is the schema line.
         # Triage found it inside ``head``, so it was read. It is counted as a
         # named drop, and rows_in still equals landed plus drops.
@@ -734,8 +784,7 @@ class _Lander:
                     continue
                 files = [str(p) for p in sink.parts]
                 rows = con.execute(
-                    "SELECT _source_file, _sheet, count(*) FROM read_parquet(?) "
-                    "GROUP BY ALL",
+                    "SELECT _source_file, _sheet, count(*) FROM read_parquet(?) GROUP BY ALL",
                     [files],
                 ).fetchall()
                 total = 0

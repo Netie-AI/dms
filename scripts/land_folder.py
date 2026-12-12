@@ -22,8 +22,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-for _pkg in ("apps/api", "packages/core", "packages/cortex_client", "packages/executor",
-             "packages/ledger"):
+for _pkg in (
+    "apps/api",
+    "packages/core",
+    "packages/cortex_client",
+    "packages/executor",
+    "packages/ledger",
+):
     _p = str(ROOT / _pkg)
     if _p not in sys.path:
         sys.path.insert(0, _p)
@@ -31,11 +36,29 @@ for _pkg in ("apps/api", "packages/core", "packages/cortex_client", "packages/ex
 from dms_executor.folder_land import LandAborted, LandLimits, land_folder  # noqa: E402
 
 _SUMMARY_KEYS = (
-    "status", "status_detail", "ok", "files_seen", "duplicate_files", "sheets_seen",
-    "rows_in", "rows_landed", "rows_dropped", "rows_dropped_total", "rows_verified",
-    "conserved", "receipts_total", "receipts_conserved", "receipts_landing",
-    "receipts_verified", "duckdb_settings", "rss_limit_bytes", "peak_rss_bytes",
-    "rss_within_limit", "land_s", "verify_s", "elapsed_s",
+    "status",
+    "status_detail",
+    "ok",
+    "files_seen",
+    "duplicate_files",
+    "sheets_seen",
+    "rows_in",
+    "rows_landed",
+    "rows_dropped",
+    "rows_dropped_total",
+    "rows_verified",
+    "conserved",
+    "receipts_total",
+    "receipts_conserved",
+    "receipts_landing",
+    "receipts_verified",
+    "duckdb_settings",
+    "rss_limit_bytes",
+    "peak_rss_bytes",
+    "rss_within_limit",
+    "land_s",
+    "verify_s",
+    "elapsed_s",
 )
 
 
