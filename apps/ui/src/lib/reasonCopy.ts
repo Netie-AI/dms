@@ -172,6 +172,7 @@ export const REASON_COPY: Record<string, string> = {
   unspecified: "The reason was not named, so no figure was given.",
   unrequested_offset: "The query skipped rows that were not asked for, so no figure was given.",
   untyped_numeric: "A number in this result has no unit, so no figure was given.",
+  unsure: "This result was not checked against a second query, so no figure was given until you choose.",
   unverified_join: "That join is not an approved link in this Space, so no figure was given.",
   vague_question:
     "The question can be read in more than one way, so no figure was given until you choose.",

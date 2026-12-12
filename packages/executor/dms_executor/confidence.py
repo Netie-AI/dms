@@ -42,10 +42,7 @@ _HARD_REFUSE = frozenset(
         "space_missing",
     }
 )
-_ASKBACK_TEXT = (
-    "I am not sure enough to give a number. "
-    "Pick one of these, or ask in another way."
-)
+_ASKBACK_TEXT = "I am not sure enough to give a number. Pick one of these, or ask in another way."
 _ASKBACK_READINGS = (
     {"id": "r1", "text": "Check this question again", "kind": "define"},
     {"id": "r2", "text": "I will rephrase", "kind": "define"},
@@ -286,11 +283,12 @@ def _ask_back(env: dict[str, Any]) -> dict[str, Any]:
     env["contributing_sources"] = []
     env["drillthrough_token"] = None
     env["chart"] = None
+    sql_used = env.get("sql_used")
     env["audit_receipt"] = build_audit_receipt(
-        abstained=True,
-        badge="ABSTAIN",
-        rows=[],
-        sql_used=None,
+        abstained=bool(env.get("abstained")),
+        badge=str(env.get("badge") or ""),
+        rows=list(env.get("rows") or []) if isinstance(env.get("rows"), list) else [],
+        sql_used=sql_used if isinstance(sql_used, str) else None,
         assumptions=list(env.get("assumptions") or []),
         exclude_reasons=None,
     )
@@ -309,9 +307,7 @@ def _ask_back(env: dict[str, Any]) -> dict[str, Any]:
         "missing": "a checked reading",
     }
     stamp_confidence(env)
-    env["confidence"]["reasons"] = list(env["confidence"].get("reasons") or []) + [
-        "below_bar"
-    ]
+    env["confidence"]["reasons"] = list(env["confidence"].get("reasons") or []) + ["below_bar"]
     assert_envelope_valid(env)
     return env
 
