@@ -62,7 +62,7 @@ def test_count_from_996_is_served_when_the_check_cannot_run(
     assert body["abstained"] is False
     assert body["rows"] == [{"discontinued_count": 8}]
     assert "8" in body["text"]
-    assert "The result is 8." in body["text"]
+    assert "There are 8 discontinued products." in body["text"]
     assert "not in the query result" not in body["text"]
     assert "ov_http_400" in caplog.text or "RuntimeError" in caplog.text
     assert _offered(script, "return_answer") == 1

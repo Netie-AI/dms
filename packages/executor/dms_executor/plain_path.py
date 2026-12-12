@@ -620,6 +620,7 @@ class _Loop:
         self.explanation_src = ""
         self.chart_src = ""
         self.caveats_src = ""
+        self.kept_answer = ""
         self.served_model = ""
         self.served_provider = ""
         self.tool_turns = 0
@@ -786,8 +787,13 @@ def _compose(state: _Loop, chat: Chat) -> float:
                 "rows. Repeat every number the person already wrote in the "
                 "question (a year or a filter) in the sentence. List each "
                 "measured figure in figures and cite it as {f1}, {f2}. Write a "
-                "sentence that names the top figures; do not write a placeholder "
-                "such as 'Here are the query results'. Copy DMSMASK tokens exactly."
+                "sentence that names the top rows and their figures, for example "
+                "'NameA leads with {f1}, followed by NameB ({f2})'. Do not "
+                "write a placeholder such as 'Here are the query results'. "
+                "If the person asked for a chart, or these rows are a small "
+                "grouped table, set chart_hint to JSON "
+                '{"type":"bar","x":"<column>","y":["<column>"]} using names '
+                "from the rows; otherwise none. Copy DMSMASK tokens exactly."
             ),
         }
     )
@@ -1401,7 +1407,9 @@ def _answer_tool() -> list[dict[str, Any]]:
             (
                 "Organise the final answer from the rows just returned. "
                 "direct_answer states the result. explanation is one or two sentences. "
-                "chart_hint is a chart kind or none. caveats names a limit or none. "
+                "chart_hint is JSON {type, x, y} using result column names, or none. "
+                "type is bar, line, area, stacked, scatter, or pie. x and y are "
+                "column names from the rows. caveats names a limit or none. "
                 "Every measured number must appear in the rows. A number already "
                 "in the question may be repeated. Copy mask tokens exactly. "
                 "Write a sentence that names the rows and the top figures; do not "
@@ -1410,8 +1418,8 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "as numbers from the rows. "
                 "Write each one in the text as {f1} for the first figure, {f2} for the "
                 "second; DMS checks each figure against the rows and writes its digits in. "
-                "A quantity in the text that is not in figures, written in digits or in "
-                "words, stops the answer. "
+                "A quantity already in the rows may be written as digits. A quantity "
+                "that is not in the rows stops the answer. "
                 "Do not call this until run_sql has returned."
             ),
             {
@@ -1673,6 +1681,10 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         lead = " ".join(r.line() for r in state.reads)
         text = f"{lead}\n{_served_text(state).strip()}".strip()
         rows = _served_rows(state)
+        hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
+        from dms_executor.chart_spec import grouped_chart
+
+        chart = grouped_chart(rows, hint, result_id="", title="")
         env = build_answer_envelope(
             answer_id=mint_id("ans"),
             text=text,
@@ -1680,6 +1692,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             abstained=False,
             sql_used=state.sql,
             rows=rows,
+            chart=chart,
             assumptions=[r.assumption() for r in state.reads],
             space_id=space_id,
             session_id=session_id,
@@ -1687,10 +1700,30 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             ask_mode="live",
             route="sql",
         )
-        hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
+        env = _stamp(_restore(env, text=text, rows=rows, served=True), state)
+        if env.get("abstained") is True:
+            env.pop("chart_hint", None)
+            env.pop("chart_spec", None)
+            return env
         if hint and hint.casefold() != "none":
             env["chart_hint"] = hint
-        return _stamp(_restore(env, text=text, rows=rows, served=True), state)
+        if chart:
+            chart["result_id"] = env.get("answer_id") or chart.get("result_id")
+            env["chart"] = chart
+            env["chart_spec"] = {
+                "type": chart.get("type") or chart.get("kind"),
+                "x": chart.get("x"),
+                "y": chart.get("y"),
+                "series": chart.get("series"),
+                "aggregations": chart.get("aggregations") or {},
+                "sort": chart.get("sort"),
+                "labels": chart.get("labels") or {},
+                "title": chart.get("title"),
+                "result_id": chart.get("result_id"),
+                "kpis": chart.get("kpis") or [],
+                "insights": chart.get("insights") or [],
+            }
+        return env
     reason = state.failed or "no_sql"
     return _stamp(
         _abstain_env(
@@ -1752,6 +1785,7 @@ def _restore(
     """
     if served and env.get("abstained") is True:
         env.pop("chart_hint", None)
+        env.pop("chart_spec", None)
         return env
     env["text"] = text
     env["rows"] = [dict(row) for row in rows]

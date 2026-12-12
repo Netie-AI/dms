@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - table summary, Warehouse Ops smoke, chart hint (#1007)
+
+- **Why.** NAS retest of `72f491e6` served 5/5 direct questions, but table answers were still `Here are the query results.`, `act_as_user` asked Finance, and chart asks returned `chart: null`.
+- **What.** A quantity already in the rows may be written as digits (not only `{f1}`). Recover keeps that sentence. `act_as_user` picks Warehouse Ops / Northwind and asks about the uploaded table. The plain path attaches a Netie/VIZ-01 `{type, x, y}` spec (plus `kind` for SimpleChart). No #998 renderer. Invented figures still drop. Full rows still return.
+- **Tests.** Ranked summary without placeholders; 999 dropped; recover keeps the sentence when the check cannot run; `grouped_chart` from hint or a small grouped table; act_as_user space pick.
+
 ## 2026-12-12 - figure check: rounding, percent, honest refusal (#996)
 
 - **Why.** A count that ran the right SQL (8 discontinued products) was dropped as `figure_not_in_rows` because `list_quantities` could not run (`quantities.md` missing, or `OvCallError`). The same code refused BIRD averages, percentages, and one-cell aggregates whose figures were in the rows. The user-facing sentence was "I can't state a figure that is not in the query result."

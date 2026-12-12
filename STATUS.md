@@ -1,6 +1,6 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-12, NAS lease deadlock on #1007
-**Tip:** Join check uses `connect_serving` so it does not wait behind the ask's own read. DuckDB `_build_map`/`_execute` always close (PR #1003). Ingest waits for readers and returns 409 `busy, retrying`, never 500. Recover restates a How many question so 1997 stays in the sentence. Attribution and empty-reply retry unchanged. Live NAS remeasure pending. Not PASS.
+**Last updated:** 2026-12-12, NAS table summary + chart hint on #1007
+**Tip:** Ranked table answers keep the model sentence when every number is in the rows (`WH-A leads with 110...`); invented 999 still drops. `act_as_user` picks Warehouse Ops / Northwind (not Finance) and asks about the uploaded table. Plain path attaches a VIZ-01 `{type,x,y}` chart spec (`kind` for SimpleChart). No #998 renderer. NAS 72f491e6 was 5/5 on direct questions. Not PASS.
 **Last updated:** 2026-12-12, DMS_LLM_DIRECT default off (CLI shim is the demo model path)
 **Tip:** `DMS_LLM_DIRECT` is off unless the exact digit `1`. On, and only for the demo tenant, `post_chat` skips the `ov_` key and hops the local CLI shim (`claude -p`, then `cursor-agent -p`). No provider keys. Worker pool `DMS_SHIM_CONCURRENCY`, queue, session reuse, SSE progress, failover, `latency_ms` logs. `DMS_PLAIN_FIRST_CALL_S` for CLI latency. Compose snippet `tools/cli_shim/docker-compose.yml`. Smoke `tools/cli_shim/act_as_user.py`. A customer `DMS_TENANT_ID` refuses the flag. Live NAS CLI unmeasured. Not PASS.
 **Last updated:** 2026-12-12, DMS_PLAIN_PATH default on (compact schema, catalog FK joins)

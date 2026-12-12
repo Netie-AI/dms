@@ -88,13 +88,15 @@ def _use(name: str, args: dict[str, Any], tool_id: str = "t") -> dict[str, Any]:
     }
 
 
-def _answer(text: str, figures: tuple[float, ...] = ()) -> dict[str, Any]:
+def _answer(
+    text: str, figures: tuple[float, ...] = (), chart_hint: str = "none"
+) -> dict[str, Any]:
     return _use(
         "return_answer",
         {
             "direct_answer": text,
             "explanation": "none",
-            "chart_hint": "none",
+            "chart_hint": chart_hint,
             "caveats": "none",
             "figures": list(figures),
         },
@@ -146,7 +148,7 @@ def test_flag_is_on_unless_digit_zero_and_honours_bools() -> None:
 
 
 def test_prompt_pack_is_versioned_and_has_no_eval_example() -> None:
-    assert prompt_version() == "4"
+    assert prompt_version() == "5"
     text = system_prompt()
     assert "return_answer" in text
     assert "DMSMASK_" in text
@@ -845,3 +847,110 @@ def test_numbers_backed_allows_question_literals() -> None:
     text = narrative_from_rows(table)
     assert text == "Here are the query results."
     assert numbers_backed(text, table)
+
+
+def _stock_db(path: Path) -> None:
+    con = sqlite3.connect(path)
+    con.execute("create table stock (warehouse text, qty integer)")
+    con.execute("insert into stock values ('WH-A', 110), ('WH-B', 80), ('WH-C', 40)")
+    con.commit()
+    con.close()
+
+
+def test_ranked_table_summary_without_placeholders_is_served(tmp_path: Path) -> None:
+    db = tmp_path / "t.sqlite"
+    _stock_db(db)
+    sql = "select warehouse, qty from stock order by qty desc"
+    summary = "WH-A leads with 110, followed by WH-B (80) and WH-C (40)."
+    hint = '{"type":"bar","x":"warehouse","y":["qty"]}'
+
+    def _ok(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if script.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([110, 80, 40])
+        if not any(call["tools"] == ["return_answer"] for call in script.calls):
+            return _use("run_sql", {"sql": sql}, "1")
+        return _answer(summary, (), hint)
+
+    script = Script([_ok])
+    result = run_plain(
+        "who has the most stock",
+        warehouse=db,
+        grantable={"stock"},
+        dialect="sqlite",
+        chat=script,
+    )
+    assert result["abstained"] is False, result["text"]
+    assert "WH-A leads with 110" in str(result["text"])
+    assert "WH-B (80)" in str(result["text"])
+    assert "Here are the query results." not in str(result["text"])
+    assert result["rows"] == [
+        {"warehouse": "WH-A", "qty": 110},
+        {"warehouse": "WH-B", "qty": 80},
+        {"warehouse": "WH-C", "qty": 40},
+    ]
+    env = result["envelope"]
+    chart = env.get("chart")
+    assert isinstance(chart, dict)
+    assert chart.get("type") == "bar"
+    assert chart.get("kind") == "bar"
+    assert chart.get("x") == "warehouse"
+    assert chart.get("y") == ["qty"]
+    spec = env.get("chart_spec")
+    assert isinstance(spec, dict)
+    assert spec.get("type") == "bar"
+    assert spec.get("x") == "warehouse"
+    assert spec.get("y") == ["qty"]
+    assert_envelope_valid(env)
+
+
+def test_ranked_summary_invented_figure_is_not_served(tmp_path: Path) -> None:
+    db = tmp_path / "t.sqlite"
+    _stock_db(db)
+    sql = "select warehouse, qty from stock order by qty desc"
+
+    def _ok(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if script.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([999])
+        if not any(call["tools"] == ["return_answer"] for call in script.calls):
+            return _use("run_sql", {"sql": sql}, "1")
+        return _answer("WH-A leads with 999.", ())
+
+    script = Script([_ok])
+    result = run_plain(
+        "who has the most stock",
+        warehouse=db,
+        grantable={"stock"},
+        dialect="sqlite",
+        chat=script,
+    )
+    assert result["abstained"] is False, result["text"]
+    assert "999" not in str(result["text"])
+    assert "Here are the query results." in str(result["text"])
+    assert len(result["rows"]) == 3
+
+
+def test_ranked_summary_is_kept_when_the_check_cannot_run(tmp_path: Path) -> None:
+    db = tmp_path / "t.sqlite"
+    _stock_db(db)
+    sql = "select warehouse, qty from stock order by qty desc"
+    summary = "WH-A leads with 110, followed by WH-B (80) and WH-C (40)."
+
+    def _ok(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if script.calls[-1]["tools"] == ["list_quantities"]:
+            raise RuntimeError("ov_http_400")
+        if not any(call["tools"] == ["return_answer"] for call in script.calls):
+            return _use("run_sql", {"sql": sql}, "1")
+        return _answer(summary, ())
+
+    script = Script([_ok])
+    result = run_plain(
+        "who has the most stock",
+        warehouse=db,
+        grantable={"stock"},
+        dialect="sqlite",
+        chat=script,
+    )
+    assert result["abstained"] is False, result["text"]
+    assert "WH-A leads with 110" in str(result["text"])
+    assert "Here are the query results." not in str(result["text"])
+    assert len(result["rows"]) == 3

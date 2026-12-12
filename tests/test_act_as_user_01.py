@@ -37,6 +37,7 @@ def test_self_check_upload_ask_follow_up_visual() -> None:
     report = json.loads(_run(["--self-check"]))
     api = report["api"]
     assert api["ok"] is True
+    assert api["space_id"] == "space-ops"
     names = [step["step"] for step in api["steps"]]
     assert names[:3] == ["health", "spaces", "upload"]
     assert "ask" in names
@@ -44,7 +45,21 @@ def test_self_check_upload_ask_follow_up_visual() -> None:
     assert names[-1] == "visual"
     visual = api["steps"][-1]
     assert visual["chart"] is True
+    ask = next(step for step in api["steps"] if step["step"] == "ask")
+    assert "warehouse" in ask["question"].lower()
+    assert "stock" in ask["question"].lower()
     assert api["issues"] == []
+
+
+def test_pick_space_skips_finance_for_warehouse_ops() -> None:
+    spaces = [
+        {"id": "space-finance", "name": "Finance"},
+        {"id": "space-ops", "name": "Warehouse Ops"},
+        {"id": "space-nw", "name": "Northwind"},
+    ]
+    assert act._pick_space(spaces) == "space-ops"
+    assert act._pick_space(spaces, space_name="Northwind") == "space-nw"
+    assert act._pick_space(spaces, space_id="space-finance") == "space-finance"
 
 
 def test_self_check_records_issues_on_failed_api() -> None:

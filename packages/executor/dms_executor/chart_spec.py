@@ -27,6 +27,20 @@ CHART_SPEC_ENV = "DMS_CHART_SPEC"
 ROLE_ALIAS = "summarize"
 SCHEMA_NAME = "ChartSpec"
 _KINDS = ("bar", "line", "pie", "stacked", "multi_line", "scatter")
+#: #998 VIZ-01 uses ``type``; some of its types draw as these kinds.
+_KIND_ALIAS = {
+    "bar": "bar",
+    "hbar": "bar",
+    "line": "line",
+    "area": "line",
+    "pie": "pie",
+    "stacked": "stacked",
+    "scatter": "scatter",
+    "multi_line": "multi_line",
+    "waterfall": "bar",
+    "funnel": "bar",
+}
+SMALL_GROUPED_MAX = 24
 _CAT = frozenset({"text", "date"})
 # Cell shape, not question text. Year-only is not a date (same shape as the UI).
 _ISO_DATE = re.compile(
@@ -217,6 +231,79 @@ def propose(
     return validate_spec(payload, profile)
 
 
+def grouped_chart(
+    rows: Sequence[Mapping[str, Any]],
+    hint: Any = None,
+    *,
+    result_id: str = "",
+    title: str = "",
+) -> dict[str, Any] | None:
+    """A Netie/VIZ-01 chart spec from a model hint or a small grouped table.
+
+    ``type`` is what #998 renders. ``kind`` is the same value so today's
+    SimpleChart can draw without that renderer. Columns must exist on ``rows``.
+    """
+    if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)) or not rows:
+        return None
+    row_list = [row for row in rows if isinstance(row, Mapping)]
+    if not row_list:
+        return None
+    rows = row_list
+    profile = column_profile(rows)
+    parsed = validate_spec(_hint_payload(hint), profile)
+    if parsed is None and 2 <= len(rows) <= SMALL_GROUPED_MAX:
+        parsed = _default_grouped(profile)
+    if parsed is None:
+        return None
+    kind = str(parsed["kind"])
+    x = str(parsed["x"])
+    y = [str(name) for name in parsed["y"]]
+    heading = (title or "").strip() or f"{y[0]} by {x}"
+    if any(ch.isdigit() for ch in heading):
+        heading = f"{y[0]} by {x}"
+    return {
+        "type": kind,
+        "kind": kind,
+        "x": x,
+        "y": y,
+        "series": parsed.get("series"),
+        "title": heading,
+        "result_id": result_id,
+        "aggregations": {},
+        "sort": None,
+        "labels": {},
+        "kpis": [],
+        "insights": [],
+    }
+
+
+def _hint_payload(hint: Any) -> Any:
+    if hint is None:
+        return None
+    if isinstance(hint, Mapping):
+        return dict(hint)
+    text = str(hint).strip()
+    if not text or text.casefold() == "none":
+        return None
+    if text[:1] == "{":
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:
+            return None
+    if text in _KIND_ALIAS:
+        return {"type": _KIND_ALIAS[text]}
+    return None
+
+
+def _default_grouped(profile: Mapping[str, Any]) -> dict[str, Any] | None:
+    types = _types(profile)
+    cats = [name for name, typ in types.items() if typ in _CAT]
+    nums = [name for name, typ in types.items() if typ == "number"]
+    if not cats or not nums:
+        return None
+    return validate_spec({"type": "bar", "x": cats[0], "y": [nums[0]]}, profile)
+
+
 def attach_chart_spec(env: dict[str, Any]) -> dict[str, Any]:
     """Flag off: the same object. Flag on: ``chart_spec`` and ``chart_adjust``.
 
@@ -386,7 +473,8 @@ def _shape_ok(
 def _parse(payload: Any) -> tuple[str, str, list[str], str | None] | None:
     if not isinstance(payload, dict):
         return None
-    kind = payload.get("kind")
+    raw_kind = payload.get("kind", payload.get("type"))
+    kind = _KIND_ALIAS.get(str(raw_kind or ""), "")
     if kind not in _KINDS:
         return None
     x = payload.get("x")

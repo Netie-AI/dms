@@ -30,11 +30,13 @@ DEMO_QUESTIONS = (
     "How many products are discontinued?",
 )
 VISUAL_QUESTION = "Chart the top 5 customers by revenue"
+UPLOAD_QUESTION = "What is the qty by warehouse?"
 SAMPLE_CSV = (
     "warehouse,sku,qty\n"
     "WH-A,SKU-1,10\n"
     "WH-B,SKU-2,4\n"
 )
+DEFAULT_SPACE_NAMES = ("Warehouse Ops", "Northwind")
 _INGEST_BUSY_MARKERS = ("ingestwaittimeout", "timeout", "busy")
 
 
@@ -109,6 +111,46 @@ def _ingest_busy(status: int, payload: dict[str, Any] | str) -> bool:
     return any(marker in low for marker in _INGEST_BUSY_MARKERS)
 
 
+def _pick_space(
+    spaces: list[Any],
+    *,
+    space_id: str = "",
+    space_name: str = "",
+) -> str:
+    """Prefer the named Space, then Warehouse Ops / Northwind, never a random first row."""
+    rows = [row for row in spaces if isinstance(row, dict)]
+    if space_id:
+        return space_id
+    wanted = (space_name or "").strip().casefold()
+    if wanted:
+        for row in rows:
+            if str(row.get("name") or "").strip().casefold() == wanted:
+                return str(row.get("id") or "")
+    for label in DEFAULT_SPACE_NAMES:
+        needle = label.casefold()
+        for row in rows:
+            name = str(row.get("name") or "").casefold()
+            if needle in name or name in needle:
+                return str(row.get("id") or "")
+    if rows:
+        return str(rows[0].get("id") or "")
+    return ""
+
+
+def _uploaded_table(payload: dict[str, Any] | str) -> str:
+    if not isinstance(payload, dict):
+        return "stock"
+    table = payload.get("table")
+    if isinstance(table, str) and table.strip():
+        return table.strip()
+    files = payload.get("files")
+    if isinstance(files, list) and files and isinstance(files[0], dict):
+        name = files[0].get("table") or files[0].get("file")
+        if isinstance(name, str) and name.strip():
+            return name.strip().rsplit(".", 1)[0]
+    return "stock"
+
+
 def _issue(issues: list[dict[str, Any]], step: str, detail: str) -> None:
     issues.append({"step": step, "detail": detail})
 
@@ -171,6 +213,7 @@ def act_as_user(
     api_base: str,
     *,
     space_id: str = "",
+    space_name: str = "",
     bearer: str = "",
     timeout: float = 180.0,
     questions: tuple[str, ...] = DEMO_QUESTIONS,
@@ -197,8 +240,10 @@ def act_as_user(
         spaces_ms = round((time.monotonic() - started) * 1000, 1)
         steps.append({"step": "spaces", "status": status, "ms": spaces_ms})
         spaces = payload.get("spaces") if isinstance(payload, dict) else None
-        if isinstance(spaces, list) and spaces and isinstance(spaces[0], dict):
-            space_id = str(spaces[0].get("id") or "")
+        space_id = _pick_space(
+            spaces if isinstance(spaces, list) else [],
+            space_name=space_name,
+        )
         if not space_id:
             _issue(issues, "spaces", "no space_id")
 
@@ -232,8 +277,12 @@ def act_as_user(
     if status not in {200, 201}:
         _issue(issues, "upload", f"status={status}")
 
+    table = _uploaded_table(payload)
+    upload_q = f"Using table {table}, what is the qty by warehouse?"
+    asked = (upload_q,) + tuple(questions)
+
     session_id: str | None = None
-    for index, question in enumerate(questions):
+    for index, question in enumerate(asked):
         name = "ask" if index == 0 else f"follow_up_{index}"
         payload_body: dict[str, Any] = {"question": question}
         if space_id:
@@ -327,7 +376,15 @@ class _FakeApi(BaseHTTPRequestHandler):
             self._json(200, {"ok": True})
             return
         if path == "/v1/spaces":
-            self._json(200, {"spaces": [{"id": "space-demo", "name": "Demo"}]})
+            self._json(
+                200,
+                {
+                    "spaces": [
+                        {"id": "space-finance", "name": "Finance"},
+                        {"id": "space-ops", "name": "Warehouse Ops"},
+                    ]
+                },
+            )
             return
         self._json(404, {"error": "not_found"})
 
@@ -336,7 +393,15 @@ class _FakeApi(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(length) if length else b""
         if path == "/v1/studio/ingest-batch":
-            self._json(200, {"ingested": 1, "ingest_id": "ing-demo", "files_seen": 1})
+            self._json(
+                200,
+                {
+                    "ingested": 1,
+                    "ingest_id": "ing-demo",
+                    "files_seen": 1,
+                    "table": "stock",
+                },
+            )
             return
         if path == "/v1/chat/ask":
             try:
@@ -372,6 +437,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api", default=os.environ.get("DMS_API_BASE", "http://127.0.0.1:8090"))
     parser.add_argument("--shim", default=os.environ.get("CLI_SHIM_URL", ""))
     parser.add_argument("--space-id", default=os.environ.get("DMS_SPACE_ID", ""))
+    parser.add_argument("--space-name", default=os.environ.get("DMS_SPACE_NAME", ""))
     parser.add_argument("--bearer", default=os.environ.get("DMS_API_BEARER", ""))
     parser.add_argument("--timeout", type=float, default=180.0)
     parser.add_argument("--self-check", action="store_true")
@@ -389,6 +455,7 @@ def main(argv: list[str] | None = None) -> int:
         report["api"] = act_as_user(
             args.api,
             space_id=args.space_id,
+            space_name=args.space_name,
             bearer=args.bearer,
             timeout=args.timeout,
         )

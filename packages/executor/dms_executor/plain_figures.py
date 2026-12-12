@@ -67,6 +67,23 @@ def settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> tu
     """
     ok, cost = _settle(state, reply, chat)
     if not ok:
+        from dms_core.pii import NUMBER_LITERAL
+
+        from dms_executor import plain_path as pp
+
+        text = pp._joined_answer(state).strip()
+        asked = str(getattr(state, "question", "") or "")
+        # NOT_IN_ROWS means list_quantities already refused a quantity
+        # (often a word figure). Keep only when the check could not run
+        # and the visible digits are in the rows.
+        if (
+            state.failed == CHECK_UNAVAILABLE
+            and text
+            and not PLACEHOLDER.search(text)
+            and NUMBER_LITERAL.search(text)
+            and pp._numbers_in_rows(text, state.rows or [], question=asked)
+        ):
+            state.kept_answer = text
         _drop(state)
     return ok, cost
 
@@ -103,9 +120,9 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     for value in stated:
         if figure_supported(value, asked):
             continue
-        # Checked against the rows too: a declared figure may already be a
-        # rounding of a row value, and two roundings must not stack.
-        if not figure_supported(value, figures) or not figure_supported(value, backed):
+        # A quantity already in the rows may be served even if the model wrote
+        # the digits instead of {f1}. Invented figures still fail.
+        if not figure_supported(value, backed):
             state.failed = NOT_IN_ROWS
             return False, cost
     return True, cost
@@ -207,13 +224,26 @@ def recover(state: Any) -> bool:
     Invented figures are dropped. A single numeric cell is stated from that
     cell. Otherwise the sentence names the result table and states no figure.
     """
+    from dms_core.pii import NUMBER_LITERAL
+
     rows = state.rows or []
     if not rows:
         return False
     masked = state.rows_masked if state.rows_masked is not None else rows
     asked = str(getattr(state, "question", "") or "")
-    text = narrative_from_rows(rows, masked, question=asked)
-    if not text or not numbers_backed(text, rows, question=asked):
+    text = str(getattr(state, "kept_answer", "") or "").strip()
+    if (
+        not text
+        or PLACEHOLDER.search(text)
+        or not NUMBER_LITERAL.search(text)
+        or not numbers_backed(text, rows, question=asked)
+    ):
+        text = narrative_from_rows(rows, masked, question=asked)
+    if (
+        not text
+        or PLACEHOLDER.search(text)
+        or not numbers_backed(text, rows, question=asked)
+    ):
         return False
     state.answer_src = text
     state.answer = text
