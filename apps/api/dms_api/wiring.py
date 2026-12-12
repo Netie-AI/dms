@@ -11,6 +11,7 @@ import dms_executor
 from cortex_client import CortexClient
 from dms_core.ask import AskServicePort
 from dms_core.pipelines import GoldMetricDef
+from dms_executor.lake_registry import IngestWaitTimeout, ingest_after_readers
 from dms_ledger import append_event
 from fastapi import HTTPException
 
@@ -150,15 +151,25 @@ def scrub_ask_envelope(env: dict[str, Any]) -> dict[str, Any]:
     return dms_executor.hide_echo(env, "")
 
 
+class IngestBusy(Exception):
+    """Lake still has readers. Studio maps this to HTTP 409, never 500."""
+
+
 def batch_ingest(
     files: list[tuple[str, bytes]], *, space_id: str | None = None, actor: str = ""
 ) -> dict[str, Any]:
-    receipt = dms_executor.ingest_batch(files, space_id=space_id).to_dict()
-    if receipt.get("ingested"):
-        auto_onto = auto_onto_after_landing(space_id=space_id, trigger="upload", actor=actor)
-        if auto_onto is not None:
-            receipt["auto_onto"] = auto_onto
-    return receipt
+    def _run() -> dict[str, Any]:
+        receipt = dms_executor.ingest_batch(files, space_id=space_id).to_dict()
+        if receipt.get("ingested"):
+            auto_onto = auto_onto_after_landing(space_id=space_id, trigger="upload", actor=actor)
+            if auto_onto is not None:
+                receipt["auto_onto"] = auto_onto
+        return receipt
+
+    try:
+        return ingest_after_readers(_run)
+    except IngestWaitTimeout as exc:
+        raise IngestBusy() from exc
 
 
 def auto_onto_after_landing(

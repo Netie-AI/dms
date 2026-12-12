@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from cortex_client import compliance_gate
-from dms_executor.lake_registry import IngestWaitTimeout, ingest_after_readers
 from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
@@ -14,6 +13,7 @@ from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_bytes, guard_feature
 from dms_api.wiring import (
+    IngestBusy,
     batch_ingest,
     bronze_list,
     list_document_chunks,
@@ -76,8 +76,8 @@ async def ingest_file(
     name = file.filename or "upload.csv"
     raw = guard_bytes(settings, filename=name, data=raw)
     try:
-        receipt = ingest_after_readers(lambda: batch_ingest([(name, raw)], space_id=space_id))
-    except IngestWaitTimeout as exc:
+        receipt = batch_ingest([(name, raw)], space_id=space_id)
+    except IngestBusy as exc:
         raise _busy_ingest() from exc
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
@@ -126,8 +126,8 @@ async def ingest_batch_files(
         name = f.filename or "upload.csv"
         payloads.append((name, guard_bytes(settings, filename=name, data=await f.read())))
     try:
-        receipt = ingest_after_readers(lambda: batch_ingest(payloads, space_id=space_id))
-    except IngestWaitTimeout as exc:
+        receipt = batch_ingest(payloads, space_id=space_id)
+    except IngestBusy as exc:
         raise _busy_ingest() from exc
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
