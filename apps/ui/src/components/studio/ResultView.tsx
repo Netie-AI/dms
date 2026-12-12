@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { FeedbackBar } from "@/components/FeedbackLoop";
 import { SimpleChart } from "@/components/SimpleChart";
+import { NetieChart, NetieChartRefuse } from "@/components/studio/NetieChart";
+import { readNetieSpec } from "@/components/studio/netieChartSpec";
 import { copyText } from "@/lib/copilotPrompts";
 import { postAskConfirm } from "@/lib/api";
 import { splitInsights } from "@/lib/splitInsights";
@@ -51,6 +53,10 @@ export type StudioAskEnvelope = AbstainFields & {
   /** CHART-SPEC-01. Absent when DMS_CHART_SPEC is off. */
   chart_spec?: unknown;
   chart_adjust?: unknown;
+  /** VIZ-01. Set when a Netie spec is refused. */
+  chart_error?: string | null;
+  result_id?: string | null;
+  answer_id?: string | null;
   audit_id?: string | null;
 };
 
@@ -69,8 +75,7 @@ type Props = {
 
 /**
  * Studio result for one DMS ask envelope.
- * Chart is SimpleChart (apps/ui/src/components/SimpleChart.tsx), the SVG
- * chart already in the UI. No chart package is added.
+ * Chart is SimpleChart unless a validated Netie spec is present (VIZ-01).
  */
 export function ResultView({ envelope, stages, onCancel, question, spaceId, role }: Props) {
   const [page, setPage] = useState(0);
@@ -120,9 +125,16 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
     }
   }
   const rows = abstained || reconfirm ? [] : listRows(shown.rows);
-  const adjust = abstained || reconfirm ? null : readAdjust(shown.chart_adjust, rows);
-  const proposal = abstained || reconfirm ? null : validateModelSpec(shown.chart_spec, rows);
-  const spec = abstained || reconfirm ? null : pick ?? proposal ?? chartFromRows(rows);
+  const resultId =
+    str(shown.result_id) || str(shown.audit_id) || str(shown.answer_id) || "res_unknown";
+  const netie = abstained || reconfirm ? null : readNetieSpec(shown.chart_spec, rows, resultId);
+  const netieError =
+    netie && !netie.ok
+      ? netie.error
+      : str(shown.chart_error);
+  const adjust = abstained || reconfirm || netie != null ? null : readAdjust(shown.chart_adjust, rows);
+  const proposal = abstained || reconfirm || netie != null ? null : validateModelSpec(shown.chart_spec, rows);
+  const spec = abstained || reconfirm || netie != null || netieError ? null : pick ?? proposal ?? chartFromRows(rows);
   const currentY = Array.isArray(spec?.y) ? spec.y : spec?.y ? [spec.y] : [];
   const currentSeries = spec && "series" in spec ? (spec.series ?? null) : null;
   const activeKind =
@@ -267,12 +279,18 @@ export function ResultView({ envelope, stages, onCancel, question, spaceId, role
         ) : null}
       </div>
 
+      {!abstained && netie?.ok ? (
+        <div data-testid="studio-chart" data-chart-kind={netie.spec.type}>
+          <NetieChart spec={netie.spec} rows={rows} />
+        </div>
+      ) : null}
+      {!abstained && netieError ? <NetieChartRefuse error={netieError} /> : null}
       {!abstained && spec ? (
         <div data-testid="studio-chart" data-chart-kind={spec.kind}>
           <SimpleChart chart={spec} rows={rows} />
         </div>
       ) : null}
-      {!abstained && !spec ? (
+      {!abstained && !spec && !netie?.ok && !netieError ? (
         <p data-testid="studio-no-chart" className="mt-4 text-xs text-[var(--color-ink-muted)]">
           no chartable shape
         </p>
@@ -436,4 +454,8 @@ function chip(active: boolean): string {
 function listRows(rows: StudioAskEnvelope["rows"]): Record<string, unknown>[] {
   if (!Array.isArray(rows)) return [];
   return rows.filter((row) => row && typeof row === "object");
+}
+
+function str(value: unknown): string {
+  return typeof value === "string" && value.trim() ? value.trim() : "";
 }
