@@ -18,6 +18,7 @@ Swap: a customer install leaves this process off and uses OpenVault.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import math
@@ -43,6 +44,7 @@ DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_CONCURRENCY = 6
 DEFAULT_BACKOFF_S = 2.0
 DEFAULT_MAX_BACKOFF_S = 60.0
+MAX_ARGV_PROMPT_BYTES = 90_000
 ANTHROPIC_ENV = "ANTHROPIC_API_KEY"
 CLAUDE_ENV = "CLI_SHIM_CLAUDE"
 CURSOR_ENV = "CLI_SHIM_CURSOR_AGENT"
@@ -367,11 +369,16 @@ class Job:
         model: str,
         had_tools: bool,
         raw_body: dict[str, Any] | None = None,
+        *,
+        tools: list[Any] | None = None,
+        session_scope: str = "",
     ) -> None:
         self.prompt = prompt
         self.model = model
         self.had_tools = had_tools
         self.raw_body = raw_body
+        self.tools = tools
+        self.session_scope = session_scope
         self.event = threading.Event()
         self.status = 502
         self.payload: dict[str, Any] | None = None
@@ -469,6 +476,36 @@ def _text(value: Any) -> str:
     return json.dumps(value, ensure_ascii=True)
 
 
+def _tool_names(tools: list[Any] | None) -> list[str]:
+    names: list[str] = []
+    for item in tools or []:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function")
+        if isinstance(fn, dict) and isinstance(fn.get("name"), str) and fn["name"]:
+            names.append(fn["name"])
+        elif isinstance(item.get("name"), str) and item["name"]:
+            names.append(item["name"])
+    return names
+
+
+def _session_scope(messages: list[Any], tools: list[Any] | None) -> str:
+    """Scope warm CLI session reuse by system prompt + tool set; skip multi-turn."""
+    if len(messages) > 2:
+        return ""
+    sys_parts = [
+        _text(item.get("content"))
+        for item in messages
+        if isinstance(item, dict) and str(item.get("role") or "") == "system"
+    ]
+    joined_sys = "\n".join(p for p in sys_parts if p).strip()
+    tool_names = _tool_names(tools)
+    if not joined_sys and not tool_names:
+        return "default"
+    raw_scope = joined_sys + "\n::tools::" + ",".join(sorted(tool_names))
+    return hashlib.sha256(raw_scope.encode("utf-8")).hexdigest()[:16]
+
+
 def build_prompt(messages: list[Any], tools: list[Any] | None) -> str:
     parts: list[str] = []
     if tools:
@@ -548,14 +585,47 @@ def _message_empty(message: dict[str, Any] | None) -> bool:
     return not (isinstance(content, str) and content.strip())
 
 
-def parse_cli_output(raw: str, *, had_tools: bool) -> dict[str, Any] | None:
+def _single_tool_spec(tools: list[Any] | None) -> tuple[str, set[str], set[str]] | None:
+    if not tools or len(tools) != 1 or not isinstance(tools[0], dict):
+        return None
+    item = tools[0]
+    fn = item.get("function") if isinstance(item.get("function"), dict) else item
+    if not isinstance(fn, dict):
+        return None
+    name = str(fn.get("name") or "").strip()
+    if not name:
+        return None
+    params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
+    props = params.get("properties") if isinstance(params.get("properties"), dict) else {}
+    req = params.get("required") if isinstance(params.get("required"), list) else []
+    prop_keys = {str(k) for k in props}
+    req_keys = {str(k) for k in req}
+    return name, prop_keys, req_keys
+
+
+def parse_cli_output(
+    raw: str, *, had_tools: bool, tools: list[Any] | None = None
+) -> dict[str, Any] | None:
     """OpenAI message dict, or None when tools were required and output is not JSON."""
+    single = _single_tool_spec(tools)
     data = _extract_json(raw)
     if data is None:
         if had_tools:
+            if single is not None and single[0] == "return_answer" and raw.strip():
+                return {"role": "assistant", "content": raw.strip()}
             return None
         return {"role": "assistant", "content": raw.strip()}
     calls = data.get("tool_calls")
+    if not isinstance(calls, list) and isinstance(data.get("name"), str) and (
+        "arguments" in data or "input" in data
+    ):
+        calls = [
+            {
+                "id": str(data.get("id") or "call_1"),
+                "name": data["name"],
+                "arguments": data.get("arguments", data.get("input")),
+            }
+        ]
     if isinstance(calls, list) and calls:
         shaped: list[dict[str, Any]] = []
         for index, call in enumerate(calls):
@@ -577,6 +647,24 @@ def parse_cli_output(raw: str, *, had_tools: bool) -> dict[str, Any] | None:
             )
         if shaped:
             return {"role": "assistant", "content": None, "tool_calls": shaped}
+    if single is not None:
+        tool_name, prop_keys, req_keys = single
+        data_keys = set(data.keys()) - {"role", "type"}
+        if prop_keys and data_keys and data_keys <= prop_keys and req_keys <= data_keys:
+            return {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {
+                            "name": tool_name,
+                            "arguments": _arguments_string(data),
+                        },
+                    }
+                ],
+            }
     content = data.get("content")
     if isinstance(content, str):
         return {"role": "assistant", "content": content}
@@ -664,10 +752,13 @@ def run_cli(
         argv.extend(["--output-format", "json"])
     if resume_id:
         argv.extend(["--resume", resume_id])
-    argv.append(prompt)
+    use_stdin = len(prompt.encode("utf-8")) > MAX_ARGV_PROMPT_BYTES
+    if not use_stdin:
+        argv.append(prompt)
     try:
         completed = subprocess.run(
             argv,
+            input=prompt if use_stdin else None,
             capture_output=True,
             text=True,
             timeout=config.timeout_s,
@@ -788,8 +879,12 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                         LOG.info("empty_reply backend=%s", slot.label)
                         status = 502
                 else:
-                    session_key = f"{slot.backend}:{slot.target}"
-                    resume = sessions.get(session_key)
+                    session_key = (
+                        f"{slot.backend}:{slot.target}:{job.session_scope}"
+                        if job.session_scope
+                        else ""
+                    )
+                    resume = sessions.get(session_key) if session_key else None
                     status, raw = run_cli(
                         slot.backend,
                         job.prompt,
@@ -798,7 +893,8 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                         binary=slot.target,
                     )
                     if status != 200 and resume:
-                        sessions.pop(session_key, None)
+                        if session_key:
+                            sessions.pop(session_key, None)
                         status, raw = run_cli(
                             slot.backend,
                             job.prompt,
@@ -808,9 +904,11 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                         )
                     if status == 200:
                         inner, sid = unwrap_cli_envelope(raw)
-                        if sid:
+                        if sid and session_key:
                             sessions[session_key] = sid
-                        message = parse_cli_output(inner, had_tools=job.had_tools)
+                        message = parse_cli_output(
+                            inner, had_tools=job.had_tools, tools=job.tools
+                        )
                         if message is None or _message_empty(message):
                             LOG.info("empty_reply backend=%s", slot.label)
                             status = 502
@@ -874,6 +972,8 @@ def handle_chat(
         str(body.get("model") or "claude"),
         bool(tools),
         raw_body=body,
+        tools=tools,
+        session_scope=_session_scope(messages, tools),
     )
     if not config.pool.submit(job):
         return 429, {"error": {"type": "busy", "message": "concurrency"}}, "busy"
@@ -992,6 +1092,8 @@ class ShimHandler(BaseHTTPRequestHandler):
             str(body.get("model") or "claude"),
             bool(tools),
             raw_body=body,
+            tools=tools if tools else None,
+            session_scope=_session_scope(messages, tools if tools else None),
         )
         if not self.config.pool.submit(job):
             LOG.info(

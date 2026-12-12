@@ -27,6 +27,7 @@ import json
 import logging
 import math
 import re
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
@@ -108,15 +109,16 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         state.failed = PLACEHOLDER_ANSWER
         return False, 0.0
     rows = state.rows or []
-    row_total = Decimal(len(rows)) if rows else None
+    masked_rows = state.rows_masked if getattr(state, "rows_masked", None) is not None else rows
     backed = row_figures(rows)
+    stat_figs = summary_stat_figures(rows)
     question = str(getattr(state, "question", "") or "")
     allowed = sorted(backed + question_literals(question))
     for figure in figures:
         literal = _literal(figure)
-        is_row_total = row_total is not None and figure == row_total
+        in_stats = figure in stat_figs
         if not NUMBER_LITERAL.fullmatch(literal) or (
-            not figure_supported(figure, allowed) and not is_row_total
+            not figure_supported(figure, allowed) and not in_stats
         ):
             state.failed = NOT_IN_ROWS
             return False, 0.0
@@ -126,15 +128,25 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         return True, 0.0
     stated, cost = _stated(text, chat)
     if stated is None:
+        # Text-only row sets with zero numeric cells and zero digits in text
+        # carry no numeric measure unless a number-word was stated; only fall
+        # back when the check call errored.
         state.failed = CHECK_UNAVAILABLE
         return False, cost
     asked = sorted(question_literals(question))
     shown = _text_literals(text)
-    shown_row_total = row_total is not None and any(lit == row_total for lit, _tok in shown)
+    shown_set = {lit for lit, _tok in shown}
+    declared_set = set(figures)
+    has_numeric_cols = bool(backed)
+    embedded_lits = _embedded_literals_in_text(text, [*rows, *masked_rows])
     for value in stated:
         if figure_supported(value, asked):
             continue
-        if shown_row_total and value == row_total:
+        if value in embedded_lits:
+            continue
+        if value in stat_figs and (
+            not has_numeric_cols or value in declared_set or value in shown_set
+        ):
             continue
         # A quantity already in the rows may be served even if the model wrote
         # the digits instead of {f1}. Invented figures still fail. A check that
@@ -214,31 +226,220 @@ def figure_supported(value: Decimal, figures: Sequence[Decimal]) -> bool:
     return bool(percents) and renders_figure(_literal(value), percents)
 
 
+def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        for value in row.values():
+            if not isinstance(value, str):
+                continue
+            cleaned = value.strip()
+            if len(cleaned) < 2 or _number(cleaned) is not None:
+                continue
+            folded = cleaned.casefold()
+            if folded not in seen:
+                seen.add(folded)
+                out.append(cleaned)
+    out.sort(key=len, reverse=True)
+    return out
+
+
+def _strip_cell_strings(text: str, rows: Sequence[Mapping[str, Any]]) -> str:
+    if not text or not rows:
+        return text or ""
+    tokens = _non_numeric_cell_strings(rows)
+    if not tokens:
+        return text
+    out = text
+    for tok in tokens:
+        if not any(ch.isdigit() for ch in tok):
+            continue
+        pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(tok) + r"(?![A-Za-z0-9])", re.I)
+        out = pattern.sub(" ", out)
+    return out
+
+
+def _embedded_literals_in_text(text: str, rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
+    if not text or not rows:
+        return set()
+    found: set[Decimal] = set()
+    for tok in _non_numeric_cell_strings(rows):
+        if not any(ch.isdigit() for ch in tok):
+            continue
+        pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(tok) + r"(?![A-Za-z0-9])", re.I)
+        if pattern.search(text):
+            for parsed, _raw in _text_literals(tok):
+                found.add(parsed)
+    return found
+
+
+def build_summary_stats(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Summary statistics computed over the full result set."""
+    if not rows:
+        return {"row_count": 0, "columns": []}
+    cols: list[str] = []
+    seen_cols: set[str] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        for key in row:
+            name = str(key)
+            if name not in seen_cols:
+                seen_cols.add(name)
+                cols.append(name)
+    label_col: str | None = None
+    for col in cols:
+        sample = next(
+            (r.get(col) for r in rows if isinstance(r, Mapping) and r.get(col) is not None),
+            None,
+        )
+        if isinstance(sample, str) and _number(sample) is None:
+            label_col = col
+            break
+    numeric_stats: dict[str, dict[str, Any]] = {}
+    categorical_stats: dict[str, dict[str, Any]] = {}
+    for col in cols:
+        nums: list[tuple[Decimal, str]] = []
+        non_num = False
+        counts: Counter[str] = Counter()
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            val = row.get(col)
+            if val is None or val == "":
+                continue
+            if isinstance(val, bool):
+                non_num = True
+                counts[str(val)] += 1
+                continue
+            dec = _number(val)
+            if dec is not None and not isinstance(val, str):
+                lbl = str(row.get(label_col) or "") if label_col and label_col != col else ""
+                nums.append((dec, lbl))
+            elif dec is not None and isinstance(val, str):
+                lbl = str(row.get(label_col) or "") if label_col and label_col != col else ""
+                nums.append((dec, lbl))
+            else:
+                non_num = True
+                counts[str(val)] += 1
+        if nums and not non_num:
+            min_pair = min(nums, key=lambda item: item[0])
+            max_pair = max(nums, key=lambda item: item[0])
+            entry: dict[str, Any] = {
+                "min": _display(min_pair[0]),
+                "max": _display(max_pair[0]),
+            }
+            if min_pair[1]:
+                entry["min_row"] = min_pair[1]
+            if max_pair[1]:
+                entry["max_row"] = max_pair[1]
+            numeric_stats[col] = entry
+        elif counts:
+            categorical_stats[col] = {
+                "distinct_count": len(counts),
+                "top_values": [
+                    {"value": val, "count": cnt} for val, cnt in counts.most_common(8)
+                ],
+            }
+    stats: dict[str, Any] = {
+        "row_count": len(rows),
+        "columns": cols,
+    }
+    if numeric_stats:
+        stats["numeric_columns"] = numeric_stats
+    if categorical_stats:
+        stats["categorical_columns"] = categorical_stats
+    return stats
+
+
+def summary_stat_figures(rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
+    """Exact count figures from full-result summary statistics."""
+    if not rows:
+        return set()
+    out: set[Decimal] = {Decimal(len(rows))}
+    stats = build_summary_stats(rows)
+    cat = stats.get("categorical_columns")
+    if isinstance(cat, Mapping):
+        for info in cat.values():
+            if not isinstance(info, Mapping):
+                continue
+            dc = info.get("distinct_count")
+            if isinstance(dc, int):
+                out.add(Decimal(dc))
+            for item in info.get("top_values") or []:
+                if isinstance(item, Mapping) and isinstance(item.get("count"), int):
+                    out.add(Decimal(item["count"]))
+    return out
+
+
 def numbers_backed(
     text: str, rows: Sequence[Mapping[str, Any]], question: str = ""
 ) -> bool:
     """True when every numeric literal in ``text`` is supported by rows or the question."""
     from dms_core.pii import NUMBER_LITERAL
 
-    row_total = Decimal(len(rows)) if rows else None
+    stat_figs = summary_stat_figures(rows)
     figures = row_figures(rows) + question_literals(question)
     figures.sort()
-    for match in NUMBER_LITERAL.finditer(text or ""):
+    scanned = _strip_cell_strings(text or "", rows)
+    for match in NUMBER_LITERAL.finditer(scanned):
         parsed = _number(match.group(0))
         if parsed is None:
             return False
-        if row_total is not None and "." not in match.group(0) and parsed == row_total:
+        if "." not in match.group(0) and parsed in stat_figs:
             continue
         if not figure_supported(parsed, figures):
             return False
     return True
 
 
+def _placeholder_fallback_summary(
+    rows: Sequence[Mapping[str, Any]],
+    masked: Sequence[Mapping[str, Any]],
+) -> str:
+    """Row-backed multi-row summary used only when the model returned a placeholder."""
+    source = masked if masked else rows
+    if not source:
+        return _TABLE_SENTENCE
+    cols = list(source[0].keys())
+    if not cols:
+        return f"The query returned {len(source)} rows."
+    snippets: list[str] = []
+    for row in source[:3]:
+        parts: list[str] = []
+        for col in cols[:3]:
+            val = row.get(col)
+            if val is None or val == "":
+                continue
+            dec = _number(val) if not isinstance(val, str) else None
+            rendered = _display(dec) if dec is not None else str(val)
+            parts.append(f"{col} {rendered}" if len(cols) > 1 else rendered)
+        if parts:
+            snippets.append(" (" + ", ".join(parts[1:]) + ")" if len(parts) > 1 else parts[0])
+            if len(parts) > 1:
+                head_val = row.get(cols[0])
+                head_dec = _number(head_val) if not isinstance(head_val, str) else None
+                head_str = _display(head_dec) if head_dec is not None else str(head_val)
+                snippets[-1] = f"{head_str} ({', '.join(parts[1:])})"
+    if not snippets:
+        return f"The query returned {len(source)} rows."
+    n = len(source)
+    noun = "row" if n == 1 else "rows"
+    if n <= 3:
+        return f"The query returned {n} {noun}: {'; '.join(snippets)}."
+    return (
+        f"The query returned {n} {noun}, starting with {'; '.join(snippets[:2])}."
+    )
+
+
 def recover(state: Any) -> bool:
     """Replace the model text with a row-backed sentence. True if it may be served.
 
     Invented figures are dropped. A single numeric cell is stated from that
-    cell. Otherwise the sentence names the result table and states no figure.
+    cell. Placeholder misses summarize from the rows; figure misses keep the
+    neutral table sentence.
     """
     from dms_core.pii import NUMBER_LITERAL
 
@@ -248,17 +449,23 @@ def recover(state: Any) -> bool:
     masked = state.rows_masked if state.rows_masked is not None else rows
     asked = str(getattr(state, "question", "") or "")
     text = str(getattr(state, "kept_answer", "") or "").strip()
+    all_rows_for_check = [*rows, *masked]
     if (
         not text
         or PLACEHOLDER.search(text)
         or not NUMBER_LITERAL.search(text)
-        or not numbers_backed(text, rows, question=asked)
+        or not numbers_backed(text, all_rows_for_check, question=asked)
     ):
-        text = narrative_from_rows(rows, masked, question=asked)
+        if getattr(state, "failed", "") == PLACEHOLDER_ANSWER:
+            text = narrative_from_rows(rows, masked, question=asked)
+            if text == _TABLE_SENTENCE:
+                text = _placeholder_fallback_summary(rows, masked)
+        else:
+            text = narrative_from_rows(rows, masked, question=asked)
     if (
         not text
         or PLACEHOLDER.search(text)
-        or not numbers_backed(text, rows, question=asked)
+        or not numbers_backed(text, all_rows_for_check, question=asked)
     ):
         return False
     state.answer_src = text
@@ -486,9 +693,24 @@ def _display(value: Decimal) -> str:
     return f"{shown:,.2f}".rstrip("0").rstrip(".")
 
 
+_PLACEHOLDER_STEMS = frozenset(
+    {
+        "here are the query results",
+        "here is the query result",
+        "here are the results",
+        "here is the result",
+        "the query results are shown below",
+        "the results are shown below",
+        "see the query results below",
+        "query results",
+    }
+)
+
+
 def _is_placeholder(text: str) -> bool:
     body = " ".join((text or "").split()).strip().strip("\"'")
-    return body.casefold() == _TABLE_SENTENCE.casefold()
+    trimmed = body.rstrip(".!:;").strip().casefold()
+    return trimmed in _PLACEHOLDER_STEMS
 
 
 def _text_literals(text: str) -> list[tuple[Decimal, str]]:
@@ -519,7 +741,7 @@ def _grouping_part(value: Decimal, shown: Sequence[tuple[Decimal, str]]) -> bool
 def format_figures(
     text: str, rows: Sequence[Mapping[str, Any]], question: str = ""
 ) -> str:
-    """Rewrite row-backed literals as grouped money. Years and counts stay as written."""
+    """Rewrite row-backed literals as grouped money. Years, padded codes, and counts stay."""
     from dms_core.pii import NUMBER_LITERAL
 
     figures = row_figures(rows) + question_literals(question)
@@ -528,6 +750,9 @@ def format_figures(
 
     def repl(match: re.Match[str]) -> str:
         raw = match.group(0)
+        unsigned = raw.lstrip("+-")
+        if len(unsigned) > 1 and unsigned.startswith("0") and not unsigned.startswith("0."):
+            return raw
         parsed = _number(raw)
         if parsed is None or not figure_supported(parsed, figures):
             return raw

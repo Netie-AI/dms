@@ -303,7 +303,9 @@ def test_tools_schema_cache_ontology_and_composition(
     assert second["provenance"] == "ai"
 
 
-def test_caller_without_unmask_keeps_the_mask(tmp_path: Path) -> None:
+def test_default_unmasks_for_user_and_explicit_empty_grant_keeps_mask(
+    tmp_path: Path,
+) -> None:
     db = tmp_path / "t.sqlite"
     _db(db)
 
@@ -315,7 +317,7 @@ def test_caller_without_unmask_keeps_the_mask(tmp_path: Path) -> None:
         return _answer(" ".join(_tokens(messages)) + " qty 2 and 5", (2, 5))
 
     script = Script([_step])
-    result = run_plain(
+    default_out = run_plain(
         "who is listed",
         warehouse=db,
         grantable={"people"},
@@ -323,16 +325,34 @@ def test_caller_without_unmask_keeps_the_mask(tmp_path: Path) -> None:
         space_id="s",
         chat=script,
     )
-    text = str(result["text"])
+    default_text = str(default_out["text"])
+    assert "Ada Lovelace" in default_text
+    assert "Bea Miles" in default_text
+    assert "ada@example.com" in default_text
+    assert "DMSMASK_" not in default_text
+    assert all("DMSMASK_" not in json.dumps(row) for row in default_out["rows"])
+    assert_envelope_valid(default_out["envelope"])
+
+    script = Script([_step])
+    restricted = run_plain(
+        "who is listed",
+        warehouse=db,
+        grantable={"people"},
+        dialect="sqlite",
+        space_id="s",
+        chat=script,
+        unmask_columns=(),
+    )
+    text = str(restricted["text"])
     assert "ada@example.com" not in text
     assert "bea@example.com" not in text
     assert "Ada Lovelace" not in text
     assert "DMSMASK_" in text
-    assert result["envelope"]["badge"] == "AI_SQL_RAN"
-    assert {row["qty"] for row in result["rows"]} == {2, 5}
-    assert all("@" not in str(row["email"]) for row in result["rows"])
-    assert all(str(row["email"]).startswith("DMSMASK_") for row in result["rows"])
-    assert_envelope_valid(result["envelope"])
+    assert restricted["envelope"]["badge"] == "AI_SQL_RAN"
+    assert {row["qty"] for row in restricted["rows"]} == {2, 5}
+    assert all("@" not in str(row["email"]) for row in restricted["rows"])
+    assert all(str(row["email"]).startswith("DMSMASK_") for row in restricted["rows"])
+    assert_envelope_valid(restricted["envelope"])
 
 
 def test_unverified_join_does_not_run(tmp_path: Path) -> None:
@@ -1194,3 +1214,343 @@ def test_scalar_deterministic_summary_skips_compose_on_llm_direct(
     assert result["rows"] == [{"n": 408}]
     assert result["envelope"]["served_provider"] == "claude-code"
     assert_envelope_valid(result["envelope"])
+
+
+def test_acme_top_customers_reverses_masked_names_in_text_rows_and_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DMSMASK_name_04 stays on the model wire and reverses in text, rows, xlsx, and BI."""
+    import io
+
+    import duckdb
+    import httpx
+    from dms_core import ov_chat
+    from dms_executor import plain_path
+    from openpyxl import load_workbook
+    from test_ov_wait_01 import _SPACE, _ask_client, _Cortex
+
+    monkeypatch.setattr(ov_chat, "_sleep", lambda _s: None)
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("no live network")),
+    )
+    cortex = _Cortex()
+    client = _ask_client(tmp_path, monkeypatch, cortex)
+    customers = [
+        ("SUP-01", "Acme Retail", "MY", 5, 42100.50),
+        ("SUP-02", "Lim Wei", "MY", 7, 58300.00),
+        ("SUP-03", "Siti Aminah", "SG", 4, 73450.25),
+        ("SUP-04", "Tan Cheng Lock", "MY", 3, 110277.31),
+        ("SUP-05", "Priya Nair", "SG", 6, 94120.80),
+    ]
+    con = duckdb.connect(str(tmp_path / "ov_wait.duckdb"))
+    try:
+        con.execute("DELETE FROM suppliers")
+        con.executemany(
+            "INSERT INTO suppliers "
+            "(supplier_id, supplier_name, country, lead_time_days, risk_score, last_audit_date) "
+            "VALUES (?, ?, ?, ?, ?, DATE '2026-09-01')",
+            customers,
+        )
+    finally:
+        con.close()
+
+    sql = (
+        "SELECT supplier_name AS customer_name, risk_score AS revenue "
+        "FROM suppliers ORDER BY revenue DESC"
+    )
+    compose_rows_blobs: list[str] = []
+
+    def _step(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([110, 277.31, 94, 120.8, 58300, 5])
+        if tools == ["return_answer"]:
+            content_str = str(messages[-1].get("content") or "")
+            compose_rows_blobs.append(content_str)
+            raw_rows_json = (
+                content_str.split("<rows>\n", 1)[1]
+                .split("\n</rows>", 1)[0]
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&")
+            )
+            masked_rows = json.loads(raw_rows_json)
+            top1 = masked_rows[0]["customer_name"]
+            top2 = masked_rows[1]["customer_name"]
+            fourth = masked_rows[3]["customer_name"]
+            return _answer(
+                f"{top1} leads the {{f1}} customers with {{f2}}, "
+                f"followed by {top2} ({{f3}}) and {fourth} ({{f4}}).",
+                (5, 110277.31, 94120.80, 58300.00),
+                '{"type":"bar","x":"customer_name","y":["revenue"]}',
+            )
+        return _use("run_sql", {"sql": sql}, "sql_acme")
+
+    script = Script([_step])
+    monkeypatch.setenv(plain_path.FLAG, "1")
+    monkeypatch.setattr(plain_path, "ov_chat", script)
+    try:
+        resp = client.post(
+            "/v1/chat/ask",
+            json={
+                "question": "Who are the top customers by revenue?",
+                "space_id": _SPACE,
+                "session_id": "ses_acme_unmask",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        assert compose_rows_blobs
+        assert "DMSMASK_name_04" in compose_rows_blobs[0]
+        for _cid, raw_name, *_rest in customers:
+            assert raw_name not in compose_rows_blobs[0]
+        body = resp.json()
+        assert_envelope_valid(body)
+        assert body["badge"] == "AI_SQL_RAN"
+        assert body["abstained"] is False
+        assert "DMSMASK_" not in body["text"]
+        assert "DMSMASK_" not in json.dumps(body["rows"])
+        assert "DMSMASK_" not in json.dumps(body.get("chart"))
+        assert "DMSMASK_" not in json.dumps(body.get("audit_receipt"))
+        assert "Tan Cheng Lock leads the 5 customers with 110,277.31" in body["text"]
+        assert "Priya Nair (94,120.8)" in body["text"]
+        assert "Lim Wei (58300" in body["text"]
+        assert [r["customer_name"] for r in body["rows"]] == [
+            "Tan Cheng Lock",
+            "Priya Nair",
+            "Siti Aminah",
+            "Lim Wei",
+            "Acme Retail",
+        ]
+
+        xlsx_resp = client.post("/v1/chat/export.xlsx", json={"envelope": body})
+        assert xlsx_resp.status_code == 200, xlsx_resp.text
+        wb = load_workbook(io.BytesIO(xlsx_resp.content), read_only=True, data_only=True)
+        rows_sheet = list(wb["Rows"].iter_rows(values_only=True))
+        cover_sheet = list(wb["Cover"].iter_rows(values_only=True))
+        assert "DMSMASK_" not in json.dumps(rows_sheet)
+        assert "DMSMASK_" not in json.dumps(cover_sheet)
+        assert rows_sheet[1][0] == "Tan Cheng Lock"
+        assert rows_sheet[5][0] == "Acme Retail"
+
+        bi_resp = client.post("/v1/chat/export.bi", json={"envelope": body})
+        assert bi_resp.status_code == 200, bi_resp.text
+        bi_blob = json.dumps(bi_resp.json())
+        assert "DMSMASK_" not in bi_blob
+        assert "Tan Cheng Lock" in bi_blob
+        assert "Acme Retail" in bi_blob
+    finally:
+        from dms_api import settings as settings_mod
+
+        settings_mod.get_settings.cache_clear()
+
+
+def test_many_row_real_style_asks_compose_from_full_rows_and_summary_stats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Multi-row asks never skip compose, get <summary_stats>, and never serve placeholders."""
+    monkeypatch.setenv("DMS_LLM_DIRECT", "1")
+    monkeypatch.setenv("DMS_TENANT_ID", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+
+    # 1. 'Who hasn't sent their Q3 sales file?' (text+date rows, word counts, masked names)
+    q3_db = tmp_path / "q3_requests.sqlite"
+    con = sqlite3.connect(q3_db)
+    con.execute(
+        "create table space_data_requests "
+        "(person_name text, team text, file_label text, status text, due_date text)"
+    )
+    con.executemany(
+        "insert into space_data_requests values (?, ?, ?, ?, ?)",
+        [
+            ("Lim Wei", "Johor Sales", "Q3_2026_Johor_Sales.xlsx", "overdue", "2026-10-05"),
+            (
+                "Siti Aminah",
+                "Jakarta Sales",
+                "Q3_2026_Jakarta_Sales.xlsx",
+                "requested",
+                "2026-10-12",
+            ),
+        ],
+    )
+    con.commit()
+    con.close()
+    q3_sql = (
+        "select person_name, team, file_label, status, due_date "
+        "from space_data_requests order by due_date"
+    )
+
+    def _q3_step(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = q3_script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([2, 1, 1])
+        if tools == ["return_answer"]:
+            prompt_blob = json.dumps(messages)
+            assert "<summary_stats>" in prompt_blob
+            toks = [t for t in _tokens(messages) if "DMSMASK_name_" in t]
+            return _answer(
+                f"Two team members have not sent their Q3 sales file (one overdue, one requested): "
+                f"{toks[0]} (Q3_2026_Johor_Sales.xlsx, due 2026-10-05) and "
+                f"{toks[1]} (Q3_2026_Jakarta_Sales.xlsx, due 2026-10-12).",
+                (),
+            )
+        return _use("run_sql", {"sql": q3_sql}, "q3")
+
+    q3_script = Script([_q3_step])
+    q3_out = run_plain(
+        "Who hasn't sent their Q3 sales file?",
+        warehouse=q3_db,
+        grantable={"space_data_requests"},
+        dialect="sqlite",
+        chat=q3_script,
+    )
+    assert q3_out["abstained"] is False, q3_out["text"]
+    assert "Here are the query results" not in str(q3_out["text"])
+    assert "DMSMASK_" not in str(q3_out["text"])
+    assert "Lim Wei" in str(q3_out["text"])
+    assert "Siti Aminah" in str(q3_out["text"])
+    assert "2026-10-05" in str(q3_out["text"])
+    assert len(q3_out["rows"]) == 2
+    assert_envelope_valid(q3_out["envelope"])
+
+    # 2. 'Which data can I query?' (5 sources across 2 kinds and 3 teams, word counts)
+    src_db = tmp_path / "sources.sqlite"
+    con = sqlite3.connect(src_db)
+    con.execute("create table space_sources (source_name text, kind text, team text)")
+    con.executemany(
+        "insert into space_sources values (?, ?, ?)",
+        [
+            ("sales_orders_2023", "database", "sales"),
+            ("finance_invoices_2024", "database", "finance"),
+            ("freight_tariffs_v2", "database", "logistics"),
+            ("q3_2026_johor_stock.xlsx", "excel", "sales"),
+            ("q3_2026_jakarta_stock.xlsx", "excel", "logistics"),
+        ],
+    )
+    con.commit()
+    con.close()
+
+    def _src_step(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = src_script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([5, 3, 2])
+        if tools == ["return_answer"]:
+            assert "<summary_stats>" in json.dumps(messages)
+            return _answer(
+                "You can query five data sources (three database tables and two Excel workbooks): "
+                "sales_orders_2023, finance_invoices_2024, freight_tariffs_v2, "
+                "q3_2026_johor_stock.xlsx, and q3_2026_jakarta_stock.xlsx.",
+                (),
+            )
+        return _use(
+            "run_sql",
+            {"sql": "select source_name, kind, team from space_sources"},
+            "src",
+        )
+
+    src_script = Script([_src_step])
+    src_out = run_plain(
+        "Which data can I query?",
+        warehouse=src_db,
+        grantable={"space_sources"},
+        dialect="sqlite",
+        chat=src_script,
+    )
+    assert src_out["abstained"] is False, src_out["text"]
+    assert "Here are the query results" not in str(src_out["text"])
+    assert "five data sources" in str(src_out["text"])
+    assert "sales_orders_2023" in str(src_out["text"])
+    assert len(src_out["rows"]) == 5
+    assert_envelope_valid(src_out["envelope"])
+
+    # 3. 214-row list under DMS_LLM_DIRECT=1: all 214 rows + <summary_stats> in compose,
+    #    cold placeholder repaired, and even double placeholder falls back to real summary.
+    big_db = tmp_path / "orders214.sqlite"
+    con = sqlite3.connect(big_db)
+    con.execute(
+        "create table customer_orders "
+        "(order_code text, customer_name text, region text, order_date text, amount real)"
+    )
+    regions = ("North", "South", "East", "West")
+    con.executemany(
+        "insert into customer_orders values (?, ?, ?, ?, ?)",
+        [
+            (
+                f"ORD-2026-{idx:03d}",
+                f"Buyer {idx:03d}",
+                regions[idx % 4],
+                "2026-09-15",
+                round(50.25 + idx * 12.5, 2),
+            )
+            for idx in range(1, 215)
+        ],
+    )
+    con.commit()
+    con.close()
+    big_sql = (
+        "select order_code, customer_name, region, order_date, amount "
+        "from customer_orders order by amount desc"
+    )
+    compose_seen: list[str] = []
+
+    def _big_step(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = big_script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([214, 4, 2, 725.25, 62.75])
+        if tools == ["return_answer"]:
+            blob = json.dumps(messages)
+            compose_seen.append(blob)
+            if len(compose_seen) == 1:
+                return _answer("Here are the query results", ())
+            return _answer(
+                "All {f1} orders across {f2} regions are listed (2026-09-15), "
+                "ranging from {f3} (ORD-2026-001) up to {f4} (ORD-2026-214).",
+                (214, 4, 62.75, 2725.25),
+            )
+        return _use("run_sql", {"sql": big_sql}, "big")
+
+    big_script = Script([_big_step])
+    big_out = run_plain(
+        "List all 214 customer orders with their regions and amounts",
+        warehouse=big_db,
+        grantable={"customer_orders"},
+        dialect="sqlite",
+        chat=big_script,
+    )
+    assert len(compose_seen) == 2
+    assert "<summary_stats>" in compose_seen[0]
+    assert "ORD-2026-100" in compose_seen[0]  # middle rows present, not cut at 50
+    assert big_out["abstained"] is False, big_out["text"]
+    assert len(big_out["rows"]) == 214
+    assert "Here are the query results" not in str(big_out["text"])
+    assert "DMSMASK_" not in str(big_out["text"])
+    assert "DMSMASK_" not in json.dumps(big_out["rows"])
+    assert "214 orders across 4 regions" in str(big_out["text"])
+    assert "ORD-2026-001" in str(big_out["text"])
+    assert "ORD-2026-214" in str(big_out["text"])
+    assert_envelope_valid(big_out["envelope"])
+
+    # Even if a model stubbornly writes placeholders on both compose turns,
+    # placeholder recovery still produces a real row-backed summary, never the placeholder.
+    stubborn = Script(
+        [
+            _use("run_sql", {"sql": big_sql}, "big2"),
+            _answer("Here are the query results.", ()),
+            _answer("The query results are shown below.", ()),
+        ]
+    )
+    fallback_out = run_plain(
+        "List all customer orders",
+        warehouse=big_db,
+        grantable={"customer_orders"},
+        dialect="sqlite",
+        chat=stubborn,
+    )
+    assert fallback_out["abstained"] is False, fallback_out["text"]
+    assert len(fallback_out["rows"]) == 214
+    assert "Here are the query results" not in str(fallback_out["text"])
+    assert "shown below" not in str(fallback_out["text"])
+    assert "214 rows" in str(fallback_out["text"])
+    assert "ORD-2026-214" in str(fallback_out["text"])
+    assert "DMSMASK_" not in str(fallback_out["text"])
+    assert_envelope_valid(fallback_out["envelope"])

@@ -1,7 +1,7 @@
-# Uncap AI rows, skip scalar compose, scale CLI shim concurrency and hop pool
+# Uncap AI rows, multi-row summary-stats compose, user/export unmask, and CLI shim scale
 
-Keywords: plain_path, ROW_LIMIT, 214 rows, xlsx_export, AnswerRowsTable, DMS_PLAIN_SKIP_COMPOSE, DMS_SHIM_CONCURRENCY, plan_limit_backoff, DMS_LLM_DIRECT_HOPS, least-busy
+Keywords: plain_path, plain_figures, summary_stats, 214 rows, DMSMASK_name, xlsx_export, bi_export, AnswerRowsTable, DMS_PLAIN_SKIP_COMPOSE, DMS_SHIM_CONCURRENCY, plan_limit_backoff, DMS_LLM_DIRECT_HOPS, least-busy
 
-Main idea: The AI path no longer caps results at 200 rows or tells the model the harness capped rows. Full results return on the envelope and export to CSV and Excel; AnswerRowsTable paginates past 25 rows. Scalar 1x1 answers on DMS_LLM_DIRECT skip compose (1 call instead of 3). CLI shim defaults to concurrency 6 with AIMD plan-limit detection/backoff and least-busy routing across comma-separated backend pools. Fake-claude 2.5s/call 10-user p50 drops from 32.89s to 12.74s (3-call), 8.01s (2-shim pool), and 2.74s (scalar). Not PASS.
+Main idea: AI path returns full rows (no 200 cap, no capped prose). Multi-row answers compose from full rows (up to 500 inline) plus `<summary_stats>` over 100% of rows; `plain_figures` accepts full-result category/distinct counts and embedded date/code literals (`2026-10-05`, `SUP-214`, `sales_2023`) and never falls back to `"Here are the query results."` on placeholder misses. Default unmask reverses `DMSMASK_*` in user-facing text, rows, chart, xlsx, and BI exports while keeping the LLM wire masked (`per-ask cloned Masker`). Scalar 1x1 answers skip compose on `DMS_LLM_DIRECT=1`. CLI shim defaults concurrency 6 with AIMD plan-limit backoff, scoped `--resume`, single-tool JSON parsing, stdin for >90 KB prompts, and least-busy hop pools. Not PASS.
 
 PREFLIGHT: HIT `docs/subagents_findings/2026-12-12_llm-direct-01.md` and `2026-12-12_nas-summary-format.md`.

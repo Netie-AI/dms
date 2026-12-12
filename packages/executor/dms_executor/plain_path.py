@@ -25,8 +25,9 @@ The model writes the SQL and the answer. This module is the harness:
   one retry after a database error or an empty result; the same SQL stops
   ask back when the question needs a table that is not granted, or when
   the tool loop ends with no rows (empty result, no SQL, or the turn cap)
-  one composition call on the masked rows
-  the served text and rows stay masked unless unmask_columns names the column
+  one composition call on the masked rows (full rows plus summary statistics)
+  the served text, rows and exports unmask tokens for the user unless
+  unmask_columns explicitly restricts columns
   every measured number in the answer has to appear in the rows; a number
   already in the question may be repeated
   the answer declares its figures; DMS renders them and one list_quantities
@@ -54,9 +55,10 @@ from typing import Any
 FLAG = "DMS_PLAIN_PATH"
 SKIP_COMPOSE_ENV = "DMS_PLAIN_SKIP_COMPOSE"
 PROMPT_VERSION_FILE = "VERSION"
-COMPOSE_ROW_PREVIEW = 50
-COMPOSE_HEAD_ROWS = 40
-COMPOSE_TAIL_ROWS = 10
+COMPOSE_ROW_PREVIEW = 500
+COMPOSE_HEAD_ROWS = 400
+COMPOSE_TAIL_ROWS = 100
+UNMASK_ALL = "*"
 STATEMENT_TIMEOUT_S = 30.0
 #: First OpenVault hop. No key, no URL, or a dead hop must not hold the ask
 #: for the serving deadline (the UI then sits on Finding tables). Later hops
@@ -264,7 +266,7 @@ def run_plain(
     ]
     state = _Loop(
         question=question,
-        mapped=mapped,
+        mapped={**mapped, "masker": _clone_masker(mapped["masker"])},
         grants=grants,
         messages=messages,
         space_id=space_id,
@@ -833,10 +835,15 @@ def _try_deterministic_compose(state: _Loop) -> bool:
 
 
 def _compose(state: _Loop, chat: Chat) -> float:
-    from dms_executor.plain_figures import CHECK_UNAVAILABLE, settle
+    from dms_executor.plain_figures import (
+        CHECK_UNAVAILABLE,
+        build_summary_stats,
+        settle,
+    )
 
     masked = state.rows_masked if state.rows_masked is not None else []
     preview = _compose_rows_preview(masked)
+    stats = build_summary_stats(masked)
     count_tag = (
         f"\n<row_count>{len(masked)}</row_count>\n"
         if len(masked) > len(preview)
@@ -846,23 +853,26 @@ def _compose(state: _Loop, chat: Chat) -> float:
         {
             "role": "user",
             "content": (
-                "<rows>\n"
+                "<summary_stats>\n"
+                + _xml(json.dumps(stats, default=str))
+                + "\n</summary_stats>\n<rows>\n"
                 + _xml(json.dumps(preview, default=str))
                 + "\n</rows>"
                 + count_tag
                 + "<sql>\n"
                 + _xml(state.sql or "")
                 + "\n</sql>\n"
-                "Call return_answer. Every measured number must appear in these "
-                "rows (or equal the exact row_count). Repeat every number the "
-                "person already wrote in the question (a year or a filter) in "
-                "the sentence. List each measured figure in figures and cite it "
-                "as {f1}, {f2}. Write a sentence that names the top rows and "
-                "their figures, for example 'NameA leads with {f1}, followed by "
-                "NameB ({f2})'. Do not write a placeholder such as 'Here are "
-                "the query results', even on the first answer. Every row from "
-                "the query is returned to the person in full; never say the "
-                "result or harness capped or truncated the rows. "
+                "Call return_answer. Write a real 1-3 sentence answer in "
+                "direct_answer from <summary_stats> and <rows> that answers "
+                "the question directly (naming key entities/rows, counts, or "
+                "min/max figures). Never write a placeholder such as 'Here are "
+                "the query results'. Every measured number must appear in "
+                "<rows> or <summary_stats> (or repeat a number from the "
+                "question). List each measured figure in figures and cite it "
+                "as {f1}, {f2} (or state exact digits from <rows> or "
+                "<summary_stats>). Every row from the query is returned to the "
+                "person in full; never say the result or harness capped or "
+                "truncated the rows. "
                 "If the person asked for a chart, or these rows are a small "
                 "grouped table, set chart_hint to JSON "
                 '{"type":"bar","x":"<column>","y":["<column>"]} using names '
@@ -876,21 +886,27 @@ def _compose(state: _Loop, chat: Chat) -> float:
     if ok or state.failed == CHECK_UNAVAILABLE:
         # A check that cannot run fails closed: settle dropped the answer.
         return _cost(reply) + spent
+    first_fail = state.failed or "figure_not_in_rows"
     state.messages.append(
         {
             "role": "user",
             "content": (
-                "<check>\nThe previous answer used a number that is not in the rows, "
-                "stated a quantity that is not in figures, cited a placeholder with "
-                "no figure, left a mask token that could not be restored, or wrote "
-                "'Here are the query results' instead of naming the top rows. "
-                "Call return_answer again using only the rows above. Name the top "
-                "rows and their figures. Do not write 'Here are the query results'.\n"
-                "</check>"
+                f"<check>\nThe previous answer failed ({first_fail}): it wrote "
+                "a generic placeholder such as 'Here are the query results', "
+                "used a number not in <rows> or <summary_stats>, stated a "
+                "quantity not in figures, cited an empty placeholder, or left "
+                "an unrestorable mask token. Call return_answer again with a "
+                "real 1-3 sentence answer built only from <summary_stats> and "
+                "<rows>, naming specific rows/entities and their figures. "
+                "Never write 'Here are the query results'.\n</check>"
             ),
         }
     )
-    repair = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
+    try:
+        repair = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 - keep first_fail so recover sees what failed
+        state.failed = first_fail
+        return _cost(reply) + spent
     _note_model(state, repair)
     ok, again = settle(state, repair, chat)
     if ok:
@@ -902,7 +918,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
         state.explanation = ""
         state.chart_hint = ""
         state.caveats = ""
-        state.failed = state.failed or "figure_not_in_rows"
+        state.failed = state.failed or first_fail
     return _cost(reply) + _cost(repair) + spent + again
 
 
@@ -1782,7 +1798,16 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             ask_mode="live",
             route="sql",
         )
-        env = _stamp(_restore(env, text=text, rows=rows, served=True), state)
+        env = _stamp(
+            _restore(
+                env,
+                text=text,
+                rows=rows,
+                served=True,
+                sql_used=state.sql if UNMASK_ALL in state.unmask_columns else None,
+            ),
+            state,
+        )
         if env.get("abstained") is True:
             env.pop("chart_hint", None)
             env.pop("chart_spec", None)
@@ -1856,7 +1881,12 @@ def _abstain_env(
 
 
 def _restore(
-    env: dict[str, Any], *, text: str, rows: list[dict[str, Any]], served: bool
+    env: dict[str, Any],
+    *,
+    text: str,
+    rows: list[dict[str, Any]],
+    served: bool,
+    sql_used: str | None = None,
 ) -> dict[str, Any]:
     """Write the served text and rows after the envelope masker.
 
@@ -1874,6 +1904,8 @@ def _restore(
     if served:
         env["badge"] = PLAIN_BADGE
         env["abstained"] = False
+        if sql_used:
+            env["sql_used"] = sql_used
     receipt = env.get("audit_receipt")
     if isinstance(receipt, dict):
         include = receipt.get("include")
@@ -2028,7 +2060,24 @@ def _mask_cell(masker: Any, table: str, column: str, value: Any) -> Any:
     return token
 
 
+def _clone_masker(base: Any) -> Any:
+    from dms_core.pii import Masker
+
+    fresh = Masker()
+    fresh._seen = dict(getattr(base, "_seen", {}))
+    fresh._n = dict(getattr(base, "_n", {}))
+    fresh._raw_by_token = dict(getattr(base, "_raw_by_token", {}))
+    base_cols = getattr(base, "token_columns", {})
+    fresh.token_columns = {  # type: ignore[attr-defined]
+        str(tok): set(cols)
+        for tok, cols in (base_cols.items() if isinstance(base_cols, Mapping) else ())
+    }
+    return fresh
+
+
 def _column_grant(names: Collection[str] | None) -> set[str]:
+    if names is None:
+        return {UNMASK_ALL}
     if not names:
         return set()
     return {str(name).strip().casefold() for name in names if str(name).strip()}
@@ -2038,6 +2087,8 @@ def _unmask_granted(masker: Any, text: str, allowed: set[str]) -> str:
     """Restore tokens whose every source column is in the caller's grant."""
     if not isinstance(text, str) or "DMSMASK_" not in text or not allowed:
         return text
+    if UNMASK_ALL in allowed:
+        return str(masker.unmask(text))
     raw_by = getattr(masker, "_raw_by_token", None)
     owners = getattr(masker, "token_columns", None)
     if not isinstance(raw_by, dict) or not isinstance(owners, dict):
@@ -2067,6 +2118,17 @@ def _served_rows(state: _Loop) -> list[dict[str, Any]]:
     raw_rows = state.rows or []
     masked_rows = state.rows_masked or []
     allowed = state.unmask_columns
+    masker = state.mapped["masker"]
+    if UNMASK_ALL in allowed:
+        return [
+            {
+                str(key): str(masker.unmask(value))
+                if isinstance(value, str) and "DMSMASK_" in value
+                else value
+                for key, value in row.items()
+            }
+            for row in raw_rows
+        ]
     served: list[dict[str, Any]] = []
     for index, row in enumerate(raw_rows):
         cover = masked_rows[index] if index < len(masked_rows) else {}

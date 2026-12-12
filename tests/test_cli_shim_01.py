@@ -800,3 +800,150 @@ print(json.dumps({"session_id": "s-bench", "result": json.dumps(out)}))
     assert pool_p50 < legacy_p50 * 0.25, (pool_p50, legacy_p50)
     assert single_p95 < legacy_p95 * 0.35, (single_p95, legacy_p95)
     assert pool_p95 <= single_p95 + 120.0, (pool_p95, single_p95)
+
+
+def test_direct_single_tool_json_and_scoped_session_prevent_compose_collision(
+    tmp_path: Path,
+) -> None:
+    """Direct single-tool JSON parses as tool_calls and list_quantities never resumes run_sql."""
+    import json
+
+    argv_log = tmp_path / "argv_log.jsonl"
+    argv_log.write_text("", encoding="utf-8")
+    fake = _fake_cli(
+        tmp_path,
+        f"""
+import json, sys
+from pathlib import Path
+with Path({str(argv_log)!r}).open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(sys.argv[1:]) + "\\n")
+prompt = sys.argv[-1]
+if '"name": "list_quantities"' in prompt or '"name":"list_quantities"' in prompt:
+    # Direct schema JSON without outer tool_calls wrapper
+    out = {{"quantities": [214]}}
+elif '"name": "return_answer"' in prompt or '"name":"return_answer"' in prompt:
+    out = {{
+        "direct_answer": "All 214 items are returned.",
+        "explanation": "none",
+        "chart_hint": "none",
+        "caveats": "none",
+        "figures": [214],
+    }}
+else:
+    out = {{"name": "run_sql", "arguments": {{"sql": "SELECT 1"}}}}
+print(json.dumps({{"session_id": "sess-sql", "result": json.dumps(out)}}))
+""",
+    )
+    cfg = shim.ShimConfig(concurrency=2, claude_bin=str(fake), cursor_bin=str(fake))
+    httpd = _start(cfg)
+    try:
+        url = _url(httpd) + "/v1/chat/completions"
+        sql_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "run_sql",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"sql": {"type": "string"}},
+                        "required": ["sql"],
+                    },
+                },
+            }
+        ]
+        ans_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "return_answer",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "direct_answer": {"type": "string"},
+                            "explanation": {"type": "string"},
+                            "chart_hint": {"type": "string"},
+                            "caveats": {"type": "string"},
+                            "figures": {"type": "array"},
+                        },
+                        "required": ["direct_answer", "figures"],
+                    },
+                },
+            }
+        ]
+        qty_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "list_quantities",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"quantities": {"type": "array"}},
+                        "required": ["quantities"],
+                    },
+                },
+            }
+        ]
+        r1 = httpx.post(
+            url,
+            json={
+                "model": "claude",
+                "messages": [
+                    {"role": "system", "content": "schema A"},
+                    {"role": "user", "content": "q"},
+                ],
+                "tools": sql_tools,
+            },
+            timeout=2.0,
+        )
+        assert r1.status_code == 200
+        assert r1.json()["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "run_sql"
+
+        r2 = httpx.post(
+            url,
+            json={
+                "model": "claude",
+                "messages": [
+                    {"role": "system", "content": "schema A"},
+                    {"role": "user", "content": "q"},
+                    {"role": "assistant", "tool_calls": []},
+                    {"role": "tool", "tool_call_id": "call_1", "content": "{}"},
+                    {"role": "user", "content": "<rows>[]</rows>"},
+                ],
+                "tools": ans_tools,
+            },
+            timeout=2.0,
+        )
+        assert r2.status_code == 200
+        tc2 = r2.json()["choices"][0]["message"]["tool_calls"][0]
+        assert tc2["function"]["name"] == "return_answer"
+        assert "All 214 items" in tc2["function"]["arguments"]
+
+        r3 = httpx.post(
+            url,
+            json={
+                "model": "claude",
+                "messages": [
+                    {"role": "system", "content": "check quantities"},
+                    {"role": "user", "content": "<answer>All 214 items</answer>"},
+                ],
+                "tools": qty_tools,
+            },
+            timeout=2.0,
+        )
+        assert r3.status_code == 200
+        tc3 = r3.json()["choices"][0]["message"]["tool_calls"][0]
+        assert tc3["function"]["name"] == "list_quantities"
+        assert json.loads(tc3["function"]["arguments"])["quantities"] == [214]
+
+        invocations = [
+            json.loads(line)
+            for line in argv_log.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert len(invocations) == 3
+        # Neither compose (multi-turn) nor list_quantities (different system+tool) resumed sess-sql.
+        assert "--resume" not in invocations[1]
+        assert "--resume" not in invocations[2]
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
