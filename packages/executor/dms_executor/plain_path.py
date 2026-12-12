@@ -184,14 +184,8 @@ def run_plain(
     _note_plain_stage("understand", "started")
     _note_plain_stage("understand", "done")
     _note_plain_stage("find", "started")
-    if chat is None:
-        miss = _model_miss_code()
-        if miss:
-            _note_plain_stage("find", "failed")
-            return _fall_through(started, miss)
-        caller = _guarded_ov()
-    else:
-        caller = chat
+    hopped = {"ok": False}
+    caller = _after_first(_guarded_ov() if chat is None else chat, hopped)
     grants = {str(name).lower() for name in grantable if str(name).strip()}
     if warehouse is None or not Path(warehouse).exists():
         return _finish(
@@ -262,7 +256,7 @@ def run_plain(
         else:
             state.failed = state.failed or "no_sql"
     except Exception as exc:  # noqa: BLE001 - miss falls through; a later hop stays an envelope
-        if _is_model_miss(exc):
+        if _is_model_miss(exc) and not hopped["ok"]:
             _note_plain_stage("find", "failed")
             return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
@@ -335,18 +329,20 @@ def ov_chat(
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
-    kwargs: dict[str, Any] = {
-        "egress": Egress(
-            role=ROLE,
-            sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}),
-        ),
-        "upstream_s": timeout,
-    }
-    if deadline is not None:
-        kwargs["deadline"] = deadline
-    if default_wait_s is not None:
-        kwargs["default_wait_s"] = default_wait_s
-    reply = post_chat(body, **kwargs)
+    egress = Egress(
+        role=ROLE,
+        sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}),
+    )
+    if deadline is None and default_wait_s is None:
+        reply = post_chat(body, egress=egress, upstream_s=timeout)
+    else:
+        reply = post_chat(
+            body,
+            egress=egress,
+            upstream_s=timeout,
+            deadline=deadline,
+            default_wait_s=FIRST_CALL_S if default_wait_s is None else default_wait_s,
+        )
     if not isinstance(reply, dict):
         raise ValueError("model_reply_not_an_object")
     return reply
@@ -378,23 +374,28 @@ def _miss_codes() -> frozenset[str]:
     return _MISS_CODES
 
 
-def _model_miss_code() -> str | None:
-    """A miss code when no call can be sent. None when OpenVault can be tried."""
-    from dms_core.ov_chat import CODE_KEY_MISSING, CODE_URL_MISSING, base_url, load_api_key
-
-    if not load_api_key():
-        return CODE_KEY_MISSING
-    if not base_url():
-        return CODE_URL_MISSING
-    return None
-
-
 def _is_model_miss(exc: BaseException) -> bool:
     from dms_core.ov_chat import OvCallError
 
     if not isinstance(exc, OvCallError):
         return False
     return exc.timed_out or exc.code in _miss_codes()
+
+
+def _after_first(inner: Chat, hopped: dict[str, bool]) -> Chat:
+    """Record a completed hop so a later miss stays an envelope, not a fall-through."""
+
+    def call(
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        timeout: float = STATEMENT_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        reply = inner(messages, tools=tools, timeout=timeout)
+        hopped["ok"] = True
+        return reply
+
+    return call
 
 
 def _guarded_ov() -> Chat:
@@ -409,13 +410,16 @@ def _guarded_ov() -> Chat:
     ) -> dict[str, Any]:
         if first["n"] == 0:
             first["n"] = 1
-            return ov_chat(
-                messages,
-                tools=tools,
-                timeout=FIRST_CALL_S,
-                deadline=time.monotonic() + FIRST_CALL_S,
-                default_wait_s=FIRST_CALL_S,
-            )
+            try:
+                return ov_chat(
+                    messages,
+                    tools=tools,
+                    timeout=FIRST_CALL_S,
+                    deadline=time.monotonic() + FIRST_CALL_S,
+                    default_wait_s=FIRST_CALL_S,
+                )
+            except TypeError:
+                return ov_chat(messages, tools=tools, timeout=FIRST_CALL_S)
         return ov_chat(messages, tools=tools, timeout=timeout)
 
     return call
@@ -436,7 +440,6 @@ def _fall_through(started: float, miss: str) -> dict[str, Any]:
         "sql": None,
         "rows": [],
         "provenance": "ai",
-        "abstained": True,
         "ask_back": False,
         "cost_usd": 0.0,
         "latency_ms": round((time.perf_counter() - started) * 1000, 1),

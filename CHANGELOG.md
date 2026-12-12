@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - first-hop miss only; egress= on post_chat
+
+- **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).
+- **What.** Each `post_chat` call declares `egress=`. Extra first-hop kwargs retry without them on TypeError. A miss after a completed hop stays an envelope. Fall-through is not an abstain dict. No key or URL is the first `OvCallError` from `post_chat` (instant).
+- **Tests.** Previously red on `c1297366`: egress, abstain builder, figure-words, door-guards, tools-wire, reasons. Local: 103 passed.
+
 ## 2026-12-12 - plain path fail-fast when there is no model
 
 - **Why.** With the product default on, a user with no reachable model held the ask until the serving deadline. Studio sat on Finding tables. Pinning `DMS_PLAIN_PATH=0` in the sell-profile demo hid that.
