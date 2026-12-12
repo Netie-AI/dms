@@ -29,6 +29,14 @@ Credential: the ``ov_`` key from ``OPENVAULT_API_KEY``, else
 ``CORTEX_API_KEY``, unless the caller passes its own. The error code never
 carries the key, the body or the reply. Nothing is read at import time.
 
+``DMS_LLM_DIRECT=1`` (digit 1 only, default off) is demo/test hops without
+OpenVault. A customer tenant (``DMS_TENANT_ID`` not the demo id) refuses it
+and keeps the OpenVault path. Hops are ``DMS_LLM_DIRECT_HOPS``
+(``url|model`` list). Unset, the list is the local CLI shim only
+(claude, then cursor-agent). No provider keys are added. Loopback hops
+send no key. The ``ov_`` key check is skipped only in this mode. Swap: a
+customer install leaves the flag off and uses OpenVault.
+
 EGRESS-GATE-01 (F-TBD-69 under dms#272): every call carries a typed
 :class:`Egress` declaration, the role and the content classes it sends
 (:class:`Sends`). A call without one is a ``TypeError`` before anything is
@@ -44,10 +52,13 @@ runs, once a live stack has shown the gate answers allow while unsealed.
 
 from __future__ import annotations
 
+import json
+import logging
 import math
 import os
 import random
 import re
+import stat
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -55,7 +66,9 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 CHAT_PATH = "/v1/chat/completions"
 API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
@@ -98,6 +111,28 @@ CODE_EGRESS_DENIED = "egress_denied"
 #: The gate is a local OpenVault call. Cortex's gate client uses the same cap.
 GATE_TIMEOUT_S = 5.0
 
+#: Demo/test hops without OpenVault. Digit 1 only. Off is the OpenVault path.
+DIRECT_FLAG = "DMS_LLM_DIRECT"
+DIRECT_HOPS_ENV = "DMS_LLM_DIRECT_HOPS"
+DIRECT_KEYS_FILE_ENV = "DMS_LLM_DIRECT_KEYS_FILE"
+CODE_DIRECT_KEYS_PERMS = "llm_direct_keys_perms"
+CODE_DIRECT_HOPS_INVALID = "llm_direct_hops_invalid"
+#: Seeded demo tenant (control_plane.seed) and the in-memory demo id.
+DEMO_TENANT_IDS = frozenset(
+    {
+        "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+        "tenant_demo",
+        "demo",
+    }
+)
+DEFAULT_SHIM_BASE = "http://127.0.0.1:8091/v1"
+NVIDIA_BASE = "https://integrate.api.nvidia.com/v1"
+NVIDIA_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+WALK_STATUSES = frozenset({429, 402, 404, 410})
+
+_LOG = logging.getLogger(__name__)
 _DEADLINE: ContextVar[float | None] = ContextVar("dms_ov_chat_deadline", default=None)
 #: Output tokens the caller asks for (F-TBD-89). None sends no ``max_tokens``,
 #: and OpenVault then holds its default of 1024 and bounds the upstream call to
@@ -399,6 +434,321 @@ def require_leave(
     raise EgressDenied(_leave_why(reasons))
 
 
+# ------------------------------------------------------------------ demo hops
+@dataclass(frozen=True)
+class DirectHop:
+    """One OpenAI-compatible hop. ``key_name`` is nvidia, gemini, or empty."""
+
+    url: str
+    model: str
+    key_name: str = ""
+
+
+def direct_requested() -> bool:
+    """True only when ``DMS_LLM_DIRECT`` is the digit 1."""
+    return os.environ.get(DIRECT_FLAG, "") == "1"
+
+
+def is_production_tenant() -> bool:
+    """True when ``DMS_TENANT_ID`` is set to something other than a demo id."""
+    raw = os.environ.get("DMS_TENANT_ID", "").strip()
+    if not raw:
+        return False
+    return raw not in DEMO_TENANT_IDS
+
+
+def direct_enabled() -> bool:
+    """True when the flag is on and the tenant is not a customer tenant."""
+    return direct_requested() and not is_production_tenant()
+
+
+def warn_direct_startup(log: logging.Logger | None = None) -> str | None:
+    """Log the flag at process start. Never includes a key. None when off."""
+    sink = log or _LOG
+    if not direct_requested():
+        return None
+    if is_production_tenant():
+        msg = (
+            "DMS_LLM_DIRECT=1 refused: this tenant is a customer tenant. "
+            "Direct hops stay off. OpenVault remains the model path."
+        )
+        sink.error(msg)
+        return msg
+    msg = (
+        "DMS_LLM_DIRECT=1 is on: demo/test hops without OpenVault. "
+        "Do not use on a customer tenant. Keys are never logged."
+    )
+    sink.warning(msg)
+    return msg
+
+
+def _is_loopback(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def _chat_url(base: str) -> str:
+    url = base.strip().rstrip("/")
+    if url.endswith("/chat/completions"):
+        return url
+    if url.endswith("/v1") or url.endswith("/openai"):
+        return url + "/chat/completions"
+    return url + CHAT_PATH
+
+
+def _infer_key_name(url: str, model: str) -> str:
+    if _is_loopback(url):
+        return ""
+    blob = f"{url} {model}".lower()
+    if "nvidia" in blob or "nemotron" in blob:
+        return "nvidia"
+    if "gemini" in blob or "googleapis" in blob or "google" in blob:
+        return "gemini"
+    return ""
+
+
+def load_direct_keys() -> dict[str, str]:
+    """Keys from ``DMS_LLM_DIRECT_KEYS_FILE``. Empty when unset or absent.
+
+    A present file must be mode 600. Values are never logged.
+    """
+    raw = os.environ.get(DIRECT_KEYS_FILE_ENV, "").strip()
+    if not raw:
+        return {}
+    path = Path(raw)
+    try:
+        info = path.stat()
+    except OSError:
+        return {}
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600:
+        raise OvCallError(CODE_DIRECT_KEYS_PERMS)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        raise OvCallError(CODE_DIRECT_KEYS_PERMS) from None
+    from dms_core.harness_sec import note_secret
+
+    out: dict[str, str] = {}
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("export "):
+            stripped = stripped[7:].strip()
+        if "=" not in stripped:
+            continue
+        name, _, value = stripped.partition("=")
+        name = name.strip()
+        value = value.strip().strip("'").strip('"')
+        if name and value:
+            out[name] = value
+            note_secret(value)
+    return out
+
+
+def _parse_hops(raw: str) -> list[DirectHop]:
+    text = raw.strip()
+    if text.startswith("["):
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            raise OvCallError(CODE_DIRECT_HOPS_INVALID) from None
+        if not isinstance(data, list) or not data:
+            raise OvCallError(CODE_DIRECT_HOPS_INVALID)
+        hops: list[DirectHop] = []
+        for item in data:
+            if not isinstance(item, dict):
+                raise OvCallError(CODE_DIRECT_HOPS_INVALID)
+            url = str(item.get("url") or "").strip()
+            model = str(item.get("model") or "").strip()
+            if not url or not model:
+                raise OvCallError(CODE_DIRECT_HOPS_INVALID)
+            key_name = str(item.get("key") or "").strip() or _infer_key_name(url, model)
+            hops.append(DirectHop(url, model, key_name))
+        return hops
+    hops = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        bits = [bit.strip() for bit in part.split("|")]
+        url = bits[0]
+        model = bits[1] if len(bits) > 1 else ""
+        if not url or not model:
+            raise OvCallError(CODE_DIRECT_HOPS_INVALID)
+        key_name = bits[2] if len(bits) > 2 else _infer_key_name(url, model)
+        hops.append(DirectHop(url, model, key_name))
+    if not hops:
+        raise OvCallError(CODE_DIRECT_HOPS_INVALID)
+    return hops
+
+
+def direct_hops() -> list[DirectHop]:
+    """The hop list for this process. Raises on a bad hops string or keys mode."""
+    raw = os.environ.get(DIRECT_HOPS_ENV, "").strip()
+    if raw:
+        return _parse_hops(raw)
+    # CLI shim is the demo model path. Provider hops are opt-in via HOPS env.
+    return [
+        DirectHop(DEFAULT_SHIM_BASE, "claude"),
+        DirectHop(DEFAULT_SHIM_BASE, "cursor-agent"),
+    ]
+
+
+def _note_direct_stage(stage: str, status: str) -> None:
+    """Studio live steps when an ask slot is bound. No-op otherwise."""
+    try:
+        from dms_core.ask_stream import note_stage
+
+        note_stage(stage, status)
+    except Exception:
+        return
+
+
+def _hop_key(hop: DirectHop, keys: Mapping[str, str]) -> str:
+    if _is_loopback(hop.url) or not hop.key_name:
+        return ""
+    if hop.key_name == "nvidia":
+        return str(keys.get("NVIDIA_API_KEY") or "")
+    if hop.key_name == "gemini":
+        return str(keys.get("GEMINI_API_KEY") or keys.get("GOOGLE_API_KEY") or "")
+    return str(keys.get(hop.key_name) or "")
+
+
+def _openai_body(body: Mapping[str, Any], model: str) -> dict[str, Any]:
+    sent = dict(body)
+    sent.pop("role", None)
+    sent["model"] = model
+    return sent
+
+
+def _openai_empty(reply: Any) -> bool:
+    """True when a 200 completion has no assistant text and no tool calls."""
+    if not isinstance(reply, dict):
+        return True
+    choices = reply.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return True
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    message = first.get("message") if isinstance(first.get("message"), dict) else first
+    if not isinstance(message, dict):
+        return True
+    if message.get("tool_calls"):
+        return False
+    content = message.get("content")
+    return not (isinstance(content, str) and content.strip())
+
+
+def _stamp_direct(reply: Any, hop: DirectHop) -> Any:
+    """Fill served_provider / served_model on a hop reply. Never logs keys."""
+    if not isinstance(reply, dict):
+        return reply
+    if hop.key_name:
+        provider = hop.key_name
+    elif "cursor" in hop.model.lower():
+        provider = "cursor-agent"
+    elif _is_loopback(hop.url):
+        provider = "claude-code"
+    else:
+        provider = "llm_direct"
+    raw_model = str(reply.get("served_model") or reply.get("model") or hop.model).strip()
+    if "/" in raw_model:
+        head, _, tail = raw_model.partition("/")
+        if not reply.get("served_provider"):
+            provider = str(reply.get("served_provider") or head or provider)
+        raw_model = tail or raw_model
+    if not str(reply.get("served_provider") or "").strip():
+        reply["served_provider"] = provider
+    if not str(reply.get("served_model") or "").strip():
+        reply["served_model"] = raw_model
+    if not str(reply.get("model") or "").strip() or "/" not in str(reply.get("model") or ""):
+        reply["model"] = f"{reply['served_provider']}/{reply['served_model']}"
+    return reply
+
+
+def _walkable(exc: OvCallError) -> bool:
+    if exc.timed_out or exc.code in {CODE_UNREACHABLE, CODE_UNREADABLE}:
+        return True
+    status = exc.status
+    if status is None:
+        return False
+    if status in WALK_STATUSES:
+        return True
+    return status >= 500
+
+
+def _post_direct(
+    body: Mapping[str, Any],
+    *,
+    upstream_s: float,
+    deadline: float | None,
+    default_wait_s: float,
+    post: Post | None,
+) -> Any:
+    hops = direct_hops()
+    keys = load_direct_keys()
+    sent_base = dict(body)
+    budget = _OUTPUT_BUDGET.get()
+    if budget is not None and sent_base.get("max_tokens") is None:
+        sent_base["max_tokens"] = budget
+    end = deadline if deadline is not None else _DEADLINE.get()
+    if end is None:
+        end = time.monotonic() + max(0.0, float(default_wait_s))
+    upstream = max(1.0, float(upstream_s))
+    last: OvCallError | None = None
+    for index, hop in enumerate(hops):
+        left = end - time.monotonic()
+        if left <= 0:
+            raise OvCallError(CODE_DEADLINE, attempts=index)
+        headers = {"Content-Type": "application/json"}
+        key = _hop_key(hop, keys)
+        if key:
+            headers["Authorization"] = f"Bearer {key}"
+        target = _chat_url(hop.url)
+        payload = _openai_body(sent_base, hop.model)
+        _note_direct_stage("find", "started")
+        hop_started = time.monotonic()
+        _LOG.info("llm_direct hop=%s model=%s", index, hop.model)
+        try:
+            reply = _send(target, headers, payload, min(upstream, left + upstream), post)
+        except OvCallError as exc:
+            last = exc
+            last.attempts = index + 1
+            _LOG.info(
+                "llm_direct hop=%s model=%s status=%s latency_ms=%.0f",
+                index,
+                hop.model,
+                exc.status,
+                (time.monotonic() - hop_started) * 1000.0,
+            )
+            if index + 1 < len(hops) and _walkable(exc):
+                _LOG.info("llm_direct walk hop=%s status=%s", hop.model, exc.status)
+                continue
+            _note_direct_stage("find", "failed")
+            raise
+        if _openai_empty(reply):
+            _LOG.info(
+                "llm_direct empty_reply hop=%s model=%s latency_ms=%.0f",
+                index,
+                hop.model,
+                (time.monotonic() - hop_started) * 1000.0,
+            )
+            if index + 1 < len(hops):
+                continue
+            raise OvCallError(CODE_UNREADABLE, status=200)
+        _LOG.info(
+            "llm_direct hop=%s model=%s status=200 latency_ms=%.0f",
+            index,
+            hop.model,
+            (time.monotonic() - hop_started) * 1000.0,
+        )
+        _note_direct_stage("find", "done")
+        return _stamp_direct(reply, hop)
+    if last is not None:
+        raise last
+    raise OvCallError(CODE_DIRECT_HOPS_INVALID)
+
+
 # ------------------------------------------------------------------ the call
 def post_chat(
     body: Mapping[str, Any],
@@ -431,12 +781,24 @@ def post_chat(
     When ``body`` names a role, it must be the declared one. With the leave
     gate on, :func:`require_leave` runs after the credential and URL checks
     and before the first byte goes out.
+
+    With ``DMS_LLM_DIRECT=1`` on a demo tenant, the OpenVault URL and ``ov_``
+    key are not required and the leave gate is not asked. Hops walk on
+    429/402/404/410/5xx/timeout.
     """
     if not isinstance(egress, Egress):
         raise TypeError("egress_declaration_required")
     named = body.get("role") if isinstance(body, Mapping) else None
     if named is not None and named != egress.role:
         raise ValueError("egress_role_mismatch")
+    if direct_enabled():
+        return _post_direct(
+            body,
+            upstream_s=upstream_s,
+            deadline=deadline,
+            default_wait_s=default_wait_s,
+            post=post,
+        )
     fixed: dict[str, str] = {"Content-Type": "application/json"}
     if auth:
         key = api_key if api_key is not None else load_api_key()
@@ -606,7 +968,12 @@ __all__ = [
     "CHAT_PATH",
     "CODE_BUDGET",
     "CODE_BUSY",
+    "CODE_DIRECT_KEYS_PERMS",
     "CODE_EGRESS_DENIED",
+    "DIRECT_FLAG",
+    "DIRECT_HOPS_ENV",
+    "DIRECT_KEYS_FILE_ENV",
+    "DirectHop",
     "EGRESS_FLAG",
     "ESCALATE_HEADER",
     "Egress",
@@ -627,9 +994,14 @@ __all__ = [
     "busy_text",
     "current_deadline",
     "current_output_budget",
+    "direct_enabled",
+    "direct_hops",
+    "direct_requested",
+    "is_production_tenant",
     "output_budget",
     "is_busy_reason",
     "load_api_key",
+    "load_direct_keys",
     "post_chat",
     "refusal",
     "reply_content",
@@ -637,4 +1009,5 @@ __all__ = [
     "retry_after_seconds",
     "retry_from_reason",
     "time_left_s",
+    "warn_direct_startup",
 ]

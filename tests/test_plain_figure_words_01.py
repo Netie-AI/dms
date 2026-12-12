@@ -8,8 +8,9 @@ each one as ``{f1}``, ``{f2}``. DMS checks each declared figure against the
 rows and writes the digits into the placeholders itself. One more model call,
 ``list_quantities``, lists every quantity the rendered text states. A quantity
 that is not a declared, row-backed figure gets the one repair turn, then
-abstains ``figure_not_in_rows``. A check call that errors or returns nothing
-usable abstains ``figure_check_unavailable``. No number-word list (DR-0012).
+the executed rows are shown instead of the model text. A check call that
+errors or returns nothing usable logs ``figure_check_unavailable`` and
+shows the rows the same way. No number-word list (DR-0012).
 
 Every answer-path case is asserted on the POST /v1/chat/ask envelope
 (rules 10, 10a). The model is scripted; no provider is called.
@@ -139,18 +140,19 @@ def _reason(body: dict[str, Any]) -> str:
     )
 
 
-def test_a_figure_in_words_that_is_in_no_row_abstains(
+def test_a_figure_in_words_that_is_in_no_row_is_not_served(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Red on main: served as AI_SQL_RAN with the text "The total is seven."."""
     script = _model([_answer("The total is seven.")], [_quantities([7])])
     body = _ask(tmp_path, monkeypatch, script)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "seven" not in body["text"].lower()
     assert "7" not in body["text"]
-    assert "figure_not_in_rows" in _reason(body)
-    # One answer, one check, one repair, one check of the repair.
+    assert body["rows"] == _ROWS
+    assert "2" in body["text"] and "5" in body["text"]
+    assert "Here are the query results" not in body["text"]
     assert _offered(script, "return_answer") == 2
     assert _offered(script, "list_quantities") == 2
 
@@ -185,44 +187,50 @@ def test_placeholders_are_rendered_by_dms_from_row_backed_figures(
     assert "{f1}" not in sent
 
 
-def test_a_declared_figure_in_no_row_abstains_before_the_check_call(
+def test_a_declared_figure_in_no_row_is_dropped_before_the_check_call(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = _model([_answer("The total is {f1}.", (7,))], [_quantities([7])])
     body = _ask(tmp_path, monkeypatch, script)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "7" not in body["text"]
     assert "{f1}" not in body["text"]
+    assert body["rows"] == _ROWS
     assert _offered(script, "return_answer") == 2
     assert _offered(script, "list_quantities") == 0
 
 
-def test_a_placeholder_with_no_figure_abstains(
+def test_a_placeholder_with_no_figure_is_not_served(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     script = _model([_answer("The total is {f2}.", (5,))], [_quantities([5])])
     body = _ask(tmp_path, monkeypatch, script)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "{f2}" not in body["text"]
+    assert body["rows"] == _ROWS
     assert _offered(script, "list_quantities") == 0
 
 
-def test_the_check_call_erroring_abstains_with_a_named_reason(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+def test_the_check_call_erroring_shows_the_rows_not_the_model_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Red on main: no check call, so "five days" was served."""
+    """Red on main: the dropped answer read as figure_not_in_rows (#996)."""
+    import logging
+
     script = _model(
         [_answer("The longest lead time is five days.", (5,))],
         [RuntimeError("upstream down")],
     )
-    body = _ask(tmp_path, monkeypatch, script)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    with caplog.at_level(logging.ERROR, logger="dms_executor.plain_figures"):
+        body = _ask(tmp_path, monkeypatch, script)
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "five" not in body["text"].lower()
-    assert "figure_check_unavailable" in _reason(body)
-    # Fail closed: no repair turn is spent on a check that cannot run.
+    assert "not in the query result" not in body["text"]
+    assert body["rows"] == _ROWS
+    assert "RuntimeError" in caplog.text
     assert _offered(script, "return_answer") == 1
     assert _offered(script, "list_quantities") == 1
 
@@ -236,15 +244,16 @@ def test_the_check_call_erroring_abstains_with_a_named_reason(
     ],
     ids=["text_only", "a_word_not_a_number", "not_a_list"],
 )
-def test_a_check_reply_that_cannot_be_read_abstains(
+def test_a_check_reply_that_cannot_be_read_shows_the_rows(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: dict[str, Any]
 ) -> None:
     script = _model([_answer("The longest lead time is five days.", (5,))], [reply])
     body = _ask(tmp_path, monkeypatch, script)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "five" not in body["text"].lower()
-    assert "figure_check_unavailable" in _reason(body)
+    assert "not in the query result" not in body["text"]
+    assert body["rows"] == _ROWS
 
 
 def test_a_digit_in_no_row_is_still_refused_by_the_digit_check(
@@ -252,9 +261,10 @@ def test_a_digit_in_no_row_is_still_refused_by_the_digit_check(
 ) -> None:
     script = _model([_answer("The total is 7.")], [_quantities([7])])
     body = _ask(tmp_path, monkeypatch, script)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "7" not in body["text"]
+    assert body["rows"] == _ROWS
     assert _offered(script, "list_quantities") == 0
 
 
@@ -313,12 +323,11 @@ def test_a_rejected_figure_is_not_served_when_the_repair_call_errors(
         [_quantities([7])],
     )
     body = _ask(tmp_path, monkeypatch, script)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "seven" not in body["text"].lower()
     assert "7" not in body["text"]
-    assert body["rows"] == []
-    assert "OvCallError" in _reason(body)
+    assert body["rows"] == _ROWS
     assert _offered(script, "return_answer") == 2
 
 
@@ -338,11 +347,10 @@ def test_a_check_reply_split_over_two_calls_is_read_in_full(
         [split],
     )
     body = _ask(tmp_path, monkeypatch, script)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "seven" not in body["text"].lower()
-    assert body["rows"] == []
-    assert "figure_not_in_rows" in _reason(body)
+    assert body["rows"] == _ROWS
 
 
 def test_a_check_reply_split_over_two_calls_with_row_backed_figures_is_served(
@@ -369,10 +377,10 @@ def test_a_check_reply_split_over_two_calls_with_one_unreadable_abstains(
     )
     script = _model([_answer("The longest lead time is five days.", (5,))], [split])
     body = _ask(tmp_path, monkeypatch, script)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "five" not in body["text"].lower()
-    assert "figure_check_unavailable" in _reason(body)
+    assert body["rows"] == _ROWS
 
 
 def test_a_declared_figure_in_no_row_written_in_words_abstains(
@@ -385,12 +393,11 @@ def test_a_declared_figure_in_no_row_written_in_words_abstains(
     """
     script = _model([_answer("The total is seven.", (7,))], [_quantities([7])])
     body = _ask(tmp_path, monkeypatch, script)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "seven" not in body["text"].lower()
     assert "7" not in body["text"]
-    assert body["rows"] == []
-    assert "figure_not_in_rows" in _reason(body)
+    assert body["rows"] == _ROWS
     # The row check refuses the declared figure before any check call.
     assert _offered(script, "list_quantities") == 0
 
@@ -426,11 +433,11 @@ def test_a_word_figure_rounded_twice_through_a_declared_figure_abstains(
     """
     script = _model([_answer(text, figures)], [_quantities(listed)], sql=_RISK_SQL)
     body = _ask(tmp_path, monkeypatch, script, _RISK)
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "two" not in body["text"].lower()
-    assert body["rows"] == []
-    assert "figure_not_in_rows" in _reason(body)
+    assert len(body["rows"]) == 2
+    assert "two" not in json.dumps(body["rows"])
 
 
 def test_a_decimal_comma_string_is_not_read_as_a_larger_figure(
@@ -451,11 +458,12 @@ def test_a_decimal_comma_string_is_not_read_as_a_larger_figure(
         script,
         ("UPDATE suppliers SET lead_time_days = 15 WHERE supplier_id = 'SUP-02'",),
     )
-    assert body["badge"] == "ABSTAIN", body["text"]
-    assert body["abstained"] is True
+    assert body["badge"] == "AI_SQL_RAN", body["text"]
+    assert body["abstained"] is False
     assert "half" not in body["text"].lower()
-    assert body["rows"] == []
-    assert "figure_check_unavailable" in _reason(body)
+    assert "one and a half" not in body["text"].lower()
+    assert "not in the query result" not in body["text"]
+    assert {row["lead_time_days"] for row in body["rows"]} == {2, 15}
 
 
 def test_a_repair_that_passes_the_check_is_served(

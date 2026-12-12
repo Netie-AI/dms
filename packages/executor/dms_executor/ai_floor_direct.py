@@ -80,6 +80,21 @@ def _env_num(name: str, default: float) -> float:
     return value if value > 0 else default
 
 
+def _constraint_names(value: Any) -> list[str]:
+    """Column names from a DuckDB constraint payload (list or text)."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    text = str(value).strip().strip("[]{}")
+    out: list[str] = []
+    for part in text.split(","):
+        name = part.strip().strip("'\"")
+        if name:
+            out.append(name)
+    return out
+
+
 # ---------------------------------------------------------------- database
 class Db:
     """Read-only handle on the database that executes. DuckDB or SQLite."""
@@ -152,7 +167,8 @@ class Db:
             "table_schema = ? and table_name = ? order by ordinal_position",
             [sch, name],
         ).fetchall()
-        return [(r[0], r[1], False) for r in rows]
+        pks = {item.lower() for item in self._constraint_cols(sch, name, "PRIMARY KEY")}
+        return [(r[0], r[1], str(r[0]).lower() in pks) for r in rows]
 
     def foreign_keys(self, table: str) -> list[tuple[str, str, str]]:
         if self.dialect == "sqlite":
@@ -161,20 +177,40 @@ class Db:
             except Exception:  # noqa: BLE001
                 return []
             return [(r[3], r[2], r[4] or "") for r in rows]
+        sch, name = self._split(table)
         try:
             rows = self.con.execute(
-                "select constraint_text from duckdb_constraints() where table_name = ? "
-                "and constraint_type = 'FOREIGN KEY'",
-                [self._split(table)[1]],
+                "select constraint_column_names, referenced_table, "
+                "referenced_column_names from duckdb_constraints() "
+                "where constraint_type = 'FOREIGN KEY' and table_name = ? "
+                "and schema_name = ?",
+                [name, sch],
             ).fetchall()
         except Exception:  # noqa: BLE001
             return []
-        out = []
-        for (text,) in rows:
-            m = re.search(r"FOREIGN KEY \(([^)]*)\) REFERENCES (\w+)\(([^)]*)\)", str(text))
-            if m:
-                out.append((m.group(1), m.group(2), m.group(3)))
+        out: list[tuple[str, str, str]] = []
+        for columns, referenced, referenced_columns in rows:
+            child_cols = _constraint_names(columns)
+            parent_cols = _constraint_names(referenced_columns)
+            parent = str(referenced or "").strip()
+            for col, ref_col in zip(child_cols, parent_cols, strict=False):
+                if col and parent and ref_col:
+                    out.append((col, parent, ref_col))
         return out
+
+    def _constraint_cols(self, schema: str, table: str, kind: str) -> list[str]:
+        try:
+            rows = self.con.execute(
+                "select constraint_column_names from duckdb_constraints() "
+                "where constraint_type = ? and table_name = ? and schema_name = ?",
+                [kind, table, schema],
+            ).fetchall()
+        except Exception:  # noqa: BLE001
+            return []
+        names: list[str] = []
+        for (raw,) in rows:
+            names.extend(_constraint_names(raw))
+        return names
 
     def ddl(self, table: str) -> str:
         if self.dialect != "sqlite":

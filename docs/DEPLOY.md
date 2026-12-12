@@ -90,6 +90,50 @@ Set `CORTEX_URL` and `OPENVAULT_URL` to reachable siblings. The compose file doe
 
 Beside the compose appliance, run OpenVault on the host, bound to `127.0.0.1` (the host install below). Cortex's `compose.constructor.yml` publishes `8010:8080` on every interface; bind it to `127.0.0.1` before you use it.
 
+## NAS demo mode (no OpenVault seal)
+
+Demo and test only. A customer tenant keeps OpenVault. `DMS_LLM_DIRECT` is off unless the exact digit `1`. A `DMS_TENANT_ID` that is not the demo id (`aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa`) refuses the flag and OpenVault stays the model path.
+
+Swap: customer install leaves the flag unset. The API then requires an `ov_` key and `OPENVAULT_URL` as before.
+
+On the NAS, next to `netie-dms` (the DMS API). The CLI shim is the model path. No provider API keys.
+
+1. Confirm `claude -p` and/or `cursor-agent -p` work as the `netie` user. Do not set `ANTHROPIC_API_KEY`. The shim refuses to start if that variable is present.
+2. Start the shim on loopback (host process, preferred):
+
+```bash
+DMS_SHIM_CONCURRENCY=2 python3 /opt/netie/dms/tools/cli_shim/server.py --port 8091 --timeout 120 --concurrency 2
+```
+
+Or the compose sidecar beside the API:
+
+```bash
+docker compose -f tools/cli_shim/docker-compose.yml up -d
+```
+
+It binds `127.0.0.1` only. `GET http://127.0.0.1:8091/health` must be `ok`. Logs name backend, failover, and `latency_ms`; they do not print prompt bodies or keys. The shim fails over `claude` to `cursor-agent` on rate limit, timeout, or 5xx. SSE comments (`: progress`) go out while a worker runs so Studio can keep a live step.
+
+3. In `/etc/netie/dms.env` (mode 600):
+
+```bash
+DMS_LLM_DIRECT=1
+DMS_TENANT_ID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+DMS_LLM_DIRECT_HOPS=http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent
+DMS_PLAIN_FIRST_CALL_S=30
+```
+
+Restart `netie-dms`. Startup must log that `DMS_LLM_DIRECT=1` is on. The API no longer needs an `ov_` key for chat. Default hops (when `DMS_LLM_DIRECT_HOPS` is unset) are the same two shim models. Provider URLs are not appended.
+
+Walk to the next hop on 429, 402, 404, 410, 5xx, or timeout.
+
+Demo questions (warehouse pack): "How much stock is in each warehouse?", "Who are the suppliers?", "What are the warehouse names?"
+
+```bash
+python3 /opt/netie/dms/tools/cli_shim/act_as_user.py --api http://127.0.0.1:8090 --shim http://127.0.0.1:8091
+```
+
+`--self-check` is the fake-API smoke. A live run records upload, ask, follow-up, and visual (`chart` on the envelope). Issues are listed in the JSON; fix them in a follow-up commit.
+
 ## Host install (one Linux VM, systemd)
 
 Postgres, OpenVault, Cortex and DMS on one clean Ubuntu 24.04 VM, all on loopback, with nginx in front for TLS and login. Use it when the customer will not run Docker. An FDE runs it with the `/fde-deploy` skill. The units, launchers and nginx site are shipped in `deploy/systemd/` and `deploy/nginx/`; the commands below render and install them.

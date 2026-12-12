@@ -214,7 +214,7 @@ def test_full_tool_loop_on_the_openai_wire_serves_the_answer(
     assert env["served_model"] == "gpt-oss-120b"
 
 
-def test_number_not_in_rows_still_abstains_on_the_openai_wire(
+def test_number_not_in_rows_is_not_served_on_the_openai_wire(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db = tmp_path / "t.sqlite"
@@ -238,9 +238,10 @@ def test_number_not_in_rows_still_abstains_on_the_openai_wire(
         session_id="s",
     )
 
-    assert result["abstained"] is True
+    assert result["abstained"] is False
     assert "999" not in str(result["text"])
-    assert result["rows"] == []
+    assert result["rows"] == [{"north_total": 200}]
+    assert "200" in str(result["text"])
 
 
 def test_ungranted_table_still_asks_back_on_the_openai_wire(

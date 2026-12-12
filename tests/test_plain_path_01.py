@@ -21,6 +21,7 @@ from dms_executor.plain_path import (
     FLAG,
     cache_builds,
     enabled,
+    first_call_s,
     prompt_dir,
     prompt_version,
     reset_cache,
@@ -145,7 +146,7 @@ def test_flag_is_on_unless_digit_zero_and_honours_bools() -> None:
 
 
 def test_prompt_pack_is_versioned_and_has_no_eval_example() -> None:
-    assert prompt_version() == "3"
+    assert prompt_version() == "4"
     text = system_prompt()
     assert "return_answer" in text
     assert "DMSMASK_" in text
@@ -395,10 +396,10 @@ def test_number_not_in_rows_is_not_served(tmp_path: Path) -> None:
         dialect="sqlite",
         chat=script,
     )
-    assert result["abstained"] is True
+    assert result["abstained"] is False
     assert "999" not in str(result["text"])
-    # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows (E13).
-    assert result["rows"] == []
+    assert {row["qty"] for row in result["rows"]} == {2, 5}
+    assert "2" in str(result["text"]) and "5" in str(result["text"])
     assert_envelope_valid(result["envelope"])
     assert "DMSMASK_" not in str(result["text"])
     assert result["provenance"] == "ai"
@@ -677,3 +678,172 @@ def test_no_model_records_find_failed(
     stages = {(item.get("stage"), item.get("status")) for item in events}
     assert ("find", "failed") in stages
     assert ("understand", "done") in stages
+
+
+def test_first_call_s_default_is_3(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DMS_PLAIN_FIRST_CALL_S", raising=False)
+    assert FIRST_CALL_S == 3.0
+    assert first_call_s() == 3.0
+
+
+def test_first_call_s_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DMS_PLAIN_FIRST_CALL_S", "7.5")
+    assert first_call_s() == 7.5
+    monkeypatch.setenv("DMS_PLAIN_FIRST_CALL_S", "0")
+    assert first_call_s() == FIRST_CALL_S
+    monkeypatch.setenv("DMS_PLAIN_FIRST_CALL_S", "nope")
+    assert first_call_s() == FIRST_CALL_S
+
+
+def test_guarded_first_hop_uses_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dms_executor.plain_path import _guarded_ov
+
+    monkeypatch.setenv("DMS_PLAIN_FIRST_CALL_S", "7.5")
+    seen: list[dict[str, Any]] = []
+
+    def _fake(
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        timeout: float = 30.0,
+        deadline: float | None = None,
+        default_wait_s: float | None = None,
+    ) -> dict[str, Any]:
+        seen.append(
+            {
+                "timeout": timeout,
+                "deadline": deadline,
+                "default_wait_s": default_wait_s,
+                "tools": tools,
+            }
+        )
+        return {"choices": [{"message": {"content": "{}"}}]}
+
+    monkeypatch.setattr("dms_executor.plain_path.ov_chat", _fake)
+    _guarded_ov()([], tools=None)
+    assert seen[0]["timeout"] == 7.5
+    assert seen[0]["default_wait_s"] == 7.5
+
+
+def _northwind(path: Path) -> None:
+    con = sqlite3.connect(path)
+    con.execute("create table customers (CustomerID text primary key, CompanyName text)")
+    con.execute("create table orders (OrderID integer primary key, CustomerID text)")
+    con.execute(
+        "create table order_details (OrderID integer, ProductID integer, "
+        "UnitPrice real, Quantity integer)"
+    )
+    con.execute("insert into customers values ('ALFKI', 'Alfreds'), ('ANATR', 'Ana Trujillo')")
+    con.execute("insert into orders values (10248, 'ALFKI'), (10249, 'ANATR')")
+    con.execute("insert into order_details values (10248, 1, 10, 2), (10249, 2, 20, 3)")
+    con.commit()
+    con.close()
+
+
+def test_name_match_join_runs_northwind_shape(tmp_path: Path) -> None:
+    db = tmp_path / "nw.sqlite"
+    _northwind(db)
+    sql = (
+        "select customers.CompanyName, "
+        "sum(order_details.UnitPrice * order_details.Quantity) as revenue "
+        "from order_details "
+        "join orders on order_details.OrderID = orders.OrderID "
+        "join customers on orders.CustomerID = customers.CustomerID "
+        "group by customers.CompanyName"
+    )
+
+    def _ok(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if joined.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([20, 60])
+        if not any(call["tools"] == ["return_answer"] for call in joined.calls):
+            return _use("run_sql", {"sql": sql}, "1")
+        return _answer("Alfreds 20 and Ana Trujillo 60", (20, 60))
+
+    joined = Script([_ok])
+    result = run_plain(
+        "Who are the top 5 customers by revenue?",
+        warehouse=db,
+        grantable={"customers", "orders", "order_details"},
+        dialect="sqlite",
+        space_id="s",
+        chat=joined,
+    )
+    assert result["abstained"] is False, result["text"]
+    assert result["envelope"]["plain_executes"] == 1
+    names = {row["CompanyName"] for row in result["rows"]}
+    assert names == {"Alfreds", "Ana Trujillo"}
+    assert_envelope_valid(result["envelope"])
+
+
+def test_grouping_by_id_without_lookup_name_does_not_run(tmp_path: Path) -> None:
+    db = tmp_path / "nw.sqlite"
+    _northwind(db)
+    sql = (
+        "select orders.CustomerID, sum(order_details.Quantity) as n "
+        "from order_details join orders on order_details.OrderID = orders.OrderID "
+        "group by orders.CustomerID"
+    )
+    seen: list[str] = []
+
+    def _bad(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        seen.append(json.dumps(messages))
+        return _use("run_sql", {"sql": sql}, "1")
+
+    refused = run_plain(
+        "top customers",
+        warehouse=db,
+        grantable={"customers", "orders", "order_details"},
+        dialect="sqlite",
+        space_id="s",
+        chat=Script([_bad]),
+    )
+    assert refused["envelope"]["plain_executes"] == 0
+    assert any("lookup_name_missing" in blob for blob in seen)
+
+
+def test_question_year_is_kept_in_the_answer(tmp_path: Path) -> None:
+    db = tmp_path / "t.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table orders (year integer, n integer)")
+    con.execute("insert into orders values (1997, 408)")
+    con.commit()
+    con.close()
+    sql = "select n from orders where year = 1997"
+
+    def _ok(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if script.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([408, 1997])
+        if not any(call["tools"] == ["return_answer"] for call in script.calls):
+            return _use("run_sql", {"sql": sql}, "1")
+        return _answer("There were {f1} orders in 1997.", (408,))
+
+    script = Script([_ok])
+    result = run_plain(
+        "How many orders were placed in 1997?",
+        warehouse=db,
+        grantable={"orders"},
+        dialect="sqlite",
+        chat=script,
+    )
+    assert result["abstained"] is False, result["text"]
+    assert "408" in str(result["text"])
+    assert "1997" in str(result["text"])
+    assert "requested year" not in str(result["text"]).lower()
+
+
+def test_numbers_backed_allows_question_literals() -> None:
+    from dms_executor.plain_figures import narrative_from_rows, numbers_backed
+
+    rows = [{"n": 408}]
+    assert numbers_backed("There were 408 orders in 1997.", rows, question="orders in 1997")
+    assert not numbers_backed("There were 408 orders in 1997.", rows)
+    assert not numbers_backed("There were 999 orders in 1997.", rows, question="orders in 1997")
+    table = [
+        {"CompanyName": "Alfreds", "revenue": 20},
+        {"CompanyName": "Ana Trujillo", "revenue": 60},
+    ]
+    text = narrative_from_rows(table)
+    assert "Here are the query results" not in text
+    assert "Alfreds" in text and "Ana Trujillo" in text
+    assert "20" in text and "60" in text
+    assert numbers_backed(text, table)
