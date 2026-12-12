@@ -148,7 +148,7 @@ def test_flag_is_on_unless_digit_zero_and_honours_bools() -> None:
 
 
 def test_prompt_pack_is_versioned_and_has_no_eval_example() -> None:
-    assert prompt_version() == "6"
+    assert prompt_version() == "7"
     text = system_prompt()
     assert "return_answer" in text
     assert "DMSMASK_" in text
@@ -1023,4 +1023,174 @@ def test_money_figures_are_grouped_and_match_the_rows(tmp_path: Path) -> None:
     assert "104,874.98" in text
     assert "110277.305" not in text
     assert "Here are the query results." not in text
+    assert_envelope_valid(result["envelope"])
+
+
+def test_214_row_list_returned_in_full_via_http_ask_and_xlsx_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """214-row list returns all 214 rows on /v1/chat/ask and /v1/chat/export.xlsx."""
+    import io
+
+    import duckdb
+    import httpx
+    from dms_core import ov_chat
+    from dms_executor import plain_path
+    from openpyxl import load_workbook
+    from test_ov_wait_01 import _SPACE, _ask_client, _Cortex
+
+    monkeypatch.setattr(ov_chat, "_sleep", lambda _s: None)
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("no live network")),
+    )
+    cortex = _Cortex()
+    client = _ask_client(tmp_path, monkeypatch, cortex)
+    con = duckdb.connect(str(tmp_path / "ov_wait.duckdb"))
+    try:
+        con.execute("DELETE FROM suppliers")
+        con.executemany(
+            "INSERT INTO suppliers "
+            "(supplier_id, supplier_name, country, lead_time_days, risk_score, last_audit_date) "
+            "VALUES (?, ?, ?, ?, ?, DATE '2026-09-01')",
+            [
+                (
+                    f"SUP-{idx:03d}",
+                    f"Supplier {idx:03d}",
+                    "MY",
+                    idx,
+                    round(10.25 + idx, 2),
+                )
+                for idx in range(1, 215)
+            ],
+        )
+    finally:
+        con.close()
+
+    sql = (
+        "SELECT supplier_id, lead_time_days, risk_score "
+        "FROM suppliers ORDER BY lead_time_days"
+    )
+
+    def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([214, 11.25, 224.25])
+        if tools == ["return_answer"]:
+            return _answer(
+                "{f1} suppliers are listed, from SUP-001 ({f2}) to SUP-214 ({f3}).",
+                (214, 11.25, 224.25),
+            )
+        return _use("run_sql", {"sql": sql}, "sql_214")
+
+    script = Script([_step])
+    monkeypatch.setenv(plain_path.FLAG, "1")
+    monkeypatch.setattr(plain_path, "ov_chat", script)
+    try:
+        resp = client.post(
+            "/v1/chat/ask",
+            json={
+                "question": "List all suppliers with their lead times and risk scores",
+                "space_id": _SPACE,
+                "session_id": "ses_214_rows",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert_envelope_valid(body)
+        assert body["badge"] == "AI_SQL_RAN", body["text"]
+        assert body["abstained"] is False
+        assert len(body["rows"]) == 214
+        assert body["rows"][0]["supplier_id"] == "SUP-001"
+        assert body["rows"][199]["supplier_id"] == "SUP-200"
+        assert body["rows"][200]["supplier_id"] == "SUP-201"
+        assert body["rows"][213]["supplier_id"] == "SUP-214"
+        assert body["rows"][213]["risk_score"] == pytest.approx(224.25)
+        assert body["audit_receipt"]["include"]["row_count"] == 214
+        assert len(body["audit_receipt"]["include"]["rows"]) == 214
+        assert "214 suppliers are listed" in body["text"]
+        assert "224.25" in body["text"]
+        assert "capped" not in body["text"].lower()
+        assert "truncat" not in body["text"].lower()
+
+        compose_call = next(
+            call for call in script.calls if call["tools"] == ["return_answer"]
+        )
+        tool_msg = next(
+            msg for msg in compose_call["messages"] if msg.get("role") == "tool"
+        )
+        tool_payload = json.loads(tool_msg["content"])
+        assert tool_payload["row_count"] == 214
+        assert tool_payload["truncated"] is False
+
+        exported = client.post("/v1/chat/export.xlsx", json={"envelope": body})
+        assert exported.status_code == 200, exported.text
+        wb = load_workbook(io.BytesIO(exported.content), read_only=True, data_only=True)
+        sheet_rows = list(wb["Rows"].iter_rows(values_only=True))
+        assert len(sheet_rows) == 215
+        assert sheet_rows[1][0] == "SUP-001"
+        assert sheet_rows[214][0] == "SUP-214"
+    finally:
+        from dms_api import settings as settings_mod
+
+        settings_mod.get_settings.cache_clear()
+
+
+def test_ai_floor_direct_db_run_returns_all_214_rows_uncapped(tmp_path: Path) -> None:
+    from dms_executor.ai_floor_direct import Db
+
+    db_path = tmp_path / "items214.sqlite"
+    con = sqlite3.connect(db_path)
+    con.execute("create table items (idx integer primary key, label text)")
+    con.executemany(
+        "insert into items values (?, ?)",
+        [(i, f"item-{i}") for i in range(1, 215)],
+    )
+    con.commit()
+    con.close()
+    with Db(db_path, "sqlite") as db:
+        cols, rows, truncated = db.run("select idx, label from items order by idx")
+    assert cols == ["idx", "label"]
+    assert truncated is False
+    assert len(rows) == 214
+    assert rows[0] == (1, "item-1")
+    assert rows[213] == (214, "item-214")
+
+
+def test_scalar_deterministic_summary_skips_compose_on_llm_direct(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DMS_LLM_DIRECT", "1")
+    monkeypatch.setenv("DMS_TENANT_ID", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    db = tmp_path / "orders.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table orders (year integer, n integer)")
+    con.execute("insert into orders values (1997, 408)")
+    con.commit()
+    con.close()
+    sql = "select n from orders where year = 1997"
+
+    def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = script.calls[-1]["tools"]
+        if tools != ["list_tables", "describe_table", "run_sql"]:
+            raise AssertionError(f"unexpected extra model call with tools={tools}")
+        reply = _use("run_sql", {"sql": sql}, "1")
+        reply["served_provider"] = "claude-code"
+        reply["served_model"] = "claude"
+        return reply
+
+    script = Script([_step])
+    result = run_plain(
+        "How many orders were placed in 1997?",
+        warehouse=db,
+        grantable={"orders"},
+        dialect="sqlite",
+        chat=script,
+    )
+    assert len(script.calls) == 1
+    assert result["abstained"] is False, result["text"]
+    assert result["text"] == "408 orders were placed in 1997."
+    assert result["rows"] == [{"n": 408}]
+    assert result["envelope"]["served_provider"] == "claude-code"
     assert_envelope_valid(result["envelope"])

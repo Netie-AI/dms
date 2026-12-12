@@ -108,12 +108,16 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         state.failed = PLACEHOLDER_ANSWER
         return False, 0.0
     rows = state.rows or []
+    row_total = Decimal(len(rows)) if rows else None
     backed = row_figures(rows)
     question = str(getattr(state, "question", "") or "")
     allowed = sorted(backed + question_literals(question))
     for figure in figures:
         literal = _literal(figure)
-        if not NUMBER_LITERAL.fullmatch(literal) or not figure_supported(figure, allowed):
+        is_row_total = row_total is not None and figure == row_total
+        if not NUMBER_LITERAL.fullmatch(literal) or (
+            not figure_supported(figure, allowed) and not is_row_total
+        ):
             state.failed = NOT_IN_ROWS
             return False, 0.0
     text = _check_text(state)
@@ -126,8 +130,11 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         return False, cost
     asked = sorted(question_literals(question))
     shown = _text_literals(text)
+    shown_row_total = row_total is not None and any(lit == row_total for lit, _tok in shown)
     for value in stated:
         if figure_supported(value, asked):
+            continue
+        if shown_row_total and value == row_total:
             continue
         # A quantity already in the rows may be served even if the model wrote
         # the digits instead of {f1}. Invented figures still fail. A check that
@@ -213,11 +220,16 @@ def numbers_backed(
     """True when every numeric literal in ``text`` is supported by rows or the question."""
     from dms_core.pii import NUMBER_LITERAL
 
+    row_total = Decimal(len(rows)) if rows else None
     figures = row_figures(rows) + question_literals(question)
     figures.sort()
     for match in NUMBER_LITERAL.finditer(text or ""):
         parsed = _number(match.group(0))
-        if parsed is None or not figure_supported(parsed, figures):
+        if parsed is None:
+            return False
+        if row_total is not None and "." not in match.group(0) and parsed == row_total:
+            continue
+        if not figure_supported(parsed, figures):
             return False
     return True
 
