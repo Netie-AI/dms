@@ -4,6 +4,9 @@ WORKDIR /app
 COPY pyproject.toml README.md alembic.ini ./
 COPY packages ./packages
 COPY apps/api ./apps/api
+# plain_path.prompt_dir() reads <root>/prompts/plain (DMS_PLAIN_PATH). Without it
+# every plain ask abstains schema_unavailable.
+COPY prompts ./prompts
 COPY contract ./contract
 COPY alembic ./alembic
 # cortex-contract is private (Netie-AI/Cortex) and on no package index, so the
