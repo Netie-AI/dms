@@ -169,7 +169,7 @@ _slots: threading.BoundedSemaphore | None = None
 _slots_size = 0
 
 
-def _slot_gate() -> threading.BoundedSemaphore:
+def _slot_pool() -> threading.BoundedSemaphore:
     global _slots, _slots_size
     want = max_active()
     with _slots_lock:
@@ -296,7 +296,7 @@ def _run(job: _Job) -> None:
     lease is back and the spill directory is gone, so a client that sees
     ``done`` sees a job that holds nothing.
     """
-    slots = _slot_gate()
+    slots = _slot_pool()
     while not slots.acquire(timeout=POLL_S):
         if job.cancel_requested:
             _publish(job, "cancelled", reason="cancelled_while_queued")
@@ -433,7 +433,7 @@ def _masked_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _on_child_event(job: _Job, event: dict[str, Any]) -> _Final | None:
     """Publish a running event now. A terminal one is returned, not published."""
     kind = event.get("event")
-    meters = {
+    meters: dict[str, Any] = {
         k: event.get(k)
         for k in ("progress", "source", "rows", "spill_bytes", "rss_bytes")
         if k in event
@@ -446,12 +446,13 @@ def _on_child_event(job: _Job, event: dict[str, Any]) -> _Final | None:
         job.last = meters
         _publish(job, "running" if kind == "progress" else "writing", **meters)
         return None
-    tail = {
+    tail: dict[str, Any] = {
         k: event.get(k) for k in ("peak_rss_bytes", "spill_peak_bytes") if event.get(k) is not None
     }
     tail["elapsed_ms"] = event.get("t_ms")
     if kind == "done":
-        preview = event.get("preview") if isinstance(event.get("preview"), list) else []
+        raw = event.get("preview")
+        preview: list[Any] = raw if isinstance(raw, list) else []
         job.result = {
             "row_count": int(event.get("row_count") or 0),
             "columns": event.get("columns") or [],

@@ -122,7 +122,7 @@ def cited_sources(sql: str) -> list[str]:
     return found
 
 
-def _gate(con: Any, sql: str) -> list[str]:
+def _vet_sql(con: Any, sql: str) -> list[str]:
     """Sources of a declarable SELECT, or ``SummaryRefused``. Nothing runs."""
     import duckdb
 
@@ -189,7 +189,7 @@ def declare(
     db = Path(path) if path is not None else warehouse_path()
     con = connect_file(db, write=True)
     try:
-        sources = _gate(con, statement)
+        sources = _vet_sql(con, statement)
         _ensure(con)
         try:
             count = _materialize(con, key, statement)
@@ -249,7 +249,7 @@ def refresh_on_ingest(
         if not changed.intersection(_bare(s) for s in (sources or [])):
             continue
         try:
-            _gate(con, sql)
+            _vet_sql(con, sql)
             count = _materialize(con, def_name, sql)
         except Exception as exc:  # noqa: BLE001 - the old table stays; marked stale
             code = str(exc) if isinstance(exc, SummaryRefused) else type(exc).__name__

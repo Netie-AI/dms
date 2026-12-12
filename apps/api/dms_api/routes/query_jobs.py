@@ -60,7 +60,7 @@ def _actor(settings: Any) -> str:
     return str(settings.dms_actor_user_id or "")
 
 
-def _gate_read(cortex: Any, settings: Any, action: str, space_id: str) -> None:
+def _allow_read(cortex: Any, settings: Any, action: str, space_id: str) -> None:
     decision = compliance_gate(
         action=action,
         actor=settings.dms_actor_user_id,
@@ -106,7 +106,7 @@ def read_job(
 ) -> dict[str, Any]:
     if not enabled():
         raise HTTPException(status_code=404, detail="Not Found")
-    _gate_read(cortex, settings, "query_job.read", space_id)
+    _allow_read(cortex, settings, "query_job.read", space_id)
     doc = query_job_read(job_id, actor=_actor(settings), space_id=space_id)
     if doc is None:
         raise HTTPException(status_code=404, detail="job_not_found")
@@ -146,7 +146,7 @@ def job_rows(
 ) -> dict[str, Any]:
     if not enabled():
         raise HTTPException(status_code=404, detail="Not Found")
-    _gate_read(cortex, settings, "query_job.rows", space_id)
+    _allow_read(cortex, settings, "query_job.rows", space_id)
     doc = query_job_rows(
         job_id, actor=_actor(settings), space_id=space_id, offset=offset, limit=limit
     )
@@ -193,7 +193,7 @@ def job_events(
 ) -> StreamingResponse:
     if not enabled():
         raise HTTPException(status_code=404, detail="Not Found")
-    _gate_read(cortex, settings, "query_job.events", space_id)
+    _allow_read(cortex, settings, "query_job.events", space_id)
     actor = _actor(settings)
     if query_job_read(job_id, actor=actor, space_id=space_id) is None:
         raise HTTPException(status_code=404, detail="job_not_found")

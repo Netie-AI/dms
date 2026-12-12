@@ -2689,41 +2689,31 @@ class QueryJobRefused(ValueError):
 
 def query_jobs_enabled() -> bool:
     """DMS-JOBS-01 flag, ``DMS_QUERY_JOBS`` digit 1 only."""
-    from dms_executor import query_jobs
-
-    return query_jobs.enabled()
+    return bool(dms_executor.query_jobs_enabled())
 
 
 def query_job_submit(**kwargs: Any) -> dict[str, Any]:
     """Gate and queue one big read. The run, its child process and the gate live in the executor."""
-    from dms_executor import query_jobs
-
     try:
-        return query_jobs.submit(**kwargs)
-    except query_jobs.JobsBusy:
+        return dms_executor.query_job_submit(**kwargs)
+    except dms_executor.QueryJobsBusyError:
         raise QueryJobsBusy("query_jobs_busy") from None
-    except query_jobs.JobRefused as exc:
+    except dms_executor.QueryJobRefusedError as exc:
         raise QueryJobRefused(str(exc)) from None
 
 
 def query_job_read(job_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
-    from dms_executor import query_jobs
-
-    return query_jobs.read(job_id, actor=actor, space_id=space_id)
+    return dms_executor.query_job_read(job_id, actor=actor, space_id=space_id)
 
 
 def query_job_cancel(job_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
-    from dms_executor import query_jobs
-
-    return query_jobs.cancel(job_id, actor=actor, space_id=space_id)
+    return dms_executor.query_job_cancel(job_id, actor=actor, space_id=space_id)
 
 
 def query_job_wait_events(
     job_id: str, *, actor: str | None, space_id: str, index: int, timeout: float
 ) -> tuple[list[dict[str, Any]], bool] | None:
-    from dms_executor import query_jobs
-
-    return query_jobs.wait_events(
+    return dms_executor.query_job_wait_events(
         job_id, actor=actor, space_id=space_id, index=index, timeout=timeout
     )
 
@@ -2731,9 +2721,9 @@ def query_job_wait_events(
 def query_job_rows(
     job_id: str, *, actor: str | None, space_id: str, offset: int, limit: int
 ) -> dict[str, Any] | None:
-    from dms_executor import query_jobs
-
-    return query_jobs.rows(job_id, actor=actor, space_id=space_id, offset=offset, limit=limit)
+    return dms_executor.query_job_rows(
+        job_id, actor=actor, space_id=space_id, offset=offset, limit=limit
+    )
 
 
 def confirm_learned(
