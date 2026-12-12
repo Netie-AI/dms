@@ -11,6 +11,7 @@ _FLAGS = (
     "DMS_GOV_CONSOLE",
     "DMS_ACTIONS",
     "DMS_FIGURE_DRILL",
+    "DMS_NETIE_CHART",
 )
 
 
@@ -38,6 +39,7 @@ def test_features_default_off(monkeypatch) -> None:
         "gov_console": False,
         "actions": False,
         "figure_drill": False,
+        "netie_chart": False,
     }
 
 
@@ -50,6 +52,7 @@ def test_features_reject_words(monkeypatch) -> None:
         DMS_GOV_CONSOLE="true",
         DMS_ACTIONS="true",
         DMS_FIGURE_DRILL="true",
+        DMS_NETIE_CHART="true",
     ) == {
         "ready_guide": False,
         "sign": False,
@@ -57,6 +60,7 @@ def test_features_reject_words(monkeypatch) -> None:
         "gov_console": False,
         "actions": False,
         "figure_drill": False,
+        "netie_chart": False,
     }
 
 
@@ -75,6 +79,7 @@ def test_features_digit_one(monkeypatch) -> None:
         DMS_GOV_CONSOLE="1",
         DMS_ACTIONS="1",
         DMS_FIGURE_DRILL="1",
+        DMS_NETIE_CHART="1",
     ) == {
         "ready_guide": True,
         "sign": True,
@@ -82,4 +87,5 @@ def test_features_digit_one(monkeypatch) -> None:
         "gov_console": True,
         "actions": True,
         "figure_drill": True,
+        "netie_chart": True,
     }

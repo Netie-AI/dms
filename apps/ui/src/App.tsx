@@ -13,6 +13,7 @@ import { LibraryPage } from "@/pages/LibraryPage";
 import { OntologyPage } from "@/pages/OntologyPage";
 import { RunsPage } from "@/pages/RunsPage";
 import { SpacesPage } from "@/pages/SpacesPage";
+import { NetieChartHarnessPage } from "@/pages/NetieChartHarnessPage";
 import { StudioPage } from "@/pages/StudioPage";
 import { TrustPage } from "@/pages/TrustPage";
 
@@ -30,6 +31,7 @@ export default function App() {
       <AppProvider>
         <BrowserRouter>
           <Routes>
+            <Route path="e2e/netie-chart" element={<NetieChartHarnessPage />} />
             <Route element={<AppShell />}>
               <Route index element={<ChatPage />} />
               <Route path="spaces" element={<SpacesPage />} />

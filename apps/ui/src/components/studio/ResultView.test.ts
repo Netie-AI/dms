@@ -231,6 +231,43 @@ describe("Studio result view", () => {
     expect(markup).not.toContain("<select");
   });
 
+  it("a Netie spec draws from the full result and carries result_id", () => {
+    const markup = html(
+      answered({
+        result_id: "res_studio",
+        chart_spec: {
+          type: "bar",
+          x: "country",
+          y: ["spend"],
+          title: "MY is the larger market",
+          result_id: "res_studio",
+          insights: [{ text: "Check KL.", owner: "Ops", action: "Review fill" }],
+        },
+      }),
+    );
+    expect(markup).toContain('data-testid="netie-chart"');
+    expect(markup).toContain('data-result-id="res_studio"');
+    expect(markup).toContain("MY is the larger market");
+    expect(markup).toContain("Check KL.");
+    expect(markup).toContain("Ops");
+    expect(markup).toContain("Review fill");
+    expect(markup).not.toContain('data-testid="studio-chart-adjust"');
+  });
+
+  it("an invalid Netie spec is refused with a clear message", () => {
+    const markup = html(
+      answered({
+        result_id: "res_studio",
+        chart_spec: { type: "bar", x: "missing", y: ["spend"], title: "Must not draw" },
+      }),
+    );
+    expect(markup).toContain('data-testid="netie-chart-error"');
+    expect(markup).toContain("missing");
+    expect(markup).toContain("not in the result");
+    expect(markup).not.toContain('data-testid="netie-chart"');
+    expect(markup).not.toContain('data-chart-kind="bar"');
+  });
+
   it("a spec that names a missing column falls back to today's chart", () => {
     const markup = html(
       answered({

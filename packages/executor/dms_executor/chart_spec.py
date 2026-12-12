@@ -222,7 +222,14 @@ def attach_chart_spec(env: dict[str, Any]) -> dict[str, Any]:
 
     ``chart`` and ``route`` are not rewritten. A missing column leaves
     ``chart_spec`` unset so the UI keeps today's chart.
+
+    ``DMS_NETIE_CHART=1`` takes this envelope first (VIZ-01). Off, this
+    function is unchanged.
     """
+    from dms_executor.netie_chart import attach_netie_chart, netie_chart_enabled
+
+    if netie_chart_enabled():
+        return attach_netie_chart(env)
     if not chart_spec_enabled():
         return env
     if env.get("abstained") is True:
