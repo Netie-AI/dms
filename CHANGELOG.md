@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - pytest pins DMS_PLAIN_PATH=0 at import and before module fixtures
+
+- **Why.** After the product default flipped on, CI pytest shards 1, 2, and 4 failed on `eb1a7537`. Function-scoped autouse ran after module-scoped fixtures (redteam harness, pack door, findings) asked, so `take_plain` called OpenVault and those asks ERROR/XPASS. Requesting the `monkeypatch` fixture from that autouse also left `schema_context.stop_index_builds` patched during lake teardown (`test_flag_off_calls_no_schema_function`).
+- **What.** `tests/conftest.py` sets `DMS_PLAIN_PATH=0` at import, re-pins in a module autouse, and pins per test with its own `MonkeyPatch` (same pattern as `_fake_cortex_runs_on_the_dms_file`). CI pytest shards set the job env so subprocess asks inherit 0. Product default is still on unless the digit `0`.
+- **Tests.** Local: `tests/test_plain_path_01.py`, `tests/redteam/test_redteam_harness.py`, `tests/redteam/test_pack_door_recheck_01.py`, `tests/redteam/test_redteam_findings.py`, `tests/test_aif_grade_01.py`, `tests/test_schema_retrieve_01.py::test_flag_off_calls_no_schema_function` -> 102 passed, 23 xfailed.
+
 ## 2026-12-12 - DMS_PLAIN_PATH default on: compact schema, catalog FK joins, learned SQL rerun
 
 - **Why.** On BIRD Mini-Dev 98 at `77fcad37` the default path scored 7/98 EX (7.1%), median 15 to 18 s. The plain model scored 72/98 (73.5%) at 1.6 s. The merged-but-off plain path scored 59 to 64%. Gate-cost on the default path: qualifier 33, unverified_join 28, fk_intact 11, serving deadline 7. The product still sent new questions through the rule lanes.
