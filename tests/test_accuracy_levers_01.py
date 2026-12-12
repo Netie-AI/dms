@@ -423,7 +423,8 @@ def test_memory_binds_to_the_asker_question_and_intent(
             intent="reading:generic",
             confirmer=ASKER,
         )
-    assert saved_sql(QUESTION, space_id=SPACE, asker=ASKER) == []
+    lake = tmp_path / "lever.duckdb"
+    assert saved_sql(QUESTION, space_id=SPACE, asker=ASKER, warehouse=lake) == []
     saved = confirm(
         answer_id=block["answer_id"],
         question=QUESTION,
@@ -431,8 +432,13 @@ def test_memory_binds_to_the_asker_question_and_intent(
         confirmer=ASKER,
     )
     assert saved["sql"] == GOOD
-    assert "<examples>" in examples_context(QUESTION, space_id=SPACE, asker=ASKER)
-    assert examples_context(QUESTION, space_id=SPACE, asker="someone_else") == ""
+    assert "<examples>" in examples_context(
+        QUESTION, space_id=SPACE, asker=ASKER, warehouse=lake
+    )
+    assert (
+        examples_context(QUESTION, space_id=SPACE, asker="someone_else", warehouse=lake)
+        == ""
+    )
 
     def live(sql: str) -> _Rows:
         calls.append("live:" + sql)
@@ -458,7 +464,15 @@ def test_two_intents_clarify_and_fix_reruns(
     con.close()
     first = {"answer_id": "ans_a", "audit_id": "ans_a"}
     second = {"answer_id": "ans_b", "audit_id": "ans_b"}
-    note_served(first, question=QUESTION, sql=GOOD, asker=ASKER, space_id=SPACE, dialect="duckdb")
+    note_served(
+        first,
+        question=QUESTION,
+        sql=GOOD,
+        asker=ASKER,
+        space_id=SPACE,
+        dialect="duckdb",
+        warehouse=warehouse,
+    )
     note_served(
         second,
         question=QUESTION,
@@ -466,6 +480,7 @@ def test_two_intents_clarify_and_fix_reruns(
         asker=ASKER,
         space_id=SPACE,
         dialect="duckdb",
+        warehouse=warehouse,
     )
     confirm(
         answer_id="ans_a",
@@ -491,7 +506,7 @@ def test_two_intents_clarify_and_fix_reruns(
         compute=compute,
         submit=lambda _sql: _Rows([{"n": 1}]),
         ledger_append=lambda _payload: _Ledger(),
-        warehouse=ensure_demo_warehouse(tmp_path / "floor.duckdb"),
+        warehouse=warehouse,
         grantable={"inventory", "suppliers", "shipments"},
         dialect=SERVING_DIALECT,
         space_id=SPACE,

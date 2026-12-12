@@ -63,6 +63,9 @@ services:
       DMS_INSIGHTS_TIMEOUT_S: ${DMS_INSIGHTS_TIMEOUT_S:-60}
       DMS_ASK_MODE: ${DMS_ASK_MODE:-live}
       DMS_DEMO_FALLBACK: ${DMS_DEMO_FALLBACK:-0}
+      # DMS-MEM-01. Studio start defaults these on. Digit 0 in .env turns them off.
+      DMS_LEARNED_MEMORY: ${DMS_LEARNED_MEMORY:-1}
+      DMS_VQ_RAG: ${DMS_VQ_RAG:-1}
       CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1,http://localhost
     # Not published on host when Caddy is used — internal only
     expose:
@@ -164,6 +167,8 @@ services:
       DMS_INSIGHTS_TIMEOUT_S: ${DMS_INSIGHTS_TIMEOUT_S:-60}
       DMS_ASK_MODE: ${DMS_ASK_MODE:-live}
       DMS_DEMO_FALLBACK: ${DMS_DEMO_FALLBACK:-0}
+      DMS_LEARNED_MEMORY: ${DMS_LEARNED_MEMORY:-1}
+      DMS_VQ_RAG: ${DMS_VQ_RAG:-1}
       CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000
     ports:
       - "127.0.0.1:8090:8080"

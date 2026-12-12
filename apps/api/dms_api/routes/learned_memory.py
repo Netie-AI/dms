@@ -1,7 +1,8 @@
 """Yes and Fix for learned memory. ``DMS_LEARNED_MEMORY`` is off unless it is 1.
 
 Off, this router is not mounted. On, Yes stores SQL only for the asker's own
-governed answer. Fix re-runs the edited SQL. Neither route serves a stored row.
+governed answer on the Space warehouse. Fix re-runs the edited SQL. Neither
+route serves a stored row. Studio start defaults the flag on.
 """
 
 from __future__ import annotations

@@ -231,6 +231,8 @@ OPENVAULT_URL=http://127.0.0.1:5000
 DMS_OV_SERVICE_TOKEN_FILE=/etc/netie/dms_ov_service_token
 DMS_ASK_MODE=live
 DMS_DEMO_FALLBACK=0
+DMS_LEARNED_MEMORY=1
+DMS_VQ_RAG=1
 DMS_HARNESS_SEC=1
 DMS_CONNECT_AUTH=1     # required on any host reachable from outside; DMS_HARNESS_SEC=1 implies it
 DMS_INSIGHTS_TIMEOUT_S=60
@@ -276,9 +278,9 @@ sudo /opt/netie/dms/deploy/systemd/render.sh /opt/netie 'netie'
 sudo grep -n '[<>]' /etc/netie/*.env /opt/netie/bin/*.sh    # must print nothing
 ```
 
-- `bin/start-dms.sh`: sources `db.env` and `dms.env`, builds `DATABASE_URL`, reads the DMS-to-Cortex key from `/etc/netie/dms_cortex_api_key` when it exists, runs the steward check, runs the engine-lake check (`scripts/ops/preflight_engine_lake.py`, see "Serving file" at the end of this page), runs `run_migrations` (`alembic upgrade head`, idempotent), then serves on `127.0.0.1:8090`. DMS mints its own OpenVault service bearer the first time it needs one (`POST /keys/services` from loopback, `packages/executor/dms_executor/manifest.py:272-291`) and writes it, mode 600, to `DMS_OV_SERVICE_TOKEN_FILE`.
+- `bin/start-dms.sh`: sources `db.env` and `dms.env`, builds `DATABASE_URL`, reads the DMS-to-Cortex key from `/etc/netie/dms_cortex_api_key` when it exists, defaults `DMS_LEARNED_MEMORY=1` and `DMS_VQ_RAG=1` unless those are already set (DMS-MEM-01: Yes-confirmed SQL is stored on the Space warehouse `_verified_queries` table and re-run live), runs the steward check, runs the engine-lake check (`scripts/ops/preflight_engine_lake.py`, see "Serving file" at the end of this page), runs `run_migrations` (`alembic upgrade head`, idempotent), then serves on `127.0.0.1:8090`. DMS mints its own OpenVault service bearer the first time it needs one (`POST /keys/services` from loopback, `packages/executor/dms_executor/manifest.py:272-291`) and writes it, mode 600, to `DMS_OV_SERVICE_TOKEN_FILE`.
 - **Build identity.** `/health` reports the running commit as `build.sha` (40 hex, `unknown`, or `unknown:invalid`), with `build.source` (`env`, `git` or `none`) and `build.dirty` (tracked files differ from that commit; `null` when it cannot be known). It is resolved once when the API starts, never per request. On this install it is automatic: `/opt/netie/dms` is a git checkout owned by `netie`, so DMS runs `git rev-parse HEAD` there at start. Restart `netie-dms` after a `git pull`, or `/health` keeps naming the commit it started on. An install with no `.git` (an image or a tarball) sets `DMS_BUILD_SHA` to the full 40-hex commit (the output of `git rev-parse HEAD` where it was built) in its environment instead; it wins over git, and a value that is not 40 hex is reported as `unknown:invalid`.
-- `bin/start-cortex.sh`: sources `/etc/netie/cortex.env`, serves on `127.0.0.1:8010`.
+- `bin/start-cortex.sh`: sources `/etc/netie/cortex.env`, serves on `127.0.0.1:8010`. Cortex must set `CORTEX_VERIFIED_QUERY_PATH` to a file. An unset or empty value keeps verified queries in process memory, which is lost on restart.
 - `bin/start-openvault.sh`: serves the custody API on `127.0.0.1:5000` with the route policy at `/etc/netie/route_policy.json` (from OpenVault `config/route_policy.claude.json`, edited per customer).
 
 Cortex checks every `ov_` key it receives (the `CORTEX_API_KEY` DMS sends) with OpenVault `POST /api/apikeys/verify`, using its own bearer registered under service id `cortex` (Cortex `packs/dms/security/api_auth.py`). Three settings must agree, or every keyed ask is denied with a named reason:
@@ -548,5 +550,7 @@ printf 'DMS_WAREHOUSE_DB=%s\n' /var/lib/netie/warehouse/serving.duckdb | sudo te
 printf '%s\n' 'CORTEX_WAREHOUSE_DB=/var/lib/netie/warehouse/serving.duckdb' 'DMS_ASK_ENGINE_LAKE=1' | sudo tee -a /etc/netie/dms.env >/dev/null
 sudo -u netie bash -c 'set -a; . /etc/netie/dms.env; set +a; /opt/netie/dms/.venv/bin/python /opt/netie/dms/scripts/ops/preflight_engine_lake.py --cortex-env /etc/netie/cortex.env'    # must print: preflight_engine_lake: ok
 ```
+
+Cortex must also set `CORTEX_VERIFIED_QUERY_PATH` in `/etc/netie/cortex.env` to a file (for example `/var/lib/netie/warehouse/verified_queries.json`). An unset or empty value keeps verified queries in process memory, which is lost on restart. That path is not part of the engine-lake preflight.
 
 The check is the operator's claim checked at start, not Cortex reporting its own file (F-TBD-123 part c, parked). The compose files and `scripts/windows/Start-DMSStack.ps1` do not run this check (dms#904).

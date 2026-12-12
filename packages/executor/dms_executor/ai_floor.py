@@ -605,7 +605,14 @@ def _levers(
     try:
         from dms_executor.learned_memory import examples_context
 
-        learned = examples_context(question, space_id=space_id, asker=asker)
+        learned = examples_context(
+            question,
+            space_id=space_id,
+            asker=asker,
+            warehouse=warehouse,
+            grantable=set(grantable),
+            dialect=dialect,
+        )
     except SERVING_ERRORS:
         raise
     except Exception:
@@ -640,6 +647,7 @@ def _remember(
     asker: str,
     space_id: str | None,
     dialect: str,
+    warehouse: Path | None,
 ) -> dict[str, Any]:
     """Learned memory may bind a later Yes to this answer. Off, nothing is written."""
     from dms_executor.learned_memory import note_served
@@ -651,6 +659,7 @@ def _remember(
         asker=asker,
         space_id=space_id,
         dialect=dialect,
+        warehouse=warehouse,
     )
     return env
 
@@ -1068,7 +1077,14 @@ def run_floor(
     from dms_executor.value_link import take_tie
 
     tied = take_tie()
-    action, remembered = exact_action(question, space_id=space_id, asker=who)
+    action, remembered = exact_action(
+        question,
+        space_id=space_id,
+        asker=who,
+        warehouse=warehouse,
+        grantable=set(grantable),
+        dialect=spoken,
+    )
     if action == "run" and remembered:
         # One confirmed intent for this exact question: re-run it live. The
         # stored SQL is gated again; stored rows do not exist.
@@ -1106,6 +1122,7 @@ def run_floor(
                         asker=who,
                         space_id=space_id,
                         dialect=spoken,
+                        warehouse=warehouse,
                     )
                     kept["learned_memory_rerun"] = True
                     return _stamp(
@@ -1182,6 +1199,7 @@ def run_floor(
                     asker=who,
                     space_id=space_id,
                     dialect=spoken,
+                    warehouse=warehouse,
                 )
                 picked["self_consistency"] = stamp
                 return _stamp(
@@ -1408,6 +1426,7 @@ def run_floor(
                 asker=who,
                 space_id=space_id,
                 dialect=spoken,
+                warehouse=warehouse,
             )
             return _mark(
                 _stamp(

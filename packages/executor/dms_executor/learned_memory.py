@@ -5,12 +5,15 @@ the confirmer is the asker, and the question and intent match that answer.
 A Yes on a generic reading has a different question or no governed intent,
 so it stores nothing.
 
-Retrieved rows are few-shot ``<examples>``, the asker's exact question
-first. An exact question with one intent is re-executed live. Stored rows
-are not kept and are not served. Two intents for one question pick no SQL:
-both reach the model as examples and the floor writes and checks a fresh
-one. Another asker's SQL is not retrieved. A Fix runs in the Space the
-answer came from, and its rows go through the fail-closed mask.
+Saved SQL lives on the Space warehouse ``_verified_queries`` table
+(provenance ``learned_yes``), keyed by warehouse, Space, asker, and intent.
+A process restart still finds it. Retrieved rows are few-shot ``<examples>``,
+the asker's exact question first. An exact question with one intent is
+re-executed live. Stored numbers are not kept and are not served. Two intents
+for one question pick no SQL: both reach the model as examples and the floor
+writes and checks a fresh one. Another asker's SQL is not retrieved. A grant
+miss is not reused. An eval-pack hash is not stored or served. A Fix runs in
+the Space the answer came from, and its rows go through the fail-closed mask.
 """
 
 from __future__ import annotations
@@ -43,19 +46,10 @@ class _Governed:
     sql: str
     asker: str
     space_id: str
-
-
-@dataclass
-class _Saved:
-    question: str
-    intent: str
-    sql: str
-    asker: str
-    space_id: str
+    warehouse: Path | None
 
 
 _GOVERNED: dict[str, _Governed] = {}
-_SAVED: dict[tuple[str, str, str, str], _Saved] = {}
 
 
 def enabled(env: Mapping[str, str] | None = None) -> bool:
@@ -65,9 +59,9 @@ def enabled(env: Mapping[str, str] | None = None) -> bool:
 
 
 def reset() -> None:
+    """Drop in-process Yes bindings. Durable rows stay on the warehouse."""
     with _LOCK:
         _GOVERNED.clear()
-        _SAVED.clear()
 
 
 def intent_for(sql: str, dialect: str) -> str:
@@ -85,10 +79,12 @@ def note_served(
     asker: str | None,
     space_id: str | None,
     dialect: str,
+    warehouse: Path | None = None,
 ) -> None:
     """Remember a governed answer so only that asker can confirm it.
 
-    Flag off does not write and does not add a key.
+    Flag off does not write and does not add a key. The Yes binding is
+    in-process; the SQL after Yes is the warehouse row.
     """
     if not enabled():
         return
@@ -101,6 +97,7 @@ def note_served(
     if not answer_id:
         return
     intent = intent_for(statement, dialect)
+    path = Path(warehouse) if warehouse is not None else None
     row = _Governed(
         answer_id=answer_id,
         question=asked,
@@ -108,6 +105,7 @@ def note_served(
         sql=statement,
         asker=who,
         space_id=(space_id or "").strip(),
+        warehouse=path,
     )
     with _LOCK:
         _GOVERNED[answer_id] = row
@@ -140,17 +138,32 @@ def _bound(answer_id: str, question: str, intent: str, confirmer: str) -> _Gover
     return rec
 
 
-def _put(rec: _Governed, sql: str) -> None:
-    row = _Saved(
-        question=rec.question,
-        intent=rec.intent,
-        sql=sql,
-        asker=rec.asker,
-        space_id=rec.space_id,
-    )
-    key = (rec.space_id, rec.asker, rec.question, rec.intent)
-    with _LOCK:
-        _SAVED[key] = row
+def _warehouse(rec: _Governed, warehouse: Path | None) -> Path:
+    from dms_executor.demo_warehouse import warehouse_path
+
+    if warehouse is not None:
+        return Path(warehouse)
+    if rec.warehouse is not None:
+        return Path(rec.warehouse)
+    return warehouse_path()
+
+
+def _put(rec: _Governed, sql: str, warehouse: Path | None = None) -> None:
+    from dms_executor.verified_queries import save_learned_sql
+
+    try:
+        saved = save_learned_sql(
+            question=rec.question,
+            sql=sql,
+            space_id=rec.space_id,
+            actor=rec.asker,
+            intent=rec.intent,
+            warehouse=_warehouse(rec, warehouse),
+        )
+    except ValueError as exc:
+        raise MemoryRefused(str(exc)) from exc
+    if not saved:
+        raise MemoryRefused("not_stored")
 
 
 def confirm(
@@ -159,10 +172,11 @@ def confirm(
     question: str,
     intent: str,
     confirmer: str,
+    warehouse: Path | None = None,
 ) -> dict[str, Any]:
     """Yes. Stores the governed SQL. A generic reading stores nothing."""
     rec = _bound(answer_id, question, intent, confirmer)
-    _put(rec, rec.sql)
+    _put(rec, rec.sql, warehouse=warehouse)
     return {"saved": True, "answer_id": rec.answer_id, "sql": rec.sql}
 
 
@@ -181,7 +195,8 @@ def apply_fix(
 ) -> dict[str, Any]:
     """Fix. Re-gates the edited SQL and runs it. The interpretation is ignored.
 
-    The returned rows are the live run, masked. Nothing stored is returned.
+    The returned rows are the live run, masked, in full. Preview is a display
+    concern. Nothing stored is returned.
     ``space_id`` is the Space the grants came from. It must be the answer's.
     """
     _ = interpretation
@@ -207,8 +222,30 @@ def apply_fix(
         raise MemoryRefused(err or "submit_failed")
     masked = fail_closed_mask_payload(text="", rows=rows, values=[], sources=[])
     shown = masked.get("rows") if isinstance(masked, dict) else None
-    _put(rec, statement)
+    _put(rec, statement, warehouse=Path(warehouse))
     return {"saved": True, "sql": statement, "rows": list(shown or [])}
+
+
+def _loaded(
+    *,
+    space_id: str | None,
+    asker: str | None,
+    warehouse: Path | None,
+    grantable: set[str] | None,
+    dialect: str | None,
+) -> list[Any]:
+    from dms_executor.verified_queries import list_learned_sql
+
+    who = (asker or "").strip()
+    if not who:
+        return []
+    return list_learned_sql(
+        space_id=space_id,
+        actor=who,
+        warehouse=warehouse,
+        grantable=grantable,
+        dialect=dialect,
+    )
 
 
 def examples_context(
@@ -216,23 +253,27 @@ def examples_context(
     *,
     space_id: str | None,
     asker: str | None,
+    warehouse: Path | None = None,
+    grantable: set[str] | None = None,
+    dialect: str | None = None,
 ) -> str:
     """Few-shot block for this asker, exact question first. Empty when off."""
     if not enabled():
         return ""
-    who = (asker or "").strip()
-    sid = (space_id or "").strip()
-    if not who:
-        return ""
-    with _LOCK:
-        rows = [row for row in _SAVED.values() if row.asker == who and row.space_id == sid]
+    rows = _loaded(
+        space_id=space_id,
+        asker=asker,
+        warehouse=warehouse,
+        grantable=grantable,
+        dialect=dialect,
+    )
     if not rows:
         return ""
     asked = question or ""
-    rows.sort(key=lambda row: row.question != asked)
+    rows.sort(key=lambda row: str(row.get("question") or "") != asked)
     parts: list[str] = []
     for row in rows[:_EXAMPLE_CAP]:
-        parts.append(f"Question: {row.question}\nSQL: {row.sql}")
+        parts.append(f"Question: {row.get('question')}\nSQL: {row.get('sql')}")
     return "<examples>\n" + "\n".join(parts) + "\n</examples>"
 
 
@@ -241,40 +282,59 @@ def exact_action(
     *,
     space_id: str | None,
     asker: str | None,
+    warehouse: Path | None = None,
+    grantable: set[str] | None = None,
+    dialect: str | None = None,
 ) -> tuple[str, str]:
     """``('run', sql)`` or ``('miss', '')``.
 
     Flag off is a miss. Two intents do not pick a SQL: that is a miss too,
     and both stored SQLs reach the model through :func:`examples_context`.
+    Another asker, a grant miss, and an eval-pack hash are misses.
     """
     if not enabled():
         return ("miss", "")
-    who = (asker or "").strip()
-    sid = (space_id or "").strip()
     asked = question or ""
-    if not who or not asked:
+    if not (asker or "").strip() or not asked:
         return ("miss", "")
-    with _LOCK:
-        hits = [
-            row
-            for row in _SAVED.values()
-            if row.asker == who and row.space_id == sid and row.question == asked
-        ]
+    hits = [
+        row
+        for row in _loaded(
+            space_id=space_id,
+            asker=asker,
+            warehouse=warehouse,
+            grantable=grantable,
+            dialect=dialect,
+        )
+        if str(row.get("question") or "") == asked
+    ]
     if not hits:
         return ("miss", "")
-    intents = {row.intent for row in hits}
+    intents = {str(row.get("intent") or "") for row in hits}
     if len(intents) != 1:
         return ("miss", "")
-    return ("run", hits[0].sql)
+    return ("run", str(hits[0].get("sql") or ""))
 
 
-def saved_sql(question: str, *, space_id: str | None, asker: str | None) -> list[str]:
+def saved_sql(
+    question: str,
+    *,
+    space_id: str | None,
+    asker: str | None,
+    warehouse: Path | None = None,
+    grantable: set[str] | None = None,
+    dialect: str | None = None,
+) -> list[str]:
     """Stored SQL texts for tests. Rows are not stored."""
-    who = (asker or "").strip()
-    sid = (space_id or "").strip()
-    with _LOCK:
-        return [
-            row.sql
-            for row in _SAVED.values()
-            if row.asker == who and row.space_id == sid and row.question == (question or "")
-        ]
+    asked = question or ""
+    return [
+        str(row.get("sql") or "")
+        for row in _loaded(
+            space_id=space_id,
+            asker=asker,
+            warehouse=warehouse,
+            grantable=grantable,
+            dialect=dialect,
+        )
+        if str(row.get("question") or "") == asked
+    ]

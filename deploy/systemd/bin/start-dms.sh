@@ -5,6 +5,13 @@ set -euo pipefail
 cd @NETIE_PREFIX@/dms
 set -a; . /etc/netie/db.env; . /etc/netie/dms.env; set +a
 export DATABASE_URL="postgresql://dms:${DMS_DB_PASSWORD}@127.0.0.1:5432/dms"
+# DMS-MEM-01: learned SQL is durable on the Space warehouse. Product code is
+# still the digit 1. Studio start turns both flags on unless the operator set
+# them. Cortex must set CORTEX_VERIFIED_QUERY_PATH to a file; an unset path is
+# process memory and is lost on restart.
+: "${DMS_LEARNED_MEMORY:=1}"
+: "${DMS_VQ_RAG:=1}"
+export DMS_LEARNED_MEMORY DMS_VQ_RAG
 if [ -s /etc/netie/dms_cortex_api_key ]; then
   CORTEX_API_KEY="$(cat /etc/netie/dms_cortex_api_key)"; export CORTEX_API_KEY
 fi
