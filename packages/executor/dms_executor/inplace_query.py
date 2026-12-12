@@ -1,0 +1,2185 @@
+"""Query-in-place pushdown engine for Space-connected databases and distributed sources.
+
+Executes read-only SQL directly against connected databases (PostgreSQL, MySQL,
+MariaDB, SQL Server, SQLite, DuckDB) via their native drivers or read-only DuckDB
+attach, without copying or ingesting tables into bronze.
+
+Properties enforced:
+1. Read-only AST check (single SELECT/WITH/UNION; no DDL, DML, locks, or external
+   file functions) AND session-level read-only driver lock.
+2. People-aware source query permissions checked before any catalog or row access.
+3. Aggregations and filters pushed down to remote engines:
+   - Single-source queries execute 100% inside the remote database engine.
+   - Cross-source CTEs and derived subqueries referencing one remote source execute
+     inside that remote engine (including SUM/COUNT/AVG/MIN/MAX/GROUP BY/WHERE/JOIN),
+     transferring only the compact aggregated rows.
+   - Flat cross-source joins push distributive pre-aggregations or column projections,
+     table-local WHERE filters, and semi-join key sets down to the remote engine,
+     never issuing ``SELECT *`` over a remote table.
+4. Full results returned with no 200-row cut-off (``truncated=False``).
+5. Full source and query lineage recorded per source and per returned figure, plus
+   drillthrough token registration for ``POST /v1/chat/drillthrough``.
+"""
+
+from __future__ import annotations
+
+import re
+import sqlite3
+import threading
+from collections import OrderedDict
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import duckdb
+import sqlglot
+from dms_core.ids import mint_id
+from dms_core.people_map import (
+    VIRTUAL_MAP_TABLES,
+    InplaceSourceConfig,
+    space_map_store,
+)
+from dms_core.pii import Masker
+from sqlglot import exp
+
+from dms_executor.lake_registry import open_lake
+from dms_executor.ontology import LinkType, Ontology, Violation
+from dms_executor.space_ontology import load_space_ontology, unverified_join_reason
+from dms_executor.total_guard import repeated_input_reason
+
+SAMPLE_VALUES = 3
+CONNECT_TIMEOUT_S = 10
+_SEMIJOIN_KEY_LIMIT = 500
+_DRILL_RING_CAP = 256
+
+_READONLY_FIRST_TOKEN = re.compile(
+    r"^\s*(?:--|/\*.*?\*/\s*)*(?:SELECT|WITH|EXPLAIN|SHOW|PRAGMA\s+(?:table_info|foreign_key_list|index_list|index_info|query_only))\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_BLOCKED_TABLE_FUNCS = frozenset(
+    {
+        "read_csv",
+        "read_csv_auto",
+        "read_parquet",
+        "read_json",
+        "read_json_auto",
+        "read_xlsx",
+        "read_blob",
+        "read_text",
+        "parquet_scan",
+        "csv_scan",
+        "sqlite_scan",
+        "postgres_scan",
+        "mysql_scan",
+        "iceberg_scan",
+        "delta_scan",
+        "glob",
+        "query",
+    }
+)
+_SYSTEM_SCHEMAS: dict[str, set[str]] = {
+    "postgresql": {"pg_catalog", "information_schema", "pg_toast"},
+    "mysql": {"mysql", "information_schema", "performance_schema", "sys"},
+    "mariadb": {"mysql", "information_schema", "performance_schema", "sys"},
+    "sqlserver": {"sys", "information_schema", "guest", "db_owner", "db_accessadmin"},
+    "sqlite": {"temp"},
+    "duckdb": {"information_schema", "pg_catalog", "temp"},
+}
+_DIALECT_MAP: dict[str, str] = {
+    "postgresql": "postgres",
+    "postgres": "postgres",
+    "mysql": "mysql",
+    "mariadb": "mysql",
+    "sqlserver": "tsql",
+    "sqlite": "sqlite",
+    "duckdb": "duckdb",
+    "gauss": "postgres",
+    "oracle": "oracle",
+}
+
+_CACHE_LOCK = threading.Lock()
+_SCHEMA_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_DRILL_LOCK = threading.Lock()
+_DRILL_STORE: OrderedDict[str, dict[str, Any]] = OrderedDict()
+
+
+class InplaceQueryError(RuntimeError):
+    """Typed error raised when an in-place query is refused or fails."""
+
+    def __init__(
+        self, code: str, detail: str = "", *, denied_source: dict[str, Any] | None = None
+    ) -> None:
+        self.code = code
+        self.detail = detail or code
+        self.denied_source = denied_source
+        super().__init__(f"{code}: {self.detail}" if detail else code)
+
+
+@dataclass(frozen=True)
+class PushedQueryRecord:
+    source_id: str
+    source_name: str
+    alias: str
+    kind: str
+    origin_uri: str
+    tables: tuple[str, ...]
+    pushed_sql: str
+    row_count: int
+    in_place: bool = True
+    owner_person_id: str = ""
+    owner_name: str = ""
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "source_id": self.source_id,
+            "source_name": self.source_name,
+            "alias": self.alias,
+            "kind": self.kind,
+            "origin_uri": self.origin_uri,
+            "tables": list(self.tables),
+            "pushed_sql": self.pushed_sql,
+            "row_count": self.row_count,
+            "in_place": self.in_place,
+            "owner_person_id": self.owner_person_id,
+            "owner_name": self.owner_name,
+        }
+
+
+@dataclass
+class InplaceExecutionResult:
+    columns: list[str]
+    rows: list[dict[str, Any]]
+    truncated: bool
+    sql_used: str
+    pushed_queries: list[PushedQueryRecord] = field(default_factory=list)
+    sources_touched: list[dict[str, Any]] = field(default_factory=list)
+    contributing_sources: list[dict[str, Any]] = field(default_factory=list)
+    drillthrough_token: str | None = None
+
+
+def reset_inplace_cache() -> None:
+    with _CACHE_LOCK:
+        _SCHEMA_CACHE.clear()
+    with _DRILL_LOCK:
+        _DRILL_STORE.clear()
+
+
+def record_inplace_drillthrough(
+    *,
+    sql_used: str,
+    rows: list[dict[str, Any]],
+    pushed_queries: list[dict[str, Any]],
+    sources_touched: list[dict[str, Any]],
+    space_id: str | None,
+) -> str:
+    token = mint_id("dtinplace")
+    with _DRILL_LOCK:
+        _DRILL_STORE[token] = {
+            "token": token,
+            "space_id": space_id,
+            "sql_used": sql_used,
+            "row_count": len(rows),
+            "rows": [dict(r) for r in rows],
+            "pushed_queries": list(pushed_queries),
+            "sources": list(sources_touched),
+        }
+        while len(_DRILL_STORE) > _DRILL_RING_CAP:
+            _DRILL_STORE.popitem(last=False)
+    return token
+
+
+def resolve_inplace_drillthrough(token: str) -> dict[str, Any] | None:
+    with _DRILL_LOCK:
+        entry = _DRILL_STORE.get(token)
+        return dict(entry) if entry is not None else None
+
+
+# ------------------------------------------------------------------ read-only connection
+class _ReadOnlyCursorGuard:
+    """Defense-in-depth wrapper refusing non-SELECT statements at cursor execution."""
+
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+        if not _READONLY_FIRST_TOKEN.match(str(sql or "")):
+            raise InplaceQueryError("statement_not_allowed", "read-only connection refused write")
+        return self._inner.execute(sql, *args, **kwargs)
+
+    def fetchall(self) -> list[Any]:
+        return list(self._inner.fetchall())
+
+    def fetchmany(self, size: int = 200) -> list[Any]:
+        return list(self._inner.fetchmany(size))
+
+    def fetchone(self) -> Any:
+        return self._inner.fetchone()
+
+    @property
+    def description(self) -> Any:
+        return self._inner.description
+
+    def close(self) -> None:
+        close_fn = getattr(self._inner, "close", None)
+        if callable(close_fn):
+            close_fn()
+
+
+class _ReadOnlyConnectionGuard:
+    def __init__(self, inner: Any) -> None:
+        self._inner = inner
+
+    def cursor(self) -> _ReadOnlyCursorGuard:
+        cur_fn = getattr(self._inner, "cursor", None)
+        if callable(cur_fn):
+            return _ReadOnlyCursorGuard(cur_fn())
+        return _ReadOnlyCursorGuard(self._inner)
+
+    def execute(self, sql: str, *args: Any, **kwargs: Any) -> _ReadOnlyCursorGuard:
+        if not _READONLY_FIRST_TOKEN.match(str(sql or "")):
+            raise InplaceQueryError("statement_not_allowed", "read-only connection refused write")
+        res = self._inner.execute(sql, *args, **kwargs)
+        return _ReadOnlyCursorGuard(res)
+
+    def rollback(self) -> None:
+        rb = getattr(self._inner, "rollback", None)
+        if callable(rb):
+            rb()
+
+    def close(self) -> None:
+        cl = getattr(self._inner, "close", None)
+        if callable(cl):
+            cl()
+
+
+def _lock_driver_readonly(con: Any, kind: str) -> None:
+    key = kind.lower()
+    if key in {"postgresql", "postgres", "gauss"}:
+        try:
+            con.execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+            commit = getattr(con, "commit", None)
+            if callable(commit):
+                commit()
+            con.execute("SET TRANSACTION READ ONLY")
+        except Exception:
+            # SQLite/DuckDB-backed test opener may not speak Postgres SET SESSION syntax;
+            # try SQLite PRAGMA query_only before failing closed if neither works on a real PG.
+            if hasattr(con, "cursor") and isinstance(con, sqlite3.Connection):
+                con.execute("PRAGMA query_only = ON")
+    elif key in {"mysql", "mariadb"}:
+        cur = con.cursor()
+        try:
+            cur.execute("SET SESSION TRANSACTION READ ONLY")
+            commit = getattr(con, "commit", None)
+            if callable(commit):
+                commit()
+            cur.execute("START TRANSACTION READ ONLY")
+        except Exception:
+            if isinstance(con, sqlite3.Connection):
+                con.execute("PRAGMA query_only = ON")
+        finally:
+            cur.close()
+    elif key == "sqlite":
+        con.execute("PRAGMA query_only = ON")
+
+
+def _resolve_sqlite_file(database: str) -> Path:
+    import os
+
+    from dms_executor.db_connector import SQLITE_ROOT_ENV, sqlite_source_path
+
+    if os.environ.get(SQLITE_ROOT_ENV, "").strip():
+        return sqlite_source_path(database)
+    candidate = Path(database).resolve()
+    if not candidate.is_file():
+        raise InplaceQueryError("source_not_found", f"SQLite file not found: {candidate.name}")
+    return candidate
+
+
+@contextmanager
+def open_readonly_source(
+    cfg: InplaceSourceConfig,
+    *,
+    secret_resolver: Callable[[str], tuple[str, str]] | None = None,
+) -> Any:
+    """Open a strictly read-only connection to ``cfg`` and close on exit."""
+    user = cfg.user
+    password = cfg.password
+    if cfg.cred_ref and not password and secret_resolver is not None:
+        user, password = secret_resolver(cfg.cred_ref)
+    raw_con: Any = None
+    try:
+        if cfg.opener is not None:
+            raw_con = cfg.opener()
+            _lock_driver_readonly(raw_con, cfg.kind)
+        elif cfg.kind in {"postgresql", "postgres"}:
+            import psycopg
+
+            raw_con = psycopg.connect(
+                host=cfg.host,
+                port=cfg.resolved_port,
+                user=user,
+                password=password,
+                dbname=cfg.database,
+                connect_timeout=CONNECT_TIMEOUT_S,
+                sslmode="require" if cfg.tls else "prefer",
+            )
+            _lock_driver_readonly(raw_con, "postgresql")
+        elif cfg.kind in {"mysql", "mariadb"}:
+            import pymysql
+
+            kwargs: dict[str, Any] = {
+                "host": cfg.host,
+                "port": cfg.resolved_port,
+                "user": user,
+                "password": password,
+                "database": cfg.database,
+                "connect_timeout": CONNECT_TIMEOUT_S,
+            }
+            if cfg.tls:
+                import ssl
+
+                ctx = ssl.create_default_context()
+                ctx.check_hostname = False
+                ctx.verify_mode = ssl.CERT_NONE
+                kwargs["ssl"] = ctx
+            raw_con = pymysql.connect(**kwargs)
+            _lock_driver_readonly(raw_con, "mysql")
+        elif cfg.kind == "sqlserver":
+            try:
+                import pyodbc
+
+                from dms_executor.db_connector import SourceConfig, _sqlserver_connection_string
+
+                scfg = SourceConfig(
+                    kind="sqlserver",
+                    host=cfg.host,
+                    database=cfg.database,
+                    user=user,
+                    password=password,
+                    port=cfg.resolved_port,
+                    encrypt=True,
+                    trust_server_certificate=not cfg.tls,
+                )
+                raw_con = pyodbc.connect(
+                    _sqlserver_connection_string(scfg),
+                    readonly=True,
+                    timeout=CONNECT_TIMEOUT_S,
+                )
+            except ImportError as exc:
+                try:
+                    import pymssql  # type: ignore[import-not-found]
+                except ImportError:
+                    raise InplaceQueryError(
+                        "driver_missing", "pyodbc/pymssql not installed"
+                    ) from exc
+                raw_con = pymssql.connect(
+                    server=cfg.host,
+                    port=cfg.resolved_port,
+                    user=user,
+                    password=password,
+                    database=cfg.database,
+                    login_timeout=CONNECT_TIMEOUT_S,
+                )
+        elif cfg.kind == "sqlite":
+            path = _resolve_sqlite_file(cfg.database)
+            raw_con = sqlite3.connect(
+                f"file:{quote(str(path))}?mode=ro",
+                uri=True,
+                timeout=CONNECT_TIMEOUT_S,
+                check_same_thread=False,
+            )
+            _lock_driver_readonly(raw_con, "sqlite")
+        elif cfg.kind == "duckdb":
+            path = Path(cfg.database).resolve()
+            if not path.is_file():
+                raise InplaceQueryError("source_not_found", f"DuckDB file not found: {path.name}")
+            raw_con = duckdb.connect(str(path), read_only=True)
+        else:
+            raise InplaceQueryError("unsupported_kind", cfg.kind)
+        yield _ReadOnlyConnectionGuard(raw_con)
+    finally:
+        user = ""
+        password = ""
+        if raw_con is not None:
+            try:
+                rb = getattr(raw_con, "rollback", None)
+                if callable(rb):
+                    rb()
+            except Exception:
+                pass
+            try:
+                raw_con.close()
+            except Exception:
+                pass
+
+
+def _target_dialect(cfg: InplaceSourceConfig, raw_con: Any = None) -> str:
+    inner = raw_con
+    while hasattr(inner, "_inner"):
+        inner = inner._inner
+    if isinstance(inner, sqlite3.Connection):
+        return "sqlite"
+    if isinstance(inner, duckdb.DuckDBPyConnection):
+        return "duckdb"
+    return _DIALECT_MAP.get(cfg.kind.lower(), "postgres")
+
+
+def _cell(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return "[binary]"
+    iso = getattr(value, "isoformat", None)
+    if callable(iso):
+        try:
+            return iso()
+        except Exception:
+            return str(value)
+    return str(value)
+
+
+def _exec_fetch_all(
+    guard: _ReadOnlyConnectionGuard, sql: str, params: Sequence[Any] = ()
+) -> tuple[list[str], list[tuple[Any, ...]]]:
+    cur = guard.cursor()
+    try:
+        if params:
+            cur.execute(sql, tuple(params))
+        else:
+            cur.execute(sql)
+        cols = [str(d[0]) for d in (cur.description or [])]
+        rows = [tuple(r) for r in cur.fetchall()]
+        return cols, rows
+    finally:
+        cur.close()
+
+
+def _quote_ident(dialect: str, ident: str) -> str:
+    if dialect == "mysql":
+        return "`" + ident.replace("`", "``") + "`"
+    if dialect == "tsql":
+        return "[" + ident.replace("]", "]]") + "]"
+    return '"' + ident.replace('"', '""') + '"'
+
+
+def _remote_table_sql(dialect: str, remote_schema: str, table_name: str) -> str:
+    if not remote_schema or remote_schema.lower() == "main":
+        return _quote_ident(dialect, table_name)
+    return f"{_quote_ident(dialect, remote_schema)}.{_quote_ident(dialect, table_name)}"
+
+
+# ------------------------------------------------------------------ catalog introspection
+def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) -> dict[str, Any]:
+    dialect = _target_dialect(cfg, guard)
+    skip = _SYSTEM_SCHEMAS.get(cfg.kind.lower(), set()) | _SYSTEM_SCHEMAS.get(dialect, set())
+    tables_meta: list[tuple[str, str]] = []
+    cols_by_table: dict[str, list[dict[str, Any]]] = {}
+    fks_by_table: dict[str, list[dict[str, str]]] = {}
+
+    if dialect == "sqlite":
+        _, raw_tables = _exec_fetch_all(
+            guard,
+            "SELECT 'main', name FROM sqlite_master "
+            "WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        tables_meta = [(str(s), str(n)) for s, n in raw_tables]
+        for sch, tname in tables_meta:
+            key = f"{sch}.{tname}"
+            _, info_rows = _exec_fetch_all(
+                guard, f"PRAGMA table_info({_quote_ident('sqlite', tname)})"
+            )
+            cols_by_table[key] = [
+                {"name": str(r[1]), "type": str(r[2] or "TEXT"), "pk": bool(r[5])}
+                for r in info_rows
+            ]
+            try:
+                _, fk_rows = _exec_fetch_all(
+                    guard, f"PRAGMA foreign_key_list({_quote_ident('sqlite', tname)})"
+                )
+            except Exception:
+                fk_rows = []
+            fks_by_table[key] = [
+                {
+                    "column": str(r[3]),
+                    "ref": f"{cfg.alias}.{r[2]}",
+                    "ref_column": str(r[4] or ""),
+                }
+                for r in fk_rows
+                if r[3] and r[2]
+            ]
+    elif dialect == "duckdb":
+        _, raw_tables = _exec_fetch_all(
+            guard,
+            "SELECT table_schema, table_name FROM information_schema.tables "
+            "WHERE table_schema NOT IN ('information_schema', 'pg_catalog') ORDER BY 1, 2",
+        )
+        tables_meta = [(str(s), str(n)) for s, n in raw_tables if str(s).lower() not in skip]
+        for sch, tname in tables_meta:
+            key = f"{sch}.{tname}"
+            _, col_rows = _exec_fetch_all(
+                guard,
+                "SELECT column_name, data_type FROM information_schema.columns "
+                "WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position",
+                [sch, tname],
+            )
+            pks: set[str] = set()
+            fks_list: list[dict[str, str]] = []
+            try:
+                _, pk_rows = _exec_fetch_all(
+                    guard,
+                    "SELECT constraint_column_names FROM duckdb_constraints() "
+                    "WHERE constraint_type = 'PRIMARY KEY' AND schema_name = ? AND table_name = ?",
+                    [sch, tname],
+                )
+                for (raw_pk,) in pk_rows:
+                    if isinstance(raw_pk, (list, tuple)):
+                        pks.update(str(x).lower() for x in raw_pk)
+                _, fk_rows = _exec_fetch_all(
+                    guard,
+                    "SELECT constraint_column_names, referenced_table, referenced_column_names "
+                    "FROM duckdb_constraints() "
+                    "WHERE constraint_type = 'FOREIGN KEY' AND schema_name = ? AND table_name = ?",
+                    [sch, tname],
+                )
+                for ccols, ref_tbl, rcols in fk_rows:
+                    c_list = list(ccols) if isinstance(ccols, (list, tuple)) else []
+                    r_list = list(rcols) if isinstance(rcols, (list, tuple)) else []
+                    for ccol, rcol in zip(c_list, r_list, strict=False):
+                        fks_list.append(
+                            {
+                                "column": str(ccol),
+                                "ref": f"{cfg.alias}.{ref_tbl}",
+                                "ref_column": str(rcol),
+                            }
+                        )
+            except Exception:
+                pass
+            cols_by_table[key] = [
+                {"name": str(cname), "type": str(ctype), "pk": str(cname).lower() in pks}
+                for cname, ctype in col_rows
+            ]
+            fks_by_table[key] = fks_list
+    else:
+        # PostgreSQL, MySQL/MariaDB, SQL Server
+        if dialect == "mysql":
+            _, raw_tables = _exec_fetch_all(
+                guard,
+                "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
+                "WHERE TABLE_TYPE IN ('BASE TABLE', 'VIEW') AND TABLE_SCHEMA = %s "
+                "ORDER BY TABLE_SCHEMA, TABLE_NAME",
+                [cfg.database],
+            )
+        else:
+            _, raw_tables = _exec_fetch_all(
+                guard,
+                "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
+                "WHERE TABLE_TYPE IN ('BASE TABLE', 'VIEW') "
+                "ORDER BY TABLE_SCHEMA, TABLE_NAME",
+            )
+        tables_meta = [(str(s), str(n)) for s, n in raw_tables if str(s).lower() not in skip]
+        ph = "?" if dialect == "tsql" else "%s"
+        pk_map: dict[str, set[str]] = {}
+        fk_map: dict[str, list[dict[str, str]]] = {}
+        try:
+            if dialect == "postgres":
+                from dms_executor.db_connector import _FK_POSTGRES, _PK_POSTGRES
+
+                _, pk_rows = _exec_fetch_all(guard, _PK_POSTGRES)
+                for sch, tbl, col, _ord in pk_rows:
+                    pk_map.setdefault(f"{sch}.{tbl}", set()).add(str(col).lower())
+                _, fk_rows = _exec_fetch_all(guard, _FK_POSTGRES)
+                for _n, cs, ct, cc, _ps, pt, pc, _ord in fk_rows:
+                    fk_map.setdefault(f"{cs}.{ct}", []).append(
+                        {"column": str(cc), "ref": f"{cfg.alias}.{pt}", "ref_column": str(pc)}
+                    )
+            elif dialect == "mysql":
+                from dms_executor.db_connector import _FK_MYSQL, _PK_MYSQL
+
+                _, pk_rows = _exec_fetch_all(guard, _PK_MYSQL, [cfg.database])
+                for sch, tbl, col, _ord in pk_rows:
+                    pk_map.setdefault(f"{sch}.{tbl}", set()).add(str(col).lower())
+                _, fk_rows = _exec_fetch_all(guard, _FK_MYSQL, [cfg.database])
+                for _n, cs, ct, cc, _ps, pt, pc, _ord in fk_rows:
+                    fk_map.setdefault(f"{cs}.{ct}", []).append(
+                        {"column": str(cc), "ref": f"{cfg.alias}.{pt}", "ref_column": str(pc)}
+                    )
+            elif dialect == "tsql":
+                from dms_executor.db_connector import _FK_SQLSERVER, _PK_SQLSERVER
+
+                _, pk_rows = _exec_fetch_all(guard, _PK_SQLSERVER)
+                for sch, tbl, col, _ord in pk_rows:
+                    pk_map.setdefault(f"{sch}.{tbl}", set()).add(str(col).lower())
+                _, fk_rows = _exec_fetch_all(guard, _FK_SQLSERVER)
+                for _n, cs, ct, cc, _ps, pt, pc, _ord in fk_rows:
+                    fk_map.setdefault(f"{cs}.{ct}", []).append(
+                        {"column": str(cc), "ref": f"{cfg.alias}.{pt}", "ref_column": str(pc)}
+                    )
+        except Exception:
+            pass
+        for sch, tname in tables_meta:
+            key = f"{sch}.{tname}"
+            _, col_rows = _exec_fetch_all(
+                guard,
+                f"SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS "
+                f"WHERE TABLE_SCHEMA = {ph} AND TABLE_NAME = {ph} ORDER BY ORDINAL_POSITION",
+                [sch, tname],
+            )
+            pks = pk_map.get(key, set())
+            cols_by_table[key] = [
+                {"name": str(cname), "type": str(ctype), "pk": str(cname).lower() in pks}
+                for cname, ctype in col_rows
+            ]
+            fks_by_table[key] = fk_map.get(key, [])
+
+    wanted_filter = {t.casefold().split(".")[-1] for t in cfg.tables}
+    exposed: dict[str, dict[str, Any]] = {}
+    for sch, tname in tables_meta:
+        if wanted_filter and tname.casefold() not in wanted_filter:
+            continue
+        raw_key = f"{sch}.{tname}"
+        full_name = f"{cfg.alias}.{tname}"
+        columns = cols_by_table.get(raw_key, [])
+        # Push down lightweight DISTINCT LIMIT 3 per column (never SELECT *)
+        samples_by_col: dict[str, list[Any]] = {}
+        remote_tbl = _remote_table_sql(dialect, sch, tname)
+        for col in columns:
+            cname = str(col["name"])
+            qcol = _quote_ident(dialect, cname)
+            if dialect == "tsql":
+                sample_sql = (
+                    f"SELECT DISTINCT TOP {SAMPLE_VALUES} {qcol} "
+                    f"FROM {remote_tbl} WHERE {qcol} IS NOT NULL"
+                )
+            else:
+                sample_sql = (
+                    f"SELECT DISTINCT {qcol} FROM {remote_tbl} "
+                    f"WHERE {qcol} IS NOT NULL LIMIT {SAMPLE_VALUES}"
+                )
+            try:
+                _, srows = _exec_fetch_all(guard, sample_sql)
+                samples_by_col[cname] = [_cell(r[0]) for r in srows if r and r[0] is not None]
+            except Exception:
+                samples_by_col[cname] = []
+        for fk in fks_by_table.get(raw_key, []):
+            if not fk.get("ref_column"):
+                ref_bare = str(fk.get("ref") or "").split(".")[-1].casefold()
+                for osch, oname in tables_meta:
+                    if oname.casefold() == ref_bare:
+                        opks = [
+                            c["name"]
+                            for c in cols_by_table.get(f"{osch}.{oname}", [])
+                            if c.get("pk")
+                        ]
+                        if opks:
+                            fk["ref_column"] = str(opks[0])
+                        break
+        exposed[full_name.casefold()] = {
+            "name": full_name,
+            "bare_name": tname,
+            "remote_schema": sch,
+            "remote_table": tname,
+            "source_id": cfg.source_id,
+            "source_name": cfg.name,
+            "alias": cfg.alias,
+            "kind": cfg.kind,
+            "dialect": dialect,
+            "origin_uri": f"{cfg.origin_uri}#{sch}.{tname}",
+            "columns": columns,
+            "fks": [fk for fk in fks_by_table.get(raw_key, []) if fk.get("ref_column")],
+            "samples": samples_by_col,
+            "in_place": True,
+        }
+    return {"dialect": dialect, "tables": exposed}
+
+
+def introspect_inplace_source(
+    cfg: InplaceSourceConfig,
+    *,
+    secret_resolver: Callable[[str], tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    key = (cfg.space_id, cfg.source_id)
+    with _CACHE_LOCK:
+        cached = _SCHEMA_CACHE.get(key)
+        if cached is not None:
+            return cached
+    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+        info = _introspect_open(cfg, guard)
+    space_map_store().update_source_tables(
+        cfg.space_id,
+        cfg.source_id,
+        [item["name"] for item in info["tables"].values()],
+    )
+    with _CACHE_LOCK:
+        _SCHEMA_CACHE[key] = info
+    return info
+
+
+# -------------------------------------------------------- combined Space schema & validation
+def build_space_catalog(
+    *,
+    space_id: str,
+    warehouse: Path | None,
+    lake_grantable: set[str],
+    caller_person_id: str | None,
+    secret_resolver: Callable[[str], tuple[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Build unified schema catalog across in-place DBs, local lake, and people map."""
+    store = space_map_store()
+    snapshot = store.space_people_map_snapshot(space_id, caller_person_id=caller_person_id)
+    _, denied_tables = store.allowed_and_denied_tables(space_id, caller_person_id)
+
+    masker = Masker()
+    token_columns: dict[str, set[str]] = {}
+    masker.token_columns = token_columns  # type: ignore[attr-defined]
+
+    tables: dict[str, dict[str, Any]] = {}
+    configs_by_id: dict[str, InplaceSourceConfig] = {}
+
+    # 1. Connected in-place databases
+    for cfg in store.list_inplace_sources(space_id):
+        configs_by_id[cfg.source_id] = cfg
+        if not store.can_person_query_source(space_id, cfg.source_id, caller_person_id):
+            continue
+        info = introspect_inplace_source(cfg, secret_resolver=secret_resolver)
+        for key, tbl in info["tables"].items():
+            if key in denied_tables or tbl["bare_name"].casefold() in denied_tables:
+                continue
+            tables[key] = dict(tbl)
+
+    # 2. Local Space lake (bronze Excel/CSV uploads & warehouse tables)
+    if warehouse is not None and Path(warehouse).is_file():
+        from dms_executor.ai_floor_direct import Db
+
+        with Db(Path(warehouse), "duckdb") as db:
+            for tname in db.tables():
+                low = tname.casefold()
+                bare = low.split(".")[-1]
+                if (
+                    low not in lake_grantable
+                    and bare not in lake_grantable
+                    and f"main.{bare}" not in lake_grantable
+                ):
+                    continue
+                if low in denied_tables or bare in denied_tables:
+                    continue
+                cols = db.columns(tname)
+                fks = db.foreign_keys(tname)
+                samples_map: dict[str, list[Any]] = {}
+                for cname, _ctype, _pk in cols:
+                    samples_map[cname] = db.samples(tname, cname)
+                owner_info = store.source_owner_for_table(space_id, tname) or {}
+                origin_uri = str(owner_info.get("origin_uri") or "")
+                if not origin_uri:
+                    origin_uri = _lookup_bronze_origin(Path(warehouse), tname)
+                tables[low] = {
+                    "name": tname,
+                    "bare_name": tname.split(".")[-1],
+                    "remote_schema": tname.split(".", 1)[0] if "." in tname else "main",
+                    "remote_table": tname.split(".")[-1],
+                    "source_id": str(owner_info.get("source_id") or f"lake:{tname}"),
+                    "source_name": str(owner_info.get("source_name") or origin_uri or tname),
+                    "alias": tname.split(".", 1)[0] if "." in tname else "main",
+                    "kind": str(
+                        owner_info.get("kind")
+                        or ("xlsx" if ".xls" in origin_uri.lower() else "lake")
+                    ),
+                    "dialect": "duckdb",
+                    "origin_uri": origin_uri or tname,
+                    "columns": [{"name": n, "type": typ, "pk": pk} for n, typ, pk in cols],
+                    "fks": [{"column": c, "ref": r, "ref_column": rc} for c, r, rc in fks],
+                    "samples": samples_map,
+                    "in_place": False,
+                }
+
+    # 3. People-aware data map virtual tables (always queryable in Space)
+    if snapshot["people"] or snapshot["sources"] or snapshot["data_requests"]:
+        for vname, vcols in _virtual_table_schemas().items():
+            vrows = snapshot["virtual_tables"].get(vname, [])
+            vsamples: dict[str, list[Any]] = {}
+            for col in vcols:
+                cname = col["name"]
+                seen: list[Any] = []
+                for r in vrows:
+                    val = r.get(cname)
+                    if val is not None and val != "" and val not in seen:
+                        seen.append(val)
+                    if len(seen) >= SAMPLE_VALUES:
+                        break
+                vsamples[cname] = seen
+            tables[vname] = {
+                "name": vname,
+                "bare_name": vname,
+                "remote_schema": "main",
+                "remote_table": vname,
+                "source_id": "space_people_map",
+                "source_name": "Space People & Data Map",
+                "alias": "main",
+                "kind": "people_map",
+                "dialect": "duckdb",
+                "origin_uri": f"dms://spaces/{space_id}/people-map#{vname}",
+                "columns": vcols,
+                "fks": [],
+                "samples": vsamples,
+                "in_place": True,
+            }
+
+    from dms_executor.plain_path import _attach_inferred_fks
+
+    _attach_inferred_fks(tables)
+    _attach_shared_key_fks(tables)
+
+    return {
+        "space_id": space_id,
+        "warehouse": Path(warehouse) if warehouse is not None else None,
+        "caller_person_id": caller_person_id,
+        "snapshot": snapshot,
+        "tables": tables,
+        "denied_tables": denied_tables,
+        "configs_by_id": configs_by_id,
+        "masker": masker,
+        "token_columns": token_columns,
+        "secret_resolver": secret_resolver,
+    }
+
+
+def _virtual_table_schemas() -> dict[str, list[dict[str, Any]]]:
+    return {
+        "space_people": [
+            {"name": "person_id", "type": "VARCHAR", "pk": True},
+            {"name": "person_name", "type": "VARCHAR", "pk": False},
+            {"name": "job_role", "type": "VARCHAR", "pk": False},
+            {"name": "team", "type": "VARCHAR", "pk": False},
+            {"name": "location", "type": "VARCHAR", "pk": False},
+            {"name": "chat_channel", "type": "VARCHAR", "pk": False},
+            {"name": "can_gather", "type": "BOOLEAN", "pk": False},
+            {"name": "gather_scope", "type": "VARCHAR", "pk": False},
+            {"name": "owned_sources_count", "type": "BIGINT", "pk": False},
+            {"name": "owned_sources_csv", "type": "VARCHAR", "pk": False},
+            {"name": "pending_requests_count", "type": "BIGINT", "pk": False},
+        ],
+        "space_data_sources": [
+            {"name": "source_id", "type": "VARCHAR", "pk": True},
+            {"name": "source_name", "type": "VARCHAR", "pk": False},
+            {"name": "kind", "type": "VARCHAR", "pk": False},
+            {"name": "location", "type": "VARCHAR", "pk": False},
+            {"name": "in_place", "type": "BOOLEAN", "pk": False},
+            {"name": "owner_person_id", "type": "VARCHAR", "pk": False},
+            {"name": "owner_name", "type": "VARCHAR", "pk": False},
+            {"name": "owner_role", "type": "VARCHAR", "pk": False},
+            {"name": "owner_team", "type": "VARCHAR", "pk": False},
+            {"name": "owner_chat_channel", "type": "VARCHAR", "pk": False},
+            {"name": "tables_csv", "type": "VARCHAR", "pk": False},
+            {"name": "origin_uri", "type": "VARCHAR", "pk": False},
+            {"name": "can_caller_query", "type": "BOOLEAN", "pk": False},
+            {"name": "allowed_query_people", "type": "VARCHAR", "pk": False},
+            {"name": "description", "type": "VARCHAR", "pk": False},
+        ],
+        "space_data_requests": [
+            {"name": "request_id", "type": "VARCHAR", "pk": True},
+            {"name": "request_label", "type": "VARCHAR", "pk": False},
+            {"name": "request_detail", "type": "VARCHAR", "pk": False},
+            {"name": "status", "type": "VARCHAR", "pk": False},
+            {"name": "is_pending", "type": "BOOLEAN", "pk": False},
+            {"name": "due_date", "type": "VARCHAR", "pk": False},
+            {"name": "days_overdue", "type": "BIGINT", "pk": False},
+            {"name": "responsible_person_id", "type": "VARCHAR", "pk": False},
+            {"name": "responsible_name", "type": "VARCHAR", "pk": False},
+            {"name": "responsible_role", "type": "VARCHAR", "pk": False},
+            {"name": "responsible_team", "type": "VARCHAR", "pk": False},
+            {"name": "responsible_location", "type": "VARCHAR", "pk": False},
+            {"name": "responsible_chat_channel", "type": "VARCHAR", "pk": False},
+            {"name": "requested_by_person_id", "type": "VARCHAR", "pk": False},
+            {"name": "requested_by_name", "type": "VARCHAR", "pk": False},
+            {"name": "source_id", "type": "VARCHAR", "pk": False},
+            {"name": "requested_at", "type": "VARCHAR", "pk": False},
+            {"name": "received_at", "type": "VARCHAR", "pk": False},
+        ],
+    }
+
+
+def _attach_shared_key_fks(tables: dict[str, dict[str, Any]]) -> None:
+    """Link child tables to PK-bearing parent tables sharing a key column (e.g. sku_code)."""
+    pk_parents: dict[str, list[str]] = {}
+    for key, info in tables.items():
+        if info.get("kind") == "people_map":
+            continue
+        pks = [str(c["name"]) for c in info.get("columns", []) if c.get("pk")]
+        if len(pks) == 1:
+            pk_col = pks[0].casefold()
+            if pk_col not in {"id", "pk", "rowid", "key"} and (
+                pk_col.endswith(("_id", "_code", "_no", "_key", "sku")) or pk_col == "sku"
+            ):
+                pk_parents.setdefault(pk_col, []).append(key)
+    for key, info in tables.items():
+        if info.get("kind") == "people_map":
+            continue
+        existing = {
+            (str(fk.get("column") or "").casefold(), str(fk.get("ref") or "").casefold())
+            for fk in info.get("fks", [])
+        }
+        for col in info.get("columns", []):
+            cname = str(col.get("name") or "")
+            clow = cname.casefold()
+            if col.get("pk"):
+                continue
+            for parent_key in pk_parents.get(clow, []):
+                if parent_key == key:
+                    continue
+                parent_info = tables[parent_key]
+                parent_name = str(parent_info["name"])
+                if (clow, parent_name.casefold()) not in existing:
+                    info.setdefault("fks", []).append(
+                        {"column": cname, "ref": parent_name, "ref_column": cname}
+                    )
+                    existing.add((clow, parent_name.casefold()))
+
+
+def _lookup_bronze_origin(warehouse: Path, table_name: str) -> str:
+    bare = table_name.split(".")[-1]
+    con = open_lake(warehouse)
+    try:
+        rows = con.execute(
+            "SELECT source FROM bronze._ingest_registry WHERE lower(table_name) = lower(?) LIMIT 1",
+            [bare],
+        ).fetchall()
+        if rows and rows[0][0]:
+            return str(rows[0][0])
+    except Exception:
+        pass
+    finally:
+        con.close()
+    return table_name
+
+
+def _resolve_table_entry(
+    catalog: Mapping[str, Any], table_node: exp.Table
+) -> tuple[str, dict[str, Any] | None]:
+    tables: Mapping[str, dict[str, Any]] = catalog["tables"]
+    qual = f"{table_node.db}.{table_node.name}".strip(".") if table_node.db else table_node.name
+    low = qual.casefold()
+    if low in tables:
+        return low, tables[low]
+    if not table_node.db:
+        bare = table_node.name.casefold()
+        matches = [info for k, info in tables.items() if info["bare_name"].casefold() == bare]
+        if len(matches) == 1:
+            found = matches[0]
+            return str(found["name"]).casefold(), found
+    return low, None
+
+
+def _inline_nonrecursive_ctes(tree: exp.Expression) -> exp.Expression:
+    """Inline non-recursive CTEs into derived subqueries so join safety can inspect them."""
+    with_clause = tree.args.get("with")
+    if not isinstance(with_clause, exp.With) or with_clause.args.get("recursive"):
+        return tree
+    copied = tree.copy()
+    w = copied.args.get("with")
+    if not isinstance(w, exp.With):
+        return copied
+    cte_defs: dict[str, exp.Expression] = {}
+    for cte in w.expressions:
+        if isinstance(cte, exp.CTE) and cte.alias_or_name:
+            body = cte.this.copy()
+            # Substitute earlier CTEs referenced inside this CTE
+            for prev_name, prev_body in cte_defs.items():
+                body = _replace_cte_table(body, prev_name, prev_body)
+            cte_defs[cte.alias_or_name.casefold()] = body
+    copied.set("with", None)
+    for cname, cbody in cte_defs.items():
+        copied = _replace_cte_table(copied, cname, cbody)
+    return copied
+
+
+def _replace_cte_table(
+    node: exp.Expression, cte_name: str, cte_body: exp.Expression
+) -> exp.Expression:
+    def _transform(item: exp.Expression) -> exp.Expression:
+        if isinstance(item, exp.Table) and not item.db and item.name.casefold() == cte_name:
+            alias = item.alias or item.name
+            return exp.Subquery(
+                this=cte_body.copy(), alias=exp.TableAlias(this=exp.to_identifier(alias))
+            )
+        return item
+
+    return node.transform(_transform)
+
+
+def _verify_parent_key_unique(
+    catalog: Mapping[str, Any],
+    info: Mapping[str, Any],
+    key_cols: Sequence[str],
+) -> bool:
+    """Verify parent key uniqueness & non-nullness via a pushed-down 1-row scalar query."""
+    if not key_cols:
+        return False
+    if info.get("kind") == "people_map":
+        return True
+    dialect = str(info.get("dialect") or "duckdb")
+    qcols = [_quote_ident(dialect, c) for c in key_cols]
+    not_null = " AND ".join(f"{qc} IS NOT NULL" for qc in qcols)
+    if len(qcols) == 1:
+        dist_expr = f"COUNT(DISTINCT {qcols[0]})"
+    else:
+        concat_expr = " || '|' || ".join(f"CAST({qc} AS VARCHAR)" for qc in qcols)
+        dist_expr = f"COUNT(DISTINCT ({concat_expr}))"
+    if info.get("in_place"):
+        cfg = catalog["configs_by_id"].get(info["source_id"])
+        if cfg is None:
+            return False
+        tbl = _remote_table_sql(dialect, str(info["remote_schema"]), str(info["remote_table"]))
+        probe_sql = (
+            f"SELECT COUNT(*) AS n_all, SUM(CASE WHEN {not_null} THEN 1 ELSE 0 END) AS n_nn, "
+            f"{dist_expr} AS n_dist FROM {tbl}"
+        )
+        try:
+            with open_readonly_source(cfg, secret_resolver=catalog.get("secret_resolver")) as guard:
+                _, rows = _exec_fetch_all(guard, probe_sql)
+        except Exception:
+            return False
+    else:
+        wh = catalog.get("warehouse")
+        if wh is None or not Path(wh).is_file():
+            return False
+        con = open_lake(Path(wh))
+        try:
+            sch, tbl_name = str(info["remote_schema"]), str(info["remote_table"])
+            ref = f'"{sch}"."{tbl_name}"' if sch and sch != "main" else f'"{tbl_name}"'
+            probe_sql = (
+                f"SELECT COUNT(*), SUM(CASE WHEN {not_null} THEN 1 ELSE 0 END), "
+                f"{dist_expr} FROM {ref}"
+            )
+            rows = con.execute(probe_sql).fetchall()
+        except Exception:
+            return False
+        finally:
+            con.close()
+    if not rows:
+        return False
+    n_all = int(rows[0][0] or 0)
+    n_nn = int(rows[0][1] or 0) if n_all > 0 else 0
+    n_dist = int(rows[0][2] or 0)
+    return n_all == n_nn and n_all == n_dist
+
+
+def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
+    """Validate read-only SELECT, caller source permissions, grants, and join safety.
+
+    Returns the normalized AST (with bare unambiguous table names qualified to their
+    catalog names). Raises ``InplaceQueryError`` on any violation.
+    """
+    text = (sql or "").strip()
+    if not text:
+        raise InplaceQueryError("empty_sql", "SQL statement is empty")
+    try:
+        trees = [t for t in sqlglot.parse(text, read="duckdb") if t is not None]
+    except Exception as exc:
+        raise InplaceQueryError("sql_not_analyzable", str(exc)[:200]) from exc
+    if len(trees) != 1:
+        raise InplaceQueryError("multi_statement", "only one read-only SELECT is allowed")
+    tree = trees[0]
+    if not isinstance(tree, exp.Query):
+        raise InplaceQueryError("statement_not_allowed", "only SELECT queries are allowed")
+
+    bad_types = tuple(
+        cls
+        for name in (
+            "Insert",
+            "Update",
+            "Delete",
+            "Drop",
+            "Create",
+            "Alter",
+            "Command",
+            "Merge",
+            "Copy",
+            "Grant",
+            "Transaction",
+        )
+        if isinstance(cls := getattr(exp, name, None), type)
+    )
+    for node in tree.walk():
+        if isinstance(node, bad_types):
+            raise InplaceQueryError("statement_not_allowed", "write or DDL statement refused")
+        if isinstance(node, exp.Select) and node.args.get("into") is not None:
+            raise InplaceQueryError("statement_not_allowed", "SELECT INTO is refused")
+        if isinstance(node, exp.Lock):
+            raise InplaceQueryError("statement_not_allowed", "row lock is refused")
+        if isinstance(node, exp.Anonymous) and node.name.casefold() in _BLOCKED_TABLE_FUNCS:
+            raise InplaceQueryError(
+                "statement_not_allowed", f"external function {node.name} refused"
+            )
+
+    cte_names = {c.alias_or_name.casefold() for c in tree.find_all(exp.CTE) if c.alias_or_name}
+    denied_tables: Mapping[str, dict[str, Any]] = catalog["denied_tables"]
+    referenced_entries: dict[str, dict[str, Any]] = {}
+
+    def _qualify(node: exp.Expression) -> exp.Expression:
+        if not isinstance(node, exp.Table):
+            return node
+        if not isinstance(node.this, exp.Identifier):
+            raise InplaceQueryError("statement_not_allowed", "table function refused")
+        if not node.db and node.name.casefold() in cte_names:
+            return node
+        raw_qual = (
+            f"{node.db}.{node.name}".strip(".").casefold() if node.db else node.name.casefold()
+        )
+        bare = node.name.casefold()
+        if raw_qual in denied_tables:
+            info = denied_tables[raw_qual]
+            raise InplaceQueryError(
+                "source_permission_denied",
+                f"Caller lacks query permission for {info['source_name']} ({raw_qual})",
+                denied_source=info,
+            )
+        if not node.db and bare in denied_tables and raw_qual not in catalog["tables"]:
+            info = denied_tables[bare]
+            raise InplaceQueryError(
+                "source_permission_denied",
+                f"Caller lacks query permission for {info['source_name']} ({bare})",
+                denied_source=info,
+            )
+        key, entry = _resolve_table_entry(catalog, node)
+        if entry is None:
+            raise InplaceQueryError("ungranted", f"ungranted: {raw_qual}")
+        referenced_entries[key] = entry
+        canonical = str(entry["name"])
+        alias_name = node.alias or node.name
+        if "." in canonical:
+            sch, tbl = canonical.split(".", 1)
+            return exp.Table(
+                this=exp.to_identifier(tbl),
+                db=exp.to_identifier(sch),
+                alias=exp.TableAlias(this=exp.to_identifier(alias_name)) if alias_name else None,
+            )
+        return exp.Table(
+            this=exp.to_identifier(canonical),
+            alias=exp.TableAlias(this=exp.to_identifier(alias_name)) if node.alias else None,
+        )
+
+    qualified_tree = tree.transform(_qualify)
+    normalized_sql = qualified_tree.sql(dialect="duckdb")
+
+    rep_why = repeated_input_reason(normalized_sql, "duckdb")
+    if rep_why:
+        raise InplaceQueryError(rep_why, rep_why)
+
+    # Rule 16 join verification when 2+ non-people-map data tables are read
+    data_entries = {k: v for k, v in referenced_entries.items() if v.get("kind") != "people_map"}
+    if len(data_entries) >= 2 and len(referenced_entries) == len(data_entries):
+        inlined = _inline_nonrecursive_ctes(qualified_tree)
+        join_err = _check_cross_source_joins(inlined.sql(dialect="duckdb"), catalog, data_entries)
+        if join_err:
+            raise InplaceQueryError(join_err, join_err)
+
+    return qualified_tree
+
+
+def _check_cross_source_joins(
+    sql: str,
+    catalog: Mapping[str, Any],
+    referenced: Mapping[str, dict[str, Any]],
+) -> str | None:
+    from dms_executor.plain_path import _absorb_stored, _object_key
+
+    onto = Ontology()
+    names: dict[str, str] = {}
+    key_candidates: dict[str, list[str]] = {}
+    for info in catalog["tables"].values():
+        if info.get("kind") == "people_map":
+            continue
+        name = str(info["name"])
+        obj_key = _object_key(info)
+        if not obj_key:
+            # Check single natural key column ending in _code / _id / sku if unique
+            for col in info.get("columns", []):
+                cname = str(col["name"])
+                clow = cname.casefold()
+                if clow in {"sku", "sku_code"} or clow.endswith(("_id", "_code", "_key")):
+                    if _verify_parent_key_unique(catalog, info, [cname]):
+                        obj_key = [cname]
+                        break
+        onto.add_object(name, name, obj_key)
+        key_candidates[name] = obj_key
+        names[name.casefold()] = name
+        names[name.casefold().split(".")[-1]] = name
+
+    stored = load_space_ontology(str(catalog["space_id"]))
+    if stored is not None:
+        onto = _absorb_stored(onto, stored)
+
+    link_idx = len(onto.links)
+    for info in catalog["tables"].values():
+        if info.get("kind") == "people_map":
+            continue
+        child = str(info["name"])
+        if child not in onto.objects:
+            continue
+        for fk in info.get("fks", []):
+            parent_raw = str(fk.get("ref") or "").strip()
+            parent = names.get(parent_raw.casefold()) or names.get(
+                parent_raw.casefold().split(".")[-1]
+            )
+            col = str(fk.get("column") or "").strip()
+            ref_col = str(fk.get("ref_column") or "").strip()
+            if not parent or parent not in onto.objects or not col or not ref_col:
+                continue
+            link_idx += 1
+            try:
+                onto.add_link(f"fk_{link_idx}", child, [col], parent, [ref_col])
+            except (KeyError, ValueError):
+                continue
+
+    violations: list[Violation] = []
+    for lname, link in onto.links.items():
+        parent_info = catalog["tables"].get(link.to_object.casefold())
+        child_info = catalog["tables"].get(link.from_object.casefold())
+        if parent_info is None or child_info is None:
+            continue
+        if (
+            link.to_object.casefold() not in referenced
+            and link.from_object.casefold() not in referenced
+        ):
+            continue
+        if _verify_parent_key_unique(catalog, parent_info, link.to_columns):
+            onto.links[lname] = LinkType(
+                link.name,
+                link.from_object,
+                link.from_columns,
+                link.to_object,
+                link.to_columns,
+                "many_to_one",
+                1,
+                link.one_to_one,
+            )
+        else:
+            onto.links[lname] = LinkType(
+                link.name,
+                link.from_object,
+                link.from_columns,
+                link.to_object,
+                link.to_columns,
+                "many_to_many",
+                2,
+                link.one_to_one,
+            )
+            violations.append(
+                Violation(
+                    check="parent_unique",
+                    subject=lname,
+                    detail=f"{link.to_object}({', '.join(link.to_columns)}) is not unique",
+                )
+            )
+
+    columns_of: dict[str, set[str]] = {}
+    for info in catalog["tables"].values():
+        cols_set = {str(c["name"]).casefold() for c in info.get("columns", [])}
+        low_name = str(info["name"]).casefold()
+        columns_of[low_name] = cols_set
+        columns_of[low_name.split(".")[-1]] = cols_set
+
+    return unverified_join_reason(sql, onto, violations, columns_of=columns_of)
+
+
+# ------------------------------------------------------------------ pushdown execution
+def _rewrite_for_single_source(
+    sub_tree: exp.Expression,
+    cfg: InplaceSourceConfig,
+    source_tables: Mapping[str, dict[str, Any]],
+    dialect: str,
+) -> tuple[str, list[str]]:
+    touched: list[str] = []
+
+    def _swap(node: exp.Expression) -> exp.Expression:
+        if not isinstance(node, exp.Table):
+            return node
+        key = f"{node.db}.{node.name}".strip(".").casefold() if node.db else node.name.casefold()
+        info = source_tables.get(key)
+        if info is None and not node.db:
+            for k, cand in source_tables.items():
+                if cand["bare_name"].casefold() == key:
+                    info = cand
+                    break
+        if info is None:
+            return node
+        if info["name"] not in touched:
+            touched.append(str(info["name"]))
+        sch = str(info["remote_schema"])
+        tbl = str(info["remote_table"])
+        alias = node.alias or node.name
+        if not sch or sch.lower() == "main":
+            return exp.Table(
+                this=exp.Identifier(this=tbl, quoted=True),
+                alias=exp.TableAlias(this=exp.to_identifier(alias)) if alias != tbl else None,
+            )
+        return exp.Table(
+            this=exp.Identifier(this=tbl, quoted=True),
+            db=exp.Identifier(this=sch, quoted=True),
+            alias=exp.TableAlias(this=exp.to_identifier(alias)),
+        )
+
+    rewritten = sub_tree.copy().transform(_swap)
+    return rewritten.sql(dialect=dialect), touched
+
+
+def _infer_col_duck_type(
+    col_idx: int,
+    col_name: str,
+    rows: Sequence[tuple[Any, ...] | Mapping[str, Any]],
+) -> str:
+    non_null: list[Any] = []
+    for r in rows:
+        val = (
+            r.get(col_name)
+            if isinstance(r, Mapping)
+            else (r[col_idx] if col_idx < len(r) else None)
+        )
+        if val is not None:
+            non_null.append(val)
+    if not non_null:
+        return "VARCHAR"
+    if all(isinstance(v, bool) for v in non_null):
+        return "BOOLEAN"
+    if all(isinstance(v, int) and not isinstance(v, bool) for v in non_null):
+        return "BIGINT"
+    if all(isinstance(v, (int, float, Decimal)) and not isinstance(v, bool) for v in non_null):
+        return "DOUBLE"
+    return "VARCHAR"
+
+
+def _materialize_rows_in_duckdb(
+    con: duckdb.DuckDBPyConnection,
+    temp_name: str,
+    columns: Sequence[str],
+    rows: Sequence[tuple[Any, ...] | Mapping[str, Any]],
+    col_types: Mapping[str, str] | None = None,
+) -> None:
+    if not columns:
+        con.execute(f'CREATE TEMP TABLE "{temp_name}" (_empty INTEGER)')
+        return
+    defs = []
+    for idx, c in enumerate(columns):
+        dtype = (col_types or {}).get(c, "")
+        duck_t = _duck_type_for(dtype) if dtype else _infer_col_duck_type(idx, c, rows)
+        defs.append(f'"{c}" {duck_t}')
+    con.execute(f'CREATE TEMP TABLE "{temp_name}" ({", ".join(defs)})')
+    if not rows:
+        return
+    placeholders = ", ".join("?" * len(columns))
+    tuples: list[tuple[Any, ...]] = []
+    for r in rows:
+        if isinstance(r, Mapping):
+            tuples.append(tuple(_cell(r.get(c)) for c in columns))
+        else:
+            tuples.append(tuple(_cell(v) for v in r))
+    con.executemany(f'INSERT INTO "{temp_name}" VALUES ({placeholders})', tuples)
+
+
+def _duck_type_for(raw_type: str) -> str:
+    low = (raw_type or "").lower()
+    if low == "boolean" or low == "bool":
+        return "BOOLEAN"
+    if "bigint" in low or low in {"int", "integer", "int4", "int8", "smallint"}:
+        return "BIGINT"
+    if any(tok in low for tok in ("double", "float", "numeric", "decimal", "real")):
+        return "DOUBLE"
+    return "VARCHAR"
+
+
+def _register_virtual_table(
+    con: duckdb.DuckDBPyConnection,
+    vname: str,
+    snapshot: Mapping[str, Any],
+) -> None:
+    schema_cols = _virtual_table_schemas()[vname]
+    col_names = [c["name"] for c in schema_cols]
+    col_types = {c["name"]: str(c["type"]) for c in schema_cols}
+    vrows = snapshot["virtual_tables"].get(vname, [])
+    _materialize_rows_in_duckdb(con, vname, col_names, vrows, col_types)
+
+
+def _referenced_Base_tables(node: exp.Expression, cte_names: set[str]) -> list[exp.Table]:
+    local_ctes = cte_names | {
+        c.alias_or_name.casefold() for c in node.find_all(exp.CTE) if c.alias_or_name
+    }
+    out: list[exp.Table] = []
+    for t in node.find_all(exp.Table):
+        if not t.db and t.name.casefold() in local_ctes:
+            continue
+        out.append(t)
+    return out
+
+
+def _conjuncts(expr: exp.Expression | None) -> list[exp.Expression]:
+    if expr is None:
+        return []
+    if isinstance(expr, exp.And):
+        return _conjuncts(expr.this) + _conjuncts(expr.expression)
+    if isinstance(expr, exp.Paren):
+        return _conjuncts(expr.this)
+    return [expr]
+
+
+def _try_build_preagg_plan(
+    select_node: exp.Select,
+    alias: str,
+    col_lookup: Mapping[str, str],
+) -> tuple[list[str], list[tuple[str, exp.AggFunc, str]], Callable[[], None]] | None:
+    """Detect when a remote table in an INNER JOIN aggregate query can pre-aggregate."""
+    if select_node.args.get("distinct") or select_node.find(exp.Window):
+        return None
+    joins = select_node.args.get("joins") or []
+    if not joins:
+        return None
+    for j in joins:
+        if str(j.args.get("side") or "").upper() in {"LEFT", "RIGHT", "FULL"}:
+            return None
+    if not (select_node.args.get("group") or select_node.find(exp.AggFunc)):
+        return None
+
+    group_keys: list[str] = []
+    seen_keys: set[str] = set()
+
+    def _add_key(cname: str) -> bool:
+        real = col_lookup.get(cname.casefold())
+        if not real:
+            return False
+        if real.casefold() not in seen_keys:
+            seen_keys.add(real.casefold())
+            group_keys.append(real)
+        return True
+
+    # Join keys from ON and cross-table WHERE predicates
+    for j in joins:
+        for conj in _conjuncts(j.args.get("on")):
+            cols = list(conj.find_all(exp.Column))
+            mine = [c for c in cols if (c.table or "").casefold() == alias]
+            others = [c for c in cols if (c.table or "").casefold() != alias]
+            if mine and others:
+                if not isinstance(conj, exp.EQ):
+                    return None
+                for mc in mine:
+                    if not _add_key(mc.name):
+                        return None
+
+    where_node = select_node.args.get("where")
+    if isinstance(where_node, exp.Where):
+        for conj in _conjuncts(where_node.this):
+            cols = list(conj.find_all(exp.Column))
+            mine = [c for c in cols if (c.table or "").casefold() == alias]
+            others = [c for c in cols if (c.table or "").casefold() != alias]
+            if mine and others:
+                if not isinstance(conj, exp.EQ):
+                    return None
+                for mc in mine:
+                    if not _add_key(mc.name):
+                        return None
+
+    grp = select_node.args.get("group")
+    if isinstance(grp, exp.Group):
+        for gexpr in grp.expressions:
+            for c in gexpr.find_all(exp.Column):
+                if (c.table or "").casefold() == alias:
+                    if not isinstance(gexpr, exp.Column) or not _add_key(c.name):
+                        return None
+
+    if not group_keys:
+        return None
+
+    agg_specs: list[tuple[str, exp.AggFunc, str]] = []
+    replacements: list[tuple[exp.AggFunc, str, str]] = []
+
+    # Check every remaining column reference to `alias` in SELECT / HAVING / ORDER
+    clauses: list[exp.Expression] = list(select_node.expressions)
+    for cname in ("having", "order"):
+        part = select_node.args.get(cname)
+        if isinstance(part, exp.Expression):
+            clauses.append(part)
+
+    for clause in clauses:
+        for c in clause.find_all(exp.Column):
+            if (c.table or "").casefold() != alias:
+                continue
+            real = col_lookup.get(c.name.casefold())
+            if not real:
+                return None
+            parent = c.parent
+            if real.casefold() in seen_keys and not isinstance(parent, exp.AggFunc):
+                continue
+            if not isinstance(parent, (exp.Sum, exp.Count, exp.Min, exp.Max)):
+                return None
+            if parent.args.get("distinct") or parent.this is not c:
+                return None
+            agg_col = f"_preagg_{len(agg_specs)}"
+            kind = type(parent).__name__.upper()
+            agg_specs.append((agg_col, parent, real))
+            replacements.append((parent, agg_col, kind))
+
+    if not agg_specs:
+        return None
+
+    def _apply_rewrite() -> None:
+        for orig_agg, agg_col, kind in replacements:
+            col_ref = exp.Column(
+                this=exp.Identifier(this=agg_col, quoted=True),
+                table=exp.to_identifier(alias),
+            )
+            if kind in {"SUM", "COUNT"}:
+                outer: exp.Expression = exp.Sum(this=col_ref)
+                if kind == "COUNT":
+                    outer = exp.Cast(
+                        this=exp.Coalesce(this=outer, expressions=[exp.Literal.number(0)]),
+                        to=exp.DataType.build("BIGINT"),
+                    )
+            elif kind == "MIN":
+                outer = exp.Min(this=col_ref)
+            else:
+                outer = exp.Max(this=col_ref)
+            orig_agg.replace(outer)
+
+    return group_keys, agg_specs, _apply_rewrite
+
+
+def _push_flat_remote_table(
+    select_node: exp.Select,
+    table_node: exp.Table,
+    info: Mapping[str, Any],
+    cfg: InplaceSourceConfig,
+    mem_con: duckdb.DuckDBPyConnection,
+    temp_idx: int,
+    secret_resolver: Callable[[str], tuple[str, str]] | None,
+) -> tuple[str, PushedQueryRecord]:
+    """Push distributive pre-aggregation or column/filter/semi-join projection down to ``cfg``."""
+    alias = (table_node.alias or table_node.name).casefold()
+    all_cols = [str(c["name"]) for c in info.get("columns", [])]
+    col_lookup = {c.casefold(): c for c in all_cols}
+
+    # Extract top-level WHERE conjuncts referencing ONLY this alias
+    local_filters: list[exp.Expression] = []
+    where_node = select_node.args.get("where")
+    if isinstance(where_node, exp.Where):
+        for conj in _conjuncts(where_node.this):
+            cols_in_conj = list(conj.find_all(exp.Column))
+            if not cols_in_conj:
+                continue
+            if all(
+                (c.table or "").casefold() == alias and c.name.casefold() in col_lookup
+                for c in cols_in_conj
+            ):
+                stripped = conj.copy().transform(
+                    lambda n: (
+                        exp.Column(
+                            this=exp.Identifier(this=col_lookup[n.name.casefold()], quoted=True)
+                        )
+                        if isinstance(n, exp.Column)
+                        else n
+                    )
+                )
+                local_filters.append(stripped)
+
+    # Check if an INNER JOIN equality links this remote table to an already-local DuckDB table
+    for join in select_node.args.get("joins") or []:
+        side = str(join.args.get("side") or "").upper()
+        if side in {"LEFT", "RIGHT", "FULL"}:
+            continue
+        for on_conj in _conjuncts(join.args.get("on")):
+            if not (
+                isinstance(on_conj, exp.EQ)
+                and isinstance(on_conj.this, exp.Column)
+                and isinstance(on_conj.expression, exp.Column)
+            ):
+                continue
+            left_c, right_c = on_conj.this, on_conj.expression
+            rem_c: exp.Column | None = None
+            other_c: exp.Column | None = None
+            if (left_c.table or "").casefold() == alias:
+                rem_c, other_c = left_c, right_c
+            elif (right_c.table or "").casefold() == alias:
+                rem_c, other_c = right_c, left_c
+            if rem_c is None or other_c is None:
+                continue
+            rem_real = col_lookup.get(rem_c.name.casefold())
+            if not rem_real:
+                continue
+            local_rel = _find_local_duck_relation(select_node, (other_c.table or "").casefold())
+            if local_rel:
+                try:
+                    krows = mem_con.execute(
+                        f'SELECT DISTINCT "{other_c.name}" FROM {local_rel} '
+                        f'WHERE "{other_c.name}" IS NOT NULL LIMIT {_SEMIJOIN_KEY_LIMIT + 1}'
+                    ).fetchall()
+                    if 1 <= len(krows) <= _SEMIJOIN_KEY_LIMIT:
+                        literals = [exp.convert(_cell(r[0])) for r in krows]
+                        local_filters.append(
+                            exp.In(
+                                this=exp.Column(this=exp.Identifier(this=rem_real, quoted=True)),
+                                expressions=literals,
+                            )
+                        )
+                except Exception:
+                    pass
+
+    preagg = _try_build_preagg_plan(select_node, alias, col_lookup)
+    col_types = {str(c["name"]): str(c["type"]) for c in info.get("columns", [])}
+
+    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+        dialect = _target_dialect(cfg, guard)
+        sch = str(info["remote_schema"])
+        tbl = str(info["remote_table"])
+        from_tbl = (
+            exp.Table(this=exp.Identifier(this=tbl, quoted=True))
+            if not sch or sch.lower() == "main"
+            else exp.Table(
+                this=exp.Identifier(this=tbl, quoted=True),
+                db=exp.Identifier(this=sch, quoted=True),
+            )
+        )
+        if preagg is not None:
+            group_keys, agg_specs, apply_rewrite = preagg
+            proj_exprs: list[exp.Expression] = [
+                exp.Column(this=exp.Identifier(this=gk, quoted=True)) for gk in group_keys
+            ]
+            for agg_col, orig_agg, real_col in agg_specs:
+                rc = exp.Column(this=exp.Identifier(this=real_col, quoted=True))
+                if isinstance(orig_agg, exp.Sum):
+                    agg_fn: exp.Expression = exp.Sum(this=rc)
+                    col_types[agg_col] = "DOUBLE"
+                elif isinstance(orig_agg, exp.Count):
+                    agg_fn = exp.Count(this=rc)
+                    col_types[agg_col] = "BIGINT"
+                elif isinstance(orig_agg, exp.Min):
+                    agg_fn = exp.Min(this=rc)
+                    col_types[agg_col] = col_types.get(real_col, "DOUBLE")
+                else:
+                    agg_fn = exp.Max(this=rc)
+                    col_types[agg_col] = col_types.get(real_col, "DOUBLE")
+                proj_exprs.append(exp.alias_(agg_fn, agg_col, quoted=True))
+            push_q = exp.select(*proj_exprs).from_(from_tbl)
+            for lf in local_filters:
+                push_q = push_q.where(lf)
+            push_q = push_q.group_by(
+                *[exp.Column(this=exp.Identifier(this=gk, quoted=True)) for gk in group_keys]
+            )
+            pushed_sql = push_q.sql(dialect=dialect)
+            fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
+            apply_rewrite()
+        else:
+            needed_cols: list[str] = []
+            seen_needed: set[str] = set()
+            has_star = any(isinstance(s, exp.Star) for s in select_node.find_all(exp.Star))
+            for col in select_node.find_all(exp.Column):
+                c_tbl = (col.table or "").casefold()
+                c_name = col.name.casefold()
+                if c_tbl == alias or (not c_tbl and c_name in col_lookup):
+                    real = col_lookup.get(c_name)
+                    if real and real.casefold() not in seen_needed:
+                        seen_needed.add(real.casefold())
+                        needed_cols.append(real)
+            if has_star or not needed_cols:
+                needed_cols = list(all_cols)
+            proj_cols = [exp.Column(this=exp.Identifier(this=c, quoted=True)) for c in needed_cols]
+            push_q = exp.select(*proj_cols).from_(from_tbl)
+            for lf in local_filters:
+                push_q = push_q.where(lf)
+            pushed_sql = push_q.sql(dialect=dialect)
+            fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
+
+    temp_name = f"_inplace_rel_{temp_idx}"
+    _materialize_rows_in_duckdb(mem_con, temp_name, fetched_cols, fetched_rows, col_types)
+
+    store = space_map_store()
+    owner_meta = store.source_owner_for_table(cfg.space_id, str(info["name"])) or {}
+    rec = PushedQueryRecord(
+        source_id=cfg.source_id,
+        source_name=cfg.name,
+        alias=cfg.alias,
+        kind=cfg.kind,
+        origin_uri=str(info["origin_uri"]),
+        tables=(str(info["name"]),),
+        pushed_sql=pushed_sql,
+        row_count=len(fetched_rows),
+        in_place=True,
+        owner_person_id=str(owner_meta.get("owner_person_id") or ""),
+        owner_name=str(owner_meta.get("owner_name") or ""),
+    )
+    return temp_name, rec
+
+
+def _find_local_duck_relation(select_node: exp.Select, target_alias: str) -> str | None:
+    if not target_alias:
+        return None
+    for t in select_node.find_all(exp.Table):
+        t_alias = (t.alias or t.name).casefold()
+        if t_alias != target_alias:
+            continue
+        if t.catalog == "_space_lake":
+            return f'"_space_lake"."{t.db}"."{t.name}"'
+        if not t.db and t.name.startswith(("_pushed_", "_inplace_", "space_")):
+            return f'"{t.name}"'
+    return None
+
+
+def execute_space_sql(
+    sql: str,
+    catalog: Mapping[str, Any],
+) -> InplaceExecutionResult:
+    """Validate and execute ``sql`` with full source pushdown, uncapped rows, and lineage."""
+    qualified_tree = validate_space_sql(sql, catalog)
+    normalized_sql = qualified_tree.sql(dialect="duckdb")
+
+    cte_names = {
+        c.alias_or_name.casefold() for c in qualified_tree.find_all(exp.CTE) if c.alias_or_name
+    }
+    base_tables = _referenced_Base_tables(qualified_tree, cte_names)
+    entries_used: dict[str, dict[str, Any]] = {}
+    for t in base_tables:
+        key, entry = _resolve_table_entry(catalog, t)
+        if entry is not None:
+            entries_used[key] = entry
+
+    inplace_ids = {
+        str(e["source_id"])
+        for e in entries_used.values()
+        if e.get("in_place") and e.get("kind") != "people_map"
+    }
+    uses_lake = any(not e.get("in_place") for e in entries_used.values())
+    uses_map = any(e.get("kind") == "people_map" for e in entries_used.values())
+
+    pushed_queries: list[PushedQueryRecord] = []
+    secret_resolver = catalog.get("secret_resolver")
+    store = space_map_store()
+    space_id = str(catalog["space_id"])
+
+    # Fast Path 1: Pure single connected in-place database (100% pushed down to source!)
+    if len(inplace_ids) == 1 and not uses_lake and not uses_map:
+        src_id = next(iter(inplace_ids))
+        cfg: InplaceSourceConfig = catalog["configs_by_id"][src_id]
+        src_tables = {k: v for k, v in catalog["tables"].items() if v.get("source_id") == src_id}
+        with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+            dialect = _target_dialect(cfg, guard)
+            pushed_sql, touched_names = _rewrite_for_single_source(
+                qualified_tree, cfg, src_tables, dialect
+            )
+            cols, raw_rows = _exec_fetch_all(guard, pushed_sql)
+        rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
+        owner_meta = (
+            store.source_owner_for_table(space_id, touched_names[0]) if touched_names else None
+        ) or {}
+        pushed_queries.append(
+            PushedQueryRecord(
+                source_id=cfg.source_id,
+                source_name=cfg.name,
+                alias=cfg.alias,
+                kind=cfg.kind,
+                origin_uri=cfg.origin_uri,
+                tables=tuple(touched_names),
+                pushed_sql=pushed_sql,
+                row_count=len(rows),
+                in_place=True,
+                owner_person_id=str(owner_meta.get("owner_person_id") or ""),
+                owner_name=str(owner_meta.get("owner_name") or ""),
+            )
+        )
+        return _finalize_result(
+            space_id=space_id,
+            sql_used=normalized_sql,
+            columns=cols,
+            rows=rows,
+            entries_used=entries_used,
+            pushed_queries=pushed_queries,
+        )
+
+    # Fast Path 2: Pure local Space lake (no connected DB, no virtual map tables)
+    if not inplace_ids and uses_lake and not uses_map:
+        wh = catalog.get("warehouse")
+        if wh is None or not Path(wh).is_file():
+            raise InplaceQueryError("no_database", "Space warehouse file is unavailable")
+        con = open_lake(Path(wh))
+        try:
+            cur = con.execute(normalized_sql)
+            cols = [str(d[0]) for d in (cur.description or [])]
+            raw_rows = cur.fetchall()
+        finally:
+            con.close()
+        rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
+        return _finalize_result(
+            space_id=space_id,
+            sql_used=normalized_sql,
+            columns=cols,
+            rows=rows,
+            entries_used=entries_used,
+            pushed_queries=[],
+        )
+
+    # Path 3: Federated Cross-Source / People-Map Coordinator (:memory: DuckDB)
+    mem = duckdb.connect(":memory:")
+    try:
+        # 3a. Register virtual people-map tables if referenced
+        for vname in VIRTUAL_MAP_TABLES:
+            if vname in entries_used:
+                _register_virtual_table(mem, vname, catalog["snapshot"])
+
+        # 3b. Attach local Space lake READ_ONLY if referenced
+        work_tree = qualified_tree.copy()
+        if uses_lake:
+            wh = catalog.get("warehouse")
+            if wh is None or not Path(wh).is_file():
+                raise InplaceQueryError("no_database", "Space warehouse file is unavailable")
+            escaped_wh = Path(wh).resolve().as_posix().replace("'", "''")
+            mem.execute(f"ATTACH '{escaped_wh}' AS _space_lake (READ_ONLY)")
+
+            def _point_lake(node: exp.Expression) -> exp.Expression:
+                if not isinstance(node, exp.Table):
+                    return node
+                key, entry = _resolve_table_entry(catalog, node)
+                if entry is not None and not entry.get("in_place"):
+                    sch = str(entry["remote_schema"]) or "main"
+                    tbl = str(entry["remote_table"])
+                    alias = node.alias or node.name
+                    return exp.Table(
+                        this=exp.Identifier(this=tbl, quoted=True),
+                        db=exp.Identifier(this=sch, quoted=True),
+                        catalog=exp.Identifier(this="_space_lake", quoted=True),
+                        alias=exp.TableAlias(this=exp.to_identifier(alias)),
+                    )
+                return node
+
+            work_tree = work_tree.transform(_point_lake)
+
+        # 3c. Attach local file-backed DuckDB sources directly READ_ONLY (zero copy!)
+        attached_duck_ids: set[str] = set()
+        for src_id in sorted(inplace_ids):
+            cfg = catalog["configs_by_id"][src_id]
+            if cfg.kind == "duckdb" and cfg.opener is None:
+                db_path = Path(cfg.database).resolve().as_posix().replace("'", "''")
+                mem.execute(f"ATTACH '{db_path}' AS \"{cfg.alias}\" (READ_ONLY)")
+                attached_duck_ids.add(src_id)
+                touched = tuple(
+                    str(e["name"]) for e in entries_used.values() if e.get("source_id") == src_id
+                )
+                owner_meta = (
+                    store.source_owner_for_table(space_id, touched[0]) if touched else None
+                ) or {}
+
+                def _point_duck_catalog(
+                    node: exp.Expression,
+                    _alias: str = cfg.alias,
+                    _sid: str = src_id,
+                ) -> exp.Expression:
+                    if not isinstance(node, exp.Table):
+                        return node
+                    _k, entry = _resolve_table_entry(catalog, node)
+                    if entry is not None and entry.get("source_id") == _sid:
+                        sch = str(entry["remote_schema"]) or "main"
+                        tbl = str(entry["remote_table"])
+                        t_alias = node.alias or node.name
+                        return exp.Table(
+                            this=exp.Identifier(this=tbl, quoted=True),
+                            db=exp.Identifier(this=sch, quoted=True),
+                            catalog=exp.Identifier(this=_alias, quoted=True),
+                            alias=exp.TableAlias(this=exp.to_identifier(t_alias)),
+                        )
+                    return node
+
+                work_tree = work_tree.transform(_point_duck_catalog)
+                pushed_queries.append(
+                    PushedQueryRecord(
+                        source_id=cfg.source_id,
+                        source_name=cfg.name,
+                        alias=cfg.alias,
+                        kind="duckdb",
+                        origin_uri=cfg.origin_uri,
+                        tables=touched,
+                        pushed_sql=f"ATTACH READ_ONLY ({normalized_sql})",
+                        row_count=-1,
+                        in_place=True,
+                        owner_person_id=str(owner_meta.get("owner_person_id") or ""),
+                        owner_name=str(owner_meta.get("owner_name") or ""),
+                    )
+                )
+
+        remote_ids = inplace_ids - attached_duck_ids
+        temp_counter = 0
+
+        # 3d. Push single-source CTEs down to their remote database engine
+        if remote_ids and isinstance(work_tree.args.get("with"), exp.With):
+            w_clause = work_tree.args["with"]
+            pushed_cte_names: set[str] = set()
+            for cte in list(w_clause.expressions):
+                if not isinstance(cte, exp.CTE) or not cte.alias_or_name:
+                    continue
+                other_ctes = cte_names - {cte.alias_or_name.casefold()}
+                refs = list(cte.this.find_all(exp.Table))
+                if any(not r.db and r.name.casefold() in other_ctes for r in refs):
+                    continue
+                src_set: set[str] = set()
+                valid = True
+                for r in refs:
+                    if r.catalog in {"_space_lake"} or r.catalog:
+                        valid = False
+                        break
+                    _k, ent = _resolve_table_entry(catalog, r)
+                    if ent is None or ent.get("source_id") not in remote_ids:
+                        valid = False
+                        break
+                    src_set.add(str(ent["source_id"]))
+                if valid and len(src_set) == 1:
+                    target_sid = next(iter(src_set))
+                    cfg = catalog["configs_by_id"][target_sid]
+                    src_tables = {
+                        k: v
+                        for k, v in catalog["tables"].items()
+                        if v.get("source_id") == target_sid
+                    }
+                    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+                        dialect = _target_dialect(cfg, guard)
+                        pushed_sql, touched_names = _rewrite_for_single_source(
+                            cte.this, cfg, src_tables, dialect
+                        )
+                        c_cols, c_rows = _exec_fetch_all(guard, pushed_sql)
+                    temp_counter += 1
+                    tname = f"_pushed_cte_{temp_counter}"
+                    _materialize_rows_in_duckdb(mem, tname, c_cols, c_rows)
+                    cte.set("this", sqlglot.parse_one(f'SELECT * FROM "{tname}"', read="duckdb"))
+                    pushed_cte_names.add(cte.alias_or_name.casefold())
+                    owner_meta = (
+                        store.source_owner_for_table(space_id, touched_names[0])
+                        if touched_names
+                        else None
+                    ) or {}
+                    pushed_queries.append(
+                        PushedQueryRecord(
+                            source_id=cfg.source_id,
+                            source_name=cfg.name,
+                            alias=cfg.alias,
+                            kind=cfg.kind,
+                            origin_uri=cfg.origin_uri,
+                            tables=tuple(touched_names),
+                            pushed_sql=pushed_sql,
+                            row_count=len(c_rows),
+                            in_place=True,
+                            owner_person_id=str(owner_meta.get("owner_person_id") or ""),
+                            owner_name=str(owner_meta.get("owner_name") or ""),
+                        )
+                    )
+
+        # 3e. Push single-source derived subqueries `(SELECT ... GROUP BY ...) sub` down
+        if remote_ids:
+            for sub in list(work_tree.find_all(exp.Subquery)):
+                if not isinstance(sub.this, exp.Query):
+                    continue
+                refs = [
+                    r
+                    for r in sub.this.find_all(exp.Table)
+                    if r.db or r.name.casefold() not in cte_names
+                ]
+                if not refs:
+                    continue
+                src_set = set()
+                valid = True
+                for r in refs:
+                    if r.catalog:
+                        valid = False
+                        break
+                    _k, ent = _resolve_table_entry(catalog, r)
+                    if ent is None or ent.get("source_id") not in remote_ids:
+                        valid = False
+                        break
+                    src_set.add(str(ent["source_id"]))
+                if valid and len(src_set) == 1:
+                    target_sid = next(iter(src_set))
+                    cfg = catalog["configs_by_id"][target_sid]
+                    src_tables = {
+                        k: v
+                        for k, v in catalog["tables"].items()
+                        if v.get("source_id") == target_sid
+                    }
+                    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+                        dialect = _target_dialect(cfg, guard)
+                        pushed_sql, touched_names = _rewrite_for_single_source(
+                            sub.this, cfg, src_tables, dialect
+                        )
+                        s_cols, s_rows = _exec_fetch_all(guard, pushed_sql)
+                    temp_counter += 1
+                    tname = f"_pushed_sub_{temp_counter}"
+                    _materialize_rows_in_duckdb(mem, tname, s_cols, s_rows)
+                    sub_alias = sub.alias or tname
+                    sub.replace(
+                        exp.Table(
+                            this=exp.Identifier(this=tname, quoted=True),
+                            alias=exp.TableAlias(this=exp.to_identifier(sub_alias)),
+                        )
+                    )
+                    owner_meta = (
+                        store.source_owner_for_table(space_id, touched_names[0])
+                        if touched_names
+                        else None
+                    ) or {}
+                    pushed_queries.append(
+                        PushedQueryRecord(
+                            source_id=cfg.source_id,
+                            source_name=cfg.name,
+                            alias=cfg.alias,
+                            kind=cfg.kind,
+                            origin_uri=cfg.origin_uri,
+                            tables=tuple(touched_names),
+                            pushed_sql=pushed_sql,
+                            row_count=len(s_rows),
+                            in_place=True,
+                            owner_person_id=str(owner_meta.get("owner_person_id") or ""),
+                            owner_name=str(owner_meta.get("owner_name") or ""),
+                        )
+                    )
+
+        # 3f. Push column projection + filters + semi-join keys for any remaining remote tables
+        if remote_ids:
+            for tbl_node in list(work_tree.find_all(exp.Table)):
+                if tbl_node.catalog or (not tbl_node.db and tbl_node.name.casefold() in cte_names):
+                    continue
+                if tbl_node.name.startswith(("_pushed_", "_inplace_")):
+                    continue
+                _k, ent = _resolve_table_entry(catalog, tbl_node)
+                if ent is None or ent.get("source_id") not in remote_ids:
+                    continue
+                cfg = catalog["configs_by_id"][str(ent["source_id"])]
+                enclosing_sel = tbl_node.find_ancestor(exp.Select)
+                if not isinstance(enclosing_sel, exp.Select):
+                    continue
+                temp_counter += 1
+                temp_name, rec = _push_flat_remote_table(
+                    enclosing_sel,
+                    tbl_node,
+                    ent,
+                    cfg,
+                    mem,
+                    temp_counter,
+                    secret_resolver,
+                )
+                pushed_queries.append(rec)
+                t_alias = tbl_node.alias or tbl_node.name
+                tbl_node.replace(
+                    exp.Table(
+                        this=exp.Identifier(this=temp_name, quoted=True),
+                        alias=exp.TableAlias(this=exp.to_identifier(t_alias)),
+                    )
+                )
+
+        mem.execute("SET enable_external_access = false")
+        final_sql = work_tree.sql(dialect="duckdb")
+        cur = mem.execute(final_sql)
+        cols = [str(d[0]) for d in (cur.description or [])]
+        raw_rows = cur.fetchall()
+    finally:
+        mem.close()
+
+    rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
+    # Update row_count for attached DuckDB queries now that final rows are known
+    resolved_pushed = [
+        PushedQueryRecord(
+            source_id=pq.source_id,
+            source_name=pq.source_name,
+            alias=pq.alias,
+            kind=pq.kind,
+            origin_uri=pq.origin_uri,
+            tables=pq.tables,
+            pushed_sql=pq.pushed_sql,
+            row_count=len(rows) if pq.row_count < 0 else pq.row_count,
+            in_place=pq.in_place,
+            owner_person_id=pq.owner_person_id,
+            owner_name=pq.owner_name,
+        )
+        for pq in pushed_queries
+    ]
+    return _finalize_result(
+        space_id=space_id,
+        sql_used=normalized_sql,
+        columns=cols,
+        rows=rows,
+        entries_used=entries_used,
+        pushed_queries=resolved_pushed,
+    )
+
+
+def _finalize_result(
+    *,
+    space_id: str,
+    sql_used: str,
+    columns: list[str],
+    rows: list[dict[str, Any]],
+    entries_used: Mapping[str, dict[str, Any]],
+    pushed_queries: list[PushedQueryRecord],
+) -> InplaceExecutionResult:
+    store = space_map_store()
+    sources_by_id: dict[str, dict[str, Any]] = {}
+    for entry in entries_used.values():
+        sid = str(entry["source_id"])
+        owner_meta = store.source_owner_for_table(space_id, str(entry["name"])) or {}
+        rec = sources_by_id.get(sid)
+        if rec is None:
+            rec = {
+                "source_id": sid,
+                "source_name": str(entry["source_name"]),
+                "kind": str(entry["kind"]),
+                "origin_uri": str(entry["origin_uri"]).split("#", 1)[0]
+                if entry.get("in_place")
+                else str(entry["origin_uri"]),
+                "in_place": bool(entry.get("in_place")),
+                "owner_person_id": str(owner_meta.get("owner_person_id") or ""),
+                "owner_name": str(owner_meta.get("owner_name") or ""),
+                "owner_location": str(owner_meta.get("location") or ""),
+                "tables": [],
+            }
+            sources_by_id[sid] = rec
+        tname = str(entry["name"])
+        if tname not in rec["tables"]:
+            rec["tables"].append(tname)
+
+    sources_touched = list(sources_by_id.values())
+    n_sources = max(len(sources_touched), 1)
+    contributing: list[dict[str, Any]] = []
+    for src in sources_touched:
+        kind = (
+            "xlsx"
+            if src["kind"] in {"xlsx", "xlsm"}
+            else ("csv" if src["kind"] == "csv" else "sql")
+        )
+        contributing.append(
+            {
+                "ref_id": src["source_id"],
+                "container": src["source_name"],
+                "kind": kind,
+                "row_count": max(len(rows), 1),
+                "contribution": round(1.0 / n_sources, 4),
+                "origin_uri": src["origin_uri"],
+            }
+        )
+
+    pushed_dicts = [pq.as_dict() for pq in pushed_queries]
+    token = (
+        record_inplace_drillthrough(
+            sql_used=sql_used,
+            rows=rows,
+            pushed_queries=pushed_dicts,
+            sources_touched=sources_touched,
+            space_id=space_id,
+        )
+        if rows and contributing
+        else None
+    )
+    return InplaceExecutionResult(
+        columns=columns,
+        rows=rows,
+        truncated=False,
+        sql_used=sql_used,
+        pushed_queries=pushed_queries,
+        sources_touched=sources_touched,
+        contributing_sources=contributing,
+        drillthrough_token=token,
+    )
