@@ -199,7 +199,9 @@ def test_flag_on_invalid_column_sets_chart_error(mods, monkeypatch: pytest.Monke
         )
     finally:
         cs.reset_chart_transport(token)
-    assert out["chart_error"] == "column 'missing' is not in the result (have: country, day, spend, qty)"
+    assert out["chart_error"] == (
+        "column 'missing' is not in the result (have: country, day, spend, qty)"
+    )
     assert "chart_spec" not in out
     assert out["chart"]["kind"] == "hbar"
     assert out["result_id"] == "aud_1"
