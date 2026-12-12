@@ -17,7 +17,8 @@ A failure is ``figure_not_in_rows`` and gets the one repair turn in
 ``_compose``. After that, or when the check cannot run
 (``figure_check_unavailable``), DMS drops the model text and, if the query
 returned rows, shows those rows with a sentence whose figures come from the
-cells. Invented figures are not served.
+cells. Invented figures are not served. A check exception is logged. The
+ask abstains only when there is nothing row-backed to show.
 """
 
 from __future__ import annotations
@@ -36,6 +37,8 @@ NOT_IN_ROWS = "figure_not_in_rows"
 CHECK_UNAVAILABLE = "figure_check_unavailable"
 CHECK_TOOL = "list_quantities"
 CHECK_PROMPT_FILE = "quantities.md"
+REQUIRED_PROMPTS = (CHECK_PROMPT_FILE, "system.md", "VERSION")
+_TABLE_SENTENCE = "Here are the query results."
 _CHECK_UNAVAILABLE_TEXT = (
     "I could not check the figures in that answer, so I did not give it."
 )
@@ -83,7 +86,7 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     rows = state.rows or []
     backed = row_figures(rows)
     question = str(getattr(state, "question", "") or "")
-    allowed = list(backed) + question_literals(question)
+    allowed = sorted(backed + question_literals(question))
     for figure in figures:
         literal = _literal(figure)
         if not NUMBER_LITERAL.fullmatch(literal) or not figure_supported(figure, allowed):
@@ -96,7 +99,7 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     if stated is None:
         state.failed = CHECK_UNAVAILABLE
         return False, cost
-    asked = question_literals(question)
+    asked = sorted(question_literals(question))
     for value in stated:
         if figure_supported(value, asked):
             continue
@@ -113,6 +116,22 @@ def _drop(state: Any) -> None:
     for src, shown, _tag in _FIELDS:
         setattr(state, src, "")
         setattr(state, shown, "")
+
+
+def missing_prompts() -> list[str]:
+    """Names of required plain-path prompt files that are missing or empty."""
+    from dms_executor.plain_path import prompt_dir
+
+    root = prompt_dir()
+    missing: list[str] = []
+    for name in REQUIRED_PROMPTS:
+        path = root / name
+        try:
+            if not path.read_text(encoding="utf-8").strip():
+                missing.append(name)
+        except OSError:
+            missing.append(name)
+    return missing
 
 
 def refusal_text(reason: str) -> str:
@@ -162,6 +181,7 @@ def figure_supported(value: Decimal, figures: Sequence[Decimal]) -> bool:
     ordered = list(figures) if isinstance(figures, list) else sorted(figures)
     if renders_figure(_literal(value), ordered):
         return True
+    # 0.25 in the rows supports 25 (25%). 1 (a count) does not support 100.
     percents = sorted(item * 100 for item in ordered if Decimal("0") < item < Decimal("1"))
     return bool(percents) and renders_figure(_literal(value), percents)
 
@@ -182,7 +202,11 @@ def numbers_backed(
 
 
 def recover(state: Any) -> bool:
-    """Replace the model text with a row-backed sentence. True if it may be served."""
+    """Replace the model text with a row-backed sentence. True if it may be served.
+
+    Invented figures are dropped. A single numeric cell is stated from that
+    cell. Otherwise the sentence names the result table and states no figure.
+    """
     rows = state.rows or []
     if not rows:
         return False
@@ -206,35 +230,18 @@ def narrative_from_rows(
     rows: Sequence[Mapping[str, Any]],
     masked: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
-    """A sentence whose figures are the row cells. Never truncates rows."""
-    if not rows:
-        return ""
-    shown = masked if masked is not None else rows
-    if len(rows) == 1 and len(rows[0]) == 1:
-        key, value = next(iter(rows[0].items()))
-        cover = shown[0] if shown else rows[0]
-        cell = cover.get(key, value) if isinstance(cover, Mapping) else value
-        if isinstance(cell, str) and cell.startswith("DMSMASK_"):
-            return ""
-        number = _number(value)
-        if number is None:
-            return f"The result is {cell}."
-        return f"The result is {_literal(number)}."
-    figures = row_figures(rows)
-    parts: list[str] = []
-    for row in shown:
-        if not isinstance(row, Mapping):
-            continue
-        bits = [f"{key} {row[key]}" for key in row if row.get(key) is not None]
-        if bits:
-            parts.append(", ".join(bits))
-    body = "; ".join(parts)
-    if not body:
-        return ""
-    if figures:
-        top = ", ".join(_literal(item) for item in figures)
-        return f"Top figures: {top}. {body}."
-    return f"{body}."
+    """A sentence whose figures, if any, are the row cells. Never truncates rows."""
+    if len(rows) != 1 or len(rows[0]) != 1:
+        return _TABLE_SENTENCE
+    key, value = next(iter(rows[0].items()))
+    cover = masked[0] if masked else rows[0]
+    shown = cover.get(key, value) if isinstance(cover, Mapping) else value
+    if isinstance(shown, str) and shown.startswith("DMSMASK_"):
+        return _TABLE_SENTENCE
+    number = _number(value)
+    if number is None:
+        return _TABLE_SENTENCE
+    return f"The result is {_literal(number)}."
 
 
 def check_tool() -> list[dict[str, Any]]:

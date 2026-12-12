@@ -265,6 +265,9 @@ from dms_executor.pipeline_loader import (
     load_pipeline_yaml,
     validate_pipeline_dict,
 )
+from dms_executor.plain_figures import (
+    missing_prompts,  # noqa: F401 - re-exported; wiring health reads it
+)
 from dms_executor.promote import (
     LakeBusy,
     latest_promote_receipt,

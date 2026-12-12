@@ -1612,6 +1612,15 @@ def health_pack_name() -> str:
     return health_pack_fields()["pack"]
 
 
+def health_plain_prompts() -> dict[str, Any]:
+    """Required plain-path prompt files. Missing or empty is not ok (#996)."""
+    try:
+        missing = dms_executor.missing_prompts()
+    except Exception as exc:  # noqa: BLE001 - health must stay up
+        return {"ok": False, "missing": [], "error": type(exc).__name__}
+    return {"ok": not missing, "missing": missing}
+
+
 #: DMS-OV-WAIT-01: the AO compile route always has a total deadline. Unset
 #: or unreadable ``DMS_AO_COMPILE_DEADLINE_S`` is this many seconds, so a
 #: busy OpenVault can never hold the route open past it.

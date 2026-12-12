@@ -151,8 +151,8 @@ def test_a_figure_in_words_that_is_in_no_row_is_not_served(
     assert "seven" not in body["text"].lower()
     assert "7" not in body["text"]
     assert body["rows"] == _ROWS
-    assert "2" in body["text"] and "5" in body["text"]
-    assert "Here are the query results" not in body["text"]
+    assert "Here are the query results." in body["text"]
+    # One answer, one check, one repair, one check of the repair, then the rows.
     assert _offered(script, "return_answer") == 2
     assert _offered(script, "list_quantities") == 2
 
@@ -230,7 +230,10 @@ def test_the_check_call_erroring_shows_the_rows_not_the_model_text(
     assert "five" not in body["text"].lower()
     assert "not in the query result" not in body["text"]
     assert body["rows"] == _ROWS
+    assert "Here are the query results." in body["text"]
     assert "RuntimeError" in caplog.text
+    # Fail closed on the model text: no repair turn is spent on a check that
+    # cannot run. The executed rows are shown instead.
     assert _offered(script, "return_answer") == 1
     assert _offered(script, "list_quantities") == 1
 
