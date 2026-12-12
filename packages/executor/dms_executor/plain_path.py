@@ -4,10 +4,18 @@ On unless the raw value is the digit ``0``. A typed bool is honoured as
 given (True on, False off). Unset is on. Pytest pins 0: the suite has no
 model. The stub 52 pins 0 for the same reason.
 
+``DMS_PLAIN_AGENT`` is the same default: on unless the digit ``0``. On, the
+direct path is a tool-using agent (search_schema, describe_table,
+sample_values, run_sql, answer). The fixed prompt is table names, not
+columns or samples, so a 321-table catalog stays under 5,000 tokens.
+Off, the path stays the compact schema map and list_tables / describe_table /
+run_sql, then a separate return_answer compose. Pytest pins both flags 0.
+
 The model writes the SQL and the answer. This module is the harness:
 
   a schema map of granted tables, column types, foreign keys and 3 column
-  value samples, built once per database and cached
+  value samples, built once per database and cached (agent-on prefix is
+  names only; samples stay a tool)
   that map and the ontology lines sit in a static system prefix with
   ``cache_control``. Raw table rows are not sent. Aggregation stays in SQL.
   tools and replies use the OpenAI wire (OpenVault /v1/chat/completions):
@@ -15,7 +23,8 @@ The model writes the SQL and the answer. This module is the harness:
   role tool messages carrying tool_call_id
   few-shot examples come from the learned SQL cache only
   an exact known question re-runs its saved SQL live (learned_memory)
-  tools list_tables, describe_table, run_sql
+  tools list_tables, describe_table, run_sql (agent off) or search_schema,
+  describe_table, sample_values, run_sql, answer (agent on)
   at most 6 tool turns, and a repeated call stops
   execute only a read-only SELECT on granted tables, with a statement
   timeout and a row limit
@@ -24,7 +33,8 @@ The model writes the SQL and the answer. This module is the harness:
   one retry after a database error or an empty result; the same SQL stops
   ask back when the question needs a table that is not granted, or when
   the tool loop ends with no rows (empty result, no SQL, or the turn cap)
-  one composition call on the masked rows
+  one composition call on the masked rows (agent off, or a remembered SQL
+  replay). Agent on: the model calls answer in the same loop
   the served text and rows stay masked unless unmask_columns names the column
   every number in the answer has to appear in the rows
   the answer declares its figures; DMS renders them and one list_quantities
@@ -49,6 +59,7 @@ from pathlib import Path
 from typing import Any
 
 FLAG = "DMS_PLAIN_PATH"
+AGENT_FLAG = "DMS_PLAIN_AGENT"
 PROMPT_VERSION_FILE = "VERSION"
 ROW_LIMIT = 200
 STATEMENT_TIMEOUT_S = 30.0
@@ -59,9 +70,19 @@ FIRST_CALL_S = 3.0
 MAX_TOOL_TURNS = 6
 SAMPLE_VALUES = 3
 ONTOLOGY_CAP = 24
+SEARCH_CAP = 24
 CELL_WIDTH = 60
 ROLE = "sql"
 PLAIN_BADGE = "AI_SQL_RAN"
+ANSWER_TOOLS = frozenset({"answer", "return_answer"})
+AGENT_TOOLS = (
+    "search_schema",
+    "describe_table",
+    "sample_values",
+    "run_sql",
+    "answer",
+)
+LEGACY_TOOLS = ("list_tables", "describe_table", "run_sql")
 
 _MISSING = object()
 _LOCK = threading.Lock()
@@ -73,13 +94,24 @@ Chat = Callable[..., dict[str, Any]]
 
 def enabled(value: Any = _MISSING, *, env: Mapping[str, Any] | None = None) -> bool:
     """On unless the raw value is the digit ``0``. A bool is used as given."""
+    return _flag_on(FLAG, value, env=env)
+
+
+def agent_enabled(value: Any = _MISSING, *, env: Mapping[str, Any] | None = None) -> bool:
+    """DMS_PLAIN_AGENT. On unless the digit ``0``. A bool is used as given."""
+    return _flag_on(AGENT_FLAG, value, env=env)
+
+
+def _flag_on(
+    name: str, value: Any = _MISSING, *, env: Mapping[str, Any] | None = None
+) -> bool:
     if value is not _MISSING:
         if isinstance(value, bool):
             return value
         raw: Any = value
     else:
         bag = os.environ if env is None else env
-        raw = bag.get(FLAG) if isinstance(bag, Mapping) else None
+        raw = bag.get(name) if isinstance(bag, Mapping) else None
         if isinstance(raw, bool):
             return raw
         if raw is None:
@@ -122,6 +154,22 @@ def system_prompt() -> str:
     if not text:
         raise FileNotFoundError("plain system prompt is empty")
     return text
+
+
+def agent_system_prompt() -> str:
+    path = prompt_dir() / "agent.md"
+    text = path.read_text(encoding="utf-8").strip()
+    if not text:
+        raise FileNotFoundError("plain agent prompt is empty")
+    return text
+
+
+def fixed_prompt_tokens(mapped: Mapping[str, Any]) -> int:
+    """System prefix plus tool schemas. Question and tool results are not in it."""
+    from dms_executor.schema_context import estimate_tokens
+
+    prefix = str(mapped.get("prefix") or "")
+    return estimate_tokens(prefix) + estimate_tokens(json.dumps(_tool_defs()))
 
 
 def take_plain(
@@ -249,8 +297,13 @@ def run_plain(
             state.failed = ""
             state.sql_failures = 0
             cost = _tool_loop(state, caller)
-        if state.rows:
-            cost += _compose(state, caller)
+        if state.rows and not state.got_answer:
+            if agent_enabled() and not remembered_rows:
+                # The model writes the answer through the answer tool. Do not
+                # compose a reply it did not call for.
+                state.failed = state.failed or "no_sql"
+            else:
+                cost += _compose(state, caller)
         elif state.ungranted:
             state.ask_back = True
         else:
@@ -291,6 +344,7 @@ def schema_map(
         tuple(sorted(grantable)),
         space_id or "",
         _onto_key(ontology_items),
+        agent_enabled(),
     )
     with _LOCK:
         hit = _CACHE.get(key)
@@ -464,6 +518,7 @@ def _build_map(
     masker = Masker()
     token_columns: dict[str, set[str]] = {}
     masker.token_columns = token_columns  # type: ignore[attr-defined]
+    agent = agent_enabled()
     try:
         names = [table for table in db.tables() if _is_granted(table, grantable)]
         ungranted = [table for table in db.tables() if not _is_granted(table, grantable)]
@@ -476,28 +531,31 @@ def _build_map(
             lines = [f"{table}"]
             for name, typ, pk in cols:
                 mark = " primary key" if pk else ""
+                info_cols.append({"name": name, "type": typ, "pk": pk})
+                if agent:
+                    continue
                 values = [_mask_cell(masker, table, name, raw) for raw in db.samples(table, name)]
                 shown = ", ".join(_cell(value) for value in values) or "-"
                 lines.append(f"  {name} {typ}{mark} samples: {shown}")
-                info_cols.append({"name": name, "type": typ, "pk": pk})
-            for col, ref, ref_col in fks:
-                lines.append(f"  fk {col} -> {ref}({ref_col})")
-            blocks.append("\n".join(lines))
+            if not agent:
+                for col, ref, ref_col in fks:
+                    lines.append(f"  fk {col} -> {ref}({ref_col})")
+                blocks.append("\n".join(lines))
             tables[table.lower()] = {
                 "name": table,
                 "columns": info_cols,
                 "fks": [{"column": c, "ref": r, "ref_column": rc} for c, r, rc in fks],
             }
     finally:
-        if db.dialect == "sqlite":
-            db.close()
+        db.close()
     onto = _ontology_text(space_id, list(tables), ontology_items)
     version = prompt_version()
+    schema_body = "\n".join(sorted(names)) if agent else "\n\n".join(blocks)
     prefix = "\n\n".join(
         [
-            system_prompt(),
+            agent_system_prompt() if agent else system_prompt(),
             f"prompt_version: {version}",
-            "<schema>\n" + _xml("\n\n".join(blocks)) + "\n</schema>",
+            "<schema>\n" + _xml(schema_body) + "\n</schema>",
             "<ontology>\n" + _xml(onto) + "\n</ontology>",
             "<ungranted_tables>\n" + _xml("\n".join(ungranted)) + "\n</ungranted_tables>",
         ]
@@ -601,6 +659,8 @@ class _Loop:
         self.tool_turns = 0
         self.executes = 0
         self.sql_failures = 0
+        self.answer_failures = 0
+        self.got_answer = False
         self.seen_calls: set[str] = set()
         self.seen_sql: set[str] = set()
 
@@ -608,18 +668,20 @@ class _Loop:
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
     tools = _tool_defs()
+    agent = agent_enabled()
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(state.messages, tools=tools, timeout=STATEMENT_TIMEOUT_S)
         cost += _cost(reply)
         _note_model(state, reply)
         calls = _tool_calls(reply)
-        explore = [call for call in calls if call["name"] != "return_answer"]
+        skip = set() if agent else ANSWER_TOOLS
+        explore = [call for call in calls if call["name"] not in skip]
         if not explore:
             break
         state.tool_turns += 1
         state.messages.append(_assistant_message(reply, explore))
         stop = False
-        answered = 0
+        handled = 0
         for call in explore:
             key = call["name"] + "\n" + json.dumps(call["args"], sort_keys=True, default=str)
             if key in state.seen_calls:
@@ -628,34 +690,49 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
                 stop = True
                 break
             state.seen_calls.add(key)
-            payload, is_error, done = _dispatch(state, call)
+            payload, is_error, done, extra = _dispatch(state, call, chat)
+            cost += extra
             state.messages.append(_tool_result(call, payload, is_error))
-            answered += 1
+            handled += 1
             if done:
                 stop = True
                 break
         # Every tool_call id needs a tool message, or the next request is invalid.
-        for call in explore[answered:]:
+        for call in explore[handled:]:
             skipped = json.dumps({"error": "skipped"})
             state.messages.append(_tool_result(call, skipped, True))
-        if stop or state.rows is not None:
+        if stop:
+            break
+        if state.rows is not None and not agent:
             break
     else:
         state.failed = state.failed or "tool_cap"
     return cost
 
 
-def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
+def _dispatch(
+    state: _Loop, call: dict[str, Any], chat: Chat | None = None
+) -> tuple[str, bool, bool, float]:
     name = call["name"]
     args = call["args"]
     if name == "list_tables":
         names = [info["name"] for info in state.mapped["tables"].values()]
-        return json.dumps(sorted(names)), False, False
+        return json.dumps(sorted(names)), False, False, 0.0
+    if name == "search_schema":
+        return _search_schema(state, str(args.get("query") or ""))
     if name == "describe_table":
-        return _describe(state, str(args.get("table") or ""))
+        payload, err, done = _describe(state, str(args.get("table") or ""))
+        return payload, err, done, 0.0
+    if name == "sample_values":
+        return _sample_values(
+            state, str(args.get("table") or ""), str(args.get("column") or "")
+        )
     if name == "run_sql":
-        return _run_sql(state, str(args.get("sql") or ""))
-    return json.dumps({"error": "unknown_tool", "name": name}), True, False
+        payload, err, done = _run_sql(state, str(args.get("sql") or ""))
+        return payload, err, done, 0.0
+    if name in ANSWER_TOOLS:
+        return _take_answer(state, call, chat)
+    return json.dumps({"error": "unknown_tool", "name": name}), True, False, 0.0
 
 
 def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
@@ -673,6 +750,157 @@ def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
         False,
         False,
     )
+
+
+def _search_schema(state: _Loop, query: str) -> tuple[str, bool, bool, float]:
+    """Rank granted tables by name overlap. Not a lane or intent rule."""
+    tokens = [tok for tok in re.findall(r"[a-z0-9]+", query.lower().replace("_", " ")) if tok]
+    if not tokens:
+        names = sorted(str(info["name"]) for info in state.mapped["tables"].values())
+        return (
+            json.dumps({"tables": names, "columns_omitted": True}),
+            False,
+            False,
+            0.0,
+        )
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    for info in state.mapped["tables"].values():
+        name = str(info["name"])
+        cols = info.get("columns") if isinstance(info.get("columns"), list) else []
+        col_names = [
+            str(col.get("name") or "")
+            for col in cols
+            if isinstance(col, Mapping) and str(col.get("name") or "").strip()
+        ]
+        blob = (name + " " + " ".join(col_names)).lower().replace("_", " ")
+        score = 0
+        for tok in tokens:
+            if tok in blob:
+                score += 1
+            if tok in name.lower():
+                score += 2
+        if not score:
+            continue
+        scored.append(
+            (
+                score,
+                name.lower(),
+                {
+                    "table": name,
+                    "columns": col_names,
+                    "foreign_keys": info.get("fks") or [],
+                },
+            )
+        )
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    hits = [item[2] for item in scored[:SEARCH_CAP]]
+    payload = {"matches": hits, "truncated": len(scored) > SEARCH_CAP}
+    if not hits:
+        payload["hint"] = "no table or column name matched; try another word or list tables"
+    return json.dumps(payload), False, False, 0.0
+
+
+def _sample_values(
+    state: _Loop, table: str, column: str
+) -> tuple[str, bool, bool, float]:
+    info = _table_info(state, table)
+    if info is None:
+        missing = _known_ungranted(state, table)
+        if missing:
+            _note_ungranted(state, missing)
+            return json.dumps({"error": "ungranted", "table": missing}), True, False, 0.0
+        return json.dumps({"error": "not_granted", "table": table}), True, False, 0.0
+    col = column.strip()
+    known = [
+        str(item.get("name") or "")
+        for item in info["columns"]
+        if isinstance(item, Mapping) and str(item.get("name") or "").strip()
+    ]
+    match = next((name for name in known if name.lower() == col.lower()), "")
+    if not match:
+        return (
+            json.dumps(
+                {
+                    "error": "unknown_column",
+                    "table": info["name"],
+                    "column": col,
+                    "columns": known,
+                }
+            ),
+            True,
+            False,
+            0.0,
+        )
+    from dms_executor.ai_floor_direct import Db
+
+    db = Db(state.mapped["path"], state.mapped["dialect"])
+    try:
+        raw_vals = db.samples(info["name"], match, SAMPLE_VALUES)
+    finally:
+        db.close()
+    values = [_mask_cell(state.mapped["masker"], info["name"], match, raw) for raw in raw_vals]
+    return (
+        json.dumps(
+            {
+                "table": info["name"],
+                "column": match,
+                "values": [_cell(value) for value in values],
+            },
+            default=str,
+        ),
+        False,
+        False,
+        0.0,
+    )
+
+
+def _take_answer(
+    state: _Loop, call: dict[str, Any], chat: Chat | None
+) -> tuple[str, bool, bool, float]:
+    if not state.rows:
+        return (
+            json.dumps(
+                {
+                    "error": "no_rows",
+                    "hint": "Call run_sql and wait for rows before answer.",
+                }
+            ),
+            True,
+            False,
+            0.0,
+        )
+    if chat is None:
+        return json.dumps({"error": "no_model"}), True, True, 0.0
+    from dms_executor.plain_figures import CHECK_UNAVAILABLE, settle
+
+    reply = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": call["id"],
+                            "type": "function",
+                            "function": {
+                                "name": call["name"],
+                                "arguments": json.dumps(call["args"], default=str),
+                            },
+                        }
+                    ],
+                }
+            }
+        ]
+    }
+    ok, spent = settle(state, reply, chat)
+    if ok:
+        state.got_answer = True
+        state.failed = ""
+        return json.dumps({"ok": True}), False, True, spent
+    state.answer_failures += 1
+    stop = state.answer_failures > 1 or state.failed == CHECK_UNAVAILABLE
+    return json.dumps({"error": state.failed or "figure_not_in_rows"}), True, stop, spent
 
 
 def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
@@ -742,7 +970,9 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         "row_count": len(rows),
         "truncated": result["truncated"],
     }
-    return json.dumps(payload, default=str), False, True
+    # Agent on: rows go back to the model; it calls answer. Agent off: stop
+    # and compose.
+    return json.dumps(payload, default=str), False, not agent_enabled()
 
 
 def _compose(state: _Loop, chat: Chat) -> float:
@@ -758,7 +988,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
                 + "\n</rows>\n<sql>\n"
                 + _xml(state.sql or "")
                 + "\n</sql>\n"
-                "Call return_answer. Every number must appear in these rows. "
+                f"Call {_answer_tool_name()}. Every number must appear in these rows. "
                 "List each figure in figures and cite it as {f1}, {f2}. "
                 "Copy DMSMASK tokens exactly."
             ),
@@ -777,7 +1007,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
                 "<check>\nThe previous answer used a number that is not in the rows, "
                 "stated a quantity that is not in figures, cited a placeholder with "
                 "no figure, or left a mask token that could not be restored. "
-                "Call return_answer again using only the rows above.\n</check>"
+                f"Call {_answer_tool_name()} again using only the rows above.\n</check>"
             ),
         }
     )
@@ -980,13 +1210,11 @@ def _measure_catalog_join(sql: str, onto: Any, mapped: Mapping[str, Any]) -> str
     path = mapped["path"]
     if dialect != "sqlite":
         return check_sql_against_space(sql, onto, path, [])
-    db = Db(path, dialect)
-    try:
-        violations = onto.verify(_SqliteDescribe(db.con))
-    except Exception:  # noqa: BLE001 - an unfinished check proves no link
-        return "unverified_join:check_unavailable"
-    finally:
-        db.close()
+    with Db(path, dialect) as db:
+        try:
+            violations = onto.verify(_SqliteDescribe(db.con))
+        except Exception:  # noqa: BLE001 - an unfinished check proves no link
+            return "unverified_join:check_unavailable"
     return unverified_join_reason(sql, onto, violations, columns_of=_columns_of(mapped))
 
 
@@ -1043,57 +1271,118 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
         return None, f"{type(exc).__name__}: {str(exc)[:400]}"
     finally:
         timer.cancel()
-        if db.dialect == "sqlite":
-            db.close()
+        db.close()
     truncated = len(raw) > ROW_LIMIT
     rows = [dict(zip(cols, row, strict=False)) for row in raw[:ROW_LIMIT]]
     return {"columns": cols, "rows": rows, "truncated": truncated}, None
 
 
 # ---------------------------------------------------------------- tools
+def _answer_tool_name() -> str:
+    return "answer" if agent_enabled() else "return_answer"
+
+
 def _tool_defs() -> list[dict[str, Any]]:
+    describe = _tool(
+        "describe_table",
+        (
+            "Describe one granted table: column names, types, primary keys "
+            "and foreign keys. Use it before writing SQL when the schema "
+            "block does not show the column you need. "
+            "It does not return rows. A table that is not granted comes back as an error."
+        ),
+        {"table": {"type": "string", "description": "Granted table name."}},
+        ["table"],
+    )
+    run_sql = _tool(
+        "run_sql",
+        (
+            "Run one read-only SELECT on granted tables. "
+            "Select only the columns the question asks for. "
+            "Let the database do every count, sum, average and grouping. "
+            "The harness returns the rows or the database error. "
+            "It will not run a second statement, a write, or an ungranted table. "
+            "The result is capped and timed out by the harness."
+        ),
+        {"sql": {"type": "string", "description": "One read-only SELECT."}},
+        ["sql"],
+    )
+    if not agent_enabled():
+        return [
+            _tool(
+                "list_tables",
+                (
+                    "List the tables this Space has granted. "
+                    "Call this when you need the table names and nothing else. "
+                    "It does not return columns, rows, or tables that are not granted."
+                ),
+                {},
+                [],
+            ),
+            describe,
+            run_sql,
+        ]
+    describe["function"]["description"] = (
+        "Describe one granted table: column names, types, primary keys "
+        "and foreign keys. Use it when search_schema found a table, or when "
+        "you already know the name and need types and keys before SQL. "
+        "It does not return rows. A table that is not granted comes back as an "
+        "error naming that table. Do not call it for a table that is not granted."
+    )
+    run_sql["function"]["description"] = (
+        "Run one read-only SELECT on granted tables. "
+        "Select only the columns the question asks for. "
+        "Let the database do every count, sum, average and grouping. "
+        "The harness returns the rows or the database error. "
+        "It will not run a second statement, a write, or an ungranted table. "
+        "The result is capped and timed out by the harness. "
+        "A database error or empty result is one retry; the same SQL stops."
+    )
     return [
         _tool(
-            "list_tables",
+            "search_schema",
             (
-                "List the tables this Space has granted. "
-                "Call this when you need the table names and nothing else. "
-                "It does not return columns, rows, or tables that are not granted."
+                "Search granted tables and their column names. "
+                "Pass a short query of words from the question: a table, a "
+                "column, or the thing being counted. "
+                "The harness returns matching tables with column names and "
+                "foreign keys, ranked by name overlap, at most 24. "
+                "An empty query returns every granted table name and no columns. "
+                "It does not run SQL and does not return rows. "
+                "Use describe_table when you already know the table and need "
+                "types and keys. Use sample_values for a filter encoding."
             ),
-            {},
-            [],
+            {"query": {"type": "string", "description": "Words to match on names."}},
+            ["query"],
         ),
+        describe,
         _tool(
-            "describe_table",
+            "sample_values",
             (
-                "Describe one granted table: column names, types, primary keys "
-                "and foreign keys. Use it before writing SQL when the schema "
-                "block does not show the column you need. "
-                "It does not return rows. A table that is not granted comes back as an error."
+                "Return a few distinct stored values from one granted column, "
+                "masked when the column is personal. "
+                "Use it before a WHERE clause so the filter matches the "
+                "column's real encoding (case, codes, punctuation). "
+                "It does not aggregate and does not return whole rows. "
+                "A table or column that is not granted comes back as an error "
+                "listing the columns of that table. Cap is three values."
             ),
-            {"table": {"type": "string", "description": "Granted table name."}},
-            ["table"],
+            {
+                "table": {"type": "string", "description": "Granted table name."},
+                "column": {"type": "string", "description": "Column to sample."},
+            },
+            ["table", "column"],
         ),
-        _tool(
-            "run_sql",
-            (
-                "Run one read-only SELECT on granted tables. "
-                "Select only the columns the question asks for. "
-                "Let the database do every count, sum, average and grouping. "
-                "The harness returns the rows or the database error. "
-                "It will not run a second statement, a write, or an ungranted table. "
-                "The result is capped and timed out by the harness."
-            ),
-            {"sql": {"type": "string", "description": "One read-only SELECT."}},
-            ["sql"],
-        ),
+        run_sql,
+        _answer_tool()[0],
     ]
 
 
 def _answer_tool() -> list[dict[str, Any]]:
+    name = _answer_tool_name()
     return [
         _tool(
-            "return_answer",
+            name,
             (
                 "Organise the final answer from the rows just returned. "
                 "direct_answer states the result. explanation is one or two sentences. "
@@ -1104,7 +1393,7 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "second; DMS checks each figure against the rows and writes its digits in. "
                 "A quantity in the text that is not in figures, written in digits or in "
                 "words, stops the answer. "
-                "Do not call this until run_sql has returned."
+                "Do not call this until run_sql has returned rows."
             ),
             {
                 "direct_answer": {"type": "string"},
@@ -1167,7 +1456,7 @@ def _tool_calls(reply: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _answer_fields(reply: Mapping[str, Any]) -> dict[str, str]:
     empty = {"direct_answer": "", "explanation": "", "chart_hint": "", "caveats": ""}
     for call in _tool_calls(reply):
-        if call["name"] != "return_answer":
+        if call["name"] not in ANSWER_TOOLS:
             continue
         args = call["args"]
         return {key: str(args.get(key) or "") for key in empty}

@@ -65,6 +65,7 @@ jobs:
           # Product default is on. The stub has no model, so the 52 stays on
           # the rule lanes. run_stub also setdefaults this.
           DMS_PLAIN_PATH: "0"
+          DMS_PLAIN_AGENT: "0"
         run: |
           set -euo pipefail
           export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor"

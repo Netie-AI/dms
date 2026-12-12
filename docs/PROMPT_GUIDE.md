@@ -59,11 +59,11 @@ Effort and thinking are per-role settings in OpenVault, tuned by measurement: hi
 From the official tool-definition guide and "Writing effective tools for agents":
 
 - Write a detailed description for every tool: what it does, when to use it, when not to, what each parameter means, and its limits. Three or four sentences at least. This matters more than anything else in the definition.
-- Keep a few purposeful tools. Name them by what they do (`run_sql`, `fetch_ontology`, `chart`, `return_artifact`; see `packages/core/dms_core/create_tools.json`).
+- Keep a few purposeful tools. Name them by what they do (`run_sql`, `fetch_ontology`, `chart`, `return_artifact`; see `packages/core/dms_core/create_tools.json`). The plain-path agent (`DMS_PLAIN_AGENT`) sends OpenAI-function tools through OpenVault: `search_schema`, `describe_table`, `sample_values`, `run_sql`, `answer`.
 - A tool error goes back to the model as a `tool_result` with `is_error: true` and says how to fix the input ("column `region_name` does not exist; columns of `sales` are ..."). Never a bare stack trace, never transport text.
 - Return high-signal results: column names, row count, the first rows, a stable id. Page or cut large results and say so in the result.
 - Every tool enforces its own limit in code (read-only, granted tables, Space scope). The prompt explains the limit; the tool is what holds it.
-- Use the provider's native tool calling. Today the AI floor pastes the `run_sql` schema into the prompt text and recovers the call with a regex (`ai_floor.py:56-74, 388-395`). That is a known gap: native tool calls through OpenVault are a cross-repo change (DR-0012).
+- Use the provider's native tool calling. The plain-path agent already does: OpenAI-function tools on `/v1/chat/completions`, `tool_choice` auto. The AI floor still pastes the `run_sql` schema into the prompt text and recovers the call with a regex (`ai_floor.py:56-74, 388-395`); that floor is a known gap (DR-0012).
 
 ## 6. The judge
 

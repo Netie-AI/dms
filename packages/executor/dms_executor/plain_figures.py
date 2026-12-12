@@ -139,7 +139,7 @@ def _declared(reply: Mapping[str, Any]) -> list[Decimal] | None:
 
     args: Any = None
     for call in _tool_calls(reply):
-        if call["name"] == "return_answer":
+        if call["name"] in {"return_answer", "answer"}:
             args = call["args"]
             break
     if args is None:
