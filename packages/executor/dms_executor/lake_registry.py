@@ -1121,6 +1121,22 @@ def close_lakes() -> None:
             lake.mu.notify_all()
 
 
+def forget_lake(path: Path | str) -> None:
+    """Close and evict a temporary staging lake from ``_LAKES``."""
+    text = str(path)
+    if text in {":memory:", ""}:
+        return
+    key = _key(path)
+    with _GUARD:
+        lake = _LAKES.pop(key, None)
+    if lake is None:
+        return
+    with lake.mu:
+        _shutdown_locked(lake)
+        lake.refs = 0
+        lake.mu.notify_all()
+
+
 _REAL_CONNECT = duckdb.connect
 
 

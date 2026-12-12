@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import os
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -66,43 +67,49 @@ def _xml_text(raw: bytes) -> str:
     return "".join(out)
 
 
-def _zip_text(data: bytes) -> str | None:
+def _zip_text_source(source: Any) -> str | None:
     """Text of every XML or text part of an xlsx, docx, pptx, or other zip."""
-    import io
     import zipfile
 
     try:
-        archive = zipfile.ZipFile(io.BytesIO(data))
+        archive = zipfile.ZipFile(source)
     except (zipfile.BadZipFile, ValueError):
         return None
     budget = _ZIP_BUDGET
     parts: list[str] = []
     try:
-        for info in archive.infolist():
-            if info.is_dir():
-                continue
-            if info.file_size > budget:
-                return None
-            with archive.open(info) as handle:
-                raw = handle.read(budget + 1)
-            if len(raw) > budget:
-                return None
-            budget -= len(raw)
-            name = info.filename.lower()
-            if name.endswith((".xml", ".rels", ".vml")):
-                try:
-                    parts.append(_xml_text(raw))
+        with archive:
+            for info in archive.infolist():
+                if info.is_dir():
                     continue
-                except Exception:  # noqa: BLE001 - a broken part is read as text below
-                    pass
-            try:
-                parts.append(raw.decode("utf-8"))
-            except UnicodeDecodeError:
-                # ponytail: an embedded image or OLE object is not read.
-                continue
+                if info.file_size > budget:
+                    return None
+                with archive.open(info) as handle:
+                    raw = handle.read(budget + 1)
+                if len(raw) > budget:
+                    return None
+                budget -= len(raw)
+                name = info.filename.lower()
+                if name.endswith((".xml", ".rels", ".vml")):
+                    try:
+                        parts.append(_xml_text(raw))
+                        continue
+                    except Exception:  # noqa: BLE001 - a broken part is read as text below
+                        pass
+                try:
+                    parts.append(raw.decode("utf-8"))
+                except UnicodeDecodeError:
+                    # ponytail: an embedded image or OLE object is not read.
+                    continue
     except Exception:  # noqa: BLE001 - encrypted, truncated, or a bad member
         return None
     return "\n".join(parts)
+
+
+def _zip_text(data: bytes) -> str | None:
+    import io
+
+    return _zip_text_source(io.BytesIO(data))
 
 
 def _pdf_text(data: bytes) -> str | None:
@@ -275,6 +282,70 @@ def guard_bytes(settings: Settings, *, filename: str, data: bytes) -> bytes:
     if kept == text:
         return data
     return kept.encode("utf-8")
+
+
+_STREAM_SCAN_BYTES = 4_000_004
+
+
+def guard_upload_path(settings: Settings, *, filename: str, path: Path) -> Path:
+    """Scan a staged upload on disk without loading large files into memory."""
+    if not _enabled():
+        return path
+    size = path.stat().st_size
+    if size <= _STREAM_SCAN_BYTES:
+        raw = path.read_bytes()
+        kept = guard_bytes(settings, filename=filename, data=raw)
+        if kept != raw:
+            path.write_bytes(kept)
+        return path
+
+    from dms_core.governance.scan import scan_text
+
+    with path.open("rb") as handle:
+        file_sha = hashlib.file_digest(handle, "sha256").hexdigest()
+        handle.seek(0)
+        head = handle.read(_STREAM_SCAN_BYTES)
+
+    lower = filename.lower()
+    if head[:4] == b"PK\x03\x04":
+        text = _zip_text_source(path)
+        binary = True
+    elif head[:5] == b"%PDF-" or lower.endswith(".pdf"):
+        text = _pdf_text(path.read_bytes()) if size <= _ZIP_BUDGET else None
+        binary = True
+    else:
+        try:
+            text = head.decode("utf-8")
+            binary = not lower.endswith(_TEXT_SUFFIXES)
+        except UnicodeDecodeError:
+            if lower.endswith(_TEXT_SUFFIXES):
+                text = head.decode("utf-8", errors="replace")
+                binary = True
+            else:
+                text = None
+                binary = True
+
+    if text is None:
+        findings: tuple[str, ...] = (_UNREADABLE,)
+        text = ""
+        redacted = ""
+    else:
+        findings, redacted = scan_text(text)
+        if not binary and _TAIL not in findings:
+            findings = (*findings, _TAIL)
+    if not findings:
+        return path
+    _apply_upload_rule(
+        settings,
+        findings,
+        redacted,
+        original=text,
+        source="upload",
+        filename=filename,
+        file_sha=file_sha,
+        binary=binary,
+    )
+    return path
 
 
 def _upload_rule(settings: Settings) -> Any:
