@@ -1167,6 +1167,7 @@ def _abstain_env(
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
+    from dms_executor.plain_reasons import plain_text
 
     _ = ask_back
     text = "I could not complete a query for this question."
@@ -1178,7 +1179,7 @@ def _abstain_env(
         sql=sql,
         stage="plain",
         answer_id=mint_id("ans"),
-        text=text,
+        text=plain_text(reason, text),
         sql_used=sql,
         rows=[],
         assumptions=[reason],
