@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - sell-profile e2e pins DMS_PLAIN_PATH=0
+
+- **Why.** `lint-type-test` on `93695fe0` passed ruff and mypy, then Playwright `e2e/sell-profile.spec.ts` timed out on `Finding tables`. Product default is the plain path, so `take_plain` answered before `DMS_SELL_PROFILE`.
+- **What.** `scripts/verify/sell_profile_demo_server.py` and `apps/ui/playwright.sell-profile.config.ts` pin `DMS_PLAIN_PATH=0`. The sell-profile fixture path stays the thing under test. Product default is still on.
+
 ## 2026-12-12 - mypy union-attr on catalog FK column and FK lists
 
 - **Why.** `lint-type-test` on `dd147f23` failed mypy: `_ontology_from_schema` iterated `info.get("columns")` / `info.get("fks")` after a second `get` call, so the `isinstance(..., list)` check did not narrow (`plain_path.py:781` and `:799`).
