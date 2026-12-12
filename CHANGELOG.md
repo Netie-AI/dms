@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - ruff F402: ontology payload column key loop
+
+- **Why.** After pytest shards went green, `lint-type-test` ran ruff and failed: `for field in` in `_payload_columns` shadowed `from dataclasses import field` (`packages/executor/dms_executor/ontology.py:2213`).
+- **What.** Loop variable renamed to `col_key`. No behaviour change.
+
 ## 2026-12-12 - pytest pins DMS_PLAIN_PATH=0 at import and before module fixtures
 
 - **Why.** After the product default flipped on, CI pytest shards 1, 2, and 4 failed on `eb1a7537`. Function-scoped autouse ran after module-scoped fixtures (redteam harness, pack door, findings) asked, so `take_plain` called OpenVault and those asks ERROR/XPASS. Requesting the `monkeypatch` fixture from that autouse also left `schema_context.stop_index_builds` patched during lake teardown (`test_flag_off_calls_no_schema_function`).
