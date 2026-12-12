@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - DMS-INGEST-01: folder and zip landing to a Parquet lake
+
+- **Why.** Ingest took whole-file bytes and wrote one bronze table per sheet. A 1,000-file dump or a 10 GB folder did not fit (large-data harness report, section 5 step 1, Land).
+- **What.** `dms_executor.folder_land.land_folder` streams a folder or a `.zip` file by file. Each input goes through SHA-256 into a content-addressed raw zone, with one `manifest.jsonl` line per file. Each sheet is triaged with `classify_grid`, and each row gets its fate from `batch_ingest.iter_row_fates`, the bronze trim rule turned into a streaming generator (equal to the old `_grid_fates` on 60,000 seeded grids). Sheets with the same set of column names land in one `lake/<table>/part-*.parquet`, with `_source_file`, `_sheet` and `_source_row` on every row. Every sheet gets a receipt: rows in, rows landed, rows dropped by named reason. Byte-identical files drop as `duplicate_file`. Zip member names are only labels and are never used as paths. Nested archives and oversized members are refused by name. A DuckDB pass under `memory_limit`, `threads` and `temp_directory` re-counts the landed rows from Parquet. Peak RSS is recorded, and crossing `rss_limit_bytes` stops the land with `rss_limit_exceeded`. Nothing is wired into serving or the API yet. CLI: `scripts/land_folder.py`. Seeded dump: `scripts/gen_excel_dump.py`.
+- **Tests.** `tests/test_folder_land_01.py` (9). Accept: a seeded 1,000-file dump, 469,840 rows in, 456,815 landed, 13,025 named drops. Every sheet's receipt equals the generator's truth. Peak RSS was 219.0 MiB against the 512 MiB limit. The land took 49.9 s on the shared NAS (29.4 s on an earlier run). Not PASS for 10 GB or 1 TB: only this dump was measured.
+
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
 - **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).

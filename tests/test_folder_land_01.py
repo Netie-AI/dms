@@ -263,7 +263,15 @@ def test_generator_is_deterministic(tmp_path: Path) -> None:
     b = gen.generate_dump(tmp_path / "b", n_files=40, seed=7)
     assert a == b
     for f in sorted(p.relative_to(tmp_path / "a") for p in (tmp_path / "a").rglob("*.*")):
-        assert (tmp_path / "a" / f).read_bytes() == (tmp_path / "b" / f).read_bytes()
+        assert _content(tmp_path / "a" / f) == _content(tmp_path / "b" / f), f
+
+
+def _content(path: Path) -> object:
+    """Bytes for CSV; member names and bytes for a workbook (zip entries carry a clock)."""
+    if path.suffix != ".xlsx" or not zipfile.is_zipfile(path):
+        return path.read_bytes()
+    with zipfile.ZipFile(path) as z:
+        return [(i.filename, z.read(i)) for i in z.infolist()]
 
 
 def test_accept_1000_excel_dump_conserves_every_row_under_limits(

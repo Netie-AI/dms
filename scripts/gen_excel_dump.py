@@ -14,6 +14,8 @@ duplicate files, CSV exports, and one corrupt workbook.
 
 Workbooks are written with the stdlib OOXML writer (``dms_core.xlsx_ooxml``):
 Excel is source-only (hard rule 5), so no openpyxl or xlsxwriter write is used.
+A seed fixes the truth and every cell. Workbook bytes can still differ between
+runs, because each zip entry carries the time it was written.
 
 BENCH-02 owns the full benchmark generator (questions, answers, links). This one
 only proves landing.
