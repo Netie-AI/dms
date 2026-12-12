@@ -284,42 +284,51 @@ def _child_env() -> dict[str, str]:
     return {k: os.environ[k] for k in _CHILD_ENV if k in os.environ}
 
 
+_Final = tuple[str, dict[str, Any]]
+
+
 def _run(job: _Job) -> None:
+    """Wait for a slot, run, then publish the end.
+
+    The terminal event goes out only after the child has exited, the lake
+    lease is back and the spill directory is gone, so a client that sees
+    ``done`` sees a job that holds nothing.
+    """
     slots = _slot_gate()
     while not slots.acquire(timeout=POLL_S):
         if job.cancel_requested:
             _publish(job, "cancelled", reason="cancelled_while_queued")
             return
+    final: _Final
     try:
         if job.cancel_requested:
-            _publish(job, "cancelled", reason="cancelled_while_queued")
-            return
-        _run_in_slot(job)
+            final = ("cancelled", {"reason": "cancelled_while_queued"})
+        else:
+            final = _run_in_slot(job)
     except Exception as exc:  # noqa: BLE001 - a job never takes the process down
-        if job.status not in TERMINAL:
-            job.error = f"internal:{type(exc).__name__}"
-            _publish(job, "failed", error=job.error)
+        job.error = f"internal:{type(exc).__name__}"
+        final = ("failed", {"error": job.error})
     finally:
         slots.release()
         shutil.rmtree(job.folder / "spill", ignore_errors=True)
+    _publish(job, final[0], **final[1])
 
 
-def _run_in_slot(job: _Job) -> None:
+def _run_in_slot(job: _Job) -> _Final:
     from dms_executor.lake_registry import open_lake
 
     try:
         lease = open_lake(job.warehouse, write=False)
     except Exception as exc:  # noqa: BLE001 - named, the lake is busy or gone
         job.error = f"lake_busy:{type(exc).__name__}"
-        _publish(job, "failed", error=job.error)
-        return
+        return ("failed", {"error": job.error})
     try:
-        _spawn_and_follow(job)
+        return _spawn_and_follow(job)
     finally:
         lease.close()
 
 
-def _spawn_and_follow(job: _Job) -> None:
+def _spawn_and_follow(job: _Job) -> _Final:
     from dms_executor.lake_registry import lake_memory_limit, lake_threads
 
     job.folder.mkdir(parents=True, exist_ok=True)
@@ -370,15 +379,15 @@ def _spawn_and_follow(job: _Job) -> None:
 
     watcher = threading.Thread(target=watchdog, name="dms-job-watch", daemon=True)
     watcher.start()
-    terminal = False
+    final: _Final | None = None
     try:
         for line in proc.stdout:
             try:
                 event = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(event, dict) and _on_child_event(job, event):
-                terminal = True
+            if isinstance(event, dict):
+                final = _on_child_event(job, event) or final
     finally:
         rc = proc.wait()
         watch_stop.set()
@@ -388,17 +397,16 @@ def _spawn_and_follow(job: _Job) -> None:
                 pipe.close()
             except Exception:  # noqa: BLE001
                 pass
-    if terminal and job.status in TERMINAL:
-        return
+    if final is not None:
+        return final
     # The child ended without a terminal event: killed after the grace, or
     # it died (an OOM kill is SIGKILL). Name what is known.
     if job.timed_out:
-        _publish(job, "timeout", timeout_s=job.timeout_s, killed=True)
-    elif job.cancel_requested:
-        _publish(job, "cancelled", killed=True)
-    else:
-        job.error = f"worker_exit:{rc}"
-        _publish(job, "failed", error=job.error)
+        return ("timeout", {"timeout_s": job.timeout_s, "killed": True})
+    if job.cancel_requested:
+        return ("cancelled", {"killed": True})
+    job.error = f"worker_exit:{rc}"
+    return ("failed", {"error": job.error})
 
 
 def _send_cancel(job: _Job) -> None:
@@ -420,8 +428,8 @@ def _masked_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [dict(r) for r in (shown or []) if isinstance(r, dict)]
 
 
-def _on_child_event(job: _Job, event: dict[str, Any]) -> bool:
-    """Map one child event to a job event. True when it was terminal."""
+def _on_child_event(job: _Job, event: dict[str, Any]) -> _Final | None:
+    """Publish a running event now. A terminal one is returned, not published."""
     kind = event.get("event")
     meters = {
         k: event.get(k) for k in ("progress", "rows", "spill_bytes", "rss_bytes") if k in event
@@ -429,11 +437,11 @@ def _on_child_event(job: _Job, event: dict[str, Any]) -> bool:
     if kind == "estimate" and isinstance(event.get("estimate"), dict):
         job.estimate = event["estimate"]
         _publish(job, "estimate", estimate=job.estimate)
-        return False
+        return None
     if kind in {"progress", "writing"}:
         job.last = meters
         _publish(job, "running" if kind == "progress" else "writing", **meters)
-        return False
+        return None
     tail = {
         k: event.get(k) for k in ("peak_rss_bytes", "spill_peak_bytes") if event.get(k) is not None
     }
@@ -448,27 +456,20 @@ def _on_child_event(job: _Job, event: dict[str, Any]) -> bool:
             "result_bytes": event.get("result_bytes"),
             **tail,
         }
-        _publish(
-            job,
+        return (
             "done",
-            row_count=job.result["row_count"],
-            sha256=job.result["sha256"],
-            **tail,
+            {"row_count": job.result["row_count"], "sha256": job.result["sha256"], **tail},
         )
-        return True
     if kind == "cancelled":
         job.result = dict(tail)
         if job.timed_out:
-            _publish(job, "timeout", timeout_s=job.timeout_s, **tail)
-        else:
-            _publish(job, "cancelled", **tail)
-        return True
+            return ("timeout", {"timeout_s": job.timeout_s, **tail})
+        return ("cancelled", tail)
     if kind == "failed":
         job.result = dict(tail)
         job.error = str(event.get("error") or "failed")
-        _publish(job, "failed", error=job.error, **tail)
-        return True
-    return False
+        return ("failed", {"error": job.error, **tail})
+    return None
 
 
 def _owned(job_id: str, actor: str | None, space_id: str) -> _Job | None:
