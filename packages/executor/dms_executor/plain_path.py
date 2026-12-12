@@ -1029,6 +1029,13 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
             except Exception:
                 return
 
+    if os.environ.get("DMS_SIM_CACHE", "").strip() == "1":
+        from dms_executor.sim_cache import fingerprint_rows
+
+        cached_rows = fingerprint_rows(sql)
+        if cached_rows is not None:
+            cols = list(cached_rows[0].keys()) if cached_rows else []
+            return {"columns": cols, "rows": cached_rows, "truncated": False}, None
     timer = threading.Timer(STATEMENT_TIMEOUT_S, _arm)
     timer.daemon = True
     timer.start()

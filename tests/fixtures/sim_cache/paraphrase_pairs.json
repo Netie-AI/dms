@@ -1,0 +1,1004 @@
+{
+  "pairs": [
+    {
+      "a": "How many orders in Place001?",
+      "b": "What is the order count for Place001?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place001'",
+      "rows": [
+        {
+          "n": 1
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place002?",
+      "b": "What is the order count for Place002?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place002'",
+      "rows": [
+        {
+          "n": 2
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place003?",
+      "b": "What is the order count for Place003?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place003'",
+      "rows": [
+        {
+          "n": 3
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place004?",
+      "b": "What is the order count for Place004?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place004'",
+      "rows": [
+        {
+          "n": 4
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place005?",
+      "b": "What is the order count for Place005?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place005'",
+      "rows": [
+        {
+          "n": 5
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place006?",
+      "b": "What is the order count for Place006?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place006'",
+      "rows": [
+        {
+          "n": 6
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place007?",
+      "b": "What is the order count for Place007?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place007'",
+      "rows": [
+        {
+          "n": 7
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place008?",
+      "b": "What is the order count for Place008?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place008'",
+      "rows": [
+        {
+          "n": 8
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place009?",
+      "b": "What is the order count for Place009?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place009'",
+      "rows": [
+        {
+          "n": 9
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place010?",
+      "b": "What is the order count for Place010?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place010'",
+      "rows": [
+        {
+          "n": 10
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place011?",
+      "b": "What is the order count for Place011?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place011'",
+      "rows": [
+        {
+          "n": 11
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place012?",
+      "b": "What is the order count for Place012?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place012'",
+      "rows": [
+        {
+          "n": 12
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place013?",
+      "b": "What is the order count for Place013?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place013'",
+      "rows": [
+        {
+          "n": 13
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place014?",
+      "b": "What is the order count for Place014?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place014'",
+      "rows": [
+        {
+          "n": 14
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place015?",
+      "b": "What is the order count for Place015?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place015'",
+      "rows": [
+        {
+          "n": 15
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place016?",
+      "b": "What is the order count for Place016?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place016'",
+      "rows": [
+        {
+          "n": 16
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place017?",
+      "b": "What is the order count for Place017?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place017'",
+      "rows": [
+        {
+          "n": 17
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place018?",
+      "b": "What is the order count for Place018?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place018'",
+      "rows": [
+        {
+          "n": 18
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place019?",
+      "b": "What is the order count for Place019?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place019'",
+      "rows": [
+        {
+          "n": 19
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place020?",
+      "b": "What is the order count for Place020?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place020'",
+      "rows": [
+        {
+          "n": 20
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place021?",
+      "b": "What is the order count for Place021?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place021'",
+      "rows": [
+        {
+          "n": 21
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place022?",
+      "b": "What is the order count for Place022?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place022'",
+      "rows": [
+        {
+          "n": 22
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place023?",
+      "b": "What is the order count for Place023?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place023'",
+      "rows": [
+        {
+          "n": 23
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place024?",
+      "b": "What is the order count for Place024?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place024'",
+      "rows": [
+        {
+          "n": 24
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place025?",
+      "b": "What is the order count for Place025?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place025'",
+      "rows": [
+        {
+          "n": 25
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place026?",
+      "b": "What is the order count for Place026?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place026'",
+      "rows": [
+        {
+          "n": 26
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place027?",
+      "b": "What is the order count for Place027?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place027'",
+      "rows": [
+        {
+          "n": 27
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place028?",
+      "b": "What is the order count for Place028?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place028'",
+      "rows": [
+        {
+          "n": 28
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place029?",
+      "b": "What is the order count for Place029?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place029'",
+      "rows": [
+        {
+          "n": 29
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place030?",
+      "b": "What is the order count for Place030?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place030'",
+      "rows": [
+        {
+          "n": 30
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place031?",
+      "b": "What is the order count for Place031?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place031'",
+      "rows": [
+        {
+          "n": 31
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place032?",
+      "b": "What is the order count for Place032?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place032'",
+      "rows": [
+        {
+          "n": 32
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place033?",
+      "b": "What is the order count for Place033?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place033'",
+      "rows": [
+        {
+          "n": 33
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place034?",
+      "b": "What is the order count for Place034?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place034'",
+      "rows": [
+        {
+          "n": 34
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place035?",
+      "b": "What is the order count for Place035?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place035'",
+      "rows": [
+        {
+          "n": 35
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place036?",
+      "b": "What is the order count for Place036?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place036'",
+      "rows": [
+        {
+          "n": 36
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place037?",
+      "b": "What is the order count for Place037?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place037'",
+      "rows": [
+        {
+          "n": 37
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place038?",
+      "b": "What is the order count for Place038?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place038'",
+      "rows": [
+        {
+          "n": 38
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place039?",
+      "b": "What is the order count for Place039?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place039'",
+      "rows": [
+        {
+          "n": 39
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place040?",
+      "b": "What is the order count for Place040?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place040'",
+      "rows": [
+        {
+          "n": 40
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place041?",
+      "b": "What is the order count for Place041?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place041'",
+      "rows": [
+        {
+          "n": 41
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place042?",
+      "b": "What is the order count for Place042?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place042'",
+      "rows": [
+        {
+          "n": 42
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place043?",
+      "b": "What is the order count for Place043?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place043'",
+      "rows": [
+        {
+          "n": 43
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place044?",
+      "b": "What is the order count for Place044?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place044'",
+      "rows": [
+        {
+          "n": 44
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place045?",
+      "b": "What is the order count for Place045?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place045'",
+      "rows": [
+        {
+          "n": 45
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place046?",
+      "b": "What is the order count for Place046?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place046'",
+      "rows": [
+        {
+          "n": 46
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place047?",
+      "b": "What is the order count for Place047?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place047'",
+      "rows": [
+        {
+          "n": 47
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place048?",
+      "b": "What is the order count for Place048?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place048'",
+      "rows": [
+        {
+          "n": 48
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place049?",
+      "b": "What is the order count for Place049?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place049'",
+      "rows": [
+        {
+          "n": 49
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place050?",
+      "b": "What is the order count for Place050?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place050'",
+      "rows": [
+        {
+          "n": 50
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place051?",
+      "b": "What is the order count for Place051?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place051'",
+      "rows": [
+        {
+          "n": 51
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place052?",
+      "b": "What is the order count for Place052?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place052'",
+      "rows": [
+        {
+          "n": 52
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place053?",
+      "b": "What is the order count for Place053?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place053'",
+      "rows": [
+        {
+          "n": 53
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place054?",
+      "b": "What is the order count for Place054?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place054'",
+      "rows": [
+        {
+          "n": 54
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place055?",
+      "b": "What is the order count for Place055?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place055'",
+      "rows": [
+        {
+          "n": 55
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place056?",
+      "b": "What is the order count for Place056?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place056'",
+      "rows": [
+        {
+          "n": 56
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place057?",
+      "b": "What is the order count for Place057?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place057'",
+      "rows": [
+        {
+          "n": 57
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place058?",
+      "b": "What is the order count for Place058?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place058'",
+      "rows": [
+        {
+          "n": 58
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place059?",
+      "b": "What is the order count for Place059?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place059'",
+      "rows": [
+        {
+          "n": 59
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place060?",
+      "b": "What is the order count for Place060?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place060'",
+      "rows": [
+        {
+          "n": 60
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place061?",
+      "b": "What is the order count for Place061?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place061'",
+      "rows": [
+        {
+          "n": 61
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place062?",
+      "b": "What is the order count for Place062?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place062'",
+      "rows": [
+        {
+          "n": 62
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place063?",
+      "b": "What is the order count for Place063?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place063'",
+      "rows": [
+        {
+          "n": 63
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place064?",
+      "b": "What is the order count for Place064?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place064'",
+      "rows": [
+        {
+          "n": 64
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place065?",
+      "b": "What is the order count for Place065?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place065'",
+      "rows": [
+        {
+          "n": 65
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place066?",
+      "b": "What is the order count for Place066?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place066'",
+      "rows": [
+        {
+          "n": 66
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place067?",
+      "b": "What is the order count for Place067?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place067'",
+      "rows": [
+        {
+          "n": 67
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place068?",
+      "b": "What is the order count for Place068?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place068'",
+      "rows": [
+        {
+          "n": 68
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place069?",
+      "b": "What is the order count for Place069?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place069'",
+      "rows": [
+        {
+          "n": 69
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place070?",
+      "b": "What is the order count for Place070?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place070'",
+      "rows": [
+        {
+          "n": 70
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place071?",
+      "b": "What is the order count for Place071?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place071'",
+      "rows": [
+        {
+          "n": 71
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place072?",
+      "b": "What is the order count for Place072?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place072'",
+      "rows": [
+        {
+          "n": 72
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place073?",
+      "b": "What is the order count for Place073?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place073'",
+      "rows": [
+        {
+          "n": 73
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place074?",
+      "b": "What is the order count for Place074?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place074'",
+      "rows": [
+        {
+          "n": 74
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place075?",
+      "b": "What is the order count for Place075?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place075'",
+      "rows": [
+        {
+          "n": 75
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place076?",
+      "b": "What is the order count for Place076?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place076'",
+      "rows": [
+        {
+          "n": 76
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place077?",
+      "b": "What is the order count for Place077?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place077'",
+      "rows": [
+        {
+          "n": 77
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place078?",
+      "b": "What is the order count for Place078?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place078'",
+      "rows": [
+        {
+          "n": 78
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place079?",
+      "b": "What is the order count for Place079?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place079'",
+      "rows": [
+        {
+          "n": 79
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place080?",
+      "b": "What is the order count for Place080?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place080'",
+      "rows": [
+        {
+          "n": 80
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place081?",
+      "b": "What is the order count for Place081?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place081'",
+      "rows": [
+        {
+          "n": 81
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place082?",
+      "b": "What is the order count for Place082?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place082'",
+      "rows": [
+        {
+          "n": 82
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place083?",
+      "b": "What is the order count for Place083?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place083'",
+      "rows": [
+        {
+          "n": 83
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place084?",
+      "b": "What is the order count for Place084?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place084'",
+      "rows": [
+        {
+          "n": 84
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place085?",
+      "b": "What is the order count for Place085?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place085'",
+      "rows": [
+        {
+          "n": 85
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place086?",
+      "b": "What is the order count for Place086?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place086'",
+      "rows": [
+        {
+          "n": 86
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place087?",
+      "b": "What is the order count for Place087?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place087'",
+      "rows": [
+        {
+          "n": 87
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place088?",
+      "b": "What is the order count for Place088?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place088'",
+      "rows": [
+        {
+          "n": 88
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place089?",
+      "b": "What is the order count for Place089?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place089'",
+      "rows": [
+        {
+          "n": 89
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place090?",
+      "b": "What is the order count for Place090?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place090'",
+      "rows": [
+        {
+          "n": 90
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place091?",
+      "b": "What is the order count for Place091?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place091'",
+      "rows": [
+        {
+          "n": 91
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place092?",
+      "b": "What is the order count for Place092?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place092'",
+      "rows": [
+        {
+          "n": 92
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place093?",
+      "b": "What is the order count for Place093?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place093'",
+      "rows": [
+        {
+          "n": 93
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place094?",
+      "b": "What is the order count for Place094?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place094'",
+      "rows": [
+        {
+          "n": 94
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place095?",
+      "b": "What is the order count for Place095?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place095'",
+      "rows": [
+        {
+          "n": 95
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place096?",
+      "b": "What is the order count for Place096?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place096'",
+      "rows": [
+        {
+          "n": 96
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place097?",
+      "b": "What is the order count for Place097?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place097'",
+      "rows": [
+        {
+          "n": 97
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place098?",
+      "b": "What is the order count for Place098?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place098'",
+      "rows": [
+        {
+          "n": 98
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place099?",
+      "b": "What is the order count for Place099?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place099'",
+      "rows": [
+        {
+          "n": 99
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Place100?",
+      "b": "What is the order count for Place100?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Place100'",
+      "rows": [
+        {
+          "n": 100
+        }
+      ]
+    }
+  ]
+}
