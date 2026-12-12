@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - DMS-JOBS-01: async query jobs, progress, cancel, spill, summary tables
+
+- **Why.** Big reads had only the ask deadline: no estimate, no progress, no cancel, no spill directory, and no way to keep a minute-long query's full result. Lane A ticket 13 of the large-data harness plan.
+- **What.** `DMS_QUERY_JOBS` default off (digit 1 only). On, `/v1/query-jobs` gates one SELECT with `validate_compiled_sql` (the Space's grants), then a child process runs it read-only with external access off, `DMS_LAKE_MEMORY_LIMIT`, `DMS_LAKE_THREADS` and its own spill directory under `DMS_QUERY_JOBS_DIR`. Events (SSE): queued, estimate (EXPLAIN JSON), running (DuckDB progress, `source=engine`, plus 0%/100% `source=boundary` edges), writing, done/failed/cancelled/timeout. Cancel interrupts, then kills after 5 s. The full result goes to Parquet (exact `row_count`, `sha256`, no LIMIT); preview and pages are PII-masked. The job holds one serving lease, so ingest waits for it. `dms_summary.table_stats` and steward-declared rollups are rebuilt on CSV ingest; a failed rebuild keeps the old table and says `stale`. UI: `apps/ui/src/lib/queryJobs.ts` (reducer and EventSource client, not mounted yet). Bench: `scripts/bench_tpch_jobs.py`.
+- **Measured.** NAS (i5-1235U, 46.8 GiB). TPC-H SF10, 2 GB cap, 4 threads: 22/22 done, 22/22 with DuckDB progress samples, p50 1.63 s, p95 3.67 s, max peak RSS 1983 MB, no spill. 500 MB cap: 22/22 done, 3 spilled (max 422 MB), max RSS 744 MB, same 22 result hashes. SF1: 22/22 row counts match DuckDB's answers. Not PASS.
+- **Tests.** `tests/test_query_jobs_01.py`, `apps/ui/src/lib/queryJobs.test.ts`.
+
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
 - **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).
