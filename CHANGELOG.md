@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - mypy assignment on Netie chart transport
+
+- **Why.** `lint-type-test` on `ff4f2f8d` failed mypy: `_propose` assigned a `Callable` onto a variable inferred as `default_transport` (`netie_chart.py:224`).
+- **What.** Use `_TRANSPORT.get() or default_transport` typed as `Transport`. No behaviour change.
+
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
 - **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).

@@ -21,8 +21,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from dms_executor.chart_spec import (
+    _TRANSPORT,
     ROLE_ALIAS,
     ChartSpecError,
+    Transport,
     _reject_model_keys,
     _unwrap,
     column_profile,
@@ -216,12 +218,7 @@ def _propose(
 ) -> tuple[dict[str, Any] | None, str | None] | None:
     """One call. A transport failure returns None (no spec, no error card)."""
     body = request_body(profile, result_id)
-    fn = default_transport
-    from dms_executor.chart_spec import _TRANSPORT
-
-    bound = _TRANSPORT.get()
-    if bound is not None:
-        fn = bound
+    fn: Transport = _TRANSPORT.get() or default_transport
     try:
         payload = fn(body)
     except ChartSpecError:
