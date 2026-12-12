@@ -71,6 +71,7 @@ export type SpacePeopleMap = {
   people: MappedPerson[];
   sources: MappedDataSource[];
   data_requests: SpaceDataRequest[];
+  persona_switch_allowed?: boolean;
 };
 
 const INPUT_CLS =
@@ -101,6 +102,8 @@ export function PeopleMapPanelView({
   busy,
   note,
   expanded,
+  actAsPerson,
+  onActAsChange,
   onExpand,
   onMarkReceived,
   onAddPerson,
@@ -110,6 +113,8 @@ export function PeopleMapPanelView({
   busy?: boolean;
   note?: string | null;
   expanded?: boolean;
+  actAsPerson?: string;
+  onActAsChange?: (personId: string) => void;
   onExpand?: () => void;
   onMarkReceived?: (requestId: string) => void;
   onAddPerson?: (person: {
@@ -229,14 +234,36 @@ export function PeopleMapPanelView({
               : ""}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowForms((v) => !v)}
-          data-testid="people-map-toggle-forms"
-          className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)]"
-        >
-          {showForms ? "Hide forms" : "Add person / request data"}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {map.persona_switch_allowed && map.people.length > 0 && onActAsChange && (
+            <label
+              data-testid="people-map-persona-switcher"
+              className="inline-flex items-center gap-1.5 text-xs text-[var(--color-ink-muted)]"
+            >
+              Acting as (demo):
+              <select
+                value={actAsPerson ?? map.caller.person_id ?? ""}
+                onChange={(e) => onActAsChange(e.target.value)}
+                className="border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 text-xs text-[var(--color-ink)]"
+              >
+                <option value="">Default user</option>
+                {map.people.map((p) => (
+                  <option key={p.person_id} value={p.person_id}>
+                    {p.name} ({p.location})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowForms((v) => !v)}
+            data-testid="people-map-toggle-forms"
+            className="border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-1.5 text-xs font-medium text-[var(--color-ink)] hover:border-[var(--color-accent)]"
+          >
+            {showForms ? "Hide forms" : "Add person / request data"}
+          </button>
+        </div>
       </div>
 
       {note ? (
@@ -551,22 +578,33 @@ export function PeopleMapPanel({ spaceId }: { spaceId: string | null }) {
   const [map, setMap] = useState<SpacePeopleMap | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const [actAs, setActAs] = useState("");
+
+  const actHeaders = useCallback(
+    (jsonBody = false): Record<string, string> => {
+      const h: Record<string, string> = {};
+      if (jsonBody) h["Content-Type"] = "application/json";
+      if (actAs.trim()) h["X-DMS-Act-As"] = actAs.trim();
+      return h;
+    },
+    [actAs],
+  );
 
   const load = useCallback(async () => {
     if (!spaceId) {
       setMap(null);
       return;
     }
-    const res = await fetch(`/api/v1/spaces/${encodeURIComponent(spaceId)}/people-map`).catch(
-      () => null,
-    );
+    const res = await fetch(`/api/v1/spaces/${encodeURIComponent(spaceId)}/people-map`, {
+      headers: actHeaders(false),
+    }).catch(() => null);
     if (!res || !res.ok) {
       setMap(null);
       return;
     }
     const parsed = asSpacePeopleMap(await res.json().catch(() => null));
     setMap(parsed);
-  }, [spaceId]);
+  }, [spaceId, actHeaders]);
 
   useEffect(() => {
     setMap(null);
@@ -583,7 +621,7 @@ export function PeopleMapPanel({ spaceId }: { spaceId: string | null }) {
       `/api/v1/spaces/${encodeURIComponent(spaceId)}/data-requests/${encodeURIComponent(requestId)}`,
       {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: actHeaders(true),
         body: JSON.stringify({ status: "received" }),
       },
     ).catch(() => null);
@@ -606,7 +644,7 @@ export function PeopleMapPanel({ spaceId }: { spaceId: string | null }) {
     setNote(null);
     const res = await fetch(`/api/v1/spaces/${encodeURIComponent(spaceId)}/people`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: actHeaders(true),
       body: JSON.stringify(person),
     }).catch(() => null);
     if (res && res.ok) setNote(`Saved ${person.name}.`);
@@ -624,7 +662,7 @@ export function PeopleMapPanel({ spaceId }: { spaceId: string | null }) {
     setNote(null);
     const res = await fetch(`/api/v1/spaces/${encodeURIComponent(spaceId)}/data-requests`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: actHeaders(true),
       body: JSON.stringify({
         title: req.title,
         target_person_id: req.target_person_id,
@@ -642,6 +680,8 @@ export function PeopleMapPanel({ spaceId }: { spaceId: string | null }) {
       map={map}
       busy={busy}
       note={note}
+      actAsPerson={actAs}
+      onActAsChange={setActAs}
       onMarkReceived={(id) => void markReceived(id)}
       onAddPerson={(p) => void addPerson(p)}
       onCreateRequest={(r) => void createRequest(r)}
