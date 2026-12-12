@@ -776,7 +776,9 @@ class Executor:
         path. ``DMS_RULES_OFF`` returns an ask-back, and a model client
         takes the AI path instead of serving that card.
         """
-        if is_demo_space(space_id):
+        from dms_core.people_map import space_map_store
+
+        if is_demo_space(space_id) and not space_map_store().has_space_ops(space_id):
             ensure_demo_warehouse(self._warehouse)
             env = answer_demo_question(question, space_id=space_id)
             if allow_live and self._cortex is not None and is_rules_off_envelope(env):
@@ -2028,6 +2030,8 @@ class Executor:
             )
             self._store_turn(session_id, space_id, env)
             return env
+        if self._cortex is None:
+            raise RuntimeError("CortexClient required for live_ask")
         acl = self.demo_acl(session_id=session_id, space_id=space_id, tables=tables)
         if acl.session_id not in self._bound_sessions:
             self.bind_session(acl)
