@@ -1615,9 +1615,7 @@ def health_pack_name() -> str:
 def health_plain_prompts() -> dict[str, Any]:
     """Required plain-path prompt files. Missing or empty is not ok (#996)."""
     try:
-        from dms_executor.plain_figures import missing_prompts
-
-        missing = missing_prompts()
+        missing = dms_executor.missing_prompts()
     except Exception as exc:  # noqa: BLE001 - health must stay up
         return {"ok": False, "missing": [], "error": type(exc).__name__}
     return {"ok": not missing, "missing": missing}
