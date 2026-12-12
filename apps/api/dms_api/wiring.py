@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import dms_executor
@@ -155,7 +157,7 @@ class IngestBusy(Exception):
 
 
 def batch_ingest(
-    files: list[tuple[str, bytes]], *, space_id: str | None = None, actor: str = ""
+    files: Sequence[tuple[str, bytes | Path]], *, space_id: str | None = None, actor: str = ""
 ) -> dict[str, Any]:
     def _run() -> dict[str, Any]:
         receipt = dms_executor.ingest_batch(files, space_id=space_id).to_dict()

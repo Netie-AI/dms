@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import tempfile
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from cortex_client import compliance_gate
 from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from dms_api.connect_auth import connect_actor, require_connect_caller
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
-from dms_api.gov_guard import guard_bytes, guard_feature
+from dms_api.gov_guard import guard_feature, guard_upload_path
 from dms_api.wiring import (
     IngestBusy,
     batch_ingest,
@@ -29,10 +32,31 @@ from dms_api.wiring import (
 router = APIRouter(prefix="/v1/studio", tags=["studio"])
 
 _INGEST_BUSY = {"status": "busy, retrying", "code": "ingest_wait_timeout"}
+_UPLOAD_CHUNK_BYTES = 1024 * 1024
+
+
+def _staged_suffix(filename: str) -> str:
+    ext = Path(filename).suffix.lower()
+    if ext and len(ext) <= 10 and ext[1:].isalnum():
+        return ext
+    return ".upload"
 
 
 def _busy_ingest() -> HTTPException:
     return HTTPException(status_code=409, detail=_INGEST_BUSY)
+
+
+async def _stage_upload(upload: UploadFile, dest: Path) -> None:
+    """Stream ``upload`` to ``dest`` in 1 MiB chunks and close its spool handle."""
+    try:
+        with dest.open("wb") as handle:
+            while True:
+                chunk = await upload.read(_UPLOAD_CHUNK_BYTES)
+                if not chunk:
+                    break
+                handle.write(chunk)
+    finally:
+        await upload.close()
 
 
 class ReceiptOut(BaseModel):
@@ -72,13 +96,15 @@ async def ingest_file(
     enforce(decision)
     guard_feature(settings, "create")
 
-    raw = await file.read()
     name = file.filename or "upload.csv"
-    raw = guard_bytes(settings, filename=name, data=raw)
-    try:
-        receipt = batch_ingest([(name, raw)], space_id=space_id)
-    except IngestBusy as exc:
-        raise _busy_ingest() from exc
+    with tempfile.TemporaryDirectory(prefix="dms-upload-") as stage_dir:
+        staged = Path(stage_dir) / f"0{_staged_suffix(name)}"
+        await _stage_upload(file, staged)
+        staged = guard_upload_path(settings, filename=name, path=staged)
+        try:
+            receipt = await run_in_threadpool(batch_ingest, [(name, staged)], space_id=space_id)
+        except IngestBusy as exc:
+            raise _busy_ingest() from exc
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
         files_seen=receipt["files_seen"],
@@ -121,14 +147,23 @@ async def ingest_batch_files(
     enforce(decision)
     guard_feature(settings, "create")
 
-    payloads: list[tuple[str, bytes]] = []
-    for f in files:
-        name = f.filename or "upload.csv"
-        payloads.append((name, guard_bytes(settings, filename=name, data=await f.read())))
-    try:
-        receipt = batch_ingest(payloads, space_id=space_id)
-    except IngestBusy as exc:
-        raise _busy_ingest() from exc
+    with tempfile.TemporaryDirectory(prefix="dms-upload-") as stage_dir:
+        stage_root = Path(stage_dir)
+        payloads: list[tuple[str, Path]] = []
+        try:
+            for idx, f in enumerate(files):
+                name = f.filename or "upload.csv"
+                staged = stage_root / f"{idx}{_staged_suffix(name)}"
+                await _stage_upload(f, staged)
+                staged = guard_upload_path(settings, filename=name, path=staged)
+                payloads.append((name, staged))
+        finally:
+            for remaining in files[len(payloads) :]:
+                await remaining.close()
+        try:
+            receipt = await run_in_threadpool(batch_ingest, payloads, space_id=space_id)
+        except IngestBusy as exc:
+            raise _busy_ingest() from exc
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
         files_seen=receipt["files_seen"],

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import codecs
 import hashlib
 import json
 import os
+import shutil
 import threading
 import unicodedata
 import uuid
@@ -24,6 +26,7 @@ from dms_executor.demo_warehouse import (
     warehouse_path,
 )
 from dms_executor.duckdb_scalar import scalar_int
+from dms_executor.lake_registry import IngestWaitTimeout, forget_lake, lake_memory_limit
 from dms_executor.lake_schema import ensure_lake_schemas
 
 
@@ -700,10 +703,252 @@ def relabel_row_headers(
     return out if changed else rows
 
 
+_OFF_LAKE_STAGE_BYTES = 1 * 1024 * 1024
+_PUBLISH_SLICE_ROWS = 1_500_000
+_FILE_SCAN_CHUNK_BYTES = 1024 * 1024
+
+
+def _inspect_csv_file(csv_path: Path) -> tuple[bool, str, str | None, bool]:
+    """Stream-inspect ``csv_path`` in bounded chunks without loading the whole file.
+
+    Returns ``(is_empty, sha256_hex_without_bom, personal_first_row_kind, has_nul)``.
+    """
+    digest = hashlib.sha256()
+    has_non_ws = False
+    has_nul = False
+    first_chunk = b""
+    with csv_path.open("rb") as handle:
+        head3 = handle.read(3)
+        body_prefix = b"" if head3 == b"\xef\xbb\xbf" else head3
+        if body_prefix:
+            digest.update(body_prefix)
+            if body_prefix.strip():
+                has_non_ws = True
+            if b"\x00" in body_prefix:
+                has_nul = True
+        first_chunk = body_prefix + handle.read(_FILE_SCAN_CHUNK_BYTES)
+        if first_chunk[len(body_prefix) :]:
+            rest = first_chunk[len(body_prefix) :]
+            digest.update(rest)
+            if not has_non_ws and rest.strip():
+                has_non_ws = True
+            if not has_nul and b"\x00" in rest:
+                has_nul = True
+        while True:
+            chunk = handle.read(_FILE_SCAN_CHUNK_BYTES)
+            if not chunk:
+                break
+            digest.update(chunk)
+            if not has_non_ws and chunk.strip():
+                has_non_ws = True
+            if not has_nul and b"\x00" in chunk:
+                has_nul = True
+
+    if not has_non_ws:
+        return True, digest.hexdigest(), None, has_nul
+
+    prefix_text = (
+        first_chunk.decode("utf-8", errors="replace")
+        .replace("\r\n", "\n")
+        .replace("\r", "\n")
+    )
+    personal = personal_first_row(prefix_text)
+    return False, digest.hexdigest(), personal, has_nul
+
+
+def _transcode_utf8_replace(src: Path, dst: Path) -> None:
+    """Stream-replace invalid UTF-8 sequences in 1 MiB chunks."""
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    with src.open("rb") as reader, dst.open("w", encoding="utf-8", newline="") as writer:
+        first = True
+        while True:
+            chunk = reader.read(_FILE_SCAN_CHUNK_BYTES)
+            if not chunk:
+                tail = decoder.decode(b"", final=True)
+                if tail:
+                    writer.write(tail)
+                break
+            if first and chunk.startswith(b"\xef\xbb\xbf"):
+                chunk = chunk[3:]
+            first = False
+            text = decoder.decode(chunk, final=False)
+            if text:
+                writer.write(text)
+
+
+def _build_staged_csv_table(
+    con: Any,
+    csv_path: Path,
+    target_rel: str,
+    *,
+    header: str,
+    ref_id: str,
+    ingest_id: str,
+) -> tuple[dict[str, str], list[str]]:
+    """Read ``csv_path`` into ``target_rel`` with exact decimal typing and ``_src``."""
+    sql_path = csv_path.as_posix().replace("'", "''")
+    desc_rows = con.execute(
+        f"""
+        DESCRIBE SELECT * FROM read_csv(
+          '{sql_path}', header := {header}, auto_detect := true,
+          delim := ',', quote := '\"', sample_size := -1
+        )
+        """
+    ).fetchall()
+    col_names = [str(r[0]) for r in desc_rows]
+    float_cols = [str(r[0]) for r in desc_rows if str(r[1]).upper() in _FLOAT_SNIFFED]
+    text_types = ", ".join("'" + c.replace("'", "''") + "': 'VARCHAR'" for c in float_cols)
+    typed = f", types := {{{text_types}}}" if text_types else ""
+
+    con.execute("DROP TABLE IF EXISTS _raw_csv")
+    try:
+        con.execute(
+            f"""
+            CREATE TEMP TABLE _raw_csv AS
+            SELECT * FROM read_csv(
+              '{sql_path}',
+              header := {header},
+              auto_detect := true,
+              delim := ',',
+              quote := '\"',
+              sample_size := -1{typed}
+            )
+            """
+        )
+
+        kept_float: dict[str, str] = {}
+        float_exprs: dict[str, str] = {}
+        if float_cols:
+            plain = r"[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)"
+            agg_parts: list[str] = []
+            for col in float_cols:
+                q = quote_ident(col)
+                t = f"trim({q})"
+                agg_parts.append(
+                    f"COUNT(*) FILTER (WHERE {q} IS NOT NULL "
+                    f"AND NOT regexp_full_match({t}, '{plain}')), "
+                    f"COALESCE(MAX(length(split_part({t}, '.', 2))) "
+                    f"FILTER (WHERE {q} IS NOT NULL), 0), "
+                    f"COALESCE(MAX(length(ltrim(split_part({t}, '.', 1), '+-'))) "
+                    f"FILTER (WHERE {q} IS NOT NULL), 0)"
+                )
+            stats = con.execute(f"SELECT {', '.join(agg_parts)} FROM _raw_csv").fetchone()
+            for idx, col in enumerate(float_cols):
+                q = quote_ident(col)
+                bad = int(stats[3 * idx]) if stats else 1
+                scale = int(stats[3 * idx + 1]) if stats else 0
+                whole = int(stats[3 * idx + 2]) if stats else 0
+                why: str | None = None
+                if bad:
+                    why = "a value is not a plain decimal (exponent, nan, hex or text)"
+                elif scale > CSV_DECIMAL_MAX_SCALE:
+                    why = f"scale {scale} is over {CSV_DECIMAL_MAX_SCALE}"
+                elif whole + scale > 38:
+                    why = f"a value has {whole + scale} digits; DECIMAL holds 38"
+                if why:
+                    kept_float[col] = why
+                    float_exprs[col] = f"CAST(r.{q} AS DOUBLE) AS {q}"
+                else:
+                    target = f"DECIMAL(38,{scale})"
+                    float_exprs[col] = f"CAST(trim(r.{q}) AS {target}) AS {q}"
+
+        select_cols = [
+            float_exprs[col] if col in float_exprs else f"r.{quote_ident(col)}"
+            for col in col_names
+        ]
+        has_user_rowid = any(c.lower() == "rowid" for c in col_names)
+        row_expr = (
+            "row_number() OVER ()::INTEGER" if has_user_rowid else "(r.rowid + 1)::INTEGER"
+        )
+        projected = ", ".join(select_cols)
+        select_prefix = f"{projected}," if projected else ""
+        con.execute(
+            f"""
+            CREATE TABLE {target_rel} AS
+            SELECT
+              {select_prefix}
+              [{{'ref_id': '{ref_id}', 'row': {row_expr}}}] AS _src,
+              '{ingest_id}'::VARCHAR AS _ingest_id
+            FROM _raw_csv AS r
+            """
+        )
+    finally:
+        try:
+            con.execute("DROP TABLE IF EXISTS _raw_csv")
+        except Exception:  # noqa: BLE001
+            pass
+    return kept_float, col_names
+
+
+def _build_staged_with_utf8_fallback(
+    con: Any,
+    csv_path: Path,
+    target_rel: str,
+    *,
+    header: str,
+    ref_id: str,
+    ingest_id: str,
+    has_nul: bool,
+    scratch_dir: Path,
+) -> tuple[dict[str, str], list[str], Path]:
+    """Run ``_build_staged_csv_table``, streaming UTF-8 replacement only if needed."""
+    try:
+        kept, cols = _build_staged_csv_table(
+            con,
+            csv_path,
+            target_rel,
+            header=header,
+            ref_id=ref_id,
+            ingest_id=ingest_id,
+        )
+        return kept, cols, csv_path
+    except Exception as exc:  # noqa: BLE001
+        if has_nul or "unicode" not in str(exc).lower():
+            raise
+        repaired = scratch_dir / f"_utf8_{ingest_id}.csv"
+        _transcode_utf8_replace(csv_path, repaired)
+        try:
+            kept, cols = _build_staged_csv_table(
+                con,
+                repaired,
+                target_rel,
+                header=header,
+                ref_id=ref_id,
+                ingest_id=ingest_id,
+            )
+            return kept, cols, repaired
+        except Exception:
+            repaired.unlink(missing_ok=True)
+            raise
+
+
+def ingest_csv_file(
+    *,
+    filename: str,
+    file_path: Path,
+    path: Path | None = None,
+    table_name: str | None = None,
+    space_id: str | None = None,
+    claim_name: str | None = None,
+    owner: str | None = None,
+) -> IngestReceipt:
+    """Stream-ingest a CSV file on disk into ``bronze.<table>`` with bounded memory."""
+    return ingest_csv_bytes(
+        filename=filename,
+        file_path=file_path,
+        path=path,
+        table_name=table_name,
+        space_id=space_id,
+        claim_name=claim_name,
+        owner=owner,
+    )
+
+
 def ingest_csv_bytes(
     *,
     filename: str,
-    data: bytes,
+    data: bytes | None = None,
+    file_path: Path | None = None,
     path: Path | None = None,
     table_name: str | None = None,
     space_id: str | None = None,
@@ -711,6 +956,9 @@ def ingest_csv_bytes(
     owner: str | None = None,
 ) -> IngestReceipt:
     """Write CSV into bronze.<table> with _src array provenance.
+
+    Accepts either ``file_path`` on disk (zero whole-file copy in memory) or
+    in-memory ``data`` bytes.
 
     ``table_name`` is a fixed name that skips the name claim. ``claim_name`` is a
     proposed name that still goes through it, and ``owner`` is the key the claim
@@ -728,8 +976,6 @@ def ingest_csv_bytes(
     ref_id = str(uuid.uuid4())
     files_seen = 1
     lower = filename.lower()
-    if data.startswith(b"\xef\xbb\xbf"):
-        data = data[3:]
 
     fixed_or_proposed = table_name if table_name is not None else claim_name
     refused = (
@@ -744,167 +990,312 @@ def ingest_csv_bytes(
             ingest_id=ingest_id,
             source_ref_id=ref_id,
         )
-    if not data.strip():
-        return IngestReceipt(
-            files_seen=1,
-            ingested=0,
-            quarantined=1,
-            reasons=[{"file": filename, "reason": "empty_file"}],
-            ingest_id=ingest_id,
-            source_ref_id=ref_id,
-        )
-    if lower.endswith((".xlsx", ".xls")):
-        return IngestReceipt(
-            files_seen=1,
-            ingested=0,
-            quarantined=1,
-            reasons=[
-                {
-                    "file": filename,
-                    "reason": (
-                        "xlsx_pending_triage — use batch ingest triage "
-                        "(Excel is source-only; no outbound write)"
-                    ),
-                }
-            ],
-            ingest_id=ingest_id,
-            source_ref_id=ref_id,
-        )
-    if not lower.endswith(".csv"):
-        return IngestReceipt(
-            files_seen=1,
-            ingested=0,
-            quarantined=1,
-            reasons=[{"file": filename, "reason": "unsupported_kind"}],
-            ingest_id=ingest_id,
-            source_ref_id=ref_id,
-        )
 
-    db = ensure_demo_warehouse(path or warehouse_path())
-    digest = _sha256(data)
-    safe = table_name or claim_name or _safe_table_stem(filename)
-    owner_key = owner or filename
-    canon_space = _canonical_space(space_id)
-    collision_note: str | None = None
-    column_sources: dict[str, str] = {}
-    table_source: str | None = None
-    # Prefer medallion schema bronze.<name>; also keep bronze_<name> alias path via schema
-    table_qual = f"bronze.{safe}"
-    tmp = db.parent / f"_ingest_{ingest_id}.csv"
-    # Normalize newlines so DuckDB dialect sniff succeeds on small files
-    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-    if not text.endswith("\n"):
-        text += "\n"
-    tmp.write_text(text, encoding="utf-8")
-    personal = personal_first_row(text)
-    header_note: str | None = None
-    con = connect_file(db, write=True)
+    db: Path | None = None
+    owned_tmp: Path | None = None
+    repaired_tmp: Path | None = None
+    stage_db: Path | None = None
+    stage_tmp_dir: Path | None = None
+
     try:
-        if personal:
-            header_note = "csv_header_personal"
-        elif csv_header_detected(con, tmp) is False:
-            header_note = "csv_header_unconfirmed"
-        ensure_lake_schemas(con)
-        # The registry has to exist before *any* path that renames a table into
-        # place. It used to be created only by _claim_table_name, which the xlsx
-        # path never reaches because batch ingest always passes table_name — so
-        # _record_ingest raised after the rename below and the receipt denied
-        # rows that had already landed.
-        _ensure_registry(con)
-        if table_name is None:
-            safe, collision_note = _claim_table_name(
-                con,
-                stem=safe,
-                filename=owner_key,
-                digest=digest,
-                space_scoped=True,
-                space_id=canon_space,
-                legacy_owner=filename if owner_key != filename else None,
-            )
-            table_qual = f"bronze.{safe}"
-        # Build beside the existing table, then swap. The DROP used to run
-        # before the CREATE, so a file that failed to parse left the previous
-        # table already destroyed while the receipt reported quarantined=1 —
-        # the ingest looked rejected and had in fact deleted something.
-        staging = f"_ing_{ingest_id.replace('-', '')[:16]}"
-        con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
-        header = "false" if personal else "true"
-        # DECIMAL-EXACT-01 (dms#540): a column the sniffer types as a binary
-        # float is read as its text, then typed DECIMAL(38, s) when every value
-        # is a plain decimal. 0.1 + 0.2 is then 0.3, not 0.30000000000000004.
-        float_cols = _sniffed_float_columns(con, tmp, header)
-        text_types = ", ".join(
-            "'" + c.replace("'", "''") + "': 'VARCHAR'" for c in float_cols
-        )
-        typed = f", types := {{{text_types}}}" if text_types else ""
-        # Provenance: _src is STRUCT(ref_id, row)[] — joins concatenate arrays
-        # DuckDB: 'row' is reserved in struct_pack(:=); use struct literal instead.
-        con.execute(
-            f"""
-            CREATE TABLE bronze."{staging}" AS
-            SELECT
-              src.*,
-              [{{'ref_id': '{ref_id}', 'row': row_number() OVER ()::INTEGER}}] AS _src,
-              '{ingest_id}'::VARCHAR AS _ingest_id
-            FROM read_csv(
-              '{tmp.as_posix()}',
-              header := {header},
-              auto_detect := true,
-              delim := ',',
-              quote := '\"',
-              sample_size := -1{typed}
-            ) AS src
-            """
-        )
-        kept_float = _type_float_columns(con, f'bronze."{staging}"', float_cols)
-        if unicode_ident_enabled():
-            table_source = Path(filename).stem
-            column_sources = _rewrite_unicode_columns(con, staging)
-        # Parse succeeded — only now is it safe to replace the previous table.
-        # Swap and record as one transaction. Ensuring the registry exists fixes
-        # the reported symptom, but the class is that a step *after* an
-        # irreversible rename could still fail, leaving the warehouse in a state
-        # the receipt contradicts. Inside a transaction the rename is no longer
-        # irreversible, so no later failure can produce a lying receipt.
-        con.execute("BEGIN TRANSACTION")
-        try:
-            con.execute(f'DROP TABLE IF EXISTS bronze."{safe}"')
-            con.execute(f'ALTER TABLE bronze."{staging}" RENAME TO "{safe}"')
-            # The canonical Space id: the one the claim compares and
-            # _list_bronze_rows filters on. An alias id recorded raw was
-            # listed under neither.
-            _record_ingest(
-                con,
-                table_name=safe,
-                filename=owner_key,
-                digest=digest,
+        if file_path is not None:
+            csv_src = Path(file_path)
+            is_empty, digest, personal, has_nul = _inspect_csv_file(csv_src)
+        else:
+            raw = data or b""
+            if raw.startswith(b"\xef\xbb\xbf"):
+                raw = raw[3:]
+            is_empty = not raw.strip()
+            digest = _sha256(raw) if not is_empty else ""
+            has_nul = b"\x00" in raw
+            personal = None
+            csv_src = Path()
+
+        if is_empty:
+            return IngestReceipt(
+                files_seen=1,
+                ingested=0,
+                quarantined=1,
+                reasons=[{"file": filename, "reason": "empty_file"}],
                 ingest_id=ingest_id,
-                space_id=canon_space,
+                source_ref_id=ref_id,
             )
-            if unicode_ident_enabled():
-                _write_source_names(con, safe, table_source, column_sources)
-        except Exception:  # noqa: BLE001
-            con.execute("ROLLBACK")
-            raise
-        con.execute("COMMIT")
-        # Count what the customer receives (R-0001), not what the parse produced.
-        n = scalar_int(con.execute(f'SELECT COUNT(*) FROM bronze."{safe}"').fetchone())
-    except Exception as exc:  # noqa: BLE001
-        try:
-            con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
-        except Exception:  # noqa: BLE001
-            pass
-        return IngestReceipt(
-            files_seen=files_seen,
-            ingested=0,
-            quarantined=1,
-            reasons=[{"file": filename, "reason": f"parse_error:{exc}"[:200]}],
-            ingest_id=ingest_id,
-            source_ref_id=ref_id,
-        )
+        if lower.endswith((".xlsx", ".xls")):
+            return IngestReceipt(
+                files_seen=1,
+                ingested=0,
+                quarantined=1,
+                reasons=[
+                    {
+                        "file": filename,
+                        "reason": (
+                            "xlsx_pending_triage — use batch ingest triage "
+                            "(Excel is source-only; no outbound write)"
+                        ),
+                    }
+                ],
+                ingest_id=ingest_id,
+                source_ref_id=ref_id,
+            )
+        if not lower.endswith(".csv"):
+            return IngestReceipt(
+                files_seen=1,
+                ingested=0,
+                quarantined=1,
+                reasons=[{"file": filename, "reason": "unsupported_kind"}],
+                ingest_id=ingest_id,
+                source_ref_id=ref_id,
+            )
+
+        db = ensure_demo_warehouse(path or warehouse_path())
+        if file_path is None:
+            raw = data or b""
+            if raw.startswith(b"\xef\xbb\xbf"):
+                raw = raw[3:]
+            owned_tmp = db.parent / f"_ingest_{ingest_id}.csv"
+            owned_tmp.write_bytes(raw)
+            csv_src = owned_tmp
+            prefix_text = (
+                raw[:_FILE_SCAN_CHUNK_BYTES]
+                .decode("utf-8", errors="replace")
+                .replace("\r\n", "\n")
+                .replace("\r", "\n")
+            )
+            personal = personal_first_row(prefix_text)
+
+        safe = table_name or claim_name or _safe_table_stem(filename)
+        owner_key = owner or filename
+        canon_space = _canonical_space(space_id)
+        collision_note: str | None = None
+        column_sources: dict[str, str] = {}
+        table_source: str | None = None
+        table_qual = f"bronze.{safe}"
+        header_note: str | None = None
+        header = "false" if personal else "true"
+        staging = f"_ing_{ingest_id.replace('-', '')[:16]}"
+        csv_size = csv_src.stat().st_size
+
+        if csv_size < _OFF_LAKE_STAGE_BYTES:
+            con = connect_file(db, write=True)
+            try:
+                if personal:
+                    header_note = "csv_header_personal"
+                elif csv_header_detected(con, csv_src) is False:
+                    header_note = "csv_header_unconfirmed"
+                ensure_lake_schemas(con)
+                _ensure_registry(con)
+                if table_name is None:
+                    safe, collision_note = _claim_table_name(
+                        con,
+                        stem=safe,
+                        filename=owner_key,
+                        digest=digest,
+                        space_scoped=True,
+                        space_id=canon_space,
+                        legacy_owner=filename if owner_key != filename else None,
+                    )
+                    table_qual = f"bronze.{safe}"
+                con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
+                kept_float, _cols, used_csv = _build_staged_with_utf8_fallback(
+                    con,
+                    csv_src,
+                    f'bronze."{staging}"',
+                    header=header,
+                    ref_id=ref_id,
+                    ingest_id=ingest_id,
+                    has_nul=has_nul,
+                    scratch_dir=db.parent,
+                )
+                if used_csv != csv_src:
+                    repaired_tmp = used_csv
+                if unicode_ident_enabled():
+                    table_source = Path(filename).stem
+                    column_sources = _rewrite_unicode_columns(con, staging)
+                con.execute("BEGIN TRANSACTION")
+                try:
+                    con.execute(f'DROP TABLE IF EXISTS bronze."{safe}"')
+                    con.execute(f'ALTER TABLE bronze."{staging}" RENAME TO "{safe}"')
+                    _record_ingest(
+                        con,
+                        table_name=safe,
+                        filename=owner_key,
+                        digest=digest,
+                        ingest_id=ingest_id,
+                        space_id=canon_space,
+                    )
+                    if unicode_ident_enabled():
+                        _write_source_names(con, safe, table_source, column_sources)
+                except Exception:  # noqa: BLE001
+                    con.execute("ROLLBACK")
+                    raise
+                con.execute("COMMIT")
+                n = scalar_int(con.execute(f'SELECT COUNT(*) FROM bronze."{safe}"').fetchone())
+            except IngestWaitTimeout:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                try:
+                    con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
+                except Exception:  # noqa: BLE001
+                    pass
+                return IngestReceipt(
+                    files_seen=files_seen,
+                    ingested=0,
+                    quarantined=1,
+                    reasons=[{"file": filename, "reason": f"parse_error:{exc}"[:200]}],
+                    ingest_id=ingest_id,
+                    source_ref_id=ref_id,
+                )
+            finally:
+                con.close()
+        else:
+            # Stage off-lake so CSV sniffing, decimal checks, and column casts
+            # hold zero write lock on the serving warehouse.
+            stage_db = db.parent / f"_stage_{ingest_id}.duckdb"
+            stage_tmp_dir = db.parent / f"_duck_tmp_{ingest_id}"
+            mem_limit = lake_memory_limit()
+            try:
+                scon = connect_file(stage_db, write=True)
+                try:
+                    scon.execute("SET enable_progress_bar=false")
+                    scon.execute(f"SET memory_limit='{mem_limit}'")
+                    scon.execute(f"SET temp_directory='{stage_tmp_dir.as_posix()}'")
+                    if personal:
+                        header_note = "csv_header_personal"
+                    elif csv_header_detected(scon, csv_src) is False:
+                        header_note = "csv_header_unconfirmed"
+                    scon.execute("CREATE SCHEMA IF NOT EXISTS bronze")
+                    kept_float, col_names, used_csv = _build_staged_with_utf8_fallback(
+                        scon,
+                        csv_src,
+                        f'bronze."{staging}"',
+                        header=header,
+                        ref_id=ref_id,
+                        ingest_id=ingest_id,
+                        has_nul=has_nul,
+                        scratch_dir=db.parent,
+                    )
+                    if used_csv != csv_src:
+                        repaired_tmp = used_csv
+                    if unicode_ident_enabled():
+                        table_source = Path(filename).stem
+                        column_sources = _rewrite_unicode_columns(scon, staging)
+                    staged_rows = scalar_int(
+                        scon.execute(f'SELECT COUNT(*) FROM bronze."{staging}"').fetchone()
+                    )
+                finally:
+                    scon.close()
+
+                stg_sql = stage_db.as_posix().replace("'", "''")
+                can_slice = staged_rows > _PUBLISH_SLICE_ROWS and not any(
+                    c.lower() == "rowid" for c in col_names
+                )
+                created_on_lake = False
+                try:
+                    if can_slice:
+                        for offset in range(0, staged_rows, _PUBLISH_SLICE_ROWS):
+                            end_row = offset + _PUBLISH_SLICE_ROWS
+                            with connect_file(db, write=True) as con:
+                                con.execute("SET enable_progress_bar=false")
+                                con.execute(f"SET memory_limit='{mem_limit}'")
+                                ensure_lake_schemas(con)
+                                con.execute(f"ATTACH '{stg_sql}' AS _ing_stg (READ_ONLY)")
+                                try:
+                                    if offset == 0:
+                                        con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
+                                        con.execute(
+                                            f'CREATE TABLE bronze."{staging}" AS '
+                                            f'SELECT * FROM _ing_stg.bronze."{staging}" '
+                                            f"WHERE rowid >= {offset} AND rowid < {end_row}"
+                                        )
+                                        created_on_lake = True
+                                    else:
+                                        con.execute(
+                                            f'INSERT INTO bronze."{staging}" '
+                                            f'SELECT * FROM _ing_stg.bronze."{staging}" '
+                                            f"WHERE rowid >= {offset} AND rowid < {end_row}"
+                                        )
+                                finally:
+                                    con.execute("DETACH _ing_stg")
+
+                    with connect_file(db, write=True) as con:
+                        con.execute("SET enable_progress_bar=false")
+                        con.execute(f"SET memory_limit='{mem_limit}'")
+                        ensure_lake_schemas(con)
+                        _ensure_registry(con)
+                        if table_name is None:
+                            safe, collision_note = _claim_table_name(
+                                con,
+                                stem=safe,
+                                filename=owner_key,
+                                digest=digest,
+                                space_scoped=True,
+                                space_id=canon_space,
+                                legacy_owner=filename if owner_key != filename else None,
+                            )
+                            table_qual = f"bronze.{safe}"
+                        if not can_slice:
+                            con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
+                            con.execute(f"ATTACH '{stg_sql}' AS _ing_stg (READ_ONLY)")
+                            try:
+                                con.execute(
+                                    f'CREATE TABLE bronze."{staging}" AS '
+                                    f'SELECT * FROM _ing_stg.bronze."{staging}"'
+                                )
+                                created_on_lake = True
+                            finally:
+                                con.execute("DETACH _ing_stg")
+                        con.execute("BEGIN TRANSACTION")
+                        try:
+                            con.execute(f'DROP TABLE IF EXISTS bronze."{safe}"')
+                            con.execute(f'ALTER TABLE bronze."{staging}" RENAME TO "{safe}"')
+                            _record_ingest(
+                                con,
+                                table_name=safe,
+                                filename=owner_key,
+                                digest=digest,
+                                ingest_id=ingest_id,
+                                space_id=canon_space,
+                            )
+                            if unicode_ident_enabled():
+                                _write_source_names(con, safe, table_source, column_sources)
+                        except Exception:  # noqa: BLE001
+                            con.execute("ROLLBACK")
+                            raise
+                        con.execute("COMMIT")
+                        created_on_lake = False
+                        n = scalar_int(
+                            con.execute(f'SELECT COUNT(*) FROM bronze."{safe}"').fetchone()
+                        )
+                except BaseException as exc:
+                    if created_on_lake and not isinstance(exc, IngestWaitTimeout):
+                        try:
+                            with connect_file(db, write=True) as cleanup_con:
+                                cleanup_con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
+                        except Exception:  # noqa: BLE001
+                            pass
+                    raise
+            except IngestWaitTimeout:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                return IngestReceipt(
+                    files_seen=files_seen,
+                    ingested=0,
+                    quarantined=1,
+                    reasons=[{"file": filename, "reason": f"parse_error:{exc}"[:200]}],
+                    ingest_id=ingest_id,
+                    source_ref_id=ref_id,
+                )
     finally:
-        con.close()
-        tmp.unlink(missing_ok=True)
+        if owned_tmp is not None:
+            owned_tmp.unlink(missing_ok=True)
+        if repaired_tmp is not None:
+            repaired_tmp.unlink(missing_ok=True)
+        if stage_db is not None:
+            forget_lake(stage_db)
+            stage_db.unlink(missing_ok=True)
+            Path(f"{stage_db}.wal").unlink(missing_ok=True)
+        if stage_tmp_dir is not None:
+            shutil.rmtree(stage_tmp_dir, ignore_errors=True)
 
     if space_id:
         try:
