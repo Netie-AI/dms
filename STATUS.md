@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-12, EX suite (BIRD 98 + Spider 2.0-Lite SQLite 135)
+**Tip:** `python scripts/bench/ex_suite/__main__.py --dry-run` is offline. Live needs `DMS_EX_SUITE=1`. EX is x/N never rounded up. Not PASS.
 **Last updated:** 2026-12-12, DMS_PLAIN_PATH default on (compact schema, catalog FK joins)
 **Tip:** `DMS_PLAIN_PATH` is on unless the digit `0`. A typed bool is honoured. Unset is on. Pytest and stub 52 pin `0` (no model). On, a new question skips the rule lanes. The model gets a compact granted schema map (keys, FKs, column samples; no raw rows), ontology lines, and learned-SQL examples, and calls `list_tables`, `describe_table`, `run_sql` (6 turns). Known questions re-run saved SQL live. Thin info asks back. Catalog FKs are measured for rule 16 when the Space has no stored links. Badge `AI_SQL_RAN`. Provenance `ai`. Live BIRD 98 not remeasured here. Baseline #647 @ `77fcad37`: default 7/98 EX (7.1%), plain model 72/98 (73.5%), off plain path 59 to 64%. Not PASS.
 **Last updated:** 2026-12-02, CREATE-DECK-ENGINE-01 rebased onto main

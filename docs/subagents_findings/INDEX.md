@@ -1,3 +1,4 @@
+PREFLIGHT for EX-SUITE-01: PARTIAL. bird-harness-ci-01, bench-matrix-01, and heldout-accuracy-01 are on file. No prior N-run public EX command with a pluggable model URL.
 PREFLIGHT for GENERALITY-HARNESS-01: PARTIAL. r1-eval-01 and bench-matrix-01 are on file. No prior generality scoreboard.
 PREFLIGHT for this goal: MISS. No prior finding for ident_safe, CJK headers, or source_name.
 PREFLIGHT for ADJUST-SQL-VQ-01: HIT. DEF-VALIDATE-01 was on file. GRADE-AO-01 is on main `6bbc372e`.
@@ -7,6 +8,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-12 | ex-suite-01 | EX-SUITE-01, BIRD 98, Spider 2.0-Lite, execution accuracy, x/N, ci95, completeness, pluggable model | One command. N runs default 3. EX is x/N never rounded up. 95 percent t interval across runs. p50/p95 latency, tokens, cost, row-count completeness. Arms: /v1/chat/ask and one-shot baseline. Model URL plus key env name. Dry-run offline. Not PASS. | `2026-12-12_ex-suite-01.md` |
 | 2026-12-12 | plain-path-default | DMS_PLAIN_PATH, default on, unverified_join, catalog FK, sample_rows, learned_memory, BIRD | Product default is the direct AI path unless digit `0`. Compact schema, no raw rows. Catalog FKs measured for rule 16 when the Space has no stored links. Learned SQL reruns live. Thin info asks back. Stacks #986-#990. Live BIRD 98 unmeasured here. Not PASS. | `2026-12-12_plain-path-default.md` |
 | 2026-12-02 | plain-path-01 | DMS_PLAIN_PATH, cache_control, PII unmask, tool turns, plain_vs_pipeline | Flag off unless the raw value is `1`. Typed bools honoured. On, cached schema, masked samples, four tools, 6 turns, one SQL retry, ask-back only if ungranted. Composition unmasks. Numbers must be in the rows. Provenance ai. Stub 52 flags off ai=0 rule=43 before and after. Not PASS. | `2026-12-02_plain-path-01.md` |
 | 2026-12-02 | figure-drill-01 | DMS_FIGURE_DRILL, figure_drill, refusal_evidence, drillthrough, permalink, ID-LABEL-01 | Flag default off, digit 1 only. Off, drillthrough dump is byte-identical. On, paged rows, grant clip, declared labels, expiring permalink. Envelope proof fields pass through untouched. Cortex contract: Netie-AI/Cortex#533 (1.13.0). Not PASS. | `2026-12-02_figure-drill-01.md` |

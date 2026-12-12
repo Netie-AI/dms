@@ -990,6 +990,10 @@ jobs:
         # BIRD-HARNESS-CI-01. Synthetic sqlite. Does not fetch Mini-Dev.
         run: python scripts/bench/bird/__main__.py self-check
 
+      - name: EX suite dry-run (stack-free, not a download)
+        # EX-SUITE-01. Two-question fixture. Does not fetch BIRD or Spider.
+        run: python scripts/bench/ex_suite/__main__.py --dry-run
+
       - name: Held-out harness check (stub, not a live score)
         # DMS-ACC-HELDOUT-01. Four synthetic databases. Does not download
         # BIRD or Spider, and does not call OpenVault.
