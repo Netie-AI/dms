@@ -742,12 +742,15 @@ def build_space_catalog(
     tables: dict[str, dict[str, Any]] = {}
     configs_by_id: dict[str, InplaceSourceConfig] = {}
 
-    # 1. Connected in-place databases
+    # 1. Connected in-place databases (an offline source does not block healthy sources)
     for cfg in store.list_inplace_sources(space_id):
         configs_by_id[cfg.source_id] = cfg
         if not store.can_person_query_source(space_id, cfg.source_id, caller_person_id):
             continue
-        info = introspect_inplace_source(cfg, secret_resolver=secret_resolver)
+        try:
+            info = introspect_inplace_source(cfg, secret_resolver=secret_resolver)
+        except Exception:
+            continue
         for key, tbl in info["tables"].items():
             if key in denied_tables or tbl["bare_name"].casefold() in denied_tables:
                 continue
@@ -830,8 +833,6 @@ def build_space_catalog(
                 "in_place": True,
             }
 
-    from dms_executor.plain_path import _attach_inferred_fks
-
     _attach_inferred_fks(tables)
     _attach_shared_key_fks(tables)
 
@@ -902,6 +903,202 @@ def _virtual_table_schemas() -> dict[str, list[dict[str, Any]]]:
             {"name": "received_at", "type": "VARCHAR", "pk": False},
         ],
     }
+
+
+_GENERIC_KEY_NAMES = frozenset({"id", "pk", "rowid", "key"})
+_IRREGULAR_NOUNS = {"people": "person", "children": "child"}
+
+
+def _bare_rel(name: str) -> str:
+    return name.split(".")[-1]
+
+
+def _alnum_ident(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _singular_stem(bare: str) -> str:
+    norm = _alnum_ident(bare)
+    if norm in _IRREGULAR_NOUNS:
+        return _IRREGULAR_NOUNS[norm]
+    if len(norm) > 3 and norm.endswith("ies"):
+        return norm[:-3] + "y"
+    if len(norm) > 1 and norm.endswith("s") and not norm.endswith("ss"):
+        return norm[:-1]
+    return norm
+
+
+def _table_stems(name: str) -> set[str]:
+    bare = _bare_rel(name)
+    norm = _alnum_ident(bare)
+    out = {norm, _singular_stem(bare)}
+    if norm in _IRREGULAR_NOUNS:
+        out.add(_IRREGULAR_NOUNS[norm])
+    return {stem for stem in out if stem}
+
+
+def _col_key_stem(col: str) -> str | None:
+    norm = _alnum_ident(col)
+    if norm in _GENERIC_KEY_NAMES:
+        return None
+    for suf in ("ids", "id", "keys", "key", "code", "num", "nbr", "no"):
+        if norm.endswith(suf) and len(norm) > len(suf):
+            return norm[: -len(suf)]
+    return None
+
+
+def _type_family(typ: str) -> str:
+    low = (typ or "").lower()
+    if not low:
+        return ""
+    if any(w in low for w in ("int", "dec", "num", "float", "double", "real", "serial")):
+        return "num"
+    if any(w in low for w in ("char", "text", "clob", "uuid", "string")):
+        return "str"
+    if any(w in low for w in ("date", "time")):
+        return "time"
+    return low
+
+
+def _types_compatible(left: str, right: str) -> bool:
+    a, b = _type_family(left), _type_family(right)
+    return not a or not b or a == b
+
+
+def _col_by_name(info: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    out: dict[str, Mapping[str, Any]] = {}
+    for col in info.get("columns") or []:
+        if isinstance(col, Mapping) and str(col.get("name") or "").strip():
+            out[str(col["name"])] = col
+    return out
+
+
+def _object_key(info: Mapping[str, Any]) -> list[str]:
+    cols = [
+        col
+        for col in (info.get("columns") or [])
+        if isinstance(col, Mapping) and str(col.get("name") or "").strip()
+    ]
+    pks = [str(col["name"]) for col in cols if col.get("pk")]
+    if pks:
+        return pks
+    stem = _singular_stem(_bare_rel(str(info.get("name") or "")))
+    hits = [str(col["name"]) for col in cols if _col_key_stem(str(col["name"])) == stem]
+    if len(hits) == 1:
+        return hits
+    ids = [str(col["name"]) for col in cols if _alnum_ident(str(col["name"])) == "id"]
+    return ids if len(ids) == 1 else []
+
+
+def _parent_column(parent: Mapping[str, Any], child_col: str) -> str | None:
+    cols = _col_by_name(parent)
+    lower = {name.lower(): name for name in cols}
+    if child_col.lower() in lower:
+        return lower[child_col.lower()]
+    pks = [str(col["name"]) for col in cols.values() if col.get("pk")]
+    if len(pks) == 1:
+        return pks[0]
+    if "id" in lower:
+        return lower["id"]
+    stem = _singular_stem(_bare_rel(str(parent.get("name") or "")))
+    hits = [name for name in cols if _col_key_stem(name) == stem]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _name_match_fks(tables: Mapping[str, Any]) -> list[tuple[str, str, str, str]]:
+    items = [
+        info
+        for info in tables.values()
+        if isinstance(info, Mapping) and str(info.get("name") or "").strip()
+    ]
+    stem_to: dict[str, list[str]] = {}
+    for info in items:
+        name = str(info["name"])
+        for stem in _table_stems(name):
+            stem_to.setdefault(stem, []).append(name)
+    unique = {stem: names[0] for stem, names in stem_to.items() if len(set(names)) == 1}
+    by_name = {str(info["name"]).lower(): info for info in items}
+    out: list[tuple[str, str, str, str]] = []
+    for info in items:
+        child = str(info["name"])
+        for col in info.get("columns") or []:
+            if not isinstance(col, Mapping):
+                continue
+            cname = str(col.get("name") or "").strip()
+            key_stem = _col_key_stem(cname)
+            if not key_stem:
+                continue
+            parent = unique.get(key_stem)
+            if not parent or parent.lower() == child.lower():
+                continue
+            parent_info = by_name.get(parent.lower())
+            if parent_info is None:
+                continue
+            ref = _parent_column(parent_info, cname)
+            if not ref:
+                continue
+            pcol = _col_by_name(parent_info).get(ref) or {}
+            if not _types_compatible(str(col.get("type") or ""), str(pcol.get("type") or "")):
+                continue
+            out.append((child, cname, parent, ref))
+    return out
+
+
+def _attach_inferred_fks(tables: dict[str, dict[str, Any]]) -> None:
+    for child, col, parent, ref_col in _name_match_fks(tables):
+        info = tables.get(child.lower())
+        if info is None:
+            continue
+        fks = info.setdefault("fks", [])
+        if any(
+            isinstance(item, Mapping)
+            and str(item.get("column") or "") == col
+            and str(item.get("ref") or "").lower().split(".")[-1] == parent.lower().split(".")[-1]
+            for item in fks
+        ):
+            continue
+        fks.append({"column": col, "ref": parent, "ref_column": ref_col})
+
+
+def _resolve_object(onto: Any, name: str) -> str | None:
+    if name in onto.objects:
+        return name
+    low = name.lower()
+    if low in onto.objects:
+        return low
+    bare = _bare_rel(low)
+    for obj_name in onto.objects:
+        if obj_name.lower() == low or _bare_rel(obj_name).lower() == bare:
+            return obj_name
+    return None
+
+
+def _absorb_stored(catalog: Any, stored: Any) -> Any:
+    for name, obj in stored.objects.items():
+        if _resolve_object(catalog, name) is not None:
+            continue
+        try:
+            catalog.add_object(name, obj.relation, obj.key)
+        except (KeyError, ValueError, TypeError):
+            continue
+    count = len(catalog.links)
+    for link in stored.links.values():
+        child = _resolve_object(catalog, link.from_object)
+        parent = _resolve_object(catalog, link.to_object)
+        if not child or not parent:
+            continue
+        count += 1
+        try:
+            catalog.add_link(
+                f"stored_{count}",
+                child,
+                list(link.from_columns),
+                parent,
+                list(link.to_columns),
+            )
+        except (KeyError, ValueError):
+            continue
+    return catalog
 
 
 def _attach_shared_key_fks(tables: dict[str, dict[str, Any]]) -> None:
@@ -1187,8 +1384,6 @@ def _check_cross_source_joins(
     catalog: Mapping[str, Any],
     referenced: Mapping[str, dict[str, Any]],
 ) -> str | None:
-    from dms_executor.plain_path import _absorb_stored, _object_key
-
     onto = Ontology()
     names: dict[str, str] = {}
     key_candidates: dict[str, list[str]] = {}
