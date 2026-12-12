@@ -889,6 +889,12 @@ def ingest_csv_bytes(
         con.execute("COMMIT")
         # Count what the customer receives (R-0001), not what the parse produced.
         n = scalar_int(con.execute(f'SELECT COUNT(*) FROM bronze."{safe}"').fetchone())
+        try:
+            from dms_executor.answer_log import bump_data_version
+
+            bump_data_version(con, safe)
+        except Exception:  # noqa: BLE001 -- ingest must not fail on the version marker
+            pass
     except Exception as exc:  # noqa: BLE001
         try:
             con.execute(f'DROP TABLE IF EXISTS bronze."{staging}"')
@@ -1106,6 +1112,12 @@ def write_bronze_rows(
             FROM _bronze_raw AS src
             """
         )
+        try:
+            from dms_executor.answer_log import bump_data_version
+
+            bump_data_version(con, name)
+        except Exception:  # noqa: BLE001 -- ingest must not fail on the version marker
+            pass
         return f"{schema}.{name}"
     finally:
         con.close()

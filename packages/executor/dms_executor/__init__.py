@@ -1324,6 +1324,18 @@ class Executor:
             if isinstance(masked, dict):
                 hide_echo(masked, "", grants=turn_grants())
                 attach_timings(masked)
+                if os.environ.get("DMS_ANSWER_LOG", "").strip() == "1" or os.environ.get(
+                    "DMS_SIM_CACHE", ""
+                ).strip() == "1":
+                    from dms_executor.answer_log import note_answer
+
+                    note_answer(
+                        masked,
+                        question=question,
+                        space_id=space_id if isinstance(space_id, str) else None,
+                        warehouse=self._warehouse,
+                        grants=list(turn_grants() or ()),
+                    )
                 # Flag off: this branch does not import the card module.
                 if os.environ.get("DMS_GRANT_ASKBACK", "0").strip() == "1":
                     from dms_executor.grant_askback import consider
@@ -1354,6 +1366,12 @@ class Executor:
             reset_ask_deadline(deadline_tokens)
             reset_ov_deadline(ov_deadline_token)
             release_clock(clock_token)
+            if os.environ.get("DMS_SIM_CACHE", "").strip() == "1" or os.environ.get(
+                "DMS_ANSWER_LOG", ""
+            ).strip() == "1":
+                from dms_executor.sim_cache import clear_turn
+
+                clear_turn()
 
     def _live_ask(
         self,
@@ -1508,6 +1526,28 @@ class Executor:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
         if allow_gen and granted:
+            if os.environ.get("DMS_SIM_CACHE", "").strip() == "1":
+                from dms_executor.sim_cache import bind_turn, take_cached
+
+                lake = ask_lake(self._warehouse)
+                bind_turn(
+                    question=question,
+                    space_id=space_id,
+                    warehouse=lake,
+                    grants=granted,
+                    dialect=self.dialect or SERVING_DIALECT,
+                )
+                cached = take_cached(
+                    question,
+                    space_id=space_id,
+                    session_id=session_id,
+                    warehouse=lake,
+                    grants=granted,
+                    dialect=self.dialect or SERVING_DIALECT,
+                )
+                if cached is not None:
+                    self._store_turn(session_id, space_id, cached)
+                    return cached
             from dms_executor.plain_path import take_plain
 
             plain_env = take_plain(

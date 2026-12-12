@@ -2,6 +2,13 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - DMS-ANSWERLOG-01 + DMS-CACHE-01 (flags off)
+
+- **Why.** Every ask needed a durable per-Space log and a similarity cache that cannot serve a near-miss. Full results stay off the log (result_id only). No new API keys.
+- **What.** `DMS_ANSWER_LOG` and `DMS_SIM_CACHE` default off, digit 1 only. Off, ask and ingest stay as they were. On, a served answer appends one DuckDB log row and a daily Parquet file: question, normalized question, local hashing embedding, SQL, SQL fingerprint, result_id, result_sha256, row_count, data_version, grants hash, timestamps, latency. Raw rows are not in the log. Lookup order: exact question, same SQL fingerprint, similar question plus an equivalence check (else ask-back). Reuse only when grants hashes match. Eval-pack questions are excluded. Hits stamp `cache_hit` / `cache_kind` / `cache_action` so benchmarks can count them apart. Unchanged data_version serves the stored full result (preview is display text). An ingest that changes a table bumps data_version and re-runs the saved SQL live. The store interface is four methods (`put_result`, `get_result`, `append`, `records`) so DMS-MEM-01 can share it.
+- **Tests.** `tests/test_answer_log_cache_01.py`: 13 passed. 1,000 logged asks with result_id and data_version; replay matches result_sha256 when data is unchanged; paraphrase n=100 hits=100 hit_rate=1.000 p50_ms=5.851 wrong_serves=0; near-miss n=100 hits=0 askbacks=100 hit_rate=0.000 p50_ms=8.248 wrong_serves=0; ingest forces a live re-run; grants and eval exclusion.
+- **Not done.** Live customer-Space p50. Stub 52 not remeasured (flags off). DMS-MEM-01 is another branch.
+
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
 - **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).

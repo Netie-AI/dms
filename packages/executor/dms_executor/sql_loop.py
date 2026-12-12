@@ -367,6 +367,12 @@ def run_readonly(
         code = guard_sql(sql, tables=tables, columns=cols, dialect=EXTRACT_DIALECT)
         if code:
             return None, code
+    if os.environ.get("DMS_SIM_CACHE", "").strip() == "1":
+        from dms_executor.sim_cache import fingerprint_rows
+
+        cached_rows = fingerprint_rows(sql)
+        if cached_rows is not None:
+            return cached_rows, None
     from dms_executor.demo_warehouse import connect_serving
 
     try:

@@ -1,0 +1,1004 @@
+{
+  "pairs": [
+    {
+      "a": "How many orders in Site001?",
+      "b": "How many orders in Zone001?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site001'",
+      "rows": [
+        {
+          "n": 1
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site002?",
+      "b": "How many orders in Zone002?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site002'",
+      "rows": [
+        {
+          "n": 2
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site003?",
+      "b": "How many orders in Zone003?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site003'",
+      "rows": [
+        {
+          "n": 3
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site004?",
+      "b": "How many orders in Zone004?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site004'",
+      "rows": [
+        {
+          "n": 4
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site005?",
+      "b": "How many orders in Zone005?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site005'",
+      "rows": [
+        {
+          "n": 5
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site006?",
+      "b": "How many orders in Zone006?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site006'",
+      "rows": [
+        {
+          "n": 6
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site007?",
+      "b": "How many orders in Zone007?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site007'",
+      "rows": [
+        {
+          "n": 7
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site008?",
+      "b": "How many orders in Zone008?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site008'",
+      "rows": [
+        {
+          "n": 8
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site009?",
+      "b": "How many orders in Zone009?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site009'",
+      "rows": [
+        {
+          "n": 9
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site010?",
+      "b": "How many orders in Zone010?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site010'",
+      "rows": [
+        {
+          "n": 10
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site011?",
+      "b": "How many orders in Zone011?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site011'",
+      "rows": [
+        {
+          "n": 11
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site012?",
+      "b": "How many orders in Zone012?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site012'",
+      "rows": [
+        {
+          "n": 12
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site013?",
+      "b": "How many orders in Zone013?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site013'",
+      "rows": [
+        {
+          "n": 13
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site014?",
+      "b": "How many orders in Zone014?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site014'",
+      "rows": [
+        {
+          "n": 14
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site015?",
+      "b": "How many orders in Zone015?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site015'",
+      "rows": [
+        {
+          "n": 15
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site016?",
+      "b": "How many orders in Zone016?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site016'",
+      "rows": [
+        {
+          "n": 16
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site017?",
+      "b": "How many orders in Zone017?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site017'",
+      "rows": [
+        {
+          "n": 17
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site018?",
+      "b": "How many orders in Zone018?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site018'",
+      "rows": [
+        {
+          "n": 18
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site019?",
+      "b": "How many orders in Zone019?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site019'",
+      "rows": [
+        {
+          "n": 19
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site020?",
+      "b": "How many orders in Zone020?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site020'",
+      "rows": [
+        {
+          "n": 20
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site021?",
+      "b": "How many orders in Zone021?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site021'",
+      "rows": [
+        {
+          "n": 21
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site022?",
+      "b": "How many orders in Zone022?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site022'",
+      "rows": [
+        {
+          "n": 22
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site023?",
+      "b": "How many orders in Zone023?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site023'",
+      "rows": [
+        {
+          "n": 23
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site024?",
+      "b": "How many orders in Zone024?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site024'",
+      "rows": [
+        {
+          "n": 24
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site025?",
+      "b": "How many orders in Zone025?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site025'",
+      "rows": [
+        {
+          "n": 25
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site026?",
+      "b": "How many orders in Zone026?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site026'",
+      "rows": [
+        {
+          "n": 26
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site027?",
+      "b": "How many orders in Zone027?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site027'",
+      "rows": [
+        {
+          "n": 27
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site028?",
+      "b": "How many orders in Zone028?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site028'",
+      "rows": [
+        {
+          "n": 28
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site029?",
+      "b": "How many orders in Zone029?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site029'",
+      "rows": [
+        {
+          "n": 29
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site030?",
+      "b": "How many orders in Zone030?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site030'",
+      "rows": [
+        {
+          "n": 30
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site031?",
+      "b": "How many orders in Zone031?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site031'",
+      "rows": [
+        {
+          "n": 31
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site032?",
+      "b": "How many orders in Zone032?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site032'",
+      "rows": [
+        {
+          "n": 32
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site033?",
+      "b": "How many orders in Zone033?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site033'",
+      "rows": [
+        {
+          "n": 33
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site034?",
+      "b": "How many orders in Zone034?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site034'",
+      "rows": [
+        {
+          "n": 34
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site035?",
+      "b": "How many orders in Zone035?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site035'",
+      "rows": [
+        {
+          "n": 35
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site036?",
+      "b": "How many orders in Zone036?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site036'",
+      "rows": [
+        {
+          "n": 36
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site037?",
+      "b": "How many orders in Zone037?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site037'",
+      "rows": [
+        {
+          "n": 37
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site038?",
+      "b": "How many orders in Zone038?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site038'",
+      "rows": [
+        {
+          "n": 38
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site039?",
+      "b": "How many orders in Zone039?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site039'",
+      "rows": [
+        {
+          "n": 39
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site040?",
+      "b": "How many orders in Zone040?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site040'",
+      "rows": [
+        {
+          "n": 40
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site041?",
+      "b": "How many orders in Zone041?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site041'",
+      "rows": [
+        {
+          "n": 41
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site042?",
+      "b": "How many orders in Zone042?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site042'",
+      "rows": [
+        {
+          "n": 42
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site043?",
+      "b": "How many orders in Zone043?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site043'",
+      "rows": [
+        {
+          "n": 43
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site044?",
+      "b": "How many orders in Zone044?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site044'",
+      "rows": [
+        {
+          "n": 44
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site045?",
+      "b": "How many orders in Zone045?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site045'",
+      "rows": [
+        {
+          "n": 45
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site046?",
+      "b": "How many orders in Zone046?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site046'",
+      "rows": [
+        {
+          "n": 46
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site047?",
+      "b": "How many orders in Zone047?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site047'",
+      "rows": [
+        {
+          "n": 47
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site048?",
+      "b": "How many orders in Zone048?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site048'",
+      "rows": [
+        {
+          "n": 48
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site049?",
+      "b": "How many orders in Zone049?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site049'",
+      "rows": [
+        {
+          "n": 49
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site050?",
+      "b": "How many orders in Zone050?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site050'",
+      "rows": [
+        {
+          "n": 50
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site051?",
+      "b": "How many orders in Zone051?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site051'",
+      "rows": [
+        {
+          "n": 51
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site052?",
+      "b": "How many orders in Zone052?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site052'",
+      "rows": [
+        {
+          "n": 52
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site053?",
+      "b": "How many orders in Zone053?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site053'",
+      "rows": [
+        {
+          "n": 53
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site054?",
+      "b": "How many orders in Zone054?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site054'",
+      "rows": [
+        {
+          "n": 54
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site055?",
+      "b": "How many orders in Zone055?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site055'",
+      "rows": [
+        {
+          "n": 55
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site056?",
+      "b": "How many orders in Zone056?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site056'",
+      "rows": [
+        {
+          "n": 56
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site057?",
+      "b": "How many orders in Zone057?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site057'",
+      "rows": [
+        {
+          "n": 57
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site058?",
+      "b": "How many orders in Zone058?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site058'",
+      "rows": [
+        {
+          "n": 58
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site059?",
+      "b": "How many orders in Zone059?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site059'",
+      "rows": [
+        {
+          "n": 59
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site060?",
+      "b": "How many orders in Zone060?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site060'",
+      "rows": [
+        {
+          "n": 60
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site061?",
+      "b": "How many orders in Zone061?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site061'",
+      "rows": [
+        {
+          "n": 61
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site062?",
+      "b": "How many orders in Zone062?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site062'",
+      "rows": [
+        {
+          "n": 62
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site063?",
+      "b": "How many orders in Zone063?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site063'",
+      "rows": [
+        {
+          "n": 63
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site064?",
+      "b": "How many orders in Zone064?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site064'",
+      "rows": [
+        {
+          "n": 64
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site065?",
+      "b": "How many orders in Zone065?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site065'",
+      "rows": [
+        {
+          "n": 65
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site066?",
+      "b": "How many orders in Zone066?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site066'",
+      "rows": [
+        {
+          "n": 66
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site067?",
+      "b": "How many orders in Zone067?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site067'",
+      "rows": [
+        {
+          "n": 67
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site068?",
+      "b": "How many orders in Zone068?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site068'",
+      "rows": [
+        {
+          "n": 68
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site069?",
+      "b": "How many orders in Zone069?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site069'",
+      "rows": [
+        {
+          "n": 69
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site070?",
+      "b": "How many orders in Zone070?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site070'",
+      "rows": [
+        {
+          "n": 70
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site071?",
+      "b": "How many orders in Zone071?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site071'",
+      "rows": [
+        {
+          "n": 71
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site072?",
+      "b": "How many orders in Zone072?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site072'",
+      "rows": [
+        {
+          "n": 72
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site073?",
+      "b": "How many orders in Zone073?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site073'",
+      "rows": [
+        {
+          "n": 73
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site074?",
+      "b": "How many orders in Zone074?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site074'",
+      "rows": [
+        {
+          "n": 74
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site075?",
+      "b": "How many orders in Zone075?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site075'",
+      "rows": [
+        {
+          "n": 75
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site076?",
+      "b": "How many orders in Zone076?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site076'",
+      "rows": [
+        {
+          "n": 76
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site077?",
+      "b": "How many orders in Zone077?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site077'",
+      "rows": [
+        {
+          "n": 77
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site078?",
+      "b": "How many orders in Zone078?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site078'",
+      "rows": [
+        {
+          "n": 78
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site079?",
+      "b": "How many orders in Zone079?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site079'",
+      "rows": [
+        {
+          "n": 79
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site080?",
+      "b": "How many orders in Zone080?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site080'",
+      "rows": [
+        {
+          "n": 80
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site081?",
+      "b": "How many orders in Zone081?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site081'",
+      "rows": [
+        {
+          "n": 81
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site082?",
+      "b": "How many orders in Zone082?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site082'",
+      "rows": [
+        {
+          "n": 82
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site083?",
+      "b": "How many orders in Zone083?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site083'",
+      "rows": [
+        {
+          "n": 83
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site084?",
+      "b": "How many orders in Zone084?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site084'",
+      "rows": [
+        {
+          "n": 84
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site085?",
+      "b": "How many orders in Zone085?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site085'",
+      "rows": [
+        {
+          "n": 85
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site086?",
+      "b": "How many orders in Zone086?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site086'",
+      "rows": [
+        {
+          "n": 86
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site087?",
+      "b": "How many orders in Zone087?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site087'",
+      "rows": [
+        {
+          "n": 87
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site088?",
+      "b": "How many orders in Zone088?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site088'",
+      "rows": [
+        {
+          "n": 88
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site089?",
+      "b": "How many orders in Zone089?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site089'",
+      "rows": [
+        {
+          "n": 89
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site090?",
+      "b": "How many orders in Zone090?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site090'",
+      "rows": [
+        {
+          "n": 90
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site091?",
+      "b": "How many orders in Zone091?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site091'",
+      "rows": [
+        {
+          "n": 91
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site092?",
+      "b": "How many orders in Zone092?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site092'",
+      "rows": [
+        {
+          "n": 92
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site093?",
+      "b": "How many orders in Zone093?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site093'",
+      "rows": [
+        {
+          "n": 93
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site094?",
+      "b": "How many orders in Zone094?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site094'",
+      "rows": [
+        {
+          "n": 94
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site095?",
+      "b": "How many orders in Zone095?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site095'",
+      "rows": [
+        {
+          "n": 95
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site096?",
+      "b": "How many orders in Zone096?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site096'",
+      "rows": [
+        {
+          "n": 96
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site097?",
+      "b": "How many orders in Zone097?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site097'",
+      "rows": [
+        {
+          "n": 97
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site098?",
+      "b": "How many orders in Zone098?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site098'",
+      "rows": [
+        {
+          "n": 98
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site099?",
+      "b": "How many orders in Zone099?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site099'",
+      "rows": [
+        {
+          "n": 99
+        }
+      ]
+    },
+    {
+      "a": "How many orders in Site100?",
+      "b": "How many orders in Zone100?",
+      "sql": "SELECT COUNT(*) AS n FROM orders WHERE city = 'Site100'",
+      "rows": [
+        {
+          "n": 100
+        }
+      ]
+    }
+  ]
+}
