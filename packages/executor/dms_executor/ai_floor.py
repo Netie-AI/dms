@@ -1135,6 +1135,27 @@ def run_floor(
                         stages_ms=stages_ms,
                     )
 
+    from dms_executor.fact_graph import maybe_composed_ask
+
+    composed = maybe_composed_ask(
+        question,
+        space_id=space_id,
+        warehouse=warehouse,
+        grantable=set(grantable),
+        dialect=spoken,
+        session_id=session_id,
+    )
+    if composed is not None:
+        return _stamp(
+            composed,
+            started=started,
+            calls=0,
+            executes=executes,
+            stage="graph",
+            checks=_CHECKS,
+            stages_ms=stages_ms,
+        )
+
     voted = False
 
     def _capped(body: dict[str, Any] | None) -> str | None:

@@ -239,6 +239,33 @@ def _as_of() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _remember_fact(
+    *,
+    space_id: str,
+    sql: str,
+    provenance: str,
+    warehouse: Path,
+    asset_id: str,
+    question: str,
+    dialect: str | None = None,
+) -> None:
+    """Best-effort fact node. A miss does not undo the verified-query write."""
+    try:
+        from dms_executor.fact_graph import remember_verified
+
+        remember_verified(
+            space_id=space_id,
+            sql=sql,
+            provenance=provenance,
+            warehouse=warehouse,
+            asset_id=asset_id,
+            question=question,
+            dialect=dialect,
+        )
+    except Exception:
+        logger.warning("fact_node_not_stored")
+
+
 def _synonyms_norm(raw: list[str] | None) -> list[str]:
     out: list[str] = []
     for item in raw or []:
@@ -393,6 +420,15 @@ def register_verified_query(
             )
         finally:
             con.close()
+    _remember_fact(
+        space_id=sid,
+        sql=sql_text,
+        provenance="reconciled",
+        warehouse=db,
+        asset_id=asset_id,
+        question=q,
+        dialect=dialect,
+    )
     return {
         "asset_id": asset_id,
         "space_id": sid,
@@ -858,6 +894,16 @@ def _save_example(
             )
         finally:
             con.close()
+    if _provenance_ok(provenance):
+        _remember_fact(
+            space_id=sid,
+            sql=sql_text,
+            provenance="reconciled",
+            warehouse=db,
+            asset_id=asset_id,
+            question=q,
+            dialect=dialect,
+        )
     out = {
         "asset_id": asset_id,
         "space_id": sid,
@@ -940,6 +986,14 @@ def save_learned_sql(
             )
         finally:
             con.close()
+    _remember_fact(
+        space_id=sid,
+        sql=sql_text,
+        provenance=PROVENANCE_LEARNED,
+        warehouse=db,
+        asset_id=asset_id,
+        question=q,
+    )
     return {
         "asset_id": asset_id,
         "space_id": sid,

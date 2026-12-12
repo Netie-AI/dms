@@ -1508,6 +1508,19 @@ class Executor:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
         if allow_gen and granted:
+            from dms_executor.fact_graph import maybe_composed_ask
+
+            composed = maybe_composed_ask(
+                question,
+                space_id=space_id,
+                warehouse=ask_lake(self._warehouse),
+                grantable=set(granted),
+                dialect=self.dialect or SERVING_DIALECT,
+                session_id=session_id,
+            )
+            if composed is not None:
+                self._store_turn(session_id, space_id, composed)
+                return composed
             from dms_executor.plain_path import take_plain
 
             plain_env = take_plain(

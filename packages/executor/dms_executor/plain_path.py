@@ -256,6 +256,18 @@ def run_plain(
             _run_sql(state, remembered)
             remembered_rows = bool(state.rows)
         if not remembered_rows and not state.stopped_ungranted:
+            from dms_executor.fact_graph import maybe_composed_ask
+
+            composed = maybe_composed_ask(
+                question,
+                space_id=space_id,
+                warehouse=Path(warehouse),
+                grantable=grants,
+                dialect=dialect,
+                session_id=session_id,
+            )
+            if composed is not None:
+                return _finish(composed, started=started, cost=cost, state=state)
             # Stored SQL that did not return rows is not replayed. The model
             # writes a new statement. identical_sql still stops a repeat.
             state.failed = ""
