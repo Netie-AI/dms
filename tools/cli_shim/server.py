@@ -5,10 +5,12 @@ POST /v1/chat/completions (stream and non-stream) runs ``claude -p`` then
 fails over to ``cursor-agent -p``. It never calls the Anthropic API and
 refuses to start when ANTHROPIC_API_KEY is set. Bind is 127.0.0.1 only.
 
-A bounded worker pool (DMS_SHIM_CONCURRENCY) plus a request queue keep
-CLI processes off the HTTP threads. Workers reuse a CLI session when the
-binary returns a session_id. Logs name backend and latency_ms, never
-prompt bodies.
+A bounded worker pool (DMS_SHIM_CONCURRENCY, default 6) plus a request queue
+keep CLI processes off the HTTP threads. Concurrency is guarded by plan-limit
+detection and exponential backoff (AIMD). Comma-separated shim backends
+(CLI_SHIM_CLAUDE binaries or DMS_SHIM_HOPS loopback URLs) use least-busy
+routing. Workers reuse a CLI session when the binary returns a session_id.
+Logs name backend and latency_ms, never prompt bodies.
 
 Swap: a customer install leaves this process off and uses OpenVault.
 """
@@ -18,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -25,23 +28,52 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
+from collections.abc import Sequence
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
+from urllib.parse import urlsplit
 
 LOG = logging.getLogger("cli_shim")
 BIND_HOST = "127.0.0.1"
 DEFAULT_PORT = 8091
 DEFAULT_TIMEOUT_S = 120.0
-DEFAULT_CONCURRENCY = 2
+DEFAULT_CONCURRENCY = 6
+DEFAULT_BACKOFF_S = 2.0
+DEFAULT_MAX_BACKOFF_S = 60.0
 ANTHROPIC_ENV = "ANTHROPIC_API_KEY"
 CLAUDE_ENV = "CLI_SHIM_CLAUDE"
 CURSOR_ENV = "CLI_SHIM_CURSOR_AGENT"
 CONCURRENCY_ENVS = ("DMS_SHIM_CONCURRENCY", "CLI_SHIM_CONCURRENCY")
-QUEUE_ENV = "DMS_SHIM_QUEUE"
+QUEUE_ENVS = ("DMS_SHIM_QUEUE", "CLI_SHIM_QUEUE")
+BACKOFF_ENVS = ("DMS_SHIM_BACKOFF_S", "CLI_SHIM_BACKOFF_S")
+MAX_BACKOFF_ENVS = ("DMS_SHIM_MAX_BACKOFF_S", "CLI_SHIM_MAX_BACKOFF_S")
+HOPS_ENVS = ("DMS_SHIM_HOPS", "CLI_SHIM_HOPS")
 JSON_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 FAILOVER_STATUSES = frozenset({429, 502, 504})
-RATE_MARKERS = ("rate limit", "rate_limit", "overloaded", "too many requests")
+RATE_MARKERS = (
+    "rate limit",
+    "rate_limit",
+    "overloaded",
+    "too many requests",
+    "usage limit",
+    "plan limit",
+    "session limit",
+    "five-hour limit",
+    "5-hour limit",
+    "weekly limit",
+    "daily limit",
+    "quota exceeded",
+    "limit reached",
+    "hit your limit",
+)
+RETRY_AFTER_RE = re.compile(
+    r"(?:retry[-_\s]+after|try\s+again\s+in|resets?\s+in)\s+"
+    r"(\d+(?:\.\d+)?)\s*(s|sec|seconds|m|min|minutes)?",
+    re.IGNORECASE,
+)
 
 _TOOLS_INSTRUCTION = (
     "Reply with one JSON object and nothing else. "
@@ -63,6 +95,149 @@ def _env_int(names: tuple[str, ...] | str, default: int) -> int:
     return default
 
 
+def _env_opt_int(names: tuple[str, ...] | str) -> int | None:
+    keys = (names,) if isinstance(names, str) else names
+    for name in keys:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            continue
+        try:
+            return max(0, int(raw))
+        except ValueError:
+            return None
+    return None
+
+
+def _env_float(names: tuple[str, ...] | str, default: float) -> float:
+    keys = (names,) if isinstance(names, str) else names
+    for name in keys:
+        raw = os.environ.get(name, "").strip()
+        if not raw:
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            return default
+        if math.isfinite(value) and value > 0:
+            return value
+        return default
+    return default
+
+
+def _env_str(names: tuple[str, ...] | str, default: str = "") -> str:
+    keys = (names,) if isinstance(names, str) else names
+    for name in keys:
+        raw = os.environ.get(name, "").strip()
+        if raw:
+            return raw
+    return default
+
+
+def _is_loopback_url(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
+def _chat_url(base: str) -> str:
+    url = base.strip().rstrip("/")
+    if url.endswith("/chat/completions"):
+        return url
+    if url.endswith("/v1"):
+        return url + "/chat/completions"
+    return url + "/v1/chat/completions"
+
+
+class BackendSlot:
+    def __init__(
+        self,
+        *,
+        index: int,
+        backend: str,
+        kind: str,
+        target: str,
+        model: str,
+        label: str,
+    ) -> None:
+        self.index = index
+        self.backend = backend
+        self.kind = kind
+        self.target = target
+        self.model = model
+        self.label = label
+        self.in_flight = 0
+        self.cooldown_until = 0.0
+        self.consecutive_limits = 0
+        self.seq = -1
+
+
+def _parse_slot_list(
+    claude_bin: str | Sequence[str],
+    cursor_bin: str,
+    hops: str | Sequence[str] | None,
+) -> list[BackendSlot]:
+    slots: list[BackendSlot] = []
+    hop_items: list[str] = []
+    if isinstance(hops, str):
+        hop_items = [item.strip() for item in hops.split(",") if item.strip()]
+    elif isinstance(hops, Sequence):
+        hop_items = [str(item).strip() for item in hops if str(item).strip()]
+    for raw in hop_items:
+        bits = [bit.strip() for bit in raw.split("|")]
+        url = bits[0]
+        model = bits[1] if len(bits) > 1 and bits[1] else "claude"
+        if not _is_loopback_url(url):
+            raise SystemExit(
+                f"cli_shim: hop URL must be loopback (127.0.0.1/localhost), got {url}"
+            )
+        backend = choose_backend(model)
+        idx = len(slots)
+        slots.append(
+            BackendSlot(
+                index=idx,
+                backend=backend,
+                kind="http",
+                target=_chat_url(url),
+                model=model,
+                label=f"{backend}@{url}",
+            )
+        )
+    if not any(s.backend == "claude" for s in slots):
+        if isinstance(claude_bin, str):
+            bins = [part.strip() for part in claude_bin.split(",") if part.strip()] or ["claude"]
+        else:
+            bins = [str(part).strip() for part in claude_bin if str(part).strip()] or ["claude"]
+        for pos, binary in enumerate(bins):
+            idx = len(slots)
+            label = "claude" if len(bins) == 1 else f"claude#{pos}"
+            slots.append(
+                BackendSlot(
+                    index=idx,
+                    backend="claude",
+                    kind="cli",
+                    target=binary,
+                    model="claude",
+                    label=label,
+                )
+            )
+    if not any(s.backend == "cursor-agent" for s in slots):
+        for pos, binary in enumerate(
+            [part.strip() for part in cursor_bin.split(",") if part.strip()] or ["cursor-agent"]
+        ):
+            idx = len(slots)
+            label = "cursor-agent" if pos == 0 else f"cursor-agent#{pos}"
+            slots.append(
+                BackendSlot(
+                    index=idx,
+                    backend="cursor-agent",
+                    kind="cli",
+                    target=binary,
+                    model="cursor-agent",
+                    label=label,
+                )
+            )
+    return slots
+
+
 class ShimConfig:
     def __init__(
         self,
@@ -70,30 +245,140 @@ class ShimConfig:
         timeout_s: float = DEFAULT_TIMEOUT_S,
         concurrency: int = DEFAULT_CONCURRENCY,
         queue_size: int | None = None,
-        claude_bin: str = "claude",
+        claude_bin: str | Sequence[str] = "claude",
         cursor_bin: str = "cursor-agent",
+        backoff_s: float = DEFAULT_BACKOFF_S,
+        max_backoff_s: float = DEFAULT_MAX_BACKOFF_S,
+        hops: str | Sequence[str] | None = None,
     ) -> None:
         self.timeout_s = max(0.2, float(timeout_s))
         self.concurrency = max(1, int(concurrency))
-        extra = self.concurrency * 4 if queue_size is None else max(0, int(queue_size))
+        extra = max(32, self.concurrency * 8) if queue_size is None else max(0, int(queue_size))
         self.queue_size = extra
-        self.claude_bin = claude_bin
+        if isinstance(claude_bin, str):
+            first_claude = next(
+                (part.strip() for part in claude_bin.split(",") if part.strip()), "claude"
+            )
+        else:
+            first_claude = next((str(p).strip() for p in claude_bin if str(p).strip()), "claude")
+        self.claude_bin = first_claude
         self.cursor_bin = cursor_bin
+        self.backoff_s = max(0.05, float(backoff_s))
+        self.max_backoff_s = max(self.backoff_s, float(max_backoff_s))
+        self.backend_slots = _parse_slot_list(claude_bin, cursor_bin, hops)
+        self.effective_concurrency = self.concurrency
+        self.active_runs = 0
+        self.plan_limit_hits = 0
+        self._seq_counter = 0
+        self.guard_cond = threading.Condition()
         self.slots = threading.BoundedSemaphore(self.concurrency + self.queue_size)
         self.pool = WorkerPool(self)
 
+    def acquire_slot(
+        self, backend: str, tried: set[int], deadline: float
+    ) -> tuple[BackendSlot | None, float | None]:
+        """Atomically wait for an active concurrency slot and pick the least-busy backend."""
+        with self.guard_cond:
+            while self.active_runs >= self.effective_concurrency:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    return None, None
+                self.guard_cond.wait(timeout=min(0.25, left))
+            now = time.monotonic()
+            candidates = [
+                slot
+                for slot in self.backend_slots
+                if slot.backend == backend and slot.index not in tried
+            ]
+            if not candidates:
+                return None, None
+            ready = [slot for slot in candidates if now >= slot.cooldown_until]
+            if not ready:
+                retry_in = min(max(0.05, slot.cooldown_until - now) for slot in candidates)
+                return None, retry_in
+            chosen = min(ready, key=lambda slot: (slot.in_flight, slot.seq, slot.index))
+            self._seq_counter += 1
+            chosen.in_flight += 1
+            chosen.seq = self._seq_counter
+            self.active_runs += 1
+            return chosen, None
+
+    def release_slot(
+        self,
+        slot: BackendSlot,
+        *,
+        status: int,
+        raw: str = "",
+    ) -> float | None:
+        """Release slot, updating AIMD concurrency and plan-limit cooldown."""
+        delay: float | None = None
+        with self.guard_cond:
+            slot.in_flight = max(0, slot.in_flight - 1)
+            self.active_runs = max(0, self.active_runs - 1)
+            now = time.monotonic()
+            if status == 200:
+                slot.consecutive_limits = 0
+                slot.cooldown_until = 0.0
+                if self.effective_concurrency < self.concurrency and not any(
+                    now < item.cooldown_until for item in self.backend_slots
+                ):
+                    self.effective_concurrency += 1
+            elif status == 429 or _looks_rate_limited(raw):
+                slot.consecutive_limits += 1
+                delay = _compute_backoff(
+                    raw,
+                    base_s=self.backoff_s,
+                    max_s=self.max_backoff_s,
+                    attempt=slot.consecutive_limits,
+                )
+                slot.cooldown_until = max(slot.cooldown_until, now + delay)
+                self.effective_concurrency = max(1, self.effective_concurrency // 2)
+                self.plan_limit_hits += 1
+                LOG.warning(
+                    "plan_limit_backoff backend=%s effective_concurrency=%s backoff_s=%.2f",
+                    slot.label,
+                    self.effective_concurrency,
+                    delay,
+                )
+            self.guard_cond.notify_all()
+        return delay
+
+    def health_snapshot(self) -> dict[str, Any]:
+        with self.guard_cond:
+            now = time.monotonic()
+            cooling = [
+                slot.label for slot in self.backend_slots if now < slot.cooldown_until
+            ]
+            claude_pool = sum(1 for slot in self.backend_slots if slot.backend == "claude")
+            return {
+                "effective_concurrency": self.effective_concurrency,
+                "in_flight": self.active_runs,
+                "queued": self.pool.queue.qsize(),
+                "pool_size": claude_pool,
+                "plan_limit_hits": self.plan_limit_hits,
+                "cooling_backends": cooling,
+            }
+
 
 class Job:
-    def __init__(self, prompt: str, model: str, had_tools: bool) -> None:
+    def __init__(
+        self,
+        prompt: str,
+        model: str,
+        had_tools: bool,
+        raw_body: dict[str, Any] | None = None,
+    ) -> None:
         self.prompt = prompt
         self.model = model
         self.had_tools = had_tools
+        self.raw_body = raw_body
         self.event = threading.Event()
         self.status = 502
         self.payload: dict[str, Any] | None = None
         self.backend = "none"
         self.latency_ms = 0.0
         self.failover = 0
+        self.retry_after_s: float | None = None
         self.progress = "queued"
 
 
@@ -127,6 +412,7 @@ class WorkerPool:
         return True
 
     def _worker(self, wid: int) -> None:
+        _ = wid
         sessions: dict[str, str] = {}
         while True:
             job = self.queue.get()
@@ -348,15 +634,32 @@ def _looks_rate_limited(raw: str) -> bool:
     return any(marker in blob for marker in RATE_MARKERS)
 
 
+def _compute_backoff(raw: str, *, base_s: float, max_s: float, attempt: int) -> float:
+    match = RETRY_AFTER_RE.search(raw or "")
+    if match:
+        try:
+            parsed = float(match.group(1))
+            unit = (match.group(2) or "").lower()
+            if unit.startswith("m"):
+                parsed *= 60.0
+            if math.isfinite(parsed) and parsed > 0:
+                return max(base_s, min(max_s, parsed))
+        except ValueError:
+            pass
+    exp = base_s * (2 ** max(0, attempt - 1))
+    return max(base_s, min(max_s, exp))
+
+
 def run_cli(
     backend: str,
     prompt: str,
     config: ShimConfig,
     *,
     resume_id: str | None = None,
+    binary: str | None = None,
 ) -> tuple[int, str]:
-    binary = config.claude_bin if backend == "claude" else config.cursor_bin
-    argv = [binary, "-p"]
+    chosen = binary or (config.claude_bin if backend == "claude" else config.cursor_bin)
+    argv = [chosen, "-p"]
     if backend == "claude":
         argv.extend(["--output-format", "json"])
     if resume_id:
@@ -380,66 +683,198 @@ def run_cli(
         if _looks_rate_limited(raw):
             return 429, raw
         return 502, raw
-    if _looks_rate_limited(raw):
+    stdout = completed.stdout or ""
+    envelope = _extract_json(stdout)
+    if isinstance(envelope, dict) and envelope.get("is_error") is True:
+        err_text = str(envelope.get("result") or envelope.get("error") or raw)
+        if _looks_rate_limited(err_text):
+            return 429, raw
+        return 502, raw
+    if envelope is None and _looks_rate_limited(raw):
         return 429, raw
-    return 200, completed.stdout or ""
+    return 200, stdout
+
+
+def _run_http_hop(
+    slot: BackendSlot, job: Job, config: ShimConfig
+) -> tuple[int, dict[str, Any] | None, str]:
+    payload: dict[str, Any]
+    if isinstance(job.raw_body, dict):
+        payload = dict(job.raw_body)
+        payload["stream"] = False
+        payload["model"] = slot.model or job.model
+    else:
+        payload = {
+            "model": slot.model or job.model,
+            "messages": [{"role": "user", "content": job.prompt}],
+        }
+    req = urllib.request.Request(
+        slot.target,
+        data=json.dumps(payload, ensure_ascii=True).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=config.timeout_s) as resp:  # noqa: S310
+            raw_bytes = resp.read()
+            status = int(resp.status)
+            retry_hdr = str(resp.headers.get("Retry-After") or "").strip()
+    except urllib.error.HTTPError as exc:
+        raw_bytes = exc.read()
+        status = int(exc.code)
+        retry_hdr = str(exc.headers.get("Retry-After") or "").strip() if exc.headers else ""
+    except TimeoutError:
+        return 504, None, ""
+    except OSError as exc:
+        if "timed out" in str(exc).lower():
+            return 504, None, ""
+        return 502, None, ""
+    raw_text = raw_bytes.decode("utf-8", errors="replace")
+    if retry_hdr:
+        raw_text = f"{raw_text}\nRetry-After {retry_hdr}"
+    if status != 200:
+        return status, None, raw_text
+    try:
+        decoded = json.loads(raw_text)
+    except json.JSONDecodeError:
+        return 502, None, raw_text
+    return (200, decoded, raw_text) if isinstance(decoded, dict) else (502, None, raw_text)
+
+
+def _completion_empty(payload: dict[str, Any] | None) -> bool:
+    if not isinstance(payload, dict):
+        return True
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return True
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    msg = first.get("message") if isinstance(first.get("message"), dict) else None
+    return _message_empty(msg)
 
 
 def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
     started = time.monotonic()
+    deadline = started + config.timeout_s
     chain = backend_chain(job.model)
     last_status = 502
     last_raw = ""
+    last_retry: float | None = None
     used = chain[0]
-    for index, backend in enumerate(chain):
-        job.progress = f"backend={backend}"
-        job.backend = backend
-        used = backend
-        resume = sessions.get(backend)
-        status, raw = run_cli(backend, job.prompt, config, resume_id=resume)
-        if status != 200 and resume:
-            status, raw = run_cli(backend, job.prompt, config, resume_id=None)
-        if status == 200:
-            last_status, last_raw = status, raw
-            inner, sid = unwrap_cli_envelope(raw)
-            if sid:
-                sessions[backend] = sid
-            message = parse_cli_output(inner, had_tools=job.had_tools)
-            if message is None or _message_empty(message):
-                LOG.info("empty_reply backend=%s", backend)
-                last_status, last_raw = 502, raw
-                if index + 1 < len(chain):
-                    job.failover = index + 1
-                    continue
-            else:
+    tried_slots: set[int] = set()
+    attempts = 0
+    for backend in chain:
+        while True:
+            slot, cool_wait = config.acquire_slot(backend, tried_slots, deadline)
+            if slot is None:
+                if cool_wait is not None:
+                    last_status = 429
+                    last_retry = cool_wait if last_retry is None else min(last_retry, cool_wait)
+                elif time.monotonic() >= deadline and attempts == 0:
+                    last_status = 504
+                break
+            tried_slots.add(slot.index)
+            job.progress = f"backend={slot.backend}"
+            job.backend = slot.backend
+            used = slot.backend
+            status = 502
+            raw = ""
+            completed_payload: dict[str, Any] | None = None
+            try:
+                if slot.kind == "http":
+                    status, http_payload, raw = _run_http_hop(slot, job, config)
+                    if status == 200 and not _completion_empty(http_payload):
+                        completed_payload = http_payload
+                    elif status == 200:
+                        LOG.info("empty_reply backend=%s", slot.label)
+                        status = 502
+                else:
+                    session_key = f"{slot.backend}:{slot.target}"
+                    resume = sessions.get(session_key)
+                    status, raw = run_cli(
+                        slot.backend,
+                        job.prompt,
+                        config,
+                        resume_id=resume,
+                        binary=slot.target,
+                    )
+                    if status != 200 and resume:
+                        sessions.pop(session_key, None)
+                        status, raw = run_cli(
+                            slot.backend,
+                            job.prompt,
+                            config,
+                            resume_id=None,
+                            binary=slot.target,
+                        )
+                    if status == 200:
+                        inner, sid = unwrap_cli_envelope(raw)
+                        if sid:
+                            sessions[session_key] = sid
+                        message = parse_cli_output(inner, had_tools=job.had_tools)
+                        if message is None or _message_empty(message):
+                            LOG.info("empty_reply backend=%s", slot.label)
+                            status = 502
+                        else:
+                            completed_payload = openai_completion(
+                                message, model=job.model, backend=slot.backend
+                            )
+            finally:
+                backoff_delay = config.release_slot(slot, status=status, raw=raw)
+                if backoff_delay is not None:
+                    last_retry = backoff_delay
+            if completed_payload is not None:
                 job.status = 200
-                job.payload = openai_completion(
-                    message, model=job.model, backend=backend
-                )
+                job.payload = completed_payload
                 job.latency_ms = (time.monotonic() - started) * 1000.0
-                job.failover = index
-                job.progress = f"backend={backend} done"
+                job.failover = attempts
+                job.progress = f"backend={slot.backend} done"
                 return
-        last_status, last_raw = status, raw
-        walk = status in FAILOVER_STATUSES or _looks_rate_limited(raw)
-        if walk and index + 1 < len(chain):
-            job.failover = index + 1
-            continue
-        break
+            attempts += 1
+            last_status, last_raw = status, raw
+            walk = status in FAILOVER_STATUSES or _looks_rate_limited(raw)
+            if not walk:
+                job.status = last_status
+                job.backend = used
+                job.latency_ms = (time.monotonic() - started) * 1000.0
+                job.payload = {"error": {"type": "cli_failed", "message": "cli"}}
+                job.progress = f"backend={used} failed"
+                return
     job.status = last_status
     job.backend = used
+    job.failover = max(0, attempts - 1)
+    job.retry_after_s = last_retry
     job.latency_ms = (time.monotonic() - started) * 1000.0
-    job.payload = {"error": {"type": "cli_failed", "message": "cli"}}
+    if last_status == 429:
+        job.payload = {
+            "error": {
+                "type": "plan_limit",
+                "limited_by": "cli_plan",
+                "message": "rate_limited",
+            }
+        }
+    else:
+        job.payload = {"error": {"type": "cli_failed", "message": "cli"}}
     job.progress = f"backend={used} failed"
     _ = last_raw
 
 
-def handle_chat(body: dict[str, Any], config: ShimConfig) -> tuple[int, dict[str, Any] | None, str]:
+def handle_chat(
+    body: dict[str, Any], config: ShimConfig
+) -> tuple[int, dict[str, Any] | None, str]:
     messages = body.get("messages")
     if not isinstance(messages, list):
-        return 400, {"error": {"type": "invalid_request", "message": "messages"}}, "bad_request"
+        return (
+            400,
+            {"error": {"type": "invalid_request", "message": "messages"}},
+            "bad_request",
+        )
     tools = body.get("tools") if isinstance(body.get("tools"), list) else None
-    job = Job(build_prompt(messages, tools), str(body.get("model") or "claude"), bool(tools))
+    job = Job(
+        build_prompt(messages, tools),
+        str(body.get("model") or "claude"),
+        bool(tools),
+        raw_body=body,
+    )
     if not config.pool.submit(job):
         return 429, {"error": {"type": "busy", "message": "concurrency"}}, "busy"
     if not job.event.wait(config.timeout_s + 1.0):
@@ -465,11 +900,19 @@ class ShimHandler(BaseHTTPRequestHandler):
             return None
         return data if isinstance(data, dict) else None
 
-    def _write_json(self, status: int, payload: dict[str, Any]) -> None:
+    def _write_json(
+        self,
+        status: int,
+        payload: dict[str, Any],
+        *,
+        retry_after_s: float | None = None,
+    ) -> None:
         data = json.dumps(payload, ensure_ascii=True).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        if status == 429 and retry_after_s is not None and retry_after_s > 0:
+            self.send_header("Retry-After", str(max(1, math.ceil(retry_after_s))))
         self.end_headers()
         self.wfile.write(data)
 
@@ -513,12 +956,15 @@ class ShimHandler(BaseHTTPRequestHandler):
             self._write_json(404, {"error": {"type": "not_found"}})
             LOG.info("GET %s status=404", path)
             return
+        snap = self.config.health_snapshot()
         self._write_json(
             200,
             {
                 "ok": True,
                 "backend": "cli-shim",
                 "concurrency": self.config.concurrency,
+                "queue_size": self.config.queue_size,
+                **snap,
             },
         )
         LOG.info("GET /health status=200")
@@ -545,6 +991,7 @@ class ShimHandler(BaseHTTPRequestHandler):
             build_prompt(messages, tools if tools else None),
             str(body.get("model") or "claude"),
             bool(tools),
+            raw_body=body,
         )
         if not self.config.pool.submit(job):
             LOG.info(
@@ -552,7 +999,11 @@ class ShimHandler(BaseHTTPRequestHandler):
                 len(tools),
                 int(stream),
             )
-            self._write_json(429, {"error": {"type": "busy", "message": "concurrency"}})
+            self._write_json(
+                429,
+                {"error": {"type": "busy", "message": "concurrency"}},
+                retry_after_s=1.0,
+            )
             return
         if stream:
             self._write_sse(job)
@@ -561,7 +1012,11 @@ class ShimHandler(BaseHTTPRequestHandler):
             job.payload = {"error": {"type": "timeout", "message": "queue"}}
             self._write_json(504, job.payload)
         elif job.status != 200 or job.payload is None:
-            self._write_json(job.status, job.payload or {"error": {"type": "cli_failed"}})
+            self._write_json(
+                job.status,
+                job.payload or {"error": {"type": "cli_failed"}},
+                retry_after_s=job.retry_after_s,
+            )
         else:
             self._write_json(200, job.payload)
         LOG.info(
@@ -619,16 +1074,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--queue",
         type=int,
-        default=_env_int(QUEUE_ENV, DEFAULT_CONCURRENCY * 4),
+        default=_env_opt_int(QUEUE_ENVS),
+    )
+    parser.add_argument(
+        "--backoff",
+        type=float,
+        default=_env_float(BACKOFF_ENVS, DEFAULT_BACKOFF_S),
+    )
+    parser.add_argument(
+        "--max-backoff",
+        type=float,
+        default=_env_float(MAX_BACKOFF_ENVS, DEFAULT_MAX_BACKOFF_S),
+    )
+    parser.add_argument(
+        "--hops",
+        type=str,
+        default=_env_str(HOPS_ENVS, ""),
     )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     config = ShimConfig(
         timeout_s=args.timeout,
         concurrency=max(1, args.concurrency),
-        queue_size=max(0, args.queue),
+        queue_size=None if args.queue is None else max(0, args.queue),
         claude_bin=os.environ.get(CLAUDE_ENV, "claude"),
         cursor_bin=os.environ.get(CURSOR_ENV, "cursor-agent"),
+        backoff_s=args.backoff,
+        max_backoff_s=args.max_backoff,
+        hops=args.hops or None,
     )
     httpd = serve(config, port=args.port)
     try:

@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-12, uncap AI rows + shim concurrency/pool scale
+**Tip:** Plain path and direct floor fetch and return full rows (no 200-row cap, no capped prose); compose previews 50 head+tail rows, envelope grounds figures across all rows, `AI_SQL_RAN` exports to xlsx, `AnswerRowsTable` paginates past 25 rows. Scalar 1x1 answers skip compose on `DMS_LLM_DIRECT=1`. CLI shim defaults `DMS_SHIM_CONCURRENCY=6` (`queue=48`) with AIMD plan-limit backoff and least-busy routing across comma-separated shim pools. Fake-CLI (2.5s/call) 10-user p50: 32.89s -> 12.74s (3-call), 8.01s (2-shim pool), 2.74s (scalar). Not PASS.
 **Last updated:** 2026-12-12, NAS summary format + space-fit smoke on #1007
 **Tip:** Cold first compose that writes `Here are the query results.` is repaired, not served. Money reads `110,277.31` and still matches the row. Chart x prefers CompanyName over CustomerID. `act_as_user` asks stock questions in Warehouse Ops (Northwind keeps top-5) and never says bronze. NAS c42904f7 was 5/5, 7.6-9.7s. Not PASS.
 **Last updated:** 2026-12-12, DMS_LLM_DIRECT default off (CLI shim is the demo model path)

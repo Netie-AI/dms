@@ -59,8 +59,9 @@ import os
 import random
 import re
 import stat
+import threading
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
@@ -114,9 +115,11 @@ GATE_TIMEOUT_S = 5.0
 #: Demo/test hops without OpenVault. Digit 1 only. Off is the OpenVault path.
 DIRECT_FLAG = "DMS_LLM_DIRECT"
 DIRECT_HOPS_ENV = "DMS_LLM_DIRECT_HOPS"
+SHIM_POOL_ENV = "DMS_SHIM_POOL"
 DIRECT_KEYS_FILE_ENV = "DMS_LLM_DIRECT_KEYS_FILE"
 CODE_DIRECT_KEYS_PERMS = "llm_direct_keys_perms"
 CODE_DIRECT_HOPS_INVALID = "llm_direct_hops_invalid"
+DEFAULT_HOP_COOLDOWN_S = 2.0
 #: Seeded demo tenant (control_plane.seed) and the in-memory demo id.
 DEMO_TENANT_IDS = frozenset(
     {
@@ -574,6 +577,8 @@ def _parse_hops(raw: str) -> list[DirectHop]:
         bits = [bit.strip() for bit in part.split("|")]
         url = bits[0]
         model = bits[1] if len(bits) > 1 else ""
+        if url and not model and _is_loopback(url):
+            model = "claude"
         if not url or not model:
             raise OvCallError(CODE_DIRECT_HOPS_INVALID)
         key_name = bits[2] if len(bits) > 2 else _infer_key_name(url, model)
@@ -588,11 +593,123 @@ def direct_hops() -> list[DirectHop]:
     raw = os.environ.get(DIRECT_HOPS_ENV, "").strip()
     if raw:
         return _parse_hops(raw)
+    pool_raw = os.environ.get(SHIM_POOL_ENV, "").strip()
+    if pool_raw:
+        parsed = _parse_hops(pool_raw)
+        if not any("cursor" in hop.model.lower() for hop in parsed):
+            parsed.append(DirectHop(parsed[0].url, "cursor-agent"))
+        return parsed
     # CLI shim is the demo model path. Provider hops are opt-in via HOPS env.
     return [
         DirectHop(DEFAULT_SHIM_BASE, "claude"),
         DirectHop(DEFAULT_SHIM_BASE, "cursor-agent"),
     ]
+
+
+_POOL_LOCK = threading.Lock()
+_POOL_IN_FLIGHT: dict[tuple[str, str], int] = {}
+_POOL_COOLDOWN_UNTIL: dict[tuple[str, str], float] = {}
+_POOL_SEQ: dict[tuple[str, str], int] = {}
+_POOL_COUNTER = 0
+
+
+def _hop_pool_key(hop: DirectHop) -> tuple[str, str]:
+    return (_chat_url(hop.url), hop.model.strip().casefold())
+
+
+def reset_direct_pool() -> None:
+    """Clear in-flight and cooldown state for the direct hop pool."""
+    global _POOL_COUNTER
+    with _POOL_LOCK:
+        _POOL_IN_FLIGHT.clear()
+        _POOL_COOLDOWN_UNTIL.clear()
+        _POOL_SEQ.clear()
+        _POOL_COUNTER = 0
+
+
+def direct_hop_stats() -> dict[tuple[str, str], dict[str, Any]]:
+    """Snapshot of per-hop in-flight counts and cooldown state."""
+    now = time.monotonic()
+    with _POOL_LOCK:
+        keys = set(_POOL_IN_FLIGHT) | set(_POOL_COOLDOWN_UNTIL) | set(_POOL_SEQ)
+        return {
+            key: {
+                "in_flight": _POOL_IN_FLIGHT.get(key, 0),
+                "cooling_down": now < _POOL_COOLDOWN_UNTIL.get(key, 0.0),
+                "seq": _POOL_SEQ.get(key, -1),
+            }
+            for key in keys
+        }
+
+
+def _acquire_direct_hop(
+    hops: Sequence[DirectHop], tried: set[int]
+) -> tuple[int, DirectHop, int] | None:
+    """Atomically select and reserve the least-busy untried hop in the first active tier."""
+    global _POOL_COUNTER
+    tiers: list[list[tuple[int, DirectHop]]] = []
+    tier_by_model: dict[str, list[tuple[int, DirectHop]]] = {}
+    for idx, hop in enumerate(hops):
+        label = hop.model.strip().casefold()
+        bucket = tier_by_model.get(label)
+        if bucket is None:
+            bucket = []
+            tier_by_model[label] = bucket
+            tiers.append(bucket)
+        bucket.append((idx, hop))
+    chosen_tier: list[tuple[int, DirectHop]] | None = None
+    candidates: list[tuple[int, DirectHop]] = []
+    for tier in tiers:
+        rem = [pair for pair in tier if pair[0] not in tried]
+        if rem:
+            chosen_tier = tier
+            candidates = rem
+            break
+    if not candidates or chosen_tier is None:
+        return None
+    with _POOL_LOCK:
+        now = time.monotonic()
+        idx, hop = min(
+            candidates,
+            key=lambda pair: (
+                now < _POOL_COOLDOWN_UNTIL.get(_hop_pool_key(pair[1]), 0.0),
+                _POOL_IN_FLIGHT.get(_hop_pool_key(pair[1]), 0),
+                _POOL_SEQ.get(_hop_pool_key(pair[1]), -1),
+                pair[0],
+            ),
+        )
+        key = _hop_pool_key(hop)
+        _POOL_COUNTER += 1
+        _POOL_IN_FLIGHT[key] = _POOL_IN_FLIGHT.get(key, 0) + 1
+        _POOL_SEQ[key] = _POOL_COUNTER
+        return idx, hop, len(chosen_tier)
+
+
+def _release_direct_hop(
+    hop: DirectHop,
+    *,
+    ok: bool,
+    retry_after_s: float | None = None,
+    pool_size: int = 1,
+) -> None:
+    key = _hop_pool_key(hop)
+    with _POOL_LOCK:
+        cur = _POOL_IN_FLIGHT.get(key, 0)
+        if cur <= 1:
+            _POOL_IN_FLIGHT.pop(key, None)
+        else:
+            _POOL_IN_FLIGHT[key] = cur - 1
+        if ok:
+            _POOL_COOLDOWN_UNTIL.pop(key, None)
+        elif pool_size > 1:
+            wait = (
+                retry_after_s
+                if retry_after_s is not None and retry_after_s > 0
+                else DEFAULT_HOP_COOLDOWN_S
+            )
+            until = time.monotonic() + min(float(wait), 60.0)
+            if until > _POOL_COOLDOWN_UNTIL.get(key, 0.0):
+                _POOL_COOLDOWN_UNTIL[key] = until
 
 
 def _note_direct_stage(stage: str, status: str) -> None:
@@ -696,10 +813,19 @@ def _post_direct(
         end = time.monotonic() + max(0.0, float(default_wait_s))
     upstream = max(1.0, float(upstream_s))
     last: OvCallError | None = None
-    for index, hop in enumerate(hops):
+    tried: set[int] = set()
+    attempts = 0
+    while True:
+        picked = _acquire_direct_hop(hops, tried)
+        if picked is None:
+            break
+        index, hop, pool_size = picked
+        tried.add(index)
+        attempts += 1
         left = end - time.monotonic()
         if left <= 0:
-            raise OvCallError(CODE_DEADLINE, attempts=index)
+            _release_direct_hop(hop, ok=False, pool_size=pool_size)
+            raise OvCallError(CODE_DEADLINE, attempts=attempts - 1)
         headers = {"Content-Type": "application/json"}
         key = _hop_key(hop, keys)
         if key:
@@ -709,11 +835,14 @@ def _post_direct(
         _note_direct_stage("find", "started")
         hop_started = time.monotonic()
         _LOG.info("llm_direct hop=%s model=%s", index, hop.model)
+        ok_hop = False
+        retry_hint: float | None = None
         try:
             reply = _send(target, headers, payload, min(upstream, left + upstream), post)
         except OvCallError as exc:
             last = exc
-            last.attempts = index + 1
+            last.attempts = attempts
+            retry_hint = exc.retry_after_s
             _LOG.info(
                 "llm_direct hop=%s model=%s status=%s latency_ms=%.0f",
                 index,
@@ -721,29 +850,35 @@ def _post_direct(
                 exc.status,
                 (time.monotonic() - hop_started) * 1000.0,
             )
-            if index + 1 < len(hops) and _walkable(exc):
+            if len(tried) < len(hops) and _walkable(exc):
                 _LOG.info("llm_direct walk hop=%s status=%s", hop.model, exc.status)
                 continue
             _note_direct_stage("find", "failed")
             raise
-        if _openai_empty(reply):
+        else:
+            if _openai_empty(reply):
+                _LOG.info(
+                    "llm_direct empty_reply hop=%s model=%s latency_ms=%.0f",
+                    index,
+                    hop.model,
+                    (time.monotonic() - hop_started) * 1000.0,
+                )
+                if len(tried) < len(hops):
+                    continue
+                raise OvCallError(CODE_UNREADABLE, status=200)
+            ok_hop = True
             _LOG.info(
-                "llm_direct empty_reply hop=%s model=%s latency_ms=%.0f",
+                "llm_direct hop=%s model=%s status=200 latency_ms=%.0f",
                 index,
                 hop.model,
                 (time.monotonic() - hop_started) * 1000.0,
             )
-            if index + 1 < len(hops):
-                continue
-            raise OvCallError(CODE_UNREADABLE, status=200)
-        _LOG.info(
-            "llm_direct hop=%s model=%s status=200 latency_ms=%.0f",
-            index,
-            hop.model,
-            (time.monotonic() - hop_started) * 1000.0,
-        )
-        _note_direct_stage("find", "done")
-        return _stamp_direct(reply, hop)
+            _note_direct_stage("find", "done")
+            return _stamp_direct(reply, hop)
+        finally:
+            _release_direct_hop(
+                hop, ok=ok_hop, retry_after_s=retry_hint, pool_size=pool_size
+            )
     if last is not None:
         raise last
     raise OvCallError(CODE_DIRECT_HOPS_INVALID)
@@ -995,6 +1130,7 @@ __all__ = [
     "current_deadline",
     "current_output_budget",
     "direct_enabled",
+    "direct_hop_stats",
     "direct_hops",
     "direct_requested",
     "is_production_tenant",
@@ -1006,6 +1142,7 @@ __all__ = [
     "refusal",
     "reply_content",
     "reset_deadline",
+    "reset_direct_pool",
     "retry_after_seconds",
     "retry_from_reason",
     "time_left_s",
