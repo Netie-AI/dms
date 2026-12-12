@@ -54,6 +54,7 @@ from dms_api.routes import (
     semantic_import,
     skills,
     space_bench,
+    space_ops,
     spaces,
     studio,
     studio_adjust,
@@ -260,6 +261,7 @@ def create_app() -> FastAPI:
         app.include_router(auth_sso.router)
     app.include_router(ping.router, tags=["skeleton"])
     app.include_router(spaces.router)
+    app.include_router(space_ops.router)
     app.include_router(chat.router)
     app.include_router(connect.router)
     app.include_router(studio.router)
