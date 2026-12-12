@@ -16,4 +16,7 @@ FDE landing playbook (land one customer SQL warehouse, with receipts):
 Dataset matrix runner (flag `DMS_BENCH_MATRIX`, default off, not a score):
 [BENCH_MATRIX.md](BENCH_MATRIX.md).
 
+Public EX suite (BIRD 98 and Spider 2.0-Lite SQLite 135, flag `DMS_EX_SUITE`,
+default off, not a score): [bench/EX_SUITE.md](bench/EX_SUITE.md).
+
 The per-ticket file walk that lived here is retired. It is not current.
