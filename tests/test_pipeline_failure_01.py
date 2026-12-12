@@ -107,9 +107,16 @@ def _watch(caplog: pytest.LogCaptureFixture) -> None:
 def _no_prose(row: dict[str, Any], *needles: str) -> None:
     assert "question" not in row
     assert "sql" not in row
-    blob = json.dumps(row)
+    # mint_id is lowercase a-z. A four-letter SQL fragment can land in
+    # ticket_id (CI shard 4: tkt...nopemjdxwpct). That id is not prose.
+    safe = {k: v for k, v in row.items() if k != "ticket_id"}
+    blob = json.dumps(safe)
     for needle in needles:
         assert needle not in blob
+
+
+def test_no_prose_ignores_ticket_id_substring() -> None:
+    _no_prose({"reason": "checker:explain", "ticket_id": "tktnopemjdx"}, "nope")
 
 
 def test_signature_names_are_the_only_parameters() -> None:

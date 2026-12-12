@@ -2,6 +2,11 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - pipeline ticket_id is not prose
+
+- **Why.** `pytest (shard 4 of 4)` on `b061b3ea` failed `test_flag_on_abstain_kinds_each_write_one_ticket`: `mint_id` spelled `nope` inside `ticket_id` (`tkt...nopemjdxwpct`). `_no_prose` scanned the whole JSON.
+- **What.** Drop `ticket_id` before the substring check. No product change.
+
 ## 2026-12-12 - mypy assignment on Netie chart transport
 
 - **Why.** `lint-type-test` on `ff4f2f8d` failed mypy: `_propose` assigned a `Callable` onto a variable inferred as `default_transport` (`netie_chart.py:224`).
