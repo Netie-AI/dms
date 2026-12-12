@@ -2,6 +2,53 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - first-hop miss only; egress= on post_chat
+
+- **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).
+- **What.** Each `post_chat` call declares `egress=`. Extra first-hop kwargs retry without them on TypeError. A miss after a completed hop stays an envelope. Fall-through is not an abstain dict. No key or URL is the first `OvCallError` from `post_chat` (instant).
+- **Tests.** Previously red on `c1297366`: egress, abstain builder, figure-words, door-guards, tools-wire, reasons. Local: 103 passed.
+
+## 2026-12-12 - plain path fail-fast when there is no model
+
+- **Why.** With the product default on, a user with no reachable model held the ask until the serving deadline. Studio sat on Finding tables. Pinning `DMS_PLAIN_PATH=0` in the sell-profile demo hid that.
+- **What.** No `ov_` key, no OpenVault URL, an unauthorized hop, or a first-call miss/timeout (`FIRST_CALL_S` = 3.0) returns `None` from `take_plain` so the existing path can run. Later hops keep the 30 s statement budget. The progress ladder records `find` failed. The sell-profile fixture still pins 0 so it tests that path. Stream is on while the plain path is on (unless the digit `0`).
+- **Tests.** `tests/test_plain_path_01.py`: no model under 1 s, unreachable under `FIRST_CALL_S + 1`, existing path still L1, `find` failed on the ladder.
+
+## 2026-12-12 - sell-profile e2e pins DMS_PLAIN_PATH=0
+
+- **Why.** `lint-type-test` on `93695fe0` passed ruff and mypy, then Playwright `e2e/sell-profile.spec.ts` timed out on `Finding tables`. Product default is the plain path, so `take_plain` answered before `DMS_SELL_PROFILE`.
+- **What.** `scripts/verify/sell_profile_demo_server.py` and `apps/ui/playwright.sell-profile.config.ts` pin `DMS_PLAIN_PATH=0`. The sell-profile fixture path stays the thing under test. Product default is still on.
+
+## 2026-12-12 - mypy union-attr on catalog FK column and FK lists
+
+- **Why.** `lint-type-test` on `dd147f23` failed mypy: `_ontology_from_schema` iterated `info.get("columns")` / `info.get("fks")` after a second `get` call, so the `isinstance(..., list)` check did not narrow (`plain_path.py:781` and `:799`).
+- **What.** Bind the list once, then iterate. No behaviour change.
+
+## 2026-12-12 - ruff F402: ontology payload column key loop
+
+- **Why.** After pytest shards went green, `lint-type-test` ran ruff and failed: `for field in` in `_payload_columns` shadowed `from dataclasses import field` (`packages/executor/dms_executor/ontology.py:2213`).
+- **What.** Loop variable renamed to `col_key`. No behaviour change.
+
+## 2026-12-12 - pytest pins DMS_PLAIN_PATH=0 at import and before module fixtures
+
+- **Why.** After the product default flipped on, CI pytest shards 1, 2, and 4 failed on `eb1a7537`. Function-scoped autouse ran after module-scoped fixtures (redteam harness, pack door, findings) asked, so `take_plain` called OpenVault and those asks ERROR/XPASS. Requesting the `monkeypatch` fixture from that autouse also left `schema_context.stop_index_builds` patched during lake teardown (`test_flag_off_calls_no_schema_function`).
+- **What.** `tests/conftest.py` sets `DMS_PLAIN_PATH=0` at import, re-pins in a module autouse, and pins per test with its own `MonkeyPatch` (same pattern as `_fake_cortex_runs_on_the_dms_file`). CI pytest shards set the job env so subprocess asks inherit 0. Product default is still on unless the digit `0`.
+- **Tests.** Local: `tests/test_plain_path_01.py`, `tests/redteam/test_redteam_harness.py`, `tests/redteam/test_pack_door_recheck_01.py`, `tests/redteam/test_redteam_findings.py`, `tests/test_aif_grade_01.py`, `tests/test_schema_retrieve_01.py::test_flag_off_calls_no_schema_function` -> 102 passed, 23 xfailed.
+
+## 2026-12-12 - DMS_PLAIN_PATH default on: compact schema, catalog FK joins, learned SQL rerun
+
+- **Why.** On BIRD Mini-Dev 98 at `77fcad37` the default path scored 7/98 EX (7.1%), median 15 to 18 s. The plain model scored 72/98 (73.5%) at 1.6 s. The merged-but-off plain path scored 59 to 64%. Gate-cost on the default path: qualifier 33, unverified_join 28, fk_intact 11, serving deadline 7. The product still sent new questions through the rule lanes.
+- **What.** `DMS_PLAIN_PATH` is on unless the digit `0`. A typed bool is honoured. Unset is on. Pytest and the stub 52 pin `0` because they have no model. A new question takes the direct AI path first: the model writes SQL, the database aggregates, the prefix is a compact schema/ontology map (column value samples only, no raw rows, no `sample_rows` tool). An exact known question re-runs saved SQL live (`learned_memory.exact_action`). Thin info (empty result, no SQL, tool cap) asks back. Rule 16 stays: a Space with stored links is measured as before; a Space with none measures catalog foreign keys the same way (`Ontology.verify` then the allowlist). A join with no declared FK still refuses. Stacks draft PRs #986 (OpenAI tool wire), #987 (door checks), #988 (figure-in-words), #989 (plain reasons behind `DMS_PLAIN_REASONS`), #990 (`opentelemetry-api<1.46`). Does not merge, close, or delete those PRs.
+- **Tests.** `tests/test_plain_path_01.py` (default on, catalog FK join, guessed join refuses, learned rerun, thin ask-back, no `sample_rows`). `tests/test_plain_tools_wire_978.py` updated for figures and `list_quantities`. Prompt pack `VERSION` 3.
+- **Not done.** Live BIRD 98 was not remeasured here (no OpenVault key, no Claude spend). Stub 52 with the product default on is reconfirm without a model; CI pins `0` so the rule-lane label stays comparable. `fk_intact` and the figure check stay gates. Qualifier gates do not run while this path is on.
+
+## 2026-12-04 - PLAIN-TOOLS-WIRE-01: the plain path speaks the OpenAI tool wire (#978)
+
+- **Why.** OpenVault `/v1/chat/completions` is OpenAI-compatible. The plain path sent Anthropic tools (`input_schema`, `tool_choice {"type":"auto"}`) and read `content[].tool_use`. The Anthropic hop answered 400 `openvault_anthropic_unsupported` and OpenAI-compatible hops answered 400, so every `DMS_PLAIN_PATH` ask ended `OvCallError` and abstained.
+- **What.** Tools are `{"type":"function","function":{name,description,parameters}}`, `tool_choice` is `"auto"`, calls are read from `choices[0].message.tool_calls`, and results go back as `{"role":"tool","tool_call_id",...}` after an assistant message carrying `tool_calls`. Every call id gets a tool message, including a call the loop skips. The Anthropic `tool_use` parse is removed. Grants, number-not-in-rows, masking and `MAX_TOOL_TURNS` are unchanged. `apps/api/Dockerfile` now copies `prompts/` so `prompt_dir()` resolves in the image.
+- **Tests.** `tests/test_plain_tools_wire_978.py` (a strict fake OpenVault that 400s a non-OpenAI request, recorded OpenAI-format replies, rendered text, rows and `assert_envelope_valid`). Five tests fail on the previous head and pass now.
+- **Not done.** No live model run (needs the NAS and an `ov_` key; `OPENVAULT_API_KEY` must be set next to `DMS_PLAIN_PATH`). `askback_choices.py` still sends a non-OpenAI tool shape; see the PR.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.

@@ -1,26 +1,36 @@
-"""DMS_PLAIN_PATH. Default off.
+"""DMS_PLAIN_PATH. Default on.
 
-On only when the raw value is the exact string ``1``. A typed bool is
-honoured as given (True on, False off). ``true``, ``yes``, ``on``, ``1``
-with spaces or a newline, and an int ``1`` are off.
+On unless the raw value is the digit ``0``. A typed bool is honoured as
+given (True on, False off). Unset is on. Pytest pins 0: the suite has no
+model. The stub 52 pins 0 for the same reason.
 
 The model writes the SQL and the answer. This module is the harness:
 
-  a schema map of granted tables, column types, foreign keys and 3 samples,
-  built once per database and cached
-  that map, the ontology lines and masked sample rows sit in a static
-  system prefix with Anthropic ``cache_control``
+  a schema map of granted tables, column types, foreign keys and 3 column
+  value samples, built once per database and cached
+  that map and the ontology lines sit in a static system prefix with
+  ``cache_control``. Raw table rows are not sent. Aggregation stays in SQL.
+  tools and replies use the OpenAI wire (OpenVault /v1/chat/completions):
+  type function tools, tool_choice auto, choices[0].message.tool_calls, and
+  role tool messages carrying tool_call_id
   few-shot examples come from the learned SQL cache only
-  tools list_tables, describe_table, sample_rows, run_sql
+  an exact known question re-runs its saved SQL live (learned_memory)
+  tools list_tables, describe_table, run_sql
   at most 6 tool turns, and a repeated call stops
   execute only a read-only SELECT on granted tables, with a statement
   timeout and a row limit
-  a join that is not a verified link does not run (rule 16)
+  a join that is not a verified link does not run (rule 16). When the Space
+  has no stored links, catalog foreign keys are measured the same way
   one retry after a database error or an empty result; the same SQL stops
-  ask back when the question needs a table that is not granted
+  ask back when the question needs a table that is not granted, or when
+  the tool loop ends with no rows (empty result, no SQL, or the turn cap)
   one composition call on the masked rows
   the served text and rows stay masked unless unmask_columns names the column
   every number in the answer has to appear in the rows
+  the answer declares its figures; DMS renders them and one list_quantities
+  call checks the text (plain_figures.py), so a compose is at most 4 calls
+  no key, no URL, or a dead first hop returns None in FIRST_CALL_S so the
+  existing path can run; the progress ladder records find failed
   the badge is AI_SQL_RAN: the SQL ran, and Cortex L2 did not
 
 Provenance of a plain-path envelope is ``ai``. No provider and no model id
@@ -42,9 +52,12 @@ FLAG = "DMS_PLAIN_PATH"
 PROMPT_VERSION_FILE = "VERSION"
 ROW_LIMIT = 200
 STATEMENT_TIMEOUT_S = 30.0
+#: First OpenVault hop. No key, no URL, or a dead hop must not hold the ask
+#: for the serving deadline (the UI then sits on Finding tables). Later hops
+#: use STATEMENT_TIMEOUT_S.
+FIRST_CALL_S = 3.0
 MAX_TOOL_TURNS = 6
 SAMPLE_VALUES = 3
-SAMPLE_ROWS = 3
 ONTOLOGY_CAP = 24
 CELL_WIDTH = 60
 ROLE = "sql"
@@ -59,7 +72,7 @@ Chat = Callable[..., dict[str, Any]]
 
 
 def enabled(value: Any = _MISSING, *, env: Mapping[str, Any] | None = None) -> bool:
-    """On only for the exact raw string ``1``. A bool is used as given."""
+    """On unless the raw value is the digit ``0``. A bool is used as given."""
     if value is not _MISSING:
         if isinstance(value, bool):
             return value
@@ -69,9 +82,11 @@ def enabled(value: Any = _MISSING, *, env: Mapping[str, Any] | None = None) -> b
         raw = bag.get(FLAG) if isinstance(bag, Mapping) else None
         if isinstance(raw, bool):
             return raw
-    if not isinstance(raw, str):
-        return False
-    return raw == "1"
+        if raw is None:
+            return True
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip() != "0"
 
 
 def reset_cache() -> None:
@@ -123,10 +138,11 @@ def take_plain(
     ontology_items: Sequence[Mapping[str, Any]] | None = None,
     unmask_columns: Collection[str] | None = None,
 ) -> dict[str, Any] | None:
-    """The ask envelope when the flag is on. ``None`` when it is off.
+    """The ask envelope when the path is on. ``None`` when it is off.
 
-    Off does not open the database and does not call the model. On never
-    returns ``None``: a failure is an envelope, so the rule lanes do not run.
+    Off does not open the database and does not call the model. On returns
+    ``None`` when there is no model, or the first call fails or times out,
+    so the existing path can run. A failure after a model hop is an envelope.
     """
     if not enabled():
         return None
@@ -143,6 +159,8 @@ def take_plain(
         ontology_items=ontology_items,
         unmask_columns=unmask_columns,
     )
+    if result.get("fall_through"):
+        return None
     env = result.get("envelope")
     return env if isinstance(env, dict) else None
 
@@ -161,9 +179,13 @@ def run_plain(
     ontology_items: Sequence[Mapping[str, Any]] | None = None,
     unmask_columns: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    """Run the plain path. The return always carries ``envelope`` and ``provenance``."""
+    """Run the plain path. ``fall_through`` is set when the model is missing."""
     started = time.perf_counter()
-    caller = chat or ov_chat
+    _note_plain_stage("understand", "started")
+    _note_plain_stage("understand", "done")
+    _note_plain_stage("find", "started")
+    hopped = {"ok": False}
+    caller = _after_first(_guarded_ov() if chat is None else chat, hopped)
     grants = {str(name).lower() for name in grantable if str(name).strip()}
     if warehouse is None or not Path(warehouse).exists():
         return _finish(
@@ -212,15 +234,35 @@ def run_plain(
     )
     cost = 0.0
     try:
-        cost = _tool_loop(state, caller)
+        from dms_executor.learned_memory import exact_action
+
+        action, remembered = exact_action(
+            question, space_id=space_id, asker=asker or session_id
+        )
+        remembered_rows = False
+        if action == "run" and remembered:
+            _run_sql(state, remembered)
+            remembered_rows = bool(state.rows)
+        if not remembered_rows and not state.stopped_ungranted:
+            # Stored SQL that did not return rows is not replayed. The model
+            # writes a new statement. identical_sql still stops a repeat.
+            state.failed = ""
+            state.sql_failures = 0
+            cost = _tool_loop(state, caller)
         if state.rows:
             cost += _compose(state, caller)
         elif state.ungranted:
             state.ask_back = True
         else:
             state.failed = state.failed or "no_sql"
-    except Exception as exc:  # noqa: BLE001 - the model call failed; do not fall through to rules
+    except Exception as exc:  # noqa: BLE001 - miss falls through; a later hop stays an envelope
+        if _is_model_miss(exc) and not hopped["ok"]:
+            _note_plain_stage("find", "failed")
+            return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
+        _note_plain_stage("find", "failed")
+    else:
+        _note_plain_stage("find", "done")
     env = _envelope(state, space_id=space_id, session_id=session_id)
     if ledger_append is not None and state.sql and state.rows:
         try:
@@ -273,6 +315,8 @@ def ov_chat(
     *,
     tools: list[dict[str, Any]] | None = None,
     timeout: float = STATEMENT_TIMEOUT_S,
+    deadline: float | None = None,
+    default_wait_s: float | None = None,
 ) -> dict[str, Any]:
     """One OpenVault completion. Role ``sql``. Routing stays in OpenVault."""
     from dms_core.ov_chat import Egress, Sends, post_chat
@@ -284,18 +328,123 @@ def ov_chat(
     }
     if tools:
         body["tools"] = tools
-        body["tool_choice"] = {"type": "auto"}
-    reply = post_chat(
-        body,
-        egress=Egress(
-            role=ROLE,
-            sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}),
-        ),
-        upstream_s=timeout,
+        body["tool_choice"] = "auto"
+    egress = Egress(
+        role=ROLE,
+        sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}),
     )
+    if deadline is None and default_wait_s is None:
+        reply = post_chat(body, egress=egress, upstream_s=timeout)
+    else:
+        reply = post_chat(
+            body,
+            egress=egress,
+            upstream_s=timeout,
+            deadline=deadline,
+            default_wait_s=FIRST_CALL_S if default_wait_s is None else default_wait_s,
+        )
     if not isinstance(reply, dict):
         raise ValueError("model_reply_not_an_object")
     return reply
+
+
+_MISS_CODES: frozenset[str] | None = None
+
+
+def _miss_codes() -> frozenset[str]:
+    global _MISS_CODES
+    if _MISS_CODES is None:
+        from dms_core.ov_chat import (
+            CODE_DEADLINE,
+            CODE_KEY_MISSING,
+            CODE_UNAUTHORIZED,
+            CODE_UNREACHABLE,
+            CODE_URL_MISSING,
+        )
+
+        _MISS_CODES = frozenset(
+            {
+                CODE_DEADLINE,
+                CODE_KEY_MISSING,
+                CODE_UNAUTHORIZED,
+                CODE_UNREACHABLE,
+                CODE_URL_MISSING,
+            }
+        )
+    return _MISS_CODES
+
+
+def _is_model_miss(exc: BaseException) -> bool:
+    from dms_core.ov_chat import OvCallError
+
+    if not isinstance(exc, OvCallError):
+        return False
+    return exc.timed_out or exc.code in _miss_codes()
+
+
+def _after_first(inner: Chat, hopped: dict[str, bool]) -> Chat:
+    """Record a completed hop so a later miss stays an envelope, not a fall-through."""
+
+    def call(
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        timeout: float = STATEMENT_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        reply = inner(messages, tools=tools, timeout=timeout)
+        hopped["ok"] = True
+        return reply
+
+    return call
+
+
+def _guarded_ov() -> Chat:
+    """The first hop uses FIRST_CALL_S so a dead OpenVault does not hold the ask."""
+    first = {"n": 0}
+
+    def call(
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        timeout: float = STATEMENT_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        if first["n"] == 0:
+            first["n"] = 1
+            try:
+                return ov_chat(
+                    messages,
+                    tools=tools,
+                    timeout=FIRST_CALL_S,
+                    deadline=time.monotonic() + FIRST_CALL_S,
+                    default_wait_s=FIRST_CALL_S,
+                )
+            except TypeError:
+                return ov_chat(messages, tools=tools, timeout=FIRST_CALL_S)
+        return ov_chat(messages, tools=tools, timeout=timeout)
+
+    return call
+
+
+def _note_plain_stage(stage: str, status: str) -> None:
+    from dms_core.ask_stream import note_stage
+
+    note_stage(stage, status)
+
+
+def _fall_through(started: float, miss: str) -> dict[str, Any]:
+    return {
+        "envelope": None,
+        "fall_through": True,
+        "miss": miss,
+        "text": "",
+        "sql": None,
+        "rows": [],
+        "provenance": "ai",
+        "ask_back": False,
+        "cost_usd": 0.0,
+        "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+        "tool_turns": 0,
+    }
 
 
 # ---------------------------------------------------------------- schema
@@ -320,7 +469,6 @@ def _build_map(
         ungranted = [table for table in db.tables() if not _is_granted(table, grantable)]
         tables: dict[str, dict[str, Any]] = {}
         blocks: list[str] = []
-        samples: list[str] = []
         for table in names:
             cols = db.columns(table)
             fks = db.foreign_keys(table)
@@ -335,14 +483,10 @@ def _build_map(
             for col, ref, ref_col in fks:
                 lines.append(f"  fk {col} -> {ref}({ref_col})")
             blocks.append("\n".join(lines))
-            row_text, row_count = _sample_block(db, masker, table)
-            if row_text:
-                samples.append(row_text)
             tables[table.lower()] = {
                 "name": table,
                 "columns": info_cols,
                 "fks": [{"column": c, "ref": r, "ref_column": rc} for c, r, rc in fks],
-                "sample_count": row_count,
             }
     finally:
         if db.dialect == "sqlite":
@@ -355,7 +499,6 @@ def _build_map(
             f"prompt_version: {version}",
             "<schema>\n" + _xml("\n\n".join(blocks)) + "\n</schema>",
             "<ontology>\n" + _xml(onto) + "\n</ontology>",
-            "<sample_rows>\n" + _xml("\n\n".join(samples)) + "\n</sample_rows>",
             "<ungranted_tables>\n" + _xml("\n".join(ungranted)) + "\n</ungranted_tables>",
         ]
     )
@@ -368,24 +511,6 @@ def _build_map(
         "dialect": db.dialect,
         "token_columns": token_columns,
     }
-
-
-def _sample_block(db: Any, masker: Any, table: str) -> tuple[str, int]:
-    try:
-        cur = db.con.execute(f"select * from {db._ref(table)} limit {SAMPLE_ROWS}")
-        rows = cur.fetchall()
-        headers = [item[0] for item in (cur.description or [])]
-    except Exception:
-        return "", 0
-    if not rows:
-        return "", 0
-    body = []
-    for row in rows:
-        masked = []
-        for header, value in zip(headers, row, strict=False):
-            masked.append(_cell(_mask_cell(masker, table, header, value)))
-        body.append(" | ".join(masked))
-    return table + "\n" + " | ".join(headers) + "\n" + "\n".join(body), len(rows)
 
 
 def _ontology_text(
@@ -458,6 +583,7 @@ class _Loop:
         self.rows: list[dict[str, Any]] | None = None
         self.rows_masked: list[dict[str, Any]] | None = None
         self.sql: str | None = None
+        self.reads: tuple[Any, ...] = ()
         self.ungranted: list[str] = []
         self.ask_back = False
         self.failed = ""
@@ -493,18 +619,25 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
         state.tool_turns += 1
         state.messages.append(_assistant_message(reply, explore))
         stop = False
+        answered = 0
         for call in explore:
             key = call["name"] + "\n" + json.dumps(call["args"], sort_keys=True, default=str)
             if key in state.seen_calls:
-                state.failed = "repeated_tool"
+                if not state.failed:
+                    state.failed = "repeated_tool"
                 stop = True
                 break
             state.seen_calls.add(key)
             payload, is_error, done = _dispatch(state, call)
             state.messages.append(_tool_result(call, payload, is_error))
+            answered += 1
             if done:
                 stop = True
                 break
+        # Every tool_call id needs a tool message, or the next request is invalid.
+        for call in explore[answered:]:
+            skipped = json.dumps({"error": "skipped"})
+            state.messages.append(_tool_result(call, skipped, True))
         if stop or state.rows is not None:
             break
     else:
@@ -520,8 +653,6 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
         return json.dumps(sorted(names)), False, False
     if name == "describe_table":
         return _describe(state, str(args.get("table") or ""))
-    if name == "sample_rows":
-        return _sample_tool(state, str(args.get("table") or ""))
     if name == "run_sql":
         return _run_sql(state, str(args.get("sql") or ""))
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
@@ -544,21 +675,6 @@ def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
     )
 
 
-def _sample_tool(state: _Loop, table: str) -> tuple[str, bool, bool]:
-    info = _table_info(state, table)
-    if info is None:
-        missing = _known_ungranted(state, table)
-        if missing:
-            _note_ungranted(state, missing)
-        return (
-            json.dumps({"error": "ungranted" if missing else "not_granted", "table": table}),
-            True,
-            False,
-        )
-    rows = _read_samples(state, info["name"])
-    return json.dumps({"table": info["name"], "rows": rows}, default=str), False, False
-
-
 def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
     statement = sql.strip()
     key = " ".join(statement.split()).casefold()
@@ -569,6 +685,18 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
     why, cited = _check(state, statement)
+    if not why:
+        from dms_executor.plain_guards import vet
+
+        # The checks every other model-SQL door runs (plain_guards).
+        vetted = vet(
+            statement,
+            state.mapped["path"],
+            state.grants,
+            state.mapped["dialect"],
+            recheck=lambda sql: _check(state, sql)[0],
+        )
+        statement, why, state.reads = vetted.sql, vetted.refusal, vetted.reads
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
         _note_ungranted(state, table)
@@ -618,6 +746,8 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
 
 
 def _compose(state: _Loop, chat: Chat) -> float:
+    from dms_executor.plain_figures import CHECK_UNAVAILABLE, settle
+
     masked = state.rows_masked if state.rows_masked is not None else []
     state.messages.append(
         {
@@ -629,35 +759,42 @@ def _compose(state: _Loop, chat: Chat) -> float:
                 + _xml(state.sql or "")
                 + "\n</sql>\n"
                 "Call return_answer. Every number must appear in these rows. "
+                "List each figure in figures and cite it as {f1}, {f2}. "
                 "Copy DMSMASK tokens exactly."
             ),
         }
     )
     reply = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
     _note_model(state, reply)
-    _apply_answer(state, reply)
-    if _answer_ok(state):
-        return _cost(reply)
+    ok, spent = settle(state, reply, chat)
+    if ok or state.failed == CHECK_UNAVAILABLE:
+        # A check that cannot run fails closed: settle dropped the answer.
+        return _cost(reply) + spent
     state.messages.append(
         {
             "role": "user",
             "content": (
                 "<check>\nThe previous answer used a number that is not in the rows, "
-                "or left a mask token that could not be restored. "
+                "stated a quantity that is not in figures, cited a placeholder with "
+                "no figure, or left a mask token that could not be restored. "
                 "Call return_answer again using only the rows above.\n</check>"
             ),
         }
     )
     repair = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
     _note_model(state, repair)
-    _apply_answer(state, repair)
-    if not _answer_ok(state):
+    ok, again = settle(state, repair, chat)
+    if ok:
+        # The repair passed the same checks as a first answer, so the first
+        # answer's failure no longer stands.
+        state.failed = ""
+    else:
         state.answer = ""
         state.explanation = ""
         state.chart_hint = ""
         state.caveats = ""
         state.failed = state.failed or "figure_not_in_rows"
-    return _cost(reply) + _cost(repair)
+    return _cost(reply) + _cost(repair) + spent + again
 
 
 def _apply_answer(state: _Loop, reply: Mapping[str, Any]) -> None:
@@ -701,7 +838,7 @@ def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
     join = _join_reason(
         sql,
         space_id=state.space_id,
-        columns_of=_columns_of(state.mapped),
+        mapped=state.mapped,
         warehouse=state.mapped["path"],
         grantable=state.grants,
     )
@@ -714,15 +851,16 @@ def _join_reason(
     sql: str,
     *,
     space_id: str | None,
-    columns_of: Mapping[str, set[str]],
+    mapped: Mapping[str, Any],
     warehouse: Path,
     grantable: set[str],
 ) -> str | None:
     """Rule 16. No Space id is the bench path and is not a Space join.
 
-    A Space with no stored ontology has no verified link, so two tables refuse.
-    A stored ontology is measured with ``check_sql_against_space``, which calls
-    ``unverified_join_reason``. A check that cannot finish refuses.
+    A stored ontology with links is measured with ``check_sql_against_space``.
+    A Space with no stored links uses catalog foreign keys, measured the same
+    way (verify, then the allowlist). No declared FK still refuses. A check
+    that cannot finish refuses.
     """
     if not space_id:
         return None
@@ -733,13 +871,123 @@ def _join_reason(
         unverified_join_reason,
     )
 
+    columns_of = _columns_of(mapped)
     try:
         onto = load_space_ontology(space_id)
     except Exception:  # noqa: BLE001 - an unread ontology proves no link
         return "unverified_join:check_unavailable"
-    if onto is None:
-        return unverified_join_reason(sql, Ontology(), [], columns_of=columns_of)
-    return check_sql_against_space(sql, onto, warehouse, sorted(grantable))
+    if onto is not None and onto.links:
+        return check_sql_against_space(sql, onto, warehouse, sorted(grantable))
+    catalog = _ontology_from_schema(mapped)
+    if catalog is None or not catalog.links:
+        return unverified_join_reason(
+            sql, onto or Ontology(), [], columns_of=columns_of
+        )
+    return _measure_catalog_join(sql, catalog, mapped)
+
+
+def _ontology_from_schema(mapped: Mapping[str, Any]) -> Any:
+    """Objects from PKs, links from declared FKs. Nothing is trusted yet."""
+    from dms_executor.ontology import Ontology
+
+    tables = mapped.get("tables")
+    if not isinstance(tables, Mapping):
+        return Ontology()
+    onto = Ontology()
+    names: dict[str, str] = {}
+    for info in tables.values():
+        if not isinstance(info, Mapping):
+            continue
+        name = str(info.get("name") or "").strip()
+        if not name:
+            continue
+        raw_cols = info.get("columns")
+        cols = raw_cols if isinstance(raw_cols, list) else []
+        pks = [
+            str(col.get("name") or "")
+            for col in cols
+            if isinstance(col, Mapping)
+            and col.get("pk")
+            and str(col.get("name") or "").strip()
+        ]
+        if not pks:
+            continue
+        onto.add_object(name, name, pks)
+        names[name.lower()] = name
+        names[name.lower().split(".")[-1]] = name
+    n = 0
+    for info in tables.values():
+        if not isinstance(info, Mapping):
+            continue
+        child = str(info.get("name") or "").strip()
+        if child not in onto.objects:
+            continue
+        raw_fks = info.get("fks")
+        fks = raw_fks if isinstance(raw_fks, list) else []
+        for fk in fks:
+            if not isinstance(fk, Mapping):
+                continue
+            parent_raw = str(fk.get("ref") or "").strip()
+            parent = names.get(parent_raw.lower()) or names.get(
+                parent_raw.lower().split(".")[-1]
+            )
+            col = str(fk.get("column") or "").strip()
+            ref_col = str(fk.get("ref_column") or "").strip()
+            if not parent or parent not in onto.objects or not col or not ref_col:
+                continue
+            n += 1
+            try:
+                onto.add_link(f"fk_{n}", child, [col], parent, [ref_col])
+            except (KeyError, ValueError):
+                continue
+    return onto
+
+
+class _SqliteDescribe:
+    """Lets Ontology.verify run on sqlite. DESCRIBE is DuckDB-only."""
+
+    def __init__(self, con: Any) -> None:
+        self._con = con
+
+    def execute(self, sql: str, *args: Any) -> Any:
+        text = sql.strip()
+        if text[:8].upper() == "DESCRIBE":
+            match = re.search(r"(?is)from\s+([^\s;]+)", text)
+            rel = (match.group(1) if match else "").strip().strip('"')
+            bare = rel.split(".")[-1].strip('"')
+            rows = self._con.execute(f'pragma table_info("{bare}")').fetchall()
+            return _Rows([(r[1], r[2] or "") for r in rows])
+        return self._con.execute(sql, *args)
+
+
+class _Rows:
+    def __init__(self, rows: list[Any]) -> None:
+        self._rows = rows
+
+    def fetchall(self) -> list[Any]:
+        return list(self._rows)
+
+    def fetchone(self) -> Any:
+        return self._rows[0] if self._rows else None
+
+
+def _measure_catalog_join(sql: str, onto: Any, mapped: Mapping[str, Any]) -> str | None:
+    """Measure catalog FKs on the connection the SQL will run on, then the allowlist."""
+    from dms_executor.ai_floor_direct import Db
+    from dms_executor.space_ontology import check_sql_against_space, unverified_join_reason
+
+    dialect = str(mapped.get("dialect") or "")
+    path = mapped["path"]
+    if dialect != "sqlite":
+        return check_sql_against_space(sql, onto, path, [])
+    db = Db(path, dialect)
+    try:
+        violations = onto.verify(_SqliteDescribe(db.con))
+    except Exception:  # noqa: BLE001 - an unfinished check proves no link
+        return "unverified_join:check_unavailable"
+    finally:
+        db.close()
+    return unverified_join_reason(sql, onto, violations, columns_of=_columns_of(mapped))
 
 
 def _columns_of(mapped: Mapping[str, Any]) -> dict[str, set[str]]:
@@ -802,17 +1050,6 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
     return {"columns": cols, "rows": rows, "truncated": truncated}, None
 
 
-def _read_samples(state: _Loop, table: str) -> list[dict[str, Any]]:
-    result, err = _execute(
-        state.mapped["path"],
-        state.mapped["dialect"],
-        f'select * from "{table}" limit {SAMPLE_ROWS}',
-    )
-    if err or result is None:
-        return []
-    return [_mask_row(state.mapped["masker"], row) for row in result["rows"]]
-
-
 # ---------------------------------------------------------------- tools
 def _tool_defs() -> list[dict[str, Any]]:
     return [
@@ -838,20 +1075,11 @@ def _tool_defs() -> list[dict[str, Any]]:
             ["table"],
         ),
         _tool(
-            "sample_rows",
-            (
-                "Return up to 3 rows from one granted table so you can see "
-                "how values are stored. Personal values are mask tokens. "
-                "Do not use the sample as the answer. A table that is not granted is an error."
-            ),
-            {"table": {"type": "string", "description": "Granted table name."}},
-            ["table"],
-        ),
-        _tool(
             "run_sql",
             (
                 "Run one read-only SELECT on granted tables. "
                 "Select only the columns the question asks for. "
+                "Let the database do every count, sum, average and grouping. "
                 "The harness returns the rows or the database error. "
                 "It will not run a second statement, a write, or an ungranted table. "
                 "The result is capped and timed out by the harness."
@@ -871,6 +1099,11 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "direct_answer states the result. explanation is one or two sentences. "
                 "chart_hint is a chart kind or none. caveats names a limit or none. "
                 "Every number must appear in the rows. Copy mask tokens exactly. "
+                "figures lists every quantity the answer states, as numbers from the rows. "
+                "Write each one in the text as {f1} for the first figure, {f2} for the "
+                "second; DMS checks each figure against the rows and writes its digits in. "
+                "A quantity in the text that is not in figures, written in digits or in "
+                "words, stops the answer. "
                 "Do not call this until run_sql has returned."
             ),
             {
@@ -878,8 +1111,13 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "explanation": {"type": "string"},
                 "chart_hint": {"type": "string"},
                 "caveats": {"type": "string"},
+                "figures": {
+                    "type": "array",
+                    "items": {"type": "number"},
+                    "description": "Every quantity the answer states. figures[0] is {f1}.",
+                },
             },
-            ["direct_answer"],
+            ["direct_answer", "figures"],
         )
     ]
 
@@ -894,22 +1132,14 @@ def _tool(
     }
     if required:
         schema["required"] = required
-    return {"name": name, "description": description, "input_schema": schema}
+    return {
+        "type": "function",
+        "function": {"name": name, "description": description, "parameters": schema},
+    }
 
 
 def _tool_calls(reply: Mapping[str, Any]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
-    content = reply.get("content")
-    if isinstance(content, list):
-        for block in content:
-            if not isinstance(block, Mapping) or block.get("type") != "tool_use":
-                continue
-            name = str(block.get("name") or "")
-            raw = block.get("input")
-            args = raw if isinstance(raw, dict) else {}
-            found.append(
-                {"id": str(block.get("id") or f"toolu_{len(found)}"), "name": name, "args": args}
-            )
     choices = reply.get("choices")
     message: Any = None
     if isinstance(choices, list) and choices and isinstance(choices[0], Mapping):
@@ -926,7 +1156,7 @@ def _tool_calls(reply: Mapping[str, Any]) -> list[dict[str, Any]]:
                 args = _load_args(fn.get("arguments"))
                 found.append(
                     {
-                        "id": str(call.get("id") or f"toolu_{len(found)}"),
+                        "id": str(call.get("id") or f"call_{len(found)}"),
                         "name": str(fn.get("name") or ""),
                         "args": args,
                     }
@@ -985,33 +1215,27 @@ def _load_args(raw: Any) -> dict[str, Any]:
 
 
 def _assistant_message(reply: Mapping[str, Any], calls: list[dict[str, Any]]) -> dict[str, Any]:
-    content = reply.get("content")
-    if isinstance(content, list):
-        return {"role": "assistant", "content": content}
-    blocks = [
-        {
-            "type": "tool_use",
-            "id": call["id"],
-            "name": call["name"],
-            "input": call["args"],
-        }
-        for call in calls
-    ]
-    return {"role": "assistant", "content": blocks}
+    """The assistant turn in OpenAI shape, carrying the calls that get a result."""
+    return {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [
+            {
+                "id": call["id"],
+                "type": "function",
+                "function": {
+                    "name": call["name"],
+                    "arguments": json.dumps(call["args"], default=str),
+                },
+            }
+            for call in calls
+        ],
+    }
 
 
 def _tool_result(call: dict[str, Any], payload: str, is_error: bool) -> dict[str, Any]:
-    return {
-        "role": "user",
-        "content": [
-            {
-                "type": "tool_result",
-                "tool_use_id": call["id"],
-                "is_error": is_error,
-                "content": payload,
-            }
-        ],
-    }
+    """One tool message. The payload already carries an ``error`` key on a failure."""
+    return {"role": "tool", "tool_call_id": call["id"], "content": payload}
 
 
 def _system_message(prefix: str) -> dict[str, Any]:
@@ -1069,11 +1293,49 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             clarify_id=mint_id("clr"),
         )
         return _stamp(env, state)
+    thin = (not state.rows) and state.failed in {
+        "empty_result",
+        "no_sql",
+        "tool_cap",
+        "identical_sql",
+    }
+    if thin:
+        from dms_executor.plain_reasons import plain_text
+
+        text = plain_text(
+            state.failed or "no_sql",
+            "I do not have enough to answer this yet. "
+            "Name the tables, filters or grain you mean.",
+        )
+        env = build_abstain(
+            reason=state.failed or "no_sql",
+            question=state.question,
+            sql=state.sql,
+            stage="plain",
+            answer_id=mint_id("ans"),
+            text=text,
+            sql_used=state.sql,
+            rows=[],
+            assumptions=[state.failed or "no_sql"],
+            space_id=space_id,
+            session_id=session_id,
+            ask_mode="live",
+            route="needs_clarification",
+        )
+        attach_clarify_block(
+            env,
+            question=state.question,
+            readings=[{"id": "r1", "text": text, "sql_preview": ""}],
+            clarify_id=mint_id("clr"),
+        )
+        return _stamp(env, state)
     if state.rows:
         checked = _joined_answer(state).strip()
         if not checked or state.failed in {"figure_not_in_rows", "mask_token_leak"}:
             text = "I can't state a figure that is not in the query result."
-            rows = _served_rows(state)
+            # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows. The
+            # executed rows are unjudged figures, and E13 requires row_count 0.
+            rows: list[dict[str, Any]] = []
             env = build_abstain(
                 reason=state.failed or "figure_not_in_rows",
                 question=state.question,
@@ -1086,9 +1348,11 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 space_id=space_id,
                 session_id=session_id,
                 ask_mode="live",
+                assumptions=[state.failed or "figure_not_in_rows"],
             )
             return _stamp(_restore(env, text=text, rows=rows, served=False), state)
-        text = _served_text(state).strip()
+        lead = " ".join(r.line() for r in state.reads)
+        text = f"{lead}\n{_served_text(state).strip()}".strip()
         rows = _served_rows(state)
         env = build_answer_envelope(
             answer_id=mint_id("ans"),
@@ -1097,6 +1361,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             abstained=False,
             sql_used=state.sql,
             rows=rows,
+            assumptions=[r.assumption() for r in state.reads],
             space_id=space_id,
             session_id=session_id,
             question=state.question,
@@ -1133,6 +1398,7 @@ def _abstain_env(
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
+    from dms_executor.plain_reasons import plain_text
 
     _ = ask_back
     text = "I could not complete a query for this question."
@@ -1144,7 +1410,7 @@ def _abstain_env(
         sql=sql,
         stage="plain",
         answer_id=mint_id("ans"),
-        text=text,
+        text=plain_text(reason, text),
         sql_used=sql,
         rows=[],
         assumptions=[reason],
@@ -1160,10 +1426,14 @@ def _restore(
 ) -> dict[str, Any]:
     """Write the served text and rows after the envelope masker.
 
-    ``text`` and ``rows`` already follow the caller's column grant. A served
-    answer keeps ``AI_SQL_RAN`` if the builder dropped it while the text held
-    mask tokens. Cortex L2 did not run, so the badge is not ``L2_VALIDATED``.
+    ``text`` and ``rows`` already follow the caller's column grant. Cortex L2
+    did not run, so the badge is not ``L2_VALIDATED``. An answer the builder
+    withheld (E14, E4, ONTOLOGY-AUDIT or another of its demotes) stays withheld:
+    its text, badge and empty rows are what the asker gets (dms#508).
     """
+    if served and env.get("abstained") is True:
+        env.pop("chart_hint", None)
+        return env
     env["text"] = text
     env["rows"] = [dict(row) for row in rows]
     if served:

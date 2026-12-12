@@ -3,6 +3,10 @@
 ``DMS_CLOOP_B`` and ``DMS_LANE_ONTOLOGY_RANKED`` stay off unless a test sets
 them. The suite exercises those defaults.
 
+``DMS_PLAIN_PATH`` is on in the product unless the digit ``0``. Pytest pins
+``0``: the suite has no model, so the rule lanes stay the thing under test
+unless a case sets the flag.
+
 Hermetic OpenVault (F125a, refs #273). ``dms_api.app`` runs ``create_app()`` at
 import, which runs ``Executor.startup()``: it probes OpenVault on :5000 and, if
 one answers, loads the live intermediate signing key into the pytest process.
@@ -26,6 +30,7 @@ the ``real_openvault`` fixture.
 from __future__ import annotations
 
 import functools
+import os
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -36,6 +41,11 @@ import httpx
 import pytest
 from cortex_client.compute import begin_answer_model_calls
 from dms_executor.manifest import OV_MINT_FAILED, ManifestMinter, OpenVaultTokenError
+
+# Product default is on. Pytest has no model. Pin 0 before module-scoped
+# fixtures ask (redteam harness, pack door, findings). A test of the on
+# path sets 1. A test of the default-on reading deletes the flag.
+os.environ["DMS_PLAIN_PATH"] = "0"
 
 # The local live stack: OpenVault, Cortex, and the two sidecars beside them.
 LIVE_STACK_PORTS = frozenset({5000, 8010, 8011, 8090})
@@ -93,6 +103,28 @@ _ovd._candidate_urls = _hermetic_candidate_urls
 ManifestMinter.fetch_intermediate = _hermetic_fetch_intermediate  # type: ignore[method-assign]
 httpx.HTTPTransport.handle_request = _hermetic_handle  # type: ignore[method-assign]
 httpx.AsyncHTTPTransport.handle_async_request = _hermetic_handle_async  # type: ignore[method-assign]
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _plain_path_off_before_module_asks() -> None:
+    """Re-pin before a module fixture asks. Function autouse is too late."""
+    os.environ["DMS_PLAIN_PATH"] = "0"
+
+
+@pytest.fixture(autouse=True)
+def _plain_path_off_in_pytest() -> Iterator[None]:
+    """Product default is on. The suite has no model, so it pins 0.
+
+    Own MonkeyPatch, not the ``monkeypatch`` fixture: requesting that here
+    would set it up before the other autouse fixtures, so their teardowns
+    would run while a test's own patches are still in place (schema_context
+    ``stop_index_builds`` is one). A test of the default-on reading deletes
+    the flag. A test of the on path sets 1. A test of the old rule path
+    keeps this pin.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("DMS_PLAIN_PATH", "0")
+        yield
 
 
 @pytest.fixture

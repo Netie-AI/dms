@@ -220,6 +220,9 @@ jobs:
           # Add a postgres service job before flipping this off.
           DMS_SKIP_CONTROL_PLANE_TESTS: "1"
           DMS_STYLE_RENDERS: ${{ runner.temp }}/style-renders
+          # Product default is on. The suite has no model. tests/conftest.py
+          # pins this too; subprocess asks inherit the job env.
+          DMS_PLAIN_PATH: "0"
         run: |
           set -euo pipefail
           export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor:${PWD}/packages/create_docs"
