@@ -11,7 +11,6 @@ import dms_executor
 from cortex_client import CortexClient
 from dms_core.ask import AskServicePort
 from dms_core.pipelines import GoldMetricDef
-from dms_executor.lake_registry import IngestWaitTimeout, ingest_after_readers
 from dms_ledger import append_event
 from fastapi import HTTPException
 
@@ -167,8 +166,8 @@ def batch_ingest(
         return receipt
 
     try:
-        return ingest_after_readers(_run)
-    except IngestWaitTimeout as exc:
+        return dms_executor.ingest_after_readers(_run)
+    except dms_executor.IngestWaitTimeout as exc:
         raise IngestBusy() from exc
 
 

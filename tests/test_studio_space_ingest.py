@@ -75,13 +75,13 @@ def test_ingest_while_serving_read_is_busy_not_500(
     warehouse: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A held serving lease used to 500 IngestWaitTimeout. Busy, then ask still works."""
-    from dms_api import wiring
+    import dms_executor
     from dms_executor.demo_warehouse import connect_serving
     from dms_executor.lake_registry import ingest_after_readers as real_wait
 
     monkeypatch.setenv("DMS_LAKE_INGEST_WAIT_S", "0.05")
     monkeypatch.setattr(
-        wiring,
+        dms_executor,
         "ingest_after_readers",
         lambda run, **_k: real_wait(run, attempts=1),
     )
