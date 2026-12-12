@@ -11,20 +11,25 @@ from dms_core.people_map import (
     RequestStatus,
     space_map_store,
 )
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
-from dms_api.connect_auth import connect_actor
 from dms_api.deps import AskServiceDep, CortexDep, SettingsDep, SpaceStoreDep
 from dms_api.gatekeeping import enforce
+from dms_api.persona_actor import persona_switch_allowed, resolve_space_caller
 from dms_api.wiring import inplace_direct_query, inplace_introspect_source
 
 router = APIRouter(prefix="/v1/spaces/{space_id}", tags=["space-ops"])
 
 
-def _ensure_space(store: Any, space_id: str) -> None:
-    if store.get(space_id) is None:
+def _ensure_space(store: Any, space_id: str) -> Any:
+    space = store.get(space_id)
+    if space is None:
         raise HTTPException(status_code=404, detail="space_not_found")
+    space_name = getattr(space, "name", "")
+    if space_name:
+        space_map_store().note_space_name(space_id, str(space_name))
+    return space
 
 
 class PersonUpsertBody(BaseModel):
@@ -93,13 +98,14 @@ class InplaceQueryBody(BaseModel):
 @router.get("/people-map")
 def get_space_people_map(
     space_id: str,
+    request: Request,
     store: SpaceStoreDep,
     cortex: CortexDep,
     settings: SettingsDep,
     as_of_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     _ensure_space(store, space_id)
-    caller = connect_actor(settings)
+    caller = resolve_space_caller(request, settings, space_id=space_id)
     decision = compliance_gate(
         action="spaces.people_map.read",
         actor=caller,
@@ -108,25 +114,28 @@ def get_space_people_map(
     )
     enforce(decision, mutation=False)
     try:
-        return space_map_store().space_people_map_snapshot(
+        snap = space_map_store().space_people_map_snapshot(
             space_id,
             caller_person_id=caller,
             as_of_date=as_of_date,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    snap["persona_switch_allowed"] = persona_switch_allowed(settings)
+    return snap
 
 
 @router.post("/people", status_code=201)
 def upsert_space_person(
     space_id: str,
     body: PersonUpsertBody,
+    request: Request,
     store: SpaceStoreDep,
     cortex: CortexDep,
     settings: SettingsDep,
 ) -> dict[str, Any]:
     _ensure_space(store, space_id)
-    caller = connect_actor(settings)
+    caller = resolve_space_caller(request, settings, space_id=space_id)
     decision = compliance_gate(
         action="spaces.people.upsert",
         actor=caller,
@@ -155,12 +164,13 @@ def upsert_space_person(
 def upsert_space_data_source(
     space_id: str,
     body: MappedSourceUpsertBody,
+    request: Request,
     store: SpaceStoreDep,
     cortex: CortexDep,
     settings: SettingsDep,
 ) -> dict[str, Any]:
     _ensure_space(store, space_id)
-    caller = connect_actor(settings)
+    caller = resolve_space_caller(request, settings, space_id=space_id)
     decision = compliance_gate(
         action="spaces.data_sources.upsert",
         actor=caller,
@@ -191,13 +201,14 @@ def upsert_space_data_source(
 def register_space_inplace_source(
     space_id: str,
     body: InplaceSourceRegisterBody,
+    request: Request,
     store: SpaceStoreDep,
     cortex: CortexDep,
     settings: SettingsDep,
     ask: AskServiceDep,
 ) -> dict[str, Any]:
     _ensure_space(store, space_id)
-    caller = connect_actor(settings)
+    caller = resolve_space_caller(request, settings, space_id=space_id)
     decision = compliance_gate(
         action="spaces.inplace_source.register",
         actor=caller,
@@ -241,9 +252,8 @@ def register_space_inplace_source(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except Exception as exc:
-        raise HTTPException(
-            status_code=400, detail=f"source_probe_failed:{type(exc).__name__}"
-        ) from None
+        detail = f"source_probe_failed:{type(exc).__name__}"
+        raise HTTPException(status_code=400, detail=detail) from None
     return {
         "source": cfg.as_dict(),
         "exposed_tables": exposed_tables,
@@ -254,13 +264,14 @@ def register_space_inplace_source(
 def run_space_inplace_query(
     space_id: str,
     body: InplaceQueryBody,
+    request: Request,
     store: SpaceStoreDep,
     cortex: CortexDep,
     settings: SettingsDep,
     ask: AskServiceDep,
 ) -> dict[str, Any]:
     _ensure_space(store, space_id)
-    caller = connect_actor(settings)
+    caller = resolve_space_caller(request, settings, space_id=space_id)
     decision = compliance_gate(
         action="spaces.inplace_query.run",
         actor=caller,
@@ -287,6 +298,7 @@ def run_space_inplace_query(
 @router.get("/data-requests")
 def list_space_data_requests(
     space_id: str,
+    request: Request,
     store: SpaceStoreDep,
     cortex: CortexDep,
     settings: SettingsDep,
@@ -294,7 +306,7 @@ def list_space_data_requests(
     as_of_date: str | None = Query(default=None),
 ) -> dict[str, Any]:
     _ensure_space(store, space_id)
-    caller = connect_actor(settings)
+    caller = resolve_space_caller(request, settings, space_id=space_id)
     decision = compliance_gate(
         action="spaces.data_requests.list",
         actor=caller,
@@ -327,12 +339,13 @@ def list_space_data_requests(
 def create_space_data_request(
     space_id: str,
     body: DataRequestCreateBody,
+    request: Request,
     store: SpaceStoreDep,
     cortex: CortexDep,
     settings: SettingsDep,
 ) -> dict[str, Any]:
     _ensure_space(store, space_id)
-    caller = connect_actor(settings)
+    caller = resolve_space_caller(request, settings, space_id=space_id)
     decision = compliance_gate(
         action="spaces.data_requests.create",
         actor=caller,
@@ -376,12 +389,13 @@ def update_space_data_request(
     space_id: str,
     request_id: str,
     body: DataRequestUpdateBody,
+    request: Request,
     store: SpaceStoreDep,
     cortex: CortexDep,
     settings: SettingsDep,
 ) -> dict[str, Any]:
     _ensure_space(store, space_id)
-    caller = connect_actor(settings)
+    caller = resolve_space_caller(request, settings, space_id=space_id)
     decision = compliance_gate(
         action="spaces.data_requests.update",
         actor=caller,
