@@ -26,6 +26,7 @@ from dms_executor.envelope import assert_envelope_valid
 from dms_executor.plain_figures import (
     CHECK_UNAVAILABLE,
     figure_supported,
+    format_figures,
     missing_prompts,
     narrative_from_rows,
     numbers_backed,
@@ -171,6 +172,12 @@ def test_figure_supported_rounding_percent_and_hallucination() -> None:
     assert not figure_supported(Decimal("100"), [Decimal("1")])
     assert not figure_supported(Decimal("999"), [Decimal("8")])
     assert numbers_backed("The result is 8.", [{"discontinued_count": 8}])
+    money = format_figures(
+        "QUICK-Stop leads with 110277.305.",
+        [{"company": "QUICK-Stop", "revenue": Decimal("110277.305")}],
+    )
+    assert money == "QUICK-Stop leads with 110,277.31."
+    assert numbers_backed(money, [{"revenue": Decimal("110277.305")}])
     assert numbers_backed("The share is 50%.", [{"share": 0.5}])
     assert not numbers_backed("The total is 999.", [{"qty": 8}])
     assert numbers_backed(

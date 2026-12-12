@@ -789,7 +789,8 @@ def _compose(state: _Loop, chat: Chat) -> float:
                 "measured figure in figures and cite it as {f1}, {f2}. Write a "
                 "sentence that names the top rows and their figures, for example "
                 "'NameA leads with {f1}, followed by NameB ({f2})'. Do not "
-                "write a placeholder such as 'Here are the query results'. "
+                "write a placeholder such as 'Here are the query results', even "
+                "on the first answer. "
                 "If the person asked for a chart, or these rows are a small "
                 "grouped table, set chart_hint to JSON "
                 '{"type":"bar","x":"<column>","y":["<column>"]} using names '
@@ -809,8 +810,11 @@ def _compose(state: _Loop, chat: Chat) -> float:
             "content": (
                 "<check>\nThe previous answer used a number that is not in the rows, "
                 "stated a quantity that is not in figures, cited a placeholder with "
-                "no figure, or left a mask token that could not be restored. "
-                "Call return_answer again using only the rows above.\n</check>"
+                "no figure, left a mask token that could not be restored, or wrote "
+                "'Here are the query results' instead of naming the top rows. "
+                "Call return_answer again using only the rows above. Name the top "
+                "rows and their figures. Do not write 'Here are the query results'.\n"
+                "</check>"
             ),
         }
     )
@@ -1417,7 +1421,8 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "figures lists every measured quantity the answer states, "
                 "as numbers from the rows. "
                 "Write each one in the text as {f1} for the first figure, {f2} for the "
-                "second; DMS checks each figure against the rows and writes its digits in. "
+                "second; DMS checks each figure against the rows and writes grouped "
+                "digits (110,277.31) in. Prefer a name column over an id for chart_hint.x. "
                 "A quantity already in the rows may be written as digits. A quantity "
                 "that is not in the rows stops the answer. "
                 "Do not call this until run_sql has returned."
@@ -1649,12 +1654,16 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         from dms_executor.plain_figures import (
             CHECK_UNAVAILABLE,
             NOT_IN_ROWS,
+            PLACEHOLDER_ANSWER,
             recover,
             refusal_text,
         )
 
         checked = _joined_answer(state).strip()
-        figure_fail = state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE} or not checked
+        figure_fail = (
+            state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, PLACEHOLDER_ANSWER}
+            or not checked
+        )
         if figure_fail and state.failed != "mask_token_leak" and recover(state):
             checked = _joined_answer(state).strip()
         if not checked or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}:

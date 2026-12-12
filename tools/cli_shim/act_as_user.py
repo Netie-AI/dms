@@ -30,7 +30,6 @@ DEMO_QUESTIONS = (
     "How many products are discontinued?",
 )
 VISUAL_QUESTION = "Chart the top 5 customers by revenue"
-UPLOAD_QUESTION = "What is the qty by warehouse?"
 SAMPLE_CSV = (
     "warehouse,sku,qty\n"
     "WH-A,SKU-1,10\n"
@@ -118,23 +117,48 @@ def _pick_space(
     space_name: str = "",
 ) -> str:
     """Prefer the named Space, then Warehouse Ops / Northwind, never a random first row."""
+    return _chosen_space(spaces, space_id=space_id, space_name=space_name)[0]
+
+
+def _chosen_space(
+    spaces: list[Any],
+    *,
+    space_id: str = "",
+    space_name: str = "",
+) -> tuple[str, str]:
     rows = [row for row in spaces if isinstance(row, dict)]
     if space_id:
-        return space_id
+        for row in rows:
+            if str(row.get("id") or "") == space_id:
+                return space_id, str(row.get("name") or "")
+        return space_id, space_name
     wanted = (space_name or "").strip().casefold()
     if wanted:
         for row in rows:
             if str(row.get("name") or "").strip().casefold() == wanted:
-                return str(row.get("id") or "")
+                return str(row.get("id") or ""), str(row.get("name") or "")
     for label in DEFAULT_SPACE_NAMES:
         needle = label.casefold()
         for row in rows:
-            name = str(row.get("name") or "").casefold()
-            if needle in name or name in needle:
-                return str(row.get("id") or "")
+            name = str(row.get("name") or "")
+            folded = name.casefold()
+            if needle in folded or folded in needle:
+                return str(row.get("id") or ""), name
     if rows:
-        return str(rows[0].get("id") or "")
-    return ""
+        return str(rows[0].get("id") or ""), str(rows[0].get("name") or "")
+    return "", space_name
+
+
+def _public_table(name: str) -> str:
+    """The table the person uploaded, never a bronze. prefix."""
+    text = (name or "").strip()
+    low = text.casefold()
+    for prefix in ("bronze.", "bronze:"):
+        if low.startswith(prefix):
+            text = text[len(prefix) :]
+            break
+    stem = text.rsplit(".", 1)[-1] if text else ""
+    return stem.strip() or "stock"
 
 
 def _uploaded_table(payload: dict[str, Any] | str) -> str:
@@ -142,13 +166,32 @@ def _uploaded_table(payload: dict[str, Any] | str) -> str:
         return "stock"
     table = payload.get("table")
     if isinstance(table, str) and table.strip():
-        return table.strip()
+        return _public_table(table)
     files = payload.get("files")
     if isinstance(files, list) and files and isinstance(files[0], dict):
         name = files[0].get("table") or files[0].get("file")
         if isinstance(name, str) and name.strip():
-            return name.strip().rsplit(".", 1)[0]
+            return _public_table(name.strip().rsplit(".", 1)[0])
     return "stock"
+
+
+def _space_kind(name: str) -> str:
+    folded = (name or "").casefold()
+    if "northwind" in folded:
+        return "northwind"
+    return "ops"
+
+
+def _ask_pack(space_name: str, table: str) -> tuple[tuple[str, ...], str]:
+    """Questions that fit the chosen Space. Table is the uploaded name, not bronze."""
+    table = _public_table(table)
+    if _space_kind(space_name) == "northwind":
+        return DEMO_QUESTIONS, VISUAL_QUESTION
+    return (
+        f"What is the qty by warehouse in {table}?",
+        f"How much stock is in each warehouse in {table}?",
+        f"What warehouses appear in {table}?",
+    ), f"Chart the qty by warehouse in {table}"
 
 
 def _issue(issues: list[dict[str, Any]], step: str, detail: str) -> None:
@@ -232,17 +275,18 @@ def act_as_user(
     if status != 200:
         _issue(issues, "health", f"status={status}")
 
-    if not space_id:
+    spaces_list: list[Any] = []
+    if not space_id or not space_name:
         started = time.monotonic()
         status, payload = _request(
             "GET", urljoin(base, "v1/spaces"), headers=headers, timeout=15.0
         )
         spaces_ms = round((time.monotonic() - started) * 1000, 1)
         steps.append({"step": "spaces", "status": status, "ms": spaces_ms})
-        spaces = payload.get("spaces") if isinstance(payload, dict) else None
-        space_id = _pick_space(
-            spaces if isinstance(spaces, list) else [],
-            space_name=space_name,
+        raw_spaces = payload.get("spaces") if isinstance(payload, dict) else None
+        spaces_list = raw_spaces if isinstance(raw_spaces, list) else []
+        space_id, space_name = _chosen_space(
+            spaces_list, space_id=space_id, space_name=space_name
         )
         if not space_id:
             _issue(issues, "spaces", "no space_id")
@@ -278,8 +322,15 @@ def act_as_user(
         _issue(issues, "upload", f"status={status}")
 
     table = _uploaded_table(payload)
-    upload_q = f"Using table {table}, what is the qty by warehouse?"
-    asked = (upload_q,) + tuple(questions)
+    if questions is not DEMO_QUESTIONS:
+        asked = tuple(questions)
+        visual_q = (
+            VISUAL_QUESTION
+            if _space_kind(space_name) == "northwind"
+            else f"Chart the qty by warehouse in {table}"
+        )
+    else:
+        asked, visual_q = _ask_pack(space_name, table)
 
     session_id: str | None = None
     for index, question in enumerate(asked):
@@ -321,7 +372,7 @@ def act_as_user(
         if text and not text.rstrip().endswith((".", "?", "!", '"')):
             _issue(issues, name, "answer looks cut off")
 
-    visual_body: dict[str, Any] = {"question": VISUAL_QUESTION}
+    visual_body: dict[str, Any] = {"question": visual_q}
     if space_id:
         visual_body["space_id"] = space_id
     if session_id:
@@ -340,6 +391,7 @@ def act_as_user(
             "step": "visual",
             "status": status,
             "ms": round((time.monotonic() - started) * 1000, 1),
+            "question": visual_q,
             "chart": bool(env.get("chart")),
             "chars": len(_text_of(payload)),
         }
@@ -353,6 +405,8 @@ def act_as_user(
         "ok": not issues,
         "api_base": api_base,
         "space_id": space_id,
+        "space_name": space_name,
+        "table": table,
         "steps": steps,
         "issues": issues,
     }
@@ -399,7 +453,7 @@ class _FakeApi(BaseHTTPRequestHandler):
                     "ingested": 1,
                     "ingest_id": "ing-demo",
                     "files_seen": 1,
-                    "table": "stock",
+                    "table": "bronze.stock",
                 },
             )
             return
@@ -409,7 +463,7 @@ class _FakeApi(BaseHTTPRequestHandler):
             except json.JSONDecodeError:
                 body = {}
             question = str(body.get("question") or "")
-            chart = {"kind": "bar", "title": "stock"} if "Chart" in question else None
+            chart = {"kind": "bar", "title": "stock"} if "chart" in question.casefold() else None
             self._json(
                 200,
                 {

@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - deterministic table summary, grouped money, name-column charts (#1007)
+
+- **Why.** NAS of `c42904f7` was 5/5 and 7.6-9.7s, but the first top-5 after container start was still `Here are the query results.`, money was `110277.305`, chart x used CustomerID, and `act_as_user` asked Northwind questions in Warehouse Ops / `bronze`.
+- **What.** A placeholder or empty compose fails and repairs. `{f1}` and row-backed digits render as grouped money (`110,277.31`); the figure check matches numerically, including a check that splits on commas. Chart x prefers a name column over an id. `act_as_user` questions fit the Space; the uploaded table is the real name, never bronze.
+- **Tests.** Placeholder then summary; grouped money vs split check; CompanyName over CustomerID; Warehouse Ops stock questions, Northwind pack, `_public_table("bronze.stock")=="stock"`.
+
 ## 2026-12-12 - table summary, Warehouse Ops smoke, chart hint (#1007)
 
 - **Why.** NAS retest of `72f491e6` served 5/5 direct questions, but table answers were still `Here are the query results.`, `act_as_user` asked Finance, and chart asks returned `chart: null`.

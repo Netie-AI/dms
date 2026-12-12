@@ -48,6 +48,13 @@ def test_self_check_upload_ask_follow_up_visual() -> None:
     ask = next(step for step in api["steps"] if step["step"] == "ask")
     assert "warehouse" in ask["question"].lower()
     assert "stock" in ask["question"].lower()
+    assert "bronze" not in ask["question"].lower()
+    assert api["table"] == "stock"
+    follow = next(step for step in api["steps"] if step["step"] == "follow_up_1")
+    assert "1997" not in follow["question"]
+    assert "warehouse" in follow["question"].lower() or "stock" in follow["question"].lower()
+    assert "warehouse" in visual["question"].lower()
+    assert "bronze" not in visual["question"].lower()
     assert api["issues"] == []
 
 
@@ -73,6 +80,16 @@ def test_northwind_questions_are_the_built_in_set() -> None:
     assert "1997" in act.DEMO_QUESTIONS[1]
     assert "discontinued" in act.DEMO_QUESTIONS[2].lower()
     assert "Chart" in act.VISUAL_QUESTION
+    ops_q, ops_v = act._ask_pack("Warehouse Ops", "bronze.stock")
+    assert all("bronze" not in q.lower() for q in ops_q)
+    assert all("stock" in q.lower() for q in ops_q)
+    assert "warehouse" in ops_v.lower()
+    assert "bronze" not in ops_v.lower()
+    nw_q, nw_v = act._ask_pack("Northwind", "stock")
+    assert nw_q == act.DEMO_QUESTIONS
+    assert nw_v == act.VISUAL_QUESTION
+    assert act._public_table("bronze.stock") == "stock"
+    assert act._public_table("stock") == "stock"
 
 
 def test_ingest_timeout_retries_with_busy_message(monkeypatch) -> None:

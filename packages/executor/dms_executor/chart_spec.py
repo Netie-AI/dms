@@ -256,7 +256,7 @@ def grouped_chart(
     if parsed is None:
         return None
     kind = str(parsed["kind"])
-    x = str(parsed["x"])
+    x = _prefer_name_axis(str(parsed["x"]), profile)
     y = [str(name) for name in parsed["y"]]
     heading = (title or "").strip() or f"{y[0]} by {x}"
     if any(ch.isdigit() for ch in heading):
@@ -301,7 +301,33 @@ def _default_grouped(profile: Mapping[str, Any]) -> dict[str, Any] | None:
     nums = [name for name, typ in types.items() if typ == "number"]
     if not cats or not nums:
         return None
+    cats.sort(key=_label_rank)
     return validate_spec({"type": "bar", "x": cats[0], "y": [nums[0]]}, profile)
+
+
+def _label_rank(name: str) -> int:
+    """Lower is better. A name column beats an id column. Column shape only."""
+    token = re.sub(r"[^a-z0-9]", "", str(name or "").casefold())
+    if not token:
+        return 9
+    if token.endswith("id") or token.endswith("key") or token.endswith("code"):
+        return 2
+    if token.endswith("sku"):
+        return 2
+    if "name" in token:
+        return 0
+    return 1
+
+
+def _prefer_name_axis(x: str, profile: Mapping[str, Any]) -> str:
+    types = _types(profile)
+    cats = [name for name, typ in types.items() if typ in _CAT]
+    if x not in cats:
+        return x
+    named = [name for name in cats if _label_rank(name) == 0]
+    if named and _label_rank(x) > 0:
+        return named[0]
+    return x
 
 
 def attach_chart_spec(env: dict[str, Any]) -> dict[str, Any]:

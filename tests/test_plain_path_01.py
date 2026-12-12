@@ -148,7 +148,7 @@ def test_flag_is_on_unless_digit_zero_and_honours_bools() -> None:
 
 
 def test_prompt_pack_is_versioned_and_has_no_eval_example() -> None:
-    assert prompt_version() == "5"
+    assert prompt_version() == "6"
     text = system_prompt()
     assert "return_answer" in text
     assert "DMSMASK_" in text
@@ -954,3 +954,73 @@ def test_ranked_summary_is_kept_when_the_check_cannot_run(tmp_path: Path) -> Non
     assert "WH-A leads with 110" in str(result["text"])
     assert "Here are the query results." not in str(result["text"])
     assert len(result["rows"]) == 3
+
+
+def test_placeholder_first_answer_is_repaired_to_a_summary(tmp_path: Path) -> None:
+    db = tmp_path / "t.sqlite"
+    _stock_db(db)
+    sql = "select warehouse, qty from stock order by qty desc"
+    summary = "WH-A leads with 110, followed by WH-B (80) and WH-C (40)."
+    answers = {"n": 0}
+
+    def _ok(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if script.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([110, 80, 40])
+        if script.calls[-1]["tools"] == ["return_answer"]:
+            answers["n"] += 1
+            if answers["n"] == 1:
+                return _answer("Here are the query results.", ())
+            return _answer(summary, ())
+        return _use("run_sql", {"sql": sql}, "1")
+
+    script = Script([_ok])
+    result = run_plain(
+        "who has the most stock",
+        warehouse=db,
+        grantable={"stock"},
+        dialect="sqlite",
+        chat=script,
+    )
+    assert result["abstained"] is False, result["text"]
+    assert answers["n"] >= 2
+    assert "WH-A leads with 110" in str(result["text"])
+    assert "Here are the query results." not in str(result["text"])
+
+
+def test_money_figures_are_grouped_and_match_the_rows(tmp_path: Path) -> None:
+    db = tmp_path / "t.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table sales (company text, revenue real)")
+    con.execute(
+        "insert into sales values ('QUICK-Stop', 110277.305), "
+        "('Ernst Handel', 104874.9785)"
+    )
+    con.commit()
+    con.close()
+    sql = "select company, revenue from sales order by revenue desc"
+
+    def _ok(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if script.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([110, 277.31, 104, 874.98])
+        if not any(call["tools"] == ["return_answer"] for call in script.calls):
+            return _use("run_sql", {"sql": sql}, "1")
+        return _answer(
+            "QUICK-Stop leads with {f1}, followed by Ernst Handel ({f2}).",
+            (110277.305, 104874.9785),
+        )
+
+    script = Script([_ok])
+    result = run_plain(
+        "top customers by revenue",
+        warehouse=db,
+        grantable={"sales"},
+        dialect="sqlite",
+        chat=script,
+    )
+    assert result["abstained"] is False, result["text"]
+    text = str(result["text"])
+    assert "110,277.31" in text
+    assert "104,874.98" in text
+    assert "110277.305" not in text
+    assert "Here are the query results." not in text
+    assert_envelope_valid(result["envelope"])

@@ -295,3 +295,17 @@ def test_type_alias_and_grouped_chart_from_hint_or_shape(cs) -> None:
     assert missing is None
     kept = cs.validate_spec({"type": "bar", "x": "warehouse", "y": ["qty"]}, profile)
     assert kept == {"kind": "bar", "x": "warehouse", "y": ["qty"], "series": None}
+
+
+def test_grouped_chart_prefers_name_column_over_id(cs) -> None:
+    rows = [
+        {"CustomerID": "QUICK", "CompanyName": "QUICK-Stop", "revenue": 110277.305},
+        {"CustomerID": "ERNSH", "CompanyName": "Ernst Handel", "revenue": 104874.98},
+    ]
+    hinted = cs.grouped_chart(
+        rows, '{"type":"bar","x":"CustomerID","y":["revenue"]}'
+    )
+    assert hinted["x"] == "CompanyName"
+    assert hinted["y"] == ["revenue"]
+    inferred = cs.grouped_chart(rows, "none")
+    assert inferred["x"] == "CompanyName"
