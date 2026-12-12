@@ -1066,10 +1066,10 @@ def _name_match_fks(tables: Mapping[str, Any]) -> list[tuple[str, str, str, str]
             if not isinstance(col, Mapping):
                 continue
             cname = str(col.get("name") or "").strip()
-            stem = _col_stem(cname)
-            if not stem:
+            key_stem = _col_stem(cname)
+            if not key_stem:
                 continue
-            parent = unique.get(stem)
+            parent = unique.get(key_stem)
             if not parent or parent.lower() == child.lower():
                 continue
             parent_info = by_name.get(parent.lower())
@@ -1154,16 +1154,16 @@ def _lookup_name_reason(sql: str, mapped: Mapping[str, Any]) -> str | None:
             col = node.this
         if not isinstance(col, exp.Column):
             continue
-        stem = _col_stem(col.name)
-        if not stem:
+        key_stem = _col_stem(col.name)
+        if not key_stem:
             continue
-        parent = unique.get(stem)
+        parent = unique.get(key_stem)
         if not parent:
             continue
         if parent.lower() in present or _bare(parent).lower() in present:
             continue
-        info = by_name.get(parent.lower())
-        if info is None or _lookup_text_column(info) is None:
+        parent_info = by_name.get(parent.lower())
+        if parent_info is None or _lookup_text_column(parent_info) is None:
             continue
         return f"lookup_name_missing: join {parent} for {col.name} names"
     return None
