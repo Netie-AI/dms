@@ -190,16 +190,9 @@ def row_figures(rows: Sequence[Mapping[str, Any]]) -> list[Decimal]:
     return figures
 
 
-def question_literals(question: str) -> list[Decimal]:
+def question_literals(asked: str) -> list[Decimal]:
     """Numeric literals the person already wrote. They may reappear in the answer."""
-    from dms_core.pii import NUMBER_LITERAL
-
-    out: list[Decimal] = []
-    for match in NUMBER_LITERAL.finditer(question or ""):
-        parsed = _number(match.group(0))
-        if parsed is not None:
-            out.append(parsed)
-    return out
+    return [parsed for parsed, _token in _text_literals(asked)]
 
 
 def figure_supported(value: Decimal, figures: Sequence[Decimal]) -> bool:
@@ -474,9 +467,9 @@ def _literal(value: Decimal) -> str:
 
 
 def _display(value: Decimal) -> str:
-    """How a figure reads in the sentence. Counts stay plain; money is grouped."""
+    """How a figure reads in the sentence. Counts stay as written; money is grouped."""
     if value == value.to_integral_value():
-        return format(int(value), "d")
+        return _literal(value)
     shown = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
     return f"{shown:,.2f}".rstrip("0").rstrip(".")
 
