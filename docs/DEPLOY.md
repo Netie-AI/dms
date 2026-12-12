@@ -547,9 +547,10 @@ Both units may write under `/var/lib/netie` (`ReadWritePaths` in `deploy/systemd
 sudo -u netie install -d -m 750 /var/lib/netie/warehouse
 sudo -u netie /opt/netie/dms/.venv/bin/python -c "import duckdb; duckdb.connect('/var/lib/netie/warehouse/serving.duckdb').close()"
 printf 'DMS_WAREHOUSE_DB=%s\n' /var/lib/netie/warehouse/serving.duckdb | sudo tee -a /etc/netie/cortex.env >/dev/null
-printf 'CORTEX_VERIFIED_QUERY_PATH=%s\n' /var/lib/netie/warehouse/verified_queries.json | sudo tee -a /etc/netie/cortex.env >/dev/null
 printf '%s\n' 'CORTEX_WAREHOUSE_DB=/var/lib/netie/warehouse/serving.duckdb' 'DMS_ASK_ENGINE_LAKE=1' | sudo tee -a /etc/netie/dms.env >/dev/null
 sudo -u netie bash -c 'set -a; . /etc/netie/dms.env; set +a; /opt/netie/dms/.venv/bin/python /opt/netie/dms/scripts/ops/preflight_engine_lake.py --cortex-env /etc/netie/cortex.env'    # must print: preflight_engine_lake: ok
 ```
+
+Cortex must also set `CORTEX_VERIFIED_QUERY_PATH` in `/etc/netie/cortex.env` to a file (for example `/var/lib/netie/warehouse/verified_queries.json`). An unset or empty value keeps verified queries in process memory, which is lost on restart. That path is not part of the engine-lake preflight.
 
 The check is the operator's claim checked at start, not Cortex reporting its own file (F-TBD-123 part c, parked). The compose files and `scripts/windows/Start-DMSStack.ps1` do not run this check (dms#904).
