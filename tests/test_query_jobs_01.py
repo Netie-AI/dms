@@ -138,6 +138,13 @@ def test_job_reports_estimate_progress_and_the_full_result(jobs_on: Path, lake: 
     pcts = [e["progress"] for e in running if e.get("progress") is not None]
     assert pcts, running
     assert all(0.0 <= p <= 100.0 for p in pcts)
+    # The first running event is the job's own edge (0%). DuckDB's own
+    # samples follow and are labelled as such, so a client can tell them apart.
+    assert running[0]["source"] == "boundary" and running[0]["progress"] == 0.0
+    engine = [e["progress"] for e in running if e["source"] == "engine" and e["progress"]]
+    assert engine and all(0.0 < p <= 100.0 for p in engine), running
+    edges = [e for e in _events(doc["job_id"]) if e.get("source") == "boundary"]
+    assert [(e["stage"], e["progress"]) for e in edges] == [("running", 0.0), ("writing", 100.0)]
     # The optimizer's estimate names the table it scans and its stored rows.
     scans = doc["estimate"]["scans"]
     assert {s["table"] for s in scans} == {"main.big"}

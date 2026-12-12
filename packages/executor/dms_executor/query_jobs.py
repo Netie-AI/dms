@@ -81,6 +81,8 @@ SQL_MAX_CHARS = 100_000
 #: After ``cancel`` is sent, the child has this long to stop before a kill.
 CANCEL_GRACE_S = 5.0
 POLL_S = 0.25
+#: How often the child samples DuckDB's progress, spill and RSS.
+CHILD_POLL_S = 0.1
 
 TERMINAL = frozenset({"done", "failed", "cancelled", "timeout"})
 _WORKER = Path(__file__).with_name("query_job_worker.py")
@@ -341,7 +343,7 @@ def _spawn_and_follow(job: _Job) -> _Final:
         "memory_limit": lake_memory_limit(),
         "threads": lake_threads(),
         "preview_rows": PREVIEW_ROWS,
-        "poll_s": POLL_S,
+        "poll_s": CHILD_POLL_S,
     }
     proc = subprocess.Popen(
         [sys.executable, "-I", str(_WORKER)],
@@ -432,7 +434,9 @@ def _on_child_event(job: _Job, event: dict[str, Any]) -> _Final | None:
     """Publish a running event now. A terminal one is returned, not published."""
     kind = event.get("event")
     meters = {
-        k: event.get(k) for k in ("progress", "rows", "spill_bytes", "rss_bytes") if k in event
+        k: event.get(k)
+        for k in ("progress", "source", "rows", "spill_bytes", "rss_bytes")
+        if k in event
     }
     if kind == "estimate" and isinstance(event.get("estimate"), dict):
         job.estimate = event["estimate"]

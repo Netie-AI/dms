@@ -244,6 +244,8 @@ def run(cfg: dict[str, Any]) -> int:
     state: dict[str, Any] = {"phase": "running", "rows": 0}
     cancelled = threading.Event()
     finished = threading.Event()
+    #: Set once the 0% edge is out, so no engine sample is emitted before it.
+    started = threading.Event()
 
     def listen() -> None:
         for line in sys.stdin:
@@ -269,6 +271,20 @@ def run(cfg: dict[str, Any]) -> int:
             engine = 0
         return max(engine, dir_bytes(spill))
 
+    def boundary(kind: str, pct: float) -> None:
+        """A phase edge the job itself observed, not a DuckDB progress sample."""
+        emit(
+            {
+                "event": kind,
+                "progress": pct,
+                "source": "boundary",
+                "rows": state["rows"],
+                "spill_bytes": spill_peak,
+                "rss_bytes": rss_bytes(),
+                "t_ms": int((time.monotonic() - t0) * 1000),
+            }
+        )
+
     def work() -> None:
         import pyarrow.parquet as pq
 
@@ -276,6 +292,8 @@ def run(cfg: dict[str, Any]) -> int:
         result_path.parent.mkdir(parents=True, exist_ok=True)
         tmp = result_path.with_suffix(".parquet.part")
         try:
+            boundary("progress", 0.0)
+            started.set()
             cur.execute(sql)
             # duckdb 1.4 renamed fetch_record_batch to to_arrow_reader.
             to_reader = getattr(cur, "to_arrow_reader", None) or cur.fetch_record_batch
@@ -298,6 +316,8 @@ def run(cfg: dict[str, Any]) -> int:
                         preview.extend({k: _cell(v) for k, v in r.items()} for r in take)
                     rows += batch.num_rows
                     state["rows"] = rows
+                # The reader is drained: the query has finished executing.
+                boundary("writing", 100.0)
                 if writer is None:
                     schema = reader.schema
                     writer = pq.ParquetWriter(str(tmp), schema)
@@ -334,6 +354,8 @@ def run(cfg: dict[str, Any]) -> int:
     last: tuple[Any, ...] | None = None
     last_t = 0.0
     while not finished.wait(poll_s):
+        if not started.is_set():
+            continue
         try:
             pct = float(cur.query_progress())
         except Exception:  # noqa: BLE001
@@ -346,6 +368,7 @@ def run(cfg: dict[str, Any]) -> int:
                 {
                     "event": "writing" if state["phase"] == "writing" else "progress",
                     "progress": pct if pct >= 0 else None,
+                    "source": "engine",
                     "rows": state["rows"],
                     "spill_bytes": spill_peak,
                     "rss_bytes": rss_bytes(),
