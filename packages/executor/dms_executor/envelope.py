@@ -985,13 +985,19 @@ def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
     return _executed_query(sql)
 
 
+_ATTACHED_CURRENCY = re.compile(
+    r"(?<![A-Za-z0-9_])(RM|MYR|SGD|USD|EUR|GBP|AUD|JPY|CNY|RMB|HKD|IDR|THB|PHP|VND|INR)(?=\d)"
+)
+
+
 def _money_like(text: str) -> list[float]:
-    """Decimal / thousand-separated literals — the ones a reader treats as figures.
+    """Decimal / thousand-separated literals - the ones a reader treats as figures.
 
     Same filter E4 uses: bare integers are ranks, years and SKU tails.
     """
+    spaced = _ATTACHED_CURRENCY.sub(r"\1 ", text or "")
     out: list[float] = []
-    for m in _NUMBER_IN_TEXT.finditer(text or ""):
+    for m in _NUMBER_IN_TEXT.finditer(spaced):
         raw = m.group(1)
         if "," not in raw and "." not in raw:
             continue
@@ -1343,7 +1349,7 @@ def _grounded_prose_figures(
     """
     if not rows:
         return []
-    grounded = _row_grounded_candidates(rows)
+    grounded = _row_grounded_candidates(rows) + _full_numeric_column_sums(rows)
     row_total = float(len(rows))
     have = _value_nums(existing)
     out: list[dict[str, Any]] = []

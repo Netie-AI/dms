@@ -421,7 +421,8 @@ def test_number_not_in_rows_is_not_served(tmp_path: Path) -> None:
     assert result["abstained"] is False
     assert "999" not in str(result["text"])
     assert {row["qty"] for row in result["rows"]} == {2, 5}
-    assert "Here are the query results." in str(result["text"])
+    assert "Here are the query results" not in str(result["text"])
+    assert "qty: 2" in str(result["text"]) and "qty: 5" in str(result["text"])
     assert_envelope_valid(result["envelope"])
     assert "DMSMASK_" not in str(result["text"])
     assert result["provenance"] == "ai"
@@ -865,7 +866,9 @@ def test_numbers_backed_allows_question_literals() -> None:
         {"CompanyName": "Ana Trujillo", "revenue": 60},
     ]
     text = narrative_from_rows(table)
-    assert text == "Here are the query results."
+    assert "Here are the query results" not in text
+    assert "Alfreds (revenue: 20)" in text
+    assert "Ana Trujillo (revenue: 60)" in text
     assert numbers_backed(text, table)
 
 
@@ -945,7 +948,8 @@ def test_ranked_summary_invented_figure_is_not_served(tmp_path: Path) -> None:
     )
     assert result["abstained"] is False, result["text"]
     assert "999" not in str(result["text"])
-    assert "Here are the query results." in str(result["text"])
+    assert "Here are the query results" not in str(result["text"])
+    assert "WH-A (qty: 110)" in str(result["text"])
     assert len(result["rows"]) == 3
 
 
@@ -1554,3 +1558,261 @@ def test_many_row_real_style_asks_compose_from_full_rows_and_summary_stats(
     assert "ORD-2026-214" in str(fallback_out["text"])
     assert "DMSMASK_" not in str(fallback_out["text"])
     assert_envelope_valid(fallback_out["envelope"])
+
+
+def test_all_five_nas_shapes_and_figure_rejection_logging(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Covers 1x2, 3x4 reconcile, 3-row people list, 214-row list, and masked name."""
+    import logging
+    from decimal import Decimal
+
+    # 1. Shape 1x2: Acme unpaid/overdue invoices (178877384.83, 22171)
+    db_1x2 = tmp_path / "acme_1x2.sqlite"
+    con = sqlite3.connect(db_1x2)
+    con.execute(
+        "create table invoices (total_amount_incl_gst real, invoice_count integer)"
+    )
+    con.execute("insert into invoices values (178877384.83, 22171)")
+    con.commit()
+    con.close()
+    sql_1x2 = "select total_amount_incl_gst, invoice_count from invoices"
+
+    # 1a. Real Claude writing RM{f1} attached without a space passes figure check.
+    def _acme_rm(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = rm_script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([178877384.83, 22171])
+        if tools == ["return_answer"]:
+            return _answer(
+                "Unpaid and overdue invoices total RM{f1} across {f2} invoices.",
+                (178877384.83, 22171),
+            )
+        return _use("run_sql", {"sql": sql_1x2}, "1x2_ok")
+
+    rm_script = Script([_acme_rm])
+    ok_1x2 = run_plain(
+        "What is the total amount_incl_gst of Unpaid or Overdue invoices, plus their count?",
+        warehouse=db_1x2,
+        grantable={"invoices"},
+        dialect="sqlite",
+        chat=rm_script,
+    )
+    assert ok_1x2["abstained"] is False, ok_1x2["text"]
+    assert "178,877,384.83" in str(ok_1x2["text"])
+    assert "22171" in str(ok_1x2["text"])
+    assert "Here are the query results" not in str(ok_1x2["text"])
+    assert_envelope_valid(ok_1x2["envelope"])
+
+    # 1b. Invented figure on 1x2 logs the bad figure and recovers labelled 1x2 values.
+    bad_1x2_script = Script(
+        [
+            _use("run_sql", {"sql": sql_1x2}, "1x2_bad"),
+            _answer("Total is {f1} across 999999 invoices.", (178877384.83,)),
+            _answer("Total is {f1} across 999999 invoices.", (178877384.83,)),
+        ]
+    )
+    with caplog.at_level(logging.WARNING, logger="dms_executor.plain_figures"):
+        rec_1x2 = run_plain(
+            "What is the total amount_incl_gst and count?",
+            warehouse=db_1x2,
+            grantable={"invoices"},
+            dialect="sqlite",
+            chat=bad_1x2_script,
+        )
+    assert "plain_figure_rejected" in caplog.text
+    assert "999999" in caplog.text
+    assert rec_1x2["abstained"] is False
+    assert "999999" not in str(rec_1x2["text"])
+    assert "Here are the query results" not in str(rec_1x2["text"])
+    assert "total_amount_incl_gst: 178,877,384.83" in str(rec_1x2["text"])
+    assert "invoice_count: 22171" in str(rec_1x2["text"])
+    assert_envelope_valid(rec_1x2["envelope"])
+
+    # 2. Shape 3x4 reconcile: (sku, warehouse, on_hand, sold)
+    db_rec = tmp_path / "reconcile_3x4.sqlite"
+    con = sqlite3.connect(db_rec)
+    con.execute(
+        "create table reconcile (sku text, warehouse text, on_hand integer, sold integer)"
+    )
+    con.executemany(
+        "insert into reconcile values (?, ?, ?, ?)",
+        [
+            ("SKU-101", "Johor", 120, 95),
+            ("SKU-102", "Singapore", 80, 60),
+            ("SKU-103", "Bangkok", 45, 50),
+        ],
+    )
+    con.commit()
+    con.close()
+    sql_rec = "select sku, warehouse, on_hand, sold from reconcile order by sku"
+
+    # 2a. Legitimate same-row diffs (25, 20, -5), percentage (75%), and sums (245, 205) pass.
+    def _rec_ok(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = rec_ok_script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([245, 205, 120, 95, 25, 75])
+        if tools == ["return_answer"]:
+            return _answer(
+                "Total on hand is {f1} vs {f2} sold; SKU-101 has 120 on hand vs 95 sold "
+                "(25 remaining), and SKU-102 is 75% sold.",
+                (245, 205),
+            )
+        return _use("run_sql", {"sql": sql_rec}, "rec_ok")
+
+    rec_ok_script = Script([_rec_ok])
+    served_rec = run_plain(
+        "Reconcile on hand vs sold by SKU",
+        warehouse=db_rec,
+        grantable={"reconcile"},
+        dialect="sqlite",
+        chat=rec_ok_script,
+    )
+    assert served_rec["abstained"] is False, served_rec["text"]
+    assert "Total on hand is 245 vs 205 sold" in str(served_rec["text"])
+    assert "Here are the query results" not in str(served_rec["text"])
+    assert_envelope_valid(served_rec["envelope"])
+
+    # 2b. Invented figure on 3x4 reconcile recovers a 3-row deterministic summary.
+    rec_bad = run_plain(
+        "Reconcile on hand vs sold by SKU",
+        warehouse=db_rec,
+        grantable={"reconcile"},
+        dialect="sqlite",
+        chat=Script(
+            [
+                _use("run_sql", {"sql": sql_rec}, "rec_bad"),
+                _answer("Discrepancy is 8888 units.", ()),
+                _answer("Discrepancy is 8888 units.", ()),
+            ]
+        ),
+    )
+    assert rec_bad["abstained"] is False
+    assert "8888" not in str(rec_bad["text"])
+    assert "Here are the query results" not in str(rec_bad["text"])
+    assert "3 rows:" in str(rec_bad["text"])
+    assert "SKU-101 (warehouse: Johor, on_hand: 120, sold: 95)" in str(rec_bad["text"])
+    assert "SKU-103 (warehouse: Bangkok, on_hand: 45, sold: 50)" in str(rec_bad["text"])
+    assert_envelope_valid(rec_bad["envelope"])
+
+    # 3. Shape 3-row people list (overdue senders) + 5. Masked-then-unmasked names
+    db_ppl = tmp_path / "people_3.sqlite"
+    con = sqlite3.connect(db_ppl)
+    con.execute(
+        "create table overdue_senders "
+        "(person_name text, team text, days_overdue integer)"
+    )
+    con.executemany(
+        "insert into overdue_senders values (?, ?, ?)",
+        [
+            ("Lim Wei", "Johor Sales", 5),
+            ("Siti Aminah", "Jakarta Sales", 3),
+            ("Somchai Prasert", "Bangkok Ops", 2),
+            ("Tan Cheng Lock", "HQ Finance", 0),
+        ],
+    )
+    con.commit()
+    con.close()
+    sql_ppl = (
+        "select person_name, team, days_overdue "
+        "from overdue_senders where days_overdue > 0 order by days_overdue desc"
+    )
+
+    # 3a. Word count 'Three' passes even when numeric column days_overdue is present,
+    #     and masked names unmask in prose and rows.
+    def _ppl_ok(messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = ppl_ok_script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([3, 5, 2])
+        if tools == ["return_answer"]:
+            toks = [t for t in _tokens([messages[-1]]) if "DMSMASK_name_" in t]
+            return _answer(
+                f"Three senders are overdue: {toks[0]} (5 days), {toks[1]}, "
+                f"and {toks[2]} (2 days).",
+                (),
+            )
+        return _use("run_sql", {"sql": sql_ppl}, "ppl_ok")
+
+    ppl_ok_script = Script([_ppl_ok])
+    ppl_served = run_plain(
+        "Who hasn't sent their Q3 sales file?",
+        warehouse=db_ppl,
+        grantable={"overdue_senders"},
+        dialect="sqlite",
+        chat=ppl_ok_script,
+    )
+    assert ppl_served["abstained"] is False, ppl_served["text"]
+    assert "Three senders are overdue" in str(ppl_served["text"])
+    assert "Lim Wei" in str(ppl_served["text"])
+    assert "Somchai Prasert" in str(ppl_served["text"])
+    assert "DMSMASK_" not in str(ppl_served["text"])
+    assert "Here are the query results" not in str(ppl_served["text"])
+    assert_envelope_valid(ppl_served["envelope"])
+
+    # 3b & 5b. Figure-check rejection on 3-row masked-name list recovers unmasked 3-row text
+    #          and logs the rejected figure without leaking raw person names into logs.
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="dms_executor.plain_figures"):
+        ppl_rec = run_plain(
+            "Who hasn't sent their Q3 sales file?",
+            warehouse=db_ppl,
+            grantable={"overdue_senders"},
+            dialect="sqlite",
+            chat=Script(
+                [
+                    _use("run_sql", {"sql": sql_ppl}, "ppl_bad"),
+                    _answer("Overdue by 777 days.", ()),
+                    _answer("Overdue by 777 days.", ()),
+                ]
+            ),
+        )
+    assert "777" in caplog.text
+    assert "Lim Wei" not in caplog.text
+    assert ppl_rec["abstained"] is False
+    assert "777" not in str(ppl_rec["text"])
+    assert "Here are the query results" not in str(ppl_rec["text"])
+    assert "3 rows:" in str(ppl_rec["text"])
+    assert "Lim Wei (team: Johor Sales, days_overdue: 5)" in str(ppl_rec["text"])
+    assert "Siti Aminah (team: Jakarta Sales, days_overdue: 3)" in str(ppl_rec["text"])
+    assert "Somchai Prasert (team: Bangkok Ops, days_overdue: 2)" in str(ppl_rec["text"])
+    assert "DMSMASK_" not in str(ppl_rec["text"])
+    assert_envelope_valid(ppl_rec["envelope"])
+
+    # 4. Shape 214-row list: figure-check failure recovers count, top items, and totals.
+    db_214 = tmp_path / "list_214.sqlite"
+    con = sqlite3.connect(db_214)
+    con.execute("create table items (item_code text, customer_name text, amount real)")
+    con.executemany(
+        "insert into items values (?, ?, ?)",
+        [
+            (f"ITM-{idx:03d}", f"Client {idx:03d}", round(10.0 + idx * 2.5, 2))
+            for idx in range(1, 215)
+        ],
+    )
+    con.commit()
+    con.close()
+    expected_total = sum(Decimal(str(round(10.0 + idx * 2.5, 2))) for idx in range(1, 215))
+    sql_214 = "select item_code, customer_name, amount from items order by amount desc"
+    rec_214 = run_plain(
+        "List all 214 items and their amounts",
+        warehouse=db_214,
+        grantable={"items"},
+        dialect="sqlite",
+        chat=Script(
+            [
+                _use("run_sql", {"sql": sql_214}, "214_bad"),
+                _answer("Total is 99999999.", ()),
+                _answer("Total is 99999999.", ()),
+            ]
+        ),
+    )
+    assert rec_214["abstained"] is False, rec_214["text"]
+    assert len(rec_214["rows"]) == 214
+    assert "99999999" not in str(rec_214["text"])
+    assert "Here are the query results" not in str(rec_214["text"])
+    assert "214 rows; top items: ITM-214" in str(rec_214["text"])
+    assert "Client 214" in str(rec_214["text"])
+    assert "totals: amount " in str(rec_214["text"])
+    assert f"{expected_total:,.2f}".rstrip("0").rstrip(".") in str(rec_214["text"])
+    assert "DMSMASK_" not in str(rec_214["text"])
+    assert_envelope_valid(rec_214["envelope"])
