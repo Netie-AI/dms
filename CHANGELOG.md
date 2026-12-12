@@ -2,6 +2,14 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - result store; no injected LIMIT
+
+- **Why.** Founder: DMS answers are never cut off. Fetch caps (200 / 1000) and `_dms_bounded` / `_dms_cap` LIMIT wrappers silently truncated what was computed and returned. Slow queries were cut the same way.
+- **What.** Execute SQL unchanged. Materialize every result to Parquet with exact `row_count` and sha256. Chat and the model get a 50-row preview plus the count and schema. `GET /v1/results/{id}` pages the store. `/download` serves csv, xlsx (OOXML), and parquet. Timeouts remain; LIMIT is never injected. Envelope rows stay the full set so E13/E14 still hold. Connect ingest caps are unchanged.
+- **Files.** `packages/executor/dms_executor/result_store.py`, `apps/api/dms_api/routes/results.py`, `ai_floor_direct.py`, `big_schema.py`, `plain_path.py`, `harness_sql.py`, `tests/test_result_store_01.py`.
+- **Verify.** `tests/test_result_store_01.py`: 25,000-row list, hash matches a re-run, executed SQL has no injected LIMIT. Existing tests plus ruff/mypy/import-linter.
+- **Not PASS.** Live model pack unmeasured.
+
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
 - **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).

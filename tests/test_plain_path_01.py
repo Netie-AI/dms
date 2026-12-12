@@ -145,7 +145,7 @@ def test_flag_is_on_unless_digit_zero_and_honours_bools() -> None:
 
 
 def test_prompt_pack_is_versioned_and_has_no_eval_example() -> None:
-    assert prompt_version() == "3"
+    assert prompt_version() == "4"
     text = system_prompt()
     assert "return_answer" in text
     assert "DMSMASK_" in text

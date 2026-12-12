@@ -109,6 +109,20 @@ def warehouse_preview(table: str, *, limit: int = 100, offset: int = 0):
     return dms_executor.preview_warehouse_table(table, limit=limit, offset=offset)
 
 
+def result_page(result_id: str, *, offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    try:
+        return dms_executor.page_stored_result(result_id, offset=offset, limit=limit)
+    except dms_executor.ResultNotFound as exc:
+        raise LookupError(str(exc)) from exc
+
+
+def result_download(result_id: str, fmt: str) -> tuple[bytes, str, str]:
+    try:
+        return dms_executor.download_stored_result(result_id, fmt)
+    except dms_executor.ResultNotFound as exc:
+        raise LookupError(str(exc)) from exc
+
+
 def bronze_preview(table: str, *, limit: int = 100, offset: int = 0):
     return dms_executor.preview_bronze_table(table, limit=limit, offset=offset)
 

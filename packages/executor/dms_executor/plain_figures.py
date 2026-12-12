@@ -70,7 +70,9 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     rows = state.rows or []
     for figure in figures:
         literal = _literal(figure)
-        if not NUMBER_LITERAL.fullmatch(literal) or not pp._numbers_in_rows(literal, rows):
+        if not NUMBER_LITERAL.fullmatch(literal) or not pp._numbers_in_rows(
+            literal, rows
+        ):
             state.failed = NOT_IN_ROWS
             return False, 0.0
     text = _check_text(state)
@@ -83,7 +85,9 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     for value in stated:
         # Checked against the rows too: a declared figure may already be a
         # rounding of a row value, and two roundings must not stack.
-        if not _renders_declared(value, figures) or not pp._numbers_in_rows(_literal(value), rows):
+        if not _renders_declared(value, figures) or not pp._numbers_in_rows(
+            _literal(value), rows
+        ):
             state.failed = NOT_IN_ROWS
             return False, cost
     return True, cost

@@ -18,7 +18,8 @@ The model writes the SQL and the answer. This module is the harness:
   tools list_tables, describe_table, run_sql
   at most 6 tool turns, and a repeated call stops
   execute only a read-only SELECT on granted tables, with a statement
-  timeout and a row limit
+  timeout. Every row is stored. The model sees a 50-row preview plus the
+  exact row_count and schema. Slow queries time out. LIMIT is never injected
   a join that is not a verified link does not run (rule 16). When the Space
   has no stored links, catalog foreign keys are measured the same way
   one retry after a database error or an empty result; the same SQL stops
@@ -50,7 +51,7 @@ from typing import Any
 
 FLAG = "DMS_PLAIN_PATH"
 PROMPT_VERSION_FILE = "VERSION"
-ROW_LIMIT = 200
+ROW_LIMIT = 50
 STATEMENT_TIMEOUT_S = 30.0
 #: First OpenVault hop. No key, no URL, or a dead hop must not hold the ask
 #: for the serving deadline (the UI then sits on Finding tables). Later hops
@@ -582,6 +583,7 @@ class _Loop:
         self.unmask_columns = unmask_columns
         self.rows: list[dict[str, Any]] | None = None
         self.rows_masked: list[dict[str, Any]] | None = None
+        self.result: dict[str, Any] | None = None
         self.sql: str | None = None
         self.reads: tuple[Any, ...] = ()
         self.ungranted: list[str] = []
@@ -728,19 +730,31 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         # Leave rows unset so the model gets the one retry. The same SQL
         # already sits in seen_sql, so a repeat stops without a second execute.
         return (
-            json.dumps({"columns": result["columns"], "rows": [], "truncated": False}),
+            json.dumps(
+                {
+                    "columns": result["columns"],
+                    "rows": [],
+                    "row_count": 0,
+                    "preview_rows": 0,
+                    "truncated": False,
+                }
+            ),
             True,
             stop,
         )
     state.sql = statement
     state.rows = rows
     state.rows_masked = masked
+    state.result = result.get("result")
     state.failed = ""
     payload = {
         "columns": result["columns"],
-        "rows": masked,
+        "dtypes": result.get("dtypes") or [],
+        "rows": masked[:ROW_LIMIT],
         "row_count": len(rows),
-        "truncated": result["truncated"],
+        "preview_rows": min(len(masked), ROW_LIMIT),
+        "result_id": (result.get("result") or {}).get("id"),
+        "truncated": False,
     }
     return json.dumps(payload, default=str), False, True
 
@@ -749,16 +763,21 @@ def _compose(state: _Loop, chat: Chat) -> float:
     from dms_executor.plain_figures import CHECK_UNAVAILABLE, settle
 
     masked = state.rows_masked if state.rows_masked is not None else []
+    preview = masked[:ROW_LIMIT]
+    count = len(state.rows or [])
     state.messages.append(
         {
             "role": "user",
             "content": (
                 "<rows>\n"
-                + _xml(json.dumps(masked, default=str))
+                + _xml(json.dumps(preview, default=str))
                 + "\n</rows>\n<sql>\n"
                 + _xml(state.sql or "")
                 + "\n</sql>\n"
-                "Call return_answer. Every number must appear in these rows. "
+                f"The stored result has exactly {count} rows. "
+                f"The rows block is a preview of {len(preview)} rows, not a "
+                "cut of the computation. Call return_answer. Every number "
+                "must appear in these rows. "
                 "List each figure in figures and cite it as {f1}, {f2}. "
                 "Copy DMSMASK tokens exactly."
             ),
@@ -818,7 +837,8 @@ def _answer_ok(state: _Loop) -> bool:
     if "DMSMASK_" in text:
         state.failed = "mask_token_leak"
         return False
-    if not _numbers_in_rows(text, state.rows or []):
+    preview = state.rows_masked[:ROW_LIMIT] if state.rows_masked else []
+    if not _numbers_in_rows(text, preview):
         state.failed = "figure_not_in_rows"
         return False
     return True
@@ -1036,7 +1056,7 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
         cur = db.con.execute(sql)
         description = cur.description or []
         cols = [item[0] for item in description]
-        raw = cur.fetchmany(ROW_LIMIT + 1)
+        raw = list(cur.fetchall())
     except Exception as exc:
         if fired["hit"] or "interrupt" in type(exc).__name__.lower():
             return None, "statement_timeout"
@@ -1045,9 +1065,17 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
         timer.cancel()
         if db.dialect == "sqlite":
             db.close()
-    truncated = len(raw) > ROW_LIMIT
-    rows = [dict(zip(cols, row, strict=False)) for row in raw[:ROW_LIMIT]]
-    return {"columns": cols, "rows": rows, "truncated": truncated}, None
+    rows = [dict(zip(cols, row, strict=False)) for row in raw]
+    from dms_executor.result_store import store_rows
+
+    stored = store_rows(cols, rows, sql=sql)
+    return {
+        "columns": cols,
+        "rows": rows,
+        "truncated": False,
+        "result": stored.public(),
+        "dtypes": list(stored.dtypes),
+    }, None
 
 
 # ---------------------------------------------------------------- tools
@@ -1080,9 +1108,10 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "Run one read-only SELECT on granted tables. "
                 "Select only the columns the question asks for. "
                 "Let the database do every count, sum, average and grouping. "
-                "The harness returns the rows or the database error. "
+                "The harness stores every row and returns a 50-row preview, "
+                "the exact row_count, and the schema. "
                 "It will not run a second statement, a write, or an ungranted table. "
-                "The result is capped and timed out by the harness."
+                "Slow queries time out. The harness does not inject LIMIT."
             ),
             {"sql": {"type": "string", "description": "One read-only SELECT."}},
             ["sql"],
@@ -1458,6 +1487,8 @@ def _stamp(env: dict[str, Any], state: _Loop) -> dict[str, Any]:
         env["served_model"] = state.served_model
     if state.served_provider:
         env["served_provider"] = state.served_provider
+    if state.result:
+        env["result"] = dict(state.result)
     return env
 
 
@@ -1492,12 +1523,18 @@ def _joined_answer(state: _Loop) -> str:
     return "\n\n".join(parts)
 
 
-def _numbers_in_rows(text: str, rows: Sequence[Mapping[str, Any]]) -> bool:
+def _numbers_in_rows(
+    text: str,
+    rows: Sequence[Mapping[str, Any]],
+    extra: Sequence[int | float] | None = None,
+) -> bool:
     from decimal import Decimal, InvalidOperation
 
     from dms_core.pii import NUMBER_LITERAL, renders_figure, visible_figures
 
     figures = list(visible_figures(rows))
+    for item in extra or ():
+        figures.append(Decimal(item))
     for row in rows:
         for value in row.values():
             if not isinstance(value, str):
