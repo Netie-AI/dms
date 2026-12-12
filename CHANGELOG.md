@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - plain path fail-fast when there is no model
+
+- **Why.** With the product default on, a user with no reachable model held the ask until the serving deadline. Studio sat on Finding tables. Pinning `DMS_PLAIN_PATH=0` in the sell-profile demo hid that.
+- **What.** No `ov_` key, no OpenVault URL, an unauthorized hop, or a first-call miss/timeout (`FIRST_CALL_S` = 3.0) returns `None` from `take_plain` so the existing path can run. Later hops keep the 30 s statement budget. The progress ladder records `find` failed. The sell-profile fixture still pins 0 so it tests that path. Stream is on while the plain path is on (unless the digit `0`).
+- **Tests.** `tests/test_plain_path_01.py`: no model under 1 s, unreachable under `FIRST_CALL_S + 1`, existing path still L1, `find` failed on the ladder.
+
 ## 2026-12-12 - sell-profile e2e pins DMS_PLAIN_PATH=0
 
 - **Why.** `lint-type-test` on `93695fe0` passed ruff and mypy, then Playwright `e2e/sell-profile.spec.ts` timed out on `Finding tables`. Product default is the plain path, so `take_plain` answered before `DMS_SELL_PROFILE`.

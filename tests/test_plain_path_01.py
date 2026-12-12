@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +17,7 @@ import pytest
 from dms_core.pii import Masker
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.plain_path import (
+    FIRST_CALL_S,
     FLAG,
     cache_builds,
     enabled,
@@ -585,3 +587,93 @@ def test_learned_sql_reruns_without_the_tool_loop(
     assert result["envelope"]["plain_executes"] == 1
     assert {row["qty"] for row in result["rows"]} == {2, 5}
     assert_envelope_valid(result["envelope"])
+
+
+def test_no_model_falls_through_fast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Product default on, no ov_ key: do not hold the ask. Existing path can run."""
+    for name in ("OPENVAULT_API_KEY", "CORTEX_API_KEY", "OPENVAULT_URL"):
+        monkeypatch.delenv(name, raising=False)
+    db = tmp_path / "t.sqlite"
+    _db(db)
+    t0 = time.perf_counter()
+    env = take_plain(
+        "how many",
+        warehouse=db,
+        grantable={"people"},
+        dialect="sqlite",
+        space_id="s",
+        session_id="a",
+    )
+    elapsed = time.perf_counter() - t0
+    assert env is None
+    assert elapsed < 1.0
+
+
+def test_unreachable_model_falls_through_fast(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENVAULT_API_KEY", "ov_test_not_a_real_key")
+    monkeypatch.setenv("OPENVAULT_URL", "http://127.0.0.1:9")
+    db = tmp_path / "t.sqlite"
+    _db(db)
+    t0 = time.perf_counter()
+    env = take_plain(
+        "how many",
+        warehouse=db,
+        grantable={"people"},
+        dialect="sqlite",
+        space_id="s",
+        session_id="a",
+    )
+    elapsed = time.perf_counter() - t0
+    assert env is None
+    assert elapsed < FIRST_CALL_S + 1.0
+
+
+def test_no_model_existing_path_still_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from test_sell_profile_01 import PACK_Q, _ask, _Spoof
+
+    monkeypatch.setenv(FLAG, "1")
+    for name in ("OPENVAULT_API_KEY", "CORTEX_API_KEY", "OPENVAULT_URL"):
+        monkeypatch.delenv(name, raising=False)
+    t0 = time.perf_counter()
+    env = _ask(tmp_path, _Spoof(), PACK_Q)
+    elapsed = time.perf_counter() - t0
+    assert elapsed < 5.0
+    assert_envelope_valid(env)
+    assert env["badge"] == "L1_GOVERNED_METRIC"
+    assert env.get("provenance") != "ai"
+
+
+def test_no_model_records_find_failed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dms_core.ask_stream import bind_ask, clear_asks, finish_ask, wait_events
+
+    for name in ("OPENVAULT_API_KEY", "CORTEX_API_KEY", "OPENVAULT_URL"):
+        monkeypatch.delenv(name, raising=False)
+    clear_asks()
+    token = bind_ask("plainmiss01")
+    db = tmp_path / "t.sqlite"
+    _db(db)
+    try:
+        env = take_plain(
+            "how many",
+            warehouse=db,
+            grantable={"people"},
+            dialect="sqlite",
+            space_id="s",
+            session_id="a",
+        )
+        events, _done = wait_events("plainmiss01", 0, 0.2)
+    finally:
+        finish_ask(token)
+        clear_asks()
+    assert env is None
+    stages = {(item.get("stage"), item.get("status")) for item in events}
+    assert ("find", "failed") in stages
+    assert ("understand", "done") in stages

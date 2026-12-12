@@ -29,6 +29,8 @@ The model writes the SQL and the answer. This module is the harness:
   every number in the answer has to appear in the rows
   the answer declares its figures; DMS renders them and one list_quantities
   call checks the text (plain_figures.py), so a compose is at most 4 calls
+  no key, no URL, or a dead first hop returns None in FIRST_CALL_S so the
+  existing path can run; the progress ladder records find failed
   the badge is AI_SQL_RAN: the SQL ran, and Cortex L2 did not
 
 Provenance of a plain-path envelope is ``ai``. No provider and no model id
@@ -50,6 +52,10 @@ FLAG = "DMS_PLAIN_PATH"
 PROMPT_VERSION_FILE = "VERSION"
 ROW_LIMIT = 200
 STATEMENT_TIMEOUT_S = 30.0
+#: First OpenVault hop. No key, no URL, or a dead hop must not hold the ask
+#: for the serving deadline (the UI then sits on Finding tables). Later hops
+#: use STATEMENT_TIMEOUT_S.
+FIRST_CALL_S = 3.0
 MAX_TOOL_TURNS = 6
 SAMPLE_VALUES = 3
 ONTOLOGY_CAP = 24
@@ -134,8 +140,9 @@ def take_plain(
 ) -> dict[str, Any] | None:
     """The ask envelope when the path is on. ``None`` when it is off.
 
-    Off does not open the database and does not call the model. On never
-    returns ``None``: a failure is an envelope, so the rule lanes do not run.
+    Off does not open the database and does not call the model. On returns
+    ``None`` when there is no model, or the first call fails or times out,
+    so the existing path can run. A failure after a model hop is an envelope.
     """
     if not enabled():
         return None
@@ -152,6 +159,8 @@ def take_plain(
         ontology_items=ontology_items,
         unmask_columns=unmask_columns,
     )
+    if result.get("fall_through"):
+        return None
     env = result.get("envelope")
     return env if isinstance(env, dict) else None
 
@@ -170,9 +179,19 @@ def run_plain(
     ontology_items: Sequence[Mapping[str, Any]] | None = None,
     unmask_columns: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    """Run the plain path. The return always carries ``envelope`` and ``provenance``."""
+    """Run the plain path. ``fall_through`` is set when the model is missing."""
     started = time.perf_counter()
-    caller = chat or ov_chat
+    _note_plain_stage("understand", "started")
+    _note_plain_stage("understand", "done")
+    _note_plain_stage("find", "started")
+    if chat is None:
+        miss = _model_miss_code()
+        if miss:
+            _note_plain_stage("find", "failed")
+            return _fall_through(started, miss)
+        caller = _guarded_ov()
+    else:
+        caller = chat
     grants = {str(name).lower() for name in grantable if str(name).strip()}
     if warehouse is None or not Path(warehouse).exists():
         return _finish(
@@ -242,8 +261,14 @@ def run_plain(
             state.ask_back = True
         else:
             state.failed = state.failed or "no_sql"
-    except Exception as exc:  # noqa: BLE001 - the model call failed; do not fall through to rules
+    except Exception as exc:  # noqa: BLE001 - miss falls through; a later hop stays an envelope
+        if _is_model_miss(exc):
+            _note_plain_stage("find", "failed")
+            return _fall_through(started, getattr(exc, "code", type(exc).__name__))
         state.failed = type(exc).__name__
+        _note_plain_stage("find", "failed")
+    else:
+        _note_plain_stage("find", "done")
     env = _envelope(state, space_id=space_id, session_id=session_id)
     if ledger_append is not None and state.sql and state.rows:
         try:
@@ -296,6 +321,8 @@ def ov_chat(
     *,
     tools: list[dict[str, Any]] | None = None,
     timeout: float = STATEMENT_TIMEOUT_S,
+    deadline: float | None = None,
+    default_wait_s: float | None = None,
 ) -> dict[str, Any]:
     """One OpenVault completion. Role ``sql``. Routing stays in OpenVault."""
     from dms_core.ov_chat import Egress, Sends, post_chat
@@ -308,17 +335,113 @@ def ov_chat(
     if tools:
         body["tools"] = tools
         body["tool_choice"] = "auto"
-    reply = post_chat(
-        body,
-        egress=Egress(
+    kwargs: dict[str, Any] = {
+        "egress": Egress(
             role=ROLE,
             sends=frozenset({Sends.QUESTION, Sends.SCHEMA, Sends.SAMPLES, Sends.ROWS}),
         ),
-        upstream_s=timeout,
-    )
+        "upstream_s": timeout,
+    }
+    if deadline is not None:
+        kwargs["deadline"] = deadline
+    if default_wait_s is not None:
+        kwargs["default_wait_s"] = default_wait_s
+    reply = post_chat(body, **kwargs)
     if not isinstance(reply, dict):
         raise ValueError("model_reply_not_an_object")
     return reply
+
+
+_MISS_CODES: frozenset[str] | None = None
+
+
+def _miss_codes() -> frozenset[str]:
+    global _MISS_CODES
+    if _MISS_CODES is None:
+        from dms_core.ov_chat import (
+            CODE_DEADLINE,
+            CODE_KEY_MISSING,
+            CODE_UNAUTHORIZED,
+            CODE_UNREACHABLE,
+            CODE_URL_MISSING,
+        )
+
+        _MISS_CODES = frozenset(
+            {
+                CODE_DEADLINE,
+                CODE_KEY_MISSING,
+                CODE_UNAUTHORIZED,
+                CODE_UNREACHABLE,
+                CODE_URL_MISSING,
+            }
+        )
+    return _MISS_CODES
+
+
+def _model_miss_code() -> str | None:
+    """A miss code when no call can be sent. None when OpenVault can be tried."""
+    from dms_core.ov_chat import CODE_KEY_MISSING, CODE_URL_MISSING, base_url, load_api_key
+
+    if not load_api_key():
+        return CODE_KEY_MISSING
+    if not base_url():
+        return CODE_URL_MISSING
+    return None
+
+
+def _is_model_miss(exc: BaseException) -> bool:
+    from dms_core.ov_chat import OvCallError
+
+    if not isinstance(exc, OvCallError):
+        return False
+    return exc.timed_out or exc.code in _miss_codes()
+
+
+def _guarded_ov() -> Chat:
+    """The first hop uses FIRST_CALL_S so a dead OpenVault does not hold the ask."""
+    first = {"n": 0}
+
+    def call(
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        timeout: float = STATEMENT_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        if first["n"] == 0:
+            first["n"] = 1
+            return ov_chat(
+                messages,
+                tools=tools,
+                timeout=FIRST_CALL_S,
+                deadline=time.monotonic() + FIRST_CALL_S,
+                default_wait_s=FIRST_CALL_S,
+            )
+        return ov_chat(messages, tools=tools, timeout=timeout)
+
+    return call
+
+
+def _note_plain_stage(stage: str, status: str) -> None:
+    from dms_core.ask_stream import note_stage
+
+    note_stage(stage, status)
+
+
+def _fall_through(started: float, miss: str) -> dict[str, Any]:
+    return {
+        "envelope": None,
+        "fall_through": True,
+        "miss": miss,
+        "text": "",
+        "sql": None,
+        "rows": [],
+        "provenance": "ai",
+        "abstained": True,
+        "ask_back": False,
+        "cost_usd": 0.0,
+        "latency_ms": round((time.perf_counter() - started) * 1000, 1),
+        "tool_turns": 0,
+    }
 
 
 # ---------------------------------------------------------------- schema
