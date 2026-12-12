@@ -1823,7 +1823,7 @@ def check_sql_against_space(
 ) -> str | None:
     """Verify ``onto`` against the lake now, then the join rule. Fail closed."""
     try:
-        con = connect_file(Path(warehouse)) if warehouse is not None else None
+        con = connect_serving(Path(warehouse)) if warehouse is not None else None
         if con is None:
             return f"{REASON_UNVERIFIED_JOIN}:check_unavailable"
         try:
