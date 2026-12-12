@@ -100,10 +100,12 @@ def _multipart(space_id: str, filename: str, content: bytes) -> tuple[bytes, str
 def _ingest_busy(status: int, payload: dict[str, Any] | str) -> bool:
     if status in {429, 503}:
         return True
-    if status != 500:
-        return False
     blob = payload if isinstance(payload, str) else json.dumps(payload, default=str)
     low = blob.lower()
+    if status == 409:
+        return "busy" in low or "ingest_wait" in low
+    if status != 500:
+        return False
     return any(marker in low for marker in _INGEST_BUSY_MARKERS)
 
 

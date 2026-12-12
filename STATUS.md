@@ -1,6 +1,6 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-12, #1007 merge of #1004 figure check
-**Tip:** Merge of #1004 into #1007: `figure_supported` / `missing_prompts` / row-backed table fallback, plus `question_literals` so 1997 in the question may appear in the answer. Invented figures still drop. Catalog/name-match joins, shim attribution, empty-reply retry, Northwind `act_as_user`. Live NAS remeasure pending. Not PASS.
+**Last updated:** 2026-12-12, NAS lease deadlock on #1007
+**Tip:** Join check uses `connect_serving` so it does not wait behind the ask's own read. DuckDB `_build_map`/`_execute` always close (PR #1003). Ingest waits for readers and returns 409 `busy, retrying`, never 500. Recover restates a How many question so 1997 stays in the sentence. Attribution and empty-reply retry unchanged. Live NAS remeasure pending. Not PASS.
 **Last updated:** 2026-12-12, DMS_LLM_DIRECT default off (CLI shim is the demo model path)
 **Tip:** `DMS_LLM_DIRECT` is off unless the exact digit `1`. On, and only for the demo tenant, `post_chat` skips the `ov_` key and hops the local CLI shim (`claude -p`, then `cursor-agent -p`). No provider keys. Worker pool `DMS_SHIM_CONCURRENCY`, queue, session reuse, SSE progress, failover, `latency_ms` logs. `DMS_PLAIN_FIRST_CALL_S` for CLI latency. Compose snippet `tools/cli_shim/docker-compose.yml`. Smoke `tools/cli_shim/act_as_user.py`. A customer `DMS_TENANT_ID` refuses the flag. Live NAS CLI unmeasured. Not PASS.
 **Last updated:** 2026-12-12, DMS_PLAIN_PATH default on (compact schema, catalog FK joins)

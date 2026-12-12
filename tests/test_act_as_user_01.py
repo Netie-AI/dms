@@ -79,7 +79,7 @@ def test_ingest_timeout_retries_with_busy_message(monkeypatch) -> None:
         if "ingest-batch" in url:
             hits["n"] += 1
             if hits["n"] == 1:
-                return 500, {"error": "IngestWaitTimeout"}
+                return 409, {"status": "busy, retrying", "code": "ingest_wait_timeout"}
             return 200, {"ingested": 1}
         if "/v1/chat/ask" in url:
             return 200, {

@@ -211,8 +211,8 @@ def recover(state: Any) -> bool:
     if not rows:
         return False
     masked = state.rows_masked if state.rows_masked is not None else rows
-    text = narrative_from_rows(rows, masked)
     asked = str(getattr(state, "question", "") or "")
+    text = narrative_from_rows(rows, masked, question=asked)
     if not text or not numbers_backed(text, rows, question=asked):
         return False
     state.answer_src = text
@@ -229,8 +229,13 @@ def recover(state: Any) -> bool:
 def narrative_from_rows(
     rows: Sequence[Mapping[str, Any]],
     masked: Sequence[Mapping[str, Any]] | None = None,
+    question: str = "",
 ) -> str:
-    """A sentence whose figures, if any, are the row cells. Never truncates rows."""
+    """A sentence whose figures, if any, are the row cells. Never truncates rows.
+
+    A single numeric cell restates the person's question so a year they wrote
+    (1997) stays in the sentence, not only in the SQL.
+    """
     if len(rows) != 1 or len(rows[0]) != 1:
         return _TABLE_SENTENCE
     key, value = next(iter(rows[0].items()))
@@ -241,7 +246,20 @@ def narrative_from_rows(
     number = _number(value)
     if number is None:
         return _TABLE_SENTENCE
-    return f"The result is {_literal(number)}."
+    return _count_sentence(_literal(number), question)
+
+
+def _count_sentence(figure: str, question: str) -> str:
+    """Row value plus the person's words. Question literals stay in the sentence."""
+    stem = " ".join((question or "").split())
+    if stem.endswith("?"):
+        stem = stem[:-1]
+    low = stem.casefold()
+    if low.startswith("how many "):
+        rest = stem[9:].strip()
+        if rest:
+            return f"{figure} {rest}."
+    return f"The result is {figure}."
 
 
 def check_tool() -> list[dict[str, Any]]:

@@ -71,6 +71,47 @@ def test_ingest_records_space_and_filters_bronze_list(
     assert f"bronze:{table}" in bronze_ids
 
 
+def test_ingest_while_serving_read_is_busy_not_500(
+    warehouse: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A held serving lease used to 500 IngestWaitTimeout. Busy, then ask still works."""
+    from dms_api.routes import studio as studio_routes
+    from dms_executor.demo_warehouse import connect_serving
+    from dms_executor.lake_registry import ingest_after_readers as real_wait
+
+    monkeypatch.setenv("DMS_LAKE_INGEST_WAIT_S", "0.05")
+    monkeypatch.setattr(
+        studio_routes,
+        "ingest_after_readers",
+        lambda run, **_k: real_wait(run, attempts=1),
+    )
+    _gate_allows(monkeypatch)
+    client = TestClient(create_app())
+    held = connect_serving(warehouse)
+    try:
+        r = client.post(
+            "/v1/studio/ingest-batch",
+            data={"space_id": WAREHOUSE_OPS},
+            files={"files": ("stock.csv", b"sku,qty\nA,1\n", "text/csv")},
+        )
+        assert r.status_code == 409, r.text
+        assert r.status_code != 500
+        body = r.json()
+        detail = body.get("detail") if isinstance(body, dict) else body
+        blob = detail if isinstance(detail, dict) else {}
+        assert blob.get("status") == "busy, retrying"
+        assert blob.get("code") == "ingest_wait_timeout"
+    finally:
+        held.close()
+    later = client.post(
+        "/v1/studio/ingest",
+        data={"space_id": WAREHOUSE_OPS},
+        files={"file": ("stock.csv", b"sku,qty\nA,1\n", "text/csv")},
+    )
+    assert later.status_code == 200, later.text
+    assert later.json().get("ingested") == 1
+
+
 def test_upload_grantable_only_in_ingest_space(warehouse: Path) -> None:
     from dms_core.ask import GroundingRefused
     from dms_executor import Executor

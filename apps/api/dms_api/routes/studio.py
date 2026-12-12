@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from cortex_client import compliance_gate
+from dms_executor.lake_registry import IngestWaitTimeout, ingest_after_readers
 from fastapi import APIRouter, File, Form, Header, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
@@ -26,6 +27,12 @@ from dms_api.wiring import (
 )
 
 router = APIRouter(prefix="/v1/studio", tags=["studio"])
+
+_INGEST_BUSY = {"status": "busy, retrying", "code": "ingest_wait_timeout"}
+
+
+def _busy_ingest() -> HTTPException:
+    return HTTPException(status_code=409, detail=_INGEST_BUSY)
 
 
 class ReceiptOut(BaseModel):
@@ -68,7 +75,10 @@ async def ingest_file(
     raw = await file.read()
     name = file.filename or "upload.csv"
     raw = guard_bytes(settings, filename=name, data=raw)
-    receipt = batch_ingest([(name, raw)], space_id=space_id)
+    try:
+        receipt = ingest_after_readers(lambda: batch_ingest([(name, raw)], space_id=space_id))
+    except IngestWaitTimeout as exc:
+        raise _busy_ingest() from exc
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
         files_seen=receipt["files_seen"],
@@ -115,7 +125,10 @@ async def ingest_batch_files(
     for f in files:
         name = f.filename or "upload.csv"
         payloads.append((name, guard_bytes(settings, filename=name, data=await f.read())))
-    receipt = batch_ingest(payloads, space_id=space_id)
+    try:
+        receipt = ingest_after_readers(lambda: batch_ingest(payloads, space_id=space_id))
+    except IngestWaitTimeout as exc:
+        raise _busy_ingest() from exc
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
         files_seen=receipt["files_seen"],
