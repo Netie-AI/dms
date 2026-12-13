@@ -421,18 +421,24 @@ def sync_receipt_state(synced: SyncResult | None) -> tuple[str, str]:
 def maybe_sync_bronze_to_serving(ingest: Path | None = None) -> SyncResult | None:
     """Auto-copy after Studio ingest when an explicit serving path is set.
 
-    Skips under pytest so a laptop ``CORTEX_WAREHOUSE_DB`` cannot receive test
-    bronze. Discovery-only paths are not auto-synced — the operator (or the
-    start script) must name the serving file.
+    When no separate engine warehouse exists (single-warehouse mode, where
+    ``serving_warehouse_path`` resolves to the ingest file), verifies the landed
+    bronze tables are readable in that file and reports ``same_file`` so the
+    receipt accurately says chat can see it. Skips cross-file copy under pytest
+    so a laptop ``CORTEX_WAREHOUSE_DB`` cannot receive test bronze.
     """
-    if os.environ.get("PYTEST_CURRENT_TEST"):
-        return None
     if os.environ.get("DMS_SYNC_BRONZE", "1").strip().lower() in {"0", "false", "no"}:
         return None
+    src = (ingest or ingest_warehouse_path()).resolve()
     dst = explicit_engine_warehouse()
     if dst is None:
+        other = discovered_engine_warehouse()
+        if other is None or other.resolve() == src:
+            if src.is_file() and list_bronze_readonly(src):
+                return SyncResult(status="same_file", ingest=src, serving=src)
         return None
-    src = (ingest or ingest_warehouse_path()).resolve()
     if src == dst.resolve():
         return SyncResult(status="same_file", ingest=src, serving=dst.resolve())
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return None
     return sync_bronze_to_serving(ingest=src, serving=dst)

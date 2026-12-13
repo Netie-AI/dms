@@ -143,7 +143,9 @@ def test_a_hallucinated_number_is_not_served(
     assert body["badge"] == "AI_SQL_RAN", body["text"]
     assert body["abstained"] is False
     assert body["rows"] == [{"lead_time_days": 2}, {"lead_time_days": 5}]
-    assert "Here are the query results." in body["text"]
+    assert "Here are the query results" not in body["text"]
+    assert "lead_time_days: 2" in body["text"]
+    assert "lead_time_days: 5" in body["text"]
 
 
 def test_when_recover_cannot_run_the_refusal_names_the_check(
@@ -188,7 +190,7 @@ def test_figure_supported_rounding_percent_and_hallucination() -> None:
     )
     assert row_figures([{"discontinued_count": 8}]) == [Decimal("8")]
     assert narrative_from_rows([{"discontinued_count": 8}]) == "The result is 8."
-    assert narrative_from_rows([{"a": 1}, {"a": 2}]) == "Here are the query results."
+    assert narrative_from_rows([{"a": 1}, {"a": 2}]) == "2 rows: a: 1; a: 2."
     assert (
         narrative_from_rows(
             [{"n": 408}], question="How many orders were placed in 1997?"

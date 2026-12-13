@@ -11,7 +11,7 @@ from __future__ import annotations
 import math
 from typing import Any, Literal
 
-from dms_core.pii import fail_closed_mask_envelope
+from dms_core.pii import fail_closed_mask_envelope, mask_unknown_keys
 from dms_core.xlsx_export import (
     COVER_KEYS,
     EnvelopeExportError,
@@ -214,7 +214,11 @@ def export_envelope_bi(
             "it does not invent metrics.",
         )
     assert isinstance(envelope, dict)
-    envelope = fail_closed_mask_envelope(envelope)
+    envelope = (
+        mask_unknown_keys(dict(envelope))
+        if envelope.get("badge") == "AI_SQL_RAN"
+        else fail_closed_mask_envelope(envelope)
+    )
     if target is not None and target not in TARGETS:
         raise EnvelopeExportError(
             "target_unknown",

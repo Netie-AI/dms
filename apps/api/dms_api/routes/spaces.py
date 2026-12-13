@@ -18,6 +18,7 @@ from dms_api.deps import CortexDep, SettingsDep, SpaceStoreDep, StoreBindingDep
 from dms_api.gatekeeping import enforce
 from dms_api.wiring import (
     activate_space_ontology_version,
+    effective_space_source_counts,
     space_ontology,
     space_ontology_rederive,
 )
@@ -38,14 +39,16 @@ class SpaceCreate(BaseModel):
 
 @router.get("")
 def list_spaces(store: SpaceStoreDep, binding: StoreBindingDep) -> dict[str, Any]:
+    records = store.list_spaces()
+    counts = effective_space_source_counts(records)
     spaces = [
         SpaceOut(
             id=s.id,
             name=s.name,
-            source_count=s.source_count,
+            source_count=counts.get(str(s.id), s.source_count),
             member_count=s.member_count,
         ).model_dump()
-        for s in store.list_spaces()
+        for s in records
     ]
     return {
         "spaces": spaces,
@@ -101,10 +104,11 @@ def get_space(space_id: str, store: SpaceStoreDep) -> SpaceOut:
     s = store.get(space_id)
     if s is None:
         raise HTTPException(status_code=404, detail="space_not_found")
+    counts = effective_space_source_counts([s])
     return SpaceOut(
         id=s.id,
         name=s.name,
-        source_count=s.source_count,
+        source_count=counts.get(str(s.id), s.source_count),
         member_count=s.member_count,
     )
 

@@ -46,6 +46,7 @@ from dms_executor.auto_onto import latest_job as auto_onto_latest_job
 from dms_executor.batch_ingest import ingest_batch
 from dms_executor.bronze import (
     IngestReceipt,
+    bronze_source_counts_by_space,
     ingest_csv_bytes,
     list_bronze_tables,
     list_source_pulls,
@@ -310,6 +311,7 @@ from dms_executor.space_ontology import (
     bronze_catalog,
     check_sql_against_space,
     derive_and_store,
+    derive_upload_catalog,
     load_space_ontology,
     ontology_store,
     set_ontology_store,
@@ -3789,7 +3791,9 @@ __all__ = [
     "ingest_source_database",
     "verify_source_links",
     "bronze_catalog",
+    "bronze_source_counts_by_space",
     "derive_and_store",
+    "derive_upload_catalog",
     "load_space_ontology",
     "ontology_store",
     "set_ontology_store",
