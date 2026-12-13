@@ -984,6 +984,16 @@ def _give_back(
         lake.mu.notify_all()
 
 
+def connect_readonly_file(path: Path | str) -> duckdb.DuckDBPyConnection:
+    """Open a DuckDB file read-only outside the warehouse serving pool.
+
+    QUERY-IN-PLACE uses this for a customer-attached ``.duckdb`` source. It is
+    not a lake parent: no serving memory limit, no config lock, no registry lease.
+    """
+    key = _key(path)
+    return duckdb.connect(key, read_only=True)
+
+
 def open_lake(path: Path | str, *, write: bool = False) -> _Lease:
     """Cursor for ``path``.
 

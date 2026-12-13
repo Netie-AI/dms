@@ -446,11 +446,27 @@ def service_bearer_id(authorization: str | None) -> str | None:
     return dms_executor.match_service_bearer(presented)
 
 
+def effective_space_source_counts(records: list[Any]) -> dict[str, int]:
+    """Combine control-plane source_count with landed bronze sources per Space."""
+    if not records:
+        return {}
+    bronze_counts = dms_executor.bronze_source_counts_by_space()
+    out: dict[str, int] = {}
+    for rec in records:
+        sid = str(rec.id)
+        base = int(rec.source_count or 0)
+        canon = dms_executor.canonical_space_id(sid)
+        file_n, sql_n = bronze_counts.get(canon, (0, 0))
+        out[sid] = base + file_n + (sql_n if base == 0 else 0)
+    return out
+
+
 def _space_payload(record: Any) -> dict[str, Any]:
+    counts = effective_space_source_counts([record])
     return {
         "id": record.id,
         "name": record.name,
-        "source_count": record.source_count,
+        "source_count": counts.get(str(record.id), record.source_count),
         "member_count": record.member_count,
     }
 
@@ -1062,9 +1078,23 @@ def _rederive(
         )
     else:
         for identity, catalog in dms_executor.stored_catalogs_by_source(canon):
+            if identity.kind == "upload":
+                continue
             results.append(
                 dms_executor.derive_and_store(
                     catalog, space_id=canon, identity=identity, warehouse=warehouse
+                )
+            )
+        upload_catalog = dms_executor.derive_upload_catalog(canon, warehouse=warehouse)
+        if upload_catalog is not None:
+            results.append(
+                dms_executor.derive_and_store(
+                    upload_catalog,
+                    space_id=canon,
+                    identity=dms_executor.source_identity(
+                        "upload", "local", canon, upload_catalog
+                    ),
+                    warehouse=warehouse,
                 )
             )
         if not results:
@@ -2886,3 +2916,81 @@ def space_profile_card(space_id: str, *, refresh: bool = False) -> dict[str, Any
     return build_card(
         bench_warehouse(), space_id, bench_grantable(space_id), refresh=refresh
     )
+
+
+# --- QUERY-IN-PLACE + SPACE PEOPLE MAP --------------------------------------
+
+
+def inplace_introspect_source(ask: Any, cfg: Any) -> dict[str, Any]:
+    iq = dms_executor.inplace_query
+
+    def _resolve_secret(cred_ref: str) -> tuple[str, str]:
+        secret = _resolve_connect_secret(ask, cred_ref)
+        try:
+            fields = _connect_v2().secret_fields(secret)
+            return fields["user"], fields["password"]
+        finally:
+            secret = ""
+
+    resolver = _resolve_secret if ask is not None else None
+    return iq.introspect_inplace_source(cfg, secret_resolver=resolver)
+
+
+def inplace_drillthrough(token: str) -> dict[str, Any] | None:
+    return dms_executor.inplace_query.resolve_inplace_drillthrough(token)
+
+
+def inplace_direct_query(
+    ask: Any,
+    *,
+    space_id: str,
+    sql: str,
+    caller_person_id: str | None,
+) -> dict[str, Any]:
+    """Execute one read-only pushed-down SQL query in ``space_id`` enforcing caller permissions."""
+    from dms_core.people_map import bind_caller, reset_caller
+
+    iq = dms_executor.inplace_query
+    wh = dms_executor.ask_lake(getattr(ask, "_warehouse", None))
+    tok = bind_caller(caller_person_id)
+    try:
+        granted = (
+            set(ask.grantable_tables(space_id=space_id))
+            if hasattr(ask, "grantable_tables")
+            else set()
+        )
+    finally:
+        reset_caller(tok)
+
+    def _resolve_secret(cred_ref: str) -> tuple[str, str]:
+        secret = _resolve_connect_secret(ask, cred_ref)
+        try:
+            fields = _connect_v2().secret_fields(secret)
+            return fields["user"], fields["password"]
+        finally:
+            secret = ""
+
+    catalog = iq.build_space_catalog(
+        space_id=space_id,
+        warehouse=wh,
+        lake_grantable={g.casefold() for g in granted},
+        caller_person_id=caller_person_id,
+        secret_resolver=_resolve_secret if ask is not None else None,
+    )
+    try:
+        res = iq.execute_space_sql(sql, catalog)
+    except iq.InplaceQueryError as exc:
+        if exc.code == "source_permission_denied":
+            raise PermissionError(exc.detail) from exc
+        raise ValueError(f"{exc.code}: {exc.detail}") from exc
+    return {
+        "space_id": space_id,
+        "columns": res.columns,
+        "rows": res.rows,
+        "row_count": len(res.rows),
+        "truncated": False,
+        "sql_used": res.sql_used,
+        "pushed_queries": [pq.as_dict() for pq in res.pushed_queries],
+        "sources": res.sources_touched,
+        "drillthrough_token": res.drillthrough_token,
+    }
