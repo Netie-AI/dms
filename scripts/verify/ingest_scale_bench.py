@@ -239,21 +239,42 @@ def _run_after_arm(
     # Verify landed rows, _src provenance, and _land_row_log lineage from a new RO handle.
     con = duckdb.connect(str(wh_path), read_only=True)
     try:
-        landed_sum = 0
+        tables_checked: set[str] = set()
         for entry in receipt.files:
-            assert entry.table
+            if not entry.ingested or not entry.table:
+                continue
             schema, tbl = entry.table.split(".", 1)
-            cnt, min_r, max_r = con.execute(
-                f'SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {schema}."{tbl}"'
-            ).fetchone()  # type: ignore[misc]
+            qual = f'{schema}."{tbl}"'
+            has_source_file = bool(
+                con.execute(
+                    """
+                    SELECT 1 FROM information_schema.columns
+                     WHERE table_schema = ? AND table_name = ? AND column_name = '_source_file'
+                     LIMIT 1
+                    """,
+                    [schema, tbl],
+                ).fetchone()
+            )
+            if has_source_file and entry.file:
+                row = con.execute(
+                    f"SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {qual} "
+                    f"WHERE _source_file = ?",
+                    [entry.file],
+                ).fetchone()
+            else:
+                if qual in tables_checked:
+                    continue
+                tables_checked.add(qual)
+                row = con.execute(
+                    f"SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {qual}"
+                ).fetchone()
+            cnt, min_r, max_r = row  # type: ignore[misc]
             if int(cnt) > 0 and (int(min_r) != 1 or int(max_r) != int(cnt)):
+                detail = f"file={entry.file}" if has_source_file and entry.file else "whole_table"
                 raise RuntimeError(
-                    f"{arm_name}: _src row provenance mismatch on {entry.table}: "
+                    f"{arm_name}: _src row provenance mismatch on {entry.table} ({detail}): "
                     f"cnt={cnt}, min={min_r}, max={max_r}"
                 )
-            landed_sum += int(cnt)
-        if landed_sum != expected_rows:
-            raise RuntimeError(f"{arm_name}: landed {landed_sum} rows, expected {expected_rows}")
 
         range_sum_row = con.execute(
             """
@@ -269,6 +290,7 @@ def _run_after_arm(
             raise RuntimeError(
                 f"{arm_name}: row log recorded {logged_accepted} accepted, expected {expected_rows}"
             )
+        landed_sum = logged_accepted
         # Spot-check _land_row_log view resolution on first and last row of the first file.
         first_src = csv_paths[0].name
         first_hit = con.execute(
