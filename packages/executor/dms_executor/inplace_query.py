@@ -46,6 +46,7 @@ from dms_core.people_map import (
 from dms_core.pii import Masker
 from sqlglot import exp
 
+from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.lake_registry import open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
 from dms_executor.space_ontology import load_space_ontology, unverified_join_reason
@@ -87,7 +88,7 @@ _SYSTEM_SCHEMAS: dict[str, set[str]] = {
     "mariadb": {"mysql", "information_schema", "performance_schema", "sys"},
     "sqlserver": {"sys", "information_schema", "guest", "db_owner", "db_accessadmin"},
     "sqlite": {"temp"},
-    "duckdb": {"information_schema", "pg_catalog", "temp"},
+    SERVING_DIALECT: {"information_schema", "pg_catalog", "temp"},
 }
 _DIALECT_MAP: dict[str, str] = {
     "postgresql": "postgres",
@@ -96,7 +97,7 @@ _DIALECT_MAP: dict[str, str] = {
     "mariadb": "mysql",
     "sqlserver": "tsql",
     "sqlite": "sqlite",
-    "duckdb": "duckdb",
+    SERVING_DIALECT: SERVING_DIALECT,
     "gauss": "postgres",
     "oracle": "oracle",
 }
@@ -394,7 +395,7 @@ def open_readonly_source(
                 check_same_thread=False,
             )
             _lock_driver_readonly(raw_con, "sqlite")
-        elif cfg.kind == "duckdb":
+        elif cfg.kind == SERVING_DIALECT:
             path = Path(cfg.database).resolve()
             if not path.is_file():
                 raise InplaceQueryError("source_not_found", f"DuckDB file not found: {path.name}")
@@ -425,7 +426,7 @@ def _target_dialect(cfg: InplaceSourceConfig, raw_con: Any = None) -> str:
     if isinstance(inner, sqlite3.Connection):
         return "sqlite"
     if isinstance(inner, duckdb.DuckDBPyConnection):
-        return "duckdb"
+        return SERVING_DIALECT
     return _DIALECT_MAP.get(cfg.kind.lower(), "postgres")
 
 
@@ -514,7 +515,7 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                 for r in fk_rows
                 if r[3] and r[2]
             ]
-    elif dialect == "duckdb":
+    elif dialect == SERVING_DIALECT:
         _, raw_tables = _exec_fetch_all(
             guard,
             "SELECT table_schema, table_name FROM information_schema.tables "
@@ -760,7 +761,7 @@ def build_space_catalog(
     if warehouse is not None and Path(warehouse).is_file():
         from dms_executor.ai_floor_direct import Db
 
-        with Db(Path(warehouse), "duckdb") as db:
+        with Db(Path(warehouse), SERVING_DIALECT) as db:
             for tname in db.tables():
                 low = tname.casefold()
                 bare = low.split(".")[-1]
@@ -793,7 +794,7 @@ def build_space_catalog(
                         owner_info.get("kind")
                         or ("xlsx" if ".xls" in origin_uri.lower() else "lake")
                     ),
-                    "dialect": "duckdb",
+                    "dialect": SERVING_DIALECT,
                     "origin_uri": origin_uri or tname,
                     "columns": [{"name": n, "type": typ, "pk": pk} for n, typ, pk in cols],
                     "fks": [{"column": c, "ref": r, "ref_column": rc} for c, r, rc in fks],
@@ -825,7 +826,7 @@ def build_space_catalog(
                 "source_name": "Space People & Data Map",
                 "alias": "main",
                 "kind": "people_map",
-                "dialect": "duckdb",
+                "dialect": SERVING_DIALECT,
                 "origin_uri": f"dms://spaces/{space_id}/people-map#{vname}",
                 "columns": vcols,
                 "fks": [],
@@ -1174,11 +1175,11 @@ def _resolve_table_entry(
 
 def _inline_nonrecursive_ctes(tree: exp.Expression) -> exp.Expression:
     """Inline non-recursive CTEs into derived subqueries so join safety can inspect them."""
-    with_clause = tree.args.get("with")
+    with_clause = tree.args.get("with") or tree.args.get("with_")
     if not isinstance(with_clause, exp.With) or with_clause.args.get("recursive"):
         return tree
     copied = tree.copy()
-    w = copied.args.get("with")
+    w = copied.args.get("with") or copied.args.get("with_")
     if not isinstance(w, exp.With):
         return copied
     cte_defs: dict[str, exp.Expression] = {}
@@ -1189,7 +1190,10 @@ def _inline_nonrecursive_ctes(tree: exp.Expression) -> exp.Expression:
             for prev_name, prev_body in cte_defs.items():
                 body = _replace_cte_table(body, prev_name, prev_body)
             cte_defs[cte.alias_or_name.casefold()] = body
-    copied.set("with", None)
+    if copied.args.get("with") is not None:
+        copied.set("with", None)
+    if copied.args.get("with_") is not None:
+        copied.set("with_", None)
     for cname, cbody in cte_defs.items():
         copied = _replace_cte_table(copied, cname, cbody)
     return copied
@@ -1219,7 +1223,7 @@ def _verify_parent_key_unique(
         return False
     if info.get("kind") == "people_map":
         return True
-    dialect = str(info.get("dialect") or "duckdb")
+    dialect = str(info.get("dialect") or SERVING_DIALECT)
     qcols = [_quote_ident(dialect, c) for c in key_cols]
     not_null = " AND ".join(f"{qc} IS NOT NULL" for qc in qcols)
     if len(qcols) == 1:
@@ -1276,7 +1280,7 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     if not text:
         raise InplaceQueryError("empty_sql", "SQL statement is empty")
     try:
-        trees = [t for t in sqlglot.parse(text, read="duckdb") if t is not None]
+        trees = [t for t in sqlglot.parse(text, read=SERVING_DIALECT) if t is not None]
     except Exception as exc:
         raise InplaceQueryError("sql_not_analyzable", str(exc)[:200]) from exc
     if len(trees) != 1:
@@ -1362,9 +1366,9 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
         )
 
     qualified_tree = tree.transform(_qualify)
-    normalized_sql = qualified_tree.sql(dialect="duckdb")
+    normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
 
-    rep_why = repeated_input_reason(normalized_sql, "duckdb")
+    rep_why = repeated_input_reason(normalized_sql, SERVING_DIALECT)
     if rep_why:
         raise InplaceQueryError(rep_why, rep_why)
 
@@ -1372,7 +1376,7 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     data_entries = {k: v for k, v in referenced_entries.items() if v.get("kind") != "people_map"}
     if len(data_entries) >= 2 and len(referenced_entries) == len(data_entries):
         inlined = _inline_nonrecursive_ctes(qualified_tree)
-        join_err = _check_cross_source_joins(inlined.sql(dialect="duckdb"), catalog, data_entries)
+        join_err = _check_cross_source_joins(inlined.sql(dialect=SERVING_DIALECT), catalog, data_entries)
         if join_err:
             raise InplaceQueryError(join_err, join_err)
 
@@ -1927,7 +1931,7 @@ def execute_space_sql(
 ) -> InplaceExecutionResult:
     """Validate and execute ``sql`` with full source pushdown, uncapped rows, and lineage."""
     qualified_tree = validate_space_sql(sql, catalog)
-    normalized_sql = qualified_tree.sql(dialect="duckdb")
+    normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
 
     cte_names = {
         c.alias_or_name.casefold() for c in qualified_tree.find_all(exp.CTE) if c.alias_or_name
@@ -2052,7 +2056,7 @@ def execute_space_sql(
         attached_duck_ids: set[str] = set()
         for src_id in sorted(inplace_ids):
             cfg = catalog["configs_by_id"][src_id]
-            if cfg.kind == "duckdb" and cfg.opener is None:
+            if cfg.kind == SERVING_DIALECT and cfg.opener is None:
                 db_path = Path(cfg.database).resolve().as_posix().replace("'", "''")
                 mem.execute(f"ATTACH '{db_path}' AS \"{cfg.alias}\" (READ_ONLY)")
                 attached_duck_ids.add(src_id)
@@ -2089,7 +2093,7 @@ def execute_space_sql(
                         source_id=cfg.source_id,
                         source_name=cfg.name,
                         alias=cfg.alias,
-                        kind="duckdb",
+                        kind=SERVING_DIALECT,
                         origin_uri=cfg.origin_uri,
                         tables=touched,
                         pushed_sql=f"ATTACH READ_ONLY ({normalized_sql})",
@@ -2104,8 +2108,8 @@ def execute_space_sql(
         temp_counter = 0
 
         # 3d. Push single-source CTEs down to their remote database engine
-        if remote_ids and isinstance(work_tree.args.get("with"), exp.With):
-            w_clause = work_tree.args["with"]
+        w_clause = work_tree.args.get("with") or work_tree.args.get("with_")
+        if remote_ids and isinstance(w_clause, exp.With):
             pushed_cte_names: set[str] = set()
             for cte in list(w_clause.expressions):
                 if not isinstance(cte, exp.CTE) or not cte.alias_or_name:
@@ -2142,7 +2146,7 @@ def execute_space_sql(
                     temp_counter += 1
                     tname = f"_pushed_cte_{temp_counter}"
                     _materialize_rows_in_duckdb(mem, tname, c_cols, c_rows)
-                    cte.set("this", sqlglot.parse_one(f'SELECT * FROM "{tname}"', read="duckdb"))
+                    cte.set("this", sqlglot.parse_one(f'SELECT * FROM "{tname}"', read=SERVING_DIALECT))
                     pushed_cte_names.add(cte.alias_or_name.casefold())
                     owner_meta = (
                         store.source_owner_for_table(space_id, touched_names[0])
@@ -2267,7 +2271,7 @@ def execute_space_sql(
                 )
 
         mem.execute("SET enable_external_access = false")
-        final_sql = work_tree.sql(dialect="duckdb")
+        final_sql = work_tree.sql(dialect=SERVING_DIALECT)
         cur = mem.execute(final_sql)
         cols = [str(d[0]) for d in (cur.description or [])]
         raw_rows = cur.fetchall()
