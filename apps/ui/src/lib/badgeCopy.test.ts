@@ -7,6 +7,7 @@ const ALL: BadgeKind[] = [
   "L1_GOVERNED_METRIC",
   "L2_VALIDATED",
   "L2_ANOMALOUS",
+  "FORECAST",
   "AI_SQL_RAN",
   "ABSTAIN",
 ];
@@ -39,6 +40,7 @@ describe("badge copy", () => {
     expect(isConfident("L1_GOVERNED_METRIC")).toBe(true);
     expect(isConfident("L2_VALIDATED")).toBe(false);
     expect(isConfident("L2_ANOMALOUS")).toBe(false);
+    expect(isConfident("FORECAST")).toBe(false);
     expect(isConfident("AI_SQL_RAN")).toBe(false);
     expect(BADGE_COPY.AI_SQL_RAN.tone).not.toBe("ok");
     expect(BADGE_COPY.L2_VALIDATED.label).toMatch(/check sources/i);

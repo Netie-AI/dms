@@ -85,6 +85,11 @@ const LAYER_COPY: Record<BadgeKind, { headline: string; detail: string }> = {
     detail:
       "The query passed validation but the result is out of line with history. Verify against the sources before acting on it.",
   },
+  FORECAST: {
+    headline: "A forecast: a model estimate, not a recorded figure.",
+    detail:
+      "The history came from a checked query. A forecasting model was backtested on it and beat the seasonal-naive baseline; the ranges show its 80% and 95% intervals. Treat the figures as estimates.",
+  },
   AI_SQL_RAN: {
     headline: "The model wrote this SQL. It ran. It was not checked.",
     detail:

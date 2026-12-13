@@ -19,6 +19,7 @@ ALLOWED_BADGES = frozenset(
         "L1_GOVERNED_METRIC",
         "L2_VALIDATED",
         "L2_ANOMALOUS",
+        "FORECAST",
         "ABSTAIN",
     }
 )

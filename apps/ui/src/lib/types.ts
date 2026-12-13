@@ -7,6 +7,7 @@ export type BadgeKind =
   | "L1_GOVERNED_METRIC"
   | "L2_VALIDATED"
   | "L2_ANOMALOUS"
+  | "FORECAST"
   | "AI_SQL_RAN"
   | "ABSTAIN";
 
