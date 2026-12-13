@@ -574,14 +574,15 @@ def test_shim_backend_pool_least_busy_routing(tmp_path: Path) -> None:
     fast_dir.mkdir()
     slow_hits = tmp_path / "slow_hits.txt"
     fast_hits = tmp_path / "fast_hits.txt"
-    slow_hits.write_text("0", encoding="utf-8")
-    fast_hits.write_text("0", encoding="utf-8")
+    slow_hits.write_text("", encoding="utf-8")
+    fast_hits.write_text("", encoding="utf-8")
     slow_cli = _fake_cli(
         slow_dir,
         f"""
 import json, time
 from pathlib import Path
-Path({str(slow_hits)!r}).write_text(str(int(Path({str(slow_hits)!r}).read_text()) + 1))
+with Path({str(slow_hits)!r}).open("a", encoding="utf-8") as hits:
+    hits.write("x")
 time.sleep(0.25)
 print(json.dumps({{"content": "from-slow"}}))
 """,
@@ -591,7 +592,8 @@ print(json.dumps({{"content": "from-slow"}}))
         f"""
 import json, time
 from pathlib import Path
-Path({str(fast_hits)!r}).write_text(str(int(Path({str(fast_hits)!r}).read_text()) + 1))
+with Path({str(fast_hits)!r}).open("a", encoding="utf-8") as hits:
+    hits.write("x")
 time.sleep(0.02)
 print(json.dumps({{"content": "from-fast"}}))
 """,
@@ -626,8 +628,8 @@ print(json.dumps({{"content": "from-fast"}}))
         for t in threads:
             t.join()
         assert len(replies) == 6
-        assert int(slow_hits.read_text()) >= 1
-        assert int(fast_hits.read_text()) >= 3
+        assert slow_hits.read_text().count("x") >= 1
+        assert fast_hits.read_text().count("x") >= 3
     finally:
         front.shutdown()
         front.server_close()

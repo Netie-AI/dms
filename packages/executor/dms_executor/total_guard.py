@@ -742,11 +742,9 @@ class _Guard:
                     and not right.repeats
                     and set(left.reads).isdisjoint(set(right.reads))
                 )
-                repeats = (
-                    ""
-                    if disjoint_union_all
-                    else (left.repeats or right.repeats or "set_operation")
-                )
+                # Named reason stays set_operation (main). Inner repeats such as
+                # recursion on a recursive CTE must not rename that refusal.
+                repeats = "" if disjoint_union_all else "set_operation"
                 rel = _Rel(repeats, {}, _worst(*kinds), _sum_reads(left, right))
             elif isinstance(node, exp.Summarize):
                 # SUMMARIZE aggregates every column of its input.
@@ -1347,13 +1345,14 @@ class _Proof:
             items.append(join.this)
         reads: dict[str, int] = {}
         ctes: dict[int, int] = {}
+        through: dict[str, int] = {}
         carries = False
         for item in items:
             rows = self.source(item, scope, reads)
             carries = carries or rows.carries
             repeats = repeats or rows.repeats
             _add_reads(ctes, rows.ctes)
-            _add_count_str(reads, rows.tables)
+            _add_count_str(through, rows.tables)
         if any(n > 1 for n in reads.values()) or any(n > 1 for n in ctes.values()):
             repeats = True  # a self-join, or a CTE reached twice in this FROM tree
         uses = self.own(select, scope)
@@ -1361,11 +1360,13 @@ class _Proof:
             raise _Unproven
         if repeats and uses["aggregates"]:
             raise _Unproven
+        tables = dict(reads)
+        _add_count_str(tables, through)
         return _Rows(
             carries=carries or uses["carries"],
             repeats=repeats,
             ctes=ctes,
-            tables=reads,
+            tables=tables,
         )
 
     def source(

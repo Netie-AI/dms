@@ -1547,10 +1547,11 @@ def _evaluate_join_and_union(
     """Allow joins and UNION ALL when backed by a plausible key/shape, recording basis."""
     from sqlglot import exp, parse_one
 
+    from dms_executor.demo_warehouse import SERVING_DIALECT
     from dms_executor.total_guard import one_row_select
 
     dialect_raw = str(mapped.get("dialect") or "")
-    read_dialect = "sqlite" if dialect_raw == "sqlite" else "duckdb"
+    read_dialect = "sqlite" if dialect_raw == "sqlite" else SERVING_DIALECT
     try:
         tree = parse_one(sql, read=read_dialect)
     except Exception:  # noqa: BLE001
@@ -1943,8 +1944,10 @@ def _normalize_left_join_sql(
 
     from sqlglot import exp, parse_one
 
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
     dialect_raw = str(mapped.get("dialect") or "")
-    read_dialect = "sqlite" if dialect_raw == "sqlite" else "duckdb"
+    read_dialect = "sqlite" if dialect_raw == "sqlite" else SERVING_DIALECT
     try:
         tree = parse_one(sql, read=read_dialect)
     except Exception:  # noqa: BLE001

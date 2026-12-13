@@ -1322,7 +1322,7 @@ def _from_items(select: exp.Select) -> list[exp.Expression] | None:
     also lists every CTE visible to it, used or not.
     """
     items: list[exp.Expression] = []
-    frm = select.args.get("from")
+    frm = select.args.get("from") or select.args.get("from_")
     if isinstance(frm, exp.From):
         if frm.this is not None:
             items.append(frm.this)
@@ -1361,7 +1361,7 @@ def _one_row_constant(item: exp.Expression) -> bool:
         node = inner
     if not isinstance(node, exp.Select):
         return False
-    if node.args.get("from") or node.args.get("joins"):
+    if node.args.get("from") or node.args.get("from_") or node.args.get("joins"):
         return False
     if node.find(*_SET_OPS) or node.find(exp.Values) or node.find(exp.Unnest):
         return False
@@ -1771,11 +1771,11 @@ def _inline_left_join_ctes(root_expr: exp.Expression) -> exp.Select | None:
     """Inline non-recursive CTEs referenced at most once in a ``LEFT JOIN`` query."""
     if not isinstance(root_expr, exp.Select) or _recursive_self(root_expr):
         return None
-    with_clause = root_expr.args.get("with")
+    with_clause = root_expr.args.get("with") or root_expr.args.get("with_")
     if not isinstance(with_clause, exp.With) or with_clause.args.get("recursive"):
         return None
     copied = root_expr.copy()
-    w = copied.args.get("with")
+    w = copied.args.get("with") or copied.args.get("with_")
     if not isinstance(w, exp.With):
         return None
     cte_defs: dict[str, exp.Expression] = {}
@@ -1786,7 +1786,10 @@ def _inline_left_join_ctes(root_expr: exp.Expression) -> exp.Select | None:
         if cname in cte_defs or not isinstance(cte.this, exp.Expression):
             return None
         cte_defs[cname] = cte.this.copy()
-    copied.set("with", None)
+    if copied.args.get("with") is not None:
+        copied.set("with", None)
+    if copied.args.get("with_") is not None:
+        copied.set("with_", None)
     # Refuse if a CTE is referenced more than once (e.g. CTE self-join).
     counts: dict[str, int] = {}
     for tbl in copied.find_all(exp.Table):
@@ -2141,6 +2144,7 @@ class _JoinRule:
             or sub.args.get("having")
             or sub.args.get("qualify")
             or sub.args.get("with")
+            or sub.args.get("with_")
             or _top_queries(sub.args.get("where") or exp.Null())
             or any(_top_queries(p) for p in sub.expressions)
             or sub.find(exp.Window)
