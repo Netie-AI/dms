@@ -498,6 +498,11 @@ def _fall_through(started: float, miss: str) -> dict[str, Any]:
 _INTERNAL_BRONZE_COLS = frozenset({"_src", "_ingest_id"})
 _PROVENANCE_COLS = frozenset({"_src", "_ingest_id", "_source_file", "_lineage"})
 _SHEET_TAIL_RE = re.compile(r"_(?:sheet|tab|data|page|table)\d*$", re.IGNORECASE)
+#: Cheap skip for the sqlglot join/union walks. Not an intent rule: when the
+#: keywords are present the AST still decides. A COUNT over one table must not
+#: pay two parses on the 10-ask shim p50 path.
+_JOIN_OR_UNION_RE = re.compile(r"\b(?:join|union)\b", re.IGNORECASE)
+_LEFT_JOIN_RE = re.compile(r"\bleft\s+join\b", re.IGNORECASE)
 
 
 def _grouped_info_from_con(
@@ -1217,6 +1222,9 @@ def _build_draft_links(
             if parent and ccol and pcol:
                 _add(child, ccol, parent, pcol, f"declared_fk({child}.{ccol} -> {parent}.{pcol})")
 
+    if len(tables) < 2:
+        return links
+
     # 2. Stored Space ontology links
     if space_id:
         try:
@@ -1239,9 +1247,6 @@ def _build_draft_links(
                         pcol,
                         f"stored_ontology({lname}: {r_child}.{ccol} -> {r_parent}.{pcol})",
                     )
-
-    if len(tables) < 2:
-        return links
 
     # 3. Profile primary/grouped tables for uniqueness and value overlap
     primary_items = [
@@ -1545,6 +1550,8 @@ def _evaluate_join_and_union(
     mapped: Mapping[str, Any],
 ) -> tuple[str | None, list[str], list[dict[str, str]]]:
     """Allow joins and UNION ALL when backed by a plausible key/shape, recording basis."""
+    if not _JOIN_OR_UNION_RE.search(sql):
+        return None, [], []
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -1940,6 +1947,8 @@ def _normalize_left_join_sql(
     """Allow LEFT JOIN with filters by keeping preserved-side filters in WHERE
     and hoisting nullable right-side filters into ON (preserving unmatched left rows).
     """
+    if not _LEFT_JOIN_RE.search(sql):
+        return sql, []
     from functools import reduce
 
     from sqlglot import exp, parse_one
