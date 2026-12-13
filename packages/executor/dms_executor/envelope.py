@@ -985,13 +985,19 @@ def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
     return _executed_query(sql)
 
 
+_ATTACHED_CURRENCY = re.compile(
+    r"(?<![A-Za-z0-9_])(RM|MYR|SGD|USD|EUR|GBP|AUD|JPY|CNY|RMB|HKD|IDR|THB|PHP|VND|INR)(?=\d)"
+)
+
+
 def _money_like(text: str) -> list[float]:
-    """Decimal / thousand-separated literals — the ones a reader treats as figures.
+    """Decimal / thousand-separated literals - the ones a reader treats as figures.
 
     Same filter E4 uses: bare integers are ranks, years and SKU tails.
     """
+    spaced = _ATTACHED_CURRENCY.sub(r"\1 ", text or "")
     out: list[float] = []
-    for m in _NUMBER_IN_TEXT.finditer(text or ""):
+    for m in _NUMBER_IN_TEXT.finditer(spaced):
         raw = m.group(1)
         if "," not in raw and "." not in raw:
             continue
@@ -1310,16 +1316,22 @@ def _row_grounded_candidates(rows: list[dict[str, Any]]) -> list[float]:
     cell or same-row absolute difference.
     """
     out: list[float] = []
-    for row in rows[:50]:
+    seen: set[float] = set()
+    for row in rows:
         nums: list[float] = []
         for val in row.values():
             num = _cell_float(val)
             if num is not None:
                 nums.append(num)
-        out.extend(nums)
+                if num not in seen:
+                    seen.add(num)
+                    out.append(num)
         for i, a in enumerate(nums):
             for b in nums[i + 1 :]:
-                out.append(abs(a - b))
+                diff = abs(a - b)
+                if diff not in seen:
+                    seen.add(diff)
+                    out.append(diff)
     return out
 
 
@@ -1331,22 +1343,25 @@ def _grounded_prose_figures(
     """Promote prose figures that are recoverable from row cells into values[].
 
     Direct cells are already harvested by ``_ensure_values``. Live reorder /
-    low-stock answers often also print shortfall (= reorder − qty) which is not
-    a selected column — still citeable from the row, so E4 can hold without
+    low-stock answers often also print shortfall (= reorder - qty) which is not
+    a selected column - still citeable from the row, so E4 can hold without
     inventing.
     """
     if not rows:
         return []
-    grounded = _row_grounded_candidates(rows)
-    if not grounded:
-        return []
+    grounded = _row_grounded_candidates(rows) + _full_numeric_column_sums(rows)
+    row_total = float(len(rows))
     have = _value_nums(existing)
     out: list[dict[str, Any]] = []
     idx = len(existing)
     for n in _money_like(text or ""):
         if any(_close(n, h) for h in have):
             continue
-        if not any(_close(n, g) for g in grounded):
+        if n == row_total:
+            out.append({"id": "v_count", "value": row_total, "label": "row_count"})
+            have.append(row_total)
+            continue
+        if not grounded or not any(_close(n, g) for g in grounded):
             continue
         out.append({"id": f"v{idx}", "value": n, "label": "grounded"})
         have.append(n)
@@ -1710,7 +1725,7 @@ def _ensure_values(
 
     rows = list(rows or [])
     idx = len(out)
-    for row in rows[:50]:
+    for row in rows:
         for key, val in row.items():
             fv = _cell_float(val)
             if fv is None:

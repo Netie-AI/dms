@@ -304,3 +304,86 @@ def test_empty_200_walks_to_the_next_hop(
     assert out["served_provider"] == "cursor-agent"
     assert len(ov.calls) == 2
     assert "empty_reply" in caplog.text
+
+
+def test_bare_loopback_urls_parse_as_claude_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        "http://127.0.0.1:8091/v1,http://127.0.0.1:8092/v1",
+    )
+    hops = direct_hops()
+    assert [(h.url, h.model) for h in hops] == [
+        ("http://127.0.0.1:8091/v1", "claude"),
+        ("http://127.0.0.1:8092/v1", "claude"),
+    ]
+
+
+def test_comma_separated_shim_pool_routes_least_busy_and_cools_down_429(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    from dms_core.ov_chat import direct_hop_stats, reset_direct_pool
+
+    _on(monkeypatch)
+    reset_direct_pool()
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        "http://127.0.0.1:8091/v1|claude,"
+        "http://127.0.0.1:8092/v1|claude,"
+        "http://127.0.0.1:8093/v1|claude,"
+        "http://127.0.0.1:8091/v1|cursor-agent",
+    )
+    entered_8091 = threading.Event()
+    release_8091 = threading.Event()
+    seen_urls: list[str] = []
+    lock = threading.Lock()
+    fail_8091 = {"on": False}
+
+    def _pool_sender(url: str, **kwargs: Any) -> httpx.Response:
+        with lock:
+            seen_urls.append(url)
+        if "8091" in url and kwargs.get("json", {}).get("model") == "claude":
+            if fail_8091["on"]:
+                return httpx.Response(
+                    429,
+                    json={"error": {"type": "plan_limit"}},
+                    headers={"Retry-After": "15"},
+                )
+            entered_8091.set()
+            release_8091.wait(timeout=3.0)
+        return httpx.Response(200, json=_reply(url))
+
+    holder = threading.Thread(
+        target=lambda: post_chat({"role": "sql"}, egress=EG, post=_pool_sender)
+    )
+    holder.start()
+    assert entered_8091.wait(timeout=2.0)
+    try:
+        out_a = post_chat({"role": "sql"}, egress=EG, post=_pool_sender)
+        out_b = post_chat({"role": "sql"}, egress=EG, post=_pool_sender)
+        chosen = {
+            out_a["choices"][0]["message"]["content"],
+            out_b["choices"][0]["message"]["content"],
+        }
+        assert chosen == {
+            "http://127.0.0.1:8092/v1/chat/completions",
+            "http://127.0.0.1:8093/v1/chat/completions",
+        }
+    finally:
+        release_8091.set()
+        holder.join(timeout=2.0)
+
+    reset_direct_pool()
+    seen_urls.clear()
+    fail_8091["on"] = True
+    walked = post_chat({"role": "sql"}, egress=EG, post=_pool_sender)
+    assert "8092" in walked["choices"][0]["message"]["content"]
+    stats = direct_hop_stats()
+    assert stats[("http://127.0.0.1:8091/v1/chat/completions", "claude")]["cooling_down"] is True
+    seen_urls.clear()
+    after_cool = post_chat({"role": "sql"}, egress=EG, post=_pool_sender)
+    assert after_cool["served_provider"] == "claude-code"
+    assert all("8091" not in u for u in seen_urls)
+    reset_direct_pool()
