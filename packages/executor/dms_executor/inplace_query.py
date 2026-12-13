@@ -1376,7 +1376,9 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     data_entries = {k: v for k, v in referenced_entries.items() if v.get("kind") != "people_map"}
     if len(data_entries) >= 2 and len(referenced_entries) == len(data_entries):
         inlined = _inline_nonrecursive_ctes(qualified_tree)
-        join_err = _check_cross_source_joins(inlined.sql(dialect=SERVING_DIALECT), catalog, data_entries)
+        join_err = _check_cross_source_joins(
+            inlined.sql(dialect=SERVING_DIALECT), catalog, data_entries
+        )
         if join_err:
             raise InplaceQueryError(join_err, join_err)
 
@@ -2146,7 +2148,12 @@ def execute_space_sql(
                     temp_counter += 1
                     tname = f"_pushed_cte_{temp_counter}"
                     _materialize_rows_in_duckdb(mem, tname, c_cols, c_rows)
-                    cte.set("this", sqlglot.parse_one(f'SELECT * FROM "{tname}"', read=SERVING_DIALECT))
+                    cte.set(
+                        "this",
+                        sqlglot.parse_one(
+                            f'SELECT * FROM "{tname}"', read=SERVING_DIALECT
+                        ),
+                    )
                     pushed_cte_names.add(cte.alias_or_name.casefold())
                     owner_meta = (
                         store.source_owner_for_table(space_id, touched_names[0])

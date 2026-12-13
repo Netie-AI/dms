@@ -18,8 +18,8 @@ from dms_core.ids import mint_id
 from dms_core.people_map import space_map_store
 
 from dms_executor.abstain import build_abstain
-from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.chart_spec import grouped_chart
+from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.envelope import attach_clarify_block, build_answer_envelope
 from dms_executor.inplace_query import (
     InplaceExecutionResult,
