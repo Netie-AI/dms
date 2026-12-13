@@ -243,9 +243,25 @@ def _run_after_arm(
         for entry in receipt.files:
             assert entry.table
             schema, tbl = entry.table.split(".", 1)
-            cnt, min_r, max_r = con.execute(
-                f'SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {schema}."{tbl}"'
-            ).fetchone()  # type: ignore[misc]
+            cols = {
+                str(r[0])
+                for r in con.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_schema = ? AND table_name = ?",
+                    [schema, tbl],
+                ).fetchall()
+            }
+            if "_source_file" in cols:
+                src_label = f"{entry.file}#{entry.sheet}" if entry.sheet else entry.file
+                cnt, min_r, max_r = con.execute(
+                    f'SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {schema}."{tbl}" '
+                    "WHERE _source_file = ?",
+                    [src_label],
+                ).fetchone()  # type: ignore[misc]
+            else:
+                cnt, min_r, max_r = con.execute(
+                    f'SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {schema}."{tbl}"'
+                ).fetchone()  # type: ignore[misc]
             if int(cnt) > 0 and (int(min_r) != 1 or int(max_r) != int(cnt)):
                 raise RuntimeError(
                     f"{arm_name}: _src row provenance mismatch on {entry.table}: "
