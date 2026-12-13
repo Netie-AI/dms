@@ -8,7 +8,7 @@
 #   DMS_LLM_DIRECT=1
 #   DMS_LLM_DIRECT_HOPS=http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent
 #   DMS_PLAIN_FIRST_CALL_S=30
-#   DMS_SHIM_CONCURRENCY=2
+#   DMS_SHIM_CONCURRENCY=6
 #
 # Host network so the API on 127.0.0.1:8090 reaches the shim. The Claude
 # Code CLI login lives on the host; this container does not hold API keys
@@ -28,7 +28,7 @@ services:
       - ${HOME}/.cursor:/root/.cursor
     environment:
       HOME: /root
-      DMS_SHIM_CONCURRENCY: ${DMS_SHIM_CONCURRENCY:-2}
-      DMS_SHIM_QUEUE: ${DMS_SHIM_QUEUE:-8}
+      DMS_SHIM_CONCURRENCY: ${DMS_SHIM_CONCURRENCY:-6}
+      DMS_SHIM_QUEUE: ${DMS_SHIM_QUEUE:-48}
       CLI_SHIM_TIMEOUT_S: ${CLI_SHIM_TIMEOUT_S:-120}
     restart: unless-stopped

@@ -10,7 +10,7 @@ The AI floor without the Cortex think step. One harness, any database:
   and fed into the next attempt; from attempt 3 the role is ``reason``
   (OpenVault picks the stronger model)
 
-The database does every sum and grouping. At most ``ROW_CAP`` rows return.
+The database does every sum and grouping. Every row the query produces returns.
 Abstain only on an ungranted table or a statement that is not a read-only
 SELECT. A miss after the last attempt states no figure and keeps the first
 failure reason. No provider and no model id are named here.
@@ -128,9 +128,14 @@ class Db:
     def __exit__(self, *args: object) -> None:
         self.close()
 
-    def run(self, sql: str, cap: int = ROW_CAP) -> tuple[list[str], list[tuple[Any, ...]], bool]:
+    def run(
+        self, sql: str, cap: int | None = None
+    ) -> tuple[list[str], list[tuple[Any, ...]], bool]:
         cur = self.con.execute(sql)
         cols = [c[0] for c in (cur.description or [])]
+        if cap is None:
+            rows = cur.fetchall()
+            return cols, [tuple(r) for r in rows], False
         rows = cur.fetchmany(cap + 1)
         return cols, [tuple(r) for r in rows[:cap]], len(rows) > cap
 

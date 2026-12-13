@@ -18,15 +18,16 @@ The model writes the SQL and the answer. This module is the harness:
   tools list_tables, describe_table, run_sql
   at most 6 tool turns, and a repeated call stops
   execute only a read-only SELECT on granted tables, with a statement
-  timeout and a row limit
+  timeout; every result row is returned in full (no row cap)
   a join that is not a verified link does not run (rule 16). Catalog foreign
   keys and high-confidence key-name matches are measured the same way as
   stored links
   one retry after a database error or an empty result; the same SQL stops
   ask back when the question needs a table that is not granted, or when
   the tool loop ends with no rows (empty result, no SQL, or the turn cap)
-  one composition call on the masked rows
-  the served text and rows stay masked unless unmask_columns names the column
+  one composition call on the masked rows (full rows plus summary statistics)
+  the served text, rows and exports unmask tokens for the user unless
+  unmask_columns explicitly restricts columns
   every measured number in the answer has to appear in the rows; a number
   already in the question may be repeated
   the answer declares its figures; DMS renders them and one list_quantities
@@ -52,8 +53,12 @@ from pathlib import Path
 from typing import Any
 
 FLAG = "DMS_PLAIN_PATH"
+SKIP_COMPOSE_ENV = "DMS_PLAIN_SKIP_COMPOSE"
 PROMPT_VERSION_FILE = "VERSION"
-ROW_LIMIT = 200
+COMPOSE_ROW_PREVIEW = 500
+COMPOSE_HEAD_ROWS = 400
+COMPOSE_TAIL_ROWS = 100
+UNMASK_ALL = "*"
 STATEMENT_TIMEOUT_S = 30.0
 #: First OpenVault hop. No key, no URL, or a dead hop must not hold the ask
 #: for the serving deadline (the UI then sits on Finding tables). Later hops
@@ -89,6 +94,20 @@ def first_call_s() -> float:
     if not math.isfinite(value) or value <= 0.0:
         return FIRST_CALL_S
     return value
+
+
+def skip_compose_enabled(value: bool | None = None) -> bool:
+    """True when complete deterministic summaries skip the compose model call."""
+    if value is not None:
+        return bool(value)
+    raw = os.environ.get(SKIP_COMPOSE_ENV, "").strip()
+    if raw == "0":
+        return False
+    if raw == "1":
+        return True
+    from dms_core.ov_chat import direct_enabled
+
+    return direct_enabled()
 
 
 def enabled(value: Any = _MISSING, *, env: Mapping[str, Any] | None = None) -> bool:
@@ -198,6 +217,7 @@ def run_plain(
     ledger_append: Callable[[dict[str, Any]], Any] | None = None,
     ontology_items: Sequence[Mapping[str, Any]] | None = None,
     unmask_columns: Collection[str] | None = None,
+    skip_compose: bool | None = None,
 ) -> dict[str, Any]:
     """Run the plain path. ``fall_through`` is set when the model is missing."""
     started = time.perf_counter()
@@ -246,7 +266,7 @@ def run_plain(
     ]
     state = _Loop(
         question=question,
-        mapped=mapped,
+        mapped={**mapped, "masker": _clone_masker(mapped["masker"])},
         grants=grants,
         messages=messages,
         space_id=space_id,
@@ -270,7 +290,13 @@ def run_plain(
             state.sql_failures = 0
             cost = _tool_loop(state, caller)
         if state.rows:
-            cost += _compose(state, caller)
+            can_skip = (
+                skip_compose_enabled(skip_compose)
+                and (state.tool_turns > 0 or skip_compose is True)
+                and _try_deterministic_compose(state)
+            )
+            if not can_skip:
+                cost += _compose(state, caller)
         elif state.ungranted:
             state.ask_back = True
         else:
@@ -873,34 +899,90 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
     state.failed = ""
     payload = {
         "columns": result["columns"],
-        "rows": masked,
+        "rows": _compose_rows_preview(masked),
         "row_count": len(rows),
-        "truncated": result["truncated"],
+        "truncated": False,
     }
     return json.dumps(payload, default=str), False, True
 
 
+def _compose_rows_preview(masked: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    if len(masked) <= COMPOSE_ROW_PREVIEW:
+        return [dict(row) for row in masked]
+    head = [dict(row) for row in masked[:COMPOSE_HEAD_ROWS]]
+    tail = [dict(row) for row in masked[-COMPOSE_TAIL_ROWS:]]
+    return head + tail
+
+
+def _try_deterministic_compose(state: _Loop) -> bool:
+    from decimal import Decimal
+
+    from dms_executor.plain_figures import (
+        _TABLE_SENTENCE,
+        _number,
+        narrative_from_rows,
+        recover,
+    )
+
+    rows = state.rows or []
+    if len(rows) != 1 or len(rows[0]) != 1:
+        return False
+    masked = state.rows_masked if state.rows_masked is not None else rows
+    key, value = next(iter(rows[0].items()))
+    cover = masked[0] if masked else rows[0]
+    shown = cover.get(key, value) if isinstance(cover, Mapping) else value
+    if isinstance(shown, str) and shown.startswith("DMSMASK_"):
+        return False
+    number = _number(value)
+    if number is None:
+        return False
+    if Decimal("0") < abs(number) < Decimal("1"):
+        return False
+    summary = narrative_from_rows(rows, masked, question=state.question)
+    if not summary or summary == _TABLE_SENTENCE:
+        return False
+    return recover(state)
+
+
 def _compose(state: _Loop, chat: Chat) -> float:
-    from dms_executor.plain_figures import CHECK_UNAVAILABLE, settle
+    from dms_executor.plain_figures import (
+        CHECK_UNAVAILABLE,
+        build_summary_stats,
+        settle,
+    )
 
     masked = state.rows_masked if state.rows_masked is not None else []
+    preview = _compose_rows_preview(masked)
+    stats = build_summary_stats(masked)
+    count_tag = (
+        f"\n<row_count>{len(masked)}</row_count>\n"
+        if len(masked) > len(preview)
+        else "\n"
+    )
     state.messages.append(
         {
             "role": "user",
             "content": (
-                "<rows>\n"
-                + _xml(json.dumps(masked, default=str))
-                + "\n</rows>\n<sql>\n"
+                "<summary_stats>\n"
+                + _xml(json.dumps(stats, default=str))
+                + "\n</summary_stats>\n<rows>\n"
+                + _xml(json.dumps(preview, default=str))
+                + "\n</rows>"
+                + count_tag
+                + "<sql>\n"
                 + _xml(state.sql or "")
                 + "\n</sql>\n"
-                "Call return_answer. Every measured number must appear in these "
-                "rows. Repeat every number the person already wrote in the "
-                "question (a year or a filter) in the sentence. List each "
-                "measured figure in figures and cite it as {f1}, {f2}. Write a "
-                "sentence that names the top rows and their figures, for example "
-                "'NameA leads with {f1}, followed by NameB ({f2})'. Do not "
-                "write a placeholder such as 'Here are the query results', even "
-                "on the first answer. "
+                "Call return_answer. Write a real 1-3 sentence answer in "
+                "direct_answer from <summary_stats> and <rows> that answers "
+                "the question directly (naming key entities/rows, counts, or "
+                "min/max figures). Never write a placeholder such as 'Here are "
+                "the query results'. Every measured number must appear in "
+                "<rows> or <summary_stats> (or repeat a number from the "
+                "question). List each measured figure in figures and cite it "
+                "as {f1}, {f2} (or state exact digits from <rows> or "
+                "<summary_stats>). Every row from the query is returned to the "
+                "person in full; never say the result or harness capped or "
+                "truncated the rows. "
                 "If the person asked for a chart, or these rows are a small "
                 "grouped table, set chart_hint to JSON "
                 '{"type":"bar","x":"<column>","y":["<column>"]} using names '
@@ -914,21 +996,27 @@ def _compose(state: _Loop, chat: Chat) -> float:
     if ok or state.failed == CHECK_UNAVAILABLE:
         # A check that cannot run fails closed: settle dropped the answer.
         return _cost(reply) + spent
+    first_fail = state.failed or "figure_not_in_rows"
     state.messages.append(
         {
             "role": "user",
             "content": (
-                "<check>\nThe previous answer used a number that is not in the rows, "
-                "stated a quantity that is not in figures, cited a placeholder with "
-                "no figure, left a mask token that could not be restored, or wrote "
-                "'Here are the query results' instead of naming the top rows. "
-                "Call return_answer again using only the rows above. Name the top "
-                "rows and their figures. Do not write 'Here are the query results'.\n"
-                "</check>"
+                f"<check>\nThe previous answer failed ({first_fail}): it wrote "
+                "a generic placeholder such as 'Here are the query results', "
+                "used a number not in <rows> or <summary_stats>, stated a "
+                "quantity not in figures, cited an empty placeholder, or left "
+                "an unrestorable mask token. Call return_answer again with a "
+                "real 1-3 sentence answer built only from <summary_stats> and "
+                "<rows>, naming specific rows/entities and their figures. "
+                "Never write 'Here are the query results'.\n</check>"
             ),
         }
     )
-    repair = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
+    try:
+        repair = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 - keep first_fail so recover sees what failed
+        state.failed = first_fail
+        return _cost(reply) + spent
     _note_model(state, repair)
     ok, again = settle(state, repair, chat)
     if ok:
@@ -940,7 +1028,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
         state.explanation = ""
         state.chart_hint = ""
         state.caveats = ""
-        state.failed = state.failed or "figure_not_in_rows"
+        state.failed = state.failed or first_fail
     return _cost(reply) + _cost(repair) + spent + again
 
 
@@ -2366,7 +2454,7 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
         cur = db.con.execute(sql)
         description = cur.description or []
         cols = [item[0] for item in description]
-        raw = cur.fetchmany(ROW_LIMIT + 1)
+        raw = cur.fetchall()
     except Exception as exc:
         if fired["hit"] or "interrupt" in type(exc).__name__.lower():
             return None, "statement_timeout"
@@ -2374,9 +2462,8 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
     finally:
         timer.cancel()
         db.close()
-    truncated = len(raw) > ROW_LIMIT
-    rows = [dict(zip(cols, row, strict=False)) for row in raw[:ROW_LIMIT]]
-    return {"columns": cols, "rows": rows, "truncated": truncated}, None
+    rows = [dict(zip(cols, row, strict=False)) for row in raw]
+    return {"columns": cols, "rows": rows, "truncated": False}, None
 
 
 # ---------------------------------------------------------------- tools
@@ -2412,9 +2499,9 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "When grouping by an id, join the lookup table that holds that "
                 "id's name (locations.name for location_id) so the answer can "
                 "name the rows. "
-                "The harness returns the rows or the database error. "
+                "The harness returns every row or the database error. "
                 "It will not run a second statement, a write, or an ungranted table. "
-                "The result is capped and timed out by the harness."
+                "Every row is returned in full; only runaway statements time out."
             ),
             {"sql": {"type": "string", "description": "One read-only SELECT."}},
             ["sql"],
@@ -2431,7 +2518,9 @@ def _answer_tool() -> list[dict[str, Any]]:
                 "direct_answer states the result. explanation is one or two sentences. "
                 "chart_hint is JSON {type, x, y} using result column names, or none. "
                 "type is bar, line, area, stacked, scatter, or pie. x and y are "
-                "column names from the rows. caveats names a limit or none. "
+                "column names from the rows. caveats names a data caveat or none; "
+                "never say the harness capped or truncated the result, because all "
+                "rows are returned. "
                 "Every measured number must appear in the rows. A number already "
                 "in the question may be repeated. Copy mask tokens exactly. "
                 "Write a sentence that names the rows and the top figures; do not "
@@ -2766,7 +2855,16 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             ask_mode="live",
             route="sql",
         )
-        env = _stamp(_restore(env, text=text, rows=rows, served=True), state)
+        env = _stamp(
+            _restore(
+                env,
+                text=text,
+                rows=rows,
+                served=True,
+                sql_used=state.sql if UNMASK_ALL in state.unmask_columns else None,
+            ),
+            state,
+        )
         if env.get("abstained") is True:
             env.pop("chart_hint", None)
             env.pop("chart_spec", None)
@@ -2843,7 +2941,12 @@ def _abstain_env(
 
 
 def _restore(
-    env: dict[str, Any], *, text: str, rows: list[dict[str, Any]], served: bool
+    env: dict[str, Any],
+    *,
+    text: str,
+    rows: list[dict[str, Any]],
+    served: bool,
+    sql_used: str | None = None,
 ) -> dict[str, Any]:
     """Write the served text and rows after the envelope masker.
 
@@ -2861,6 +2964,8 @@ def _restore(
     if served:
         env["badge"] = PLAIN_BADGE
         env["abstained"] = False
+        if sql_used:
+            env["sql_used"] = sql_used
     receipt = env.get("audit_receipt")
     if isinstance(receipt, dict):
         include = receipt.get("include")
@@ -3015,7 +3120,24 @@ def _mask_cell(masker: Any, table: str, column: str, value: Any) -> Any:
     return token
 
 
+def _clone_masker(base: Any) -> Any:
+    from dms_core.pii import Masker
+
+    fresh = Masker()
+    fresh._seen = dict(getattr(base, "_seen", {}))
+    fresh._n = dict(getattr(base, "_n", {}))
+    fresh._raw_by_token = dict(getattr(base, "_raw_by_token", {}))
+    base_cols = getattr(base, "token_columns", {})
+    fresh.token_columns = {  # type: ignore[attr-defined]
+        str(tok): set(cols)
+        for tok, cols in (base_cols.items() if isinstance(base_cols, Mapping) else ())
+    }
+    return fresh
+
+
 def _column_grant(names: Collection[str] | None) -> set[str]:
+    if names is None:
+        return {UNMASK_ALL}
     if not names:
         return set()
     return {str(name).strip().casefold() for name in names if str(name).strip()}
@@ -3025,6 +3147,8 @@ def _unmask_granted(masker: Any, text: str, allowed: set[str]) -> str:
     """Restore tokens whose every source column is in the caller's grant."""
     if not isinstance(text, str) or "DMSMASK_" not in text or not allowed:
         return text
+    if UNMASK_ALL in allowed:
+        return str(masker.unmask(text))
     raw_by = getattr(masker, "_raw_by_token", None)
     owners = getattr(masker, "token_columns", None)
     if not isinstance(raw_by, dict) or not isinstance(owners, dict):
@@ -3054,6 +3178,17 @@ def _served_rows(state: _Loop) -> list[dict[str, Any]]:
     raw_rows = state.rows or []
     masked_rows = state.rows_masked or []
     allowed = state.unmask_columns
+    masker = state.mapped["masker"]
+    if UNMASK_ALL in allowed:
+        return [
+            {
+                str(key): str(masker.unmask(value))
+                if isinstance(value, str) and "DMSMASK_" in value
+                else value
+                for key, value in row.items()
+            }
+            for row in raw_rows
+        ]
     served: list[dict[str, Any]] = []
     for index, row in enumerate(raw_rows):
         cover = masked_rows[index] if index < len(masked_rows) else {}
