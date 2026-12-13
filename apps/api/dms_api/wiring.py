@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import dms_executor
@@ -155,7 +157,7 @@ class IngestBusy(Exception):
 
 
 def batch_ingest(
-    files: list[tuple[str, bytes]], *, space_id: str | None = None, actor: str = ""
+    files: Sequence[tuple[str, bytes | Path]], *, space_id: str | None = None, actor: str = ""
 ) -> dict[str, Any]:
     def _run() -> dict[str, Any]:
         receipt = dms_executor.ingest_batch(files, space_id=space_id).to_dict()
@@ -2914,3 +2916,81 @@ def space_profile_card(space_id: str, *, refresh: bool = False) -> dict[str, Any
     return build_card(
         bench_warehouse(), space_id, bench_grantable(space_id), refresh=refresh
     )
+
+
+# --- QUERY-IN-PLACE + SPACE PEOPLE MAP --------------------------------------
+
+
+def inplace_introspect_source(ask: Any, cfg: Any) -> dict[str, Any]:
+    iq = dms_executor.inplace_query
+
+    def _resolve_secret(cred_ref: str) -> tuple[str, str]:
+        secret = _resolve_connect_secret(ask, cred_ref)
+        try:
+            fields = _connect_v2().secret_fields(secret)
+            return fields["user"], fields["password"]
+        finally:
+            secret = ""
+
+    resolver = _resolve_secret if ask is not None else None
+    return iq.introspect_inplace_source(cfg, secret_resolver=resolver)
+
+
+def inplace_drillthrough(token: str) -> dict[str, Any] | None:
+    return dms_executor.inplace_query.resolve_inplace_drillthrough(token)
+
+
+def inplace_direct_query(
+    ask: Any,
+    *,
+    space_id: str,
+    sql: str,
+    caller_person_id: str | None,
+) -> dict[str, Any]:
+    """Execute one read-only pushed-down SQL query in ``space_id`` enforcing caller permissions."""
+    from dms_core.people_map import bind_caller, reset_caller
+
+    iq = dms_executor.inplace_query
+    wh = dms_executor.ask_lake(getattr(ask, "_warehouse", None))
+    tok = bind_caller(caller_person_id)
+    try:
+        granted = (
+            set(ask.grantable_tables(space_id=space_id))
+            if hasattr(ask, "grantable_tables")
+            else set()
+        )
+    finally:
+        reset_caller(tok)
+
+    def _resolve_secret(cred_ref: str) -> tuple[str, str]:
+        secret = _resolve_connect_secret(ask, cred_ref)
+        try:
+            fields = _connect_v2().secret_fields(secret)
+            return fields["user"], fields["password"]
+        finally:
+            secret = ""
+
+    catalog = iq.build_space_catalog(
+        space_id=space_id,
+        warehouse=wh,
+        lake_grantable={g.casefold() for g in granted},
+        caller_person_id=caller_person_id,
+        secret_resolver=_resolve_secret if ask is not None else None,
+    )
+    try:
+        res = iq.execute_space_sql(sql, catalog)
+    except iq.InplaceQueryError as exc:
+        if exc.code == "source_permission_denied":
+            raise PermissionError(exc.detail) from exc
+        raise ValueError(f"{exc.code}: {exc.detail}") from exc
+    return {
+        "space_id": space_id,
+        "columns": res.columns,
+        "rows": res.rows,
+        "row_count": len(res.rows),
+        "truncated": False,
+        "sql_used": res.sql_used,
+        "pushed_queries": [pq.as_dict() for pq in res.pushed_queries],
+        "sources": res.sources_touched,
+        "drillthrough_token": res.drillthrough_token,
+    }

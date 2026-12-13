@@ -9,7 +9,7 @@ from urllib.parse import unquote
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-AskMode = Literal["demo", "live"]
+AskMode = Literal["demo", "live", "test"]
 
 # ENV-EXAMPLE-SENTINEL (#388). The one definition of a placeholder: the word the
 # shipped .env.example files put where a secret goes. Boot refuses it, by the
