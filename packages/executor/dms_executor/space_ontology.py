@@ -55,7 +55,7 @@ from dms_executor.demo_warehouse import SERVING_DIALECT, connect_file, connect_s
 from dms_executor.ontology import Ontology, Violation, from_manifest
 
 #: Provenance columns every bronze row carries; not attributes of the object.
-PROVENANCE_COLUMNS = frozenset({"_src", "_ingest_id"})
+PROVENANCE_COLUMNS = frozenset({"_src", "_ingest_id", "_source_file", "_lineage"})
 #: One wire identifier part (Cortex ``caller_ontology.IDENT``, used with fullmatch).
 _IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _DIALECT = SERVING_DIALECT
@@ -229,7 +229,7 @@ def derive_and_verify(
     return describe_body(catalog, onto, attributes), violations
 
 
-def _link_body(link: Any, orphan: Any) -> dict[str, Any]:
+def _link_body(link: Any, orphan: Any, basis: str | None = None) -> dict[str, Any]:
     """One stored link. Orphan keys are added only when a disclosure was measured."""
     row: dict[str, Any] = {
         "from": link.from_object,
@@ -240,6 +240,8 @@ def _link_body(link: Any, orphan: Any) -> dict[str, Any]:
         "cardinality": link.cardinality,
         "max_fanout": link.max_fanout,
     }
+    if basis:
+        row["basis"] = basis
     if isinstance(orphan, dict):
         row["orphan_rows"] = int(orphan.get("orphan_rows") or 0)
         row["orphan_status"] = "verified_with_orphans"
@@ -253,8 +255,13 @@ def describe_body(
     attributes: Mapping[str, list[dict[str, str]]],
 ) -> dict[str, Any]:
     source_of = {str(t["path"]): str(t.get("source_table") or "") for t in catalog["tables"]}
+    basis_of: dict[str, str] = {}
+    for fk in catalog.get("foreign_keys") or []:
+        if isinstance(fk, Mapping) and fk.get("basis") and fk.get("name"):
+            basis_of[str(fk["name"])] = str(fk["basis"])
+            basis_of[f"{fk['name']}@{fk.get('from_table', '')}"] = str(fk["basis"])
     keyed = set(onto.objects)
-    return {
+    body: dict[str, Any] = {
         "catalog": dict(catalog),
         "objects": {
             name: {
@@ -266,7 +273,11 @@ def describe_body(
             for name, obj in sorted(onto.objects.items())
         },
         "links": {
-            name: _link_body(link, (onto.__dict__.get("_orphan_links") or {}).get(name))
+            name: _link_body(
+                link,
+                (onto.__dict__.get("_orphan_links") or {}).get(name),
+                basis=basis_of.get(name),
+            )
             for name, link in sorted(onto.links.items())
         },
         # Never derived. Declared measures arrive through a steward (NEEDS_FOUNDER).
@@ -279,6 +290,9 @@ def describe_body(
         ),
         "unlanded_links": list(catalog.get("unlanded_links") or []),
     }
+    if catalog.get("proposed_links"):
+        body["proposed_links"] = list(catalog["proposed_links"])
+    return body
 
 
 def catalog_fingerprint(body: Mapping[str, Any]) -> str:
@@ -386,6 +400,365 @@ def derive_and_store(
     return {"derived": True, **ontology_view(version, snap)}
 
 
+_UPLOAD_GENERIC_KEYS = frozenset({"id", "pk", "rowid", "key"})
+_UPLOAD_IRREGULAR = {"people": "person", "children": "child"}
+_UPLOAD_SHEET_SUFFIX = re.compile(r"_(?:sheet|tab|data|page|table)\d*$", re.IGNORECASE)
+
+
+def _upload_alnum(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _upload_singular(word: str) -> str:
+    n = _upload_alnum(word)
+    if n in _UPLOAD_IRREGULAR:
+        return _UPLOAD_IRREGULAR[n]
+    if len(n) > 3 and n.endswith("ies"):
+        return n[:-3] + "y"
+    if len(n) > 1 and n.endswith("s") and not n.endswith("ss"):
+        return n[:-1]
+    return n
+
+
+def _upload_key_stem(col: str) -> str | None:
+    n = _upload_alnum(col)
+    if n in _UPLOAD_GENERIC_KEYS:
+        return None
+    if n in {"sku", "skus"}:
+        return "sku"
+    for suf in ("ids", "id", "keys", "key", "codes", "code", "skus", "sku", "num", "nbr", "no"):
+        if n.endswith(suf) and len(n) > len(suf):
+            return n[: -len(suf)]
+    return None
+
+
+def _is_key_like_column(col: str) -> bool:
+    n = _upload_alnum(col)
+    if n in _UPLOAD_GENERIC_KEYS or n in {"sku", "code"}:
+        return True
+    return _upload_key_stem(col) is not None
+
+
+def _upload_entity_stems(table_path: str) -> tuple[set[str], set[str]]:
+    """Return ``(primary_stems, tail_stems)`` for an uploaded bronze table."""
+    bare = table_path.split(".")[-1]
+    cleaned = _UPLOAD_SHEET_SUFFIX.sub("", bare)
+    primary = {_upload_alnum(cleaned), _upload_singular(cleaned)} - {""}
+    tokens = [t for t in re.split(r"[^A-Za-z0-9]+", cleaned) if t]
+    tail: set[str] = set()
+    if len(tokens) >= 2:
+        last = tokens[-1]
+        tail = {_upload_alnum(last), _upload_singular(last)} - {""}
+    return primary, tail
+
+
+def derive_upload_catalog(
+    space_id: str, *, warehouse: Path | None = None
+) -> dict[str, Any] | None:
+    """Build a draft upload catalog from column names, key uniqueness, and value overlap."""
+    from dms_core.pii import classify_column
+
+    from dms_executor.bronze import list_bronze_tables
+    from dms_executor.demo_warehouse import warehouse_path
+    from dms_executor.duckdb_scalar import scalar_int
+    from dms_executor.link_inclusion import COVERAGE_MIN, key_family, quote_ident, relation_sql
+
+    db = Path(warehouse or warehouse_path())
+    if not db.is_file():
+        return None
+    rows = list_bronze_tables(path=db, space_id=space_id)
+    upload_rows = [
+        r
+        for r in rows
+        if str(r.get("source_kind") or "file") in {"file", "file_group"}
+    ]
+    if not upload_rows:
+        return None
+    present = {str(r["table"]) for r in upload_rows}
+    chosen = [
+        r
+        for r in upload_rows
+        if not (r.get("group_table") and str(r["group_table"]) in present)
+    ]
+    if not chosen:
+        chosen = upload_rows
+
+    con = connect_serving(db)
+    try:
+        tables_meta: list[dict[str, Any]] = []
+        prof: dict[str, dict[str, Any]] = {}
+        primary_keys: dict[str, list[str]] = {}
+
+        for entry in chosen:
+            path = str(entry["table"])
+            schema, _, name = path.partition(".")
+            if not name:
+                schema, name = "bronze", path
+                path = f"bronze.{name}"
+            rel = relation_sql(path)
+            try:
+                total_rows = scalar_int(con.execute(f"SELECT COUNT(*) FROM {rel}").fetchone())
+                described = con.execute(f"DESCRIBE SELECT * FROM {rel}").fetchall()
+            except Exception:  # noqa: BLE001
+                continue
+
+            tables_meta.append(
+                {
+                    "schema": schema,
+                    "table": name,
+                    "path": path,
+                    "truncated": bool(entry.get("truncated")),
+                    "source_table": str(entry.get("source") or path),
+                }
+            )
+            col_stats: dict[str, dict[str, Any]] = {}
+            for col_row in described:
+                cname, ctype = str(col_row[0]), str(col_row[1])
+                if cname in PROVENANCE_COLUMNS or cname.startswith("_"):
+                    continue
+                fam = key_family(ctype)
+                if fam is None:
+                    continue
+                sample_vals = [
+                    str(v[0])[:40]
+                    for v in con.execute(
+                        f"SELECT DISTINCT {quote_ident(cname)} FROM {rel} "
+                        f"WHERE {quote_ident(cname)} IS NOT NULL LIMIT 5"
+                    ).fetchall()
+                ]
+                pii_kind = classify_column(cname, sample_vals, table=path)
+                if pii_kind and not _is_key_like_column(cname):
+                    continue
+                nd_row = con.execute(
+                    f"SELECT COUNT(*) - COUNT({quote_ident(cname)}), "
+                    f"COUNT(DISTINCT {quote_ident(cname)}) FROM {rel}"
+                ).fetchone()
+                nulls, distinct = (int(nd_row[0]), int(nd_row[1])) if nd_row else (0, 0)
+                col_stats[cname] = {
+                    "type": ctype,
+                    "family": fam,
+                    "nulls": int(nulls),
+                    "distinct": int(distinct),
+                }
+            prof[path] = {"rows": total_rows, "columns": col_stats}
+
+            primary_stems, tail_stems = _upload_entity_stems(path)
+            all_stems = primary_stems | tail_stems
+            unique_cols = [
+                cname
+                for cname, st in col_stats.items()
+                if total_rows > 0
+                and st["nulls"] == 0
+                and st["distinct"] == total_rows
+                and _is_key_like_column(cname)
+            ]
+            if unique_cols:
+                unique_cols.sort(
+                    key=lambda c: (
+                        0
+                        if (_upload_key_stem(c) in primary_stems)
+                        else (1 if (_upload_key_stem(c) in all_stems) else 2),
+                        0 if _upload_key_stem(c) is not None else 1,
+                    )
+                )
+                primary_keys[path] = [unique_cols[0]]
+            else:
+                key_candidates = [
+                    cname
+                    for cname, st in col_stats.items()
+                    if total_rows > 0 and st["nulls"] == 0 and _is_key_like_column(cname)
+                ][:4]
+                comp_found: list[str] = []
+                for i in range(len(key_candidates)):
+                    for j in range(i + 1, len(key_candidates)):
+                        c1, c2 = key_candidates[i], key_candidates[j]
+                        d_pair = scalar_int(
+                            con.execute(
+                                f"SELECT COUNT(DISTINCT ({quote_ident(c1)}, {quote_ident(c2)})) "
+                                f"FROM {rel}"
+                            ).fetchone()
+                        )
+                        if d_pair == total_rows:
+                            comp_found = [c1, c2]
+                            break
+                    if comp_found:
+                        break
+                primary_keys[path] = comp_found
+
+        if not tables_meta:
+            return None
+
+        # Unique tail-stem ownership so e.g. order_id resolves to sales_orders
+        # while order_lines resolves to line.
+        stem_owners: dict[str, list[str]] = {}
+        for path in prof:
+            p_stems, t_stems = _upload_entity_stems(path)
+            for s in p_stems | t_stems:
+                stem_owners.setdefault(s, []).append(path)
+
+        foreign_keys: list[dict[str, Any]] = []
+        proposed_links: list[dict[str, Any]] = []
+        for child, cinfo in sorted(prof.items()):
+            child_pk = primary_keys.get(child, [])
+            for ccol, cst in cinfo["columns"].items():
+                distinct_c = cst["distinct"]
+                if distinct_c < 1 or child_pk == [ccol]:
+                    continue
+                c_stem = _upload_key_stem(ccol)
+                candidates_for_col: list[tuple[tuple[int, float], dict[str, Any], bool]] = []
+                for parent, pinfo in sorted(prof.items()):
+                    if parent == child:
+                        continue
+                    parent_pk = primary_keys.get(parent, [])
+                    if len(parent_pk) != 1:
+                        continue
+                    pcol = parent_pk[0]
+                    pst = pinfo["columns"].get(pcol)
+                    if pst is None or pst["family"] != cst["family"]:
+                        continue
+                    if (
+                        _upload_alnum(ccol) in _UPLOAD_GENERIC_KEYS
+                        and _upload_alnum(pcol) in _UPLOAD_GENERIC_KEYS
+                    ):
+                        continue
+                    p_stems, t_stems = _upload_entity_stems(parent)
+                    same_name = ccol.lower() == pcol.lower() and _is_key_like_column(ccol)
+                    stem_hit = bool(
+                        c_stem
+                        and (
+                            c_stem in p_stems
+                            or (c_stem in t_stems and len(set(stem_owners.get(c_stem, ()))) == 1)
+                        )
+                    )
+                    if not same_name and not stem_hit and not _is_key_like_column(ccol):
+                        continue
+                    parent_rows = pinfo["rows"]
+                    if parent_rows <= 0:
+                        continue
+                    if not same_name and not stem_hit:
+                        if distinct_c < 2 or distinct_c > parent_rows:
+                            continue
+                        if cst["family"] == "int" and distinct_c < COVERAGE_MIN * parent_rows:
+                            continue
+
+                    rel_c = relation_sql(child)
+                    rel_p = relation_sql(parent)
+                    qc, qp = quote_ident(ccol), quote_ident(pcol)
+                    matched = scalar_int(
+                        con.execute(
+                            f"SELECT COUNT(*) FROM (SELECT DISTINCT {qc} AS v "
+                            f"FROM {rel_c} WHERE {qc} IS NOT NULL) c "
+                            f"WHERE c.v IN (SELECT {qp} FROM {rel_p} WHERE {qp} IS NOT NULL)"
+                        ).fetchone()
+                    )
+                    if matched <= 0:
+                        continue
+                    missing = scalar_int(
+                        con.execute(
+                            f"SELECT COUNT(*) FROM {rel_c} c WHERE c.{qc} IS NOT NULL "
+                            f"AND NOT EXISTS (SELECT 1 FROM {rel_p} p WHERE p.{qp} = c.{qc})"
+                        ).fetchone()
+                    )
+                    named = same_name or stem_hit
+                    if missing > 0 and not named:
+                        continue
+                    kind_label = (
+                        "name+unique+inclusion"
+                        if (named and missing == 0)
+                        else (
+                            "name+unique+overlap"
+                            if named
+                            else "uniqueness+inclusion"
+                        )
+                    )
+                    basis = f"{kind_label}({matched}/{distinct_c})"
+                    link_name = ident_safe(
+                        f"{child.split('.')[-1]}_{ccol}_to_{parent.split('.')[-1]}"[:48]
+                    )
+                    coverage = round(distinct_c / max(parent_rows, 1), 4)
+                    present_rows = cinfo["rows"] - cst["nulls"]
+                    fanout = round(present_rows / max(distinct_c, 1), 3)
+                    score = (1 if named else 0, coverage)
+                    candidates_for_col.append(
+                        (
+                            score,
+                            {
+                                "name": link_name,
+                                "from_table": child,
+                                "from_column": ccol,
+                                "to_table": parent,
+                                "to_column": pcol,
+                                "basis": basis,
+                                "coverage": coverage,
+                                "fanout": fanout,
+                                "orphan_rows": missing,
+                            },
+                            missing == 0,
+                        )
+                    )
+                if not candidates_for_col:
+                    continue
+                has_named = any(sc[0] == 1 for sc, _, _ in candidates_for_col)
+                filtered = [
+                    item
+                    for item in candidates_for_col
+                    if (not has_named or item[0][0] == 1)
+                ]
+                best_score = max(sc for sc, _, _ in filtered)
+                for sc, spec, intact in filtered:
+                    if sc != best_score:
+                        continue
+                    if intact:
+                        foreign_keys.append(
+                            {
+                                "name": spec["name"],
+                                "from_table": spec["from_table"],
+                                "from_column": spec["from_column"],
+                                "to_table": spec["to_table"],
+                                "to_column": spec["to_column"],
+                                "basis": spec["basis"],
+                            }
+                        )
+                    else:
+                        proposed_links.append(
+                            {
+                                "name": spec["name"],
+                                "from": spec["from_table"],
+                                "from_columns": [spec["from_column"]],
+                                "to": spec["to_table"],
+                                "to_columns": [spec["to_column"]],
+                                "cardinality": "many_to_one",
+                                "max_fanout": spec["fanout"],
+                                "status": "unverified",
+                                "coverage": spec["coverage"],
+                                "fanout": spec["fanout"],
+                                "basis": spec["basis"],
+                                "violations": [
+                                    {
+                                        "check": "fk_intact",
+                                        "subject": spec["name"],
+                                        "detail": (
+                                            f"{spec['orphan_rows']} child rows miss parent key"
+                                        ),
+                                    }
+                                ],
+                            }
+                        )
+    finally:
+        con.close()
+
+    out: dict[str, Any] = {
+        "source": f"upload://{space_id}",
+        "tables": tables_meta,
+        "primary_keys": primary_keys,
+        "foreign_keys": foreign_keys,
+        "unlanded_links": [],
+    }
+    if proposed_links:
+        out["proposed_links"] = proposed_links
+    return out
+
+
 # --------------------------------------------------------------------------
 # show
 # --------------------------------------------------------------------------
@@ -456,26 +829,29 @@ def ontology_view(version: OntologyVersion, snap: OntologySnapshot) -> dict[str,
         if status == "verified_with_orphans":
             shown["orphan_rows"] = spec.get("orphan_rows")
             shown["exclude_line"] = spec.get("exclude_line")
+        if spec.get("basis"):
+            shown["basis"] = spec["basis"]
         links.append(shown)
     for spec in body.get("proposed_links") or []:
         if not isinstance(spec, dict):
             continue
-        links.append(
-            {
-                "name": spec.get("name") or "",
-                "from": spec.get("from") or "",
-                "from_columns": list(spec.get("from_columns") or []),
-                "to": spec.get("to") or "",
-                "to_columns": list(spec.get("to_columns") or []),
-                "cardinality": spec.get("cardinality"),
-                "max_fanout": spec.get("max_fanout"),
-                "status": "unverified",
-                "coverage": spec.get("coverage"),
-                "fanout": spec.get("fanout"),
-                "item_id": spec.get("item_id"),
-                "violations": list(spec.get("violations") or []),
-            }
-        )
+        prop = {
+            "name": spec.get("name") or "",
+            "from": spec.get("from") or "",
+            "from_columns": list(spec.get("from_columns") or []),
+            "to": spec.get("to") or "",
+            "to_columns": list(spec.get("to_columns") or []),
+            "cardinality": spec.get("cardinality"),
+            "max_fanout": spec.get("max_fanout"),
+            "status": "unverified",
+            "coverage": spec.get("coverage"),
+            "fanout": spec.get("fanout"),
+            "item_id": spec.get("item_id"),
+            "violations": list(spec.get("violations") or []),
+        }
+        if spec.get("basis"):
+            prop["basis"] = spec["basis"]
+        links.append(prop)
     for fk in body.get("unlanded_links") or []:
         links.append(
             {
@@ -819,6 +1195,9 @@ def _may_have(src: Any, name: str, columns_of: Mapping[str, set[str]]) -> bool |
         return None if cols is None else name in cols
     if isinstance(src, Scope):
         select = src.expression
+        if isinstance(select, exp.Union):
+            unioned = _same_shape_union_tables(select, columns_of)
+            return None if unioned is None else (name in unioned[1])
         if not isinstance(select, exp.Select):
             return None
         names = {str(p.alias_or_name).lower() for p in select.expressions}
@@ -866,6 +1245,10 @@ def _real(
         if name not in columns_of.get(label, set()):
             raise _Refuse("column_unresolved")
         return label, name
+    if isinstance(src, Scope) and isinstance(src.expression, exp.Union):
+        unioned = _same_shape_union_tables(src.expression, columns_of)
+        if unioned is not None and name in unioned[1]:
+            return unioned[0], name
     if isinstance(src, Scope) and isinstance(src.expression, exp.Select):
         for proj in src.expression.expressions:
             if isinstance(proj, exp.Star):
@@ -939,7 +1322,7 @@ def _from_items(select: exp.Select) -> list[exp.Expression] | None:
     also lists every CTE visible to it, used or not.
     """
     items: list[exp.Expression] = []
-    frm = select.args.get("from")
+    frm = select.args.get("from") or select.args.get("from_")
     if isinstance(frm, exp.From):
         if frm.this is not None:
             items.append(frm.this)
@@ -978,7 +1361,7 @@ def _one_row_constant(item: exp.Expression) -> bool:
         node = inner
     if not isinstance(node, exp.Select):
         return False
-    if node.args.get("from") or node.args.get("joins"):
+    if node.args.get("from") or node.args.get("from_") or node.args.get("joins"):
         return False
     if node.find(*_SET_OPS) or node.find(exp.Values) or node.find(exp.Unnest):
         return False
@@ -1184,6 +1567,159 @@ def _rowset_reconfirm(root: exp.Expression) -> bool:
     return bases is not None and len(bases) == 1
 
 
+def _same_shape_union_tables(
+    node: exp.Expression, columns_of: Mapping[str, set[str]]
+) -> tuple[str, set[str]] | None:
+    """Return ``(representative_base, output_columns)`` for a same-shape ``UNION ALL``.
+
+    Every branch must be a plain single-table ``SELECT`` over a distinct base
+    table, all base tables must share identical non-provenance columns in
+    ``columns_of``, and every branch must project either ``*`` or the same
+    column list from its base table. Literal-only branches (``SELECT 0``) and
+    duplicate reads of the same table (``t UNION ALL t``) return ``None``.
+    """
+    if not isinstance(node, exp.Union):
+        return None
+    leaves: list[exp.Select] = []
+
+    def _collect(cur: exp.Expression) -> bool:
+        while isinstance(cur, (exp.Paren, exp.Subquery)):
+            cur = cur.this
+        if isinstance(cur, exp.Union):
+            if cur.args.get("distinct"):
+                return False
+            return _collect(cur.this) and _collect(cur.expression)
+        if isinstance(cur, exp.Select):
+            leaves.append(cur)
+            return True
+        return False
+
+    if not _collect(node) or len(leaves) < 2:
+        return None
+
+    prov = {c.lower() for c in PROVENANCE_COLUMNS}
+    bases: list[str] = []
+    base_data_shape: set[str] | None = None
+    proj_shape: tuple[str, ...] | None = None
+    outputs: set[str] | None = None
+
+    for sel in leaves:
+        used = {k for k, v in sel.args.items() if v}
+        if used - {"expressions", "from", "where"}:
+            return None
+        if sel.find(*_SET_OPS) or sel.find(exp.Window) or sel.find(exp.AggFunc):
+            return None
+        if any(q is not sel for q in sel.find_all(exp.Select)):
+            return None
+        items = _from_items(sel)
+        if items is None or len(items) != 1:
+            return None
+        tbl = items[0]
+        if not isinstance(tbl, exp.Table) or not isinstance(tbl.this, exp.Identifier):
+            return None
+        if {k for k, v in tbl.args.items() if v} - _TABLE_ARGS:
+            return None
+        label = _source_label(tbl)
+        if label is None or label not in columns_of:
+            return None
+        raw_cols = columns_of[label]
+        data_cols = raw_cols - prov
+        if not data_cols:
+            return None
+        if base_data_shape is None:
+            base_data_shape = data_cols
+        elif data_cols != base_data_shape:
+            return None
+        bases.append(label)
+
+        alias = str(tbl.alias_or_name).lower()
+        stars = [p for p in sel.expressions if isinstance(p, exp.Star)]
+        if stars:
+            star_args = any(v for v in stars[0].args.values())
+            if len(stars) != 1 or len(sel.expressions) != 1 or star_args:
+                return None
+            cur_proj: tuple[str, ...] = ("*",)
+            cur_out = set(data_cols)
+        else:
+            names: list[str] = []
+            for p in sel.expressions:
+                inner = p.this if isinstance(p, exp.Alias) else p
+                if not isinstance(inner, exp.Column):
+                    return None
+                qual = str(inner.table or "").lower()
+                if qual and qual != alias:
+                    return None
+                cname = inner.name.lower()
+                if cname not in raw_cols:
+                    return None
+                names.append(str(p.alias_or_name).lower())
+            if not names or len(set(names)) != len(names):
+                return None
+            cur_proj = tuple(names)
+            cur_out = set(names)
+        if proj_shape is None:
+            proj_shape = cur_proj
+            outputs = cur_out
+        elif cur_proj != proj_shape:
+            return None
+
+    if len(set(bases)) != len(bases) or outputs is None:
+        return None
+    return bases[0], outputs
+
+
+def _same_shape_union_query(
+    root: exp.Expression, columns_of: Mapping[str, set[str]]
+) -> bool:
+    """True when ``root`` is a single query over a same-shape ``UNION ALL``."""
+    if _recursive_self(root) or _times_outer_count(root):
+        return False
+    if isinstance(root, exp.Union):
+        return _same_shape_union_tables(root, columns_of) is not None
+    if not isinstance(root, exp.Select):
+        return False
+    bodies = _cte_bodies(root)
+    union_ctes: set[str] = set()
+    for cname, body in bodies.items():
+        if _same_shape_union_tables(body, columns_of) is not None:
+            union_ctes.add(cname)
+        elif body.find(*_SET_OPS):
+            return False
+
+    sources = _row_sources(root, bodies)
+    if sources is None or len(sources) != 1:
+        return False
+    src = sources[0]
+    if isinstance(src, exp.Table) and isinstance(src.this, exp.Identifier):
+        if src.db or src.catalog or src.name.lower() not in union_ctes:
+            return False
+    elif isinstance(src, exp.Subquery) and isinstance(src.this, exp.Union):
+        if _same_shape_union_tables(src.this, columns_of) is None:
+            return False
+    else:
+        return False
+
+    # Ensure no nested subquery introduces a join or an unverified set op.
+    for sub in root.find_all(exp.Select):
+        if sub is root:
+            continue
+        if any(isinstance(anc, exp.Union) for anc in _ancestors(sub)):
+            continue
+        sub_sources = _row_sources(sub, bodies)
+        if sub_sources is None or len(sub_sources) > 1:
+            return False
+        if sub_sources:
+            s0 = sub_sources[0]
+            if not (
+                isinstance(s0, exp.Table)
+                and not s0.db
+                and not s0.catalog
+                and s0.name.lower() in union_ctes
+            ):
+                return False
+    return True
+
+
 #: Nodes a per-row extra or a grouped aggregate may hold. No set-returning,
 #: window, subquery or unknown function: each can change how many rows exist.
 _ROW_NODES = (
@@ -1231,15 +1767,120 @@ def _only(node: exp.Expression, allowed: tuple[type, ...]) -> bool:
     return all(isinstance(n, allowed) for n in node.walk())
 
 
-def _derived_shape(src: Scope, columns_of: Mapping[str, set[str]]) -> _Derived:
-    """The ``_Derived`` this FROM item is, or ``_Refuse``. One base table, nothing else.
+def _inline_left_join_ctes(root_expr: exp.Expression) -> exp.Select | None:
+    """Inline non-recursive CTEs referenced at most once in a ``LEFT JOIN`` query."""
+    if not isinstance(root_expr, exp.Select) or _recursive_self(root_expr):
+        return None
+    with_clause = root_expr.args.get("with") or root_expr.args.get("with_")
+    if not isinstance(with_clause, exp.With) or with_clause.args.get("recursive"):
+        return None
+    copied = root_expr.copy()
+    w = copied.args.get("with") or copied.args.get("with_")
+    if not isinstance(w, exp.With):
+        return None
+    cte_defs: dict[str, exp.Expression] = {}
+    for cte in w.expressions:
+        if not isinstance(cte, exp.CTE) or not cte.alias_or_name:
+            return None
+        cname = str(cte.alias_or_name).lower()
+        if cname in cte_defs or not isinstance(cte.this, exp.Expression):
+            return None
+        cte_defs[cname] = cte.this.copy()
+    if copied.args.get("with") is not None:
+        copied.set("with", None)
+    if copied.args.get("with_") is not None:
+        copied.set("with_", None)
+    # Refuse if a CTE is referenced more than once (e.g. CTE self-join).
+    counts: dict[str, int] = {}
+    for tbl in copied.find_all(exp.Table):
+        if not tbl.db and not tbl.catalog and str(tbl.name).lower() in cte_defs:
+            counts[str(tbl.name).lower()] = counts.get(str(tbl.name).lower(), 0) + 1
+    if any(n > 1 for n in counts.values()):
+        return None
 
-    A filter, a join, DISTINCT, LIMIT, a sample, a window or a second source
-    inside refuses: each changes the rows the outer join counts on.
+    def _sub_cte(node: exp.Expression) -> exp.Expression:
+        if isinstance(node, exp.Table) and not node.db and not node.catalog:
+            low = str(node.name).lower()
+            if low in cte_defs:
+                alias = node.alias or node.name
+                return exp.Subquery(
+                    this=cte_defs[low].copy(),
+                    alias=exp.TableAlias(this=exp.to_identifier(alias)),
+                )
+        return node
+
+    out = copied.transform(_sub_cte)
+    return out if isinstance(out, exp.Select) else None
+
+
+def _derived_shape(
+    src: Scope,
+    columns_of: Mapping[str, set[str]],
+    *,
+    allow_filtered_grouped: bool = False,
+    onto: Ontology | None = None,
+    violations: Sequence[Violation] = (),
+) -> _Derived:
+    """The ``_Derived`` this FROM item is, or ``_Refuse``.
+
+    On an inner join, only one base table with no filter or inner join is
+    allowed. On a ``LEFT JOIN`` (``allow_filtered_grouped=True``), a ``GROUP BY``
+    subquery may filter rows (and join verified tables inside) because ``GROUP BY``
+    still guarantees at most one row per grouping key while the outer ``LEFT JOIN``
+    preserves every left-hand row.
     """
     select = src.expression
-    if not isinstance(select, exp.Select) or len(src.sources) != 1:
+    if isinstance(select, exp.Union):
+        unioned = _same_shape_union_tables(select, columns_of)
+        if unioned is None:
+            raise _Refuse("set_operation")
+        return _Derived("whole", unioned[0], unioned[1], {})
+    if not isinstance(select, exp.Select):
         raise _Refuse("derived_table_over_join")
+    if len(src.sources) != 1:
+        if not allow_filtered_grouped or onto is None:
+            raise _Refuse("derived_table_over_join")
+        used_multi = {k for k, v in select.args.items() if v}
+        if not (used_multi <= {"expressions", "from", "joins", "where", "group"}) or (
+            "group" not in used_multi
+        ):
+            raise _Refuse("derived_table_over_join")
+        if unverified_join_reason(
+            select.sql(dialect=_DIALECT), onto, violations, columns_of=columns_of
+        ) is not None:
+            raise _Refuse("derived_table_over_join")
+        group = select.args["group"]
+        if {k for k, v in group.args.items() if v} != {"expressions"}:
+            raise _Refuse("derived_table_over_join")
+        if not all(isinstance(g, exp.Column) for g in group.expressions):
+            raise _Refuse("derived_table_over_join")
+        first_src = next(iter(src.sources.values()))
+        first_base = _source_label(first_src) if isinstance(first_src, exp.Table) else None
+        if not first_base:
+            raise _Refuse("derived_table_over_join")
+        g_cols = {g.name.lower() for g in group.expressions}
+        outputs_m: set[str] = set()
+        keys_m: dict[str, str] = {}
+        for p in select.expressions:
+            out_n = str(p.alias_or_name).lower()
+            inner_p = _unwrap(p)
+            if out_n in outputs_m or isinstance(inner_p, exp.Star):
+                raise _Refuse("derived_table_over_join")
+            outputs_m.add(out_n)
+            if isinstance(inner_p, exp.Column) and inner_p.name.lower() in g_cols:
+                keys_m[out_n] = inner_p.name.lower()
+                continue
+            if not _only(
+                inner_p, (*_ROW_NODES, exp.AggFunc, exp.Distinct, exp.Star, exp.IgnoreNulls)
+            ):
+                raise _Refuse("derived_table_over_join")
+            for c in inner_p.find_all(exp.Column):
+                if not any(isinstance(a, exp.AggFunc) for a in _ancestors(c)):
+                    raise _Refuse("derived_table_over_join")
+        if set(keys_m.values()) != g_cols:
+            raise _Refuse("derived_table_over_join")
+        return _Derived("grouped", first_base, outputs_m, keys_m)
+
     table = next(iter(src.sources.values()))
     if not isinstance(table, exp.Table) or not isinstance(table.this, exp.Identifier):
         raise _Refuse("derived_table_over_join")
@@ -1277,8 +1918,19 @@ def _derived_shape(src: Scope, columns_of: Mapping[str, set[str]]) -> _Derived:
                 own_column(c)
             outputs.add(name)
         return _Derived("whole", base, outputs, {})
-    if used != {"expressions", "from", "group"}:
+    allowed_grouped = (
+        {"expressions", "from", "group", "where"}
+        if allow_filtered_grouped
+        else {"expressions", "from", "group"}
+    )
+    if not (used <= allowed_grouped) or "group" not in used:
         raise _Refuse("derived_table_over_join")
+    if "where" in used:
+        w_expr = select.args["where"]
+        if _top_queries(w_expr) or w_expr.find(*_SET_OPS) or w_expr.find(exp.Window):
+            raise _Refuse("derived_table_over_join")
+        for c in w_expr.find_all(exp.Column):
+            own_column(c)
     group = select.args["group"]
     if {k for k, v in group.args.items() if v} != {"expressions"}:
         raise _Refuse("derived_table_over_join")  # ROLLUP, CUBE, GROUPING SETS, ALL
@@ -1355,6 +2007,9 @@ class _JoinRule:
         columns_of: Mapping[str, set[str]],
         scopes: Sequence[Scope],
     ) -> None:
+        self.onto = onto
+        self.violations = violations
+        self.failed_subjects = {v.subject.lower() for v in violations}
         self.usable = usable_links(onto, violations)
         self.keys = {
             name.lower(): {k.lower() for k in obj.key} for name, obj in onto.objects.items()
@@ -1374,6 +2029,8 @@ class _JoinRule:
 
     def link_for(self, cols: set[tuple[str, str, str, str]]) -> Any:
         """The verified link every (relA, colA, relB, colB) pair together spells."""
+        from dms_executor.ontology import LinkType
+
         rels = {c[0] for c in cols} | {c[2] for c in cols}
         names = " x ".join(sorted(rels))
         if len(rels) != 2:
@@ -1381,6 +2038,32 @@ class _JoinRule:
         wanted = {frozenset({(a, b), (c, d)}) for (a, b, c, d) in cols}
         candidates = self.by_pair.get(frozenset(rels), [])
         if not candidates:
+            if len(cols) == 1:
+                ra, ca, rb, cb = next(iter(cols))
+                same_non_gen = (
+                    ca == cb
+                    and _upload_alnum(ca) not in _UPLOAD_GENERIC_KEYS
+                    and _is_key_like_column(ca)
+                )
+                same_stem = (
+                    _upload_key_stem(ca) is not None
+                    and _upload_key_stem(ca) == _upload_key_stem(cb)
+                )
+                if (
+                    (same_non_gen or same_stem)
+                    and ra in self.keys
+                    and rb in self.keys
+                    and ra not in self.failed_subjects
+                    and rb not in self.failed_subjects
+                ):
+                    if self.keys.get(rb) == {cb} and self.keys.get(ra) != {ca}:
+                        return LinkType(
+                            "candidate_key", ra, (ca,), rb, (cb,), "many_to_one", 1, False
+                        )
+                    if self.keys.get(ra) == {ca} and self.keys.get(rb) != {cb}:
+                        return LinkType(
+                            "candidate_key", rb, (cb,), ra, (ca,), "many_to_one", 1, False
+                        )
             raise _Refuse(f"{names} has no declared link")
         for name, link in candidates:
             declared = {
@@ -1461,6 +2144,7 @@ class _JoinRule:
             or sub.args.get("having")
             or sub.args.get("qualify")
             or sub.args.get("with")
+            or sub.args.get("with_")
             or _top_queries(sub.args.get("where") or exp.Null())
             or any(_top_queries(p) for p in sub.expressions)
             or sub.find(exp.Window)
@@ -1551,46 +2235,120 @@ class _JoinRule:
         # UNION ALL SELECT 0 changes the rows and can be wrong. Show the SQL.
         if len(tables) <= 1 and _rowset_reconfirm(root_expr):
             raise _Refuse("rowset_reconfirm")
-        if not isinstance(root_expr, exp.Select) or root_expr.find(*_SET_OPS):
+        if _same_shape_union_query(root_expr, self.columns_of):
+            return
+        if not isinstance(root_expr, exp.Select):
             raise _Refuse("set_operation")
+        if root_expr.find(exp.Except, exp.Intersect):
+            raise _Refuse("set_operation")
+        for unode in root_expr.find_all(exp.Union):
+            if _same_shape_union_tables(unode, self.columns_of) is None:
+                raise _Refuse("set_operation")
         if root_expr.find(exp.With):
-            raise _Refuse("cte_over_join")
+            has_left = any(
+                isinstance(j, exp.Join) and str(j.args.get("side") or "").upper() == "LEFT"
+                for j in (root_expr.args.get("joins") or [])
+            )
+            inlined = _inline_left_join_ctes(root_expr) if has_left else None
+            if inlined is None:
+                raise _Refuse("cte_over_join")
+            re_scopes = traverse_scope(inlined)
+            _JoinRule(self.onto, self.violations, self.columns_of, re_scopes).check(inlined)
+            return
         root = self.scope_of.get(id(root_expr))
         if root is None:
             raise _Refuse("scope")
         own = _sources(root)
         self.root_id = rid = id(root)
+        left_joined_init = {
+            str(j.this.alias_or_name).lower()
+            for j in (root_expr.args.get("joins") or [])
+            if isinstance(j, exp.Join)
+            and j.this is not None
+            and str(j.args.get("side") or "").upper() == "LEFT"
+        }
         for alias, src in own.items():
             if not isinstance(src, exp.Table):
                 if not isinstance(src, Scope):
                     raise _Refuse("derived_table_over_join")
-                self.derived[alias] = _derived_shape(src, self.columns_of)
+                self.derived[alias] = _derived_shape(
+                    src,
+                    self.columns_of,
+                    allow_filtered_grouped=(alias in left_joined_init),
+                    onto=self.onto,
+                    violations=self.violations,
+                )
         order = {a: i for i, a in enumerate(own)}
+        ordered_aliases = list(own)
+        projected_nodes = {
+            self.node(col, root)
+            for proj in root_expr.expressions
+            for col in proj.find_all(exp.Column)
+            if _local(col, root)
+        }
 
         left_joined: set[str] = set()
         conj: list[exp.Expression] = []
         for join in root_expr.args.get("joins") or []:
             side = str(join.args.get("side") or "").upper()
             kind = str(join.args.get("kind") or "").upper()
-            if join.args.get("using") or join.args.get("method"):
+            if join.args.get("method"):
                 raise _Refuse("join_kind")
             if side not in ("", "LEFT") or kind not in ("", "INNER", "OUTER"):
                 raise _Refuse("join_kind")
             if kind == "OUTER" and side != "LEFT":
                 raise _Refuse("join_kind")
+            j_alias = str(join.this.alias_or_name).lower()
             if side == "LEFT":
-                left_joined.add(str(join.this.alias_or_name).lower())
+                left_joined.add(j_alias)
             on = _conjuncts(join.args.get("on"))
+            for uexpr in join.args.get("using") or []:
+                uname = str(uexpr.name if hasattr(uexpr, "name") else uexpr).strip('"')
+                j_pos = order.get(j_alias, len(ordered_aliases))
+                prev_match = None
+                for prev_a in ordered_aliases[:j_pos]:
+                    if _may_have(own[prev_a], uname.lower(), self.columns_of) is True:
+                        prev_match = prev_a
+                        break
+                if not prev_match:
+                    raise _Refuse("join_kind")
+                on.append(
+                    exp.EQ(
+                        this=exp.Column(
+                            this=exp.to_identifier(uname),
+                            table=exp.to_identifier(prev_match),
+                        ),
+                        expression=exp.Column(
+                            this=exp.to_identifier(uname),
+                            table=exp.to_identifier(j_alias),
+                        ),
+                    )
+                )
             if side == "LEFT":
-                # A filter in a LEFT JOIN's ON keeps every left row and only
-                # blanks the right side: it filters nothing (round 3).
+                kept_on: list[exp.Expression] = []
                 for c in on:
-                    if not (
+                    if (
                         isinstance(c, exp.EQ)
                         and isinstance(c.this, exp.Column)
                         and isinstance(c.expression, exp.Column)
+                        and len({self.node(x, root) for x in (c.this, c.expression)}) == 2
                     ):
-                        raise _Refuse("left_join_filter")
+                        kept_on.append(c)
+                        continue
+                    c_nodes = {
+                        self.node(x, root) for x in c.find_all(exp.Column) if _local(x, root)
+                    }
+                    # Allow a single-table ON filter on the right side of a LEFT JOIN
+                    # when SELECT actually reads or aggregates that joined source;
+                    # refuse a dead ON filter under a SELECT COUNT(*) that ignores it.
+                    if (
+                        not _top_queries(c)
+                        and c_nodes == {(rid, j_alias)}
+                        and (rid, j_alias) in projected_nodes
+                    ):
+                        continue
+                    raise _Refuse("left_join_filter")
+                on = kept_on
             conj.extend(on)
         where = root_expr.args.get("where")
         where_conj = _conjuncts(where.this if where is not None else None)
@@ -1662,7 +2420,13 @@ class _JoinRule:
             parent_of_child.setdefault(parent, set()).add(child)
             undirected.append(pair)
             if parent[1] not in left_joined and child[1] in left_joined:
-                raise _Refuse("join_kind")  # LEFT JOIN onto a child adds unmatched rows
+                child_shape = self.shape(child)
+                grouped_reconcile = (
+                    root_expr.args.get("group") is not None
+                    and order.get(parent[1], 0) < order.get(child[1], 0)
+                ) or (child_shape is not None and child_shape.kind == "grouped")
+                if not grouped_reconcile:
+                    raise _Refuse("join_kind")  # ungrouped LEFT JOIN onto child mixes grains
             if child[1] in left_joined and order.get(parent[1], 0) > order.get(child[1], 0):
                 raise _Refuse("join_kind")
         mine = {(rid, a) for a in own}
@@ -1722,7 +2486,24 @@ class _JoinRule:
                 )
             if isinstance(parent, exp.Window):
                 return cur is not parent.this
-            if isinstance(parent, (exp.Alias, exp.Paren, exp.Tuple)):
+            if isinstance(
+                parent,
+                (
+                    exp.Alias,
+                    exp.Paren,
+                    exp.Tuple,
+                    exp.Coalesce,
+                    exp.Nullif,
+                    exp.Binary,
+                    exp.Neg,
+                    exp.Cast,
+                    exp.TryCast,
+                    exp.Case,
+                    exp.If,
+                    exp.Round,
+                    exp.Abs,
+                ),
+            ):
                 cur, parent = parent, parent.parent
                 continue
             return False

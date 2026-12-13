@@ -444,11 +444,27 @@ def service_bearer_id(authorization: str | None) -> str | None:
     return dms_executor.match_service_bearer(presented)
 
 
+def effective_space_source_counts(records: list[Any]) -> dict[str, int]:
+    """Combine control-plane source_count with landed bronze sources per Space."""
+    if not records:
+        return {}
+    bronze_counts = dms_executor.bronze_source_counts_by_space()
+    out: dict[str, int] = {}
+    for rec in records:
+        sid = str(rec.id)
+        base = int(rec.source_count or 0)
+        canon = dms_executor.canonical_space_id(sid)
+        file_n, sql_n = bronze_counts.get(canon, (0, 0))
+        out[sid] = base + file_n + (sql_n if base == 0 else 0)
+    return out
+
+
 def _space_payload(record: Any) -> dict[str, Any]:
+    counts = effective_space_source_counts([record])
     return {
         "id": record.id,
         "name": record.name,
-        "source_count": record.source_count,
+        "source_count": counts.get(str(record.id), record.source_count),
         "member_count": record.member_count,
     }
 
@@ -1060,9 +1076,23 @@ def _rederive(
         )
     else:
         for identity, catalog in dms_executor.stored_catalogs_by_source(canon):
+            if identity.kind == "upload":
+                continue
             results.append(
                 dms_executor.derive_and_store(
                     catalog, space_id=canon, identity=identity, warehouse=warehouse
+                )
+            )
+        upload_catalog = dms_executor.derive_upload_catalog(canon, warehouse=warehouse)
+        if upload_catalog is not None:
+            results.append(
+                dms_executor.derive_and_store(
+                    upload_catalog,
+                    space_id=canon,
+                    identity=dms_executor.source_identity(
+                        "upload", "local", canon, upload_catalog
+                    ),
+                    warehouse=warehouse,
                 )
             )
         if not results:

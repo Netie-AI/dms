@@ -370,7 +370,7 @@ def ov_chat(
     body: dict[str, Any] = {
         "role": ROLE,
         "messages": messages,
-        "max_tokens": 1500,
+        "max_tokens": 4096,
     }
     if tools:
         body["tools"] = tools
@@ -495,6 +495,61 @@ def _fall_through(started: float, miss: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------- schema
+_INTERNAL_BRONZE_COLS = frozenset({"_src", "_ingest_id"})
+_PROVENANCE_COLS = frozenset({"_src", "_ingest_id", "_source_file", "_lineage"})
+_SHEET_TAIL_RE = re.compile(r"_(?:sheet|tab|data|page|table)\d*$", re.IGNORECASE)
+#: Cheap skip for the sqlglot join/union walks. Not an intent rule: when the
+#: keywords are present the AST still decides. A COUNT over one table must not
+#: pay two parses on the 10-ask shim p50 path.
+_JOIN_OR_UNION_RE = re.compile(r"\b(?:join|union)\b", re.IGNORECASE)
+_LEFT_JOIN_RE = re.compile(r"\bleft\s+join\b", re.IGNORECASE)
+
+
+def _grouped_info_from_con(
+    db: Any, space_id: str | None
+) -> tuple[set[str], dict[str, list[str]], dict[str, str]]:
+    """Read grouped upload metadata from ``db.con`` without opening a second lease."""
+    if db.dialect == "sqlite":
+        return set(), {}, {}
+    try:
+        cols = {
+            str(r[0])
+            for r in db.con.execute(
+                "SELECT column_name FROM information_schema.columns "
+                "WHERE table_schema = 'bronze' AND table_name = '_ingest_registry'"
+            ).fetchall()
+        }
+        if "group_table" not in cols:
+            return set(), {}, {}
+        if space_id:
+            from dms_executor.demo_grants import canonical_space_id
+
+            canon = canonical_space_id(space_id)
+            rows = db.con.execute(
+                "SELECT table_name, filename, group_table FROM bronze._ingest_registry "
+                "WHERE space_id = ? AND group_table IS NOT NULL "
+                "ORDER BY filename, table_name",
+                [canon],
+            ).fetchall()
+        else:
+            rows = db.con.execute(
+                "SELECT table_name, filename, group_table FROM bronze._ingest_registry "
+                "WHERE group_table IS NOT NULL ORDER BY filename, table_name"
+            ).fetchall()
+    except Exception:  # noqa: BLE001
+        return set(), {}, {}
+    members: set[str] = set()
+    files_by_group: dict[str, list[str]] = {}
+    member_to_group: dict[str, str] = {}
+    for tname, fname, gname in rows:
+        m_low = f"bronze.{str(tname).lower()}"
+        g_low = f"bronze.{str(gname).lower()}"
+        members.add(m_low)
+        member_to_group[m_low] = g_low
+        files_by_group.setdefault(g_low, []).append(str(fname or tname))
+    return members, files_by_group, member_to_group
+
+
 def _build_map(
     path: Path,
     grantable: set[str],
@@ -512,8 +567,14 @@ def _build_map(
     token_columns: dict[str, set[str]] = {}
     masker.token_columns = token_columns  # type: ignore[attr-defined]
     try:
-        names = [table for table in db.tables() if _is_granted(table, grantable)]
-        ungranted = [table for table in db.tables() if not _is_granted(table, grantable)]
+        all_tables = [
+            table
+            for table in db.tables()
+            if not table.split(".")[-1].startswith("_")
+        ]
+        names = [table for table in all_tables if _is_granted(table, grantable)]
+        ungranted = [table for table in all_tables if not _is_granted(table, grantable)]
+        raw_members, group_files, member_to_group = _grouped_info_from_con(db, space_id)
         tables: dict[str, dict[str, Any]] = {}
         for table in names:
             cols = db.columns(table)
@@ -523,19 +584,42 @@ def _build_map(
                 "columns": [{"name": name, "type": typ, "pk": pk} for name, typ, pk in cols],
                 "fks": [{"column": c, "ref": r, "ref_column": rc} for c, r, rc in fks],
             }
-        _attach_inferred_fks(tables)
+        active_members = {
+            m for m in raw_members if m in tables and member_to_group.get(m, "") in tables
+        }
+        plausible_links = _build_draft_links(
+            db,
+            tables,
+            space_id=space_id,
+            active_members=active_members,
+            member_to_group=member_to_group,
+        )
         blocks: list[str] = []
-        for info in tables.values():
+        for tkey, info in tables.items():
+            if tkey in active_members:
+                continue
             table = str(info["name"])
             lines = [table]
+            g_files = group_files.get(tkey)
+            if g_files:
+                preview = (
+                    f"{g_files[0]} .. {g_files[-1]} ({len(g_files)} files)"
+                    if len(g_files) > 2
+                    else ", ".join(g_files)
+                )
+                lines.append(f"  grouped_files: {preview}")
+            is_bronze = table.lower().startswith("bronze.")
             for col in info["columns"]:
+                cname = str(col["name"])
+                if is_bronze and cname in _INTERNAL_BRONZE_COLS:
+                    continue
                 mark = " primary key" if col.get("pk") else ""
                 values = [
-                    _mask_cell(masker, table, str(col["name"]), raw)
-                    for raw in db.samples(table, str(col["name"]))
+                    _mask_cell(masker, table, cname, raw)
+                    for raw in db.samples(table, cname)
                 ]
                 shown = ", ".join(_cell(value) for value in values) or "-"
-                lines.append(f"  {col['name']} {col['type']}{mark} samples: {shown}")
+                lines.append(f"  {cname} {col['type']}{mark} samples: {shown}")
             for fk in info["fks"]:
                 lines.append(f"  fk {fk['column']} -> {fk['ref']}({fk['ref_column']})")
             blocks.append("\n".join(lines))
@@ -560,6 +644,8 @@ def _build_map(
         "path": path,
         "dialect": db.dialect,
         "token_columns": token_columns,
+        "plausible_links": plausible_links,
+        "active_members": active_members,
     }
 
 
@@ -654,6 +740,10 @@ class _Loop:
         self.sql_failures = 0
         self.seen_calls: set[str] = set()
         self.seen_sql: set[str] = set()
+        self.join_basis: list[str] = []
+        self.join_choices: list[dict[str, str]] = []
+        self._pending_basis: list[str] = []
+        self._pending_choices: list[dict[str, str]] = []
 
 
 def _tool_loop(state: _Loop, chat: Chat) -> float:
@@ -700,7 +790,14 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     name = call["name"]
     args = call["args"]
     if name == "list_tables":
-        names = [info["name"] for info in state.mapped["tables"].values()]
+        active_members = state.mapped.get("active_members") or set()
+        names = [
+            info["name"]
+            for key, info in state.mapped["tables"].items()
+            if key not in active_members
+        ]
+        if not names:
+            names = [info["name"] for info in state.mapped["tables"].values()]
         return json.dumps(sorted(names)), False, False
     if name == "describe_table":
         return _describe(state, str(args.get("table") or ""))
@@ -735,6 +832,7 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
+    statement, lj_bases = _normalize_left_join_sql(statement, state.mapped)
     why, cited = _check(state, statement)
     if not why:
         from dms_executor.plain_guards import vet
@@ -748,12 +846,27 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
             recheck=lambda sql: _check(state, sql)[0],
         )
         statement, why, state.reads = vetted.sql, vetted.refusal, vetted.reads
+        for b in lj_bases:
+            if b not in state._pending_basis:
+                state._pending_basis.append(b)
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
-        _note_ungranted(state, table)
-        state.stopped_ungranted = True
-        return json.dumps({"error": "ungranted", "table": table}), True, True
+        actual_ungranted = _known_ungranted(state, table)
+        if actual_ungranted or not state.mapped["tables"]:
+            target_tbl = actual_ungranted or table
+            _note_ungranted(state, target_tbl)
+            state.stopped_ungranted = True
+            return json.dumps({"error": "ungranted", "table": target_tbl}), True, True
+        active_members = state.mapped.get("active_members") or set()
+        visible = sorted(
+            info["name"]
+            for key, info in state.mapped["tables"].items()
+            if key not in active_members
+        ) or sorted(info["name"] for info in state.mapped["tables"].values())
+        why = f"table_not_found: {table}; granted tables: {', '.join(visible)}"
     if why:
+        if state._pending_choices:
+            state.join_choices = list(state._pending_choices)
         state.sql_failures += 1
         stop = state.sql_failures > 1
         state.failed = why
@@ -786,6 +899,8 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
     state.sql = statement
     state.rows = rows
     state.rows_masked = masked
+    state.join_basis = list(state._pending_basis)
+    state.join_choices = []
     state.failed = ""
     payload = {
         "columns": result["columns"],
@@ -953,6 +1068,8 @@ def _answer_ok(state: _Loop) -> bool:
 def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
     from dms_executor.ai_floor_direct import check_sql
 
+    state._pending_basis = []
+    state._pending_choices = []
     why = check_sql(sql, state.mapped["dialect"], state.grants)
     cited: list[str] = []
     if why and why.startswith("ungranted"):
@@ -960,77 +1077,19 @@ def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
         return why, cited
     if why:
         return why, cited
-    join = _join_reason(
+    join, bases, choices = _evaluate_join_and_union(
         sql,
         space_id=state.space_id,
         mapped=state.mapped,
-        warehouse=state.mapped["path"],
-        grantable=state.grants,
     )
     if join:
+        state._pending_choices = choices
         return join, []
+    state._pending_basis = bases
     lookup = _lookup_name_reason(sql, state.mapped)
     if lookup:
         return lookup, []
     return None, []
-
-
-def _join_reason(
-    sql: str,
-    *,
-    space_id: str | None,
-    mapped: Mapping[str, Any],
-    warehouse: Path,
-    grantable: set[str],
-) -> str | None:
-    """Rule 16. No Space id is the bench path and is not a Space join.
-
-    Catalog foreign keys and high-confidence key-name matches are measured
-    the same way as stored links (verify, then the allowlist). Stored links
-    are merged in, so a partial ontology cannot hide a catalog FK. A join
-    with no declared or name-matched link still refuses. A check that cannot
-    finish refuses.
-    """
-    if not space_id:
-        return None
-    if _sql_table_count(sql) < 2:
-        return None
-    from dms_executor.space_ontology import (
-        Ontology,
-        load_space_ontology,
-        unverified_join_reason,
-    )
-
-    columns_of = _columns_of(mapped)
-    try:
-        onto = load_space_ontology(space_id)
-    except Exception:  # noqa: BLE001 - an unread ontology proves no link
-        return "unverified_join:check_unavailable"
-    catalog = _ontology_from_schema(mapped)
-    if onto is not None:
-        catalog = _absorb_stored(catalog, onto)
-    if catalog is None or not catalog.links:
-        return unverified_join_reason(
-            sql, catalog or onto or Ontology(), [], columns_of=columns_of
-        )
-    _ = warehouse, grantable
-    return _measure_catalog_join(sql, catalog, mapped)
-
-
-def _sql_table_count(sql: str) -> int:
-    """How many distinct relations the statement reads. 2+ is a join."""
-    from sqlglot import exp, parse_one
-
-    try:
-        tree = parse_one(sql)
-    except Exception:  # noqa: BLE001 - unreadable SQL is a join check, fail closed
-        return 2
-    names: set[str] = set()
-    for table in tree.find_all(exp.Table):
-        parts = [part for part in (table.db, table.name) if part]
-        if parts:
-            names.add(".".join(parts).lower())
-    return len(names)
 
 
 _GENERIC_KEYS = frozenset({"id", "pk", "rowid", "key"})
@@ -1057,7 +1116,24 @@ def _singular(bare: str) -> str:
 
 
 def _table_stems(name: str) -> set[str]:
-    bare = _bare(name)
+    bare = _SHEET_TAIL_RE.sub("", _bare(name))
+    n = _alnum(bare)
+    out = {n, _singular(bare)}
+    if n in _IRREGULAR:
+        out.add(_IRREGULAR[n])
+    tokens = [t for t in re.split(r"[^A-Za-z0-9]+", bare) if t]
+    if len(tokens) >= 2:
+        last = tokens[-1]
+        ln = _alnum(last)
+        out.add(ln)
+        out.add(_singular(last))
+        if ln in _IRREGULAR:
+            out.add(_IRREGULAR[ln])
+    return {stem for stem in out if stem}
+
+
+def _primary_table_stems(name: str) -> set[str]:
+    bare = _SHEET_TAIL_RE.sub("", _bare(name))
     n = _alnum(bare)
     out = {n, _singular(bare)}
     if n in _IRREGULAR:
@@ -1065,32 +1141,1083 @@ def _table_stems(name: str) -> set[str]:
     return {stem for stem in out if stem}
 
 
+def _is_key_col_name(col: str) -> bool:
+    n = _alnum(col)
+    if n in _GENERIC_KEYS or n in {"sku", "code"}:
+        return True
+    return _col_stem(col) is not None
+
+
+def _q_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _resolve_table_name(tables: Mapping[str, Any], raw: str) -> str | None:
+    low = raw.strip().lower()
+    if low in tables:
+        return str(tables[low]["name"])
+    bare = _bare(low)
+    for key, info in tables.items():
+        if key == bare or _bare(key) == bare:
+            return str(info["name"])
+    return None
+
+
+def _build_draft_links(
+    db: Any,
+    tables: dict[str, dict[str, Any]],
+    *,
+    space_id: str | None,
+    active_members: set[str],
+    member_to_group: Mapping[str, str],
+) -> list[dict[str, Any]]:
+    """Build plausible join links from declared FKs, ontology, names, uniqueness, and overlap."""
+    from dms_core.pii import classify_column
+
+    links: list[dict[str, Any]] = []
+    seen_pairs: set[tuple[str, str, str, str]] = set()
+
+    def _add(
+        child: str,
+        ccol: str,
+        parent: str,
+        pcol: str,
+        basis: str,
+        *,
+        show_in_schema: bool = True,
+    ) -> None:
+        key = (child.lower(), ccol.lower(), parent.lower(), pcol.lower())
+        if key in seen_pairs or child.lower() == parent.lower():
+            return
+        seen_pairs.add(key)
+        links.append(
+            {
+                "child": child,
+                "column": ccol,
+                "parent": parent,
+                "ref_column": pcol,
+                "basis": basis,
+            }
+        )
+        info = tables.get(child.lower())
+        if show_in_schema and info is not None:
+            fks = info.setdefault("fks", [])
+            if not any(
+                isinstance(item, Mapping)
+                and str(item.get("column") or "").lower() == ccol.lower()
+                and _bare(str(item.get("ref") or "")).lower() == _bare(parent).lower()
+                for item in fks
+            ):
+                fks.append({"column": ccol, "ref": parent, "ref_column": pcol})
+
+    # 1. Declared foreign keys
+    for info in tables.values():
+        child = str(info["name"])
+        for fk in list(info.get("fks") or []):
+            if not isinstance(fk, Mapping):
+                continue
+            parent = _resolve_table_name(tables, str(fk.get("ref") or ""))
+            ccol = str(fk.get("column") or "").strip()
+            pcol = str(fk.get("ref_column") or "").strip()
+            if parent and ccol and pcol:
+                _add(child, ccol, parent, pcol, f"declared_fk({child}.{ccol} -> {parent}.{pcol})")
+
+    if len(tables) < 2:
+        return links
+
+    # 2. Stored Space ontology links
+    if space_id:
+        try:
+            from dms_executor.space_ontology import load_space_ontology
+
+            stored = load_space_ontology(space_id)
+        except Exception:  # noqa: BLE001
+            stored = None
+        if stored is not None:
+            for lname, link in stored.links.items():
+                r_child = _resolve_table_name(tables, link.from_object)
+                r_parent = _resolve_table_name(tables, link.to_object)
+                one_col = len(link.from_columns) == 1 and len(link.to_columns) == 1
+                if r_child and r_parent and one_col:
+                    ccol, pcol = str(link.from_columns[0]), str(link.to_columns[0])
+                    _add(
+                        r_child,
+                        ccol,
+                        r_parent,
+                        pcol,
+                        f"stored_ontology({lname}: {r_child}.{ccol} -> {r_parent}.{pcol})",
+                    )
+
+    # 3. Profile primary/grouped tables for uniqueness and value overlap
+    primary_items = [
+        info for k, info in tables.items() if k not in active_members
+    ] or list(tables.values())
+
+    stats: dict[str, dict[str, Any]] = {}
+    for info in primary_items:
+        tname = str(info["name"])
+        tlow = tname.lower()
+        ref = db._ref(tname)
+        try:
+            total_rows = int(db.con.execute(f"SELECT COUNT(*) FROM {ref}").fetchone()[0])
+        except Exception:  # noqa: BLE001
+            continue
+        col_stats: dict[str, dict[str, Any]] = {}
+        declared_pks = [str(c["name"]) for c in info["columns"] if c.get("pk")]
+        for col in info["columns"]:
+            cname = str(col.get("name") or "").strip()
+            ctype = str(col.get("type") or "")
+            if not cname or cname in _PROVENANCE_COLS or cname.startswith("_"):
+                continue
+            fam = _type_family(ctype)
+            if fam not in {"num", "str", ""}:
+                continue
+            if any(w in ctype.lower() for w in ("float", "double", "real", "bool")):
+                continue
+            samples = db.samples(tname, cname)
+            try:
+                pii_kind = classify_column(cname, samples, table=tname)
+            except Exception:  # noqa: BLE001
+                pii_kind = None
+            if pii_kind and not _is_key_col_name(cname):
+                continue
+            qc = _q_ident(cname)
+            try:
+                nulls, distinct = db.con.execute(
+                    f"SELECT COUNT(*) - COUNT({qc}), COUNT(DISTINCT {qc}) FROM {ref}"
+                ).fetchone()
+            except Exception:  # noqa: BLE001
+                continue
+            unique = bool(col.get("pk")) or (
+                total_rows > 0 and int(nulls) == 0 and int(distinct) == total_rows
+            )
+            col_stats[cname] = {
+                "type": ctype,
+                "fam": fam,
+                "nulls": int(nulls),
+                "distinct": int(distinct),
+                "unique": unique,
+            }
+        if not declared_pks:
+            p_stems = _primary_table_stems(tname)
+            all_stems = _table_stems(tname)
+            uniq_keys = [
+                cname
+                for cname, st in col_stats.items()
+                if st["unique"] and _is_key_col_name(cname)
+            ]
+            if uniq_keys:
+                uniq_keys.sort(
+                    key=lambda c: (
+                        0
+                        if (_col_stem(c) in p_stems)
+                        else (1 if (_col_stem(c) in all_stems) else 2),
+                        0 if _col_stem(c) is not None else 1,
+                    )
+                )
+                chosen_pk = uniq_keys[0]
+                for col in info["columns"]:
+                    if str(col.get("name") or "") == chosen_pk:
+                        col["pk"] = True
+                        break
+        stats[tlow] = {"name": tname, "rows": total_rows, "cols": col_stats}
+
+    stem_to: dict[str, list[str]] = {}
+    for info in primary_items:
+        tname = str(info["name"])
+        for st in _table_stems(tname):
+            stem_to.setdefault(st, []).append(tname)
+    unique_stem_owner = {st: names[0] for st, names in stem_to.items() if len(set(names)) == 1}
+
+    for c_info in primary_items:
+        child = str(c_info["name"])
+        clow = child.lower()
+        cst_table = stats.get(clow)
+        if cst_table is None:
+            continue
+        child_pks = [str(c["name"]) for c in c_info["columns"] if c.get("pk")]
+        for ccol, cst in cst_table["cols"].items():
+            c_distinct = cst["distinct"]
+            c_stem = _col_stem(ccol)
+            non_generic = _alnum(ccol) not in _GENERIC_KEYS and _is_key_col_name(ccol)
+            candidates: list[tuple[tuple[int, int, float], str, str, str]] = []
+            for p_info in primary_items:
+                parent = str(p_info["name"])
+                plow = parent.lower()
+                if plow == clow:
+                    continue
+                pst_table = stats.get(plow)
+                if pst_table is None:
+                    continue
+                parent_pks = [str(c["name"]) for c in p_info["columns"] if c.get("pk")]
+                for pcol, pst in pst_table["cols"].items():
+                    if not _types_ok(cst["type"], pst["type"]):
+                        continue
+                    if _alnum(ccol) in _GENERIC_KEYS and _alnum(pcol) in _GENERIC_KEYS:
+                        continue
+                    p_stem = _col_stem(pcol)
+                    same_key = non_generic and (
+                        ccol.lower() == pcol.lower()
+                        or (c_stem is not None and c_stem == p_stem)
+                    )
+                    stem_hit = bool(
+                        c_stem
+                        and unique_stem_owner.get(c_stem, "").lower() == plow
+                        and (
+                            pcol in parent_pks
+                            or _alnum(pcol) == "id"
+                            or pcol.lower() == ccol.lower()
+                            or _col_stem(pcol) == c_stem
+                        )
+                    )
+                    named = same_key or stem_hit
+                    p_unique = bool(pst["unique"] or pcol in parent_pks)
+                    if named and child_pks == [ccol] and not p_unique:
+                        continue
+                    if not named:
+                        if c_stem is None or not p_unique or child_pks == [ccol]:
+                            continue
+                        if pcol not in parent_pks and len(parent_pks) == 1:
+                            continue
+                        p_rows = pst_table["rows"]
+                        if c_distinct < 2 or p_rows < 2 or c_distinct > p_rows:
+                            continue
+                        if cst["fam"] == "num" and c_distinct < 0.2 * p_rows:
+                            continue
+
+                    if cst_table["rows"] == 0 or pst_table["rows"] == 0:
+                        if named and (p_unique or stem_hit):
+                            basis = (
+                                f"inferred_key(name+schema_key): {child}.{ccol} -> {parent}.{pcol}"
+                            )
+                            candidates.append(((1, 1 if p_unique else 0, 1.0), parent, pcol, basis))
+                        continue
+
+                    if c_distinct < 1:
+                        continue
+                    ref_c = db._ref(child)
+                    ref_p = db._ref(parent)
+                    qc, qp = _q_ident(ccol), _q_ident(pcol)
+                    try:
+                        matched = int(
+                            db.con.execute(
+                                f"SELECT COUNT(*) FROM (SELECT DISTINCT {qc} AS v "
+                                f"FROM {ref_c} WHERE {qc} IS NOT NULL) c "
+                                f"WHERE c.v IN (SELECT {qp} FROM {ref_p} WHERE {qp} IS NOT NULL)"
+                            ).fetchone()[0]
+                        )
+                    except Exception:  # noqa: BLE001
+                        continue
+                    if matched <= 0:
+                        continue
+                    ratio = matched / max(c_distinct, 1)
+                    if not named and ratio < 0.8:
+                        continue
+                    if named and p_unique:
+                        kind = "inclusion" if matched == c_distinct else "overlap"
+                        basis = (
+                            f"inferred_key(name+unique+{kind} {matched}/{c_distinct}): "
+                            f"{child}.{ccol} -> {parent}.{pcol}"
+                        )
+                    elif named:
+                        basis = (
+                            f"inferred_key(shared_key+overlap {matched}/{c_distinct}): "
+                            f"{child}.{ccol} = {parent}.{pcol}"
+                        )
+                    else:
+                        basis = (
+                            f"inferred_key(uniqueness+inclusion {matched}/{c_distinct}): "
+                            f"{child}.{ccol} -> {parent}.{pcol}"
+                        )
+                    cov = round(c_distinct / max(pst_table["rows"], 1), 4)
+                    score = (1 if named else 0, 1 if p_unique else 0, cov)
+                    candidates.append((score, parent, pcol, basis))
+
+            if not candidates:
+                continue
+            has_named = any(sc[0] == 1 for sc, _, _, _ in candidates)
+            kept = [item for item in candidates if (not has_named or item[0][0] == 1)]
+            # Keep every named+unique target; for pure inclusion keep the top score.
+            best = max(sc for sc, _, _, _ in kept)
+            for sc, parent, pcol, basis in kept:
+                if (sc[0] == 1 and sc[1] == 1) or sc == best:
+                    _add(child, ccol, parent, pcol, basis)
+
+    # 4. Propagate logical group table links onto partition member tables
+    if active_members:
+        by_child: dict[str, list[dict[str, Any]]] = {}
+        by_parent: dict[str, list[dict[str, Any]]] = {}
+        for lk in list(links):
+            by_child.setdefault(lk["child"].lower(), []).append(lk)
+            by_parent.setdefault(lk["parent"].lower(), []).append(lk)
+        for mlow in sorted(active_members):
+            glow = member_to_group.get(mlow, "")
+            minfo = tables.get(mlow)
+            if not glow or minfo is None:
+                continue
+            mname = str(minfo["name"])
+            mcols = {str(c["name"]).lower(): str(c["name"]) for c in minfo["columns"]}
+            for lk in by_child.get(glow, ()):
+                mc = mcols.get(lk["column"].lower())
+                if mc:
+                    p_ref = f"{lk['parent']}.{lk['ref_column']}"
+                    _add(
+                        mname,
+                        mc,
+                        lk["parent"],
+                        lk["ref_column"],
+                        f"partition_group({glow}): {mname}.{mc} -> {p_ref}",
+                    )
+            for lk in by_parent.get(glow, ()):
+                mp = mcols.get(lk["ref_column"].lower())
+                if mp:
+                    _add(
+                        lk["child"],
+                        lk["column"],
+                        mname,
+                        mp,
+                        f"partition_group({glow}): {lk['child']}.{lk['column']} -> {mname}.{mp}",
+                        show_in_schema=False,
+                    )
+    return links
+
+
+def _unwrap_col_expr(node: Any) -> Any:
+    from sqlglot import exp
+
+    cur = node
+    while isinstance(
+        cur,
+        (exp.Paren, exp.Cast, exp.TryCast, exp.Lower, exp.Upper, exp.Trim, exp.Coalesce),
+    ):
+        cur = cur.this
+    return cur
+
+
+def _candidate_key_choices(
+    left_table: str, right_table: str, mapped: Mapping[str, Any]
+) -> list[dict[str, str]]:
+    tables = mapped.get("tables")
+    if not isinstance(tables, Mapping):
+        return []
+    linfo = tables.get(left_table.lower())
+    rinfo = tables.get(right_table.lower())
+    if not isinstance(linfo, Mapping) or not isinstance(rinfo, Mapping):
+        return []
+    lname = str(linfo.get("name") or left_table)
+    rname = str(rinfo.get("name") or right_table)
+    pairs: list[tuple[int, str, str]] = []
+    for lc in linfo.get("columns") or []:
+        if not isinstance(lc, Mapping):
+            continue
+        lcol = str(lc.get("name") or "").strip()
+        if not lcol or lcol in _PROVENANCE_COLS:
+            continue
+        for rc in rinfo.get("columns") or []:
+            if not isinstance(rc, Mapping):
+                continue
+            rcol = str(rc.get("name") or "").strip()
+            if not rcol or rcol in _PROVENANCE_COLS:
+                continue
+            if not _types_ok(str(lc.get("type") or ""), str(rc.get("type") or "")):
+                continue
+            prio = (
+                0
+                if lcol.lower() == rcol.lower()
+                else (1 if (_is_key_col_name(lcol) or _is_key_col_name(rcol)) else 2)
+            )
+            pairs.append((prio, lcol, rcol))
+    pairs.sort()
+    choices: list[dict[str, str]] = []
+    for _prio, lcol, rcol in pairs[:4]:
+        expr = f"{lname}.{lcol} = {rname}.{rcol}"
+        choices.append(
+            {
+                "label": f"Join on {expr}",
+                "sql_preview": f"SELECT * FROM {lname} JOIN {rname} ON {expr}",
+            }
+        )
+    if not choices:
+        expr = f"{lname} x {rname}"
+        choices.append({"label": f"Specify join key for {expr}", "sql_preview": ""})
+    return choices
+
+
+def _evaluate_join_and_union(
+    sql: str,
+    *,
+    space_id: str | None,
+    mapped: Mapping[str, Any],
+) -> tuple[str | None, list[str], list[dict[str, str]]]:
+    """Allow joins and UNION ALL when backed by a plausible key/shape, recording basis."""
+    if not _JOIN_OR_UNION_RE.search(sql):
+        return None, [], []
+    from sqlglot import exp, parse_one
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.total_guard import one_row_select
+
+    dialect_raw = str(mapped.get("dialect") or "")
+    read_dialect = "sqlite" if dialect_raw == "sqlite" else SERVING_DIALECT
+    try:
+        tree = parse_one(sql, read=read_dialect)
+    except Exception:  # noqa: BLE001
+        return ("unverified_join:parse" if space_id else None), [], []
+
+    raw_tables = mapped.get("tables")
+    tables: Mapping[str, Any] = raw_tables if isinstance(raw_tables, Mapping) else {}
+    plausible = list(mapped.get("plausible_links") or [])
+
+    def _canon_table(tbl: exp.Table) -> str | None:
+        parts = [p for p in (tbl.db, tbl.name) if p]
+        if not parts:
+            return None
+        joined = ".".join(parts).lower()
+        if joined in tables:
+            return joined
+        bare = str(tbl.name).lower()
+        for k in tables:
+            if k == bare or _bare(k) == bare:
+                return k
+        return joined
+
+    ctes: dict[str, exp.Expression] = {}
+    for cte in tree.find_all(exp.CTE):
+        cname = str(cte.alias_or_name or "").lower()
+        if cname and isinstance(cte.this, exp.Expression):
+            ctes[cname] = cte.this
+
+    bases: list[str] = []
+
+    def _record_basis(b: str) -> None:
+        if b and b not in bases:
+            bases.append(b)
+
+    # Record UNION ALL / UNION bases
+    for unode in tree.find_all(exp.Union):
+        if isinstance(unode.parent, exp.Union):
+            continue
+        leaves: list[exp.Select] = []
+
+        def _walk_u(cur: exp.Expression) -> None:
+            while isinstance(cur, (exp.Paren, exp.Subquery)):
+                cur = cur.this
+            if isinstance(cur, exp.Union):
+                _walk_u(cur.this)
+                _walk_u(cur.expression)
+            elif isinstance(cur, exp.Select):
+                leaves.append(cur)
+
+        _walk_u(unode)
+        utables: list[str] = []
+        for leaf in leaves:
+            for t in leaf.find_all(exp.Table):
+                if not t.db and str(t.name).lower() in ctes:
+                    continue
+                ct = _canon_table(t)
+                if ct:
+                    tinfo = tables.get(ct)
+                    utables.append(str(tinfo["name"]) if isinstance(tinfo, Mapping) else ct)
+        if len(utables) >= 2:
+            op = "union" if unode.args.get("distinct") else "union_all"
+            _record_basis(f"{op}({', '.join(dict.fromkeys(utables))})")
+
+    # Count distinct physical base tables
+    phys_tables: set[str] = set()
+    for t in tree.find_all(exp.Table):
+        if not isinstance(t.this, exp.Identifier):
+            return ("unverified_join:table_function" if space_id else None), [], []
+        if not t.db and not t.catalog and str(t.name).lower() in ctes:
+            continue
+        ct = _canon_table(t)
+        if ct:
+            phys_tables.add(ct)
+
+    if len(phys_tables) < 2:
+        return None, bases, []
+
+    # Build lookup index of plausible links
+    direct_basis: dict[tuple[str, str, str, str], str] = {}
+    pairs_with_any_link: dict[frozenset[str], list[str]] = {}
+    parent_target_of: dict[tuple[str, str], set[tuple[str, str]]] = {}
+
+    for lk in plausible:
+        c_low = str(lk["child"]).lower()
+        cc_low = str(lk["column"]).lower()
+        p_low = str(lk["parent"]).lower()
+        pc_low = str(lk["ref_column"]).lower()
+        b_str = str(lk["basis"])
+        direct_basis[(c_low, cc_low, p_low, pc_low)] = b_str
+        direct_basis[(p_low, pc_low, c_low, cc_low)] = b_str
+        pair_key = frozenset({c_low, p_low})
+        pairs_with_any_link.setdefault(pair_key, []).append(
+            f"{lk['child']}.{lk['column']} = {lk['parent']}.{lk['ref_column']}"
+        )
+        parent_target_of.setdefault((c_low, cc_low), set()).add((p_low, pc_low))
+        parent_target_of.setdefault((p_low, pc_low), set()).add((p_low, pc_low))
+
+    def _match_col_pair(t1: str, c1: str, t2: str, c2: str) -> str | None:
+        if t1 == t2 and c1 == c2:
+            return f"self_key({t1}.{c1})"
+        hit = direct_basis.get((t1, c1, t2, c2))
+        if hit:
+            return hit
+        shared = parent_target_of.get((t1, c1), set()) & parent_target_of.get((t2, c2), set())
+        if shared:
+            pt, pc = sorted(shared)[0]
+            return f"shared_parent_key({t1}.{c1} = {t2}.{c2} via {pt}.{pc})"
+        return None
+
+    def _resolve_source(
+        item: exp.Expression, depth: int = 0
+    ) -> tuple[set[str], dict[str, list[tuple[str, str]]], bool]:
+        """Return ``(base_tables, {out_col: [(base_table, base_col)]}, is_single_row)``."""
+        if depth > 8:
+            return set(), {}, False
+        cur = item
+        if isinstance(cur, exp.Alias):
+            cur = cur.this
+        while isinstance(cur, exp.Paren):
+            cur = cur.this
+        if isinstance(cur, exp.Subquery):
+            inner = cur.this
+            if isinstance(inner, exp.Table):
+                cur = inner
+            elif isinstance(inner, exp.Expression):
+                return _resolve_query_cols(inner, depth + 1)
+        if isinstance(cur, exp.Table):
+            if not cur.db and not cur.catalog and str(cur.name).lower() in ctes:
+                return _resolve_query_cols(ctes[str(cur.name).lower()], depth + 1)
+            ct = _canon_table(cur)
+            if not ct:
+                return set(), {}, False
+            tinfo = tables.get(ct)
+            cmap: dict[str, list[tuple[str, str]]] = {}
+            if isinstance(tinfo, Mapping):
+                for col in tinfo.get("columns") or []:
+                    if isinstance(col, Mapping) and col.get("name"):
+                        cn = str(col["name"]).lower()
+                        cmap[cn] = [(ct, cn)]
+            return {ct}, cmap, False
+        if isinstance(cur, (exp.Select, exp.Union)):
+            return _resolve_query_cols(cur, depth + 1)
+        return set(), {}, False
+
+    def _resolve_query_cols(
+        q: exp.Expression, depth: int
+    ) -> tuple[set[str], dict[str, list[tuple[str, str]]], bool]:
+        if depth > 8:
+            return set(), {}, False
+        while isinstance(q, (exp.Paren, exp.Subquery)):
+            q = q.this
+        if isinstance(q, exp.Union):
+            lt, lc, _l1 = _resolve_query_cols(q.this, depth + 1)
+            rt, rc, _r1 = _resolve_query_cols(q.expression, depth + 1)
+            merged: dict[str, list[tuple[str, str]]] = {}
+            for k in set(lc) | set(rc):
+                merged[k] = list(dict.fromkeys([*lc.get(k, ()), *rc.get(k, ())]))
+            return lt | rt, merged, False
+        if not isinstance(q, exp.Select):
+            return set(), {}, False
+        frm = q.args.get("from") or q.args.get("from_")
+        joins = list(q.args.get("joins") or [])
+        if frm is None and not joins:
+            return set(), {}, True
+        src_items: list[exp.Expression] = []
+        if isinstance(frm, exp.From) and frm.this is not None:
+            src_items.append(frm.this)
+            src_items.extend(frm.expressions)
+        for j in joins:
+            if isinstance(j, exp.Join) and j.this is not None:
+                src_items.append(j.this)
+        by_alias: dict[str, dict[str, list[tuple[str, str]]]] = {}
+        all_bt: set[str] = set()
+        for s_it in src_items:
+            al = str(s_it.alias_or_name or "").lower()
+            bt, cm, _sr = _resolve_source(s_it, depth + 1)
+            all_bt |= bt
+            by_alias[al] = cm
+        out_map: dict[str, list[tuple[str, str]]] = {}
+        for proj in q.expressions:
+            if isinstance(proj, exp.Star):
+                for cm in by_alias.values():
+                    for cn, origins in cm.items():
+                        out_map.setdefault(cn, []).extend(origins)
+                continue
+            out_name = str(proj.alias_or_name or "").lower()
+            inner = _unwrap_col_expr(proj.this if isinstance(proj, exp.Alias) else proj)
+            if isinstance(inner, exp.Column):
+                qual = str(inner.table or "").lower()
+                cname = inner.name.lower()
+                if qual and qual in by_alias:
+                    origins = by_alias[qual].get(cname, [])
+                else:
+                    origins = [
+                        orig
+                        for cm in by_alias.values()
+                        for orig in cm.get(cname, [])
+                    ]
+                if out_name and origins:
+                    out_map[out_name] = list(dict.fromkeys(origins))
+        is_one = one_row_select(q)
+        return all_bt, out_map, is_one
+
+    # Inspect every SELECT scope for multi-source joins and IN/EXISTS subqueries
+    for sel in tree.find_all(exp.Select):
+        frm = sel.args.get("from") or sel.args.get("from_")
+        joins = list(sel.args.get("joins") or [])
+        src_entries: list[tuple[str, set[str], dict[str, list[tuple[str, str]]], bool]] = []
+        if isinstance(frm, exp.From) and frm.this is not None:
+            for s_it in [frm.this, *frm.expressions]:
+                al = str(s_it.alias_or_name or "").lower()
+                bt, cm, sr = _resolve_source(s_it)
+                src_entries.append((al, bt, cm, sr))
+        join_nodes: list[tuple[int, exp.Join]] = []
+        for j in joins:
+            if isinstance(j, exp.Join) and j.this is not None:
+                al = str(j.this.alias_or_name or "").lower()
+                bt, cm, sr = _resolve_source(j.this)
+                idx = len(src_entries)
+                src_entries.append((al, bt, cm, sr))
+                join_nodes.append((idx, j))
+
+        def _col_origins_in_sel(col: exp.Column) -> list[tuple[int, str, str]]:
+            qual = str(col.table or "").lower()
+            cname = col.name.lower()
+            hits: list[tuple[int, str, str]] = []
+            for idx, (al, bt, cm, _sr) in enumerate(src_entries):
+                if qual:
+                    if qual != al and not any(_bare(t) == qual or t == qual for t in bt):
+                        continue
+                for orig_t, orig_c in cm.get(cname, ()):
+                    hits.append((idx, orig_t, orig_c))
+            return hits
+
+        multi_indices = [
+            idx
+            for idx, (_al, bt, _cm, sr) in enumerate(src_entries)
+            if bt and not sr
+        ]
+        if len(multi_indices) >= 2:
+            eq_pairs: list[tuple[int, str, str, int, str, str]] = []
+            # USING clauses
+            for j_idx, j_node in join_nodes:
+                using_cols = j_node.args.get("using") or []
+                for uexpr in using_cols:
+                    uname = str(
+                        uexpr.name if hasattr(uexpr, "name") else uexpr
+                    ).strip('"').lower()
+                    if not uname:
+                        continue
+                    right_origins = src_entries[j_idx][2].get(uname, [])
+                    for prev_idx in range(j_idx):
+                        left_origins = src_entries[prev_idx][2].get(uname, [])
+                        for lt, lc in left_origins:
+                            for rt, rc in right_origins:
+                                eq_pairs.append((prev_idx, lt, lc, j_idx, rt, rc))
+            # ON and WHERE equalities
+            cond_roots: list[exp.Expression] = [
+                j_node.args["on"]
+                for _ji, j_node in join_nodes
+                if isinstance(j_node.args.get("on"), exp.Expression)
+            ]
+            where_node = sel.args.get("where")
+            if isinstance(where_node, exp.Where) and isinstance(where_node.this, exp.Expression):
+                cond_roots.append(where_node.this)
+            for croot in cond_roots:
+                for eq in croot.find_all(exp.EQ):
+                    # Stay in this SELECT (not nested subqueries)
+                    anc = eq.parent
+                    in_sub = False
+                    while anc is not None and anc is not sel:
+                        if isinstance(anc, exp.Select):
+                            in_sub = True
+                            break
+                        anc = anc.parent
+                    if in_sub:
+                        continue
+                    lhs = _unwrap_col_expr(eq.this)
+                    rhs = _unwrap_col_expr(eq.expression)
+                    if isinstance(lhs, exp.Column) and isinstance(rhs, exp.Column):
+                        for i1, t1, c1 in _col_origins_in_sel(lhs):
+                            for i2, t2, c2 in _col_origins_in_sel(rhs):
+                                if i1 != i2:
+                                    eq_pairs.append((i1, t1, c1, i2, t2, c2))
+
+            parent_uf = {idx: idx for idx in multi_indices}
+
+            def _find(x: int) -> int:
+                while parent_uf[x] != x:
+                    x = parent_uf[x]
+                return x
+
+            attempted_unmatched: list[tuple[str, str]] = []
+            for i1, t1, c1, i2, t2, c2 in eq_pairs:
+                if i1 not in parent_uf or i2 not in parent_uf:
+                    continue
+                matched_basis = _match_col_pair(t1, c1, t2, c2)
+                if matched_basis:
+                    _record_basis(matched_basis)
+                    parent_uf[_find(i1)] = _find(i2)
+                else:
+                    attempted_unmatched.append((t1, t2))
+
+            roots = {_find(idx) for idx in multi_indices}
+            if len(roots) > 1 and space_id:
+                if attempted_unmatched:
+                    ta, tb = attempted_unmatched[0]
+                else:
+                    r_list = sorted(roots)
+                    ta = sorted(src_entries[r_list[0]][1])[0]
+                    tb = sorted(src_entries[r_list[1]][1])[0]
+                known = pairs_with_any_link.get(frozenset({ta, tb}))
+                if known:
+                    return (
+                        f"unverified_join:{ta} x {tb} joined without its key; "
+                        f"plausible key: {known[0]}",
+                        [],
+                        [],
+                    )
+                return (
+                    f"unverified_join:no_plausible_key:{ta} x {tb}",
+                    [],
+                    _candidate_key_choices(ta, tb, mapped),
+                )
+
+        # Also check col IN (SELECT col FROM other) in WHERE
+        where_node = sel.args.get("where")
+        if isinstance(where_node, exp.Where) and src_entries:
+            for in_node in where_node.find_all(exp.In):
+                q_arg = in_node.args.get("query")
+                lhs = _unwrap_col_expr(in_node.this)
+                if not isinstance(lhs, exp.Column) or not isinstance(q_arg, exp.Expression):
+                    continue
+                sub_bt, sub_cm, _sr = _resolve_query_cols(q_arg, 1)
+                if not sub_bt:
+                    continue
+                inner_sel = q_arg.this if isinstance(q_arg, exp.Subquery) else q_arg
+                if isinstance(inner_sel, exp.Select) and len(inner_sel.expressions) == 1:
+                    pname = str(inner_sel.expressions[0].alias_or_name or "").lower()
+                    rhs_origins = sub_cm.get(pname, [])
+                    lhs_origins = _col_origins_in_sel(lhs)
+                    matched_in = False
+                    pair_in: tuple[str, str] | None = None
+                    for _idx, lt, lc in lhs_origins:
+                        for rt, rc in rhs_origins:
+                            b = _match_col_pair(lt, lc, rt, rc)
+                            if b:
+                                _record_basis(b)
+                                matched_in = True
+                            elif lt != rt:
+                                pair_in = (lt, rt)
+                    if not matched_in and pair_in and space_id:
+                        ta, tb = pair_in
+                        known = pairs_with_any_link.get(frozenset({ta, tb}))
+                        if known:
+                            return (
+                                f"unverified_join:{ta} x {tb} subquery without its key; "
+                                f"plausible key: {known[0]}",
+                                [],
+                                [],
+                            )
+                        return (
+                            f"unverified_join:no_plausible_key:{ta} x {tb}",
+                            [],
+                            _candidate_key_choices(ta, tb, mapped),
+                        )
+
+    return None, bases, []
+
+
 def _col_stem(col: str) -> str | None:
     n = _alnum(col)
     if n in _GENERIC_KEYS:
         return None
-    for suf in ("ids", "id", "keys", "key", "code", "num", "nbr", "no"):
+    if n in {"sku", "skus"}:
+        return "sku"
+    for suf in ("ids", "id", "keys", "key", "codes", "code", "skus", "sku", "num", "nbr", "no"):
         if n.endswith(suf) and len(n) > len(suf):
             return n[: -len(suf)]
     return None
 
 
-def _type_family(typ: str) -> str:
-    s = (typ or "").lower()
-    if not s:
-        return ""
-    if any(word in s for word in ("int", "dec", "num", "float", "double", "real", "serial")):
-        return "num"
-    if any(word in s for word in ("char", "text", "clob", "uuid", "string")):
-        return "str"
-    if any(word in s for word in ("date", "time")):
-        return "time"
-    return s
+def _normalize_left_join_sql(
+    sql: str, mapped: Mapping[str, Any]
+) -> tuple[str, list[str]]:
+    """Allow LEFT JOIN with filters by keeping preserved-side filters in WHERE
+    and hoisting nullable right-side filters into ON (preserving unmatched left rows).
+    """
+    if not _LEFT_JOIN_RE.search(sql):
+        return sql, []
+    from functools import reduce
 
+    from sqlglot import exp, parse_one
 
-def _types_ok(left: str, right: str) -> bool:
-    a, b = _type_family(left), _type_family(right)
-    return not a or not b or a == b
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    dialect_raw = str(mapped.get("dialect") or "")
+    read_dialect = "sqlite" if dialect_raw == "sqlite" else SERVING_DIALECT
+    try:
+        tree = parse_one(sql, read=read_dialect)
+    except Exception:  # noqa: BLE001
+        return sql, []
+    if not isinstance(tree, exp.Expression):
+        return sql, []
+
+    raw_tables = mapped.get("tables")
+    tables: Mapping[str, Any] = raw_tables if isinstance(raw_tables, Mapping) else {}
+    cte_cols: dict[str, set[str]] = {}
+    for cte in tree.find_all(exp.CTE):
+        cname = str(cte.alias_or_name or "").lower()
+        if cname and isinstance(cte.this, exp.Select):
+            cte_cols[cname] = {
+                str(p.alias_or_name or "").lower()
+                for p in cte.this.expressions
+                if not isinstance(p, exp.Star) and str(p.alias_or_name or "")
+            }
+
+    def _cols_for_item(item: exp.Expression) -> tuple[str, set[str], exp.Table | None]:
+        al = str(item.alias_or_name or "").lower()
+        cur = item.this if isinstance(item, exp.Alias) else item
+        if isinstance(cur, exp.Subquery) and isinstance(cur.this, exp.Select):
+            cols = {
+                str(p.alias_or_name or "").lower()
+                for p in cur.this.expressions
+                if not isinstance(p, exp.Star) and str(p.alias_or_name or "")
+            }
+            return al, cols, None
+        if isinstance(cur, exp.Table):
+            if not cur.db and not cur.catalog and str(cur.name).lower() in cte_cols:
+                return al, set(cte_cols[str(cur.name).lower()]), None
+            parts = [p for p in (cur.db, cur.name) if p]
+            key = ".".join(parts).lower()
+            info = tables.get(key)
+            if info is None:
+                bare = str(cur.name).lower()
+                for k, cand in tables.items():
+                    if k == bare or _bare(k) == bare:
+                        info = cand
+                        break
+            cols = set()
+            if isinstance(info, Mapping):
+                cols = {
+                    str(c.get("name") or "").lower()
+                    for c in (info.get("columns") or [])
+                    if isinstance(c, Mapping) and c.get("name")
+                }
+            return al, cols, cur
+        return al, set(), None
+
+    def _split_and(node: exp.Expression | None) -> list[exp.Expression]:
+        if node is None:
+            return []
+        cur = node
+        while isinstance(cur, exp.Paren):
+            cur = cur.this
+        if isinstance(cur, exp.And):
+            return _split_and(cur.this) + _split_and(cur.expression)
+        return [node]
+
+    filter_bases: list[str] = []
+    mutated = False
+
+    def _note_fb(b: str) -> None:
+        if b and b not in filter_bases:
+            filter_bases.append(b)
+
+    for sel in tree.find_all(exp.Select):
+        joins = list(sel.args.get("joins") or [])
+        if not any(
+            isinstance(j, exp.Join) and str(j.args.get("side") or "").upper() == "LEFT"
+            for j in joins
+        ):
+            continue
+        frm = sel.args.get("from") or sel.args.get("from_")
+        if not isinstance(frm, exp.From) or frm.this is None:
+            continue
+
+        alias_cols: dict[str, set[str]] = {}
+        alias_tables: dict[str, exp.Table | None] = {}
+        f_al, f_cols, f_tbl = _cols_for_item(frm.this)
+        if not f_al:
+            continue
+        alias_cols[f_al] = f_cols
+        alias_tables[f_al] = f_tbl
+        preserved: set[str] = {f_al}
+        left_joins: dict[str, exp.Join] = {}
+        chained_parent: dict[str, tuple[str, str, str, exp.Table]] = {}
+
+        def _col_owner(col: exp.Column) -> str | None:
+            qual = str(col.table or "").lower()
+            cname = col.name.lower()
+            if qual:
+                if qual in alias_cols:
+                    return qual
+                for a_k, tbl_node in alias_tables.items():
+                    if tbl_node is not None and str(tbl_node.name).lower() == qual:
+                        return a_k
+                return None
+            owners = [a_k for a_k, cset in alias_cols.items() if cname in cset]
+            return owners[0] if len(owners) == 1 else None
+
+        for j in joins:
+            if not isinstance(j, exp.Join) or j.this is None:
+                continue
+            j_al, j_cols, j_tbl = _cols_for_item(j.this)
+            if not j_al:
+                continue
+            alias_cols[j_al] = j_cols
+            alias_tables[j_al] = j_tbl
+            side = str(j.args.get("side") or "").upper()
+            on_expr = j.args.get("on")
+            if side == "LEFT":
+                left_joins[j_al] = j
+                for oc in _split_and(on_expr):
+                    is_eq_cols = (
+                        isinstance(oc, exp.EQ)
+                        and isinstance(_unwrap_col_expr(oc.this), exp.Column)
+                        and isinstance(_unwrap_col_expr(oc.expression), exp.Column)
+                        and len({_col_owner(x) for x in oc.find_all(exp.Column)} - {None}) >= 2
+                    )
+                    if not is_eq_cols:
+                        _note_fb(f"left_join_filter(on:{j_al})")
+            elif side == "" and on_expr is not None and j_tbl is not None:
+                # Check if an INNER JOIN chains solely off an already LEFT JOINed alias
+                eq_links: list[tuple[str, str, str]] = []
+                touches_preserved = False
+                for oc in _split_and(on_expr):
+                    if isinstance(oc, exp.EQ):
+                        lc = _unwrap_col_expr(oc.this)
+                        rc = _unwrap_col_expr(oc.expression)
+                        if isinstance(lc, exp.Column) and isinstance(rc, exp.Column):
+                            lo, ro = _col_owner(lc), _col_owner(rc)
+                            if lo in preserved or ro in preserved:
+                                touches_preserved = True
+                            elif lo in left_joins and ro == j_al:
+                                eq_links.append((lo, lc.name, rc.name))
+                            elif ro in left_joins and lo == j_al:
+                                eq_links.append((ro, rc.name, lc.name))
+                if eq_links and not touches_preserved:
+                    j.set("side", "LEFT")
+                    left_joins[j_al] = j
+                    p_al, p_col, o_col = eq_links[0]
+                    chained_parent[j_al] = (p_al, p_col, o_col, j_tbl)
+                    mutated = True
+                else:
+                    preserved.add(j_al)
+            else:
+                preserved.add(j_al)
+            if (
+                side == "LEFT"
+                and on_expr is not None
+                and j_tbl is not None
+                and j_al not in chained_parent
+            ):
+                for oc in _split_and(on_expr):
+                    if isinstance(oc, exp.EQ):
+                        lc = _unwrap_col_expr(oc.this)
+                        rc = _unwrap_col_expr(oc.expression)
+                        if isinstance(lc, exp.Column) and isinstance(rc, exp.Column):
+                            lo, ro = _col_owner(lc), _col_owner(rc)
+                            if lo in left_joins and lo != j_al and ro == j_al:
+                                chained_parent[j_al] = (lo, lc.name, rc.name, j_tbl)
+                            elif ro in left_joins and ro != j_al and lo == j_al:
+                                chained_parent[j_al] = (ro, rc.name, lc.name, j_tbl)
+
+        projected_left = {
+            own_a
+            for expr in sel.expressions
+            for col in expr.find_all(exp.Column)
+            if (own_a := _col_owner(col)) in left_joins
+        }
+
+        where_node = sel.args.get("where")
+        if not isinstance(where_node, exp.Where) or where_node.this is None:
+            continue
+        conjuncts = _split_and(where_node.this)
+        kept_where: list[exp.Expression] = []
+        where_changed = False
+        for conj in conjuncts:
+            has_sub = any(isinstance(q, exp.Select) for q in conj.find_all(exp.Select))
+            if has_sub or conj.find(exp.Null) is not None:
+                kept_where.append(conj)
+                continue
+            cols_in_c = list(conj.find_all(exp.Column))
+            owners_in_c = {_col_owner(c) for c in cols_in_c}
+            if not cols_in_c or None in owners_in_c:
+                kept_where.append(conj)
+                continue
+            if len(owners_in_c) == 1:
+                target = str(next(iter(owners_in_c)))
+                if target in left_joins and (
+                    target in projected_left
+                    or (
+                        target in chained_parent
+                        and chained_parent[target][0] in projected_left
+                    )
+                ):
+                    target_join = left_joins[target]
+                    cur_on = target_join.args.get("on")
+                    moved = conj.copy()
+                    target_join.set(
+                        "on", exp.and_(cur_on, moved) if cur_on is not None else moved
+                    )
+                    if target in chained_parent:
+                        p_al, p_col, o_col, o_tbl = chained_parent[target]
+                        sub_alias = f"_lj_{target}"
+                        sub_pred = conj.copy().transform(
+                            lambda n, sa=sub_alias: (
+                                exp.Column(
+                                    this=n.this,
+                                    table=exp.to_identifier(sa),
+                                )
+                                if isinstance(n, exp.Column)
+                                else n
+                            )
+                        )
+                        db_arg = o_tbl.args.get("db")
+                        sub_tbl = exp.Table(
+                            this=o_tbl.this.copy(),
+                            db=db_arg.copy() if isinstance(db_arg, exp.Expression) else None,
+                            alias=exp.TableAlias(this=exp.to_identifier(sub_alias)),
+                        )
+                        sub_sel = (
+                            exp.select(
+                                exp.Column(
+                                    this=exp.to_identifier(o_col),
+                                    table=exp.to_identifier(sub_alias),
+                                )
+                            )
+                            .from_(sub_tbl)
+                            .where(sub_pred)
+                        )
+                        in_pred = exp.In(
+                            this=exp.Column(
+                                this=exp.to_identifier(p_col),
+                                table=exp.to_identifier(p_al),
+                            ),
+                            query=exp.Subquery(this=sub_sel),
+                        )
+                        p_join = left_joins[p_al]
+                        p_on = p_join.args.get("on")
+                        p_join.set("on", exp.and_(p_on, in_pred) if p_on is not None else in_pred)
+                    where_changed = True
+                    mutated = True
+                    _note_fb(f"left_join_filter(on:{target})")
+                    continue
+                if target in preserved:
+                    _note_fb(f"left_join_filter(preserved:{target})")
+            kept_where.append(conj)
+
+        if where_changed:
+            if kept_where:
+                sel.set("where", exp.Where(this=reduce(exp.and_, kept_where)))
+            else:
+                sel.set("where", None)
+
+    if mutated:
+        return tree.sql(dialect=read_dialect), filter_bases
+    return sql, filter_bases
 
 
 def _col_by_name(info: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
@@ -1110,7 +2237,7 @@ def _object_key(info: Mapping[str, Any]) -> list[str]:
     pks = [str(col["name"]) for col in cols if col.get("pk")]
     if pks:
         return pks
-    stem = _singular(_bare(str(info.get("name") or "")))
+    stem = _singular(_SHEET_TAIL_RE.sub("", _bare(str(info.get("name") or ""))))
     hits = [str(col["name"]) for col in cols if _col_stem(str(col["name"])) == stem]
     if len(hits) == 1:
         return hits
@@ -1128,13 +2255,13 @@ def _parent_column(parent: Mapping[str, Any], child_col: str) -> str | None:
         return pks[0]
     if "id" in lower:
         return lower["id"]
-    stem = _singular(_bare(str(parent.get("name") or "")))
+    stem = _singular(_SHEET_TAIL_RE.sub("", _bare(str(parent.get("name") or ""))))
     hits = [name for name in cols if _col_stem(name) == stem]
     return hits[0] if len(hits) == 1 else None
 
 
 def _name_match_fks(tables: Mapping[str, Any]) -> list[tuple[str, str, str, str]]:
-    """High-confidence key-name matches. Generic ``id`` never matches."""
+    """High-confidence key-name matches (compatibility helper for in-place catalogs)."""
     items = [
         info
         for info in tables.values()
@@ -1188,6 +2315,66 @@ def _attach_inferred_fks(tables: dict[str, dict[str, Any]]) -> None:
         ):
             continue
         fks.append({"column": col, "ref": parent, "ref_column": ref_col})
+
+
+def _resolve_object(onto: Any, name: str) -> str | None:
+    if name in onto.objects:
+        return name
+    low = name.lower()
+    if low in onto.objects:
+        return low
+    bare = _bare(low)
+    for obj_name in onto.objects:
+        if obj_name.lower() == low or _bare(obj_name).lower() == bare:
+            return obj_name
+    return None
+
+
+def _absorb_stored(catalog: Any, stored: Any) -> Any:
+    """Copy stored objects and links onto the catalog under catalog names."""
+    for name, obj in stored.objects.items():
+        if _resolve_object(catalog, name) is not None:
+            continue
+        try:
+            catalog.add_object(name, obj.relation, obj.key)
+        except (KeyError, ValueError, TypeError):
+            continue
+    n = len(catalog.links)
+    for link in stored.links.values():
+        child = _resolve_object(catalog, link.from_object)
+        parent = _resolve_object(catalog, link.to_object)
+        if not child or not parent:
+            continue
+        n += 1
+        try:
+            catalog.add_link(
+                f"stored_{n}",
+                child,
+                list(link.from_columns),
+                parent,
+                list(link.to_columns),
+            )
+        except (KeyError, ValueError):
+            continue
+    return catalog
+
+
+def _type_family(typ: str) -> str:
+    s = (typ or "").lower()
+    if not s:
+        return ""
+    if any(word in s for word in ("int", "dec", "num", "float", "double", "real", "serial")):
+        return "num"
+    if any(word in s for word in ("char", "text", "clob", "uuid", "string")):
+        return "str"
+    if any(word in s for word in ("date", "time")):
+        return "time"
+    return s
+
+
+def _types_ok(left: str, right: str) -> bool:
+    a, b = _type_family(left), _type_family(right)
+    return not a or not b or a == b
 
 
 def _lookup_text_column(info: Mapping[str, Any]) -> str | None:
@@ -1255,163 +2442,6 @@ def _lookup_name_reason(sql: str, mapped: Mapping[str, Any]) -> str | None:
             continue
         return f"lookup_name_missing: join {parent} for {col.name} names"
     return None
-
-
-def _resolve_object(onto: Any, name: str) -> str | None:
-    if name in onto.objects:
-        return name
-    low = name.lower()
-    if low in onto.objects:
-        return low
-    bare = _bare(low)
-    for obj_name in onto.objects:
-        if obj_name.lower() == low or _bare(obj_name).lower() == bare:
-            return obj_name
-    return None
-
-
-def _absorb_stored(catalog: Any, stored: Any) -> Any:
-    """Copy stored objects and links onto the catalog under catalog names."""
-    for name, obj in stored.objects.items():
-        if _resolve_object(catalog, name) is not None:
-            continue
-        try:
-            catalog.add_object(name, obj.relation, obj.key)
-        except (KeyError, ValueError, TypeError):
-            continue
-    n = len(catalog.links)
-    for link in stored.links.values():
-        child = _resolve_object(catalog, link.from_object)
-        parent = _resolve_object(catalog, link.to_object)
-        if not child or not parent:
-            continue
-        n += 1
-        try:
-            catalog.add_link(
-                f"stored_{n}",
-                child,
-                list(link.from_columns),
-                parent,
-                list(link.to_columns),
-            )
-        except (KeyError, ValueError):
-            continue
-    return catalog
-
-
-def _ontology_from_schema(mapped: Mapping[str, Any]) -> Any:
-    """Objects from PKs or name keys, links from declared and inferred FKs."""
-    from dms_executor.ontology import Ontology
-
-    tables = mapped.get("tables")
-    if not isinstance(tables, Mapping):
-        return Ontology()
-    onto = Ontology()
-    names: dict[str, str] = {}
-    for info in tables.values():
-        if not isinstance(info, Mapping):
-            continue
-        name = str(info.get("name") or "").strip()
-        if not name:
-            continue
-        onto.add_object(name, name, _object_key(info))
-        names[name.lower()] = name
-        names[name.lower().split(".")[-1]] = name
-    n = 0
-    for info in tables.values():
-        if not isinstance(info, Mapping):
-            continue
-        child = str(info.get("name") or "").strip()
-        if child not in onto.objects:
-            continue
-        raw_fks = info.get("fks")
-        fks = raw_fks if isinstance(raw_fks, list) else []
-        for fk in fks:
-            if not isinstance(fk, Mapping):
-                continue
-            parent_raw = str(fk.get("ref") or "").strip()
-            parent = names.get(parent_raw.lower()) or names.get(
-                parent_raw.lower().split(".")[-1]
-            )
-            col = str(fk.get("column") or "").strip()
-            ref_col = str(fk.get("ref_column") or "").strip()
-            if not parent or parent not in onto.objects or not col or not ref_col:
-                continue
-            n += 1
-            try:
-                onto.add_link(f"fk_{n}", child, [col], parent, [ref_col])
-            except (KeyError, ValueError):
-                continue
-    return onto
-
-
-class _SqliteDescribe:
-    """Lets Ontology.verify run on sqlite. DESCRIBE is DuckDB-only."""
-
-    def __init__(self, con: Any) -> None:
-        self._con = con
-
-    def execute(self, sql: str, *args: Any) -> Any:
-        text = sql.strip()
-        if text[:8].upper() == "DESCRIBE":
-            match = re.search(r"(?is)from\s+([^\s;]+)", text)
-            rel = (match.group(1) if match else "").strip().strip('"')
-            bare = rel.split(".")[-1].strip('"')
-            rows = self._con.execute(f'pragma table_info("{bare}")').fetchall()
-            return _Rows([(r[1], r[2] or "") for r in rows])
-        return self._con.execute(sql, *args)
-
-
-class _Rows:
-    def __init__(self, rows: list[Any]) -> None:
-        self._rows = rows
-
-    def fetchall(self) -> list[Any]:
-        return list(self._rows)
-
-    def fetchone(self) -> Any:
-        return self._rows[0] if self._rows else None
-
-
-def _measure_catalog_join(sql: str, onto: Any, mapped: Mapping[str, Any]) -> str | None:
-    """Measure catalog FKs on the connection the SQL will run on, then the allowlist."""
-    from dms_executor.ai_floor_direct import Db
-    from dms_executor.space_ontology import check_sql_against_space, unverified_join_reason
-
-    dialect = str(mapped.get("dialect") or "")
-    path = mapped["path"]
-    if dialect != "sqlite":
-        return check_sql_against_space(sql, onto, path, [])
-    with Db(path, dialect) as db:
-        try:
-            violations = onto.verify(_SqliteDescribe(db.con))
-        except Exception:  # noqa: BLE001 - an unfinished check proves no link
-            return "unverified_join:check_unavailable"
-    return unverified_join_reason(sql, onto, violations, columns_of=_columns_of(mapped))
-
-
-def _columns_of(mapped: Mapping[str, Any]) -> dict[str, set[str]]:
-    out: dict[str, set[str]] = {}
-    tables = mapped.get("tables")
-    if not isinstance(tables, Mapping):
-        return out
-    for info in tables.values():
-        if not isinstance(info, Mapping):
-            continue
-        columns = info.get("columns")
-        if not isinstance(columns, list):
-            columns = []
-        names = {
-            str(col.get("name") or "").lower()
-            for col in columns
-            if isinstance(col, Mapping) and str(col.get("name") or "").strip()
-        }
-        label = str(info.get("name") or "").lower()
-        if not label:
-            continue
-        out[label] = names
-        out[label.split(".")[-1]] = names
-    return out
 
 
 def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -1739,6 +2769,42 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             clarify_id=mint_id("clr"),
         )
         return _stamp(env, state)
+    if (not state.rows) and state.join_choices:
+        choice_labels = ", ".join(c["label"] for c in state.join_choices)
+        text = (
+            "No verified or inferred join key links those tables yet. "
+            f"Choose the candidate join key to use: {choice_labels}."
+        )
+        reason = state.failed or "unverified_join:no_plausible_key"
+        env = build_abstain(
+            reason=reason,
+            question=state.question,
+            sql=state.sql,
+            stage="plain",
+            answer_id=mint_id("ans"),
+            text=text,
+            sql_used=None,
+            rows=[],
+            assumptions=[reason],
+            space_id=space_id,
+            session_id=session_id,
+            ask_mode="live",
+            route="needs_clarification",
+        )
+        attach_clarify_block(
+            env,
+            question=state.question,
+            readings=[
+                {
+                    "id": f"k{idx + 1}",
+                    "text": item["label"],
+                    "sql_preview": item.get("sql_preview", ""),
+                }
+                for idx, item in enumerate(state.join_choices)
+            ],
+            clarify_id=mint_id("clr"),
+        )
+        return _stamp(env, state)
     if state.rows:
         from dms_executor.plain_figures import (
             CHECK_UNAVAILABLE,
@@ -1783,6 +2849,9 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         from dms_executor.chart_spec import grouped_chart
 
         chart = grouped_chart(rows, hint, result_id="", title="")
+        trace_assumptions = [r.assumption() for r in state.reads]
+        for basis in state.join_basis:
+            trace_assumptions.append(f"join_basis: {basis}")
         env = build_answer_envelope(
             answer_id=mint_id("ans"),
             text=text,
@@ -1791,7 +2860,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             sql_used=state.sql,
             rows=rows,
             chart=chart,
-            assumptions=[r.assumption() for r in state.reads],
+            assumptions=trace_assumptions,
             space_id=space_id,
             session_id=session_id,
             question=state.question,
@@ -1811,7 +2880,10 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         if env.get("abstained") is True:
             env.pop("chart_hint", None)
             env.pop("chart_spec", None)
+            env.pop("join_basis", None)
             return env
+        if state.join_basis:
+            env["join_basis"] = list(state.join_basis)
         if hint and hint.casefold() != "none":
             env["chart_hint"] = hint
         if chart:

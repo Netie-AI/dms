@@ -972,7 +972,7 @@ def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
         return None
     stripped = _SQL_COMMENT.sub("", str(sql))
     for year in asked_calendar_years(question):
-        if not _year_in_sql(stripped, year):
+        if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
             return year
     return None
 
@@ -983,6 +983,38 @@ def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
     if not (_FORECAST_ASK.search(question or "") if forward is None else forward):
         return False
     return _executed_query(sql)
+
+
+def _year_in_bronze(sql: str, year: str) -> bool:
+    """True when a read ``bronze.*`` table's own source file(s) all carry ``year``."""
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        from dms_executor.bronze import grouped_member_map, lookup_ingest_watermarks
+        from dms_executor.demo_warehouse import SERVING_DIALECT
+
+        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+        bronze_names = [
+            f"bronze.{str(t.name).lower()}"
+            for t in (tree.find_all(exp.Table) if tree is not None else [])
+            if str(t.db or "").lower() == "bronze" and t.name
+        ]
+    except Exception:  # noqa: BLE001
+        return False
+    if not bronze_names:
+        return False
+    _members, groups = grouped_member_map()
+    marks = lookup_ingest_watermarks()
+    for bname in bronze_names:
+        files = groups.get(bname)
+        if files and all(_year_in_sql(f, year) for f in files):
+            return True
+        rec = marks.get(bname)
+        src = str((rec or {}).get("source") or "")
+        if src and not src.startswith("group://") and _year_in_sql(src, year):
+            return True
+    return False
 
 
 _ATTACHED_CURRENCY = re.compile(
@@ -1343,8 +1375,8 @@ def _grounded_prose_figures(
     """Promote prose figures that are recoverable from row cells into values[].
 
     Direct cells are already harvested by ``_ensure_values``. Live reorder /
-    low-stock answers often also print shortfall (= reorder - qty) which is not
-    a selected column - still citeable from the row, so E4 can hold without
+    low-stock answers often also print shortfall (= reorder − qty) which is not
+    a selected column — still citeable from the row, so E4 can hold without
     inventing.
     """
     if not rows:
