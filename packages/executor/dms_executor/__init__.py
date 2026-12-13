@@ -25,6 +25,7 @@ from dms_executor import action_keys as action_keys
 from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, for wiring
 from dms_executor import executed_trace
 from dms_executor import feedback_loop as feedback_loop
+from dms_executor import inplace_query as inplace_query  # QUERY-IN-PLACE, for wiring
 from dms_executor import profile_card as profile_card  # PROFILE-CARD-01, for wiring
 from dms_executor.abstain import (
     backstop_missing_ticket,
@@ -777,7 +778,9 @@ class Executor:
         path. ``DMS_RULES_OFF`` returns an ask-back, and a model client
         takes the AI path instead of serving that card.
         """
-        if is_demo_space(space_id):
+        from dms_core.people_map import space_map_store
+
+        if is_demo_space(space_id) and not space_map_store().has_space_ops(space_id):
             ensure_demo_warehouse(self._warehouse)
             env = answer_demo_question(question, space_id=space_id)
             if allow_live and self._cortex is not None and is_rules_off_envelope(env):
@@ -799,7 +802,9 @@ class Executor:
                 space_id=space_id,
                 missing="it has no granted table",
             )
-        if self._cortex is None:
+        from dms_core.people_map import space_map_store
+
+        if self._cortex is None and not space_map_store().has_space_ops(space_id):
             return None
         return self.live_ask(question, space_id=space_id)
 
@@ -862,6 +867,30 @@ class Executor:
                 ", ".join(bad),
             )
         granted = [t for t in granted if t not in bad]
+        from dms_core.people_map import VIRTUAL_MAP_TABLES, current_caller, space_map_store
+
+        smap = space_map_store()
+        if smap.has_space_ops(space_id):
+            caller_id = current_caller() or getattr(self, "learned_asker", None)
+            allowed_map, denied_map = smap.allowed_and_denied_tables(space_id, caller_id)
+            extra_tables: set[str] = set(VIRTUAL_MAP_TABLES) | set(allowed_map)
+            for cfg in smap.list_inplace_sources(space_id):
+                if smap.can_person_query_source(space_id, cfg.source_id, caller_id):
+                    try:
+                        from dms_executor.inplace_query import introspect_inplace_source
+
+                        info = introspect_inplace_source(cfg)
+                        extra_tables.update(t["name"] for t in info["tables"].values())
+                    except Exception:
+                        extra_tables.update(
+                            t if "." in t else f"{cfg.alias}.{t}" for t in cfg.tables
+                        )
+            filtered = [
+                t
+                for t in granted
+                if t.casefold() not in denied_map and t.casefold().split(".")[-1] not in denied_map
+            ]
+            granted = sorted({*filtered, *(t for t in extra_tables if _grant_name_ok(t))})
         # NAME-ECHO-01: the scrub reads this set; it never derives its own.
         note_turn_grants(self, space_id, granted)
         return granted
@@ -1391,7 +1420,9 @@ class Executor:
         GEN-RESTORE-01: no lane POSTs Cortex ``/dms/query`` and no lane binds a
         keyword plan (``bind_on_miss=False`` everywhere).
         """
-        if self._cortex is None:
+        from dms_core.people_map import space_map_store
+
+        if self._cortex is None and not space_map_store().has_space_ops(space_id):
             raise RuntimeError("CortexClient required for live_ask")
         raise_if_ask_stopped()
         # F-TBD-110: no declared value group carries over from another ask or Space. The
@@ -1515,6 +1546,39 @@ class Executor:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
         if allow_gen and granted:
+            from dms_core.people_map import current_caller
+
+            from dms_executor.inplace_ask import take_inplace_ask
+
+            inplace_env = take_inplace_ask(
+                question,
+                warehouse=ask_lake(self._warehouse),
+                grantable=set(granted),
+                dialect=self.dialect or SERVING_DIALECT,
+                space_id=space_id,
+                session_id=session_id,
+                asker=current_caller() or getattr(self, "learned_asker", None) or session_id,
+                ledger_append=(
+                    None
+                    if self._cortex is None
+                    else lambda payload: self._ledger_verified_query(
+                        asset_sql=str(payload.get("sql") or ""),
+                        run_id=str(payload.get("run_id") or ""),
+                        space_id=space_id,
+                        session_id=session_id,
+                        event_type="ask.generated_ontology",
+                    )
+                ),
+            )
+            if inplace_env is not None:
+                if inplace_env.get("sql_used") and not inplace_env.get("abstained"):
+                    executed_trace.record(
+                        str(inplace_env["sql_used"]),
+                        len(inplace_env.get("rows") or []),
+                    )
+                self._store_turn(session_id, space_id, inplace_env)
+                return inplace_env
+
             from dms_executor.plain_path import take_plain
 
             plain_env = take_plain(
@@ -1968,6 +2032,8 @@ class Executor:
             )
             self._store_turn(session_id, space_id, env)
             return env
+        if self._cortex is None:
+            raise RuntimeError("CortexClient required for live_ask")
         acl = self.demo_acl(session_id=session_id, space_id=space_id, tables=tables)
         if acl.session_id not in self._bound_sessions:
             self.bind_session(acl)
