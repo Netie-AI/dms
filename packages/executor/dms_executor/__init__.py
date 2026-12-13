@@ -48,6 +48,7 @@ from dms_executor.bronze import (
     IngestReceipt,
     bronze_source_counts_by_space,
     ingest_csv_bytes,
+    ingest_csv_file,
     list_bronze_tables,
     list_source_pulls,
     write_bronze_rows,
@@ -333,7 +334,7 @@ from dms_executor.stated_values import (
 from dms_executor.tag_check import TagCheck
 from dms_executor.tag_check import refusal_text as tag_refusal_text
 from dms_executor.total_guard import repeated_input_reason
-from dms_executor.triage import classify_bytes, classify_grid
+from dms_executor.triage import classify_bytes, classify_grid, classify_path
 from dms_executor.verified_queries import (
     list_verified_queries,
     maybe_save_checked_sql,
@@ -3779,6 +3780,7 @@ __all__ = [
     "build_library_tree",
     "classify_bytes",
     "classify_grid",
+    "classify_path",
     "connector_tables",
     "ingest_after_readers",
     "ingest_batch",
@@ -3788,6 +3790,7 @@ __all__ = [
     "UnknownSourceTable",
     "tls_mode",
     "ingest_csv_bytes",
+    "ingest_csv_file",
     "ingest_source_database",
     "verify_source_links",
     "bronze_catalog",
