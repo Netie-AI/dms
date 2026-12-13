@@ -184,7 +184,8 @@ def _deterministic_compose_from_rows(prompt: str) -> dict[str, Any]:
                     kv.append(f"{k}={v}")
             if kv:
                 row_bits.append(", ".join(kv))
-        sentence = f"The query returned {_cite(float(total_rows))} rows: " + "; ".join(row_bits) + "."
+        cited = _cite(float(total_rows))
+        sentence = f"The query returned {cited} rows: " + "; ".join(row_bits) + "."
     else:
         head_bits: list[str] = []
         for r in rows[:3]:
@@ -289,7 +290,12 @@ def _deterministic_turn(prompt: str) -> dict[str, Any]:
             if (
                 ("finance" in q_low and "finance" in sname)
                 or ("rebate" in q_low and "rebate" in sname)
-                or (sloc and sloc not in {"space", "malaysia"} and sloc in q_low and "stock" in q_low)
+                or (
+                    sloc
+                    and sloc not in {"space", "malaysia"}
+                    and sloc in q_low
+                    and "stock" in q_low
+                )
             ):
                 return {
                     "tool_calls": [
@@ -386,7 +392,8 @@ def main() -> int:
         return 0
 
     sys.stderr.write(
-        "vm_agent_cli: no live model CLI (claude/cursor-agent) or active CLI_SHIM_AGENT_QUEUE found.\n"
+        "vm_agent_cli: no live model CLI (claude/cursor-agent) "
+        "or active CLI_SHIM_AGENT_QUEUE found.\n"
     )
     return 1
 
