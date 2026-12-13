@@ -47,7 +47,7 @@ from dms_core.pii import Masker
 from sqlglot import exp
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
-from dms_executor.lake_registry import open_lake
+from dms_executor.lake_registry import connect_readonly_file, open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
 from dms_executor.space_ontology import load_space_ontology, unverified_join_reason
 from dms_executor.total_guard import repeated_input_reason
@@ -399,7 +399,7 @@ def open_readonly_source(
             path = Path(cfg.database).resolve()
             if not path.is_file():
                 raise InplaceQueryError("source_not_found", f"DuckDB file not found: {path.name}")
-            raw_con = duckdb.connect(str(path), read_only=True)
+            raw_con = connect_readonly_file(path)
         else:
             raise InplaceQueryError("unsupported_kind", cfg.kind)
         yield _ReadOnlyConnectionGuard(raw_con)
