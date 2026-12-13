@@ -423,22 +423,39 @@ def figure_supported(value: Decimal, figures: Sequence[Decimal]) -> bool:
     return bool(percents) and renders_figure(_literal(value), percents)
 
 
+_ISO_DATE_YEAR = re.compile(
+    r"^((?:19|20)\d{2})-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?:[T\s].*)?$"
+)
+
+
 def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
+
+    def _add(tok: str) -> None:
+        folded = tok.casefold()
+        if folded not in seen:
+            seen.add(folded)
+            out.append(tok)
+
     for row in rows:
         if not isinstance(row, Mapping):
             continue
         for value in row.values():
-            if not isinstance(value, str):
+            if value is None or isinstance(value, (bool, int, float, Decimal)):
                 continue
-            cleaned = value.strip()
+            if isinstance(value, str):
+                cleaned = value.strip()
+            elif hasattr(value, "isoformat"):
+                cleaned = str(value.isoformat()).strip()
+            else:
+                continue
             if len(cleaned) < 2 or _number(cleaned) is not None:
                 continue
-            folded = cleaned.casefold()
-            if folded not in seen:
-                seen.add(folded)
-                out.append(cleaned)
+            _add(cleaned)
+            ym = _ISO_DATE_YEAR.match(cleaned)
+            if ym:
+                _add(ym.group(1))
     out.sort(key=len, reverse=True)
     return out
 
@@ -931,14 +948,14 @@ def _check_text(state: Any) -> str:
 
 def _stated(text: str, chat: Callable[..., Any]) -> tuple[list[Decimal] | None, float]:
     """The quantities the check call reads in ``text``. None when it cannot be read."""
-    from dms_executor.plain_path import STATEMENT_TIMEOUT_S, _cost, _tool_calls
+    from dms_executor.plain_path import _cost, _tool_calls, model_call_s
 
     try:
         messages = [
             {"role": "system", "content": check_prompt()},
             {"role": "user", "content": f"<answer>\n{text}\n</answer>"},
         ]
-        reply = chat(messages, tools=check_tool(), timeout=STATEMENT_TIMEOUT_S)
+        reply = chat(messages, tools=check_tool(), timeout=model_call_s())
     except Exception as exc:  # noqa: BLE001 - a check that cannot run fails closed
         log.exception("plain figure check could not run (%s)", type(exc).__name__)
         return None, 0.0

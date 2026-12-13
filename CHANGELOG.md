@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-13 - HTTP API e2e proof runner, MY pharma demo, hop-path bugfixes
+
+- **Why.** The NAS (Claude Code CLI shim on :8091) was offline. A Cloud Agent VM had to prove DMS through `/v1/chat/ask` only, with a real model hop or a labelled deterministic backend, on four datasets including a Malaysian pharmacy demo.
+- **What.** `scripts/e2e_api_proof.sh` boots a loopback Cortex stub, the OpenAI-compatible CLI shim, and DMS (`DMS_LLM_DIRECT=1`, `DMS_LEARNED_MEMORY=0`) and runs `scripts/verify/e2e_api_proof.py`. Malaysian pharma fixture + generator (`tests/fixtures/malaysian_pharma.py`, `scripts/demo/gen_malaysian_pharma.py`) with 8 demo questions and ground truth. F32 ignores CTE aliases; ISO date cells back year tokens; people-map lineage is not a PII direct abstain; YYYYMM counts as the asked year; grouped bronze `_src` checks filter by `_source_file`; per-leg model timeout is `model_call_s()`.
+- **Tests.** `tests/test_e2e_proof_fixes.py`, `tests/test_malaysian_pharma_fixture.py`. Live HTTP: Acme 11/11, Straits 10/10 (Farah reconcile 3/3), Pharma 8/8, BIRD Mini-Dev 20 cold 10 correct / 4 wrong / 6 abstained, 0 placeholders. Not PASS.
+
 ## 2026-12-12 - bulk row-log spans, streaming uploads, non-blocking staged ingest
 
 - **Why.** NAS ingest ran at ~100 s/MB (29 files / 15 MB took 1,576 s; 3 files / 2.2 MB took 240 s) because `_write_land_row_log` inserted one record per row via DuckDB `executemany`, while Studio routes read whole uploads into memory (blocking 1 GB+ files under the 3 GiB container limit) and `batch_ingest` swallowed mid-batch `IngestWaitTimeout` as per-file `ingest_error`.

@@ -140,6 +140,8 @@ export const REASON_COPY: Record<string, string> = {
   serving_lease_cap: "Every answer slot is in use. Ask again in a moment.",
   serving_lease_queue_full: "The queue for answers is full. Ask again in a moment.",
   shape_misfit: "The query does not match the shape of the question, so no figure was given.",
+  source_permission_denied:
+    "This Space is not allowed to read that source, so no figure was given.",
   space_catalog:
     "No approved measure for this Space answered the question, so no figure was given.",
   sql_column_not_granted: "This Space is not allowed to read that column, so no figure was given.",
@@ -151,6 +153,7 @@ export const REASON_COPY: Record<string, string> = {
   statement_timeout: "The query took longer than the time limit, so no figure was given.",
   submit_failed: "The query could not be submitted, so no figure was given.",
   syntax: "The query was not valid, so no figure was given.",
+  table_not_found: "That table is not in this Space, so no figure was given.",
   tenant_budget_denied: "This company has used its answer budget, so no figure was given.",
   ticket_missing: "The failure record was missing, so no figure was given.",
   tie_envelope:

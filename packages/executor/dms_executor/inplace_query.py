@@ -46,6 +46,7 @@ from dms_core.people_map import (
 from dms_core.pii import Masker
 from sqlglot import exp
 
+from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.lake_registry import open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
 from dms_executor.space_ontology import load_space_ontology, unverified_join_reason
@@ -87,7 +88,7 @@ _SYSTEM_SCHEMAS: dict[str, set[str]] = {
     "mariadb": {"mysql", "information_schema", "performance_schema", "sys"},
     "sqlserver": {"sys", "information_schema", "guest", "db_owner", "db_accessadmin"},
     "sqlite": {"temp"},
-    "duckdb": {"information_schema", "pg_catalog", "temp"},
+    SERVING_DIALECT: {"information_schema", "pg_catalog", "temp"},
 }
 _DIALECT_MAP: dict[str, str] = {
     "postgresql": "postgres",
@@ -96,7 +97,7 @@ _DIALECT_MAP: dict[str, str] = {
     "mariadb": "mysql",
     "sqlserver": "tsql",
     "sqlite": "sqlite",
-    "duckdb": "duckdb",
+    SERVING_DIALECT: SERVING_DIALECT,
     "gauss": "postgres",
     "oracle": "oracle",
 }
@@ -394,11 +395,11 @@ def open_readonly_source(
                 check_same_thread=False,
             )
             _lock_driver_readonly(raw_con, "sqlite")
-        elif cfg.kind == "duckdb":
+        elif cfg.kind == SERVING_DIALECT:
             path = Path(cfg.database).resolve()
             if not path.is_file():
                 raise InplaceQueryError("source_not_found", f"DuckDB file not found: {path.name}")
-            raw_con = duckdb.connect(str(path), read_only=True)
+            raw_con = open_lake(path)
         else:
             raise InplaceQueryError("unsupported_kind", cfg.kind)
         yield _ReadOnlyConnectionGuard(raw_con)
@@ -425,7 +426,7 @@ def _target_dialect(cfg: InplaceSourceConfig, raw_con: Any = None) -> str:
     if isinstance(inner, sqlite3.Connection):
         return "sqlite"
     if isinstance(inner, duckdb.DuckDBPyConnection):
-        return "duckdb"
+        return SERVING_DIALECT
     return _DIALECT_MAP.get(cfg.kind.lower(), "postgres")
 
 
@@ -514,7 +515,7 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                 for r in fk_rows
                 if r[3] and r[2]
             ]
-    elif dialect == "duckdb":
+    elif dialect == SERVING_DIALECT:
         _, raw_tables = _exec_fetch_all(
             guard,
             "SELECT table_schema, table_name FROM information_schema.tables "
@@ -760,7 +761,7 @@ def build_space_catalog(
     if warehouse is not None and Path(warehouse).is_file():
         from dms_executor.ai_floor_direct import Db
 
-        with Db(Path(warehouse), "duckdb") as db:
+        with Db(Path(warehouse), SERVING_DIALECT) as db:
             for tname in db.tables():
                 low = tname.casefold()
                 bare = low.split(".")[-1]
@@ -793,7 +794,7 @@ def build_space_catalog(
                         owner_info.get("kind")
                         or ("xlsx" if ".xls" in origin_uri.lower() else "lake")
                     ),
-                    "dialect": "duckdb",
+                    "dialect": SERVING_DIALECT,
                     "origin_uri": origin_uri or tname,
                     "columns": [{"name": n, "type": typ, "pk": pk} for n, typ, pk in cols],
                     "fks": [{"column": c, "ref": r, "ref_column": rc} for c, r, rc in fks],
@@ -825,7 +826,7 @@ def build_space_catalog(
                 "source_name": "Space People & Data Map",
                 "alias": "main",
                 "kind": "people_map",
-                "dialect": "duckdb",
+                "dialect": SERVING_DIALECT,
                 "origin_uri": f"dms://spaces/{space_id}/people-map#{vname}",
                 "columns": vcols,
                 "fks": [],
@@ -836,12 +837,47 @@ def build_space_catalog(
     _attach_inferred_fks(tables)
     _attach_shared_key_fks(tables)
 
+    plausible_links: list[dict[str, Any]] = []
+    seen_plausible: set[tuple[str, str, str, str]] = set()
+    for info in tables.values():
+        if info.get("kind") == "people_map":
+            continue
+        child_name = str(info["name"])
+        for fk in info.get("fks", []):
+            child_col = str(fk.get("column") or "").strip()
+            parent_rel = str(fk.get("ref") or "").strip()
+            parent_col = str(fk.get("ref_column") or "").strip()
+            if not child_col or not parent_rel or not parent_col:
+                continue
+            pkey = (
+                child_name.casefold(),
+                child_col.casefold(),
+                parent_rel.casefold(),
+                parent_col.casefold(),
+            )
+            if pkey in seen_plausible:
+                continue
+            seen_plausible.add(pkey)
+            plausible_links.append(
+                {
+                    "child": child_name,
+                    "column": child_col,
+                    "parent": parent_rel,
+                    "ref_column": parent_col,
+                    "basis": (
+                        f"catalog_fk: {child_name}.{child_col} -> "
+                        f"{parent_rel}.{parent_col}"
+                    ),
+                }
+            )
+
     return {
         "space_id": space_id,
         "warehouse": Path(warehouse) if warehouse is not None else None,
         "caller_person_id": caller_person_id,
         "snapshot": snapshot,
         "tables": tables,
+        "plausible_links": plausible_links,
         "denied_tables": denied_tables,
         "configs_by_id": configs_by_id,
         "masker": masker,
@@ -1219,7 +1255,7 @@ def _verify_parent_key_unique(
         return False
     if info.get("kind") == "people_map":
         return True
-    dialect = str(info.get("dialect") or "duckdb")
+    dialect = str(info.get("dialect") or SERVING_DIALECT)
     qcols = [_quote_ident(dialect, c) for c in key_cols]
     not_null = " AND ".join(f"{qc} IS NOT NULL" for qc in qcols)
     if len(qcols) == 1:
@@ -1275,10 +1311,29 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     text = (sql or "").strip()
     if not text:
         raise InplaceQueryError("empty_sql", "SQL statement is empty")
-    try:
-        trees = [t for t in sqlglot.parse(text, read="duckdb") if t is not None]
-    except Exception as exc:
-        raise InplaceQueryError("sql_not_analyzable", str(exc)[:200]) from exc
+    data_dialects = list(
+        dict.fromkeys(
+            str(info.get("dialect") or SERVING_DIALECT)
+            for info in catalog["tables"].values()
+            if info.get("kind") != "people_map" and info.get("dialect")
+        )
+    )
+    parse_dialects = (
+        [data_dialects[0], SERVING_DIALECT]
+        if len(data_dialects) == 1 and data_dialects[0] != SERVING_DIALECT
+        else [SERVING_DIALECT, *(d for d in data_dialects if d != SERVING_DIALECT)]
+    )
+    trees: list[exp.Expression] = []
+    last_parse_exc: Exception | None = None
+    for pdialect in parse_dialects:
+        try:
+            trees = [t for t in sqlglot.parse(text, read=pdialect) if t is not None]
+            if trees:
+                break
+        except Exception as exc:
+            last_parse_exc = exc
+    if not trees and last_parse_exc is not None:
+        raise InplaceQueryError("sql_not_analyzable", str(last_parse_exc)[:200]) from last_parse_exc
     if len(trees) != 1:
         raise InplaceQueryError("multi_statement", "only one read-only SELECT is allowed")
     tree = trees[0]
@@ -1362,9 +1417,23 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
         )
 
     qualified_tree = tree.transform(_qualify)
-    normalized_sql = qualified_tree.sql(dialect="duckdb")
+    normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
 
-    rep_why = repeated_input_reason(normalized_sql, "duckdb")
+    from dms_executor.plain_path import _normalize_left_join_sql
+
+    rewritten_left_sql, _ = _normalize_left_join_sql(
+        normalized_sql, {"dialect": SERVING_DIALECT, "tables": catalog["tables"]}
+    )
+    if rewritten_left_sql != normalized_sql:
+        try:
+            reparsed = sqlglot.parse_one(rewritten_left_sql, read=SERVING_DIALECT)
+            if isinstance(reparsed, exp.Query):
+                qualified_tree = reparsed
+                normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
+        except Exception:
+            pass
+
+    rep_why = repeated_input_reason(normalized_sql, SERVING_DIALECT)
     if rep_why:
         raise InplaceQueryError(rep_why, rep_why)
 
@@ -1372,7 +1441,9 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     data_entries = {k: v for k, v in referenced_entries.items() if v.get("kind") != "people_map"}
     if len(data_entries) >= 2 and len(referenced_entries) == len(data_entries):
         inlined = _inline_nonrecursive_ctes(qualified_tree)
-        join_err = _check_cross_source_joins(inlined.sql(dialect="duckdb"), catalog, data_entries)
+        join_err = _check_cross_source_joins(
+            inlined.sql(dialect=SERVING_DIALECT), catalog, data_entries
+        )
         if join_err:
             raise InplaceQueryError(join_err, join_err)
 
@@ -1411,6 +1482,7 @@ def _check_cross_source_joins(
         onto = _absorb_stored(onto, stored)
 
     link_idx = len(onto.links)
+    existing_pairs: set[tuple[str, str, str]] = set()
     for info in catalog["tables"].values():
         if info.get("kind") == "people_map":
             continue
@@ -1429,8 +1501,35 @@ def _check_cross_source_joins(
             link_idx += 1
             try:
                 onto.add_link(f"fk_{link_idx}", child, [col], parent, [ref_col])
+                existing_pairs.add((child.casefold(), col.casefold(), parent.casefold()))
             except (KeyError, ValueError):
                 continue
+
+    for parent_name, pkeys in key_candidates.items():
+        if len(pkeys) != 1 or parent_name not in onto.objects:
+            continue
+        pk_col = pkeys[0]
+        pk_low = pk_col.casefold()
+        for info in catalog["tables"].values():
+            if info.get("kind") == "people_map":
+                continue
+            child = str(info["name"])
+            if child == parent_name or child not in onto.objects:
+                continue
+            if key_candidates.get(child) == [pk_col]:
+                continue
+            for col_meta in info.get("columns", []):
+                cname = str(col_meta.get("name") or "")
+                if cname.casefold() != pk_low:
+                    continue
+                if (child.casefold(), pk_low, parent_name.casefold()) in existing_pairs:
+                    continue
+                link_idx += 1
+                try:
+                    onto.add_link(f"fk_{link_idx}", child, [cname], parent_name, [pk_col])
+                    existing_pairs.add((child.casefold(), pk_low, parent_name.casefold()))
+                except (KeyError, ValueError):
+                    continue
 
     violations: list[Violation] = []
     for lname, link in onto.links.items():
@@ -1444,15 +1543,19 @@ def _check_cross_source_joins(
         ):
             continue
         if _verify_parent_key_unique(catalog, parent_info, link.to_columns):
+            is_1to1 = bool(
+                link.one_to_one
+                or _verify_parent_key_unique(catalog, child_info, link.from_columns)
+            )
             onto.links[lname] = LinkType(
                 link.name,
                 link.from_object,
                 link.from_columns,
                 link.to_object,
                 link.to_columns,
-                "many_to_one",
+                "one_to_one" if is_1to1 else "many_to_one",
                 1,
-                link.one_to_one,
+                is_1to1,
             )
         else:
             onto.links[lname] = LinkType(
@@ -1480,7 +1583,24 @@ def _check_cross_source_joins(
         columns_of[low_name] = cols_set
         columns_of[low_name.split(".")[-1]] = cols_set
 
-    return unverified_join_reason(sql, onto, violations, columns_of=columns_of)
+    strict_err = unverified_join_reason(sql, onto, violations, columns_of=columns_of)
+    if strict_err is None:
+        return None
+    if catalog.get("plausible_links"):
+        from dms_executor.plain_path import _evaluate_join_and_union
+
+        eval_err, _bases, _choices = _evaluate_join_and_union(
+            sql,
+            space_id=str(catalog.get("space_id") or ""),
+            mapped={
+                "dialect": SERVING_DIALECT,
+                "tables": catalog["tables"],
+                "plausible_links": catalog["plausible_links"],
+            },
+        )
+        if eval_err is None:
+            return None
+    return strict_err
 
 
 # ------------------------------------------------------------------ pushdown execution
@@ -1927,7 +2047,7 @@ def execute_space_sql(
 ) -> InplaceExecutionResult:
     """Validate and execute ``sql`` with full source pushdown, uncapped rows, and lineage."""
     qualified_tree = validate_space_sql(sql, catalog)
-    normalized_sql = qualified_tree.sql(dialect="duckdb")
+    normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
 
     cte_names = {
         c.alias_or_name.casefold() for c in qualified_tree.find_all(exp.CTE) if c.alias_or_name
@@ -2052,7 +2172,7 @@ def execute_space_sql(
         attached_duck_ids: set[str] = set()
         for src_id in sorted(inplace_ids):
             cfg = catalog["configs_by_id"][src_id]
-            if cfg.kind == "duckdb" and cfg.opener is None:
+            if cfg.kind == SERVING_DIALECT and cfg.opener is None:
                 db_path = Path(cfg.database).resolve().as_posix().replace("'", "''")
                 mem.execute(f"ATTACH '{db_path}' AS \"{cfg.alias}\" (READ_ONLY)")
                 attached_duck_ids.add(src_id)
@@ -2089,7 +2209,7 @@ def execute_space_sql(
                         source_id=cfg.source_id,
                         source_name=cfg.name,
                         alias=cfg.alias,
-                        kind="duckdb",
+                        kind=SERVING_DIALECT,
                         origin_uri=cfg.origin_uri,
                         tables=touched,
                         pushed_sql=f"ATTACH READ_ONLY ({normalized_sql})",
@@ -2142,7 +2262,10 @@ def execute_space_sql(
                     temp_counter += 1
                     tname = f"_pushed_cte_{temp_counter}"
                     _materialize_rows_in_duckdb(mem, tname, c_cols, c_rows)
-                    cte.set("this", sqlglot.parse_one(f'SELECT * FROM "{tname}"', read="duckdb"))
+                    cte.set(
+                        "this",
+                        sqlglot.parse_one(f'SELECT * FROM "{tname}"', read=SERVING_DIALECT),
+                    )
                     pushed_cte_names.add(cte.alias_or_name.casefold())
                     owner_meta = (
                         store.source_owner_for_table(space_id, touched_names[0])
@@ -2267,7 +2390,7 @@ def execute_space_sql(
                 )
 
         mem.execute("SET enable_external_access = false")
-        final_sql = work_tree.sql(dialect="duckdb")
+        final_sql = work_tree.sql(dialect=SERVING_DIALECT)
         cur = mem.execute(final_sql)
         cols = [str(d[0]) for d in (cur.description or [])]
         raw_rows = cur.fetchall()

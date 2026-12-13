@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-13, HTTP API e2e proof runner on a Cloud Agent VM
+**Tip:** `scripts/e2e_api_proof.sh` proves `/v1/chat/ask` with `DMS_LLM_DIRECT=1` and learned answers off. Live: Acme 11/11, Straits 10/10 (Farah 3/3), Pharma 8/8, BIRD 20 cold 10/4/6, 0 placeholders. Acme/Straits/Pharma hops: Gemini 4 Carbon via CLI shim queue. BIRD hops: Grok 4.6 parent after Gemini quota. Not PASS.
 **Last updated:** 2026-12-12, bulk row-log spans + streaming upload ingest + NAS summary format (#1012)
 **Tip:** Row log writes contiguous spans in `bronze._land_row_ranges` via DuckDB `read_csv` and keeps `bronze._land_row_log` as a view; uploads stream 1 MiB chunks to disk, `.xlsx` streams via read-only openpyxl, >=1 MiB CSVs stage off-lake with sliced publish so readers stay non-blocking, and `IngestWaitTimeout` maps to 409 (bench: 100 MiB / 25 files in 20.84s at 176.5 MiB RSS; 1 GiB CSV in 60.01s at 1053.1 MiB RSS vs 0.062 MiB/s legacy). Cold placeholder compose repairs, money groups `110,277.31`, chart x prefers CompanyName. Not PASS.
 **Last updated:** 2026-12-12, multi-file date-suffix grouping + cross-source LEFT JOIN filter reconcile (#1010)

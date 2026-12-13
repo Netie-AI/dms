@@ -343,6 +343,9 @@ _group(
         "plain_ask_back": (
             f"This question needs a table that has not been granted to this Space, {_NO_FIGURE}"
         ),
+        "source_permission_denied": (
+            f"This Space is not allowed to read that source, {_NO_FIGURE}"
+        ),
     },
 )
 _group(
@@ -353,6 +356,9 @@ _group(
         "schema_unavailable": "I could not read the tables of this Space, so no query ran.",
         "warehouse_missing": (
             f"The data file for this Space is not available right now, {_NO_FIGURE}"
+        ),
+        "table_not_found": (
+            f"That table is not in the sources this Space can read, {_NO_FIGURE}"
         ),
     },
 )

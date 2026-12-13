@@ -1521,9 +1521,11 @@ class Executor:
             sql_source_bind_enabled,
         )
 
+        has_ops = bool(space_id and space_map_store().has_space_ops(space_id))
         if (
             grant_read
             and not granted
+            and not has_ops
             and sql_source_bind_enabled()
             and space_id
             and is_connected_space(canonical_space_id(space_id))
@@ -1533,20 +1535,20 @@ class Executor:
             )
             self._store_turn(session_id, space_id, env)
             return env
-        if not grant_read or (not granted and not allow_cortex):
+        if not grant_read or (not granted and not has_ops and not allow_cortex):
             env = path_miss_envelope(
                 question, GRANT_UNREADABLE, space_id=space_id, session_id=session_id
             )
             self._store_turn(session_id, space_id, env)
             return env
-        if not granted:
+        if not granted and not has_ops:
             allow_gen = False
         selection = [t for t in (tables or []) if t]
         ungrantable = [t for t in selection if t not in set(granted)]
         if ungrantable:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
-        if allow_gen and granted:
+        if allow_gen and (granted or has_ops):
             from dms_core.people_map import current_caller
 
             from dms_executor.inplace_ask import take_inplace_ask
