@@ -19,14 +19,16 @@ The model writes the SQL and the answer. This module is the harness:
   at most 6 tool turns, and a repeated call stops
   execute only a read-only SELECT on granted tables, with a statement
   timeout and a row limit
-  a join that is not a verified link does not run (rule 16). When the Space
-  has no stored links, catalog foreign keys are measured the same way
+  a join that is not a verified link does not run (rule 16). Catalog foreign
+  keys and high-confidence key-name matches are measured the same way as
+  stored links
   one retry after a database error or an empty result; the same SQL stops
   ask back when the question needs a table that is not granted, or when
   the tool loop ends with no rows (empty result, no SQL, or the turn cap)
   one composition call on the masked rows
   the served text and rows stay masked unless unmask_columns names the column
-  every number in the answer has to appear in the rows
+  every measured number in the answer has to appear in the rows; a number
+  already in the question may be repeated
   the answer declares its figures; DMS renders them and one list_quantities
   call checks the text (plain_figures.py), so a compose is at most 4 calls
   no key, no URL, or a dead first hop returns None in FIRST_CALL_S so the
@@ -40,6 +42,7 @@ are named here. No per-run dollar cap.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import threading
@@ -54,8 +57,11 @@ ROW_LIMIT = 200
 STATEMENT_TIMEOUT_S = 30.0
 #: First OpenVault hop. No key, no URL, or a dead hop must not hold the ask
 #: for the serving deadline (the UI then sits on Finding tables). Later hops
-#: use STATEMENT_TIMEOUT_S.
+#: use STATEMENT_TIMEOUT_S. ``DMS_PLAIN_FIRST_CALL_S`` overrides the number
+#: (seconds, finite, greater than 0). Unset or invalid keeps 3.0. Swap: a
+#: local CLI shim that needs a longer first hop than a loopback OpenVault.
 FIRST_CALL_S = 3.0
+FIRST_CALL_S_ENV = "DMS_PLAIN_FIRST_CALL_S"
 MAX_TOOL_TURNS = 6
 SAMPLE_VALUES = 3
 ONTOLOGY_CAP = 24
@@ -69,6 +75,20 @@ _CACHE: dict[tuple[Any, ...], dict[str, Any]] = {}
 _BUILDS = {"n": 0}
 
 Chat = Callable[..., dict[str, Any]]
+
+
+def first_call_s() -> float:
+    """Seconds for the first model hop. Default ``FIRST_CALL_S``."""
+    raw = os.environ.get(FIRST_CALL_S_ENV, "").strip()
+    if not raw:
+        return FIRST_CALL_S
+    try:
+        value = float(raw)
+    except ValueError:
+        return FIRST_CALL_S
+    if not math.isfinite(value) or value <= 0.0:
+        return FIRST_CALL_S
+    return value
 
 
 def enabled(value: Any = _MISSING, *, env: Mapping[str, Any] | None = None) -> bool:
@@ -341,7 +361,7 @@ def ov_chat(
             egress=egress,
             upstream_s=timeout,
             deadline=deadline,
-            default_wait_s=FIRST_CALL_S if default_wait_s is None else default_wait_s,
+            default_wait_s=first_call_s() if default_wait_s is None else default_wait_s,
         )
     if not isinstance(reply, dict):
         raise ValueError("model_reply_not_an_object")
@@ -399,7 +419,7 @@ def _after_first(inner: Chat, hopped: dict[str, bool]) -> Chat:
 
 
 def _guarded_ov() -> Chat:
-    """The first hop uses FIRST_CALL_S so a dead OpenVault does not hold the ask."""
+    """The first hop uses first_call_s() so a dead OpenVault does not hold the ask."""
     first = {"n": 0}
 
     def call(
@@ -410,16 +430,17 @@ def _guarded_ov() -> Chat:
     ) -> dict[str, Any]:
         if first["n"] == 0:
             first["n"] = 1
+            wait = first_call_s()
             try:
                 return ov_chat(
                     messages,
                     tools=tools,
-                    timeout=FIRST_CALL_S,
-                    deadline=time.monotonic() + FIRST_CALL_S,
-                    default_wait_s=FIRST_CALL_S,
+                    timeout=wait,
+                    deadline=time.monotonic() + wait,
+                    default_wait_s=wait,
                 )
             except TypeError:
-                return ov_chat(messages, tools=tools, timeout=FIRST_CALL_S)
+                return ov_chat(messages, tools=tools, timeout=wait)
         return ov_chat(messages, tools=tools, timeout=timeout)
 
     return call
@@ -468,29 +489,32 @@ def _build_map(
         names = [table for table in db.tables() if _is_granted(table, grantable)]
         ungranted = [table for table in db.tables() if not _is_granted(table, grantable)]
         tables: dict[str, dict[str, Any]] = {}
-        blocks: list[str] = []
         for table in names:
             cols = db.columns(table)
             fks = db.foreign_keys(table)
-            info_cols = []
-            lines = [f"{table}"]
-            for name, typ, pk in cols:
-                mark = " primary key" if pk else ""
-                values = [_mask_cell(masker, table, name, raw) for raw in db.samples(table, name)]
-                shown = ", ".join(_cell(value) for value in values) or "-"
-                lines.append(f"  {name} {typ}{mark} samples: {shown}")
-                info_cols.append({"name": name, "type": typ, "pk": pk})
-            for col, ref, ref_col in fks:
-                lines.append(f"  fk {col} -> {ref}({ref_col})")
-            blocks.append("\n".join(lines))
             tables[table.lower()] = {
                 "name": table,
-                "columns": info_cols,
+                "columns": [{"name": name, "type": typ, "pk": pk} for name, typ, pk in cols],
                 "fks": [{"column": c, "ref": r, "ref_column": rc} for c, r, rc in fks],
             }
+        _attach_inferred_fks(tables)
+        blocks: list[str] = []
+        for info in tables.values():
+            table = str(info["name"])
+            lines = [table]
+            for col in info["columns"]:
+                mark = " primary key" if col.get("pk") else ""
+                values = [
+                    _mask_cell(masker, table, str(col["name"]), raw)
+                    for raw in db.samples(table, str(col["name"]))
+                ]
+                shown = ", ".join(_cell(value) for value in values) or "-"
+                lines.append(f"  {col['name']} {col['type']}{mark} samples: {shown}")
+            for fk in info["fks"]:
+                lines.append(f"  fk {fk['column']} -> {fk['ref']}({fk['ref_column']})")
+            blocks.append("\n".join(lines))
     finally:
-        if db.dialect == "sqlite":
-            db.close()
+        db.close()
     onto = _ontology_text(space_id, list(tables), ontology_items)
     version = prompt_version()
     prefix = "\n\n".join(
@@ -596,6 +620,7 @@ class _Loop:
         self.explanation_src = ""
         self.chart_src = ""
         self.caveats_src = ""
+        self.kept_answer = ""
         self.served_model = ""
         self.served_provider = ""
         self.tool_turns = 0
@@ -758,9 +783,18 @@ def _compose(state: _Loop, chat: Chat) -> float:
                 + "\n</rows>\n<sql>\n"
                 + _xml(state.sql or "")
                 + "\n</sql>\n"
-                "Call return_answer. Every number must appear in these rows. "
-                "List each figure in figures and cite it as {f1}, {f2}. "
-                "Copy DMSMASK tokens exactly."
+                "Call return_answer. Every measured number must appear in these "
+                "rows. Repeat every number the person already wrote in the "
+                "question (a year or a filter) in the sentence. List each "
+                "measured figure in figures and cite it as {f1}, {f2}. Write a "
+                "sentence that names the top rows and their figures, for example "
+                "'NameA leads with {f1}, followed by NameB ({f2})'. Do not "
+                "write a placeholder such as 'Here are the query results', even "
+                "on the first answer. "
+                "If the person asked for a chart, or these rows are a small "
+                "grouped table, set chart_hint to JSON "
+                '{"type":"bar","x":"<column>","y":["<column>"]} using names '
+                "from the rows; otherwise none. Copy DMSMASK tokens exactly."
             ),
         }
     )
@@ -776,8 +810,11 @@ def _compose(state: _Loop, chat: Chat) -> float:
             "content": (
                 "<check>\nThe previous answer used a number that is not in the rows, "
                 "stated a quantity that is not in figures, cited a placeholder with "
-                "no figure, or left a mask token that could not be restored. "
-                "Call return_answer again using only the rows above.\n</check>"
+                "no figure, left a mask token that could not be restored, or wrote "
+                "'Here are the query results' instead of naming the top rows. "
+                "Call return_answer again using only the rows above. Name the top "
+                "rows and their figures. Do not write 'Here are the query results'.\n"
+                "</check>"
             ),
         }
     )
@@ -818,7 +855,7 @@ def _answer_ok(state: _Loop) -> bool:
     if "DMSMASK_" in text:
         state.failed = "mask_token_leak"
         return False
-    if not _numbers_in_rows(text, state.rows or []):
+    if not _numbers_in_rows(text, state.rows or [], question=state.question):
         state.failed = "figure_not_in_rows"
         return False
     return True
@@ -844,6 +881,9 @@ def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
     )
     if join:
         return join, []
+    lookup = _lookup_name_reason(sql, state.mapped)
+    if lookup:
+        return lookup, []
     return None, []
 
 
@@ -857,16 +897,18 @@ def _join_reason(
 ) -> str | None:
     """Rule 16. No Space id is the bench path and is not a Space join.
 
-    A stored ontology with links is measured with ``check_sql_against_space``.
-    A Space with no stored links uses catalog foreign keys, measured the same
-    way (verify, then the allowlist). No declared FK still refuses. A check
-    that cannot finish refuses.
+    Catalog foreign keys and high-confidence key-name matches are measured
+    the same way as stored links (verify, then the allowlist). Stored links
+    are merged in, so a partial ontology cannot hide a catalog FK. A join
+    with no declared or name-matched link still refuses. A check that cannot
+    finish refuses.
     """
     if not space_id:
         return None
+    if _sql_table_count(sql) < 2:
+        return None
     from dms_executor.space_ontology import (
         Ontology,
-        check_sql_against_space,
         load_space_ontology,
         unverified_join_reason,
     )
@@ -876,18 +918,301 @@ def _join_reason(
         onto = load_space_ontology(space_id)
     except Exception:  # noqa: BLE001 - an unread ontology proves no link
         return "unverified_join:check_unavailable"
-    if onto is not None and onto.links:
-        return check_sql_against_space(sql, onto, warehouse, sorted(grantable))
     catalog = _ontology_from_schema(mapped)
+    if onto is not None:
+        catalog = _absorb_stored(catalog, onto)
     if catalog is None or not catalog.links:
         return unverified_join_reason(
-            sql, onto or Ontology(), [], columns_of=columns_of
+            sql, catalog or onto or Ontology(), [], columns_of=columns_of
         )
+    _ = warehouse, grantable
     return _measure_catalog_join(sql, catalog, mapped)
 
 
+def _sql_table_count(sql: str) -> int:
+    """How many distinct relations the statement reads. 2+ is a join."""
+    from sqlglot import exp, parse_one
+
+    try:
+        tree = parse_one(sql)
+    except Exception:  # noqa: BLE001 - unreadable SQL is a join check, fail closed
+        return 2
+    names: set[str] = set()
+    for table in tree.find_all(exp.Table):
+        parts = [part for part in (table.db, table.name) if part]
+        if parts:
+            names.add(".".join(parts).lower())
+    return len(names)
+
+
+_GENERIC_KEYS = frozenset({"id", "pk", "rowid", "key"})
+_IRREGULAR = {"people": "person", "children": "child"}
+
+
+def _bare(name: str) -> str:
+    return name.split(".")[-1]
+
+
+def _alnum(name: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+def _singular(bare: str) -> str:
+    n = _alnum(bare)
+    if n in _IRREGULAR:
+        return _IRREGULAR[n]
+    if len(n) > 3 and n.endswith("ies"):
+        return n[:-3] + "y"
+    if len(n) > 1 and n.endswith("s") and not n.endswith("ss"):
+        return n[:-1]
+    return n
+
+
+def _table_stems(name: str) -> set[str]:
+    bare = _bare(name)
+    n = _alnum(bare)
+    out = {n, _singular(bare)}
+    if n in _IRREGULAR:
+        out.add(_IRREGULAR[n])
+    return {stem for stem in out if stem}
+
+
+def _col_stem(col: str) -> str | None:
+    n = _alnum(col)
+    if n in _GENERIC_KEYS:
+        return None
+    for suf in ("ids", "id", "keys", "key", "code", "num", "nbr", "no"):
+        if n.endswith(suf) and len(n) > len(suf):
+            return n[: -len(suf)]
+    return None
+
+
+def _type_family(typ: str) -> str:
+    s = (typ or "").lower()
+    if not s:
+        return ""
+    if any(word in s for word in ("int", "dec", "num", "float", "double", "real", "serial")):
+        return "num"
+    if any(word in s for word in ("char", "text", "clob", "uuid", "string")):
+        return "str"
+    if any(word in s for word in ("date", "time")):
+        return "time"
+    return s
+
+
+def _types_ok(left: str, right: str) -> bool:
+    a, b = _type_family(left), _type_family(right)
+    return not a or not b or a == b
+
+
+def _col_by_name(info: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    out: dict[str, Mapping[str, Any]] = {}
+    for col in info.get("columns") or []:
+        if isinstance(col, Mapping) and str(col.get("name") or "").strip():
+            out[str(col["name"])] = col
+    return out
+
+
+def _object_key(info: Mapping[str, Any]) -> list[str]:
+    cols = [
+        col
+        for col in (info.get("columns") or [])
+        if isinstance(col, Mapping) and str(col.get("name") or "").strip()
+    ]
+    pks = [str(col["name"]) for col in cols if col.get("pk")]
+    if pks:
+        return pks
+    stem = _singular(_bare(str(info.get("name") or "")))
+    hits = [str(col["name"]) for col in cols if _col_stem(str(col["name"])) == stem]
+    if len(hits) == 1:
+        return hits
+    ids = [str(col["name"]) for col in cols if _alnum(str(col["name"])) == "id"]
+    return ids if len(ids) == 1 else []
+
+
+def _parent_column(parent: Mapping[str, Any], child_col: str) -> str | None:
+    cols = _col_by_name(parent)
+    lower = {name.lower(): name for name in cols}
+    if child_col.lower() in lower:
+        return lower[child_col.lower()]
+    pks = [str(col["name"]) for col in cols.values() if col.get("pk")]
+    if len(pks) == 1:
+        return pks[0]
+    if "id" in lower:
+        return lower["id"]
+    stem = _singular(_bare(str(parent.get("name") or "")))
+    hits = [name for name in cols if _col_stem(name) == stem]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _name_match_fks(tables: Mapping[str, Any]) -> list[tuple[str, str, str, str]]:
+    """High-confidence key-name matches. Generic ``id`` never matches."""
+    items = [
+        info
+        for info in tables.values()
+        if isinstance(info, Mapping) and str(info.get("name") or "").strip()
+    ]
+    stem_to: dict[str, list[str]] = {}
+    for info in items:
+        name = str(info["name"])
+        for stem in _table_stems(name):
+            stem_to.setdefault(stem, []).append(name)
+    unique = {stem: names[0] for stem, names in stem_to.items() if len(set(names)) == 1}
+    by_name = {str(info["name"]).lower(): info for info in items}
+    out: list[tuple[str, str, str, str]] = []
+    for info in items:
+        child = str(info["name"])
+        for col in info.get("columns") or []:
+            if not isinstance(col, Mapping):
+                continue
+            cname = str(col.get("name") or "").strip()
+            key_stem = _col_stem(cname)
+            if not key_stem:
+                continue
+            parent = unique.get(key_stem)
+            if not parent or parent.lower() == child.lower():
+                continue
+            parent_info = by_name.get(parent.lower())
+            if parent_info is None:
+                continue
+            ref = _parent_column(parent_info, cname)
+            if not ref:
+                continue
+            pcol = _col_by_name(parent_info).get(ref) or {}
+            if not _types_ok(str(col.get("type") or ""), str(pcol.get("type") or "")):
+                continue
+            out.append((child, cname, parent, ref))
+    return out
+
+
+def _attach_inferred_fks(tables: dict[str, dict[str, Any]]) -> None:
+    for child, col, parent, ref_col in _name_match_fks(tables):
+        info = tables.get(child.lower())
+        if info is None:
+            continue
+        fks = info.setdefault("fks", [])
+        if any(
+            isinstance(item, Mapping)
+            and str(item.get("column") or "") == col
+            and str(item.get("ref") or "").lower().split(".")[-1]
+            == parent.lower().split(".")[-1]
+            for item in fks
+        ):
+            continue
+        fks.append({"column": col, "ref": parent, "ref_column": ref_col})
+
+
+def _lookup_text_column(info: Mapping[str, Any]) -> str | None:
+    for col in info.get("columns") or []:
+        if not isinstance(col, Mapping):
+            continue
+        name = str(col.get("name") or "").strip()
+        if not name:
+            continue
+        n = _alnum(name)
+        fam = _type_family(str(col.get("type") or ""))
+        if fam and fam != "str":
+            continue
+        if n.endswith("name") or n in {"title", "label", "description"}:
+            return name
+    return None
+
+
+def _lookup_name_reason(sql: str, mapped: Mapping[str, Any]) -> str | None:
+    """When grouping by an id that has a sibling name table, require that join."""
+    from sqlglot import exp, parse_one
+
+    tables = mapped.get("tables")
+    if not isinstance(tables, Mapping):
+        return None
+    try:
+        tree = parse_one(sql)
+    except Exception:  # noqa: BLE001 - unreadable SQL is refused elsewhere
+        return None
+    group = tree.args.get("group") if isinstance(tree, exp.Expression) else None
+    if group is None:
+        return None
+    present: set[str] = set()
+    for table in tree.find_all(exp.Table):
+        parts = [part for part in (table.db, table.name) if part]
+        present.add(".".join(parts).lower())
+        present.add(str(table.name).lower())
+    stem_to: dict[str, list[str]] = {}
+    by_name = {
+        str(info["name"]).lower(): info
+        for info in tables.values()
+        if isinstance(info, Mapping) and str(info.get("name") or "").strip()
+    }
+    for info in by_name.values():
+        name = str(info["name"])
+        for stem in _table_stems(name):
+            stem_to.setdefault(stem, []).append(name)
+    unique = {stem: names[0] for stem, names in stem_to.items() if len(set(names)) == 1}
+    for node in group.expressions:
+        col = node
+        if isinstance(node, exp.Alias):
+            col = node.this
+        if not isinstance(col, exp.Column):
+            continue
+        key_stem = _col_stem(col.name)
+        if not key_stem:
+            continue
+        parent = unique.get(key_stem)
+        if not parent:
+            continue
+        if parent.lower() in present or _bare(parent).lower() in present:
+            continue
+        parent_info = by_name.get(parent.lower())
+        if parent_info is None or _lookup_text_column(parent_info) is None:
+            continue
+        return f"lookup_name_missing: join {parent} for {col.name} names"
+    return None
+
+
+def _resolve_object(onto: Any, name: str) -> str | None:
+    if name in onto.objects:
+        return name
+    low = name.lower()
+    if low in onto.objects:
+        return low
+    bare = _bare(low)
+    for obj_name in onto.objects:
+        if obj_name.lower() == low or _bare(obj_name).lower() == bare:
+            return obj_name
+    return None
+
+
+def _absorb_stored(catalog: Any, stored: Any) -> Any:
+    """Copy stored objects and links onto the catalog under catalog names."""
+    for name, obj in stored.objects.items():
+        if _resolve_object(catalog, name) is not None:
+            continue
+        try:
+            catalog.add_object(name, obj.relation, obj.key)
+        except (KeyError, ValueError, TypeError):
+            continue
+    n = len(catalog.links)
+    for link in stored.links.values():
+        child = _resolve_object(catalog, link.from_object)
+        parent = _resolve_object(catalog, link.to_object)
+        if not child or not parent:
+            continue
+        n += 1
+        try:
+            catalog.add_link(
+                f"stored_{n}",
+                child,
+                list(link.from_columns),
+                parent,
+                list(link.to_columns),
+            )
+        except (KeyError, ValueError):
+            continue
+    return catalog
+
+
 def _ontology_from_schema(mapped: Mapping[str, Any]) -> Any:
-    """Objects from PKs, links from declared FKs. Nothing is trusted yet."""
+    """Objects from PKs or name keys, links from declared and inferred FKs."""
     from dms_executor.ontology import Ontology
 
     tables = mapped.get("tables")
@@ -901,18 +1226,7 @@ def _ontology_from_schema(mapped: Mapping[str, Any]) -> Any:
         name = str(info.get("name") or "").strip()
         if not name:
             continue
-        raw_cols = info.get("columns")
-        cols = raw_cols if isinstance(raw_cols, list) else []
-        pks = [
-            str(col.get("name") or "")
-            for col in cols
-            if isinstance(col, Mapping)
-            and col.get("pk")
-            and str(col.get("name") or "").strip()
-        ]
-        if not pks:
-            continue
-        onto.add_object(name, name, pks)
+        onto.add_object(name, name, _object_key(info))
         names[name.lower()] = name
         names[name.lower().split(".")[-1]] = name
     n = 0
@@ -980,13 +1294,11 @@ def _measure_catalog_join(sql: str, onto: Any, mapped: Mapping[str, Any]) -> str
     path = mapped["path"]
     if dialect != "sqlite":
         return check_sql_against_space(sql, onto, path, [])
-    db = Db(path, dialect)
-    try:
-        violations = onto.verify(_SqliteDescribe(db.con))
-    except Exception:  # noqa: BLE001 - an unfinished check proves no link
-        return "unverified_join:check_unavailable"
-    finally:
-        db.close()
+    with Db(path, dialect) as db:
+        try:
+            violations = onto.verify(_SqliteDescribe(db.con))
+        except Exception:  # noqa: BLE001 - an unfinished check proves no link
+            return "unverified_join:check_unavailable"
     return unverified_join_reason(sql, onto, violations, columns_of=_columns_of(mapped))
 
 
@@ -1043,8 +1355,7 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
         return None, f"{type(exc).__name__}: {str(exc)[:400]}"
     finally:
         timer.cancel()
-        if db.dialect == "sqlite":
-            db.close()
+        db.close()
     truncated = len(raw) > ROW_LIMIT
     rows = [dict(zip(cols, row, strict=False)) for row in raw[:ROW_LIMIT]]
     return {"columns": cols, "rows": rows, "truncated": truncated}, None
@@ -1080,6 +1391,9 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "Run one read-only SELECT on granted tables. "
                 "Select only the columns the question asks for. "
                 "Let the database do every count, sum, average and grouping. "
+                "When grouping by an id, join the lookup table that holds that "
+                "id's name (locations.name for location_id) so the answer can "
+                "name the rows. "
                 "The harness returns the rows or the database error. "
                 "It will not run a second statement, a write, or an ungranted table. "
                 "The result is capped and timed out by the harness."
@@ -1097,13 +1411,20 @@ def _answer_tool() -> list[dict[str, Any]]:
             (
                 "Organise the final answer from the rows just returned. "
                 "direct_answer states the result. explanation is one or two sentences. "
-                "chart_hint is a chart kind or none. caveats names a limit or none. "
-                "Every number must appear in the rows. Copy mask tokens exactly. "
-                "figures lists every quantity the answer states, as numbers from the rows. "
+                "chart_hint is JSON {type, x, y} using result column names, or none. "
+                "type is bar, line, area, stacked, scatter, or pie. x and y are "
+                "column names from the rows. caveats names a limit or none. "
+                "Every measured number must appear in the rows. A number already "
+                "in the question may be repeated. Copy mask tokens exactly. "
+                "Write a sentence that names the rows and the top figures; do not "
+                "write 'Here are the query results'. Return every row. "
+                "figures lists every measured quantity the answer states, "
+                "as numbers from the rows. "
                 "Write each one in the text as {f1} for the first figure, {f2} for the "
-                "second; DMS checks each figure against the rows and writes its digits in. "
-                "A quantity in the text that is not in figures, written in digits or in "
-                "words, stops the answer. "
+                "second; DMS checks each figure against the rows and writes grouped "
+                "digits (110,277.31) in. Prefer a name column over an id for chart_hint.x. "
+                "A quantity already in the rows may be written as digits. A quantity "
+                "that is not in the rows stops the answer. "
                 "Do not call this until run_sql has returned."
             ),
             {
@@ -1330,14 +1651,29 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         )
         return _stamp(env, state)
     if state.rows:
+        from dms_executor.plain_figures import (
+            CHECK_UNAVAILABLE,
+            NOT_IN_ROWS,
+            PLACEHOLDER_ANSWER,
+            recover,
+            refusal_text,
+        )
+
         checked = _joined_answer(state).strip()
-        if not checked or state.failed in {"figure_not_in_rows", "mask_token_leak"}:
-            text = "I can't state a figure that is not in the query result."
+        figure_fail = (
+            state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, PLACEHOLDER_ANSWER}
+            or not checked
+        )
+        if figure_fail and state.failed != "mask_token_leak" and recover(state):
+            checked = _joined_answer(state).strip()
+        if not checked or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}:
+            reason = state.failed or NOT_IN_ROWS
+            text = refusal_text(reason)
             # PLAIN-ABSTAIN-ROWS-01 (#939): an abstain serves no rows. The
             # executed rows are unjudged figures, and E13 requires row_count 0.
             rows: list[dict[str, Any]] = []
             env = build_abstain(
-                reason=state.failed or "figure_not_in_rows",
+                reason=reason,
                 question=state.question,
                 sql=state.sql,
                 stage="plain",
@@ -1348,12 +1684,16 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
                 space_id=space_id,
                 session_id=session_id,
                 ask_mode="live",
-                assumptions=[state.failed or "figure_not_in_rows"],
+                assumptions=[reason],
             )
             return _stamp(_restore(env, text=text, rows=rows, served=False), state)
         lead = " ".join(r.line() for r in state.reads)
         text = f"{lead}\n{_served_text(state).strip()}".strip()
         rows = _served_rows(state)
+        hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
+        from dms_executor.chart_spec import grouped_chart
+
+        chart = grouped_chart(rows, hint, result_id="", title="")
         env = build_answer_envelope(
             answer_id=mint_id("ans"),
             text=text,
@@ -1361,6 +1701,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             abstained=False,
             sql_used=state.sql,
             rows=rows,
+            chart=chart,
             assumptions=[r.assumption() for r in state.reads],
             space_id=space_id,
             session_id=session_id,
@@ -1368,10 +1709,30 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             ask_mode="live",
             route="sql",
         )
-        hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
+        env = _stamp(_restore(env, text=text, rows=rows, served=True), state)
+        if env.get("abstained") is True:
+            env.pop("chart_hint", None)
+            env.pop("chart_spec", None)
+            return env
         if hint and hint.casefold() != "none":
             env["chart_hint"] = hint
-        return _stamp(_restore(env, text=text, rows=rows, served=True), state)
+        if chart:
+            chart["result_id"] = env.get("answer_id") or chart.get("result_id")
+            env["chart"] = chart
+            env["chart_spec"] = {
+                "type": chart.get("type") or chart.get("kind"),
+                "x": chart.get("x"),
+                "y": chart.get("y"),
+                "series": chart.get("series"),
+                "aggregations": chart.get("aggregations") or {},
+                "sort": chart.get("sort"),
+                "labels": chart.get("labels") or {},
+                "title": chart.get("title"),
+                "result_id": chart.get("result_id"),
+                "kpis": chart.get("kpis") or [],
+                "insights": chart.get("insights") or [],
+            }
+        return env
     reason = state.failed or "no_sql"
     return _stamp(
         _abstain_env(
@@ -1433,6 +1794,7 @@ def _restore(
     """
     if served and env.get("abstained") is True:
         env.pop("chart_hint", None)
+        env.pop("chart_spec", None)
         return env
     env["text"] = text
     env["rows"] = [dict(row) for row in rows]
@@ -1458,6 +1820,12 @@ def _stamp(env: dict[str, Any], state: _Loop) -> dict[str, Any]:
         env["served_model"] = state.served_model
     if state.served_provider:
         env["served_provider"] = state.served_provider
+    try:
+        from cortex_client.compute import recorded_model_calls
+
+        env["model_calls"] = recorded_model_calls()
+    except Exception:  # noqa: BLE001 - Studio still shows served_* without a count
+        pass
     return env
 
 
@@ -1492,29 +1860,12 @@ def _joined_answer(state: _Loop) -> str:
     return "\n\n".join(parts)
 
 
-def _numbers_in_rows(text: str, rows: Sequence[Mapping[str, Any]]) -> bool:
-    from decimal import Decimal, InvalidOperation
+def _numbers_in_rows(
+    text: str, rows: Sequence[Mapping[str, Any]], question: str = ""
+) -> bool:
+    from dms_executor.plain_figures import numbers_backed
 
-    from dms_core.pii import NUMBER_LITERAL, renders_figure, visible_figures
-
-    figures = list(visible_figures(rows))
-    for row in rows:
-        for value in row.values():
-            if not isinstance(value, str):
-                continue
-            raw = value.strip().replace(",", "")
-            if not raw or (len(raw) > 1 and raw[0] == "0" and raw[1] != "."):
-                continue
-            try:
-                figures.append(Decimal(raw))
-            except InvalidOperation:
-                continue
-    figures.sort()
-    for match in NUMBER_LITERAL.finditer(text or ""):
-        literal = match.group(0)
-        if not renders_figure(literal, figures):
-            return False
-    return True
+    return numbers_backed(text, rows, question=question)
 
 
 def _learned_examples(question: str, *, space_id: str | None, asker: str | None) -> str:
@@ -1528,10 +1879,18 @@ def _learned_examples(question: str, *, space_id: str | None, asker: str | None)
 
 
 def _note_model(state: _Loop, reply: Mapping[str, Any]) -> None:
-    for key, attr in (("served_model", "served_model"), ("served_provider", "served_provider")):
-        raw = reply.get(key)
-        if isinstance(raw, str) and raw.strip():
-            setattr(state, attr, raw.strip())
+    provider = reply.get("served_provider")
+    model = reply.get("served_model") or reply.get("model")
+    if isinstance(provider, str) and provider.strip():
+        state.served_provider = provider.strip()
+    if isinstance(model, str) and model.strip():
+        state.served_model = model.strip()
+    try:
+        from cortex_client.compute import note_model_call
+
+        note_model_call()
+    except Exception:  # noqa: BLE001 - attribution still stamps served_*
+        return
 
 
 def _cost(reply: Mapping[str, Any]) -> float:

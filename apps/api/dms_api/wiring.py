@@ -150,15 +150,25 @@ def scrub_ask_envelope(env: dict[str, Any]) -> dict[str, Any]:
     return dms_executor.hide_echo(env, "")
 
 
+class IngestBusy(Exception):
+    """Lake still has readers. Studio maps this to HTTP 409, never 500."""
+
+
 def batch_ingest(
     files: list[tuple[str, bytes]], *, space_id: str | None = None, actor: str = ""
 ) -> dict[str, Any]:
-    receipt = dms_executor.ingest_batch(files, space_id=space_id).to_dict()
-    if receipt.get("ingested"):
-        auto_onto = auto_onto_after_landing(space_id=space_id, trigger="upload", actor=actor)
-        if auto_onto is not None:
-            receipt["auto_onto"] = auto_onto
-    return receipt
+    def _run() -> dict[str, Any]:
+        receipt = dms_executor.ingest_batch(files, space_id=space_id).to_dict()
+        if receipt.get("ingested"):
+            auto_onto = auto_onto_after_landing(space_id=space_id, trigger="upload", actor=actor)
+            if auto_onto is not None:
+                receipt["auto_onto"] = auto_onto
+        return receipt
+
+    try:
+        return dms_executor.ingest_after_readers(_run)
+    except dms_executor.IngestWaitTimeout as exc:
+        raise IngestBusy() from exc
 
 
 def auto_onto_after_landing(
@@ -1610,6 +1620,15 @@ def health_pack_fields() -> dict[str, str]:
 def health_pack_name() -> str:
     """``curated_ceo``, ``absent``, or ``unreadable``. See ``health_pack_fields``."""
     return health_pack_fields()["pack"]
+
+
+def health_plain_prompts() -> dict[str, Any]:
+    """Required plain-path prompt files. Missing or empty is not ok (#996)."""
+    try:
+        missing = dms_executor.missing_prompts()
+    except Exception as exc:  # noqa: BLE001 - health must stay up
+        return {"ok": False, "missing": [], "error": type(exc).__name__}
+    return {"ok": not missing, "missing": missing}
 
 
 #: DMS-OV-WAIT-01: the AO compile route always has a total deadline. Unset

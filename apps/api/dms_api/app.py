@@ -132,6 +132,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # warning runs only when DMS_RUNTIME_SELFCHECK is on. Neither prints a key.
     log_effective_insights_timeout()
     log_runtime_selfcheck(settings.cortex_api_key)
+    from dms_core.ov_chat import warn_direct_startup
+
+    warn_direct_startup(logger)
     migrate_error: str | None = None
     if settings.database_url:
         try:

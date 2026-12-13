@@ -2,6 +2,24 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-12 - deterministic table summary, grouped money, name-column charts (#1007)
+
+- **Why.** NAS of `c42904f7` was 5/5 and 7.6-9.7s, but the first top-5 after container start was still `Here are the query results.`, money was `110277.305`, chart x used CustomerID, and `act_as_user` asked Northwind questions in Warehouse Ops / `bronze`.
+- **What.** A placeholder or empty compose fails and repairs. `{f1}` and row-backed digits render as grouped money (`110,277.31`); the figure check matches numerically, including a check that splits on commas. Chart x prefers a name column over an id. `act_as_user` questions fit the Space; the uploaded table is the real name, never bronze.
+- **Tests.** Placeholder then summary; grouped money vs split check; CompanyName over CustomerID; Warehouse Ops stock questions, Northwind pack, `_public_table("bronze.stock")=="stock"`.
+
+## 2026-12-12 - table summary, Warehouse Ops smoke, chart hint (#1007)
+
+- **Why.** NAS retest of `72f491e6` served 5/5 direct questions, but table answers were still `Here are the query results.`, `act_as_user` asked Finance, and chart asks returned `chart: null`.
+- **What.** A quantity already in the rows may be written as digits (not only `{f1}`). Recover keeps that sentence. `act_as_user` picks Warehouse Ops / Northwind and asks about the uploaded table. The plain path attaches a Netie/VIZ-01 `{type, x, y}` spec (plus `kind` for SimpleChart). No #998 renderer. Invented figures still drop. Full rows still return.
+- **Tests.** Ranked summary without placeholders; 999 dropped; recover keeps the sentence when the check cannot run; `grouped_chart` from hint or a small grouped table; act_as_user space pick.
+
+## 2026-12-12 - figure check: rounding, percent, honest refusal (#996)
+
+- **Why.** A count that ran the right SQL (8 discontinued products) was dropped as `figure_not_in_rows` because `list_quantities` could not run (`quantities.md` missing, or `OvCallError`). The same code refused BIRD averages, percentages, and one-cell aggregates whose figures were in the rows. The user-facing sentence was "I can't state a figure that is not in the query result."
+- **What.** The digit check treats a rounding of a row value and 100 times a fraction in (0, 1) as the same figure. A check exception is logged. `figure_check_unavailable` has its own sentence. `/health` is degraded when a required plain prompt file is missing. After a failed check, the executed rows are shown with a sentence whose figures come from the cells. Invented figures are still dropped. Overlap: PR 993 also calls `settle`; recover runs in `_envelope`. PR 1003 is a different region of `plain_path.py`.
+- **Tests.** `tests/test_plain_figure_check_996.py`: count 8 with a dead check, average 1.234 written 1.23, 50% of 0.5, one-cell COUNT, hallucinated 999 dropped, recover-off uses the check-unavailable sentence, missing `quantities.md` degrades health.
+
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
 - **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).

@@ -210,6 +210,7 @@ from dms_executor.lake_registry import (
     SERVING_DEADLINE_RESERVE_REASON,
     SERVING_ERRORS,
     AskControl,
+    IngestWaitTimeout,
     ServingDeadlineExceeded,
     ServingDeadlineReserve,
     ServingLeaseCap,
@@ -221,6 +222,7 @@ from dms_executor.lake_registry import (
     bind_ask_deadline,
     block_serving_lease,
     current_ask_control,
+    ingest_after_readers,
     raise_if_ask_stopped,
     reset_ask_control,
     reset_ask_deadline,
@@ -264,6 +266,9 @@ from dms_executor.pipeline_loader import (
     load_pipeline_by_name,
     load_pipeline_yaml,
     validate_pipeline_dict,
+)
+from dms_executor.plain_figures import (
+    missing_prompts,  # noqa: F401 - re-exported; wiring health reads it
 )
 from dms_executor.promote import (
     LakeBusy,
@@ -3694,6 +3699,7 @@ __all__ = [
     "run_golden",
     "Executor",
     "IngestReceipt",
+    "IngestWaitTimeout",
     "ManifestMinter",
     "SessionAcl",
     "SessionContext",
@@ -3706,6 +3712,7 @@ __all__ = [
     "classify_bytes",
     "classify_grid",
     "connector_tables",
+    "ingest_after_readers",
     "ingest_batch",
     "DEFAULT_MAX_ROWS",
     "SourceConfig",

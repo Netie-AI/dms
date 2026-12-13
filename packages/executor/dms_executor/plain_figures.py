@@ -1,4 +1,4 @@
-"""PLAIN-FIGURE-WORDS-01 (#919). The plain path's figure check.
+"""PLAIN-FIGURE-WORDS-01 (#919) and PLAIN-CHECK-SILENT-01 (#996).
 
 ``return_answer`` declares every figure the answer states in ``figures`` and
 cites each one in the text as ``{f1}``, ``{f2}`` and so on. DMS checks each
@@ -8,28 +8,45 @@ DMS from a value the rows back.
 
 One more model call, ``list_quantities``, reads the rendered text and lists
 every quantity it states, in digits or in words, as numbers. Each one has to
-round to a declared figure. A figure written in words is caught by a model
-reading the text, not by a word list in DMS (DR-0012, rule 15).
+be a declared, row-backed figure (rounding, grouping, a percentage of a
+fraction in the rows, or a number already in the question). A figure written
+in words is caught by a model reading the text, not by a word list in DMS
+(DR-0012, rule 15).
 
 A failure is ``figure_not_in_rows`` and gets the one repair turn in
-``_compose``. A check call that errors or returns nothing usable is
-``figure_check_unavailable``: the answer is dropped here, the ask abstains,
-and no repair turn is spent.
+``_compose``. After that, or when the check cannot run
+(``figure_check_unavailable``), DMS drops the model text and, if the query
+returned rows, shows those rows with a sentence whose figures come from the
+cells. Invented figures are not served. A check exception is logged. The
+ask abstains only when there is nothing row-backed to show.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 from collections.abc import Callable, Mapping, Sequence
-from decimal import Decimal, InvalidOperation
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 NOT_IN_ROWS = "figure_not_in_rows"
 CHECK_UNAVAILABLE = "figure_check_unavailable"
+PLACEHOLDER_ANSWER = "placeholder_answer"
 CHECK_TOOL = "list_quantities"
 CHECK_PROMPT_FILE = "quantities.md"
+REQUIRED_PROMPTS = (CHECK_PROMPT_FILE, "system.md", "VERSION")
+_TABLE_SENTENCE = "Here are the query results."
+_CHECK_UNAVAILABLE_TEXT = (
+    "I could not check the figures in that answer, so I did not give it."
+)
+_NOT_IN_ROWS_TEXT = "I cannot state a figure that is not in the query result."
+_MASK_LEAK_TEXT = (
+    "The answer held a placeholder for hidden personal data, so I did not give it."
+)
 #: ``{f1}`` cites ``figures[0]``. The shape is fixed by the return_answer schema.
 PLACEHOLDER = re.compile(r"\{f(\d+)\}")
 #: (served-source field, display field, tag in the check call)
@@ -51,6 +68,23 @@ def settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> tu
     """
     ok, cost = _settle(state, reply, chat)
     if not ok:
+        from dms_core.pii import NUMBER_LITERAL
+
+        from dms_executor import plain_path as pp
+
+        text = pp._joined_answer(state).strip()
+        asked = str(getattr(state, "question", "") or "")
+        # NOT_IN_ROWS means list_quantities already refused a quantity
+        # (often a word figure). Keep only when the check could not run
+        # and the visible digits are in the rows.
+        if (
+            state.failed == CHECK_UNAVAILABLE
+            and text
+            and not PLACEHOLDER.search(text)
+            and NUMBER_LITERAL.search(text)
+            and pp._numbers_in_rows(text, state.rows or [], question=asked)
+        ):
+            state.kept_answer = text
         _drop(state)
     return ok, cost
 
@@ -67,25 +101,41 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         return False, 0.0
     if not pp._answer_ok(state):
         return False, 0.0
+    answer = str(getattr(state, "answer", "") or "").strip()
+    if not answer or _is_placeholder(answer):
+        # Cold first compose often writes the table placeholder. That is not
+        # a checked summary: repair. Empty is the same miss.
+        state.failed = PLACEHOLDER_ANSWER
+        return False, 0.0
     rows = state.rows or []
+    backed = row_figures(rows)
+    question = str(getattr(state, "question", "") or "")
+    allowed = sorted(backed + question_literals(question))
     for figure in figures:
         literal = _literal(figure)
-        if not NUMBER_LITERAL.fullmatch(literal) or not pp._numbers_in_rows(literal, rows):
+        if not NUMBER_LITERAL.fullmatch(literal) or not figure_supported(figure, allowed):
             state.failed = NOT_IN_ROWS
             return False, 0.0
     text = _check_text(state)
     if not text:
+        _polish(state, rows, question)
         return True, 0.0
     stated, cost = _stated(text, chat)
     if stated is None:
         state.failed = CHECK_UNAVAILABLE
         return False, cost
+    asked = sorted(question_literals(question))
+    shown = _text_literals(text)
     for value in stated:
-        # Checked against the rows too: a declared figure may already be a
-        # rounding of a row value, and two roundings must not stack.
-        if not _renders_declared(value, figures) or not pp._numbers_in_rows(_literal(value), rows):
+        if figure_supported(value, asked):
+            continue
+        # A quantity already in the rows may be served even if the model wrote
+        # the digits instead of {f1}. Invented figures still fail. A check that
+        # splits 110,277.31 into 110 and 277.31 is not a miss.
+        if not figure_supported(value, backed) and not _grouping_part(value, shown):
             state.failed = NOT_IN_ROWS
             return False, cost
+    _polish(state, rows, question)
     return True, cost
 
 
@@ -94,6 +144,157 @@ def _drop(state: Any) -> None:
     for src, shown, _tag in _FIELDS:
         setattr(state, src, "")
         setattr(state, shown, "")
+
+
+def missing_prompts() -> list[str]:
+    """Names of required plain-path prompt files that are missing or empty."""
+    from dms_executor.plain_path import prompt_dir
+
+    root = prompt_dir()
+    missing: list[str] = []
+    for name in REQUIRED_PROMPTS:
+        path = root / name
+        try:
+            if not path.read_text(encoding="utf-8").strip():
+                missing.append(name)
+        except OSError:
+            missing.append(name)
+    return missing
+
+
+def refusal_text(reason: str) -> str:
+    """User-facing sentence for a figure-check stop. Not the invented figure."""
+    from dms_executor.plain_reasons import plain_text
+
+    head = str(reason or "").strip()
+    if head == CHECK_UNAVAILABLE or head.startswith(f"{CHECK_UNAVAILABLE}:"):
+        return plain_text(CHECK_UNAVAILABLE, _CHECK_UNAVAILABLE_TEXT)
+    if head == "mask_token_leak":
+        return plain_text("mask_token_leak", _MASK_LEAK_TEXT)
+    return plain_text(NOT_IN_ROWS, _NOT_IN_ROWS_TEXT)
+
+
+def row_figures(rows: Sequence[Mapping[str, Any]]) -> list[Decimal]:
+    """Every number in ``rows``, including numeric strings, sorted."""
+    from dms_core.pii import visible_figures
+
+    figures = list(visible_figures(rows))
+    for row in rows:
+        for value in row.values():
+            if not isinstance(value, str):
+                continue
+            parsed = _number(value)
+            if parsed is not None:
+                figures.append(parsed)
+    figures.sort()
+    return figures
+
+
+def question_literals(asked: str) -> list[Decimal]:
+    """Numeric literals the person already wrote. They may reappear in the answer."""
+    return [parsed for parsed, _token in _text_literals(asked)]
+
+
+def figure_supported(value: Decimal, figures: Sequence[Decimal]) -> bool:
+    """True when ``value`` is a row figure, a rounding of one, or 100 times a fraction."""
+    from dms_core.pii import renders_figure
+
+    ordered = list(figures) if isinstance(figures, list) else sorted(figures)
+    if renders_figure(_literal(value), ordered):
+        return True
+    # 0.25 in the rows supports 25 (25%). 1 (a count) does not support 100.
+    percents = sorted(item * 100 for item in ordered if Decimal("0") < item < Decimal("1"))
+    return bool(percents) and renders_figure(_literal(value), percents)
+
+
+def numbers_backed(
+    text: str, rows: Sequence[Mapping[str, Any]], question: str = ""
+) -> bool:
+    """True when every numeric literal in ``text`` is supported by rows or the question."""
+    from dms_core.pii import NUMBER_LITERAL
+
+    figures = row_figures(rows) + question_literals(question)
+    figures.sort()
+    for match in NUMBER_LITERAL.finditer(text or ""):
+        parsed = _number(match.group(0))
+        if parsed is None or not figure_supported(parsed, figures):
+            return False
+    return True
+
+
+def recover(state: Any) -> bool:
+    """Replace the model text with a row-backed sentence. True if it may be served.
+
+    Invented figures are dropped. A single numeric cell is stated from that
+    cell. Otherwise the sentence names the result table and states no figure.
+    """
+    from dms_core.pii import NUMBER_LITERAL
+
+    rows = state.rows or []
+    if not rows:
+        return False
+    masked = state.rows_masked if state.rows_masked is not None else rows
+    asked = str(getattr(state, "question", "") or "")
+    text = str(getattr(state, "kept_answer", "") or "").strip()
+    if (
+        not text
+        or PLACEHOLDER.search(text)
+        or not NUMBER_LITERAL.search(text)
+        or not numbers_backed(text, rows, question=asked)
+    ):
+        text = narrative_from_rows(rows, masked, question=asked)
+    if (
+        not text
+        or PLACEHOLDER.search(text)
+        or not numbers_backed(text, rows, question=asked)
+    ):
+        return False
+    state.answer_src = text
+    state.answer = text
+    for src, shown, _tag in _FIELDS:
+        if src == "answer_src":
+            continue
+        setattr(state, src, "")
+        setattr(state, shown, "")
+    state.failed = ""
+    _polish(state, rows, asked)
+    return True
+
+
+def narrative_from_rows(
+    rows: Sequence[Mapping[str, Any]],
+    masked: Sequence[Mapping[str, Any]] | None = None,
+    question: str = "",
+) -> str:
+    """A sentence whose figures, if any, are the row cells. Never truncates rows.
+
+    A single numeric cell restates the person's question so a year they wrote
+    (1997) stays in the sentence, not only in the SQL.
+    """
+    if len(rows) != 1 or len(rows[0]) != 1:
+        return _TABLE_SENTENCE
+    key, value = next(iter(rows[0].items()))
+    cover = masked[0] if masked else rows[0]
+    shown = cover.get(key, value) if isinstance(cover, Mapping) else value
+    if isinstance(shown, str) and shown.startswith("DMSMASK_"):
+        return _TABLE_SENTENCE
+    number = _number(value)
+    if number is None:
+        return _TABLE_SENTENCE
+    return _count_sentence(_literal(number), question)
+
+
+def _count_sentence(figure: str, question: str) -> str:
+    """Row value plus the person's words. Question literals stay in the sentence."""
+    stem = " ".join((question or "").split())
+    if stem.endswith("?"):
+        stem = stem[:-1]
+    low = stem.casefold()
+    if low.startswith("how many "):
+        rest = stem[9:].strip()
+        if rest:
+            return f"{figure} {rest}."
+    return f"The result is {figure}."
 
 
 def check_tool() -> list[dict[str, Any]]:
@@ -178,7 +379,7 @@ def _fill(text: str, figures: Sequence[Decimal]) -> str | None:
         if not 1 <= index <= len(figures):
             return None
         pieces.append(text[end : match.start()])
-        pieces.append(_literal(figures[index - 1]))
+        pieces.append(_display(figures[index - 1]))
         end = match.end()
     pieces.append(text[end:])
     return "".join(pieces)
@@ -205,7 +406,8 @@ def _stated(text: str, chat: Callable[..., Any]) -> tuple[list[Decimal] | None, 
             {"role": "user", "content": f"<answer>\n{text}\n</answer>"},
         ]
         reply = chat(messages, tools=check_tool(), timeout=STATEMENT_TIMEOUT_S)
-    except Exception:  # noqa: BLE001 - a check that cannot run fails closed
+    except Exception as exc:  # noqa: BLE001 - a check that cannot run fails closed
+        log.exception("plain figure check could not run (%s)", type(exc).__name__)
         return None, 0.0
     if not isinstance(reply, Mapping):
         return None, 0.0
@@ -224,13 +426,6 @@ def _stated(text: str, chat: Callable[..., Any]) -> tuple[list[Decimal] | None, 
     return stated, cost
 
 
-def _renders_declared(value: Decimal, figures: Sequence[Decimal]) -> bool:
-    """True when ``value``, at its own decimals, rounds to a declared figure."""
-    from dms_core.pii import renders_figure
-
-    return renders_figure(_literal(value), sorted(figures))
-
-
 def _numbers(raw: Any) -> list[Decimal] | None:
     if not isinstance(raw, list):
         return None
@@ -246,6 +441,8 @@ def _numbers(raw: Any) -> list[Decimal] | None:
 def _number(raw: Any) -> Decimal | None:
     if isinstance(raw, bool):
         return None
+    if isinstance(raw, Decimal):
+        return raw if raw.is_finite() else None
     if isinstance(raw, int):
         return Decimal(raw)
     if isinstance(raw, float):
@@ -267,3 +464,73 @@ def _number(raw: Any) -> Decimal | None:
 def _literal(value: Decimal) -> str:
     """Plain digits, no exponent and no grouping, so the digit check can read it."""
     return format(value, "f")
+
+
+def _display(value: Decimal) -> str:
+    """How a figure reads in the sentence. Counts stay as written; money is grouped."""
+    if value == value.to_integral_value():
+        return _literal(value)
+    shown = value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return f"{shown:,.2f}".rstrip("0").rstrip(".")
+
+
+def _is_placeholder(text: str) -> bool:
+    body = " ".join((text or "").split()).strip().strip("\"'")
+    return body.casefold() == _TABLE_SENTENCE.casefold()
+
+
+def _text_literals(text: str) -> list[tuple[Decimal, str]]:
+    from dms_core.pii import NUMBER_LITERAL
+
+    out: list[tuple[Decimal, str]] = []
+    for match in NUMBER_LITERAL.finditer(text or ""):
+        parsed = _number(match.group(0))
+        if parsed is not None:
+            out.append((parsed, match.group(0)))
+    return out
+
+
+def _grouping_part(value: Decimal, shown: Sequence[tuple[Decimal, str]]) -> bool:
+    """True when ``value`` is a thousands-group of a literal already in the text."""
+    for literal, token in shown:
+        if value == literal:
+            return True
+        if "," not in token:
+            continue
+        for chunk in token.split(","):
+            part = _number(chunk.strip())
+            if part is not None and part == value:
+                return True
+    return False
+
+
+def format_figures(
+    text: str, rows: Sequence[Mapping[str, Any]], question: str = ""
+) -> str:
+    """Rewrite row-backed literals as grouped money. Years and counts stay as written."""
+    from dms_core.pii import NUMBER_LITERAL
+
+    figures = row_figures(rows) + question_literals(question)
+    figures.sort()
+    asked = question_literals(question)
+
+    def repl(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        parsed = _number(raw)
+        if parsed is None or not figure_supported(parsed, figures):
+            return raw
+        if figure_supported(parsed, asked) and "." not in raw:
+            return raw
+        return _display(parsed)
+
+    return NUMBER_LITERAL.sub(repl, text or "")
+
+
+def _polish(state: Any, rows: Sequence[Mapping[str, Any]], question: str) -> None:
+    masker = state.mapped["masker"]
+    for src, shown, _tag in _FIELDS:
+        if src == "chart_src":
+            continue
+        text = format_figures(str(getattr(state, src) or ""), rows, question)
+        setattr(state, src, text)
+        setattr(state, shown, masker.unmask(text))

@@ -1,0 +1,306 @@
+"""DMS_LLM_DIRECT: demo hops without OpenVault. Mocked HTTP only. No real keys."""
+
+from __future__ import annotations
+
+import logging
+import stat
+from typing import Any
+
+import httpx
+import pytest
+from dms_core.ov_chat import (
+    CHAT_PATH,
+    CODE_DIRECT_KEYS_PERMS,
+    CODE_KEY_MISSING,
+    DIRECT_FLAG,
+    DIRECT_HOPS_ENV,
+    DIRECT_KEYS_FILE_ENV,
+    NVIDIA_BASE,
+    NVIDIA_MODEL,
+    Egress,
+    OvCallError,
+    Sends,
+    direct_enabled,
+    direct_hops,
+    is_production_tenant,
+    post_chat,
+    warn_direct_startup,
+)
+
+DEMO_TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+PLANTED_OV = "ov_" + "test_llm_direct_01"
+FAKE_URL = "http://ov.invalid"
+EG = Egress(role="sql", sends=frozenset({Sends.QUESTION}))
+PLANTED_NVIDIA = "nvidia-test-not-a-real-key-aaaa"
+PLANTED_GEMINI = "gemini-test-not-a-real-key-bbbb"
+
+
+def _reply(content: str = '{"ok": true}') -> dict[str, Any]:
+    return {"choices": [{"message": {"content": content}}]}
+
+
+class _OV:
+    def __init__(self, answers: list[tuple[int, Any, dict[str, str]]]) -> None:
+        self.answers = list(answers)
+        self.calls: list[dict[str, Any]] = []
+
+    def __call__(self, url: str, **kwargs: Any) -> httpx.Response:
+        self.calls.append({"url": url, **kwargs})
+        index = min(len(self.calls) - 1, len(self.answers) - 1)
+        status, payload, headers = self.answers[index]
+        return httpx.Response(status, json=payload, headers=headers)
+
+
+def _off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(DIRECT_FLAG, raising=False)
+    monkeypatch.setenv("OPENVAULT_API_KEY", PLANTED_OV)
+    monkeypatch.setenv("OPENVAULT_URL", FAKE_URL)
+    monkeypatch.delenv("CORTEX_API_KEY", raising=False)
+
+
+def _on(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(DIRECT_FLAG, "1")
+    monkeypatch.setenv("DMS_TENANT_ID", DEMO_TENANT)
+    for name in (
+        "OPENVAULT_API_KEY",
+        "CORTEX_API_KEY",
+        "OPENVAULT_URL",
+        DIRECT_HOPS_ENV,
+        DIRECT_KEYS_FILE_ENV,
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+
+def test_flag_off_uses_openvault_and_requires_ov_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    _off(monkeypatch)
+    ov = _OV([(200, _reply(), {})])
+    body = {
+        "role": "sql",
+        "messages": [{"role": "user", "content": "hi"}],
+        "tools": [{"type": "function"}],
+    }
+    out = post_chat(body, egress=EG, post=ov)
+    assert out == _reply()
+    assert len(ov.calls) == 1
+    sent = ov.calls[0]
+    assert sent["url"] == FAKE_URL + CHAT_PATH
+    assert sent["headers"]["Authorization"] == f"Bearer {PLANTED_OV}"
+    assert sent["json"]["role"] == "sql"
+    assert "model" not in sent["json"]
+    assert sent["json"]["tools"] == body["tools"]
+    monkeypatch.delenv("OPENVAULT_API_KEY", raising=False)
+    with pytest.raises(OvCallError) as info:
+        post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert info.value.code == CODE_KEY_MISSING
+
+
+def test_flag_on_skips_ov_key_and_hits_shim_hops(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    ov = _OV([(200, _reply("direct"), {})])
+    tools = [{"type": "function", "function": {"name": "list_tables", "parameters": {}}}]
+    out = post_chat(
+        {"role": "sql", "messages": [{"role": "user", "content": "hi"}], "tools": tools},
+        egress=EG,
+        post=ov,
+    )
+    assert out["choices"] == _reply("direct")["choices"]
+    assert out["served_provider"] == "claude-code"
+    assert out["served_model"]
+    assert len(ov.calls) == 1
+    sent = ov.calls[0]
+    assert sent["url"] == "http://127.0.0.1:8091/v1/chat/completions"
+    assert "Authorization" not in sent["headers"]
+    assert sent["json"]["model"] == "claude"
+    assert "role" not in sent["json"]
+    assert sent["json"]["tools"] == tools
+
+
+def test_flag_on_walks_on_429_and_forwards_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        "http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent",
+    )
+    ov = _OV(
+        [
+            (429, {"error": {"type": "busy"}}, {}),
+            (200, _reply("second"), {}),
+        ]
+    )
+    tools = [{"type": "function", "function": {"name": "run_sql"}}]
+    out = post_chat({"role": "sql", "tools": tools, "messages": []}, egress=EG, post=ov)
+    assert out["choices"] == _reply("second")["choices"]
+    assert out["served_provider"] == "cursor-agent"
+    assert len(ov.calls) == 2
+    assert ov.calls[0]["json"]["model"] == "claude"
+    assert ov.calls[1]["json"]["model"] == "cursor-agent"
+    assert ov.calls[0]["json"]["tools"] == tools
+    assert ov.calls[1]["json"]["tools"] == tools
+
+
+@pytest.mark.parametrize("status", [402, 404, 410, 503])
+def test_flag_on_walks_listed_statuses(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        "http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent",
+    )
+    ov = _OV([(status, {"error": {"type": "x"}}, {}), (200, _reply("ok"), {})])
+    out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out["choices"] == _reply("ok")["choices"]
+    assert len(ov.calls) == 2
+
+
+def test_flag_on_walks_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        "http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent",
+    )
+
+    class _TO:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def __call__(self, url: str, **kwargs: Any) -> httpx.Response:
+            self.calls.append(str(kwargs.get("json", {}).get("model")))
+            if kwargs.get("json", {}).get("model") == "claude":
+                raise httpx.TimeoutException("hop timeout")
+            return httpx.Response(200, json=_reply("after-timeout"))
+
+    ov = _TO()
+    out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out["choices"] == _reply("after-timeout")["choices"]
+    assert ov.calls == ["claude", "cursor-agent"]
+
+
+def test_flag_on_does_not_walk_400(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        "http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent",
+    )
+    ov = _OV([(400, {"error": {"type": "bad"}}, {}), (200, _reply("no"), {})])
+    with pytest.raises(OvCallError) as info:
+        post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert info.value.status == 400
+    assert len(ov.calls) == 1
+
+
+def test_production_tenant_refuses_direct_and_keeps_openvault(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setenv(DIRECT_FLAG, "1")
+    monkeypatch.setenv("DMS_TENANT_ID", "cccccccc-cccc-cccc-cccc-cccccccccccc")
+    monkeypatch.setenv("OPENVAULT_API_KEY", PLANTED_OV)
+    monkeypatch.setenv("OPENVAULT_URL", FAKE_URL)
+    assert is_production_tenant() is True
+    assert direct_enabled() is False
+    with caplog.at_level(logging.ERROR):
+        line = warn_direct_startup()
+    assert line is not None
+    assert "refused" in line
+    assert "customer tenant" in line
+    ov = _OV([(200, _reply("ov"), {})])
+    out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out == _reply("ov")
+    assert ov.calls[0]["url"] == FAKE_URL + CHAT_PATH
+    assert ov.calls[0]["headers"]["Authorization"] == f"Bearer {PLANTED_OV}"
+
+
+def test_keys_file_mode_600_sends_bearer_and_never_logs_values(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch)
+    path = tmp_path / "llm.keys"
+    path.write_text(
+        f"NVIDIA_API_KEY={PLANTED_NVIDIA}\nGEMINI_API_KEY={PLANTED_GEMINI}\n",
+        encoding="utf-8",
+    )
+    path.chmod(0o600)
+    monkeypatch.setenv(DIRECT_KEYS_FILE_ENV, str(path))
+    monkeypatch.setenv(DIRECT_HOPS_ENV, f"{NVIDIA_BASE}|{NVIDIA_MODEL}|nvidia")
+    ov = _OV([(200, _reply("nv"), {})])
+    with caplog.at_level(logging.DEBUG):
+        out = post_chat(
+            {"role": "sql", "messages": [{"role": "user", "content": "hi"}]},
+            egress=EG,
+            post=ov,
+        )
+    assert out["choices"] == _reply("nv")["choices"]
+    assert out["served_provider"] == "nvidia"
+    sent = ov.calls[0]
+    assert sent["url"] == NVIDIA_BASE + "/chat/completions"
+    assert sent["headers"]["Authorization"] == f"Bearer {PLANTED_NVIDIA}"
+    assert sent["json"]["model"] == NVIDIA_MODEL
+    blob = caplog.text
+    assert PLANTED_NVIDIA not in blob
+    assert PLANTED_GEMINI not in blob
+
+
+def test_keys_file_mode_644_is_refused(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    _on(monkeypatch)
+    path = tmp_path / "llm.keys"
+    path.write_text(f"NVIDIA_API_KEY={PLANTED_NVIDIA}\n", encoding="utf-8")
+    path.chmod(0o644)
+    monkeypatch.setenv(DIRECT_KEYS_FILE_ENV, str(path))
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    ov = _OV([(200, _reply("no"), {})])
+    with pytest.raises(OvCallError) as info:
+        post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert info.value.code == CODE_DIRECT_KEYS_PERMS
+    assert ov.calls == []
+
+
+def test_default_hops_are_shim_only_even_with_keys(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    _on(monkeypatch)
+    path = tmp_path / "llm.keys"
+    path.write_text(f"NVIDIA_API_KEY={PLANTED_NVIDIA}\n", encoding="utf-8")
+    path.chmod(0o600)
+    monkeypatch.setenv(DIRECT_KEYS_FILE_ENV, str(path))
+    hops = direct_hops()
+    assert [hop.model for hop in hops] == ["claude", "cursor-agent"]
+    assert all("127.0.0.1" in hop.url for hop in hops)
+
+
+def test_startup_warning_when_on(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        line = warn_direct_startup()
+    assert line is not None
+    assert "DMS_LLM_DIRECT=1 is on" in line
+    assert PLANTED_NVIDIA not in (line + caplog.text)
+
+
+def test_flag_off_startup_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(DIRECT_FLAG, raising=False)
+    assert warn_direct_startup() is None
+    assert direct_enabled() is False
+
+
+def test_digit_true_does_not_enable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(DIRECT_FLAG, "true")
+    monkeypatch.setenv("DMS_TENANT_ID", DEMO_TENANT)
+    assert direct_enabled() is False
+
+
+def test_empty_200_walks_to_the_next_hop(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        "http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent",
+    )
+    empty = {"choices": [{"message": {"role": "assistant", "content": ""}}]}
+    ov = _OV([(200, empty, {}), (200, _reply("second"), {})])
+    with caplog.at_level(logging.INFO):
+        out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out["choices"] == _reply("second")["choices"]
+    assert out["served_provider"] == "cursor-agent"
+    assert len(ov.calls) == 2
+    assert "empty_reply" in caplog.text

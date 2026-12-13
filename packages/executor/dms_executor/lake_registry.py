@@ -35,8 +35,9 @@ import re
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import duckdb
 
@@ -188,6 +189,34 @@ SERVING_ERRORS: tuple[type[Exception], ...] = (
 
 def ingest_wait_s() -> float:
     return _env_float(_INGEST_WAIT_ENV, DEFAULT_INGEST_WAIT_S)
+
+
+_T = TypeVar("_T")
+INGEST_BUSY_ATTEMPTS = 4
+
+
+def ingest_after_readers(run: Callable[[], _T], *, attempts: int = INGEST_BUSY_ATTEMPTS) -> _T:
+    """Run ingest after readers drain. Retries ``IngestWaitTimeout`` with backoff.
+
+    One acquire already waits ``DMS_LAKE_INGEST_WAIT_S``. A leaked or in-flight
+    serving read can still hold the file past that bound; backoff lets it go
+    before the HTTP layer names the lake busy. Callers that still see
+    ``IngestWaitTimeout`` must not turn it into HTTP 500.
+    """
+    delay = 0.5
+    last: IngestWaitTimeout | None = None
+    rounds = max(1, int(attempts))
+    for i in range(rounds):
+        try:
+            return run()
+        except IngestWaitTimeout as exc:
+            last = exc
+            if i + 1 >= rounds:
+                break
+            time.sleep(delay)
+            delay = min(delay * 2, 8.0)
+    assert last is not None
+    raise last
 
 
 def serving_lease_cap() -> int:
