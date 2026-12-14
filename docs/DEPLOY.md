@@ -90,6 +90,63 @@ Set `CORTEX_URL` and `OPENVAULT_URL` to reachable siblings. The compose file doe
 
 Beside the compose appliance, run OpenVault on the host, bound to `127.0.0.1` (the host install below). Cortex's `compose.constructor.yml` publishes `8010:8080` on every interface; bind it to `127.0.0.1` before you use it.
 
+## AI ask path (`DMS_PLAIN_PATH`) and its OpenVault key
+
+`DMS_PLAIN_PATH` is on unless its value is the digit `0`. On, a new question goes first to OpenVault role `sql` at `POST {OPENVAULT_URL}/v1/chat/completions`. Tools go in the OpenAI format (`type: function`, `tool_choice: "auto"`, replies read from `choices[0].message.tool_calls`), so OpenVault must route role `sql` to a model that takes OpenAI tool calls (dms#978).
+
+| Variable | Needed for | Notes |
+|----------|-----------|-------|
+| `DMS_PLAIN_PATH` | the AI ask path | On unless `0`. |
+| `OPENVAULT_URL` | the model call | Same value the rest of DMS uses. |
+| `OPENVAULT_API_KEY` | the model call | An OpenVault-issued `ov_` key (`dms_core.ov_chat.load_api_key`). If it is unset or does not start with `ov_`, DMS uses `CORTEX_API_KEY` when that starts with `ov_`. Keep it in a mode-600 env file, never on a command line. |
+| `DMS_PLAIN_PROMPT_DIR` | optional | Overrides the prompt directory. Default `<install root>/prompts/plain`. The API image copies `prompts/` (`apps/api/Dockerfile`), and a host install reads `/opt/netie/dms/prompts/plain` from the checkout. |
+
+With no `ov_` key or no URL, the AI path does not run and the ask goes on the existing path. That also happens if the first hop is dead within `DMS_PLAIN_FIRST_CALL_S`, and the progress ladder then shows find failed. No figure is invented. On the host install below, the DMS-to-Cortex key (`/etc/netie/dms_cortex_api_key`, exported as `CORTEX_API_KEY`) is an `ov_` key, so the fallback already supplies one. Set `OPENVAULT_API_KEY` only when the model call needs a different key. In the compose appliance, the `api` service passes only `CORTEX_API_KEY` from `deploy/compose/.env`. The NAS demo mode below (`DMS_LLM_DIRECT=1`) needs no key.
+
+## NAS demo mode (no OpenVault seal)
+
+Demo and test only. A customer tenant keeps OpenVault. `DMS_LLM_DIRECT` is off unless the exact digit `1`. A `DMS_TENANT_ID` that is not the demo id (`aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa`) refuses the flag and OpenVault stays the model path.
+
+Swap: customer install leaves the flag unset. The API then requires an `ov_` key and `OPENVAULT_URL` as before.
+
+On the NAS, next to `netie-dms` (the DMS API). The CLI shim is the model path. No provider API keys.
+
+1. Confirm `claude -p` and/or `cursor-agent -p` work as the `netie` user. Do not set `ANTHROPIC_API_KEY`. The shim refuses to start if that variable is present.
+2. Start the shim on loopback (host process, preferred):
+
+```bash
+DMS_SHIM_CONCURRENCY=2 python3 /opt/netie/dms/tools/cli_shim/server.py --port 8091 --timeout 120 --concurrency 2
+```
+
+Or the compose sidecar beside the API:
+
+```bash
+docker compose -f tools/cli_shim/docker-compose.yml up -d
+```
+
+It binds `127.0.0.1` only. `GET http://127.0.0.1:8091/health` must be `ok`. Logs name backend, failover, and `latency_ms`; they do not print prompt bodies or keys. The shim fails over `claude` to `cursor-agent` on rate limit, timeout, or 5xx. SSE comments (`: progress`) go out while a worker runs so Studio can keep a live step.
+
+3. In `/etc/netie/dms.env` (mode 600):
+
+```bash
+DMS_LLM_DIRECT=1
+DMS_TENANT_ID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
+DMS_LLM_DIRECT_HOPS=http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent
+DMS_PLAIN_FIRST_CALL_S=30
+```
+
+Restart `netie-dms`. Startup must log that `DMS_LLM_DIRECT=1` is on. The API no longer needs an `ov_` key for chat. Default hops (when `DMS_LLM_DIRECT_HOPS` is unset) are the same two shim models. Provider URLs are not appended.
+
+Walk to the next hop on 429, 402, 404, 410, 5xx, or timeout.
+
+Demo questions (warehouse pack): "How much stock is in each warehouse?", "Who are the suppliers?", "What are the warehouse names?"
+
+```bash
+python3 /opt/netie/dms/tools/cli_shim/act_as_user.py --api http://127.0.0.1:8090 --shim http://127.0.0.1:8091
+```
+
+`--self-check` is the fake-API smoke. A live run records upload, ask, follow-up, and visual (`chart` on the envelope). Issues are listed in the JSON; fix them in a follow-up commit.
+
 ## Host install (one Linux VM, systemd)
 
 Postgres, OpenVault, Cortex and DMS on one clean Ubuntu 24.04 VM, all on loopback, with nginx in front for TLS and login. Use it when the customer will not run Docker. An FDE runs it with the `/fde-deploy` skill. The units, launchers and nginx site are shipped in `deploy/systemd/` and `deploy/nginx/`; the commands below render and install them.
@@ -235,7 +292,9 @@ DMS_HARNESS_SEC=1
 DMS_CONNECT_AUTH=1     # required on any host reachable from outside; DMS_HARNESS_SEC=1 implies it
 DMS_INSIGHTS_TIMEOUT_S=60
 CORS_ORIGINS=https://studio.example.com     # your Studio DNS name
-# DMS_TENANT_ID is added in step 7 below
+# DMS_PLAIN_PATH is on by default; its model call takes the ov_ key from OPENVAULT_API_KEY,
+# else CORTEX_API_KEY (the launcher exports it). See "AI ask path" above.
+# DMS_TENANT_ID is added in step 7 below; CORTEX_WAREHOUSE_DB and DMS_ASK_ENGINE_LAKE=1 in "Serving file" at the end of this page
 # DMS_ACTOR_USER_ID is added just below: the steward
 ```
 
@@ -276,7 +335,7 @@ sudo /opt/netie/dms/deploy/systemd/render.sh /opt/netie 'netie'
 sudo grep -n '[<>]' /etc/netie/*.env /opt/netie/bin/*.sh    # must print nothing
 ```
 
-- `bin/start-dms.sh`: sources `db.env` and `dms.env`, builds `DATABASE_URL`, reads the DMS-to-Cortex key from `/etc/netie/dms_cortex_api_key` when it exists, runs the steward check, runs `run_migrations` (`alembic upgrade head`, idempotent), then serves on `127.0.0.1:8090`. DMS mints its own OpenVault service bearer the first time it needs one (`POST /keys/services` from loopback, `packages/executor/dms_executor/manifest.py:272-291`) and writes it, mode 600, to `DMS_OV_SERVICE_TOKEN_FILE`.
+- `bin/start-dms.sh`: sources `db.env` and `dms.env`, builds `DATABASE_URL`, reads the DMS-to-Cortex key from `/etc/netie/dms_cortex_api_key` when it exists, runs the steward check, runs the engine-lake check (`scripts/ops/preflight_engine_lake.py`, see "Serving file" at the end of this page), runs `run_migrations` (`alembic upgrade head`, idempotent), then serves on `127.0.0.1:8090`. DMS mints its own OpenVault service bearer the first time it needs one (`POST /keys/services` from loopback, `packages/executor/dms_executor/manifest.py:272-291`) and writes it, mode 600, to `DMS_OV_SERVICE_TOKEN_FILE`.
 - **Build identity.** `/health` reports the running commit as `build.sha` (40 hex, `unknown`, or `unknown:invalid`), with `build.source` (`env`, `git` or `none`) and `build.dirty` (tracked files differ from that commit; `null` when it cannot be known). It is resolved once when the API starts, never per request. On this install it is automatic: `/opt/netie/dms` is a git checkout owned by `netie`, so DMS runs `git rev-parse HEAD` there at start. Restart `netie-dms` after a `git pull`, or `/health` keeps naming the commit it started on. An install with no `.git` (an image or a tarball) sets `DMS_BUILD_SHA` to the full 40-hex commit (the output of `git rev-parse HEAD` where it was built) in its environment instead; it wins over git, and a value that is not 40 hex is reported as `unknown:invalid`.
 - `bin/start-cortex.sh`: sources `/etc/netie/cortex.env`, serves on `127.0.0.1:8010`.
 - `bin/start-openvault.sh`: serves the custody API on `127.0.0.1:5000` with the route policy at `/etc/netie/route_policy.json` (from OpenVault `config/route_policy.claude.json`, edited per customer).
@@ -530,3 +589,23 @@ Air-gapped is a procedure, not a product (`deploy/presets/airgap.yaml` does not 
 - That DuckDB reads no extension-directory environment variable (the home-directory path is documented instead).
 - Everything under "Customer cloud and air-gapped".
 - The backup job and the database restore steps.
+
+## Serving file (engine lake, F-TBD-123a)
+
+DMS and Cortex must name one serving DuckDB file. Cortex executes every answer's SQL on the file its own process reads as `DMS_WAREHOUSE_DB`; DMS rechecks answers on the file `CORTEX_WAREHOUSE_DB` names, and syncs uploaded (bronze) tables into it after each ingest. `bin/start-dms.sh` runs `scripts/ops/preflight_engine_lake.py` after sourcing `dms.env` and refuses to start, by name, unless:
+
+- `dms.env` sets `CORTEX_WAREHOUSE_DB` to an absolute path of an existing file (`engine_lake_not_named`, `engine_lake_relative`, `engine_lake_missing`);
+- `dms.env` sets `DMS_ASK_ENGINE_LAKE=1`, the digit only (`engine_lake_flag_off`);
+- `cortex.env` sets `DMS_WAREHOUSE_DB` to a literal path that resolves to the same file (`cortex_lake_not_named`, `cortex_lake_not_literal`, `engine_lake_mismatch`).
+
+Both units may write under `/var/lib/netie` (`ReadWritePaths` in `deploy/systemd/`). Create the file once, as `netie`, after step 5 and before step 7 (first start):
+
+```bash
+sudo -u netie install -d -m 750 /var/lib/netie/warehouse
+sudo -u netie /opt/netie/dms/.venv/bin/python -c "import duckdb; duckdb.connect('/var/lib/netie/warehouse/serving.duckdb').close()"
+printf 'DMS_WAREHOUSE_DB=%s\n' /var/lib/netie/warehouse/serving.duckdb | sudo tee -a /etc/netie/cortex.env >/dev/null
+printf '%s\n' 'CORTEX_WAREHOUSE_DB=/var/lib/netie/warehouse/serving.duckdb' 'DMS_ASK_ENGINE_LAKE=1' | sudo tee -a /etc/netie/dms.env >/dev/null
+sudo -u netie bash -c 'set -a; . /etc/netie/dms.env; set +a; /opt/netie/dms/.venv/bin/python /opt/netie/dms/scripts/ops/preflight_engine_lake.py --cortex-env /etc/netie/cortex.env'    # must print: preflight_engine_lake: ok
+```
+
+The check is the operator's claim checked at start, not Cortex reporting its own file (F-TBD-123 part c, parked). The compose files and `scripts/windows/Start-DMSStack.ps1` do not run this check (dms#904).

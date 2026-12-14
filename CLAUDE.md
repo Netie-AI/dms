@@ -146,7 +146,7 @@ Approved 2026-10-06 12:02 MYT (FAST LANE), relayed by Netie Lead. Labels `tier:f
 Run these from the repo root before any push. CI runs the same without Postgres.
 
 ```
-ruff check apps packages tests
+ruff check apps packages tests tools
 mypy apps/api/dms_api packages/core/dms_core packages/cortex_client/cortex_client packages/executor/dms_executor packages/ledger/dms_ledger
 lint-imports      # PYTHONPATH = apps/api + the four packages
 python -m pytest tests/invariants -q
@@ -173,7 +173,7 @@ If acceptance is verifiable from a terminal → Claude Code. If you need to look
 
 ## Claude Code sessions
 
-1. **Reproduce CI before any push.** Build `cortex_contract` from the public `Netie-AI/cortex` (`packages/cortex_contract`, sparse checkout) into a venv with the `.[dev]` deps. Do not `pip install` the DMS packages: a non-editable install writes `packages/*/build/`, and `tests/invariants/test_envelope.py` then fails on the copied `envelope.py`. Run from the worktree root with `PYTHONPATH` set to the five package roots and `DMS_SKIP_CONTROL_PLANE_TESTS=1`, then `ruff check apps packages tests`, the CI `mypy` set, `lint-imports`, `pytest tests/` (11 to 14 min on 4 CPUs).
+1. **Reproduce CI before any push.** Build `cortex_contract` from the public `Netie-AI/cortex` (`packages/cortex_contract`, sparse checkout) into a venv with the `.[dev]` deps. Do not `pip install` the DMS packages: a non-editable install writes `packages/*/build/`, and `tests/invariants/test_envelope.py` then fails on the copied `envelope.py`. Run from the worktree root with `PYTHONPATH` set to the five package roots and `DMS_SKIP_CONTROL_PLANE_TESTS=1`, then `ruff check apps packages tests tools`, the CI `mypy` set, `lint-imports`, `pytest tests/` (11 to 14 min on 4 CPUs).
 2. **Review lane.** Claude Code is the opposite-family second-model reviewer for Grok-written PRs. It never AGREEs a Claude-written PR. Cursor agents can run Claude models, so read the `Co-Authored-By` trailers and the PR body, not the branch prefix, and state the writer-family evidence in the review. First line: `AGREE|DISAGREE (Claude family, second-model review) @ <head sha8>`. Re-read the head at the end; a head move voids the review. A blocker or major needs a repro that was run.
 3. **Never quote scored-pack or held-out pack content** (questions, gold SQL, ids, table or row totals) in a review, a finding or a commit, even to show a leak. Name the commit and the file instead.
 4. **Merge lane.** `tier:full` merges are serial. While another merger is working the queue, Claude Code supplies the AGREE or the DMS Check leg (`CLEAR` or `HOLD` @ head, with the gate output) and does not squash.

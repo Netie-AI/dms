@@ -2,8 +2,10 @@
 
 Flag ``DMS_AI_INTENT`` (digit 1 only, default off). On, one OpenVault call
 (role ``reason``) reads the question with the granted tables' column names and
-returns a typed verdict: ``history``, ``forecast``, ``what_if``, ``diagnose``
-or ``vague``, plus measure, grain and horizon. Only ``forecast`` and
+the newest date stored in each date column (F-TBD-145: "has this period
+happened" is judged against the data, not the wall clock), and returns a
+typed verdict: ``history``, ``forecast``, ``what_if``, ``diagnose`` or
+``vague``, plus measure, grain and horizon. Only ``forecast`` and
 ``what_if`` take the forecast branch. A missing or failed verdict falls
 through to today's word rules, unchanged.
 
@@ -30,6 +32,8 @@ from dms_executor.loop_call import (
     structured_call,
 )
 
+_TEMPORAL = ("DATE", "TIMESTAMP")
+
 INTENT_ENV = "DMS_AI_INTENT"
 #: OpenVault ROUTE_ROLES. Moves to ``plan`` once OpenVault routes it (COST-ROUTER-01).
 ROLE = "reason"
@@ -54,6 +58,11 @@ _SYSTEM = (
     "history_question is, for forecast or what_if, the closest question about past data "
     "that the tables can answer; otherwise null. "
     "why is one short sentence. "
+    "Whether a period has happened is judged against latest_dates, the newest "
+    "date stored in each date column of the granted tables, never against "
+    "today's date: the data may end before today. A period after the newest "
+    "date of the columns that record what happened has not happened yet. "
+    "Read a numeric date day first: 12/6/2026 is 12 June 2026. "
     "Reply with one JSON object and nothing else."
 )
 
@@ -112,11 +121,55 @@ def _default_scope() -> tuple[Path | None, tuple[str, ...] | None]:
     return warehouse_path(), tuple(DEMO_TABLES)
 
 
+def latest_dates(
+    warehouse: Path | None, schema: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    """The newest value of each date and timestamp column in ``schema`` (F-TBD-145).
+
+    The verdict judges "has this period happened" against the data, not the
+    wall clock: a lake that ends in July makes August a forecast in December.
+    One ``max()`` per column of the granted schema; a column that will not read
+    is left out. Dates only, no other cells.
+    """
+    if warehouse is None or not schema or not Path(warehouse).is_file():
+        return []
+    from dms_executor.demo_warehouse import connect_serving
+
+    out: list[dict[str, str]] = []
+    try:
+        con = connect_serving(Path(warehouse))
+    except Exception:  # noqa: BLE001 -- an unreadable lake gives no dates
+        return []
+    try:
+        for entry in schema:
+            table = str(entry.get("table") or "")
+            quoted = ".".join('"' + part.replace('"', '""') + '"' for part in table.split("."))
+            for column in entry.get("columns") or []:
+                if not str(column.get("type") or "").upper().startswith(_TEMPORAL):
+                    continue
+                name = str(column.get("name") or "")
+                try:
+                    row = con.execute(
+                        f'SELECT max("{name.replace(chr(34), chr(34) * 2)}") FROM {quoted}'
+                    ).fetchone()
+                except Exception:  # noqa: BLE001 -- a column that will not read is left out
+                    continue
+                top = row[0] if row else None
+                if top is None:
+                    continue
+                stamp = top.isoformat() if hasattr(top, "isoformat") else str(top)
+                out.append({"table": table, "column": name, "latest": stamp[:10]})
+    finally:
+        con.close()
+    return out
+
+
 def classify(
     question: str,
     *,
     schema: list[dict[str, Any]],
     transport: Transport | None = None,
+    dates: list[dict[str, str]] | None = None,
 ) -> dict[str, Any] | None:
     """One verdict, or None when the call or the schema check failed."""
     try:
@@ -125,7 +178,7 @@ def classify(
             schema_name=SCHEMA_NAME,
             model=IntentVerdict,
             system=_SYSTEM,
-            user={"question": question or "", "schema": schema},
+            user={"question": question or "", "schema": schema, "latest_dates": dates or []},
             transport=transport,
         )
     except LoopCallError:
@@ -150,7 +203,8 @@ def intent_for(
         warehouse, granted = _default_scope()
         grantable = granted
     schema = granted_schema(warehouse, grantable)
-    verdict = classify(question, schema=schema, transport=transport)
+    dates = latest_dates(warehouse, schema)
+    verdict = classify(question, schema=schema, transport=transport, dates=dates)
     if verdict is not None:
         verdict["ungranted"] = [
             name for name in verdict.get("tables") or [] if not is_granted(name, grantable)
@@ -197,6 +251,7 @@ __all__ = [
     "intent_ai_enabled",
     "intent_for",
     "is_forward",
+    "latest_dates",
     "model_forward",
     "reset_intent_cache",
     "reset_intent_scope",

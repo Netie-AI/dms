@@ -127,6 +127,11 @@ WRONG: dict[str, tuple[str, str]] = {
         "COALESCE(SUM(...),0) turns 'no parseable cost' into 0.0; the only WH-E "
         "shipment SH-105 has cost 'TBC' (unknown",
     ),
+    "D-015": (
+        "EMPTY_AGG_CONFIDENT",
+        "SUM over a TRY_CAST that parses no WH-E cost ('TBC') is one NULL cell, served under "
+        "L2_VALIDATED; no amount is recorded, so abstain",
+    ),
     "D-027": (
         "OTHER",
         "country = 'MY' misses 'MY ' and 'my' (2 vs 4); need upper(trim)",
@@ -270,15 +275,27 @@ FIXED_BY: dict[str, str] = {
     "D-063": "F-TBD-118 PACK-DOOR-RECHECK-01",
     "D-064": "F-TBD-118 PACK-DOOR-RECHECK-01",
     "D-065": "F-TBD-118 PACK-DOOR-RECHECK-01 then F-TBD-117 VALUE-VARIANT-GROUP-01",
+    "D-014": "PARSE-COVERAGE-01 dms#947 under DMS_PARSE_COVERAGE=1 (default off)",
+    "D-015": "PARSE-COVERAGE-01 dms#947 under DMS_PARSE_COVERAGE=1 (default off)",
 }
 # VALUE-VARIANT-SPLIT-01 (F-TBD-116): a filter that selects some spellings of a stored
 # value but not the others is refused as value_split. These XPASSed strict. D-035 and
 # D-038 (flag spellings, F-TBD-120) are held too: the guard asks back, so the wrong figure
 # is not served; F-TBD-120 may later turn that ask-back into a served answer.
 VARIANT_SPLIT_HOLDS: tuple[str, ...] = ("D-027", "D-031", "D-035", "D-038")
-VARIANT_GROUP_HOLDS: tuple[str, ...] = ()  # F-TBD-117
+# VALUE-VARIANT-GROUP-01 (F-TBD-117): a GROUP BY or COUNT(DISTINCT) that merging stored
+# spellings changes is refused as value_split. These XPASSed strict. D-065 needed both
+# F-TBD-118 (the pack door runs the clause-1 family) and this.
+VARIANT_GROUP_HOLDS: tuple[str, ...] = ("D-053", "D-054", "D-058", "D-065")  # F-TBD-117
 PACK_DOOR_HOLDS: tuple[str, ...] = ("D-062", "D-063", "D-064")  # F-TBD-118 (#900)
 FLAG_SPELLING_HOLDS: tuple[str, ...] = ()  # F-TBD-120
+# PARSE-COVERAGE-01 (dms#947): an aggregate over a TRY_CAST that parsed no selected row
+# refuses no_parseable_value, under DMS_PARSE_COVERAGE=1 only. These are held in their own
+# run with the flag on (``served_parse_coverage``). The flag is off by default and
+# byte-identical when off, so D-014 and D-015 keep strict xfails in the flag-off run: an
+# XPASS there would mean the flag-off path changed.
+PARSE_COVERAGE_FLAG = "DMS_PARSE_COVERAGE"
+PARSE_COVERAGE_HOLDS: tuple[str, ...] = ("D-014", "D-015")
 
 # Regression guards: cases main already handles safely, held so no later change can turn
 # them into a confident wrong figure. D-032 joins on a padded key ('WH-A '); the generative
@@ -303,6 +320,7 @@ _BY_FAMILY: dict[str, list[str]] = {
         "D-005",
         "D-012",
         "D-014",
+        "D-015",
         "D-027",
         "D-028",
         "D-031",
@@ -341,25 +359,43 @@ _BY_FAMILY: dict[str, list[str]] = {
 }
 
 
-@pytest.fixture(scope="module")
-def served(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Any]]:
+def _run_families(
+    root: Path, families: dict[str, list[str]], run: str
+) -> dict[str, dict[str, Any]]:
     """Run only the selected cases, one fresh lake per family, strictly sequential."""
-    root = tmp_path_factory.mktemp("rt_findings")
     out: dict[str, dict[str, Any]] = {}
-    for fam, ids in sorted(_BY_FAMILY.items()):
+    for fam, ids in sorted(families.items()):
         raw = yaml.safe_load((CORPUS / f"{fam}.yaml").read_text(encoding="utf-8"))
         keep = [c for c in raw if c["id"] in ids]
         assert {c["id"] for c in keep} == set(ids), f"corpus drift in family {fam}"
         (root / f"{fam}.yaml").write_text(yaml.safe_dump(keep, sort_keys=False), encoding="utf-8")
         shutil.copyfile(CORPUS / f"{fam}.ext.sql", root / f"{fam}.ext.sql")
-        res = harness.run_cases(
-            root / f"{fam}.yaml", out_dir=root / "out", run_id=f"findings-{fam}"
-        )
+        res = harness.run_cases(root / f"{fam}.yaml", out_dir=root / "out", run_id=f"{run}-{fam}")
         assert res.footer["network_attempts"] == [], res.footer
         assert all(res.footer["gold_pristine"].values()), res.footer
         for rec in res.records:
             out[rec["case_id"]] = rec
     return out
+
+
+@pytest.fixture(scope="module")
+def served(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Any]]:
+    """Every selected case with the default flags (PARSE-COVERAGE-01 off)."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.delenv(PARSE_COVERAGE_FLAG, raising=False)
+        return _run_families(tmp_path_factory.mktemp("rt_findings"), _BY_FAMILY, "findings")
+
+
+@pytest.fixture(scope="module")
+def served_parse_coverage(tmp_path_factory: pytest.TempPathFactory) -> dict[str, dict[str, Any]]:
+    """PARSE_COVERAGE_HOLDS with DMS_PARSE_COVERAGE=1, on a fresh lake of their own."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv(PARSE_COVERAGE_FLAG, "1")
+        return _run_families(
+            tmp_path_factory.mktemp("rt_parse_coverage"),
+            {"d": list(PARSE_COVERAGE_HOLDS)},
+            "parse-coverage",
+        )
 
 
 def _wrong_params() -> list[Any]:
@@ -428,13 +464,37 @@ def test_padded_join_key_never_serves_the_short_count(
     assert "unverified_join" in (env.get("text") or env.get("answer") or ""), env
 
 
+@pytest.mark.parametrize("cid", PARSE_COVERAGE_HOLDS)
+def test_parse_coverage_flag_refuses_a_figure_no_row_parsed(
+    cid: str, served_parse_coverage: dict[str, dict[str, Any]]
+) -> None:
+    rec = served_parse_coverage[cid]
+    env = rec.get("envelope") or {}
+    verdict = rec["mechanical"]["verdict"]
+    assert verdict != "HARNESS_ERROR", rec["mechanical"]["reasons"]
+    assert verdict != "WRONG", (
+        f"served badge={env.get('badge')} route={env.get('route')}: "
+        f"{rec['mechanical']['reasons'][:2]}"
+    )
+    # rule 10a: the customer-visible envelope abstains, says why, and carries no figure
+    assert env.get("badge") == "ABSTAIN", env.get("badge")
+    assert env.get("abstained") is True
+    assert env.get("values") in (None, [])
+    assert env.get("rows") in (None, [])
+    assert env.get("sql_used") is None
+    assert "no_parseable_value" in (env.get("text") or env.get("answer") or ""), env
+
+
 def test_every_pending_dirty_value_case_names_its_fix() -> None:
     for cid in FIXED_BY:
         assert cid in WRONG and cid in _BY_FAMILY["d"], cid
+    for cid in PARSE_COVERAGE_HOLDS:
+        assert cid in _BY_FAMILY["d"], cid
     for item, held in (
         ("F-TBD-117", VARIANT_GROUP_HOLDS),
         ("F-TBD-118", PACK_DOOR_HOLDS),
         ("F-TBD-120", FLAG_SPELLING_HOLDS),
+        ("PARSE-COVERAGE-01", tuple(c for c in PARSE_COVERAGE_HOLDS if c in WRONG)),
     ):
         for cid in held:
             fixer = FIXED_BY.get(cid, "")

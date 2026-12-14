@@ -37,6 +37,24 @@ of the table and no structure tells them apart from a wanted figure. Joins
 are rule 16's. A figure made smaller (a sample, a LIMIT under the aggregate)
 is not this class.
 
+GEN-SERIES-01 (F-TBD-138): one generator is not a repeat. A calendar
+(``generate_series`` or ``range`` whose arguments read nothing and whose step
+is a non-zero literal) has distinct values, so a SELECT that joins it to ONE
+other source by an equality on a calendar column (``ON o.day = cal.day`` or
+``USING (day)``) hands each row of that source on at most once. That SELECT may
+aggregate. A calendar column passed through a SELECT over the calendar alone
+stays distinct as the plain column, or cast to DATE when the step is whole days
+or longer. Every other generator shape is still ``row_generator``: alone in a
+join without that key, beside two sources, cast from an hourly step.
+
+ONE-ROW-01 (F-TBD-139, dms#531): a relation that returns at most one row (a
+``LIMIT 1``, or an aggregate with no GROUP BY) repeats no row of what it is
+joined to: each row there meets it at most once. Its reads do not count toward
+a self-join. Its own values reach every row it meets, so beside another source
+its columns are scalar values: listed, filtered on, grouped by, never
+aggregated. "Total cost of the top supplier" (a top-1 CTE joined back to the
+table it ranked) is one read of that table.
+
 Pure structure: nothing here executes SQL or reads the lake. Fail closed: a
 statement the analysis cannot finish refuses.
 """
@@ -58,6 +76,15 @@ REASON_REPEATED_INPUT = "repeated_input"
 
 _WINDOW = "window_value"
 _COLLECTION = "collection"
+#: A literal series (GEN-SERIES-01): its values are distinct; see ``_calendar``.
+_CALENDAR = "calendar"
+_SERIES_ARG_NODES = (
+    exp.Literal, exp.Cast, exp.DataType, exp.Interval, exp.Var, exp.Neg, exp.Paren,
+    exp.Add, exp.Sub, exp.Mul, exp.Div,
+)
+_WHOLE_DAY_UNITS = frozenset(
+    {"DAY", "DAYS", "WEEK", "WEEKS", "MONTH", "MONTHS", "QUARTER", "QUARTERS", "YEAR", "YEARS"}
+)
 
 #: What the retry is told, per refusal. The code before the bracket is stable.
 _HINTS = {
@@ -182,6 +209,12 @@ class _Rel:
     carried: str = ""
     #: Base tables and CTE names read to build it, with how often.
     reads: dict[str, int] = field(default_factory=dict)
+    #: A calendar's columns whose values are distinct (GEN-SERIES-01).
+    unique: frozenset[str] = frozenset()
+    #: A calendar whose step is a whole day or longer: a cast to DATE stays distinct.
+    whole_days: bool = False
+    #: At most one row comes out (ONE-ROW-01).
+    one_row: bool = False
 
     def kind(self, name: str) -> str:
         return self.cols[name] if name in self.cols else self.carried
@@ -202,6 +235,116 @@ def _sum_reads(*rels: _Rel) -> dict[str, int]:
 _ROW_ADDING_FUNCTIONS = frozenset(
     {"unnest", "unlist", "generate_subscripts", "regexp_split_to_table"}
 )
+
+
+def _step_literal(step: exp.Expression | None) -> exp.Literal | None:
+    if step is None:
+        return exp.Literal.number(1)
+    if isinstance(step, exp.Neg):
+        step = step.this
+    if isinstance(step, exp.Interval):
+        step = step.this
+    return step if isinstance(step, exp.Literal) else None
+
+
+def _calendar(item: exp.Expression) -> _Rel | None:
+    """A literal series as a FROM item: one named column, distinct values.
+
+    ``generate_series``/``range`` (sqlglot: GenerateSeries) whose arguments are
+    literals, casts, intervals and arithmetic on them, with a non-zero literal
+    step and an alias naming its one column. Anything else is not a calendar.
+    """
+    if not isinstance(item, exp.Table) or item.args.get("pivots") or item.args.get("sample"):
+        return None
+    series = item.this
+    if not isinstance(series, exp.GenerateSeries):
+        return None
+    if any(
+        not isinstance(n, _SERIES_ARG_NODES) for n in series.walk() if n is not series
+    ):
+        return None
+    step = series.args.get("step")
+    lit = _step_literal(step)
+    try:
+        if lit is None or float(str(lit.this).strip()) == 0:
+            return None
+    except ValueError:
+        return None
+    alias = item.args.get("alias")
+    cols = alias.columns if isinstance(alias, exp.TableAlias) else []
+    if len(cols) != 1:
+        return None
+    unit = step.args.get("unit") if isinstance(step, exp.Interval) else None
+    whole = (
+        isinstance(step, exp.Interval)
+        and unit is not None
+        and str(unit.name).upper() in _WHOLE_DAY_UNITS
+        and float(str(lit.this)) == int(float(str(lit.this)))
+    )
+    return _Rel(
+        repeats=_CALENDAR, unique=frozenset({cols[0].name.lower()}), whole_days=whole
+    )
+
+
+def _key_column(node: exp.Expression, alias: str, unique: frozenset[str]) -> bool:
+    return (
+        isinstance(node, exp.Column)
+        and str(node.table or "").lower() == alias
+        and not node.args.get("db")
+        and node.name.lower() in unique
+    )
+
+
+def _keyed_join(
+    join: exp.Join, cal_alias: str, other_alias: str, unique: frozenset[str]
+) -> bool:
+    """``ON other.x = cal.k`` (either order) or ``USING (k)``: k a calendar column."""
+    if str(join.args.get("kind") or "").upper() == "CROSS" or join.args.get("method"):
+        return False
+    using = join.args.get("using") or []
+    on = join.args.get("on")
+    if using and on is None:
+        return len(using) == 1 and str(using[0].name).lower() in unique
+    if not isinstance(on, exp.EQ) or using:
+        return False
+    left, right = on.this, on.expression
+    for cal_side, other_side in ((left, right), (right, left)):
+        if (
+            _key_column(cal_side, cal_alias, unique)
+            and isinstance(other_side, exp.Column)
+            and str(other_side.table or "").lower() == other_alias
+            and other_alias != cal_alias
+        ):
+            return True
+    return False
+
+
+def one_row_select(select: exp.Select) -> bool:
+    """At most one row: ``LIMIT 0``/``LIMIT 1`` (no percent), or a plain aggregate.
+
+    The aggregate form: an aggregate in the SELECT list, no GROUP BY, no window
+    function and no function that adds rows (``unnest(list(x))`` is many rows).
+    """
+    limit = select.args.get("limit")
+    if isinstance(limit, exp.Limit):
+        n = limit.expression
+        if (
+            not limit.args.get("limit_options")
+            and isinstance(n, exp.Literal)
+            and not n.is_string
+            and str(n.this) in {"0", "1"}
+        ):
+            return True
+    if select.args.get("group") is not None:
+        return False
+    own = list(_own(select))
+    mine = [n for n in own if n.find_ancestor(exp.Select) is select]
+    if any(isinstance(n, exp.Window) or _adds_rows(n) for n in mine):
+        return False
+    return any(
+        _aggregates(p.unalias()) and p.unalias().find(exp.Window) is None
+        for p in select.expressions
+    )
 
 
 def _adds_rows(node: exp.Expression) -> bool:
@@ -515,7 +658,7 @@ class _Guard:
         """``AS q(c1, c2)`` renames by position: no name can be followed."""
         alias = item.args.get("alias")
         if isinstance(alias, exp.TableAlias) and alias.columns:
-            return _Rel(rel.repeats, {}, _any(rel), rel.reads)
+            return _Rel(rel.repeats, {}, _any(rel), rel.reads, one_row=rel.one_row)
         return rel
 
     def source(self, item: exp.Expression) -> _Rel:
@@ -541,6 +684,9 @@ class _Guard:
             elif isinstance(item.this, exp.Identifier):
                 rel = _Rel(reads={self._table_key(item): 1})  # a base table
             else:
+                cal = _calendar(item)
+                if cal is not None:
+                    return cal  # GEN-SERIES-01: its one column is named by the alias
                 rel = _Rel(repeats="row_generator")  # range(n), read_csv(...)
         elif isinstance(item, exp.Subquery):
             rel = self.query(item.this)
@@ -582,10 +728,24 @@ class _Guard:
         try:
             if isinstance(node, exp.Select):
                 rel = self.select(node)
+                if one_row_select(node):
+                    rel = _Rel(rel.repeats, rel.cols, rel.carried, rel.reads, one_row=True)
             elif isinstance(node, _SET_OPS):
                 left, right = self.query(node.this), self.query(node.expression)
                 kinds = [left.carried, right.carried, *left.cols.values(), *right.cols.values()]
-                rel = _Rel("set_operation", {}, _worst(*kinds), _sum_reads(left, right))
+                disjoint_union_all = (
+                    isinstance(node, exp.Union)
+                    and not node.args.get("distinct")
+                    and bool(left.reads)
+                    and bool(right.reads)
+                    and not left.repeats
+                    and not right.repeats
+                    and set(left.reads).isdisjoint(set(right.reads))
+                )
+                # Named reason stays set_operation (main). Inner repeats such as
+                # recursion on a recursive CTE must not rename that refusal.
+                repeats = "" if disjoint_union_all else "set_operation"
+                rel = _Rel(repeats, {}, _worst(*kinds), _sum_reads(left, right))
             elif isinstance(node, exp.Summarize):
                 # SUMMARIZE aggregates every column of its input.
                 inner = self.query(node.this)
@@ -678,6 +838,7 @@ class _Guard:
                     {k: _worst(v, prior) for k, v in rel.cols.items()},
                     _worst(rel.carried, prior),
                     rel.reads,
+                    one_row=rel.one_row,  # at most one row per row it meets
                 )
             rels.append(rel)
             alias = str(item.alias_or_name or "").lower()
@@ -685,7 +846,28 @@ class _Guard:
                 # Two sources under one alias cannot be told apart: take the worse.
                 seen = srcs.get(alias)
                 srcs[alias] = rel if seen is None else _Rel(None, {}, _any(seen, rel))
-        repeats = next((r.repeats for r in rels if r.repeats), None)
+        if len(rels) > 1 and any(r.one_row for r in rels):
+            # ONE-ROW-01: beside another source, a one-row relation's values reach
+            # every row it meets (scalar values), and its reads repeat nothing.
+            scalar = {
+                id(r): _Rel(
+                    r.repeats,
+                    {k: _worst(v, _WINDOW) for k, v in r.cols.items()},
+                    _worst(r.carried, _WINDOW),
+                    {},
+                    one_row=True,
+                )
+                for r in rels
+                if r.one_row
+            }
+            rels = [scalar.get(id(r), r) for r in rels]
+            srcs = {a: scalar.get(id(r), r) for a, r in srcs.items()}
+        solo_calendar = self._calendar_rows(select, items, rels)
+        repeats = next(
+            (r.repeats for r in rels if r.repeats and r.repeats != _CALENDAR), None
+        )
+        if any(r.repeats == _CALENDAR for r in rels) and solo_calendar is None:
+            repeats = repeats or "row_generator"
         if select.args.get("sample") is not None or any(
             isinstance(i, exp.Expression) and i.args.get("sample") is not None for i in items
         ):
@@ -882,7 +1064,83 @@ class _Guard:
                 known[name] = _worst(known.get(name, ""), out.cols[name])
             if known == before:
                 break
+        if solo_calendar is not None and not out.repeats:
+            self._hand_on_calendar(select, solo_calendar, own, out)
         return out
+
+    # -- GEN-SERIES-01 ----------------------------------------------------
+
+    @staticmethod
+    def _calendar_rows(
+        select: exp.Select, items: list[exp.Expression], rels: list[_Rel]
+    ) -> tuple[str, _Rel] | None:
+        """(alias, calendar) when the calendar in this SELECT repeats no row.
+
+        Either the calendar is the only source, or there is exactly one other
+        source and the one join is keyed on a calendar column. None otherwise,
+        including when there is no calendar.
+        """
+        cal = [i for i, r in enumerate(rels) if r.repeats == _CALENDAR]
+        if len(cal) != 1 or len(items) != len(rels) or select.args.get("laterals"):
+            return None
+        at = cal[0]
+        rel = rels[at]
+        alias = str(items[at].alias_or_name or "").lower()
+        if not alias or not rel.unique:
+            return None
+        if len(rels) == 1:
+            return alias, rel
+        joins = select.args.get("joins") or []
+        if len(rels) != 2 or len(joins) != 1:
+            return None
+        other = str(items[1 - at].alias_or_name or "").lower()
+        if not other or not _keyed_join(joins[0], alias, other, rel.unique):
+            return None
+        return alias, rel
+
+    @staticmethod
+    def _hand_on_calendar(
+        select: exp.Select,
+        solo: tuple[str, _Rel],
+        own: list[exp.Expression],
+        out: _Rel,
+    ) -> None:
+        """A SELECT over the calendar alone hands on the columns that stay distinct.
+
+        When no column provably does (an hourly step cast to DATE, ``n % 2``, a
+        cast to INTEGER, a GROUP BY), what it hands on is a row generator again.
+        A keyed join with the calendar in it hands on the other source's rows.
+        """
+        alias, cal = solo
+        if len(select.args.get("joins") or []):
+            return
+        out.repeats = "row_generator"
+        if select.args.get("group") is not None:
+            return
+        if any(_aggregates(n) or isinstance(n, exp.Window) for n in own):
+            return
+        unique: set[str] = set()
+        for proj in select.expressions:
+            inner = proj.unalias()
+            if isinstance(inner, exp.Star) and not any(inner.args.values()):
+                unique |= cal.unique
+                continue
+            if (
+                isinstance(inner, exp.Cast)
+                and cal.whole_days
+                and inner.to.is_type(exp.DataType.Type.DATE)
+            ):
+                inner = inner.this
+            if (
+                isinstance(inner, exp.Column)
+                and str(inner.table or alias).lower() == alias
+                and inner.name.lower() in cal.unique
+            ):
+                unique.add(str(proj.alias_or_name).lower())
+        if unique:
+            out.repeats = _CALENDAR
+            out.unique = frozenset(unique)
+            out.whole_days = cal.whole_days
 
     @staticmethod
     def _value_kind(proj: exp.Expression) -> str:
@@ -903,10 +1161,16 @@ class _Guard:
 # they name keeps its reason.
 #
 # Proven, per SELECT that feeds an aggregate:
-#   row sources  a base table (no sample, no PIVOT), a CTE read once, or a
-#                derived table that is itself proven; joined only with ON or
-#                USING (no comma, CROSS, NATURAL, POSITIONAL or ASOF join); no
-#                LATERAL; no base table or CTE read twice in one FROM chain.
+#   row sources  a base table (no sample, no PIVOT), a CTE, or a derived table
+#                that is itself proven; no NATURAL, POSITIONAL or ASOF join; no
+#                LATERAL.
+#   repeats      a comma or CROSS join, or a base table or CTE read twice in one
+#                FROM tree (through derived tables and CTE bodies), can put one
+#                input row in many output rows. Such a SELECT may list, filter
+#                and order those rows; neither it nor any SELECT reading its
+#                rows aggregates or windows. A CTE read once in FROM and again
+#                in a filter or scalar subquery is two separate proven reads
+#                (F-TBD-132: ``WHERE n = (SELECT MAX(n) FROM t)``, ``FROM lo, hi``).
 #   grouping     a plain list of expressions (no ROLLUP, CUBE, GROUPING SETS).
 #   aggregates   the scalar ones only (``_SCALAR_AGGS``, or a catalog aggregate
 #                that returns a scalar); their arguments are row values: no
@@ -966,14 +1230,43 @@ def _scalar_aggregate(node: exp.Expression) -> bool:
     return isinstance(node, _SCALAR_AGGS)
 
 
+@dataclass
+class _Rows:
+    """What a proven query hands the SELECT that reads it.
+
+    ``carries``: its output holds a window value or a scalar subquery's value.
+    ``repeats``: one input row may appear in more than one output row (a
+    relation read twice in one FROM tree, or a join with no ON or USING).
+    ``ctes``: how many times each CTE is read through this FROM tree.
+    ``tables``: how many times each base table is read through this FROM tree.
+    """
+
+    carries: bool = False
+    repeats: bool = False
+    ctes: dict[int, int] = field(default_factory=dict)
+    tables: dict[str, int] = field(default_factory=dict)
+
+
+def _add_count_str(into: dict[str, int], more: dict[str, int]) -> None:
+    for key, n in more.items():
+        into[key] = into.get(key, 0) + n
+
+
+def _add_reads(into: dict[int, int], more: dict[int, int]) -> None:
+    for key, n in more.items():
+        into[key] = into.get(key, 0) + n
+
+
 class _Proof:
     def __init__(self, root: exp.Expression) -> None:
         self.root = root
-        self.cte_reads: dict[int, int] = {}
+        self.cte_rows: dict[int, _Rows] = {}
 
     # -- queries ----------------------------------------------------------------
-    def query(self, node: exp.Expression, scope: dict[str, exp.CTE]) -> bool:
-        """Prove a query. Returns True when its output carries a non-row value."""
+    def query(self, node: exp.Expression, scope: dict[str, exp.CTE]) -> _Rows:
+        """Prove a query and say what its output rows hold."""
+        if isinstance(node, exp.Paren):
+            return self.query(node.this, scope)
         if isinstance(node, exp.Subquery):
             if node.args.get("sample") or node.args.get("pivots"):
                 raise _Unproven
@@ -982,7 +1275,34 @@ class _Proof:
             return self.query(node.this, scope)
         ref = _table_form(node)
         if ref is not None:
-            return self.source(ref, scope, {})
+            reads_one: dict[str, int] = {}
+            got = self.source(ref, scope, reads_one)
+            merged_t = dict(got.tables)
+            _add_count_str(merged_t, reads_one)
+            return _Rows(carries=got.carries, repeats=got.repeats, ctes=got.ctes, tables=merged_t)
+        if isinstance(node, exp.Union) and not node.args.get("distinct"):
+            scope = self._scope(node, scope)
+            left = self.query(node.this, scope)
+            right = self.query(node.expression, scope)
+            if (
+                not left.tables
+                or not right.tables
+                or left.repeats
+                or right.repeats
+                or not set(left.tables).isdisjoint(set(right.tables))
+                or not set(left.ctes).isdisjoint(set(right.ctes))
+            ):
+                raise _Unproven
+            merged_ctes = dict(left.ctes)
+            _add_reads(merged_ctes, right.ctes)
+            merged_tables = dict(left.tables)
+            _add_count_str(merged_tables, right.tables)
+            return _Rows(
+                carries=left.carries or right.carries,
+                repeats=False,
+                ctes=merged_ctes,
+                tables=merged_tables,
+            )
         if not isinstance(node, exp.Select):
             raise _Unproven  # set operations, VALUES, anything else
         scope = self._scope(node, scope)
@@ -1002,7 +1322,7 @@ class _Proof:
         return out
 
     # -- one SELECT -------------------------------------------------------------
-    def select(self, select: exp.Select, scope: dict[str, exp.CTE]) -> bool:
+    def select(self, select: exp.Select, scope: dict[str, exp.CTE]) -> _Rows:
         if select.args.get("sample") or select.args.get("pivots"):
             raise _Unproven
         if select.args.get("laterals"):
@@ -1012,30 +1332,46 @@ class _Proof:
             raise _Unproven
         from_ = select.args.get("from") or select.args.get("from_")
         items: list[exp.Expression] = [from_.this] if from_ is not None else []
+        repeats = False
         for join in select.args.get("joins") or []:
             method = str(join.args.get("method") or "").upper()
             kind = str(join.args.get("kind") or "").upper()
-            if method in _BAD_JOIN_METHODS or kind == "CROSS":
-                raise _Unproven
-            if not join.args.get("on") and not join.args.get("using"):
+            if method in _BAD_JOIN_METHODS:
                 raise _Unproven
             if join.args.get("pivots"):
                 raise _Unproven
+            if kind == "CROSS" or (not join.args.get("on") and not join.args.get("using")):
+                repeats = True  # every row of one side, once per row of the other
             items.append(join.this)
         reads: dict[str, int] = {}
+        ctes: dict[int, int] = {}
+        through: dict[str, int] = {}
         carries = False
         for item in items:
-            carries = self.source(item, scope, reads) or carries
-        if any(n > 1 for n in reads.values()):
-            raise _Unproven
+            rows = self.source(item, scope, reads)
+            carries = carries or rows.carries
+            repeats = repeats or rows.repeats
+            _add_reads(ctes, rows.ctes)
+            _add_count_str(through, rows.tables)
+        if any(n > 1 for n in reads.values()) or any(n > 1 for n in ctes.values()):
+            repeats = True  # a self-join, or a CTE reached twice in this FROM tree
         uses = self.own(select, scope)
         if carries and uses["aggregates"]:
             raise _Unproven
-        return carries or uses["carries"]
+        if repeats and uses["aggregates"]:
+            raise _Unproven
+        tables = dict(reads)
+        _add_count_str(tables, through)
+        return _Rows(
+            carries=carries or uses["carries"],
+            repeats=repeats,
+            ctes=ctes,
+            tables=tables,
+        )
 
     def source(
         self, item: exp.Expression, scope: dict[str, exp.CTE], reads: dict[str, int]
-    ) -> bool:
+    ) -> _Rows:
         ref = _table_form(item)
         if ref is not None:
             return self.source(ref, scope, reads)
@@ -1044,22 +1380,32 @@ class _Proof:
             if any(item.args.get(k) for k in held):
                 raise _Unproven
             if not isinstance(item.this, exp.Identifier):
+                if _calendar(item) is not None:
+                    return _Rows()  # GEN-SERIES-01: reads no table; _Guard keys its join
                 raise _Unproven  # a table function: range, read_csv, ...
             name = str(item.name).lower()
             cte = scope.get(name) if not item.args.get("db") else None
             if cte is not None:
                 key = f"cte:{id(cte)}"
                 reads[key] = reads.get(key, 0) + 1
-                self.cte_reads[id(cte)] = self.cte_reads.get(id(cte), 0) + 1
-                if self.cte_reads[id(cte)] > 1:
-                    raise _Unproven
-                # A CTE sees the CTEs before it, as written; the outer scope is a
-                # superset, which is enough for a proof of single reads.
-                return self.query(cte.this, scope)
+                body = self.cte_rows.get(id(cte))
+                if body is None:
+                    # A CTE sees the CTEs before it, as written; the outer scope is a
+                    # superset, which is enough for a proof of single reads.
+                    body = self.query(cte.this, scope)
+                    self.cte_rows[id(cte)] = body
+                ctes = dict(body.ctes)
+                ctes[id(cte)] = ctes.get(id(cte), 0) + 1
+                return _Rows(
+                    carries=body.carries,
+                    repeats=body.repeats,
+                    ctes=ctes,
+                    tables=dict(body.tables),
+                )
             parts = (item.args.get("catalog"), item.args.get("db"), item.this)
             key = ".".join(str(p.name).lower() for p in parts if p)
             reads[key] = reads.get(key, 0) + 1
-            return False
+            return _Rows()
         if isinstance(item, exp.Subquery):
             return self.query(item, scope)
         raise _Unproven  # VALUES, UNNEST, LATERAL, anything else
@@ -1243,4 +1589,9 @@ def repeated_input_reason(sql: str, dialect: str | None = SERVING_DIALECT) -> st
     return None
 
 
-__all__ = ["REASON_REPEATED_INPUT", "REASON_UNPROVEN", "repeated_input_reason"]
+__all__ = [
+    "REASON_REPEATED_INPUT",
+    "REASON_UNPROVEN",
+    "one_row_select",
+    "repeated_input_reason",
+]

@@ -668,6 +668,10 @@ def _sql_parts(sources: list[str]) -> list[tuple[str, ...]]:
     return parsed
 
 
+#: The audit labels of a typed series (``sql_currency._table_label``).
+_SERIES_LABELS = frozenset({("generate_series()",), ("range()",)})
+
+
 def served_ungranted(
     env: dict[str, Any], grants: Collection[str] | None = None
 ) -> list[tuple[str, ...]]:
@@ -681,7 +685,14 @@ def served_ungranted(
     sql = env.get("sql_used")
     if not isinstance(sql, str) or not sql.strip() or sql.strip().startswith("--"):
         return []
-    return _ungranted(_sql_parts([sql]), _granted(grants))
+    parts = _sql_parts([sql])
+    if any(p in _SERIES_LABELS for p in parts):
+        from dms_executor.grant_struct import literal_series_only
+
+        if literal_series_only(sql, dialect=_dialect()):
+            # GEN-SERIES-01: a series that reads nothing is a calendar, not a table.
+            parts = [p for p in parts if p not in _SERIES_LABELS]
+    return _ungranted(parts, _granted(grants))
 
 
 def _scrub_field(value: Any, parts_list: list[tuple[str, ...]]) -> Any:

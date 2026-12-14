@@ -170,8 +170,8 @@ def test_unset_timeout_abstain_is_byte_identical_to_6f7139a3(
         payload = _compute(_Scripted(time_out=leg))
         env = dict(_ask(payload, onto, wh))
         env["as_of"] = "<as_of>"
-        # Only the two keys ROUTE-STAMP-01 adds.
-        for key in ("served_route", "ladder_rung"):
+        # Route stamps plus DMS-CALIB-01 confidence. The capture predates both.
+        for key in ("served_route", "ladder_rung", "confidence"):
             env.pop(key, None)
         # SERVED-ATTR-02 (dms#305) adds served_reason to a leg with no model.
         for item in (env.get("generate_legs") or {}).get("legs") or []:

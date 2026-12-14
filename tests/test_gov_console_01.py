@@ -60,7 +60,8 @@ def test_flag_off_mounts_no_gov_route_and_keeps_the_upload(monkeypatch) -> None:
     seen: dict[str, bytes] = {}
 
     def fake_batch(payloads, space_id=None):  # noqa: ANN001
-        seen["data"] = payloads[0][1]
+        item = payloads[0][1]
+        seen["data"] = item.read_bytes() if hasattr(item, "read_bytes") else item
         return {
             "files_seen": 1,
             "ingested": 1,
