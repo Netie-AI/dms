@@ -103,8 +103,12 @@ def cited_sources(sql: str) -> list[str]:
     import sqlglot
     from sqlglot import exp
 
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    # Summary tables live on the serving lake, so the engine dialect is the
+    # serving one. The name, not a literal (test_grant_dialect_caller_01).
     try:
-        trees = [t for t in sqlglot.parse(sql, read="duckdb") if t is not None]
+        trees = [t for t in sqlglot.parse(sql, read=SERVING_DIALECT) if t is not None]
     except Exception:  # noqa: BLE001 - an unparsable statement cites nothing
         return []
     if len(trees) != 1:
