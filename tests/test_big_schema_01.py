@@ -1,7 +1,7 @@
 """DMS_BIG_SCHEMA is off unless the value is the digit 1.
 
-On, the AI floor sends a retrieved schema slice, caps the result at 200
-rows, and repairs a bad column from the database error plus the schema.
+On, the AI floor sends a retrieved schema slice, stores every result row,
+and repairs a bad column from the database error plus the schema.
 The 300-table catalog stays out of the prompt. Aggregates run in the
 database. WRONG stays 0 because this flag does not serve a rule lane.
 """
@@ -269,7 +269,9 @@ def test_tiny_budget_keeps_key_columns() -> None:
     assert SENTINEL not in got.prompt
 
 
-def test_prepare_sql_is_read_only_and_capped() -> None:
+def test_prepare_sql_is_read_only_and_does_not_inject_limit() -> None:
+    from dms_executor.result_store import sql_injects_row_cap
+
     dropped, why = prepare_sql("DROP TABLE fact_revenue")
     assert dropped is None
     assert why == "read_only"
@@ -279,22 +281,22 @@ def test_prepare_sql_is_read_only_and_capped() -> None:
     multi, why = prepare_sql("SELECT 1; SELECT 2")
     assert multi is None
     assert why == "read_only"
-    capped, why = prepare_sql("SELECT amount FROM fact_revenue")
+    kept, why = prepare_sql("SELECT amount FROM fact_revenue")
     assert why is None
-    assert capped is not None
-    assert "LIMIT 200" in capped
-    assert "SELECT amount FROM fact_revenue" in capped
+    assert kept == "SELECT amount FROM fact_revenue"
+    assert sql_injects_row_cap(kept) is False
+    assert "LIMIT" not in kept.upper()
     tight, why = prepare_sql("SELECT amount FROM fact_revenue LIMIT 10")
     assert why is None
     assert tight == "SELECT amount FROM fact_revenue LIMIT 10"
     wide, why = prepare_sql("SELECT amount FROM fact_revenue LIMIT 5000")
     assert why is None
-    assert wide is not None
-    assert "LIMIT 200" in wide
+    assert wide == "SELECT amount FROM fact_revenue LIMIT 5000"
+    assert sql_injects_row_cap(wide) is False
     rows, count, hit = bound_rows([{"n": index} for index in range(500)])
-    assert len(rows) == ROW_CAP
+    assert len(rows) == 500
     assert count == 500
-    assert hit is True
+    assert hit is False
     assert pushes_aggregation(AGG_SQL) is True
     assert pushes_aggregation("SELECT amount FROM fact_revenue") is False
 
@@ -397,7 +399,10 @@ def test_aggregate_runs_in_the_database(tmp_path: Path, monkeypatch: pytest.Monk
     assert_envelope_valid(env)
     assert env["abstained"] is False
     assert submitted
-    assert "LIMIT 200" in submitted[0]
+    assert "LIMIT 200" not in submitted[0]
+    from dms_executor.result_store import sql_injects_row_cap
+
+    assert sql_injects_row_cap(submitted[0]) is False
     assert pushes_aggregation(submitted[0]) is True
     assert _totals(env["rows"]) == {"north": NORTH, "south": SOUTH}
     assert len(env["rows"]) == 2
@@ -407,7 +412,8 @@ def test_aggregate_runs_in_the_database(tmp_path: Path, monkeypatch: pytest.Monk
     meta = env["big_schema"]
     assert meta["aggregated"] is True
     assert meta["returned"] == 2
-    assert meta["row_cap"] == 200
+    assert meta["row_count"] == 2
+    assert meta["preview_rows"] == ROW_CAP
     assert meta["tokens"] <= TOKEN_BUDGET
     assert set(NEEDED) <= set(meta["tables"])
 
@@ -434,11 +440,12 @@ def test_retry_on_a_bad_column_sends_the_error_and_schema_only(
     assert env["ai_floor"]["calls"] == 2
 
 
-def test_row_cap_limits_what_the_ui_receives(
+def test_result_store_keeps_every_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("DMS_AI_FLOOR", "1")
     monkeypatch.setenv("DMS_BIG_SCHEMA", "1")
+    monkeypatch.setenv("DMS_RESULT_STORE", str(tmp_path / "results"))
     db = tmp_path / "cap.duckdb"
     _seed(db)
     prompts: list[str] = []
@@ -452,7 +459,10 @@ def test_row_cap_limits_what_the_ui_receives(
         }
 
     def submit(sql: str) -> QueryResult:
-        assert "LIMIT 200" in sql
+        assert "LIMIT 200" not in sql.upper()
+        from dms_executor.result_store import sql_injects_row_cap
+
+        assert sql_injects_row_cap(sql) is False
         rows = [{"amount": index} for index in range(500)]
         return QueryResult(ok=True, status="ok", run_id="run_cap", output={"rows": rows})
 
@@ -468,9 +478,10 @@ def test_row_cap_limits_what_the_ui_receives(
         session_id="ses_big_schema",
     )
     assert_envelope_valid(env)
-    assert len(env["rows"]) == 200
+    assert len(env["rows"]) == 500
     assert env["big_schema"]["row_count"] == 500
-    assert env["big_schema"]["returned"] == 200
+    assert env["big_schema"]["returned"] == 500
+    assert env["result"]["row_count"] == 500
     assert SENTINEL not in prompts[0]
 
 
