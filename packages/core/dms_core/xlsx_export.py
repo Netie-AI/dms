@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from dms_core.pii import fail_closed_mask_envelope
+from dms_core.pii import fail_closed_mask_envelope, mask_unknown_keys
 from dms_core.xlsx_ooxml import xlsx_workbook_bytes
 
 ALLOWED_BADGES = frozenset(
@@ -19,6 +19,7 @@ ALLOWED_BADGES = frozenset(
         "L1_GOVERNED_METRIC",
         "L2_VALIDATED",
         "L2_ANOMALOUS",
+        "AI_SQL_RAN",
         "ABSTAIN",
     }
 )
@@ -193,6 +194,10 @@ def export_envelope_xlsx(envelope: object) -> tuple[bytes, str]:
             "it does not invent rows.",
         )
     assert isinstance(envelope, dict)
-    safe = fail_closed_mask_envelope(envelope)
+    safe = (
+        mask_unknown_keys(dict(envelope))
+        if envelope.get("badge") == "AI_SQL_RAN"
+        else fail_closed_mask_envelope(envelope)
+    )
     data = xlsx_workbook_bytes(envelope_sheets(safe))
     return data, xlsx_download_name(str(safe.get("answer_id") or ""))

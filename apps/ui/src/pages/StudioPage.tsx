@@ -5,6 +5,7 @@ import { SqlSourcePanel } from "@/components/SqlSourcePanel";
 import { CreateDocsPanel, seedsFromMessages } from "@/components/studio/CreateDocsPanel";
 import { CatalogPanel } from "@/components/studio/CatalogPanel";
 import { GovConsole } from "@/components/studio/GovConsole";
+import { PeopleMapPanel } from "@/components/studio/PeopleMapPanel";
 import { ReadyGuide } from "@/components/studio/ReadyGuide";
 import { ChatTurn } from "@/components/studio/ChatTurn";
 import { CreateSurface } from "@/components/studio/CreateSurface";
@@ -579,6 +580,8 @@ export function StudioPage() {
           )}
         </div>
       </div>
+
+      <PeopleMapPanel spaceId={activeSpaceId} />
 
       <div className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4">
         <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">
