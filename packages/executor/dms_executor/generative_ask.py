@@ -3905,26 +3905,28 @@ def _maybe_generative_ask_impl(
     declared: Ontology | None = None
     declared_violations: list[Violation] = []
     verify_cache_missing = False
-    if onto is None:
-        onto = load_verified_ontology(lake, space_id=space_id)
-    elif lake is not None and not onto.verified:
-        loaded = load_verified_ontology(lake, onto)
-        if loaded is not None:
-            onto = loaded
-            cached = cached_verify_violations(loaded)
-            if not loaded.verified and cached is None:
-                # verify left verified=False but the evidence slot is gone.
-                verify_cache_missing = True
-                declared = loaded
-            else:
-                declared_violations = cached or []
-                if declared_violations or not loaded.verified:
+    # LATENCY-585: verifying the ontology against the lake is its own step.
+    with span("ontology_load"):
+        if onto is None:
+            onto = load_verified_ontology(lake, space_id=space_id)
+        elif lake is not None and not onto.verified:
+            loaded = load_verified_ontology(lake, onto)
+            if loaded is not None:
+                onto = loaded
+                cached = cached_verify_violations(loaded)
+                if not loaded.verified and cached is None:
+                    # verify left verified=False but the evidence slot is gone.
+                    verify_cache_missing = True
                     declared = loaded
-        else:
-            declared_violations = declared_ontology_violations(lake, onto)
-            if declared_violations or not onto.verified:
-                declared = onto
-                onto = None
+                else:
+                    declared_violations = cached or []
+                    if declared_violations or not loaded.verified:
+                        declared = loaded
+            else:
+                declared_violations = declared_ontology_violations(lake, onto)
+                if declared_violations or not onto.verified:
+                    declared = onto
+                    onto = None
     if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
         # NON-ANSWER-JUDGE-01: the judge sees the governed definitions of this
         # ask's verified ontology. maybe_generative_ask resets it.
