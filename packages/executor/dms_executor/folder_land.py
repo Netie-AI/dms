@@ -266,7 +266,21 @@ def current_rss_bytes() -> int:
 
 
 def peak_rss_bytes() -> int:
-    """Peak resident set size of this process (``ru_maxrss`` is KiB on Linux)."""
+    """Peak resident set size of this process's own address space.
+
+    Linux: ``VmHWM`` from ``/proc/self/status``. Not ``ru_maxrss``: across
+    fork (or vfork) and exec, Linux folds the parent's high-water mark into the
+    child's ``ru_maxrss``, so a land started by a 1 GB parent (a pytest shard,
+    an API worker) would report the parent's peak and fail its own RSS limit.
+    Elsewhere: ``ru_maxrss`` (KiB on Linux, bytes on macOS).
+    """
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return int(peak) * 1024 if os.uname().sysname != "Darwin" else int(peak)
 

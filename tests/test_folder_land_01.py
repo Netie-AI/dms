@@ -231,6 +231,52 @@ def test_rss_limit_stops_the_land_with_a_named_reason(tmp_path: Path) -> None:
     assert report["rows_verified"] == report["rows_landed"]
 
 
+def test_child_rss_is_its_own_not_the_parents(tmp_path: Path) -> None:
+    """A land started by a big parent measures its own peak, not the parent's.
+
+    CI run 48982463794: the accept test's child reported the pytest shard's
+    RSS (Linux folds the parent's high-water mark into ``ru_maxrss`` across
+    fork and exec), went over its 512 MB limit with every row conserved, and
+    exited non-zero. Here the parent holds a ballast over the child's limit.
+    """
+    src, out = tmp_path / "src", tmp_path / "out"
+    _write_small_folder(src)
+    limit_mb = 256
+    ballast = bytearray((limit_mb + 128) * 1024 * 1024)
+    for i in range(0, len(ballast), 4096):
+        ballast[i] = 1
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join(p for p in sys.path if p)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(LAND_SCRIPT),
+            str(src),
+            "--out",
+            str(out),
+            "--memory-limit",
+            "128MB",
+            "--threads",
+            "1",
+            "--rss-limit-mb",
+            str(limit_mb),
+        ],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=300,
+        check=False,
+    )
+    del ballast
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    report = json.loads((out / "land_report.json").read_text(encoding="utf-8"))
+    assert report["ok"] is True and report["conserved"] is True
+    assert report["rows_landed"] == 4
+    assert report["rows_verified"] == report["rows_landed"]
+    assert 0 < report["peak_rss_bytes"] < limit_mb * 1024 * 1024
+    assert report["rss_within_limit"] is True
+
+
 def test_refuses_non_empty_or_nested_out_dir_and_bad_memory_limit(tmp_path: Path) -> None:
     src = tmp_path / "src"
     _write_small_folder(src)
