@@ -18,7 +18,9 @@ The model writes the SQL and the answer. This module is the harness:
   tools list_tables, describe_table, run_sql
   at most 6 tool turns, and a repeated call stops
   execute only a read-only SELECT on granted tables, with a statement
-  timeout; every result row is returned in full (no row cap)
+  timeout; every result row is returned in full and stored (no row cap,
+  LIMIT is never injected). The model sees a labelled preview plus the
+  exact row_count and schema
   a join that is not a verified link does not run (rule 16). Catalog foreign
   keys and high-confidence key-name matches are measured the same way as
   stored links
@@ -718,6 +720,7 @@ class _Loop:
         self.unmask_columns = unmask_columns
         self.rows: list[dict[str, Any]] | None = None
         self.rows_masked: list[dict[str, Any]] | None = None
+        self.result: dict[str, Any] | None = None
         self.sql: str | None = None
         self.reads: tuple[Any, ...] = ()
         self.ungranted: list[str] = []
@@ -891,20 +894,33 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         # Leave rows unset so the model gets the one retry. The same SQL
         # already sits in seen_sql, so a repeat stops without a second execute.
         return (
-            json.dumps({"columns": result["columns"], "rows": [], "truncated": False}),
+            json.dumps(
+                {
+                    "columns": result["columns"],
+                    "rows": [],
+                    "row_count": 0,
+                    "preview_rows": 0,
+                    "truncated": False,
+                }
+            ),
             True,
             stop,
         )
     state.sql = statement
     state.rows = rows
     state.rows_masked = masked
+    state.result = result.get("result")
     state.join_basis = list(state._pending_basis)
     state.join_choices = []
     state.failed = ""
+    preview_rows = _compose_rows_preview(masked)
     payload = {
         "columns": result["columns"],
-        "rows": _compose_rows_preview(masked),
+        "dtypes": result.get("dtypes") or [],
+        "rows": preview_rows,
         "row_count": len(rows),
+        "preview_rows": len(preview_rows),
+        "result_id": (result.get("result") or {}).get("id"),
         "truncated": False,
     }
     return json.dumps(payload, default=str), False, True
@@ -958,8 +974,11 @@ def _compose(state: _Loop, chat: Chat) -> float:
     masked = state.rows_masked if state.rows_masked is not None else []
     preview = _compose_rows_preview(masked)
     stats = build_summary_stats(masked)
+    # A preview is display-only and says so: the stored result keeps every row.
     count_tag = (
         f"\n<row_count>{len(masked)}</row_count>\n"
+        f"<rows> is a preview of {len(preview)} of the {len(masked)} stored "
+        "rows, not a cut of the computation.\n"
         if len(masked) > len(preview)
         else "\n"
     )
@@ -2474,7 +2493,16 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
         timer.cancel()
         db.close()
     rows = [dict(zip(cols, row, strict=False)) for row in raw]
-    return {"columns": cols, "rows": rows, "truncated": False}, None
+    from dms_executor.result_store import store_rows
+
+    stored = store_rows(cols, rows, sql=sql)
+    return {
+        "columns": cols,
+        "rows": rows,
+        "truncated": False,
+        "result": stored.public(),
+        "dtypes": list(stored.dtypes),
+    }, None
 
 
 # ---------------------------------------------------------------- tools
@@ -2510,9 +2538,12 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "When grouping by an id, join the lookup table that holds that "
                 "id's name (locations.name for location_id) so the answer can "
                 "name the rows. "
-                "The harness returns every row or the database error. "
+                "The harness stores every row and returns the exact row_count, "
+                "the schema and the rows (a preview of the first 400 and last "
+                "100 when there are more than 500), or the database error. "
                 "It will not run a second statement, a write, or an ungranted table. "
-                "Every row is returned in full; only runaway statements time out."
+                "Every row is returned in full; only runaway statements time out. "
+                "The harness does not inject LIMIT."
             ),
             {"sql": {"type": "string", "description": "One read-only SELECT."}},
             ["sql"],
@@ -2996,6 +3027,8 @@ def _stamp(env: dict[str, Any], state: _Loop) -> dict[str, Any]:
         env["served_model"] = state.served_model
     if state.served_provider:
         env["served_provider"] = state.served_provider
+    if state.result:
+        env["result"] = dict(state.result)
     try:
         from cortex_client.compute import recorded_model_calls
 

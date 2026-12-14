@@ -303,6 +303,9 @@ from dms_executor.query_jobs import (  # noqa: F401 - re-exported
 from dms_executor.query_jobs import (  # noqa: F401 - re-exported
     wait_events as query_job_wait_events,
 )
+from dms_executor.result_store import ResultNotFound
+from dms_executor.result_store import download as download_stored_result
+from dms_executor.result_store import page as page_stored_result
 from dms_executor.reveal import (
     allowlisted_roots,
     is_filesystem_uri,
@@ -3905,6 +3908,9 @@ __all__ = [
     "match_service_bearer",
     "preview_bronze_table",
     "preview_warehouse_table",
+    "page_stored_result",
+    "download_stored_result",
+    "ResultNotFound",
     "preview_adjusted_sql",
     "register_verified_query",
     "save_steward_adjusted",
