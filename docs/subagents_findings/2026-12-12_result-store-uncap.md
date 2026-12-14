@@ -20,6 +20,6 @@ Routes: `GET /v1/results/{id}` and `GET /v1/results/{id}/download?format=`. Both
 
 `tests/test_result_store_01.py`: 25,000-row list, parquet count 25000, canonical hash matches a re-run, no `_dms_bounded` / `_dms_cap`. Preview 50. Page and csv/xlsx/parquet. Timeout is `statement_timeout`. HTTP page and download. Index is an LRU of 32; sidecar JSON plus Parquet stay the source of truth.
 
-`tests/test_scale_nightly_13.py` self-check runs `scale_nightly_gate.py` in a subprocess so Linux `ru_maxrss` is the 200-row smoke, not the pytest shard. `DEFAULT_RSS_BYTES` stays `1024**3`. Do not raise the nightly RSS cap.
+`tests/test_scale_nightly_13.py` uses `run_isolated` plus Linux `VmHWM` (#1015): a caller holding 768 MiB ballast must not count as DMS RSS. `DEFAULT_RSS_BYTES` stays `1024**3`. Do not raise the nightly RSS cap.
 
 Not PASS. Live pack unmeasured.
