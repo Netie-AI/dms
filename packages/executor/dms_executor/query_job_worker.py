@@ -21,8 +21,10 @@ The full result is written to Parquet with pyarrow in record batches. No
 LIMIT is added. ``row_count`` is the rows written and ``sha256`` is the
 file's hash. ``preview`` is the first ``preview_rows`` rows, for display only.
 
-This module imports only the standard library, duckdb and pyarrow, so the
-child starts small and its RSS is the query's, not the app's.
+This module imports only the standard library, duckdb, pyarrow and the
+sibling ``lake_registry`` file (itself standard library and duckdb only), so
+the child starts small and its RSS is the query's, not the app's. The lake
+file is opened through ``lake_registry.connect_job_file``.
 """
 
 from __future__ import annotations
@@ -176,19 +178,39 @@ def plan_estimate(con: Any, sql: str) -> dict[str, Any]:
     }
 
 
-def open_lake(cfg: dict[str, Any]) -> Any:
-    import duckdb
+def _lake_registry() -> Any:
+    """``lake_registry``, the one module that opens lake files.
 
+    The child runs ``python -I`` on this file, so the ``dms_executor`` package
+    is not importable here. ``lake_registry`` imports only the standard library
+    and duckdb, so it is loaded from its sibling file. In the API process the
+    already-imported module is reused.
+    """
+    name = "dms_executor.lake_registry"
+    mod = sys.modules.get(name)
+    if mod is not None:
+        return mod
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(
+        name, Path(__file__).with_name("lake_registry.py")
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(name)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def open_lake(cfg: dict[str, Any]) -> Any:
     spill = Path(cfg["spill_dir"])
     spill.mkdir(parents=True, exist_ok=True)
-    con = duckdb.connect(
-        str(cfg["warehouse"]),
-        read_only=True,
-        config={
-            "memory_limit": str(cfg["memory_limit"]),
-            "threads": int(cfg["threads"]),
-            "temp_directory": str(spill),
-        },
+    con = _lake_registry().connect_job_file(
+        cfg["warehouse"],
+        memory_limit=str(cfg["memory_limit"]),
+        threads=int(cfg["threads"]),
+        temp_directory=spill,
     )
     con.execute("SET enable_progress_bar=true")
     con.execute("SET enable_progress_bar_print=false")
