@@ -10,10 +10,12 @@ The AI floor without the Cortex think step. One harness, any database:
   and fed into the next attempt; from attempt 3 the role is ``reason``
   (OpenVault picks the stronger model)
 
-The database does every sum and grouping. At most ``ROW_CAP`` rows return.
-Abstain only on an ungranted table or a statement that is not a read-only
-SELECT. A miss after the last attempt states no figure and keeps the first
-failure reason. No provider and no model id are named here.
+The database does every sum and grouping. Every row the query produces
+returns and is stored. The model sees a 50-row preview plus the exact
+row_count and schema. Slow queries time out. Abstain only on an ungranted
+table or a statement that is not a read-only SELECT. A miss after the last
+attempt states no figure and keeps the first failure reason. No provider
+and no model id are named here.
 """
 
 from __future__ import annotations
@@ -44,12 +46,13 @@ from dms_core.ov_chat import (
 )
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.result_store import PREVIEW_ROWS, store_rows
 
 DIRECT_ENV = "DMS_AI_FLOOR_DIRECT"
 ATTEMPTS_ENV = "DMS_AI_FLOOR_ATTEMPTS"
 TIMEOUT_ENV = "DMS_AI_FLOOR_CALL_TIMEOUT_S"
 SCHEMA_CHARS_ENV = "DMS_AI_FLOOR_SCHEMA_CHARS"
-ROW_CAP = 200
+ROW_CAP = PREVIEW_ROWS
 DEFAULT_ATTEMPTS = 4
 DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_OV_URL = "http://127.0.0.1:5000"
@@ -80,6 +83,21 @@ def _env_num(name: str, default: float) -> float:
     return value if value > 0 else default
 
 
+def _constraint_names(value: Any) -> list[str]:
+    """Column names from a DuckDB constraint payload (list or text)."""
+    if value is None:
+        return []
+    if isinstance(value, (list, tuple)):
+        return [str(item).strip() for item in value if str(item).strip()]
+    text = str(value).strip().strip("[]{}")
+    out: list[str] = []
+    for part in text.split(","):
+        name = part.strip().strip("'\"")
+        if name:
+            out.append(name)
+    return out
+
+
 # ---------------------------------------------------------------- database
 class Db:
     """Read-only handle on the database that executes. DuckDB or SQLite."""
@@ -107,11 +125,22 @@ class Db:
         except Exception:  # noqa: BLE001
             pass
 
-    def run(self, sql: str, cap: int = ROW_CAP) -> tuple[list[str], list[tuple[Any, ...]], bool]:
+    def __enter__(self) -> Db:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        self.close()
+
+    def run(
+        self, sql: str, cap: int | None = None
+    ) -> tuple[list[str], list[tuple[Any, ...]], bool]:
+        """Execute ``sql`` unchanged. Every row is stored. ``cap`` is ignored."""
+        _ = cap
         cur = self.con.execute(sql)
         cols = [c[0] for c in (cur.description or [])]
-        rows = cur.fetchmany(cap + 1)
-        return cols, [tuple(r) for r in rows[:cap]], len(rows) > cap
+        raw = [tuple(r) for r in cur.fetchall()]
+        store_rows(cols, [dict(zip(cols, row, strict=False)) for row in raw], sql=sql)
+        return cols, raw, False
 
     def tables(self) -> list[str]:
         if self.dialect == "sqlite":
@@ -152,7 +181,8 @@ class Db:
             "table_schema = ? and table_name = ? order by ordinal_position",
             [sch, name],
         ).fetchall()
-        return [(r[0], r[1], False) for r in rows]
+        pks = {item.lower() for item in self._constraint_cols(sch, name, "PRIMARY KEY")}
+        return [(r[0], r[1], str(r[0]).lower() in pks) for r in rows]
 
     def foreign_keys(self, table: str) -> list[tuple[str, str, str]]:
         if self.dialect == "sqlite":
@@ -161,20 +191,40 @@ class Db:
             except Exception:  # noqa: BLE001
                 return []
             return [(r[3], r[2], r[4] or "") for r in rows]
+        sch, name = self._split(table)
         try:
             rows = self.con.execute(
-                "select constraint_text from duckdb_constraints() where table_name = ? "
-                "and constraint_type = 'FOREIGN KEY'",
-                [self._split(table)[1]],
+                "select constraint_column_names, referenced_table, "
+                "referenced_column_names from duckdb_constraints() "
+                "where constraint_type = 'FOREIGN KEY' and table_name = ? "
+                "and schema_name = ?",
+                [name, sch],
             ).fetchall()
         except Exception:  # noqa: BLE001
             return []
-        out = []
-        for (text,) in rows:
-            m = re.search(r"FOREIGN KEY \(([^)]*)\) REFERENCES (\w+)\(([^)]*)\)", str(text))
-            if m:
-                out.append((m.group(1), m.group(2), m.group(3)))
+        out: list[tuple[str, str, str]] = []
+        for columns, referenced, referenced_columns in rows:
+            child_cols = _constraint_names(columns)
+            parent_cols = _constraint_names(referenced_columns)
+            parent = str(referenced or "").strip()
+            for col, ref_col in zip(child_cols, parent_cols, strict=False):
+                if col and parent and ref_col:
+                    out.append((col, parent, ref_col))
         return out
+
+    def _constraint_cols(self, schema: str, table: str, kind: str) -> list[str]:
+        try:
+            rows = self.con.execute(
+                "select constraint_column_names from duckdb_constraints() "
+                "where constraint_type = ? and table_name = ? and schema_name = ?",
+                [kind, table, schema],
+            ).fetchall()
+        except Exception:  # noqa: BLE001
+            return []
+        names: list[str] = []
+        for (raw,) in rows:
+            names.extend(_constraint_names(raw))
+        return names
 
     def ddl(self, table: str) -> str:
         if self.dialect != "sqlite":
@@ -489,14 +539,17 @@ def run_direct(
             "model": prior.get("model"),
         }
         attempts.append(rec)
-        if sql:
+        if sql and prior.get("rejected"):
+            # It ran; the floor's checks refused it. Re-running only hides why.
+            rec["error"] = str(prior.get("error") or "checker: refused")
+        elif sql:
             res = try_sql(sql, rec)
             if res is not None:
                 # A prior SQL that runs is not served unseen: the model sees it
                 # with its result head and decides (WRONG must stay 0).
                 rec["result_preview"] = {
                     "columns": res["columns"],
-                    "rows": [list(map(str, r))[:8] for r in res["rows"][:5]],
+                    "rows": [list(map(str, r))[:8] for r in res["rows"][:PREVIEW_ROWS]],
                     "row_count": len(res["rows"]),
                 }
         else:
@@ -645,6 +698,27 @@ def _trace(*, stopped: bool, **fields: Any) -> dict[str, Any]:
     return fields
 
 
+def _mark_rejected(kept: list[dict[str, Any]], miss: Any) -> None:
+    """FLOOR-MISS-01 (F-TBD-140): the floor refused the SQL this writer returned.
+
+    The refusal (the value check's stored values, the currency, the total guard, a
+    demotion's sentence) becomes that attempt's error, so the next prompt lists it
+    under the attempts that failed. Before, the attempt was re-run, shown as "ran,
+    not yet accepted" with no reason, and the model resubmitted the same SQL.
+    """
+    if not isinstance(miss, dict) or not miss.get("error"):
+        return
+    sql = str(miss.get("sql") or "").strip()
+    for attempt in reversed(kept):
+        if attempt.get("error") or not attempt.get("sql"):
+            continue
+        if sql and str(attempt["sql"]).strip() != sql:
+            return
+        attempt["error"] = f"checker: {miss['error']}"
+        attempt["rejected"] = True
+        return
+
+
 def floor_compute(
     question: str,
     *,
@@ -663,12 +737,12 @@ def floor_compute(
     """
     kept: list[dict[str, Any]] = []
 
-    def compute(_catalog: Any) -> dict[str, Any]:
-        db = Db(
+    def compute(catalog: Any) -> dict[str, Any]:
+        _mark_rejected(kept, catalog.get("floor_miss") if isinstance(catalog, dict) else None)
+        with Db(
             db_path,
             "sqlite" if str(dialect).lower() == "sqlite" else SERVING_DIALECT,
-        )
-        try:
+        ) as db:
             out = run_direct(
                 question,
                 db=db,
@@ -678,8 +752,6 @@ def floor_compute(
                 max_attempts=1,
                 today=today,
             )
-        finally:
-            db.close()
         fresh = [a for a in out["attempts"] if a.get("source") == "model"]
         kept.extend(fresh)
         model = next((a.get("model") for a in reversed(fresh) if a.get("model")), None)

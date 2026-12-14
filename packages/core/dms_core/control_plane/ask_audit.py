@@ -31,6 +31,7 @@ here reads identity from a request.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from collections import deque
@@ -357,6 +358,12 @@ def _row_size(rec: AskAuditRecord) -> int:
 #: capped, so this holds a few hundred of the largest rows or very many small
 #: ones. Past it the oldest rows are evicted and counted in ``dropped``.
 MEMORY_BUDGET = 32 * 1024 * 1024
+_EVAL_MODE = "DMS_EVAL_MODE"
+
+
+def _eval_mode() -> bool:
+    """True when scorers set ``DMS_EVAL_MODE=1``. Core does not import executor."""
+    return os.environ.get(_EVAL_MODE, "").strip() == "1"
 
 
 class InMemoryAskAuditStore:
@@ -372,6 +379,8 @@ class InMemoryAskAuditStore:
         self.dropped = 0
 
     def record(self, rec: AskAuditRecord) -> None:
+        if _eval_mode():
+            return
         with self._lock:
             self._rows.append(rec)
             self._size += _row_size(rec)
@@ -382,6 +391,8 @@ class InMemoryAskAuditStore:
     def list_between(
         self, *, since: datetime | None, until: datetime | None, limit: int
     ) -> list[AskAuditRecord]:
+        if _eval_mode():
+            return []
         with self._lock:
             rows = [r for r in self._rows if _in_range(r, since, until)]
         rows.sort(key=lambda r: (r.asked_at, r.ask_id))
@@ -447,6 +458,8 @@ class PostgresAskAuditStore:
         )
 
     def record(self, rec: AskAuditRecord) -> None:
+        if _eval_mode():
+            return
         if self._clock() < self._down_until:
             raise AuditStoreUnavailable("audit database in cool-down")
         columns = ", ".join(("tenant_id", *_COLUMNS))
@@ -487,6 +500,8 @@ class PostgresAskAuditStore:
     def list_between(
         self, *, since: datetime | None, until: datetime | None, limit: int
     ) -> list[AskAuditRecord]:
+        if _eval_mode():
+            return []
         with self._connect() as conn:
             set_tenant_context(conn, self._tenant_id, role="viewer")
             rows = conn.execute(

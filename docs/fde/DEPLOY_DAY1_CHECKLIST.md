@@ -184,6 +184,12 @@ FDE + OPERATOR. `docs/DEPLOY.md:224-290`.
       `DMS_DEMO_FALLBACK=0`, `DMS_CONNECT_AUTH=1`).
 - [ ] `CORS_ORIGINS` is the Studio DNS name, never `*`
       (`docs/DEPLOY.md:237`).
+- [ ] Serving file: `dms.env` sets `CORTEX_WAREHOUSE_DB` (absolute path
+      of an existing file) and `DMS_ASK_ENGINE_LAKE=1`; `cortex.env` sets
+      `DMS_WAREHOUSE_DB` to the same file. Without all three `netie-dms`
+      refuses to start (`deploy/systemd/bin/start-dms.sh:14-17`). Commands:
+      `docs/DEPLOY.md`, section "Serving file" at the end. Must print
+      `preflight_engine_lake: ok` before step 7.
 - [ ] Steward UUID: `scripts/ops/preflight_steward.py:1` via
       `docs/DEPLOY.md:265`. Not the shipped default.
 - [ ] `deploy/systemd/render.sh` (`docs/DEPLOY.md:275`). No `<placeholder>`

@@ -782,7 +782,10 @@ def main(argv: list[str]) -> int:
     if args.synthetic:
         return synthetic_selftest(args)
     if args.live:
-        return live(args)
+        from eval_isolation import scoped_arm
+
+        with scoped_arm():
+            return live(args)
     print(
         "usage: score_heldout.py --self-check | --synthetic | --live  (--pack DIR --oracle-db DB)"
     )

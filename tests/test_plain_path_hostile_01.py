@@ -24,6 +24,7 @@ import pytest
 from dms_executor.ai_floor_direct import check_sql
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.plain_path import FLAG, reset_cache, run_plain
+from test_plain_door_guards_01 import _answer, _figures, _tool_name, _use
 
 GRANT = {"people"}
 HIDDEN = ("hidden", "4242")
@@ -62,35 +63,33 @@ WAREHOUSES: dict[str, Callable[[Path], Path]] = {"sqlite": _sqlite, "duckdb": _d
 
 
 class Script:
-    """A scripted model. Records every message list it was sent."""
+    """A scripted model. Records every message list it was sent.
 
-    def __init__(self, steps: list[dict[str, Any]]) -> None:
+    It plays ``steps`` in order. A figure check (``list_quantities`` offered
+    alone, PLAIN-FIGURE-WORDS-01) is answered with the figures of ``text``.
+    """
+
+    def __init__(self, steps: list[dict[str, Any]], text: str = "") -> None:
         self.steps = steps
+        self.text = text
+        self.played = 0
         self.sent: list[str] = []
 
     def __call__(
         self, messages: list[dict[str, Any]], *, tools: list[dict[str, Any]], timeout: float
     ) -> dict[str, Any]:
         self.sent.append(json.dumps(messages, default=str))
-        step = dict(self.steps[min(len(self.sent) - 1, len(self.steps) - 1)])
-        step.setdefault("cost_usd", 0.0)
+        if [_tool_name(tool) for tool in tools] == ["list_quantities"]:
+            return _use("list_quantities", {"quantities": _figures(self.text)}, "q")
+        step = dict(self.steps[min(self.played, len(self.steps) - 1)])
+        self.played += 1
         return step
 
 
-def _use(name: str, args: dict[str, Any], tool_id: str = "t") -> dict[str, Any]:
-    return {"content": [{"type": "tool_use", "id": tool_id, "name": name, "input": args}]}
-
-
-def _answer(text: str) -> dict[str, Any]:
-    return _use(
-        "return_answer",
-        {"direct_answer": text, "explanation": "none", "chart_hint": "none", "caveats": "none"},
-        "ans",
-    )
-
-
 def _ask(db: Path, dialect: str, sql: str, text: str) -> tuple[dict[str, Any], Script]:
-    script = Script([_use("run_sql", {"sql": sql}, "1"), _answer(text), _answer(text)])
+    # The OpenAI tool wire the plain path reads since dms#978.
+    steps = [_use("run_sql", {"sql": sql}, "1"), _answer(text, _figures(text))]
+    script = Script([*steps, steps[-1]], text)
     result = run_plain("q", warehouse=db, grantable=GRANT, dialect=dialect, chat=script)
     return result, script
 

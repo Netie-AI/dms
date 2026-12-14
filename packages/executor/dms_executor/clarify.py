@@ -294,12 +294,16 @@ def resolve_pick(
             reading={
                 "sql": sql,
                 "text": str(chosen.get("text") or ""),
-                "question": str(snapshot.get("question") or ""),
+                "question": str(chosen.get("question") or snapshot.get("question") or ""),
                 "space_id": _str_or_none(snapshot.get("space_id")),
                 "session_id": _str_or_none(snapshot.get("session_id")),
                 "warehouse": str(snapshot.get("warehouse") or ""),
                 # Grants as they are now, not as they were when the card was made.
                 "grantable": sorted(str(name) for name in grantable if str(name).strip()),
+                # F-TBD-117: a registered pick kind runs its rewrite after the gates.
+                "pick_kind": str(chosen.get("pick_kind") or ""),
+                # The refusal the card showed; the pick settles that one exactly.
+                "pick_reason": str(chosen.get("pick_reason") or ""),
             },
         )
     if snapshot.get("question_readings") is True:
@@ -866,6 +870,13 @@ def _stored_reading(item: dict[str, Any]) -> dict[str, Any]:
     }
     if item.get("kind") == "neither":
         out["kind"] = "neither"  # ASKBACK-CARDS-01: runs nothing
+    if isinstance(item.get("question"), str) and item["question"]:
+        # OFFTOPIC-ASKBACK-01 (dms#975): the SQL was written for this question, not the
+        # asked one, so a pick runs and gates it as this question (#645).
+        out["question"] = item["question"]
+    if isinstance(item.get("pick_kind"), str) and item["pick_kind"]:
+        out["pick_kind"] = item["pick_kind"]  # F-TBD-117: a registered pick kind
+        out["pick_reason"] = str(item.get("pick_reason") or "")
     return out
 
 

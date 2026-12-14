@@ -79,7 +79,10 @@ _PREDICTIVE = re.compile(
     r"project(?:s|ed|ing|ion|ions)?|"
     r"extrapolat\w*|"
     r"estimat\w*|"
-    r"expect(?:s|ed|ing|ation|ations)?|"
+    # FORECAST-WORD-COLUMN-01: "by expected arrival", "late vs expected",
+    # "were expected to arrive" name a stored expectation, not a forecast.
+    r"(?<!\bby\s)(?<!\bvs\s)(?<!\bvs\.\s)(?<!\bversus\s)(?<!\bthan\s)"
+    r"(?<!\bwas\s)(?<!\bwere\s)expect(?:s|ed|ing|ation|ations)?|"
     r"anticipat\w*|"
     r"outlook|likely|"
     r"future|"

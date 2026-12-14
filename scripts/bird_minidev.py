@@ -46,6 +46,7 @@ if str(SCRIPTS) not in sys.path:
 if str(_EXECUTOR) not in sys.path:
     sys.path.insert(0, str(_EXECUTOR))
 
+from eval_isolation import scoped_arm  # noqa: E402
 from score_bound import bound_line, bound_pct, zero_wrong_summary_bounded  # noqa: E402
 
 SYNTHETIC = ROOT / "tests" / "fixtures" / "bird_minidev" / "synthetic.json"
@@ -1256,18 +1257,19 @@ def run_minidev_cli(args: Any, env: Mapping[str, str]) -> int:
             }
 
     started = utc_now()
-    code, report, err = run_minidev(
-        questions,
-        ask_fn=ask_fn,
-        gold_fn=gold_fn,
-        data_meta=data_meta,
-        with_evidence=bool(args.with_evidence),
-        limit=limit,
-        cortex=cortex,
-        env=env,
-        started=started,
-        write=True,
-    )
+    with scoped_arm():
+        code, report, err = run_minidev(
+            questions,
+            ask_fn=ask_fn,
+            gold_fn=gold_fn,
+            data_meta=data_meta,
+            with_evidence=bool(args.with_evidence),
+            limit=limit,
+            cortex=cortex,
+            env=env,
+            started=started,
+            write=True,
+        )
     if err:
         print(err)
         print("VERDICT: CONFIG")

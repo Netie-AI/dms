@@ -158,7 +158,7 @@ def test_question_naming_an_ungranted_entity_stops_without_a_retry(
     assert env["badge"] == "ABSTAIN"
     assert env["rows"] == [] and env["values"] == []
     assert env["sql_used"] is None
-    assert "does not grant" in env["text"]
+    assert "has not been granted to this Space" in env["text"]
     receipt = _receipt(env)
     assert receipt["retried"] is False
     assert receipt["refused_sql"] == [_SUPPLIER_JOIN.replace("JOIN suppliers s", "JOIN  s")]
@@ -185,7 +185,7 @@ def test_supplier_shaped_retry_from_shipments_is_refused(
     assert env["sql_used"] is None
     for row in swapped_rows:
         assert str(row["supplier"]) not in env["text"]
-    assert "does not grant" in env["text"]
+    assert "has not been granted to this Space" in env["text"]
     blob = " ".join(str(a) for a in env.get("assumptions") or [])
     assert "substitution=1" in blob, blob
     receipt = _receipt(env)
@@ -208,7 +208,7 @@ def test_writer_that_declines_after_the_retry_ends_the_ask(
     assert cortex.submits == []
     assert env["abstained"] is True
     assert env["rows"] == [] and env["values"] == []
-    assert "does not grant" in env["text"]
+    assert "has not been granted to this Space" in env["text"]
     assert _receipt(env)["retried"] is True
 
     # The writer only ever saw granted tables (N3 item 2).
