@@ -254,6 +254,9 @@ def refusal_text(reason: str) -> str:
         return plain_text(CHECK_UNAVAILABLE, _CHECK_UNAVAILABLE_TEXT)
     if head == "mask_token_leak":
         return plain_text("mask_token_leak", _MASK_LEAK_TEXT)
+    if head == PLACEHOLDER_ANSWER or head.startswith(f"{PLACEHOLDER_ANSWER}:"):
+        # Flag off keeps the sentence it always fell through to, byte for byte (#980).
+        return plain_text(PLACEHOLDER_ANSWER, _NOT_IN_ROWS_TEXT)
     return plain_text(NOT_IN_ROWS, _NOT_IN_ROWS_TEXT)
 
 
