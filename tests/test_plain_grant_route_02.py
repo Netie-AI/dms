@@ -111,7 +111,8 @@ def test_other_schema_table_with_a_granted_bare_name_never_reaches_model_or_user
     # The model was sent the schema; the granted table is there with its samples.
     assert model.sent, "the plain path never called the model"
     first = model.sent[0]
-    assert "SH-000" in first, "main.shipments samples are missing from the schema"
+    # Samples are `select distinct ... limit 3` with no order, so any shipment id may come back.
+    assert re.search(r"SH-\d{3}", first), "main.shipments samples are missing from the schema"
     # The other schema's table is not described: the tool result is an error.
     described = model.results.get("d1")
     assert isinstance(described, dict) and "error" in described, described
