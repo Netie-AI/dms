@@ -40,8 +40,9 @@ EMPTY_RESULT = "empty_result"
 _MISSING = object()
 #: Stage prefixes in front of a SQL-check code (``validate:``, ``checker:``).
 _PREFIXES = ("validate:", "checker:")
-#: Codes whose body is already a customer sentence with the stored values in it.
-_VALUE_HEADS = frozenset({"value_not_found", "value_split"})
+#: Codes whose body is already a customer sentence with the stored values in it, or
+#: (``no_parseable_value``, PARSE-COVERAGE-01) the output and source column it names.
+_VALUE_HEADS = frozenset({"value_not_found", "value_split", "no_parseable_value"})
 _BUSY = "ov_busy"
 
 # The next steps. Every sentence in the table ends with exactly one of these.
@@ -356,6 +357,10 @@ _group(
         "schema_unavailable": "I could not read the tables of this Space, so no query ran.",
         "warehouse_missing": (
             f"The data file for this Space is not available right now, {_NO_FIGURE}"
+        ),
+        "no_parseable_value": (
+            "The column this figure reads holds no value that reads as a number or date for "
+            f"the records you asked about, {_NO_FIGURE}"
         ),
     },
 )
