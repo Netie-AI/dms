@@ -47,9 +47,10 @@ class FileTriageResult:
     document_index: str | None = None
     chunk_count: int | None = None
     source_id: str | None = None
+    logical_table: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "file": self.file,
             "sheet": self.sheet,
             "classification": self.classification.value,
@@ -67,6 +68,9 @@ class FileTriageResult:
             "chunk_count": self.chunk_count,
             "source_id": self.source_id,
         }
+        if self.logical_table is not None:
+            out["logical_table"] = self.logical_table
+        return out
 
 
 @dataclass
@@ -93,6 +97,7 @@ class TriageReceipt:
     #: started.
     serving_sync: str = "not_attempted"
     serving_sync_detail: str = ""
+    logical_tables: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def chat_can_see_it(self) -> bool:
@@ -118,7 +123,7 @@ class TriageReceipt:
         return f"{base} · chat can see it"
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "files_seen": self.files_seen,
             "ingested": self.ingested,
             "need_attention": self.need_attention,
@@ -130,3 +135,6 @@ class TriageReceipt:
             "chat_can_see_it": self.chat_can_see_it,
             "summary": self._summary(),
         }
+        if self.logical_tables:
+            out["logical_tables"] = [dict(g) for g in self.logical_tables]
+        return out
