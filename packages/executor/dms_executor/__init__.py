@@ -2863,9 +2863,12 @@ class Executor:
 
             # F-TBD-110: a filter value that is not stored names the column and
             # lists its values. Every other refusal keeps the card's sentence.
+            # PARSE-COVERAGE-01: a figure no selected row parsed names its columns.
             text = (
                 customer_abstain_text(reason)
-                if str(reason or "").startswith(("value_not_found:", "value_split:"))
+                if str(reason or "").startswith(
+                    ("value_not_found:", "value_split:", "no_parseable_value:")
+                )
                 else "That reading did not pass the check, so I am not running it."
             )
             env = build_abstain(
