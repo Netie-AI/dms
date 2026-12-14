@@ -14,21 +14,26 @@ The model is scripted; no provider is called.
 
 from __future__ import annotations
 
+import sqlite3
 from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
 import pytest
 from dms_api.app import create_app
 from dms_api.settings import get_settings
+from dms_executor.envelope import assert_envelope_valid
 from dms_executor.plain_figures import (
     CHECK_UNAVAILABLE,
     figure_supported,
+    format_figures,
     missing_prompts,
     narrative_from_rows,
     numbers_backed,
     refusal_text,
     row_figures,
 )
+from dms_executor.plain_path import run_plain
 from fastapi.testclient import TestClient
 from test_plain_figure_words_01 import (
     _ask,
@@ -37,7 +42,7 @@ from test_plain_figure_words_01 import (
     _quantities,
     _reason,
 )
-from test_plain_path_01 import _answer
+from test_plain_path_01 import Script, _answer, _use
 
 
 def test_count_from_996_is_served_when_the_check_cannot_run(
@@ -58,7 +63,7 @@ def test_count_from_996_is_served_when_the_check_cannot_run(
     assert body["abstained"] is False
     assert body["rows"] == [{"discontinued_count": 8}]
     assert "8" in body["text"]
-    assert "The result is 8." in body["text"]
+    assert "There are 8 discontinued products." in body["text"]
     assert "not in the query result" not in body["text"]
     assert "ov_http_400" in caplog.text or "RuntimeError" in caplog.text
     assert _offered(script, "return_answer") == 1
@@ -138,7 +143,9 @@ def test_a_hallucinated_number_is_not_served(
     assert body["badge"] == "AI_SQL_RAN", body["text"]
     assert body["abstained"] is False
     assert body["rows"] == [{"lead_time_days": 2}, {"lead_time_days": 5}]
-    assert "Here are the query results." in body["text"]
+    assert "Here are the query results" not in body["text"]
+    assert "lead_time_days: 2" in body["text"]
+    assert "lead_time_days: 5" in body["text"]
 
 
 def test_when_recover_cannot_run_the_refusal_names_the_check(
@@ -167,11 +174,29 @@ def test_figure_supported_rounding_percent_and_hallucination() -> None:
     assert not figure_supported(Decimal("100"), [Decimal("1")])
     assert not figure_supported(Decimal("999"), [Decimal("8")])
     assert numbers_backed("The result is 8.", [{"discontinued_count": 8}])
+    money = format_figures(
+        "QUICK-Stop leads with 110277.305.",
+        [{"company": "QUICK-Stop", "revenue": Decimal("110277.305")}],
+    )
+    assert money == "QUICK-Stop leads with 110,277.31."
+    assert numbers_backed(money, [{"revenue": Decimal("110277.305")}])
     assert numbers_backed("The share is 50%.", [{"share": 0.5}])
     assert not numbers_backed("The total is 999.", [{"qty": 8}])
+    assert numbers_backed(
+        "There were 408 orders in 1997.", [{"n": 408}], question="orders in 1997"
+    )
+    assert not numbers_backed(
+        "There were 999 orders in 1997.", [{"n": 408}], question="orders in 1997"
+    )
     assert row_figures([{"discontinued_count": 8}]) == [Decimal("8")]
     assert narrative_from_rows([{"discontinued_count": 8}]) == "The result is 8."
-    assert narrative_from_rows([{"a": 1}, {"a": 2}]) == "Here are the query results."
+    assert narrative_from_rows([{"a": 1}, {"a": 2}]) == "2 rows: a: 1; a: 2."
+    assert (
+        narrative_from_rows(
+            [{"n": 408}], question="How many orders were placed in 1997?"
+        )
+        == "408 orders were placed in 1997."
+    )
 
 
 def test_refusal_text_distinguishes_check_unavailable() -> None:
@@ -202,3 +227,54 @@ def test_missing_quantities_prompt_degrades_health(
     assert body["status"] == "degraded"
     assert body["plain_prompts"]["ok"] is False
     assert "quantities.md" in body["plain_prompts"]["missing"]
+
+
+def test_orders_in_1997_keeps_the_year_and_drops_unbacked_figures(tmp_path: Path) -> None:
+    """#1007 question literals plus #996 recover: 1997 stays, 999 does not."""
+    db = tmp_path / "orders.sqlite"
+    con = sqlite3.connect(db)
+    con.execute("create table orders (year integer, n integer)")
+    con.execute("insert into orders values (1997, 408)")
+    con.commit()
+    con.close()
+    sql = "select n from orders where year = 1997"
+    question = "How many orders were placed in 1997?"
+
+    def _ok(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if kept.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([408, 1997])
+        if not any(call["tools"] == ["return_answer"] for call in kept.calls):
+            return _use("run_sql", {"sql": sql}, "1")
+        return _answer("There were {f1} orders in 1997.", (408,))
+
+    kept = Script([_ok])
+    served = run_plain(
+        question,
+        warehouse=db,
+        grantable={"orders"},
+        dialect="sqlite",
+        chat=kept,
+    )
+    assert served["abstained"] is False, served["text"]
+    assert "408" in str(served["text"])
+    assert "1997" in str(served["text"])
+    assert "999" not in str(served["text"])
+    assert_envelope_valid(served["envelope"])
+
+    def _bad(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if not any(call["tools"] == ["return_answer"] for call in dropped.calls):
+            return _use("run_sql", {"sql": sql}, "1")
+        return _answer("There were {f1} orders in 1997.", (999,))
+
+    dropped = Script([_bad])
+    refused = run_plain(
+        question,
+        warehouse=db,
+        grantable={"orders"},
+        dialect="sqlite",
+        chat=dropped,
+    )
+    assert refused["abstained"] is False, refused["text"]
+    assert "999" not in str(refused["text"])
+    assert "408 orders were placed in 1997." in str(refused["text"])
+    assert_envelope_valid(refused["envelope"])
