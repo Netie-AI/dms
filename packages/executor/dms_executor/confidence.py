@@ -432,8 +432,12 @@ def apply_answer_bar(env: dict[str, Any], *, bar: float | None = None) -> dict[s
     conf = env.get("confidence") or {}
     score = conf.get("score")
     # No measured score (uncalibrated) never clears the bar.
-    measured = not isinstance(score, bool) and isinstance(score, (int, float))
-    if measured and float(score) + 1e-12 >= threshold and conf.get("label") in SERVABLE:
+    if (
+        isinstance(score, (int, float))
+        and not isinstance(score, bool)
+        and float(score) + 1e-12 >= threshold
+        and conf.get("label") in SERVABLE
+    ):
         return env
     if env.get("abstained") and isinstance(env.get("clarify"), dict):
         return env
