@@ -1,0 +1,22 @@
+digraph G {
+  graph [rankdir=TB, newrank=true, fontname="Noto Sans CJK SC", fontsize=17, nodesep=0.18, ranksep=0.32, bgcolor="white", pad=0.1, labeljust=l];
+  node  [shape=box, style="rounded,filled", fontname="Noto Sans CJK SC", fontsize=16, color="#BFBFBF", fillcolor="#EEF2F8", fontcolor="#1F3864", margin="0.12,0.06"];
+  edge  [color="#2E75B6", arrowsize=0.7];
+  subgraph cluster_people { label="① 作业采集"; fontcolor="#2E75B6"; color="#BFBFBF"; style=rounded;
+    log [label="每日记录\n每天 3 分钟"]; act [label="活动记录器\n自愿"]; rec [label="任务录屏讲解\n重点作业"]; }
+  subgraph cluster_sort { label="② 梳理与评分"; fontcolor="#2E75B6"; color="#BFBFBF"; style=rounded;
+    score [label="作业汇总 → 场景评分\n优先级、可释放工时"]; sop [label="SOP 初稿"]; talk [label="同类角色讨论\n写出真正的工作流"]; }
+  subgraph cluster_skill { label="③ Skill 库"; fontcolor="#2E75B6"; color="#BFBFBF"; style=rounded;
+    shared [label="共享 skill（约 80%）", fillcolor="#DAE9F7"]; personal [label="个人适配"]; }
+  subgraph cluster_data { label="⑤ 数据与模型"; fontcolor="#2E75B6"; color="#BFBFBF"; style=rounded;
+    src [label="直连 API · 公共邮箱\n手工上传 · 平台知识库"]; llm [label="内网模型 DeepSeek / 千问\nAI PDU 或本地昇腾", fillcolor="#DAE9F7"]; }
+  subgraph cluster_agent { label="④ 个人 Agent"; fontcolor="#2E75B6"; color="#BFBFBF"; style=rounded;
+    a1 [label="FAE-A", fillcolor="#1F3864", fontcolor="white"]; a2 [label="FAE-B", fillcolor="#1F3864", fontcolor="white"]; a3 [label="PM-C", fillcolor="#1F3864", fontcolor="white"]; }
+  out [label="⑥ 输出与回写\n人工审核后发出", fillcolor="#C6EFCE", fontcolor="#006100"];
+  kpi [label="⑦ 成效追踪\n发现问题 → 回到 ③ 改一版", fillcolor="#FFEB9C", fontcolor="#9C5700"];
+  {log act} -> score; rec -> sop; score -> talk; sop -> talk; talk -> shared;
+  src -> llm;
+  {rank=same; shared; personal; src}
+  {shared personal} -> {a1 a2 a3}; llm -> {a1 a2 a3} [style=dashed];
+  {a1 a2 a3} -> out -> kpi;
+}
