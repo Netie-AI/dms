@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.plain_reasons import plain_refusal
 
 AI_FLOOR_ENV = "DMS_AI_FLOOR"
 # Canonical tool. ``execute_sql`` is the same call under the sell-profile name.
@@ -47,7 +48,7 @@ _DEADLINE_MARGIN_S = 0.25
 _CHECKS = ("grant", "read_only", "explain", "total_guard", "currency", "shape")
 _ROLE = (
     "You are the analyst for this Space. "
-    "The harness executes SQL, caps the rows, and checks the grant. "
+    "The harness executes SQL and checks the grant. "
     "You do not state a figure. "
     "Think, then call the run_sql tool with one read-only SELECT. "
     "When a tool_result arrives, call run_sql again if the SQL should change. "
@@ -271,6 +272,7 @@ def _decline_sentence(code: str, words: str) -> str:
     return "I can't answer this from the data this Space grants. No figure was returned."
 
 
+@plain_refusal
 def _sentence(reason: str) -> str:
     from dms_core.ov_chat import CODE_BUSY, busy_text, retry_from_reason
 

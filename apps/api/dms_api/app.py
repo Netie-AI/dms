@@ -49,11 +49,13 @@ from dms_api.routes import (
     ping,
     pipelines,
     profile,
+    query_jobs,
     ready,
     runs,
     semantic_import,
     skills,
     space_bench,
+    space_ops,
     spaces,
     studio,
     studio_adjust,
@@ -70,7 +72,7 @@ from dms_api.settings import get_settings
 from dms_api.store.binding import StoreBinding
 from dms_api.store.memory import DemoSpaceStore
 from dms_api.tenant_http import install as install_tenant_errors
-from dms_api.wiring import build_ask_service
+from dms_api.wiring import build_ask_service, health_plain_prompts
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +80,19 @@ logger = logging.getLogger(__name__)
 def _validation_detail_without_input(exc: RequestValidationError) -> list[dict]:
     """Drop request `input` and `ctx` so a 422 cannot echo a password (R-0004)."""
     return [{k: v for k, v in err.items() if k not in ("input", "ctx")} for err in exc.errors()]
+
+
+def _rehydrate_saved_demo_spaces(store: object) -> None:
+    if not isinstance(store, DemoSpaceStore):
+        return
+    from dms_core.control_plane.spaces import SpaceRecord
+    from dms_core.people_map import space_map_store
+
+    for space_id, space_name in space_map_store().saved_spaces():
+        if store.get(space_id) is None:
+            store._spaces.append(
+                SpaceRecord(id=space_id, name=space_name, source_count=0, member_count=1)
+            )
 
 
 def _build_space_store(settings) -> tuple[object, StoreBinding]:
@@ -102,10 +117,14 @@ def _build_space_store(settings) -> tuple[object, StoreBinding]:
             return store, StoreBinding.postgres()
         except Exception as exc:  # noqa: BLE001
             logger.warning("Postgres spaces unavailable (%s); memory fallback", exc)
-            return DemoSpaceStore.seeded(), StoreBinding.memory(
+            mem_store = DemoSpaceStore.seeded()
+            _rehydrate_saved_demo_spaces(mem_store)
+            return mem_store, StoreBinding.memory(
                 configured=True, reason=str(exc)[:200]
             )
-    return DemoSpaceStore.seeded(), StoreBinding.memory(configured=False)
+    mem_store = DemoSpaceStore.seeded()
+    _rehydrate_saved_demo_spaces(mem_store)
+    return mem_store, StoreBinding.memory(configured=False)
 
 
 def _build_ask_audit_store(settings, binding: StoreBinding) -> AskAuditStorePort:
@@ -132,6 +151,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # warning runs only when DMS_RUNTIME_SELFCHECK is on. Neither prints a key.
     log_effective_insights_timeout()
     log_runtime_selfcheck(settings.cortex_api_key)
+    from dms_core.ov_chat import warn_direct_startup
+
+    warn_direct_startup(logger)
+    # PLAIN-CHECK-SILENT-01 (#996): a missing plain-path prompt file is named
+    # at startup, not first found by a refused answer. /health reads the same
+    # check and reports status "degraded" while it fails.
+    prompts = health_plain_prompts()
+    if not prompts.get("ok"):
+        logger.error(
+            "plain-path prompt files missing or empty: %s (error=%s); "
+            "/health reports degraded and the figure check cannot run",
+            ",".join(prompts.get("missing") or []) or "-",
+            prompts.get("error") or "-",
+        )
     migrate_error: str | None = None
     if settings.database_url:
         try:
@@ -164,9 +197,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         )
     if binding.persistent and settings.database_url:
         # ONTO-DERIVE-01: a Space that survives a restart keeps its ontology.
+        from dms_core.people_map import bind_people_map_postgres
+
         from dms_api.wiring import bind_ontology_store
 
         bind_ontology_store(settings.database_url, str(settings.dms_tenant_id))
+        bind_people_map_postgres(settings.database_url, str(settings.dms_tenant_id))
     app.state.ask_audit_store = _build_ask_audit_store(settings, binding)
     if sso_enabled():
         from dms_api.tenant_scope import scope_stores
@@ -216,6 +252,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     app.state.space_store = DemoSpaceStore.seeded()
+    _rehydrate_saved_demo_spaces(app.state.space_store)
     app.state.ask_audit_store = InMemoryAskAuditStore()
     app.state.cortex = None
     app.state.ask_service = build_ask_service(None)
@@ -257,6 +294,7 @@ def create_app() -> FastAPI:
         app.include_router(auth_sso.router)
     app.include_router(ping.router, tags=["skeleton"])
     app.include_router(spaces.router)
+    app.include_router(space_ops.router)
     app.include_router(chat.router)
     app.include_router(connect.router)
     app.include_router(studio.router)
@@ -314,6 +352,8 @@ def create_app() -> FastAPI:
         app.include_router(web_insight.router)
     if ml_studio.enabled():
         app.include_router(ml_studio.router)
+    if query_jobs.enabled():
+        app.include_router(query_jobs.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
     # the package imports, so the UI can see enabled:false without Cortex.
     _mount_create_docs(app)

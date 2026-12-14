@@ -1,0 +1,87 @@
+{
+  "_about": "PLAIN-TOOLS-WIRE-01 (#978). OpenAI chat.completion bodies in the shape OpenVault /v1/chat/completions returns for an OpenAI-compatible hop: choices[0].message.tool_calls, type function, arguments a JSON string. One body per plain-path stage, keyed by the tools the request offered. No key, no customer data: the SQL reads the synthetic demo warehouse.",
+  "tool_loop": {
+    "id": "chatcmpl-978-loop",
+    "object": "chat.completion",
+    "model": "cerebras/gpt-oss-120b",
+    "served_provider": "cerebras",
+    "served_model": "gpt-oss-120b",
+    "choices": [
+      {
+        "index": 0,
+        "finish_reason": "tool_calls",
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_978_sql",
+              "type": "function",
+              "function": {
+                "name": "run_sql",
+                "arguments": "{\"sql\": \"SELECT COUNT(*) AS n FROM shipments WHERE carrier = 'DHL MY'\"}"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "usage": {"prompt_tokens": 2100, "completion_tokens": 31, "total_tokens": 2131}
+  },
+  "compose": {
+    "id": "chatcmpl-978-compose",
+    "object": "chat.completion",
+    "model": "cerebras/gpt-oss-120b",
+    "served_provider": "cerebras",
+    "served_model": "gpt-oss-120b",
+    "choices": [
+      {
+        "index": 0,
+        "finish_reason": "tool_calls",
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_978_answer",
+              "type": "function",
+              "function": {
+                "name": "return_answer",
+                "arguments": "{\"direct_answer\": \"There are 16 shipments with DHL MY.\", \"explanation\": \"Counted the shipments rows whose carrier is DHL MY.\", \"chart_hint\": \"none\", \"caveats\": \"none\", \"figures\": [16]}"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "usage": {"prompt_tokens": 900, "completion_tokens": 58, "total_tokens": 958}
+  },
+  "check": {
+    "id": "chatcmpl-978-check",
+    "object": "chat.completion",
+    "model": "cerebras/gpt-oss-120b",
+    "served_provider": "cerebras",
+    "served_model": "gpt-oss-120b",
+    "choices": [
+      {
+        "index": 0,
+        "finish_reason": "tool_calls",
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_978_check",
+              "type": "function",
+              "function": {
+                "name": "list_quantities",
+                "arguments": "{\"quantities\": [16]}"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "usage": {"prompt_tokens": 300, "completion_tokens": 12, "total_tokens": 312}
+  }
+}

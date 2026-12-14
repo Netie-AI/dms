@@ -24,6 +24,7 @@ from dms_executor.bronze import (
     unicode_ident_enabled,
 )
 from dms_executor.demo_warehouse import DEMO_TABLES, RESERVED_PARAM_AS_OF, clear_engine_clock
+from dms_executor.plain_reasons import EMPTY_RESULT, plain_text
 
 ALLOWED_BADGES = frozenset(
     {
@@ -971,7 +972,7 @@ def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
         return None
     stripped = _SQL_COMMENT.sub("", str(sql))
     for year in asked_calendar_years(question):
-        if not _year_in_sql(stripped, year):
+        if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
             return year
     return None
 
@@ -984,13 +985,51 @@ def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
     return _executed_query(sql)
 
 
+def _year_in_bronze(sql: str, year: str) -> bool:
+    """True when a read ``bronze.*`` table's own source file(s) all carry ``year``."""
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        from dms_executor.bronze import grouped_member_map, lookup_ingest_watermarks
+        from dms_executor.demo_warehouse import SERVING_DIALECT
+
+        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+        bronze_names = [
+            f"bronze.{str(t.name).lower()}"
+            for t in (tree.find_all(exp.Table) if tree is not None else [])
+            if str(t.db or "").lower() == "bronze" and t.name
+        ]
+    except Exception:  # noqa: BLE001
+        return False
+    if not bronze_names:
+        return False
+    _members, groups = grouped_member_map()
+    marks = lookup_ingest_watermarks()
+    for bname in bronze_names:
+        files = groups.get(bname)
+        if files and all(_year_in_sql(f, year) for f in files):
+            return True
+        rec = marks.get(bname)
+        src = str((rec or {}).get("source") or "")
+        if src and not src.startswith("group://") and _year_in_sql(src, year):
+            return True
+    return False
+
+
+_ATTACHED_CURRENCY = re.compile(
+    r"(?<![A-Za-z0-9_])(RM|MYR|SGD|USD|EUR|GBP|AUD|JPY|CNY|RMB|HKD|IDR|THB|PHP|VND|INR)(?=\d)"
+)
+
+
 def _money_like(text: str) -> list[float]:
-    """Decimal / thousand-separated literals — the ones a reader treats as figures.
+    """Decimal / thousand-separated literals - the ones a reader treats as figures.
 
     Same filter E4 uses: bare integers are ranks, years and SKU tails.
     """
+    spaced = _ATTACHED_CURRENCY.sub(r"\1 ", text or "")
     out: list[float] = []
-    for m in _NUMBER_IN_TEXT.finditer(text or ""):
+    for m in _NUMBER_IN_TEXT.finditer(spaced):
         raw = m.group(1)
         if "," not in raw and "." not in raw:
             continue
@@ -1309,16 +1348,22 @@ def _row_grounded_candidates(rows: list[dict[str, Any]]) -> list[float]:
     cell or same-row absolute difference.
     """
     out: list[float] = []
-    for row in rows[:50]:
+    seen: set[float] = set()
+    for row in rows:
         nums: list[float] = []
         for val in row.values():
             num = _cell_float(val)
             if num is not None:
                 nums.append(num)
-        out.extend(nums)
+                if num not in seen:
+                    seen.add(num)
+                    out.append(num)
         for i, a in enumerate(nums):
             for b in nums[i + 1 :]:
-                out.append(abs(a - b))
+                diff = abs(a - b)
+                if diff not in seen:
+                    seen.add(diff)
+                    out.append(diff)
     return out
 
 
@@ -1336,16 +1381,19 @@ def _grounded_prose_figures(
     """
     if not rows:
         return []
-    grounded = _row_grounded_candidates(rows)
-    if not grounded:
-        return []
+    grounded = _row_grounded_candidates(rows) + _full_numeric_column_sums(rows)
+    row_total = float(len(rows))
     have = _value_nums(existing)
     out: list[dict[str, Any]] = []
     idx = len(existing)
     for n in _money_like(text or ""):
         if any(_close(n, h) for h in have):
             continue
-        if not any(_close(n, g) for g in grounded):
+        if n == row_total:
+            out.append({"id": "v_count", "value": row_total, "label": "row_count"})
+            have.append(row_total)
+            continue
+        if not grounded or not any(_close(n, g) for g in grounded):
             continue
         out.append({"id": f"v{idx}", "value": n, "label": "grounded"})
         have.append(n)
@@ -1709,7 +1757,7 @@ def _ensure_values(
 
     rows = list(rows or [])
     idx = len(out)
-    for row in rows[:50]:
+    for row in rows:
         for key, val in row.items():
             fv = _cell_float(val)
             if fv is None:
@@ -2022,6 +2070,7 @@ def build_answer_envelope(
             "(e.g. BETA vs SKU-BETA, KL vs Kuala Lumpur). Use the exact value "
             "from the data, or ask without that filter."
         )
+        text = plain_text(EMPTY_RESULT, text)
         assumptions_list.append(
             "empty result after executed SQL: withheld (hard rule 12)"
         )

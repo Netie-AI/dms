@@ -1,0 +1,34 @@
+# Optional NAS sidecar. Not an appliance overlay: BANK-04 forbids host
+# networking under deploy/compose/. Host process in docs/DEPLOY.md is preferred.
+#
+#   docker compose -f tools/cli_shim/docker-compose.yml up -d
+#
+# Bind is 127.0.0.1:8091 (the process refuses any other host).
+# Point the DMS API at it:
+#   DMS_LLM_DIRECT=1
+#   DMS_LLM_DIRECT_HOPS=http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent
+#   DMS_PLAIN_FIRST_CALL_S=30
+#   DMS_SHIM_CONCURRENCY=6
+#
+# Host network so the API on 127.0.0.1:8090 reaches the shim. The Claude
+# Code CLI login lives on the host; this container does not hold API keys
+# and must not see ANTHROPIC_API_KEY.
+
+services:
+  cli_shim:
+    image: python:3.12-slim
+    container_name: netie-cli-shim
+    network_mode: host
+    working_dir: /opt/netie/dms
+    command: ["python3", "/opt/netie/dms/tools/cli_shim/server.py", "--port", "8091"]
+    volumes:
+      - ../..:/opt/netie/dms:ro
+      - /usr/local/bin:/usr/local/bin:ro
+      - ${HOME}/.claude:/root/.claude
+      - ${HOME}/.cursor:/root/.cursor
+    environment:
+      HOME: /root
+      DMS_SHIM_CONCURRENCY: ${DMS_SHIM_CONCURRENCY:-6}
+      DMS_SHIM_QUEUE: ${DMS_SHIM_QUEUE:-48}
+      CLI_SHIM_TIMEOUT_S: ${CLI_SHIM_TIMEOUT_S:-120}
+    restart: unless-stopped

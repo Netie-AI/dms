@@ -1,7 +1,7 @@
 # BANK-04 (#271): keep secrets and the private checkout out of the docker build
 # context. Two images build from this context: apps/api/Dockerfile and
 # apps/ui/Dockerfile. The API image COPYs pyproject.toml, README.md,
-# alembic.ini, packages/, apps/api/, contract/, alembic/ and
+# alembic.ini, packages/, apps/api/, prompts/, contract/, alembic/ and
 # deploy/wheelhouse/. None of those is listed here; a test keeps it that way.
 # The Studio image runs npm ci itself, so env files and node_modules stay out.
 #

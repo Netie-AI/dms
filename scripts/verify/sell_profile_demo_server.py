@@ -24,6 +24,10 @@ for rel in (
     sys.path.insert(0, str(ROOT / rel))
 
 os.environ["DMS_SELL_PROFILE"] = "1"
+# Product default is the plain path. This script is the sell-profile
+# fixture path: recorded OV turns, staged labels, execute_sql on the
+# demo warehouse. Pin 0 so take_plain does not answer first.
+os.environ["DMS_PLAIN_PATH"] = "0"
 os.environ["DMS_DEMO_FALLBACK"] = "0"
 os.environ["DMS_ASK_MODE"] = "live"
 os.environ["DMS_SELL_PROVIDER_FIXTURE"] = str(

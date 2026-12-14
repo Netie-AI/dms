@@ -69,13 +69,16 @@ _PICKED_LINE = re.compile(
 
 
 def stream_enabled() -> bool:
-    """``DMS_ASK_STREAM``, adaptive deadline, the AI floor, or the sell profile.
+    """``DMS_ASK_STREAM``, the plain path, adaptive deadline, the AI floor, or sell.
 
-    Adaptive, the floor, and the profile read the env here. ``dms_core`` does
-    not import ``cortex_client``. The floor and the profile accept only the
-    digit 1, same as their serve flags.
+    The plain path is on unless the digit ``0`` (same rule as
+    ``plain_path.enabled``; this module does not import the executor). Adaptive,
+    the floor, and the profile accept only the digit 1. ``dms_core`` does not
+    import ``cortex_client``.
     """
     if os.environ.get(FLAG, "").strip().lower() in _TRUE:
+        return True
+    if str(os.environ.get("DMS_PLAIN_PATH", "1")).strip() != "0":
         return True
     if os.environ.get("DMS_DEADLINE_ADAPTIVE", "0").strip() == "1":
         return True
