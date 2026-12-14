@@ -17,6 +17,7 @@ import io
 import json
 import os
 import threading
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,7 +31,9 @@ _INJECT_MARKS = ("_dms_bounded", "_dms_cap")
 _META_NAME = "{id}.json"
 _PARQUET_NAME = "{id}.parquet"
 _LOCK = threading.Lock()
-_INDEX: dict[str, StoredResult] = {}
+#: Sidecar JSON and Parquet are the source of truth. This is a hot cache.
+_INDEX_CAP = 32
+_INDEX: OrderedDict[str, StoredResult] = OrderedDict()
 
 
 class ResultNotFound(KeyError):
@@ -83,6 +86,15 @@ def store_dir(path: Path | str | None = None) -> Path:
     root = Path(raw) if raw else Path(os.environ.get("TMPDIR") or "/tmp") / "dms_results"
     root.mkdir(parents=True, exist_ok=True)
     return root
+
+
+def _remember(stored: StoredResult) -> None:
+    """Hot cache only. Sidecar JSON plus Parquet stay the source of truth."""
+    with _LOCK:
+        _INDEX[stored.result_id] = stored
+        _INDEX.move_to_end(stored.result_id)
+        while len(_INDEX) > _INDEX_CAP:
+            _INDEX.popitem(last=False)
 
 
 def reset(path: Path | str | None = None) -> None:
@@ -151,21 +163,20 @@ def store_rows(
         ),
         encoding="utf-8",
     )
-    with _LOCK:
-        _INDEX[result_id] = stored
+    _remember(stored)
     return stored
 
 
 def get(result_id: str) -> StoredResult:
     with _LOCK:
         hit = _INDEX.get(result_id)
-    if hit is not None:
-        return hit
+        if hit is not None:
+            _INDEX.move_to_end(result_id)
+            return hit
     loaded = _load_sidecar(result_id)
     if loaded is None:
         raise ResultNotFound(result_id)
-    with _LOCK:
-        _INDEX[result_id] = loaded
+    _remember(loaded)
     return loaded
 
 

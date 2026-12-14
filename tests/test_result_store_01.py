@@ -7,6 +7,7 @@ from pathlib import Path
 
 import duckdb
 import pytest
+from dms_executor import result_store as result_store_mod
 from dms_executor.demo_warehouse import connect_file
 from dms_executor.result_store import (
     PREVIEW_ROWS,
@@ -55,6 +56,20 @@ def test_sql_injects_row_cap_detects_harness_wrappers_only() -> None:
     assert sql_injects_row_cap("SELECT * FROM t LIMIT 10") is False
     assert sql_injects_row_cap("SELECT * FROM (SELECT 1) AS _dms_bounded LIMIT 200") is True
     assert sql_injects_row_cap("SELECT * FROM (SELECT 1) AS _dms_cap LIMIT 1000") is True
+
+
+def test_index_is_capped_sidecar_is_source_of_truth(store: Path) -> None:
+    cap = result_store_mod._INDEX_CAP
+    ids: list[str] = []
+    for i in range(cap + 8):
+        stored = store_rows(["n"], [{"n": i}], sql=f"SELECT {i}")
+        ids.append(stored.result_id)
+    assert len(result_store_mod._INDEX) == cap
+    first = get(ids[0])
+    assert first.row_count == 1
+    assert first.sql == "SELECT 0"
+    last = get(ids[-1])
+    assert last.sql == f"SELECT {cap + 7}"
 
 
 def test_25000_row_list_hash_matches_a_rerun(tmp_path: Path, store: Path) -> None:

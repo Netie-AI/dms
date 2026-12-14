@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -83,9 +86,26 @@ def test_gate_fails_on_wrong_p95_and_rss() -> None:
 def test_scale_nightly_gate_self_check(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """RSS is the smoke process, not pytest. The 1 GiB cap is unchanged."""
     monkeypatch.setenv("DMS_SCALE_NIGHTLY_GATE", "1")
     out = tmp_path / "scale_nightly.json"
-    assert gate.main(["--self-check", "--out", str(out)]) == 0
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join(sys.path)
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts/verify/scale_nightly_gate.py"),
+            "--self-check",
+            "--out",
+            str(out),
+        ],
+        cwd=str(ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr + "\n" + proc.stdout
     body = json.loads(out.read_text(encoding="utf-8"))
     assert body["ok"] is True
     assert body["wrong"] == 0
