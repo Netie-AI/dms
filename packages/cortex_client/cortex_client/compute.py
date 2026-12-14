@@ -142,6 +142,11 @@ GEN01_RULES_ENV = "DMS_GEN01_RULES"
 INSIGHTS_TIMEOUT_LEGS = ("generate", "ontology", "retry")
 #: Budget stops: ``insights_timeout:<leg>`` and ``insights_call_cap:<n>``.
 _BUDGET_PREFIXES = (f"{INSIGHTS_FAIL_TIMEOUT}:", f"{INSIGHTS_FAIL_CALL_CAP}:")
+#: DMS-OV-WAIT-01 (dms#692): the generate post was busy (429, or a parked 503
+#: that names a wait). ``ov_busy:<seconds>`` when the answer named a wait.
+#: Same code as ``dms_core.ov_chat.CODE_BUSY``. Not an AI error, not unreachable.
+INSIGHTS_FAIL_BUSY = "ov_busy"
+_BUSY_PREFIX = f"{INSIGHTS_FAIL_BUSY}:"
 INSIGHTS_FAIL_REASONS = frozenset(
     {
         INSIGHTS_FAIL_UNARMED,
@@ -150,6 +155,7 @@ INSIGHTS_FAIL_REASONS = frozenset(
         INSIGHTS_FAIL_TIMEOUT,
         INSIGHTS_FAIL_EMPTY,
         INSIGHTS_FAIL_AI_ERROR,
+        INSIGHTS_FAIL_BUSY,
         INSIGHTS_FAIL_BEARER_MISSING,
         INSIGHTS_FAIL_BEARER_INSECURE_TRANSPORT,
     }
@@ -893,6 +899,95 @@ def _read_dict(res: httpx.Response) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def _busy_fields(body: Any) -> tuple[str, float | None]:
+    """(error type, retry seconds) from a Cortex or OpenVault refusal body.
+
+    Reads ``error`` (OpenVault), ``detail`` (a Cortex HTTPException) and the
+    top level (Cortex ``ModelRouteUnavailable.body``). Never a message text.
+    """
+    if not isinstance(body, dict):
+        return "", None
+    kind = ""
+    wait: float | None = None
+    for block in (body.get("error"), body.get("detail"), body):
+        if not isinstance(block, dict):
+            continue
+        if not kind:
+            raw = block.get("error_type") or block.get("type") or ""
+            kind = str(raw)[:64] if isinstance(raw, str) else ""
+        if wait is None:
+            got = block.get("retry_after_s")
+            if isinstance(got, (int, float)) and not isinstance(got, bool):
+                if math.isfinite(float(got)) and got >= 0:
+                    wait = float(got)
+    return kind, wait
+
+
+def busy_wait(res: Any) -> tuple[bool, float | None]:
+    """(busy, retry seconds) for one generate answer. DMS-OV-WAIT-01.
+
+    Busy is a 429 or 503 that names a wait (``Retry-After``, or
+    ``retry_after_s`` in the body) or whose error type says busy or queued.
+    A bare 429 with neither is not typed here: it keeps the AI-error path.
+    A 503 ``pin_unavailable`` keeps its own named abstain.
+    """
+    from dms_core.ov_chat import retry_after_seconds
+
+    status = int(getattr(res, "status_code", 0) or 0)
+    if status not in (429, 503):
+        return False, None
+    try:
+        body = res.json()
+    except ValueError:
+        body = None
+    kind, body_wait = _busy_fields(body)
+    if kind == "pin_unavailable":
+        return False, None
+    wait = retry_after_seconds(res)
+    if wait is None:
+        wait = body_wait
+    lowered = kind.lower()
+    busy = wait is not None or "busy" in lowered or "queue" in lowered
+    return busy, (wait if busy else None)
+
+
+def busy_payload(retry_after_s: float | None, *, attempts: int = 1) -> dict[str, Any]:
+    """Named busy ABSTAIN. No rows, no SQL, no ranking. Stops every later leg."""
+    from dms_core.ov_chat import busy_reason
+
+    reason = busy_reason(retry_after_s)
+    return {
+        "ok": False,
+        "status": "ABSTAIN",
+        "values": [],
+        "insights_fail": reason,
+        "busy_stop": True,
+        "busy_attempts": int(attempts),
+        "code": reason,
+        INSIGHTS_REACHED: True,
+        "live_5000_ci": False,
+    }
+
+
+def _busy_deadline() -> float | None:
+    """The ask's monotonic deadline: the OpenVault-bound one, else the ask clock."""
+    from dms_core.ov_chat import current_deadline
+
+    end = current_deadline()
+    if end is not None:
+        return end
+    clock = current_clock()
+    got = getattr(clock, "deadline", None) if clock is not None else None
+    return float(got) if got is not None else None
+
+
+def generate_stopped(payload: Any) -> bool:
+    """True when a generate answer must end the legs: a pin stop or busy."""
+    return isinstance(payload, dict) and bool(
+        payload.get("pin_stop") or payload.get("busy_stop")
+    )
+
+
 def ai_call_error_payload(status: int) -> dict[str, Any]:
     """Named generate failure. No ranked plan. Not ``model_key_missing``."""
     return {
@@ -1053,6 +1148,8 @@ def _insights_generate_post(
     note_prompt_body("insights_generate", body)
     started = time.perf_counter()
     retries = 0
+    busy_sends = 0
+    busy_wait_s: float | None = None
     res: httpx.Response | None = None
     try:
         with model_slot(voting=cloop_b_enabled()):
@@ -1063,6 +1160,24 @@ def _insights_generate_post(
                     post_kwargs["timeout"] = left
                 res = http.post(f"{root}{INSIGHTS_PATH}", **post_kwargs)
                 status_now = int(getattr(res, "status_code", 0) or 0)
+                busy, busy_wait_s = busy_wait(res)
+                if busy:
+                    # DMS-OV-WAIT-01: wait only when Retry-After fits the ask
+                    # deadline, at most twice. No deadline, no retry.
+                    from dms_core.ov_chat import retry_pause
+
+                    busy_sends += 1
+                    end = _busy_deadline()
+                    pause = (
+                        retry_pause(busy_wait_s, end, busy_sends)
+                        if end is not None
+                        else None
+                    )
+                    if pause is None:
+                        break
+                    time.sleep(pause)
+                    continue
+                busy_sends = 0
                 if (
                     status_now == 429
                     and deadline_adaptive_enabled()
@@ -1083,6 +1198,8 @@ def _insights_generate_post(
         note_generate_leg((time.perf_counter() - started) * 1000.0)
     if res is None:
         return None
+    if busy_sends:
+        return _stamp_rate_limits(busy_payload(busy_wait_s, attempts=busy_sends), retries)
     try:
         payload = res.json()
     except ValueError:
@@ -1116,6 +1233,8 @@ def insights_fail_reason(payload: dict[str, Any] | None) -> str | None:
     raw = str(payload.get("insights_fail") or "").strip()
     if raw in INSIGHTS_FAIL_REASONS or raw.startswith(_BUDGET_PREFIXES):
         return raw
+    if raw.startswith(_BUSY_PREFIX):
+        return raw
     if raw.startswith("pin_unavailable:") or raw.startswith("pin_caller_error:"):
         return raw
     return None
@@ -1126,7 +1245,11 @@ def insights_fail_payload(
 ) -> dict[str, Any]:
     """Insights answered without a usable plan. Never a bind_plan miss."""
     out = insights_miss_payload(payload or {})
-    named = reason in INSIGHTS_FAIL_REASONS or reason.startswith(_BUDGET_PREFIXES)
+    named = (
+        reason in INSIGHTS_FAIL_REASONS
+        or reason.startswith(_BUDGET_PREFIXES)
+        or reason.startswith(_BUSY_PREFIX)
+    )
     out["insights_fail"] = reason if named else INSIGHTS_FAIL_EMPTY
     out[INSIGHTS_REACHED] = True
     return out
@@ -1586,7 +1709,8 @@ def _run_insights_legs(
         return got
 
     insights_payload = _generate(insights_body, "generate")
-    if isinstance(insights_payload, dict) and insights_payload.get("pin_stop"):
+    if generate_stopped(insights_payload):
+        assert isinstance(insights_payload, dict)
         out = dict(insights_payload)
         out["generate_legs"] = {"count": len(legs), "legs": legs}
         return out
@@ -1744,7 +1868,7 @@ def compute_query(
                     if not dms_query:
                         return insights_fail_payload(INSIGHTS_FAIL_TIMEOUT, insights_payload)
                     return None
-                if isinstance(insights_payload, dict) and insights_payload.get("pin_stop"):
+                if generate_stopped(insights_payload):
                     return insights_payload
                 if (
                     not dms_query
