@@ -16,9 +16,11 @@ code does not grow a way to skip that reseed.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import resource
+import subprocess
 import sys
 import tempfile
 import time
@@ -43,7 +45,20 @@ SAMPLES = 20
 
 
 def _rss_bytes() -> int:
-    """Peak resident set for this process (bytes)."""
+    """Peak resident set of this process alone (bytes).
+
+    Linux: ``VmHWM`` from ``/proc/self/status``. ``ru_maxrss`` is not used there:
+    a child started by a large parent (a pytest shard) reports the parent's
+    high-water mark in ``ru_maxrss``. ``VmHWM`` counts only this process.
+    Elsewhere: ``ru_maxrss`` (KiB on Linux, bytes on macOS).
+    """
+    try:
+        with open("/proc/self/status", encoding="ascii") as status:
+            for line in status:
+                if line.startswith("VmHWM:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
     ru = resource.getrusage(resource.RUSAGE_SELF)
     rss = int(ru.ru_maxrss)
     if sys.platform == "darwin":
@@ -212,16 +227,44 @@ def run(n: int, *, samples: int = SAMPLES, collect: bool = False) -> int | dict:
     return 0
 
 
+def run_isolated(n: int, *, timeout_s: float = 3600.0) -> dict:
+    """Run ``run`` in a fresh interpreter and return its report.
+
+    The peak RSS in the report is then the smoke's own. Run in-process, it
+    would be the caller's lifetime peak (a pytest shard, for one), so the gate
+    would score whatever ran before it.
+    """
+    with tempfile.TemporaryDirectory(prefix="dms-scale-report-") as folder:
+        out = Path(folder) / "report.json"
+        cmd = [sys.executable, str(Path(__file__).resolve()), "--rows", str(n)]
+        cmd += ["--json-out", str(out)]
+        proc = subprocess.run(  # noqa: S603 - fixed argv, this interpreter
+            cmd, capture_output=True, text=True, timeout=timeout_s, check=False
+        )
+        sys.stdout.write(proc.stdout)
+        if proc.returncode != 0:
+            tail = (proc.stderr or "").strip().splitlines()[-1:] or ["no stderr"]
+            raise RuntimeError(f"scale_smoke child exited {proc.returncode}: {tail[0]}")
+        report = json.loads(out.read_text(encoding="utf-8"))
+    report["levels"] = {int(k): v for k, v in report["levels"].items()}
+    return report
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rows", type=int, default=1_000_000)
     parser.add_argument("--self-check", action="store_true")
+    parser.add_argument("--json-out", type=Path, default=None, help="write the report as JSON")
     args = parser.parse_args(argv)
     if args.rows < 4 or args.rows % 4 != 0:
         raise SystemExit("--rows must be a positive multiple of 4")
     n = 200 if args.self_check else args.rows
     samples = SAMPLES
     try:
+        if args.json_out is not None:
+            report = run(n, samples=samples, collect=True)
+            args.json_out.write_text(json.dumps(report), encoding="utf-8")
+            return 0
         return run(n, samples=samples)
     except Exception as exc:  # noqa: BLE001 - the harness reports the cause
         print(f"scale_smoke failed: {exc}", file=sys.stderr)
