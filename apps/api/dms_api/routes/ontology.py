@@ -299,45 +299,43 @@ class NonPersonalTagBody(BaseModel):
     space_id: str = Field(min_length=1, max_length=200)
     table: str = Field(min_length=1, max_length=200)
     column: str = Field(min_length=1, max_length=200)
+    #: 124c TAG-PREVIEW: the digest the preview returned. Required: no path around it.
+    digest: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     #: The steward's evidence. Defaults: the steward, and the column itself.
     source: str | None = Field(default=None, max_length=200)
     field: str | None = Field(default=None, max_length=200)
 
 
-@router.post("/data/tags/non-personal")
-def tag_non_personal(
-    body: NonPersonalTagBody,
-    settings: SettingsDep,
-    cortex: CortexDep,
-    svc: AskServiceDep,
-) -> dict[str, Any]:
-    """ONTO-CONFIRM-UX-01: a steward marks one column as not personal.
+def _checked_tag(
+    *,
+    settings: Any,
+    cortex: Any,
+    svc: Any,
+    space_id: str,
+    table: str,
+    column: str,
+    action: str,
+    mutation: bool,
+) -> Any:
+    """Flag, steward, gate, then the tag-time PII check on every listing lake.
 
-    The tag lets the F-TBD-124 refusal list that column's stored values. Amendment
-    2026-12-03g: first the column's sample (the 40 values the listing reads) goes
-    through ``column_classed_personal``. True refuses the tag with 409, naming the
-    column and the kind found, never a value, and nothing is stored. An unreadable
-    column is refused too. ``DMS_ONTO_REVIEW_UI`` off is 404.
+    A refusal is 409 naming the column and the kind, never a value. Returns the
+    clear check, which holds the samples (``TagCheck.samples``). Gate metadata names
+    the column only: no sampled value is put on it, logged or written to the ledger.
     """
     if os.environ.get("DMS_ONTO_REVIEW_UI", "").strip() != "1":
         raise HTTPException(status_code=404, detail="onto_review_off")
     _require_steward(settings)
-    space = body.space_id.strip()
-    table = body.table.strip()
-    column = body.column.strip()
+    space, table, column = space_id.strip(), table.strip(), column.strip()
     if not (space and table and column):
         raise HTTPException(status_code=400, detail="space_table_column_required")
     decision = compliance_gate(
-        action="ontology.tag_non_personal",
+        action=action,
         actor=settings.dms_actor_user_id,
-        metadata={
-            "task_id": "ontology.tag_non_personal",
-            "space_id": space,
-            "column": f"{table}.{column}",
-        },
+        metadata={"task_id": action, "space_id": space, "column": f"{table}.{column}"},
         client=cortex,
     )
-    enforce(decision)
+    enforce(decision, mutation=mutation)
     checker = getattr(svc, "non_personal_tag_check", None)
     if not callable(checker):
         raise HTTPException(status_code=503, detail="tag_check_unavailable")
@@ -359,6 +357,88 @@ def tag_non_personal(
                 "message": tag_refusal_text(table, column, check),
             },
         )
+    return check
+
+
+@router.get("/data/tags/non-personal/preview")
+def preview_non_personal_tag(
+    space_id: str,
+    table: str,
+    column: str,
+    settings: SettingsDep,
+    cortex: CortexDep,
+    svc: AskServiceDep,
+) -> dict[str, Any]:
+    """124c TAG-PREVIEW: what a ``non_personal`` tag would release, before it is written.
+
+    The same check as the tag POST runs first; a refusal carries the kind only. Clear:
+    every value each listing door would print for the column, per lake, plus the digest
+    the POST must carry. The values go to the steward's screen only.
+    """
+    check = _checked_tag(
+        settings=settings,
+        cortex=cortex,
+        svc=svc,
+        space_id=space_id,
+        table=table,
+        column=column,
+        action="ontology.tag_non_personal.preview",
+        mutation=False,
+    )
+    from dms_api.wiring import tag_sample_digest
+
+    samples = [list(s) for s in check.samples]
+    shown = sorted({v for s in samples for v in s})
+    return {
+        "column": f"{table.strip()}.{column.strip()}",
+        "values": shown,
+        "samples": samples,
+        "digest": tag_sample_digest(check),
+    }
+
+
+@router.post("/data/tags/non-personal")
+def tag_non_personal(
+    body: NonPersonalTagBody,
+    settings: SettingsDep,
+    cortex: CortexDep,
+    svc: AskServiceDep,
+) -> dict[str, Any]:
+    """ONTO-CONFIRM-UX-01: a steward marks one column as not personal.
+
+    The tag lets the F-TBD-124 refusal list that column's stored values. Amendment
+    2026-12-03g/i: first the column's sample (the 40 values each listing door reads,
+    on every lake a door lists from) goes through ``column_classed_personal``. True
+    refuses with 409, naming the column and the kind found, never a value, and nothing
+    is stored. An unreadable column is refused too. 124c: the body carries the digest
+    of the preview the steward saw; a sample that changed since is 409
+    ``tag_sample_changed`` and nothing is stored. ``DMS_ONTO_REVIEW_UI`` off is 404.
+    """
+    check = _checked_tag(
+        settings=settings,
+        cortex=cortex,
+        svc=svc,
+        space_id=body.space_id,
+        table=body.table,
+        column=body.column,
+        action="ontology.tag_non_personal",
+        mutation=True,
+    )
+    table, column = body.table.strip(), body.column.strip()
+    from dms_api.wiring import tag_sample_digest
+
+    if tag_sample_digest(check) != body.digest:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "tag_sample_changed",
+                "column": f"{table}.{column}",
+                "message": (
+                    f"The stored values of {table}.{column} changed since you looked. "
+                    "Look at them again before marking the column."
+                ),
+            },
+        )
     try:
         payload = tag_payload(
             table,
@@ -371,7 +451,7 @@ def tag_non_personal(
     row = ontology_data_store().store_tag(
         payload,
         actor=settings.dms_actor_user_id,
-        space_id=space,
+        space_id=body.space_id.strip(),
         tenant_id=bound_tenant_id(settings.dms_tenant_id),
     )
     return _public_item(row)

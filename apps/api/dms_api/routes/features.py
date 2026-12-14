@@ -35,4 +35,6 @@ def read_features() -> dict[str, bool]:
         "gov_console": gov_enabled(),
         "actions": actions_enabled(),
         "figure_drill": os.environ.get("DMS_FIGURE_DRILL", "0") == "1",
+        # ONTO-CONFIRM-UX-01 / 124c: the steward's "not personal" confirm with preview.
+        "onto_review_ui": _digit("DMS_ONTO_REVIEW_UI"),
     }
