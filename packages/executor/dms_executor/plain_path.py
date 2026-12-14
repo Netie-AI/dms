@@ -735,7 +735,6 @@ class _Loop:
         self.explanation_src = ""
         self.chart_src = ""
         self.caveats_src = ""
-        self.kept_answer = ""
         self.served_model = ""
         self.served_provider = ""
         self.tool_turns = 0
