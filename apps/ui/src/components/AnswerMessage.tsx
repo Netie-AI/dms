@@ -519,7 +519,10 @@ export function AnswerMessage({
       <Badge kind={envelope.badge} />
     </button>
     {envelope.confidence?.label ? (
-      <ConfidenceBadge label={envelope.confidence.label} />
+      <ConfidenceBadge
+        label={envelope.confidence.label}
+        measured={envelope.confidence.measured}
+      />
     ) : null}
     {(envelope.demo_fallback_used || envelope.ask_mode === "demo") && (
       <span className="border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-warn)]">

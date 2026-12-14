@@ -12,19 +12,33 @@ Preview cut-offs are not a complete answer.
 
 Not a word rule. The model still writes the SQL. This module only labels
 and, when the bar is on, withholds an unchecked number.
+
+The score is measured, never a constant. ``scripts/score_calib.py`` grades
+a calibration run (``DMS_EVAL_MODE=1``) and writes per-label counts, for
+example verified 38/40. ``DMS_CALIBRATION_FILE`` points at that file. The
+score of a label is its measured selective accuracy. The file holds counts
+only: no question, id, SQL, or row, so the answer path never reads a
+held-out question. No file (or an unreadable one) means the score is None
+and the reason ``uncalibrated``; with the bar on, an uncalibrated number is
+withheld. Swap scenario: an FDE measures a tenant's own pack and swaps the
+file. No code change.
 """
 
 from __future__ import annotations
 
+import json
 import os
+import threading
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 FLAG = "DMS_ANSWER_BAR"
+CALIBRATION_FLAG = "DMS_CALIBRATION_FILE"
+CALIBRATION_KIND = "dms.calibration"
 LABELS = ("verified", "checked", "unsure")
-SCORE_VERIFIED = 1.0
-SCORE_CHECKED = 0.85
-SCORE_UNSURE = 0.0
+# Labels the bar may serve. ``unsure`` never clears the bar.
+SERVABLE = frozenset({"verified", "checked"})
 # Same whisker as scripts/score_answers.py. A cent, or a relative whisker.
 ABS_TOL = 0.011
 REL_TOL = 1e-6
@@ -62,6 +76,101 @@ def answer_bar(env: Mapping[str, str] | None = None) -> float | None:
     if value < 0 or value > 1:
         return None
     return value
+
+
+_CAL_LOCK = threading.Lock()
+_CAL_CACHE: dict[str, tuple[float, dict[str, tuple[int, int]] | None]] = {}
+
+
+def parse_calibration(doc: Any) -> dict[str, tuple[int, int]] | None:
+    """``{label: (correct, answered)}`` from a calibration document, or None.
+
+    Only the per-label counts are read. A document that is not
+    ``dms.calibration``, or any label whose counts are not whole numbers with
+    ``0 <= correct <= answered``, makes the whole file invalid. Labels with
+    ``answered == 0`` are left out: nothing was measured.
+    """
+    if not isinstance(doc, dict) or doc.get("kind") != CALIBRATION_KIND:
+        return None
+    labels = doc.get("labels")
+    if not isinstance(labels, dict):
+        return None
+    out: dict[str, tuple[int, int]] = {}
+    for label in LABELS:
+        item = labels.get(label)
+        if item is None:
+            continue
+        if not isinstance(item, dict):
+            return None
+        correct = item.get("correct")
+        answered = item.get("answered")
+        if (
+            isinstance(correct, bool)
+            or isinstance(answered, bool)
+            or not isinstance(correct, int)
+            or not isinstance(answered, int)
+            or correct < 0
+            or answered < 0
+            or correct > answered
+        ):
+            return None
+        if answered > 0:
+            out[label] = (correct, answered)
+    return out or None
+
+
+def load_calibration(
+    env: Mapping[str, str] | None = None,
+) -> dict[str, tuple[int, int]] | None:
+    """Measured counts from ``DMS_CALIBRATION_FILE``. None when unset or bad.
+
+    Cached by path and mtime so a swapped file is picked up without restart.
+    """
+    source = os.environ if env is None else env
+    raw = str(source.get(CALIBRATION_FLAG) or "").strip()
+    if not raw:
+        return None
+    path = Path(raw)
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    key = str(path)
+    with _CAL_LOCK:
+        hit = _CAL_CACHE.get(key)
+        if hit is not None and hit[0] == mtime:
+            return hit[1]
+    try:
+        parsed = parse_calibration(json.loads(path.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        parsed = None
+    with _CAL_LOCK:
+        _CAL_CACHE[key] = (mtime, parsed)
+    return parsed
+
+
+def reset_calibration_cache() -> None:
+    with _CAL_LOCK:
+        _CAL_CACHE.clear()
+
+
+def _scored(label: str, reasons: list[str]) -> dict[str, Any]:
+    """Label plus its measured score. Never a hard-coded number."""
+    counts = (load_calibration() or {}).get(label)
+    if counts is None:
+        return {
+            "label": label,
+            "score": None,
+            "measured": None,
+            "reasons": reasons + ["uncalibrated"],
+        }
+    correct, answered = counts
+    return {
+        "label": label,
+        "score": correct / answered,
+        "measured": f"{correct}/{answered}",
+        "reasons": reasons,
+    }
 
 
 def numbers_close(left: float, right: float) -> bool:
@@ -216,29 +325,29 @@ def classify(env: Mapping[str, Any]) -> dict[str, Any]:
     reasons: list[str] = []
     if _hard_refuse(env):
         reasons.append("hard_refuse")
-        return {"label": "unsure", "score": SCORE_UNSURE, "reasons": reasons}
+        return _scored("unsure", reasons)
     if _cut_off(env):
         reasons.append("cut_off_source")
-        return {"label": "unsure", "score": SCORE_UNSURE, "reasons": reasons}
+        return _scored("unsure", reasons)
     route = str(env.get("route") or "")
     if env.get("learned_memory_rerun") is True or route == "verified_query":
         reasons.append("verified_query_rerun")
-        return {"label": "verified", "score": SCORE_VERIFIED, "reasons": reasons}
+        return _scored("verified", reasons)
     if str(env.get("badge") or "") == "L0_CERTIFIED" and not env.get("abstained"):
         reasons.append("verified_query_rerun")
-        return {"label": "verified", "score": SCORE_VERIFIED, "reasons": reasons}
+        return _scored("verified", reasons)
     if _source_total_match(env):
         reasons.append("source_total")
-        return {"label": "verified", "score": SCORE_VERIFIED, "reasons": reasons}
+        return _scored("verified", reasons)
     if _ai_sql_ran(env) and _vote_agreed(env) and _checker_passed(env):
         reasons.append("self_consistency")
         reasons.append("checker")
-        return {"label": "checked", "score": SCORE_CHECKED, "reasons": reasons}
+        return _scored("checked", reasons)
     if env.get("abstained"):
         reasons.append("abstained")
     else:
         reasons.append("unchecked")
-    return {"label": "unsure", "score": SCORE_UNSURE, "reasons": reasons}
+    return _scored("unsure", reasons)
 
 
 def stamp_confidence(env: dict[str, Any]) -> dict[str, Any]:
@@ -322,11 +431,9 @@ def apply_answer_bar(env: dict[str, Any], *, bar: float | None = None) -> dict[s
         return env
     conf = env.get("confidence") or {}
     score = conf.get("score")
-    if isinstance(score, bool) or not isinstance(score, (int, float)):
-        numeric = SCORE_UNSURE
-    else:
-        numeric = float(score)
-    if numeric + 1e-12 >= threshold and conf.get("label") in {"verified", "checked"}:
+    # No measured score (uncalibrated) never clears the bar.
+    measured = not isinstance(score, bool) and isinstance(score, (int, float))
+    if measured and float(score) + 1e-12 >= threshold and conf.get("label") in SERVABLE:
         return env
     if env.get("abstained") and isinstance(env.get("clarify"), dict):
         return env

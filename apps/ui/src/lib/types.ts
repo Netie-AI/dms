@@ -14,7 +14,10 @@ export type ConfidenceLabel = "verified" | "checked" | "unsure";
 
 export type AnswerConfidence = {
   label: ConfidenceLabel;
-  score: number;
+  /** Measured selective accuracy of this label. null when not yet measured. */
+  score: number | null;
+  /** Exact measured count, e.g. "38/40". null when not yet measured. */
+  measured?: string | null;
   reasons: string[];
 };
 

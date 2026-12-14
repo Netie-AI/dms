@@ -25,9 +25,19 @@ const CONFIDENCE_COPY: Record<ConfidenceLabel, { label: string; tone: BadgeTone 
   unsure: { label: "unsure", tone: "mute" },
 };
 
-/** Small Studio / Chat chip for the calibration label. No em dash. */
-export function ConfidenceBadge({ label }: { label: ConfidenceLabel }) {
+/**
+ * Small Studio / Chat chip for the calibration label. No em dash.
+ * The hover shows the measured count behind the label, never a set number.
+ */
+export function ConfidenceBadge({
+  label,
+  measured,
+}: {
+  label: ConfidenceLabel;
+  measured?: string | null;
+}) {
   const { label: text, tone } = CONFIDENCE_COPY[label];
+  const title = measured ? `${text}: measured ${measured} correct` : `${text}: not measured yet`;
   const color =
     tone === "ok"
       ? "text-[var(--color-badge-ok)] bg-[var(--color-accent-soft)]"
@@ -38,6 +48,8 @@ export function ConfidenceBadge({ label }: { label: ConfidenceLabel }) {
     <span
       data-testid="confidence-badge"
       data-confidence={label}
+      data-measured={measured ?? ""}
+      title={title}
       className={`inline-flex items-center gap-1.5 px-2 py-0.5 text-xs font-medium tracking-wide ${color}`}
     >
       <span aria-hidden className="h-1.5 w-1.5 rounded-sm bg-current" />

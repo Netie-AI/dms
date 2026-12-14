@@ -6,6 +6,7 @@ accuracy (share of those answered that are correct). Counts are exact,
 never rounded up: 38/40, not 95%.
 
   python scripts/score_calib.py --self-check
+  python scripts/score_calib.py --cases graded.json --write-calibration cal.json
   python scripts/score_calib.py --bird <mini_dev_sqlite.json> --live
   python scripts/score_calib.py --spider <spider2-lite-dir> --live
 
@@ -13,11 +14,17 @@ never rounded up: 38/40, not 95%.
 fixture. It does not call a model and does not spend an API key.
 ``--live`` POSTs ``/v1/chat/ask`` with ``DMS_EVAL_MODE=1``. Cut-off or
 truncated rows are a failure. Not PASS.
+
+Scores are measured, not set. ``measure`` counts, per label, how many
+graded answers were correct. ``--write-calibration`` stores those counts as
+the ``DMS_CALIBRATION_FILE`` the ask path reads. The file holds the label
+counts and the dataset name only: no question, id, SQL, or row.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from pathlib import Path
@@ -30,11 +37,12 @@ for _path in (SCRIPTS, ROOT / "packages" / "executor"):
         sys.path.insert(0, str(_path))
 
 from dms_executor.confidence import (  # noqa: E402
-    SCORE_CHECKED,
-    SCORE_UNSURE,
-    SCORE_VERIFIED,
+    CALIBRATION_KIND,
+    LABELS,
+    SERVABLE,
     answer_bar,
     classify,
+    parse_calibration,
 )
 from eval_isolation import scoped_arm  # noqa: E402
 
@@ -58,21 +66,65 @@ def _ratio(num: int, den: int) -> float | None:
     return num / den
 
 
+def _graded_correct(row: dict[str, Any]) -> bool:
+    return row.get("correct") is True and row.get("cut_off") is not True
+
+
+def measure(cases: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Per label: answers graded, and how many were correct. Cut-off is wrong.
+
+    Grade with the bar off so every label is observed.
+    """
+    out = {label: {"correct": 0, "answered": 0} for label in LABELS}
+    for row in cases:
+        label = row.get("label")
+        if label not in out:
+            continue
+        out[label]["answered"] += 1
+        if _graded_correct(row):
+            out[label]["correct"] += 1
+    return out
+
+
+def calibration_doc(dataset: str, cases: list[dict[str, Any]]) -> dict[str, Any]:
+    """The ``DMS_CALIBRATION_FILE`` body. Counts only, never a question or id."""
+    return {
+        "kind": CALIBRATION_KIND,
+        "ticket": TICKET,
+        "dataset": dataset,
+        "n": len(cases),
+        "labels": measure(cases),
+    }
+
+
+def apply_measured(
+    cases: list[dict[str, Any]], calibration: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Each case scored by its label's measured accuracy. None if unmeasured."""
+    counts = parse_calibration(calibration) or {}
+    scored: list[dict[str, Any]] = []
+    for row in cases:
+        hit = counts.get(str(row.get("label")))
+        score = None if hit is None else hit[0] / hit[1]
+        scored.append({**row, "score": score})
+    return scored
+
+
+def _served_at(row: dict[str, Any], threshold: float) -> bool:
+    """Same rule as ``confidence.apply_answer_bar``."""
+    score = row.get("score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return False
+    return row.get("label") in SERVABLE and float(score) + 1e-12 >= threshold
+
+
 def curve(cases: list[dict[str, Any]], *, n: int | None = None) -> dict[str, Any]:
     """Coverage and selective accuracy at each threshold. Exact counts."""
     total = n if n is not None else len(cases)
     points: list[dict[str, Any]] = []
     for threshold in THRESHOLDS:
-        answered = [
-            row
-            for row in cases
-            if float(row.get("score") or 0) + 1e-12 >= threshold
-        ]
-        correct = [
-            row
-            for row in answered
-            if row.get("correct") is True and row.get("cut_off") is not True
-        ]
+        answered = [row for row in cases if _served_at(row, threshold)]
+        correct = [row for row in answered if _graded_correct(row)]
         cutoff_fail = sum(1 for row in answered if row.get("cut_off") is True)
         points.append(
             {
@@ -129,7 +181,6 @@ def _synthetic_bird() -> list[dict[str, Any]]:
             {
                 "id": f"bird-v-{i}",
                 "label": "verified",
-                "score": SCORE_VERIFIED,
                 "correct": i != 0 and i != 1,
                 "served": True,
                 "cut_off": False,
@@ -140,7 +191,6 @@ def _synthetic_bird() -> list[dict[str, Any]]:
             {
                 "id": f"bird-c-{i}",
                 "label": "checked",
-                "score": SCORE_CHECKED,
                 "correct": i < 24,
                 "served": True,
                 "cut_off": False,
@@ -151,7 +201,6 @@ def _synthetic_bird() -> list[dict[str, Any]]:
             {
                 "id": f"bird-u-{i}",
                 "label": "unsure",
-                "score": SCORE_UNSURE,
                 "correct": i < 10,
                 "served": False,
                 "cut_off": False,
@@ -169,7 +218,6 @@ def _synthetic_spider() -> list[dict[str, Any]]:
             {
                 "id": f"sp-v-{i}",
                 "label": "verified",
-                "score": SCORE_VERIFIED,
                 "correct": i != 0,
                 "served": True,
                 "cut_off": False,
@@ -180,7 +228,6 @@ def _synthetic_spider() -> list[dict[str, Any]]:
             {
                 "id": f"sp-c-{i}",
                 "label": "checked",
-                "score": SCORE_CHECKED,
                 "correct": i < 5,
                 "served": True,
                 "cut_off": False,
@@ -191,7 +238,6 @@ def _synthetic_spider() -> list[dict[str, Any]]:
             {
                 "id": f"sp-u-{i}",
                 "label": "unsure",
-                "score": SCORE_UNSURE,
                 "correct": False,
                 "served": False,
                 "cut_off": False,
@@ -200,7 +246,19 @@ def _synthetic_spider() -> list[dict[str, Any]]:
     return cases
 
 
-def report_for(name: str, cases: list[dict[str, Any]]) -> dict[str, Any]:
+def report_for(
+    name: str,
+    cases: list[dict[str, Any]],
+    *,
+    calibration: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Curve for ``cases`` scored by ``calibration``.
+
+    The default fits on ``cases`` themselves. That is in-sample and the
+    report says so.
+    """
+    cal = calibration if calibration is not None else calibration_doc(name, cases)
+    cases = apply_measured(cases, cal)
     shaped = curve(cases)
     rec = recommend(shaped["points"])
     labels = {
@@ -214,12 +272,25 @@ def report_for(name: str, cases: list[dict[str, Any]]) -> dict[str, Any]:
         "dataset": name,
         "n": shaped["n"],
         "labels": labels,
+        "calibration": cal,
+        "in_sample": cal.get("dataset") == name,
         "eval_mode": os.environ.get("DMS_EVAL_MODE", ""),
         "answer_bar": answer_bar(),
         "curve": shaped["points"],
         "recommend": rec,
         "pass": False,
     }
+
+
+def _calibration_line(report: dict[str, Any]) -> str:
+    cal = report["calibration"]
+    counts = cal.get("labels") or {}
+    parts = []
+    for label in LABELS:
+        item = counts.get(label) or {}
+        parts.append(f"{label}={item.get('correct', 0)}/{item.get('answered', 0)}")
+    where = " (in-sample)" if report.get("in_sample") else ""
+    return f"measured on {cal.get('dataset')}{where}: " + " ".join(parts)
 
 
 def format_report(report: dict[str, Any]) -> str:
@@ -231,6 +302,7 @@ def format_report(report: dict[str, Any]) -> str:
             f"checked={report['labels']['checked']} "
             f"unsure={report['labels']['unsure']}"
         ),
+        _calibration_line(report),
     ]
     for point in report["curve"]:
         acc = point["selective_accuracy"]
@@ -281,18 +353,50 @@ def self_check() -> int:
 
 
 def _self_check_body() -> int:
-    bird = report_for("bird_98_synthetic", _synthetic_bird())
-    spider = report_for("spider2_synthetic", _synthetic_spider())
+    bird_cases = _synthetic_bird()
+    bird_cal = calibration_doc("bird_98_synthetic", bird_cases)
+    bird = report_for("bird_98_synthetic", bird_cases, calibration=bird_cal)
+    # Spider is scored by the BIRD measurement: out of sample.
+    spider = report_for("spider2_synthetic", _synthetic_spider(), calibration=bird_cal)
     rec = bird["recommend"]
     assert bird["n"] == BIRD_N
+    assert bird_cal["labels"] == {
+        "verified": {"correct": 38, "answered": 40},
+        "checked": {"correct": 24, "answered": 30},
+        "unsure": {"correct": 10, "answered": 28},
+    }
     assert rec["meets_floor"] is True
     assert rec["selective_accuracy"] == "38/40"
     assert rec["coverage"] == "40/98"
-    assert rec["threshold"] == 0.9
+    # Lowest grid threshold above checked (24/30) that still keeps verified (38/40).
+    assert rec["threshold"] == 0.85
+    assert spider["in_sample"] is False
     assert os.environ.get("DMS_EVAL_MODE") == "1"
     print(format_report(bird))
     print(format_report(spider))
     print("score_calib self-check ok")
+    return EXIT_PASS
+
+
+def fit_cases(path: Path, write_to: Path | None) -> int:
+    """Measure graded cases, print the curve, optionally write the calibration."""
+    if not path.is_file():
+        return _config(f"graded cases not found: {path}. No score.")
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        return _config(f"graded cases are not JSON: {exc}. No score.")
+    if not isinstance(raw, list) or not all(isinstance(row, dict) for row in raw):
+        return _config("graded cases must be a JSON list of objects. No score.")
+    cases = [row for row in raw if row.get("label") in LABELS]
+    if not cases:
+        return _config("no graded case carries a verified/checked/unsure label. No score.")
+    with scoped_arm():
+        cal = calibration_doc(path.stem, cases)
+        print(format_report(report_for(path.stem, cases, calibration=cal)))
+    if write_to is not None:
+        write_to.write_text(json.dumps(cal, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"calibration written: {write_to}")
     return EXIT_PASS
 
 
@@ -309,7 +413,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--spider", type=Path, default=None)
     parser.add_argument("--live", action="store_true")
     parser.add_argument("--out", type=Path, default=None)
+    parser.add_argument(
+        "--cases",
+        type=Path,
+        default=None,
+        help="graded cases JSON (list of {label, correct, cut_off}) from a bar-off run",
+    )
+    parser.add_argument(
+        "--write-calibration",
+        type=Path,
+        default=None,
+        help="write measured per-label counts for DMS_CALIBRATION_FILE",
+    )
     args = parser.parse_args(argv)
+    if args.cases is not None:
+        return fit_cases(args.cases, args.write_calibration)
     if args.self_check or (not args.live and args.bird is None and args.spider is None):
         return self_check()
     if args.live:

@@ -29,11 +29,31 @@ function envelope(): AnswerEnvelope {
 describe("SellAnswerCard", () => {
   it("shows the confidence chip when the envelope carries one", () => {
     const env = envelope();
-    env.confidence = { label: "checked", score: 0.85, reasons: ["self_consistency"] };
+    env.confidence = {
+      label: "checked",
+      score: 24 / 30,
+      measured: "24/30",
+      reasons: ["self_consistency"],
+    };
     const markup = renderToStaticMarkup(createElement(SellAnswerCard, { envelope: env }));
     expect(markup).toContain("data-testid=\"confidence-badge\"");
     expect(markup).toContain("data-confidence=\"checked\"");
-    expect(markup).toContain("checked");
+    expect(markup).toContain("data-measured=\"24/30\"");
+    expect(markup).toContain("checked: measured 24/30 correct");
+    expect(markup).not.toContain("—");
+  });
+
+  it("says the label is not measured when no calibration was run", () => {
+    const env = envelope();
+    env.confidence = {
+      label: "verified",
+      score: null,
+      measured: null,
+      reasons: ["verified_query_rerun", "uncalibrated"],
+    };
+    const markup = renderToStaticMarkup(createElement(SellAnswerCard, { envelope: env }));
+    expect(markup).toContain("data-confidence=\"verified\"");
+    expect(markup).toContain("verified: not measured yet");
     expect(markup).not.toContain("—");
   });
 

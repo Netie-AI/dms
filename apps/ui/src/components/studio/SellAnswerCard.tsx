@@ -49,7 +49,10 @@ export function SellAnswerCard({ envelope, busy, error, onPick }: Props) {
     <div data-testid="sell-answer" className="answer-landed mt-3">
       {envelope.confidence?.label ? (
         <div className="mb-2">
-          <ConfidenceBadge label={envelope.confidence.label} />
+          <ConfidenceBadge
+            label={envelope.confidence.label}
+            measured={envelope.confidence.measured}
+          />
         </div>
       ) : null}
       <p data-testid="sell-answer-text" className="whitespace-pre-wrap text-sm text-[var(--color-ink)]">

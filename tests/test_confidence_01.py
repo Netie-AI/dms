@@ -2,18 +2,50 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterator
+from pathlib import Path
+
+import dms_executor.confidence as confidence_mod
 import pytest
 from dms_executor.confidence import (
-    SCORE_CHECKED,
-    SCORE_UNSURE,
-    SCORE_VERIFIED,
     apply_answer_bar,
     classify,
+    load_calibration,
     numbers_close,
+    parse_calibration,
+    reset_calibration_cache,
     rows_close,
     stamp_confidence,
 )
 from dms_executor.envelope import assert_envelope_valid, build_answer_envelope
+
+# Measured counts, as scripts/score_calib.py writes them. Not a product value.
+MEASURED = {
+    "kind": "dms.calibration",
+    "ticket": "DMS-CALIB-01",
+    "dataset": "unit_fixture",
+    "n": 98,
+    "labels": {
+        "verified": {"correct": 38, "answered": 40},
+        "checked": {"correct": 24, "answered": 30},
+        "unsure": {"correct": 10, "answered": 28},
+    },
+}
+
+
+def _write_cal(path: Path, doc: dict) -> Path:
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    return path
+
+
+@pytest.fixture(autouse=True)
+def _calibrated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    reset_calibration_cache()
+    cal = _write_cal(tmp_path / "calibration.json", MEASURED)
+    monkeypatch.setenv("DMS_CALIBRATION_FILE", str(cal))
+    yield cal
+    reset_calibration_cache()
 
 
 def _served(**over: object) -> dict:
@@ -43,7 +75,8 @@ def test_envelope_always_has_confidence() -> None:
     )
     assert_envelope_valid(env)
     assert env["confidence"]["label"] == "unsure"
-    assert env["confidence"]["score"] == SCORE_UNSURE
+    assert env["confidence"]["score"] == 10 / 28
+    assert env["confidence"]["measured"] == "10/28"
 
 
 def test_verified_query_rerun() -> None:
@@ -51,7 +84,8 @@ def test_verified_query_rerun() -> None:
     stamp_confidence(env)
     assert env["confidence"] == {
         "label": "verified",
-        "score": SCORE_VERIFIED,
+        "score": 38 / 40,
+        "measured": "38/40",
         "reasons": ["verified_query_rerun"],
     }
 
@@ -75,7 +109,8 @@ def test_checked_needs_vote_and_checker() -> None:
     env = _served(self_consistency={"agreed": True, "n": 2, "ran": 2})
     out = classify(env)
     assert out["label"] == "checked"
-    assert out["score"] == SCORE_CHECKED
+    assert out["score"] == 24 / 30
+    assert out["measured"] == "24/30"
     assert "self_consistency" in out["reasons"]
     assert "checker" in out["reasons"]
 
@@ -149,3 +184,121 @@ def test_hard_refuse_stays_refuse(monkeypatch: pytest.MonkeyPatch) -> None:
     assert env["confidence"]["label"] == "unsure"
     assert "hard_refuse" in env["confidence"]["reasons"]
     assert env.get("clarify") is None or env.get("abstain_reason") == "ungranted"
+
+
+# --- The score is measured, never a hard-coded constant. ---
+
+
+def test_no_hard_coded_score_constants() -> None:
+    names = [name for name in dir(confidence_mod) if name.startswith("SCORE_")]
+    assert names == []
+
+
+def test_score_follows_the_measured_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _served(self_consistency={"agreed": True, "n": 2, "ran": 2})
+    assert classify(env)["score"] == 24 / 30
+    other = json.loads(json.dumps(MEASURED))
+    other["labels"]["checked"] = {"correct": 49, "answered": 50}
+    swapped = _write_cal(tmp_path / "swapped.json", other)
+    monkeypatch.setenv("DMS_CALIBRATION_FILE", str(swapped))
+    out = classify(env)
+    assert out["label"] == "checked"
+    assert out["score"] == 49 / 50
+    assert out["measured"] == "49/50"
+
+
+def test_uncalibrated_has_no_score(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DMS_CALIBRATION_FILE", raising=False)
+    env = _served(route="verified_query", badge="L0_CERTIFIED")
+    out = classify(env)
+    assert out["label"] == "verified"
+    assert out["score"] is None
+    assert out["measured"] is None
+    assert "uncalibrated" in out["reasons"]
+
+
+def test_bar_withholds_uncalibrated_number(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No measurement means the bar cannot be met: ask back, ship no number."""
+    monkeypatch.delenv("DMS_CALIBRATION_FILE", raising=False)
+    monkeypatch.setenv("DMS_ANSWER_BAR", "0.5")
+    env = _served(route="verified_query", badge="L0_CERTIFIED")
+    apply_answer_bar(env)
+    assert env["abstained"] is True
+    assert env["badge"] == "ABSTAIN"
+    assert env["values"] == []
+    assert env["rows"] == []
+    assert "10" not in env["text"]
+    assert "I am not sure enough to give a number" in env["text"]
+    assert_envelope_valid(env)
+
+
+def test_bar_off_uncalibrated_serves_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("DMS_CALIBRATION_FILE", raising=False)
+    monkeypatch.delenv("DMS_ANSWER_BAR", raising=False)
+    env = _served()
+    apply_answer_bar(env)
+    assert env["abstained"] is False
+    assert env["text"] == "The total is 10."
+    assert env["rows"] == [{"n": 10}]
+    assert [v["value"] for v in env["values"]] == [10]
+    assert_envelope_valid(env)
+
+
+def test_bar_withholds_checked_below_measured(monkeypatch: pytest.MonkeyPatch) -> None:
+    """checked measured 24/30 = 0.8 is under a 0.85 bar; verified 38/40 is over."""
+    monkeypatch.setenv("DMS_ANSWER_BAR", "0.85")
+    checked = _served(self_consistency={"agreed": True, "n": 2, "ran": 2})
+    apply_answer_bar(checked)
+    assert checked["abstained"] is True
+    assert checked["values"] == []
+    assert checked["rows"] == []
+    assert_envelope_valid(checked)
+    verified = _served(route="verified_query", badge="L0_CERTIFIED")
+    apply_answer_bar(verified)
+    assert verified["abstained"] is False
+    assert verified["text"] == "The total is 10."
+    assert verified["rows"] == [{"n": 10}]
+    assert_envelope_valid(verified)
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        {"kind": "other", "labels": MEASURED["labels"]},
+        {"kind": "dms.calibration", "labels": {"verified": {"correct": 41, "answered": 40}}},
+        {"kind": "dms.calibration", "labels": {"verified": {"correct": True, "answered": 1}}},
+        {"kind": "dms.calibration", "labels": {"verified": {"correct": 0.9, "answered": 1}}},
+        {"kind": "dms.calibration", "labels": {"verified": {"correct": 0, "answered": 0}}},
+        {"kind": "dms.calibration", "labels": []},
+    ],
+)
+def test_invalid_calibration_is_uncalibrated(doc: dict) -> None:
+    assert parse_calibration(doc) is None
+
+
+def test_unreadable_calibration_is_uncalibrated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    monkeypatch.setenv("DMS_CALIBRATION_FILE", str(bad))
+    assert load_calibration() is None
+    monkeypatch.setenv("DMS_CALIBRATION_FILE", str(tmp_path / "missing.json"))
+    assert load_calibration() is None
+
+
+def test_calibration_reads_counts_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Extra keys (a question, an id) are never surfaced to the answer path."""
+    doc = json.loads(json.dumps(MEASURED))
+    doc["questions"] = ["planted question text"]
+    doc["labels"]["verified"]["ids"] = ["planted-id"]
+    path = _write_cal(tmp_path / "extra.json", doc)
+    monkeypatch.setenv("DMS_CALIBRATION_FILE", str(path))
+    loaded = load_calibration()
+    assert loaded == {"verified": (38, 40), "checked": (24, 30), "unsure": (10, 28)}
+    env = _served(route="verified_query", badge="L0_CERTIFIED")
+    stamp_confidence(env)
+    blob = json.dumps(env)
+    assert "planted" not in blob
