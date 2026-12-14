@@ -127,7 +127,8 @@ def main(argv: list[str] | None = None) -> int:
     previous_lake = os.environ.get("DMS_SCALE_LAKE")
     os.environ["DMS_SCALE_LAKE"] = "1"
     try:
-        report = scale_smoke.run(rows, samples=scale_smoke.SAMPLES, collect=True)
+        # A fresh process, so peak RSS is the smoke's own and not the caller's.
+        report = scale_smoke.run_isolated(rows)
     except Exception as exc:  # noqa: BLE001
         print(f"scale_nightly_gate failed: {exc}", file=sys.stderr)
         return 1
