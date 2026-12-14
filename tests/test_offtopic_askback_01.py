@@ -2,9 +2,9 @@
 
 ``DMS_ASKBACK_OFFTOPIC=1`` (with ``DMS_ASKBACK_CARDS=1``): the model says whether the question
 is about this Space. When it is not, the asker gets one plain sentence and up to three
-questions the Space can answer, each a card whose pick runs through every gate. A real
-question also gets a labelled general-knowledge line (founder 2026-12-04) in the text only.
-Never a figure, a value, or a green badge.
+questions the Space can answer, each a card whose pick runs through every gate. Founder
+decision 2026-12-04: ask back, never guess, never a general-knowledge answer (even when the
+model volunteers one), never a figure, a value, or a green badge.
 
 Every test asserts the envelope from POST /v1/chat/ask (rule 10a, ``assert_envelope_valid``)
 and its rendered text (rule 10).
@@ -38,7 +38,7 @@ _LIVE_REFUSED = (
     "(gap: insights_refused), so I am not executing one."
 )
 _LEAD = "That question is not about the data in this Space, so I did not run a query."
-_LABEL = "General knowledge, not from your data, not checked:"
+_PARIS = "The capital of France is Paris."
 _FRANCE = "What is the capital of France?"
 _GIBBERISH = "asdf qwer zxcv"
 _WRONG_SPACE = "What was our total payroll cost last quarter?"
@@ -78,12 +78,12 @@ def _flags(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 def _assert_no_data_answer(env: dict[str, Any]) -> None:
-    """General knowledge lives in the text only: never a value, row, SQL, source, token, badge."""
+    """No general-knowledge answer anywhere, and never a value, row, SQL, source, token, badge."""
     assert env["badge"] == "ABSTAIN" and env["abstained"] is True
     assert env["rows"] == [] and env["values"] == [] and env["sql_used"] is None
     assert not env.get("drillthrough_token")
-    rest = {k: v for k, v in env.items() if k not in {"text", "question"}}
-    assert "Paris" not in json.dumps(rest)
+    rest = {k: v for k, v in env.items() if k != "question"}
+    assert "Paris" not in json.dumps(rest), "never a general-knowledge answer"
 
 
 def _assert_offtopic_envelope(env: dict[str, Any], question: str) -> None:
@@ -113,14 +113,14 @@ def test_general_knowledge_question_asks_back_with_runnable_suggestions(
             {"text": "Which products sold the most units?", "sql": _BY_QTY},
             {"text": "Which shipments arrived after their due date?", "sql": _LATE},
         ],
-        general_answer="The capital of France is Paris.",
+        general_answer=_PARIS,  # volunteered by the model, never shown
     )
     first = _abstain(_FRANCE, reason="insights_refused", text=_LIVE_REFUSED)
     client = _client(_db(tmp_path), monkeypatch, first=first, cortex=cortex)
     env = _ask(client, _FRANCE)
     _assert_offtopic_envelope(env, _FRANCE)
     assert env["text"] == (
-        f"{_LEAD} {_LABEL} The capital of France is Paris. "
+        f"{_LEAD} "
         "These are questions I can answer from this Space: "
         "Which products have the highest sales value? | "
         "Which products sold the most units? | "
@@ -163,7 +163,6 @@ def test_gibberish_gets_the_same_plain_ask_back(
         "Which products have the highest sales value?",
         "Which shipments arrived after their due date?",
     ]
-    assert _LABEL not in env["text"], "gibberish gets no general answer"
     assert env["text"].startswith(f"{_LEAD} These are")
 
 
@@ -179,6 +178,7 @@ def test_a_data_question_in_the_wrong_space_asks_back_and_never_guesses(
                 "text": "Which shipments were delivered late?",
                 "sql": "SELECT ref FROM shipments WHERE late_flag",
             },
+            {"text": "Which shipments arrived after their due date?", "sql": _LATE},
         ]
     )
     first = _abstain(_WRONG_SPACE, reason="insights_refused", text=_LIVE_REFUSED)
@@ -193,8 +193,18 @@ def test_a_data_question_in_the_wrong_space_asks_back_and_never_guesses(
     assert "payroll" not in env["text"].casefold().replace(_WRONG_SPACE.casefold(), "")
     for code in _INTERNAL:
         assert code not in env["text"]
-    # one suggestion ran (a run card), the other did not (dropped: only a card that ran is a run)
-    assert _labels(env)[0] == "Which products have the highest sales value?"
+    _assert_offtopic_envelope(env, _WRONG_SPACE)
+    # two suggestions ran (run cards); the one whose SELECT failed is dropped, since only
+    # a card that ran is a run card
+    assert env["text"] == (
+        f"{_LEAD} These are questions I can answer from this Space: "
+        "Which products have the highest sales value? | "
+        "Which shipments arrived after their due date?"
+    )
+    assert _labels(env)[:2] == [
+        "Which products have the highest sales value?",
+        "Which shipments arrived after their due date?",
+    ]
     ran = _pick(client, env, "r1")
     assert ran["abstained"] is False and ran["rows"] == [
         {"product": "kettle", "sales": 90.0},
@@ -260,7 +270,7 @@ def test_no_grounded_suggestion_is_still_a_plain_abstain(
 ) -> None:
     cortex = _Cortex(
         [{"text": "Paris is the capital of France", "sql": ""}],
-        general_answer="The capital of France is Paris.",
+        general_answer=_PARIS,
     )
     first = _abstain(_FRANCE, reason="insights_refused", text=_LIVE_REFUSED)
     client = _client(_db(tmp_path), monkeypatch, first=first, cortex=cortex)
@@ -269,7 +279,7 @@ def test_no_grounded_suggestion_is_still_a_plain_abstain(
 
     assert_envelope_valid(env)
     assert env["abstained"] is True and env["badge"] == "ABSTAIN"
-    assert env["text"] == f"{_LEAD} {_LABEL} The capital of France is Paris."
+    assert env["text"] == _LEAD
     assert env["rows"] == [] and env["values"] == []
     _assert_no_data_answer(env)
     assert not env.get("clarify")
@@ -311,15 +321,24 @@ def test_an_ungranted_read_is_not_called_off_topic(
     assert "about_space" not in cortex.prompts[0]
 
 
-def test_an_overlong_general_answer_is_dropped(
+def test_a_general_answer_the_model_volunteers_is_never_shown(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     cortex = _Cortex(
         [{"text": "Which products have the highest sales value?", "sql": _BY_VALUE}],
-        general_answer="Paris. " * 200,
+        general_answer=_PARIS,
     )
     first = _abstain(_FRANCE, reason="insights_refused", text=_LIVE_REFUSED)
     client = _client(_db(tmp_path), monkeypatch, first=first, cortex=cortex)
     env = _ask(client, _FRANCE)
-    assert _LABEL not in env["text"] and "Paris" not in env["text"]
+    from dms_executor.envelope import assert_envelope_valid
+
+    assert_envelope_valid(env)
+    assert env["text"] == (
+        f"{_LEAD} These are questions I can answer from this Space: "
+        "Which products have the highest sales value?"
+    )
     assert env["abstained"] is True and env["badge"] == "ABSTAIN"
+    _assert_no_data_answer(env)
+    assert "general_answer" not in cortex.prompts[0], "the prompt never asks for one"
+    assert "Never answer a question that is not about this data" in cortex.prompts[0]

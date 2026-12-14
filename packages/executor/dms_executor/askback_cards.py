@@ -53,11 +53,8 @@ _REPHRASE_CAP = 2
 _EMPTY = frozenset({"", "none", "null", "n/a", "no"})
 _READINGS_LEAD = "Which reading should I run?"
 #: Fixed copy. The model says whether the question is about this Space
-#: (``about_space``), may add a short general-knowledge answer for a real question
-#: (founder ruling 2026-12-04), and writes the questions below it. The answer sits
-#: in the text only, under a label that says it is not from the data and not checked.
-_GENERAL_LABEL = "General knowledge, not from your data, not checked:"
-_GENERAL_MAX = 500
+#: (``about_space``) and writes the questions below it. Founder decision 2026-12-04
+#: (dms#975): ask back, never guess, never a general-knowledge answer.
 _OFFTOPIC_LEAD = "That question is not about the data in this Space, so I did not run a query."
 _OFFTOPIC_READINGS = "These are questions I can answer from this Space:"
 _ACTIONS_LEAD = "Pick one of these to try next."
@@ -259,7 +256,6 @@ def _carded(
             turn=turn,
             question=question,
             items=items,
-            general=_general_answer(raw_reply),
             space_id=space_id,
             session_id=session_id,
             warehouse=warehouse,
@@ -356,31 +352,12 @@ def _about_space(reply: Any) -> bool | None:
     return verdict if isinstance(verdict, bool) else None
 
 
-def _general_answer(reply: Any) -> str:
-    """The model's short general-knowledge answer, or "" (gibberish, unsure, too long)."""
-    from dms_executor.askback_specific import _json_dict
-
-    payload: dict[str, Any] | None = reply if isinstance(reply, dict) else None
-    if payload is None and isinstance(reply, str):
-        payload = _json_dict(reply)
-    elif payload is not None and "general_answer" not in payload:
-        for key in ("text", "answer", "content"):
-            body = payload.get(key)
-            if isinstance(body, str):
-                payload = _json_dict(body) or payload
-                break
-    raw = payload.get("general_answer") if isinstance(payload, dict) else None
-    text = " ".join(raw.split()) if isinstance(raw, str) else ""
-    return text if 0 < len(text) <= _GENERAL_MAX else ""
-
-
 def _offtopic(
     env: dict[str, Any],
     *,
     turn: Any,
     question: str,
     items: list[dict[str, str]],
-    general: str,
     space_id: str | None,
     session_id: str | None,
     warehouse: Path | None,
@@ -394,8 +371,8 @@ def _offtopic(
     table; one whose SELECT ran and returned rows is a run card, any other is a
     rephrase card (a pick asks it on the normal path, through every gate). Never a
     one-table card, which would ask the off-topic question again. Nothing is answered
-    here: no rows, no values, no SQL used, no figure from the data. The optional
-    general-knowledge answer is text only, labelled, and never a badge or a value.
+    here: no rows, no values, no SQL used, no figure, and never a general-knowledge
+    answer (founder decision, dms#975). Any extra key the model adds is ignored.
     """
     from dms_executor.askback_specific import _attach_picks, _probe
     from dms_executor.envelope import assert_envelope_valid
@@ -443,10 +420,9 @@ def _offtopic(
             out["assumptions"] = [*assumptions, "askback_cards:offtopic"]
         texts = [str(a["text"]) for a in actions]
     out["askback_cards"] = "offtopic"
-    head = f"{_OFFTOPIC_LEAD} {_GENERAL_LABEL} {general}" if general else _OFFTOPIC_LEAD
     tail = f"{_OFFTOPIC_READINGS} " + " | ".join(texts)
-    candidates = [f"{head} {tail}"] if texts else []
-    candidates += [head, _OFFTOPIC_LEAD] if general else [_OFFTOPIC_LEAD]
+    candidates = [f"{_OFFTOPIC_LEAD} {tail}"] if texts else []
+    candidates.append(_OFFTOPIC_LEAD)
     for text in candidates:
         out["text"] = text
         try:
@@ -532,11 +508,9 @@ def _prompt(
             "The key about_space is true when the question asks about the data in the "
             "granted schema, and false when it is general knowledge, small talk, "
             "gibberish, or about data this schema does not hold. "
-            "When about_space is false, the key general_answer is a short answer "
-            "(at most two sentences, no figures about the user's data) from general "
-            "knowledge when the question is a real question, and an empty string when "
-            "it is gibberish or you are unsure. "
-            "Also when about_space is false, write each reading as a question the granted "
+            "Never answer a question that is not about this data, not even from "
+            "general knowledge. "
+            "When about_space is false, write each reading as a question the granted "
             "schema can answer, plain words, no table or column names, no codes, and "
             "never an answer to the question. "
             if topic
