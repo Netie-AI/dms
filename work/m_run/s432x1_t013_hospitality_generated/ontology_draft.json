@@ -1,0 +1,140 @@
+{
+ "status": "OK",
+ "entities": {
+  "T_CHNNL": {
+   "label": "booking channel",
+   "role": "dimension",
+   "rows": 79,
+   "key": [
+    "CHNNL_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "CHNNL_GRP"
+   ],
+   "names": [
+    "CHNNL_NM"
+   ]
+  },
+  "T_FL_CHRG": {
+   "label": "folio charges",
+   "role": "lines",
+   "rows": 9473,
+   "key": [
+    "RSRVT_ID",
+    "LN_N"
+   ],
+   "refs": {
+    "RSRVT_ID": [
+     "T_RSRVT",
+     "RSRVT_ID"
+    ]
+   },
+   "measures": [
+    "CHRG_AMNT"
+   ],
+   "time": [],
+   "categories": [],
+   "names": []
+  },
+  "T_GST": {
+   "label": "guest",
+   "role": "dimension",
+   "rows": 122,
+   "key": [
+    "GST_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "LYLTY_TR"
+   ],
+   "names": [
+    "GST_NM"
+   ]
+  },
+  "T_PRPRT": {
+   "label": "hotel",
+   "role": "dimension",
+   "rows": 116,
+   "key": [
+    "PRPRT_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "PRPRT_TYP"
+   ],
+   "names": [
+    "PRPRT_NM"
+   ]
+  },
+  "T_RSRVT": {
+   "label": "reservations",
+   "role": "fact",
+   "rows": 3806,
+   "key": [
+    "RSRVT_ID"
+   ],
+   "refs": {
+    "GST_ID": [
+     "T_GST",
+     "GST_ID"
+    ],
+    "PRPRT_ID": [
+     "T_PRPRT",
+     "PRPRT_ID"
+    ],
+    "CHNNL_ID": [
+     "T_CHNNL",
+     "CHNNL_ID"
+    ]
+   },
+   "measures": [
+    "RM_RVN",
+    "NGHTS"
+   ],
+   "time": [
+    "CHCK_IN"
+   ],
+   "categories": [
+    "STTS"
+   ],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "T_RSRVT",
+   "GST_ID",
+   "T_GST",
+   "GST_ID",
+   "declared"
+  ],
+  [
+   "T_RSRVT",
+   "PRPRT_ID",
+   "T_PRPRT",
+   "PRPRT_ID",
+   "declared"
+  ],
+  [
+   "T_RSRVT",
+   "CHNNL_ID",
+   "T_CHNNL",
+   "CHNNL_ID",
+   "declared"
+  ],
+  [
+   "T_FL_CHRG",
+   "RSRVT_ID",
+   "T_RSRVT",
+   "RSRVT_ID",
+   "declared"
+  ]
+ ]
+}

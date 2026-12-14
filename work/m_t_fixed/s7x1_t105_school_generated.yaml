@@ -1,0 +1,36 @@
+tenant: s7x1_t105_school_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 105
+  rows_scale: 1.0
+  domain: school
+  naming: legacy
+glossary:
+  T_CNTR: centre
+  T_CNTR.CNTR_ID: centre id
+  T_CNTR.CNTR_NM: centre name
+  T_CNTR.CTY: city
+  T_CRS: course
+  T_CRS.CRS_ID: course id
+  T_CRS.CRS_NM: course name
+  T_CRS.SBJCT: subject
+  T_STDNT: student
+  T_STDNT.STDNT_ID: student id
+  T_STDNT.STDNT_NM: student name
+  T_STDNT.LVL: level
+  T_ENRLM: enrolments
+  T_ENRLM.ENRLM_ID: enrolments id
+  T_ENRLM.STDNT_ID: student
+  T_ENRLM.CRS_ID: course
+  T_ENRLM.CNTR_ID: centre
+  T_ENRLM.ENRLL_ON: enrolment date
+  T_ENRLM.F_PD: fee paid
+  T_ENRLM.STTS: enrolment status
+  T_ASSSS: assessments
+  T_ASSSS.ASSSS_ID: assessments id
+  T_ASSSS.STDNT_ID: student
+  T_ASSSS.CRS_ID: course
+  T_ASSSS.ASSSS_ON: assessment date
+  T_ASSSS.SCR: score

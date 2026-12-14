@@ -1,0 +1,82 @@
+{
+ "status": "OK",
+ "entities": {
+  "T_CLL_ST": {
+   "label": "cell site",
+   "role": "dimension",
+   "rows": 78,
+   "key": [
+    "CLL_ST_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "ST_RGN"
+   ],
+   "names": [
+    "CLL_ST_NM"
+   ]
+  },
+  "T_SBSCR": {
+   "label": "subscriber",
+   "role": "dimension",
+   "rows": 72,
+   "key": [
+    "SBSCR_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "PLN"
+   ],
+   "names": [
+    "SBSCR_NM"
+   ]
+  },
+  "T_USG_RCRD": {
+   "label": "usage records",
+   "role": "fact",
+   "rows": 3608,
+   "key": [
+    "USG_RCRD_ID"
+   ],
+   "refs": {
+    "SBSCR_ID": [
+     "T_SBSCR",
+     "SBSCR_ID"
+    ],
+    "CLL_ST_ID": [
+     "T_CLL_ST",
+     "CLL_ST_ID"
+    ]
+   },
+   "measures": [
+    "DT_MB",
+    "VC_MN"
+   ],
+   "time": [
+    "USG_DT"
+   ],
+   "categories": [],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "T_USG_RCRD",
+   "SBSCR_ID",
+   "T_SBSCR",
+   "SBSCR_ID",
+   "declared"
+  ],
+  [
+   "T_USG_RCRD",
+   "CLL_ST_ID",
+   "T_CLL_ST",
+   "CLL_ST_ID",
+   "declared"
+  ]
+ ]
+}

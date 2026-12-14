@@ -1,0 +1,24 @@
+tenant: s432x1_t019_school_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 19
+  rows_scale: 1.0
+  domain: school
+  naming: camel
+glossary:
+  Course: course
+  Course.courseId: course id
+  Course.courseName: course name
+  Course.subject: subject
+  Student: student
+  Student.studentId: student id
+  Student.studentName: student name
+  Student.level: level
+  Assessment: assessments
+  Assessment.assessmentId: assessments id
+  Assessment.studentId: student
+  Assessment.courseId: course
+  Assessment.assessedOn: assessment date
+  Assessment.score: score

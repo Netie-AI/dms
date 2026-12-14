@@ -1,0 +1,35 @@
+tenant: s432x1_t134_hospitality_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 134
+  rows_scale: 1.0
+  domain: hospitality
+  naming: snake
+glossary:
+  channel: booking channel
+  channel.channel_id: booking channel id
+  channel.channel_name: booking channel name
+  channel.channel_group: channel group
+  guest: guest
+  guest.guest_id: guest id
+  guest.guest_name: guest name
+  guest.loyalty_tier: loyalty tier
+  property: hotel
+  property.property_id: hotel id
+  property.property_name: hotel name
+  property.property_type: property type
+  reservation: reservations
+  reservation.reservation_id: reservations id
+  reservation.guest_id: guest
+  reservation.property_id: hotel
+  reservation.channel_id: booking channel
+  reservation.check_in: check-in date
+  reservation.room_revenue: room revenue
+  reservation.nights: nights
+  reservation.status: reservation status
+  folio_charge: folio charges
+  folio_charge.reservation_id: reservation
+  folio_charge.line_no: line number
+  folio_charge.charge_amount: charge amount

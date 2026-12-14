@@ -1,0 +1,248 @@
+{
+ "status": "OK",
+ "tables": {
+  "Assessment": {
+   "rows": 874,
+   "columns": {
+    "assessmentId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 874,
+     "min": 1,
+     "max": 874
+    },
+    "studentId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 77,
+     "min": 1,
+     "max": 77
+    },
+    "courseId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 121,
+     "min": 1,
+     "max": 121
+    },
+    "assessedOn": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 430,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "score": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 20,
+     "distinct": 804,
+     "min": 20.06,
+     "max": 99.82
+    }
+   },
+   "key_candidates": [
+    [
+     "assessmentId"
+    ]
+   ]
+  },
+  "Centre": {
+   "rows": 99,
+   "columns": {
+    "centreId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 99,
+     "min": 1,
+     "max": 99
+    },
+    "centreName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 99
+    },
+    "city": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "centreId"
+    ]
+   ]
+  },
+  "Course": {
+   "rows": 121,
+   "columns": {
+    "courseId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 121,
+     "min": 1,
+     "max": 121
+    },
+    "courseName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 121
+    },
+    "subject": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "courseId"
+    ]
+   ]
+  },
+  "Enrolment": {
+   "rows": 604,
+   "columns": {
+    "enrolmentId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 604,
+     "min": 1,
+     "max": 604
+    },
+    "studentId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 77,
+     "min": 1,
+     "max": 77
+    },
+    "courseId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 121,
+     "min": 1,
+     "max": 121
+    },
+    "centreId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 98,
+     "min": 1,
+     "max": 99
+    },
+    "enrolledOn": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 368,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "feePaid": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 21,
+     "distinct": 583,
+     "min": 80.95,
+     "max": 1495.91
+    },
+    "status": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "enrolmentId"
+    ]
+   ]
+  },
+  "Student": {
+   "rows": 77,
+   "columns": {
+    "studentId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 77,
+     "min": 1,
+     "max": 77
+    },
+    "studentName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 77
+    },
+    "level": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "studentId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "Assessment",
+   "studentId",
+   "Student",
+   "studentId",
+   1.0,
+   11.351
+  ],
+  [
+   "Assessment",
+   "courseId",
+   "Course",
+   "courseId",
+   1.0,
+   7.223
+  ],
+  [
+   "Enrolment",
+   "studentId",
+   "Student",
+   "studentId",
+   1.0,
+   7.844
+  ],
+  [
+   "Enrolment",
+   "courseId",
+   "Course",
+   "courseId",
+   1.0,
+   4.992
+  ],
+  [
+   "Enrolment",
+   "centreId",
+   "Centre",
+   "centreId",
+   0.99,
+   6.163
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "Centre": [
+   "centreId"
+  ],
+  "Course": [
+   "courseId"
+  ],
+  "Student": [
+   "studentId"
+  ],
+  "Enrolment": [
+   "enrolmentId"
+  ],
+  "Assessment": [
+   "assessmentId"
+  ]
+ }
+}

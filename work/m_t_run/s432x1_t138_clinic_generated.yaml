@@ -1,0 +1,29 @@
+tenant: s432x1_t138_clinic_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 138
+  rows_scale: 1.0
+  domain: clinic
+  naming: camel
+glossary:
+  Doctor: doctor
+  Doctor.doctorId: doctor id
+  Doctor.doctorName: doctor name
+  Doctor.specialty: specialty
+  Patient: patient
+  Patient.patientId: patient id
+  Patient.patientName: patient name
+  Patient.insuranceTier: insurance tier
+  Prescription: prescriptions
+  Prescription.prescriptionId: prescriptions id
+  Prescription.patientId: patient
+  Prescription.doctorId: doctor
+  Prescription.issuedOn: issue date
+  Prescription.amount: prescription amount
+  PrescriptionItem: prescription items
+  PrescriptionItem.prescriptionId: prescription
+  PrescriptionItem.lineNo: line number
+  PrescriptionItem.qty: quantity
+  PrescriptionItem.lineAmount: item amount

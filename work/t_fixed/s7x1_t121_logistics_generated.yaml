@@ -1,0 +1,26 @@
+tenant: s7x1_t121_logistics_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 121
+  rows_scale: 1.0
+  domain: logistics
+  naming: snake
+glossary:
+  depot: depot
+  depot.depot_id: depot id
+  depot.depot_name: depot name
+  depot.region: region
+  shipper: shipper
+  shipper.shipper_id: shipper id
+  shipper.shipper_name: shipper name
+  shipper.segment: customer segment
+  shipment: shipments
+  shipment.shipment_id: shipments id
+  shipment.shipper_id: shipper
+  shipment.depot_id: depot
+  shipment.ship_date: ship date
+  shipment.weight_kg: weight in kg
+  shipment.charge: freight charge
+  shipment.status: shipment status

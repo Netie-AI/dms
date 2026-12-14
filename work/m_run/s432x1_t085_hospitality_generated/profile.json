@@ -1,0 +1,235 @@
+{
+ "status": "OK",
+ "tables": {
+  "Channel": {
+   "rows": 60,
+   "columns": {
+    "channelId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 60,
+     "min": 1,
+     "max": 60
+    },
+    "channelName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 60
+    },
+    "channelGroup": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "channelId"
+    ]
+   ]
+  },
+  "FolioCharge": {
+   "rows": 2379,
+   "columns": {
+    "reservationId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 957,
+     "min": 1,
+     "max": 957
+    },
+    "lineNo": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 4,
+     "min": 1,
+     "max": 4
+    },
+    "chargeAmount": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 0,
+     "distinct": 2332,
+     "min": 5.08,
+     "max": 598.5
+    }
+   },
+   "key_candidates": [
+    [
+     "reservationId",
+     "lineNo"
+    ]
+   ]
+  },
+  "Guest": {
+   "rows": 98,
+   "columns": {
+    "guestId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 98,
+     "min": 1,
+     "max": 98
+    },
+    "guestName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 98
+    },
+    "loyaltyTier": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "guestId"
+    ]
+   ]
+  },
+  "Property": {
+   "rows": 105,
+   "columns": {
+    "propertyId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 105,
+     "min": 1,
+     "max": 105
+    },
+    "propertyName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 105
+    },
+    "propertyType": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "propertyId"
+    ]
+   ]
+  },
+  "Reservation": {
+   "rows": 957,
+   "columns": {
+    "reservationId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 957,
+     "min": 1,
+     "max": 957
+    },
+    "guestId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 98,
+     "min": 1,
+     "max": 98
+    },
+    "propertyId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 105,
+     "min": 1,
+     "max": 105
+    },
+    "channelId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 60,
+     "min": 1,
+     "max": 60
+    },
+    "checkIn": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 453,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "roomRevenue": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 24,
+     "distinct": 932,
+     "min": 121.21,
+     "max": 3999.46
+    },
+    "nights": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 28,
+     "distinct": 550,
+     "min": 1.02,
+     "max": 8.99
+    },
+    "status": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "reservationId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "FolioCharge",
+   "reservationId",
+   "Reservation",
+   "reservationId",
+   1.0,
+   2.486
+  ],
+  [
+   "Reservation",
+   "guestId",
+   "Guest",
+   "guestId",
+   1.0,
+   9.765
+  ],
+  [
+   "Reservation",
+   "propertyId",
+   "Property",
+   "propertyId",
+   1.0,
+   9.114
+  ],
+  [
+   "Reservation",
+   "channelId",
+   "Channel",
+   "channelId",
+   1.0,
+   15.95
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "Channel": [
+   "channelId"
+  ],
+  "Guest": [
+   "guestId"
+  ],
+  "Property": [
+   "propertyId"
+  ],
+  "Reservation": [
+   "reservationId"
+  ],
+  "FolioCharge": [
+   "reservationId",
+   "lineNo"
+  ]
+ }
+}

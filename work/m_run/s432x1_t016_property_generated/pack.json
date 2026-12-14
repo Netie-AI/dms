@@ -1,0 +1,661 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many rent invoices were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-01-01' AND \"invoiceDate\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total rent amount across all rent invoices in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"rentAmount\"), 2) FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-01-01' AND \"invoiceDate\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total rent amount for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"invoiceDate\")::INT AS month_no, ROUND(SUM(\"rentAmount\"), 2) FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-01-01' AND \"invoiceDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average rent amount of rent invoices with invoice status 'partial' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"rentAmount\"), 2) FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-01-01' AND \"invoiceDate\" < DATE '2026-01-01' AND \"status\" = 'partial'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many rent invoices were there in 2025 for each invoice status?",
+   "gold_sql": "SELECT \"status\", COUNT(*) FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-01-01' AND \"invoiceDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total rent amount in 2025 by tenant tenant type.",
+   "gold_sql": "SELECT d.\"tenantType\", ROUND(SUM(f.\"rentAmount\"), 2) FROM \"RentInvoice\" f JOIN \"Tenant\" d ON f.\"tenantId\" = d.\"tenantId\" WHERE f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 tenants had the highest total rent amount in 2025?",
+   "gold_sql": "SELECT d.\"tenantName\", ROUND(SUM(f.\"rentAmount\"), 2) AS total FROM \"RentInvoice\" f JOIN \"Tenant\" d ON f.\"tenantId\" = d.\"tenantId\" WHERE f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many tenants had no rent invoices at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Tenant\" d WHERE NOT EXISTS (SELECT 1 FROM \"RentInvoice\" f WHERE f.\"tenantId\" = d.\"tenantId\" AND f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different tenants had at least one of the rent invoices between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"tenantId\") FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-04-01' AND \"invoiceDate\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "count_year",
+   "question": "How many maintenance work orders were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"WorkOrder\" WHERE \"raisedOn\" >= DATE '2025-01-01' AND \"raisedOn\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total repair cost across all maintenance work orders in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"cost\"), 2) FROM \"WorkOrder\" WHERE \"raisedOn\" >= DATE '2025-01-01' AND \"raisedOn\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total repair cost for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"raisedOn\")::INT AS month_no, ROUND(SUM(\"cost\"), 2) FROM \"WorkOrder\" WHERE \"raisedOn\" >= DATE '2025-01-01' AND \"raisedOn\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total rent amount in 2025 by building district.",
+   "gold_sql": "SELECT d.\"district\", ROUND(SUM(f.\"rentAmount\"), 2) FROM \"RentInvoice\" f JOIN \"Building\" d ON f.\"buildingId\" = d.\"buildingId\" WHERE f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 buildings had the highest total rent amount in 2025?",
+   "gold_sql": "SELECT d.\"buildingName\", ROUND(SUM(f.\"rentAmount\"), 2) AS total FROM \"RentInvoice\" f JOIN \"Building\" d ON f.\"buildingId\" = d.\"buildingId\" WHERE f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many buildings had no rent invoices at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Building\" d WHERE NOT EXISTS (SELECT 1 FROM \"RentInvoice\" f WHERE f.\"buildingId\" = d.\"buildingId\" AND f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different buildings had at least one of the rent invoices between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"buildingId\") FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-04-01' AND \"invoiceDate\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total repair cost in 2025 by building district.",
+   "gold_sql": "SELECT d.\"district\", ROUND(SUM(f.\"cost\"), 2) FROM \"WorkOrder\" f JOIN \"Building\" d ON f.\"buildingId\" = d.\"buildingId\" WHERE f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g17"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 buildings had the highest total repair cost in 2025?",
+   "gold_sql": "SELECT d.\"buildingName\", ROUND(SUM(f.\"cost\"), 2) AS total FROM \"WorkOrder\" f JOIN \"Building\" d ON f.\"buildingId\" = d.\"buildingId\" WHERE f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g18"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many buildings had no maintenance work orders at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Building\" d WHERE NOT EXISTS (SELECT 1 FROM \"WorkOrder\" f WHERE f.\"buildingId\" = d.\"buildingId\" AND f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g19"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different buildings had at least one of the maintenance work orders between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"buildingId\") FROM \"WorkOrder\" WHERE \"raisedOn\" >= DATE '2025-04-01' AND \"raisedOn\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g20"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total repair cost in 2025 by contractor trade.",
+   "gold_sql": "SELECT d.\"trade\", ROUND(SUM(f.\"cost\"), 2) FROM \"WorkOrder\" f JOIN \"Contractor\" d ON f.\"contractorId\" = d.\"contractorId\" WHERE f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g21"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 contractors had the highest total repair cost in 2025?",
+   "gold_sql": "SELECT d.\"contractorName\", ROUND(SUM(f.\"cost\"), 2) AS total FROM \"WorkOrder\" f JOIN \"Contractor\" d ON f.\"contractorId\" = d.\"contractorId\" WHERE f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g22"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many contractors had no maintenance work orders at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Contractor\" d WHERE NOT EXISTS (SELECT 1 FROM \"WorkOrder\" f WHERE f.\"contractorId\" = d.\"contractorId\" AND f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g23"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for rent invoices last year?",
+   "id": "g24"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which building is the best one?",
+   "id": "g25"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1417
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(rentAmount), 2)"
+   ],
+   "rows": [
+    [
+     18137962.61
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(rentAmount), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     1294384.18
+    ],
+    [
+     2,
+     1181141.81
+    ],
+    [
+     3,
+     1735678.83
+    ],
+    [
+     4,
+     1440216.92
+    ],
+    [
+     5,
+     1363274.8
+    ],
+    [
+     6,
+     1779464.94
+    ],
+    [
+     7,
+     1636904.23
+    ],
+    [
+     8,
+     1462154.57
+    ],
+    [
+     9,
+     1679378.61
+    ],
+    [
+     10,
+     1430175.64
+    ],
+    [
+     11,
+     1580818.38
+    ],
+    [
+     12,
+     1554369.7
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(rentAmount), 2)"
+   ],
+   "rows": [
+    [
+     12688.05
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "status",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "overdue",
+     476
+    ],
+    [
+     "paid",
+     453
+    ],
+    [
+     "partial",
+     488
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "tenantType",
+    "round(sum(f.rentAmount), 2)"
+   ],
+   "rows": [
+    [
+     "office",
+     6082706.68
+    ],
+    [
+     "retail",
+     5494814.77
+    ],
+    [
+     "residential",
+     6560441.16
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "tenantName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Keluarga D 0045",
+     403040.8
+    ],
+    [
+     "Firma C 0012",
+     378777.43
+    ],
+    [
+     "Unit Holder A 0005",
+     347973.81
+    ],
+    [
+     "Firma C 0002",
+     344907.0
+    ],
+    [
+     "Keluarga D 0047",
+     342011.09
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count(DISTINCT tenantId)"
+   ],
+   "rows": [
+    [
+     79
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     882
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "round(sum(\"cost\"), 2)"
+   ],
+   "rows": [
+    [
+     5139007.82
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "month_no",
+    "round(sum(\"cost\"), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     353548.74
+    ],
+    [
+     2,
+     358822.31
+    ],
+    [
+     3,
+     406358.65
+    ],
+    [
+     4,
+     432724.78
+    ],
+    [
+     5,
+     391505.28
+    ],
+    [
+     6,
+     523279.61
+    ],
+    [
+     7,
+     424228.98
+    ],
+    [
+     8,
+     405996.55
+    ],
+    [
+     9,
+     456802.7
+    ],
+    [
+     10,
+     394329.98
+    ],
+    [
+     11,
+     552133.42
+    ],
+    [
+     12,
+     439276.82
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "district",
+    "round(sum(f.rentAmount), 2)"
+   ],
+   "rows": [
+    [
+     "Petaling",
+     4461342.32
+    ],
+    [
+     "Hulu Langat",
+     4122540.81
+    ],
+    [
+     "Klang",
+     7388296.44
+    ],
+    [
+     "Gombak",
+     2165783.04
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "buildingName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Vista 0018",
+     365598.04
+    ],
+    [
+     "Plaza 0027",
+     340396.94
+    ],
+    [
+     "Menara 0020",
+     318664.91
+    ],
+    [
+     "Plaza 0076",
+     308917.56
+    ],
+    [
+     "Menara 0015",
+     290896.45
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "count(DISTINCT buildingId)"
+   ],
+   "rows": [
+    [
+     88
+    ]
+   ]
+  },
+  "g17": {
+   "columns": [
+    "district",
+    "round(sum(f.\"cost\"), 2)"
+   ],
+   "rows": [
+    [
+     "Petaling",
+     1298167.66
+    ],
+    [
+     "Hulu Langat",
+     1109842.55
+    ],
+    [
+     "Gombak",
+     574684.76
+    ],
+    [
+     "Klang",
+     2156312.85
+    ]
+   ]
+  },
+  "g18": {
+   "columns": [
+    "buildingName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Vista 0069",
+     122231.79
+    ],
+    [
+     "Vista 0031",
+     116695.0
+    ],
+    [
+     "Plaza 0027",
+     102549.22
+    ],
+    [
+     "Residensi 0072",
+     101146.76
+    ],
+    [
+     "Residensi 0083",
+     99401.07
+    ]
+   ]
+  },
+  "g19": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g20": {
+   "columns": [
+    "count(DISTINCT buildingId)"
+   ],
+   "rows": [
+    [
+     83
+    ]
+   ]
+  },
+  "g21": {
+   "columns": [
+    "trade",
+    "round(sum(f.\"cost\"), 2)"
+   ],
+   "rows": [
+    [
+     "plumbing",
+     1185249.48
+    ],
+    [
+     "lift",
+     1025970.4
+    ],
+    [
+     "cleaning",
+     1676463.44
+    ],
+    [
+     "electrical",
+     1251324.5
+    ]
+   ]
+  },
+  "g22": {
+   "columns": [
+    "contractorName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Kuasa 0006",
+     241270.48
+    ],
+    [
+     "Paip 0002",
+     228279.01
+    ],
+    [
+     "Kuasa 0019",
+     214305.43
+    ],
+    [
+     "Bersih 0008",
+     208910.76
+    ],
+    [
+     "Jaya 0024",
+     204508.44
+    ]
+   ]
+  },
+  "g23": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 24
+}

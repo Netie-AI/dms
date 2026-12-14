@@ -1,0 +1,141 @@
+{
+ "status": "OK",
+ "tables": {
+  "Depot": {
+   "rows": 134,
+   "columns": {
+    "depotId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 134,
+     "min": 1,
+     "max": 134
+    },
+    "depotName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 134
+    },
+    "region": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "depotId"
+    ]
+   ]
+  },
+  "Trip": {
+   "rows": 1313,
+   "columns": {
+    "tripId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1313,
+     "min": 1,
+     "max": 1313
+    },
+    "vehicleId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 63,
+     "min": 1,
+     "max": 63
+    },
+    "depotId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 134,
+     "min": 1,
+     "max": 134
+    },
+    "tripDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 494,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "distanceKm": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 40,
+     "distinct": 1264,
+     "min": 5.23,
+     "max": 698.6
+    },
+    "fuelCost": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 40,
+     "distinct": 1265,
+     "min": 10.76,
+     "max": 899.3
+    }
+   },
+   "key_candidates": [
+    [
+     "tripId"
+    ]
+   ]
+  },
+  "Vehicle": {
+   "rows": 63,
+   "columns": {
+    "vehicleId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 63,
+     "min": 1,
+     "max": 63
+    },
+    "vehicleName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 63
+    },
+    "vehicleClass": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "vehicleId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "Trip",
+   "vehicleId",
+   "Vehicle",
+   "vehicleId",
+   1.0,
+   20.841
+  ],
+  [
+   "Trip",
+   "depotId",
+   "Depot",
+   "depotId",
+   1.0,
+   9.799
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "Depot": [
+   "depotId"
+  ],
+  "Vehicle": [
+   "vehicleId"
+  ],
+  "Trip": [
+   "tripId"
+  ]
+ }
+}

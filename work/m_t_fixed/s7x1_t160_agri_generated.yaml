@@ -1,0 +1,36 @@
+tenant: s7x1_t160_agri_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 160
+  rows_scale: 1.0
+  domain: agri
+  naming: snake
+glossary:
+  estate: estate
+  estate.estate_id: estate id
+  estate.estate_name: estate name
+  estate.crop: crop
+  grader: grader
+  grader.grader_id: grader id
+  grader.grader_name: grader name
+  grader.shift: shift
+  mill: mill
+  mill.mill_id: mill id
+  mill.mill_name: mill name
+  mill.mill_state: mill state
+  harvest: harvests
+  harvest.harvest_id: harvests id
+  harvest.estate_id: estate
+  harvest.grader_id: grader
+  harvest.harvest_date: harvest date
+  harvest.tonnes: tonnes harvested
+  delivery: mill deliveries
+  delivery.delivery_id: mill deliveries id
+  delivery.estate_id: estate
+  delivery.mill_id: mill
+  delivery.delivered_on: delivery date
+  delivery.net_weight: net weight
+  delivery.payout: payout
+  delivery.grade: fruit grade

@@ -1,0 +1,36 @@
+tenant: s432x1_t180_agri_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 180
+  rows_scale: 1.0
+  domain: agri
+  naming: prefixed
+glossary:
+  tbl_estate: estate
+  tbl_estate.estate_id: estate id
+  tbl_estate.estate_name: estate name
+  tbl_estate.crop: crop
+  tbl_grader: grader
+  tbl_grader.grader_id: grader id
+  tbl_grader.grader_name: grader name
+  tbl_grader.shift: shift
+  tbl_mill: mill
+  tbl_mill.mill_id: mill id
+  tbl_mill.mill_name: mill name
+  tbl_mill.mill_state: mill state
+  tbl_harvest: harvests
+  tbl_harvest.harvest_id: harvests id
+  tbl_harvest.estate_id: estate
+  tbl_harvest.grader_id: grader
+  tbl_harvest.harvest_date: harvest date
+  tbl_harvest.tonnes: tonnes harvested
+  tbl_delivery: mill deliveries
+  tbl_delivery.delivery_id: mill deliveries id
+  tbl_delivery.estate_id: estate
+  tbl_delivery.mill_id: mill
+  tbl_delivery.delivered_on: delivery date
+  tbl_delivery.net_weight: net weight
+  tbl_delivery.payout: payout
+  tbl_delivery.grade: fruit grade

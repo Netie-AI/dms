@@ -1,0 +1,325 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many assessments were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"assessment\" WHERE \"assessed_on\" >= DATE '2025-01-01' AND \"assessed_on\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total score across all assessments in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"score\"), 2) FROM \"assessment\" WHERE \"assessed_on\" >= DATE '2025-01-01' AND \"assessed_on\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total score for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"assessed_on\")::INT AS month_no, ROUND(SUM(\"score\"), 2) FROM \"assessment\" WHERE \"assessed_on\" >= DATE '2025-01-01' AND \"assessed_on\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total score in 2025 by student level.",
+   "gold_sql": "SELECT d.\"level\", ROUND(SUM(f.\"score\"), 2) FROM \"assessment\" f JOIN \"student\" d ON f.\"student_id\" = d.\"student_id\" WHERE f.\"assessed_on\" >= DATE '2025-01-01' AND f.\"assessed_on\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 students had the highest total score in 2025?",
+   "gold_sql": "SELECT d.\"student_name\", ROUND(SUM(f.\"score\"), 2) AS total FROM \"assessment\" f JOIN \"student\" d ON f.\"student_id\" = d.\"student_id\" WHERE f.\"assessed_on\" >= DATE '2025-01-01' AND f.\"assessed_on\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many students had no assessments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"student\" d WHERE NOT EXISTS (SELECT 1 FROM \"assessment\" f WHERE f.\"student_id\" = d.\"student_id\" AND f.\"assessed_on\" >= DATE '2025-01-01' AND f.\"assessed_on\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different students had at least one of the assessments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"student_id\") FROM \"assessment\" WHERE \"assessed_on\" >= DATE '2025-04-01' AND \"assessed_on\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total score in 2025 by course subject.",
+   "gold_sql": "SELECT d.\"subject\", ROUND(SUM(f.\"score\"), 2) FROM \"assessment\" f JOIN \"course\" d ON f.\"course_id\" = d.\"course_id\" WHERE f.\"assessed_on\" >= DATE '2025-01-01' AND f.\"assessed_on\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 courses had the highest total score in 2025?",
+   "gold_sql": "SELECT d.\"course_name\", ROUND(SUM(f.\"score\"), 2) AS total FROM \"assessment\" f JOIN \"course\" d ON f.\"course_id\" = d.\"course_id\" WHERE f.\"assessed_on\" >= DATE '2025-01-01' AND f.\"assessed_on\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many courses had no assessments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"course\" d WHERE NOT EXISTS (SELECT 1 FROM \"assessment\" f WHERE f.\"course_id\" = d.\"course_id\" AND f.\"assessed_on\" >= DATE '2025-01-01' AND f.\"assessed_on\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different courses had at least one of the assessments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"course_id\") FROM \"assessment\" WHERE \"assessed_on\" >= DATE '2025-04-01' AND \"assessed_on\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for assessments last year?",
+   "id": "g12"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which course is the best one?",
+   "id": "g13"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     2666
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(score), 2)"
+   ],
+   "rows": [
+    [
+     154142.03
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(score), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     13282.48
+    ],
+    [
+     2,
+     12214.39
+    ],
+    [
+     3,
+     13286.79
+    ],
+    [
+     4,
+     13517.8
+    ],
+    [
+     5,
+     10628.38
+    ],
+    [
+     6,
+     12233.62
+    ],
+    [
+     7,
+     12301.69
+    ],
+    [
+     8,
+     13872.11
+    ],
+    [
+     9,
+     12973.77
+    ],
+    [
+     10,
+     13590.93
+    ],
+    [
+     11,
+     13297.58
+    ],
+    [
+     12,
+     12942.49
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "level",
+    "round(sum(f.score), 2)"
+   ],
+   "rows": [
+    [
+     "lower secondary",
+     57606.21
+    ],
+    [
+     "primary",
+     50569.82
+    ],
+    [
+     "upper secondary",
+     45966.0
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "student_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Siti 0009",
+     4528.09
+    ],
+    [
+     "Siti 0037",
+     3398.21
+    ],
+    [
+     "Nurul 0025",
+     3394.35
+    ],
+    [
+     "Jason 0018",
+     3289.2
+    ],
+    [
+     "Kumar 0010",
+     3280.26
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "count(DISTINCT student_id)"
+   ],
+   "rows": [
+    [
+     59
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "subject",
+    "round(sum(f.score), 2)"
+   ],
+   "rows": [
+    [
+     "coding",
+     43546.96
+    ],
+    [
+     "science",
+     36418.11
+    ],
+    [
+     "maths",
+     49658.81
+    ],
+    [
+     "english",
+     24518.15
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "course_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Essay 0002",
+     8797.22
+    ],
+    [
+     "Essay 0001",
+     7864.97
+    ],
+    [
+     "Algebra 0021",
+     7855.96
+    ],
+    [
+     "Essay 0010",
+     7847.35
+    ],
+    [
+     "Algebra 0011",
+     7747.17
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count(DISTINCT course_id)"
+   ],
+   "rows": [
+    [
+     21
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 11
+}

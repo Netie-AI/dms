@@ -1,0 +1,329 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many maintenance work orders were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"WorkOrder\" WHERE \"raisedOn\" >= DATE '2025-01-01' AND \"raisedOn\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total repair cost across all maintenance work orders in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"cost\"), 2) FROM \"WorkOrder\" WHERE \"raisedOn\" >= DATE '2025-01-01' AND \"raisedOn\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total repair cost for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"raisedOn\")::INT AS month_no, ROUND(SUM(\"cost\"), 2) FROM \"WorkOrder\" WHERE \"raisedOn\" >= DATE '2025-01-01' AND \"raisedOn\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total repair cost in 2025 by building district.",
+   "gold_sql": "SELECT d.\"district\", ROUND(SUM(f.\"cost\"), 2) FROM \"WorkOrder\" f JOIN \"Building\" d ON f.\"buildingId\" = d.\"buildingId\" WHERE f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 buildings had the highest total repair cost in 2025?",
+   "gold_sql": "SELECT d.\"buildingName\", ROUND(SUM(f.\"cost\"), 2) AS total FROM \"WorkOrder\" f JOIN \"Building\" d ON f.\"buildingId\" = d.\"buildingId\" WHERE f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many buildings had no maintenance work orders at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Building\" d WHERE NOT EXISTS (SELECT 1 FROM \"WorkOrder\" f WHERE f.\"buildingId\" = d.\"buildingId\" AND f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different buildings had at least one of the maintenance work orders between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"buildingId\") FROM \"WorkOrder\" WHERE \"raisedOn\" >= DATE '2025-04-01' AND \"raisedOn\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total repair cost in 2025 by contractor trade.",
+   "gold_sql": "SELECT d.\"trade\", ROUND(SUM(f.\"cost\"), 2) FROM \"WorkOrder\" f JOIN \"Contractor\" d ON f.\"contractorId\" = d.\"contractorId\" WHERE f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 contractors had the highest total repair cost in 2025?",
+   "gold_sql": "SELECT d.\"contractorName\", ROUND(SUM(f.\"cost\"), 2) AS total FROM \"WorkOrder\" f JOIN \"Contractor\" d ON f.\"contractorId\" = d.\"contractorId\" WHERE f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many contractors had no maintenance work orders at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Contractor\" d WHERE NOT EXISTS (SELECT 1 FROM \"WorkOrder\" f WHERE f.\"contractorId\" = d.\"contractorId\" AND f.\"raisedOn\" >= DATE '2025-01-01' AND f.\"raisedOn\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different contractors had at least one of the maintenance work orders between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"contractorId\") FROM \"WorkOrder\" WHERE \"raisedOn\" >= DATE '2025-04-01' AND \"raisedOn\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for maintenance work orders last year?",
+   "id": "g12"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which building is the best one?",
+   "id": "g13"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     891
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(\"cost\"), 2)"
+   ],
+   "rows": [
+    [
+     5131180.21
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(\"cost\"), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     477368.41
+    ],
+    [
+     2,
+     467234.36
+    ],
+    [
+     3,
+     465259.09
+    ],
+    [
+     4,
+     389891.13
+    ],
+    [
+     5,
+     471834.49
+    ],
+    [
+     6,
+     400242.77
+    ],
+    [
+     7,
+     358857.82
+    ],
+    [
+     8,
+     445399.12
+    ],
+    [
+     9,
+     381303.16
+    ],
+    [
+     10,
+     482454.34
+    ],
+    [
+     11,
+     431620.23
+    ],
+    [
+     12,
+     359715.29
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "district",
+    "round(sum(f.\"cost\"), 2)"
+   ],
+   "rows": [
+    [
+     "Petaling",
+     1397726.97
+    ],
+    [
+     "Hulu Langat",
+     853957.39
+    ],
+    [
+     "Gombak",
+     1396612.92
+    ],
+    [
+     "Klang",
+     1482882.93
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "buildingName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Vista 0108",
+     94219.78
+    ],
+    [
+     "Vista 0083",
+     93805.73
+    ],
+    [
+     "Menara 0103",
+     86418.29
+    ],
+    [
+     "Residensi 0044",
+     86048.98
+    ],
+    [
+     "Vista 0067",
+     84086.61
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "count(DISTINCT buildingId)"
+   ],
+   "rows": [
+    [
+     102
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "trade",
+    "round(sum(f.\"cost\"), 2)"
+   ],
+   "rows": [
+    [
+     "plumbing",
+     667406.08
+    ],
+    [
+     "lift",
+     1275297.58
+    ],
+    [
+     "cleaning",
+     1540454.01
+    ],
+    [
+     "electrical",
+     1648022.54
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "contractorName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Bersih 0070",
+     124057.14
+    ],
+    [
+     "Jaya 0029",
+     103601.95
+    ],
+    [
+     "Kuasa 0072",
+     100860.89
+    ],
+    [
+     "Kuasa 0047",
+     98364.77
+    ],
+    [
+     "Kuasa 0087",
+     87191.46
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count(DISTINCT contractorId)"
+   ],
+   "rows": [
+    [
+     91
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 11
+}

@@ -1,0 +1,184 @@
+{
+ "status": "OK",
+ "tables": {
+  "T_BRNCH": {
+   "rows": 95,
+   "columns": {
+    "BRNCH_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 95,
+     "min": 1,
+     "max": 95
+    },
+    "BRNCH_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 95
+    },
+    "STT": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "BRNCH_ID"
+    ]
+   ]
+  },
+  "T_DCTR": {
+   "rows": 91,
+   "columns": {
+    "DCTR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 91,
+     "min": 1,
+     "max": 91
+    },
+    "DCTR_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 91
+    },
+    "SPCLT": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "DCTR_ID"
+    ]
+   ]
+  },
+  "T_PTNT": {
+   "rows": 110,
+   "columns": {
+    "PTNT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 110,
+     "min": 1,
+     "max": 110
+    },
+    "PTNT_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 110
+    },
+    "INSRN_TR": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "PTNT_ID"
+    ]
+   ]
+  },
+  "T_VST": {
+   "rows": 1913,
+   "columns": {
+    "VST_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1913,
+     "min": 1,
+     "max": 1913
+    },
+    "PTNT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 110,
+     "min": 1,
+     "max": 110
+    },
+    "DCTR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 91,
+     "min": 1,
+     "max": 91
+    },
+    "BRNCH_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 95,
+     "min": 1,
+     "max": 95
+    },
+    "VST_DT": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 520,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "F": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 54,
+     "distinct": 1814,
+     "min": 30.07,
+     "max": 399.99
+    },
+    "VST_TYP": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "VST_ID"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "T_VST",
+   "PTNT_ID",
+   "T_PTNT",
+   "PTNT_ID",
+   1.0,
+   17.391
+  ],
+  [
+   "T_VST",
+   "DCTR_ID",
+   "T_DCTR",
+   "DCTR_ID",
+   1.0,
+   21.022
+  ],
+  [
+   "T_VST",
+   "BRNCH_ID",
+   "T_BRNCH",
+   "BRNCH_ID",
+   1.0,
+   20.137
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "T_BRNCH": [
+   "BRNCH_ID"
+  ],
+  "T_DCTR": [
+   "DCTR_ID"
+  ],
+  "T_PTNT": [
+   "PTNT_ID"
+  ],
+  "T_VST": [
+   "VST_ID"
+  ]
+ }
+}

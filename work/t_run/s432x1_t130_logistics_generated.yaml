@@ -1,0 +1,25 @@
+tenant: s432x1_t130_logistics_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 130
+  rows_scale: 1.0
+  domain: logistics
+  naming: prefixed
+glossary:
+  tbl_depot: depot
+  tbl_depot.depot_id: depot id
+  tbl_depot.depot_name: depot name
+  tbl_depot.region: region
+  tbl_vehicle: vehicle
+  tbl_vehicle.vehicle_id: vehicle id
+  tbl_vehicle.vehicle_name: vehicle name
+  tbl_vehicle.vehicle_class: vehicle class
+  tbl_trip: trips
+  tbl_trip.trip_id: trips id
+  tbl_trip.vehicle_id: vehicle
+  tbl_trip.depot_id: depot
+  tbl_trip.trip_date: trip date
+  tbl_trip.distance_km: distance in km
+  tbl_trip.fuel_cost: fuel cost

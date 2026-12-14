@@ -1,0 +1,347 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many usage records were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"usage_record\" WHERE \"usage_date\" >= DATE '2025-01-01' AND \"usage_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total data used in MB across all usage records in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"data_mb\"), 2) FROM \"usage_record\" WHERE \"usage_date\" >= DATE '2025-01-01' AND \"usage_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total data used in MB for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"usage_date\")::INT AS month_no, ROUND(SUM(\"data_mb\"), 2) FROM \"usage_record\" WHERE \"usage_date\" >= DATE '2025-01-01' AND \"usage_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average voice minutes per usage record in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"voice_min\"), 2) FROM \"usage_record\" WHERE \"usage_date\" >= DATE '2025-01-01' AND \"usage_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total data used in MB in 2025 by subscriber plan.",
+   "gold_sql": "SELECT d.\"plan\", ROUND(SUM(f.\"data_mb\"), 2) FROM \"usage_record\" f JOIN \"subscriber\" d ON f.\"subscriber_id\" = d.\"subscriber_id\" WHERE f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 subscribers had the highest total data used in MB in 2025?",
+   "gold_sql": "SELECT d.\"subscriber_name\", ROUND(SUM(f.\"data_mb\"), 2) AS total FROM \"usage_record\" f JOIN \"subscriber\" d ON f.\"subscriber_id\" = d.\"subscriber_id\" WHERE f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many subscribers had no usage records at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"subscriber\" d WHERE NOT EXISTS (SELECT 1 FROM \"usage_record\" f WHERE f.\"subscriber_id\" = d.\"subscriber_id\" AND f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different subscribers had at least one of the usage records between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"subscriber_id\") FROM \"usage_record\" WHERE \"usage_date\" >= DATE '2025-04-01' AND \"usage_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total data used in MB in 2025 by cell site site region.",
+   "gold_sql": "SELECT d.\"site_region\", ROUND(SUM(f.\"data_mb\"), 2) FROM \"usage_record\" f JOIN \"cell_site\" d ON f.\"cell_site_id\" = d.\"cell_site_id\" WHERE f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 cell sites had the highest total data used in MB in 2025?",
+   "gold_sql": "SELECT d.\"cell_site_name\", ROUND(SUM(f.\"data_mb\"), 2) AS total FROM \"usage_record\" f JOIN \"cell_site\" d ON f.\"cell_site_id\" = d.\"cell_site_id\" WHERE f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many cell sites had no usage records at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"cell_site\" d WHERE NOT EXISTS (SELECT 1 FROM \"usage_record\" f WHERE f.\"cell_site_id\" = d.\"cell_site_id\" AND f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different cell sites had at least one of the usage records between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"cell_site_id\") FROM \"usage_record\" WHERE \"usage_date\" >= DATE '2025-04-01' AND \"usage_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for usage records last year?",
+   "id": "g13"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which cell site is the best one?",
+   "id": "g14"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     870
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(data_mb), 2)"
+   ],
+   "rows": [
+    [
+     2139299.45
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(data_mb), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     204121.36
+    ],
+    [
+     2,
+     198944.61
+    ],
+    [
+     3,
+     186326.19
+    ],
+    [
+     4,
+     204198.58
+    ],
+    [
+     5,
+     161966.31
+    ],
+    [
+     6,
+     209093.68
+    ],
+    [
+     7,
+     144836.25
+    ],
+    [
+     8,
+     180168.13
+    ],
+    [
+     9,
+     137964.1
+    ],
+    [
+     10,
+     150591.65
+    ],
+    [
+     11,
+     184275.41
+    ],
+    [
+     12,
+     176813.18
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(voice_min), 2)"
+   ],
+   "rows": [
+    [
+     153.56
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "plan",
+    "round(sum(f.data_mb), 2)"
+   ],
+   "rows": [
+    [
+     "postpaid basic",
+     457641.02
+    ],
+    [
+     "prepaid",
+     530003.1
+    ],
+    [
+     "family",
+     650531.04
+    ],
+    [
+     "postpaid max",
+     501124.29
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "subscriber_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "S-C 0028",
+     42257.68
+    ],
+    [
+     "S-B 0098",
+     34672.33
+    ],
+    [
+     "S-E 0095",
+     32911.57
+    ],
+    [
+     "S-B 0037",
+     32465.93
+    ],
+    [
+     "S-A 0097",
+     32139.01
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "count(DISTINCT subscriber_id)"
+   ],
+   "rows": [
+    [
+     107
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "site_region",
+    "round(sum(f.data_mb), 2)"
+   ],
+   "rows": [
+    [
+     "southern",
+     608851.1
+    ],
+    [
+     "klang valley",
+     372678.02
+    ],
+    [
+     "northern",
+     582879.33
+    ],
+    [
+     "borneo",
+     574891.0
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "cell_site_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "NR 0077",
+     38753.02
+    ],
+    [
+     "SR 0089",
+     30321.34
+    ],
+    [
+     "KV 0014",
+     28000.91
+    ],
+    [
+     "SR 0002",
+     27084.15
+    ],
+    [
+     "NR 0111",
+     26563.77
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "count(DISTINCT cell_site_id)"
+   ],
+   "rows": [
+    [
+     115
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 12
+}

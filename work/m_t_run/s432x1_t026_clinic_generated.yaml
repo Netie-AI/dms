@@ -1,0 +1,29 @@
+tenant: s432x1_t026_clinic_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 26
+  rows_scale: 1.0
+  domain: clinic
+  naming: snake
+glossary:
+  doctor: doctor
+  doctor.doctor_id: doctor id
+  doctor.doctor_name: doctor name
+  doctor.specialty: specialty
+  patient: patient
+  patient.patient_id: patient id
+  patient.patient_name: patient name
+  patient.insurance_tier: insurance tier
+  prescription: prescriptions
+  prescription.prescription_id: prescriptions id
+  prescription.patient_id: patient
+  prescription.doctor_id: doctor
+  prescription.issued_on: issue date
+  prescription.amount: prescription amount
+  prescription_item: prescription items
+  prescription_item.prescription_id: prescription
+  prescription_item.line_no: line number
+  prescription_item.qty: quantity
+  prescription_item.line_amount: item amount

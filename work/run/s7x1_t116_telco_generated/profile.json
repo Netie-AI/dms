@@ -1,0 +1,240 @@
+{
+ "status": "OK",
+ "tables": {
+  "tbl_cell_site": {
+   "rows": 40,
+   "columns": {
+    "cell_site_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 40,
+     "min": 1,
+     "max": 40
+    },
+    "cell_site_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 40
+    },
+    "site_region": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "cell_site_id"
+    ]
+   ]
+  },
+  "tbl_dealer": {
+   "rows": 64,
+   "columns": {
+    "dealer_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 64,
+     "min": 1,
+     "max": 64
+    },
+    "dealer_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 64
+    },
+    "dealer_type": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "dealer_id"
+    ]
+   ]
+  },
+  "tbl_subscriber": {
+   "rows": 42,
+   "columns": {
+    "subscriber_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 42,
+     "min": 1,
+     "max": 42
+    },
+    "subscriber_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 42
+    },
+    "plan": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "subscriber_id"
+    ]
+   ]
+  },
+  "tbl_topup": {
+   "rows": 3661,
+   "columns": {
+    "topup_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3661,
+     "min": 1,
+     "max": 3661
+    },
+    "subscriber_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 42,
+     "min": 1,
+     "max": 42
+    },
+    "dealer_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 64,
+     "min": 1,
+     "max": 64
+    },
+    "topup_date": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 546,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "topup_amount": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 111,
+     "distinct": 2957,
+     "min": 5.01,
+     "max": 100.0
+    },
+    "method": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "topup_id"
+    ]
+   ]
+  },
+  "tbl_usage_record": {
+   "rows": 2431,
+   "columns": {
+    "usage_record_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2431,
+     "min": 1,
+     "max": 2431
+    },
+    "subscriber_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 42,
+     "min": 1,
+     "max": 42
+    },
+    "cell_site_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 40,
+     "min": 1,
+     "max": 40
+    },
+    "usage_date": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 539,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "data_mb": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 66,
+     "distinct": 2363,
+     "min": 5.0,
+     "max": 4997.37
+    },
+    "voice_min": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 88,
+     "distinct": 2251,
+     "min": 0.03,
+     "max": 299.97
+    }
+   },
+   "key_candidates": [
+    [
+     "usage_record_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "tbl_topup",
+   "subscriber_id",
+   "tbl_subscriber",
+   "subscriber_id",
+   1.0,
+   87.167
+  ],
+  [
+   "tbl_topup",
+   "dealer_id",
+   "tbl_dealer",
+   "dealer_id",
+   1.0,
+   57.203
+  ],
+  [
+   "tbl_usage_record",
+   "subscriber_id",
+   "tbl_subscriber",
+   "subscriber_id",
+   1.0,
+   57.881
+  ],
+  [
+   "tbl_usage_record",
+   "cell_site_id",
+   "tbl_cell_site",
+   "cell_site_id",
+   1.0,
+   60.775
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "tbl_cell_site": [
+   "cell_site_id"
+  ],
+  "tbl_dealer": [
+   "dealer_id"
+  ],
+  "tbl_subscriber": [
+   "subscriber_id"
+  ],
+  "tbl_usage_record": [
+   "usage_record_id"
+  ],
+  "tbl_topup": [
+   "topup_id"
+  ]
+ }
+}

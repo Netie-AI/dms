@@ -1,0 +1,134 @@
+{
+ "status": "OK",
+ "tables": {
+  "building": {
+   "rows": 158,
+   "columns": {
+    "building_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 158,
+     "min": 1,
+     "max": 158
+    },
+    "building_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 158
+    },
+    "district": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "building_id"
+    ]
+   ]
+  },
+  "contractor": {
+   "rows": 133,
+   "columns": {
+    "contractor_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 133,
+     "min": 1,
+     "max": 133
+    },
+    "contractor_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 133
+    },
+    "trade": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "contractor_id"
+    ]
+   ]
+  },
+  "work_order": {
+   "rows": 1501,
+   "columns": {
+    "work_order_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1501,
+     "min": 1,
+     "max": 1501
+    },
+    "building_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 158,
+     "min": 1,
+     "max": 158
+    },
+    "contractor_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 133,
+     "min": 1,
+     "max": 133
+    },
+    "raised_on": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 517,
+     "min": "2025-01-01",
+     "max": "2026-06-30"
+    },
+    "cost": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 52,
+     "distinct": 1448,
+     "min": 50.29,
+     "max": 11996.99
+    }
+   },
+   "key_candidates": [
+    [
+     "work_order_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "work_order",
+   "building_id",
+   "building",
+   "building_id",
+   1.0,
+   9.5
+  ],
+  [
+   "work_order",
+   "contractor_id",
+   "contractor",
+   "contractor_id",
+   1.0,
+   11.286
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "building": [
+   "building_id"
+  ],
+  "contractor": [
+   "contractor_id"
+  ],
+  "work_order": [
+   "work_order_id"
+  ]
+ }
+}

@@ -1,0 +1,425 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many reservations were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"reservation\" WHERE \"check_in\" >= DATE '2025-01-01' AND \"check_in\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total room revenue across all reservations in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"room_revenue\"), 2) FROM \"reservation\" WHERE \"check_in\" >= DATE '2025-01-01' AND \"check_in\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total room revenue for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"check_in\")::INT AS month_no, ROUND(SUM(\"room_revenue\"), 2) FROM \"reservation\" WHERE \"check_in\" >= DATE '2025-01-01' AND \"check_in\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average nights per reservation in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"nights\"), 2) FROM \"reservation\" WHERE \"check_in\" >= DATE '2025-01-01' AND \"check_in\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average room revenue of reservations with reservation status 'no-show' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"room_revenue\"), 2) FROM \"reservation\" WHERE \"check_in\" >= DATE '2025-01-01' AND \"check_in\" < DATE '2026-01-01' AND \"status\" = 'no-show'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many reservations were there in 2025 for each reservation status?",
+   "gold_sql": "SELECT \"status\", COUNT(*) FROM \"reservation\" WHERE \"check_in\" >= DATE '2025-01-01' AND \"check_in\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total room revenue in 2025 by guest loyalty tier.",
+   "gold_sql": "SELECT d.\"loyalty_tier\", ROUND(SUM(f.\"room_revenue\"), 2) FROM \"reservation\" f JOIN \"guest\" d ON f.\"guest_id\" = d.\"guest_id\" WHERE f.\"check_in\" >= DATE '2025-01-01' AND f.\"check_in\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 guests had the highest total room revenue in 2025?",
+   "gold_sql": "SELECT d.\"guest_name\", ROUND(SUM(f.\"room_revenue\"), 2) AS total FROM \"reservation\" f JOIN \"guest\" d ON f.\"guest_id\" = d.\"guest_id\" WHERE f.\"check_in\" >= DATE '2025-01-01' AND f.\"check_in\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many guests had no reservations at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"guest\" d WHERE NOT EXISTS (SELECT 1 FROM \"reservation\" f WHERE f.\"guest_id\" = d.\"guest_id\" AND f.\"check_in\" >= DATE '2025-01-01' AND f.\"check_in\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different guests had at least one of the reservations between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"guest_id\") FROM \"reservation\" WHERE \"check_in\" >= DATE '2025-04-01' AND \"check_in\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "lines_sum",
+   "question": "What was the total charge amount on folio charges for reservations in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(l.\"charge_amount\"), 2) FROM \"folio_charge\" l JOIN \"reservation\" f ON l.\"reservation_id\" = f.\"reservation_id\" WHERE f.\"check_in\" >= DATE '2025-01-01' AND f.\"check_in\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "lines_avg_count",
+   "question": "On average, how many folio charges lines did each of the reservations in 2025 have?",
+   "gold_sql": "SELECT ROUND(COUNT(*) * 1.0 / COUNT(DISTINCT l.\"reservation_id\"), 2) FROM \"folio_charge\" l JOIN \"reservation\" f ON l.\"reservation_id\" = f.\"reservation_id\" WHERE f.\"check_in\" >= DATE '2025-01-01' AND f.\"check_in\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total room revenue in 2025 by hotel property type.",
+   "gold_sql": "SELECT d.\"property_type\", ROUND(SUM(f.\"room_revenue\"), 2) FROM \"reservation\" f JOIN \"property\" d ON f.\"property_id\" = d.\"property_id\" WHERE f.\"check_in\" >= DATE '2025-01-01' AND f.\"check_in\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 hotels had the highest total room revenue in 2025?",
+   "gold_sql": "SELECT d.\"property_name\", ROUND(SUM(f.\"room_revenue\"), 2) AS total FROM \"reservation\" f JOIN \"property\" d ON f.\"property_id\" = d.\"property_id\" WHERE f.\"check_in\" >= DATE '2025-01-01' AND f.\"check_in\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many hotels had no reservations at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"property\" d WHERE NOT EXISTS (SELECT 1 FROM \"reservation\" f WHERE f.\"property_id\" = d.\"property_id\" AND f.\"check_in\" >= DATE '2025-01-01' AND f.\"check_in\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different hotels had at least one of the reservations between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"property_id\") FROM \"reservation\" WHERE \"check_in\" >= DATE '2025-04-01' AND \"check_in\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for reservations last year?",
+   "id": "g17"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which booking channel is the best one?",
+   "id": "g18"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1061
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(room_revenue), 2)"
+   ],
+   "rows": [
+    [
+     2097862.48
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(room_revenue), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     152806.13
+    ],
+    [
+     2,
+     136441.16
+    ],
+    [
+     3,
+     187810.01
+    ],
+    [
+     4,
+     172234.6
+    ],
+    [
+     5,
+     145459.75
+    ],
+    [
+     6,
+     156030.18
+    ],
+    [
+     7,
+     222153.25
+    ],
+    [
+     8,
+     223401.62
+    ],
+    [
+     9,
+     143290.9
+    ],
+    [
+     10,
+     224229.01
+    ],
+    [
+     11,
+     182840.05
+    ],
+    [
+     12,
+     151165.82
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(nights), 2)"
+   ],
+   "rows": [
+    [
+     4.88
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "round(avg(room_revenue), 2)"
+   ],
+   "rows": [
+    [
+     2002.05
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "status",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "stayed",
+     356
+    ],
+    [
+     "cancelled",
+     328
+    ],
+    [
+     "no-show",
+     377
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "loyalty_tier",
+    "round(sum(f.room_revenue), 2)"
+   ],
+   "rows": [
+    [
+     "none",
+     592225.15
+    ],
+    [
+     "platinum",
+     465597.36
+    ],
+    [
+     "silver",
+     509967.44
+    ],
+    [
+     "gold",
+     530072.53
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "guest_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Bella 0053",
+     58522.65
+    ],
+    [
+     "Eric 0009",
+     56990.32
+    ],
+    [
+     "Bella 0019",
+     56618.97
+    ],
+    [
+     "Eric 0025",
+     56245.57
+    ],
+    [
+     "Ahmad 0044",
+     55745.42
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count(DISTINCT guest_id)"
+   ],
+   "rows": [
+    [
+     54
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "round(sum(l.charge_amount), 2)"
+   ],
+   "rows": [
+    [
+     783091.4
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "round(((count_star() * 1.0) / count(DISTINCT l.reservation_id)), 2)"
+   ],
+   "rows": [
+    [
+     2.44
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "property_type",
+    "round(sum(f.room_revenue), 2)"
+   ],
+   "rows": [
+    [
+     "city",
+     687563.81
+    ],
+    [
+     "airport",
+     783338.4
+    ],
+    [
+     "resort",
+     626960.27
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "property_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Langkawi 0047",
+     45118.71
+    ],
+    [
+     "Langkawi 0030",
+     41252.05
+    ],
+    [
+     "Sepang 0017",
+     40710.14
+    ],
+    [
+     "Cherating 0063",
+     40187.02
+    ],
+    [
+     "Cherating 0067",
+     37947.91
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "count(DISTINCT property_id)"
+   ],
+   "rows": [
+    [
+     82
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 16
+}

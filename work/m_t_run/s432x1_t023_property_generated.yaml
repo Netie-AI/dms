@@ -1,0 +1,35 @@
+tenant: s432x1_t023_property_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 23
+  rows_scale: 1.0
+  domain: property
+  naming: legacy
+glossary:
+  T_BLDNG: building
+  T_BLDNG.BLDNG_ID: building id
+  T_BLDNG.BLDNG_NM: building name
+  T_BLDNG.DSTRC: district
+  T_CNTRC: contractor
+  T_CNTRC.CNTRC_ID: contractor id
+  T_CNTRC.CNTRC_NM: contractor name
+  T_CNTRC.TRD: trade
+  T_TNNT: tenant
+  T_TNNT.TNNT_ID: tenant id
+  T_TNNT.TNNT_NM: tenant name
+  T_TNNT.TNNT_TYP: tenant type
+  T_RNT_INVC: rent invoices
+  T_RNT_INVC.RNT_INVC_ID: rent invoices id
+  T_RNT_INVC.TNNT_ID: tenant
+  T_RNT_INVC.BLDNG_ID: building
+  T_RNT_INVC.INVC_DT: invoice date
+  T_RNT_INVC.RNT_AMNT: rent amount
+  T_RNT_INVC.STTS: invoice status
+  T_WRK_ORDR: maintenance work orders
+  T_WRK_ORDR.WRK_ORDR_ID: maintenance work orders id
+  T_WRK_ORDR.BLDNG_ID: building
+  T_WRK_ORDR.CNTRC_ID: contractor
+  T_WRK_ORDR.RSD_ON: date raised
+  T_WRK_ORDR.CST: repair cost

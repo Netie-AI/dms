@@ -1,0 +1,271 @@
+{
+ "status": "OK",
+ "tables": {
+  "Depot": {
+   "rows": 75,
+   "columns": {
+    "depotId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 75,
+     "min": 1,
+     "max": 75
+    },
+    "depotName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 75
+    },
+    "region": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "depotId"
+    ]
+   ]
+  },
+  "Shipment": {
+   "rows": 682,
+   "columns": {
+    "shipmentId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 682,
+     "min": 1,
+     "max": 682
+    },
+    "shipperId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 61,
+     "min": 1,
+     "max": 61
+    },
+    "depotId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 75,
+     "min": 1,
+     "max": 75
+    },
+    "shipDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 392,
+     "min": "2025-01-02",
+     "max": "2026-07-01"
+    },
+    "weightKg": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 21,
+     "distinct": 660,
+     "min": 4.69,
+     "max": 898.35
+    },
+    "charge": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 27,
+     "distinct": 655,
+     "min": 15.7,
+     "max": 2983.97
+    },
+    "status": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "shipmentId"
+    ]
+   ]
+  },
+  "Shipper": {
+   "rows": 61,
+   "columns": {
+    "shipperId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 61,
+     "min": 1,
+     "max": 61
+    },
+    "shipperName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 61
+    },
+    "segment": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "shipperId"
+    ]
+   ]
+  },
+  "Trip": {
+   "rows": 735,
+   "columns": {
+    "tripId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 735,
+     "min": 1,
+     "max": 735
+    },
+    "vehicleId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 75,
+     "min": 1,
+     "max": 75
+    },
+    "depotId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 75,
+     "min": 1,
+     "max": 75
+    },
+    "tripDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 407,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "distanceKm": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 24,
+     "distinct": 708,
+     "min": 5.72,
+     "max": 697.24
+    },
+    "fuelCost": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 30,
+     "distinct": 704,
+     "min": 10.69,
+     "max": 899.87
+    }
+   },
+   "key_candidates": [
+    [
+     "tripId"
+    ]
+   ]
+  },
+  "Vehicle": {
+   "rows": 75,
+   "columns": {
+    "vehicleId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 75,
+     "min": 1,
+     "max": 75
+    },
+    "vehicleName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 75
+    },
+    "vehicleClass": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "vehicleId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "Shipment",
+   "shipperId",
+   "Shipper",
+   "shipperId",
+   1.0,
+   11.18
+  ],
+  [
+   "Shipment",
+   "depotId",
+   "Depot",
+   "depotId",
+   1.0,
+   9.093
+  ],
+  [
+   "Shipment",
+   "depotId",
+   "Vehicle",
+   "vehicleId",
+   1.0,
+   9.093
+  ],
+  [
+   "Trip",
+   "vehicleId",
+   "Depot",
+   "depotId",
+   1.0,
+   9.8
+  ],
+  [
+   "Trip",
+   "vehicleId",
+   "Vehicle",
+   "vehicleId",
+   1.0,
+   9.8
+  ],
+  [
+   "Trip",
+   "depotId",
+   "Depot",
+   "depotId",
+   1.0,
+   9.8
+  ],
+  [
+   "Trip",
+   "depotId",
+   "Vehicle",
+   "vehicleId",
+   1.0,
+   9.8
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "Depot": [
+   "depotId"
+  ],
+  "Shipper": [
+   "shipperId"
+  ],
+  "Vehicle": [
+   "vehicleId"
+  ],
+  "Shipment": [
+   "shipmentId"
+  ],
+  "Trip": [
+   "tripId"
+  ]
+ }
+}

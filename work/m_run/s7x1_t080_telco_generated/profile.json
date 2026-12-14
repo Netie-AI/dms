@@ -1,0 +1,141 @@
+{
+ "status": "OK",
+ "tables": {
+  "CellSite": {
+   "rows": 159,
+   "columns": {
+    "cellSiteId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 159,
+     "min": 1,
+     "max": 159
+    },
+    "cellSiteName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 159
+    },
+    "siteRegion": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "cellSiteId"
+    ]
+   ]
+  },
+  "Subscriber": {
+   "rows": 36,
+   "columns": {
+    "subscriberId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 36,
+     "min": 1,
+     "max": 36
+    },
+    "subscriberName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 36
+    },
+    "plan": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "subscriberId"
+    ]
+   ]
+  },
+  "UsageRecord": {
+   "rows": 3269,
+   "columns": {
+    "usageRecordId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3269,
+     "min": 1,
+     "max": 3269
+    },
+    "subscriberId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 36,
+     "min": 1,
+     "max": 36
+    },
+    "cellSiteId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 159,
+     "min": 1,
+     "max": 159
+    },
+    "usageDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 545,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "dataMb": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 94,
+     "distinct": 3167,
+     "min": 4.69,
+     "max": 4999.52
+    },
+    "voiceMin": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 94,
+     "distinct": 3011,
+     "min": 0.36,
+     "max": 299.83
+    }
+   },
+   "key_candidates": [
+    [
+     "usageRecordId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "UsageRecord",
+   "subscriberId",
+   "Subscriber",
+   "subscriberId",
+   1.0,
+   90.806
+  ],
+  [
+   "UsageRecord",
+   "cellSiteId",
+   "CellSite",
+   "cellSiteId",
+   1.0,
+   20.56
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "CellSite": [
+   "cellSiteId"
+  ],
+  "Subscriber": [
+   "subscriberId"
+  ],
+  "UsageRecord": [
+   "usageRecordId"
+  ]
+ }
+}

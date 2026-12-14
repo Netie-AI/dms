@@ -1,0 +1,325 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many supplier purchases were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_PRCHS\" WHERE \"PRCHS_ON\" >= DATE '2025-01-01' AND \"PRCHS_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total purchase amount across all supplier purchases in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"PRCHS_AMNT\"), 2) FROM \"T_PRCHS\" WHERE \"PRCHS_ON\" >= DATE '2025-01-01' AND \"PRCHS_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total purchase amount for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"PRCHS_ON\")::INT AS month_no, ROUND(SUM(\"PRCHS_AMNT\"), 2) FROM \"T_PRCHS\" WHERE \"PRCHS_ON\" >= DATE '2025-01-01' AND \"PRCHS_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total purchase amount in 2025 by outlet outlet format.",
+   "gold_sql": "SELECT d.\"OTLT_FRMT\", ROUND(SUM(f.\"PRCHS_AMNT\"), 2) FROM \"T_PRCHS\" f JOIN \"T_OTLT\" d ON f.\"OTLT_ID\" = d.\"OTLT_ID\" WHERE f.\"PRCHS_ON\" >= DATE '2025-01-01' AND f.\"PRCHS_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 outlets had the highest total purchase amount in 2025?",
+   "gold_sql": "SELECT d.\"OTLT_NM\", ROUND(SUM(f.\"PRCHS_AMNT\"), 2) AS total FROM \"T_PRCHS\" f JOIN \"T_OTLT\" d ON f.\"OTLT_ID\" = d.\"OTLT_ID\" WHERE f.\"PRCHS_ON\" >= DATE '2025-01-01' AND f.\"PRCHS_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many outlets had no supplier purchases at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_OTLT\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_PRCHS\" f WHERE f.\"OTLT_ID\" = d.\"OTLT_ID\" AND f.\"PRCHS_ON\" >= DATE '2025-01-01' AND f.\"PRCHS_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different outlets had at least one of the supplier purchases between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"OTLT_ID\") FROM \"T_PRCHS\" WHERE \"PRCHS_ON\" >= DATE '2025-04-01' AND \"PRCHS_ON\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total purchase amount in 2025 by supplier supply type.",
+   "gold_sql": "SELECT d.\"SPPLY_TYP\", ROUND(SUM(f.\"PRCHS_AMNT\"), 2) FROM \"T_PRCHS\" f JOIN \"T_SPPLR\" d ON f.\"SPPLR_ID\" = d.\"SPPLR_ID\" WHERE f.\"PRCHS_ON\" >= DATE '2025-01-01' AND f.\"PRCHS_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 suppliers had the highest total purchase amount in 2025?",
+   "gold_sql": "SELECT d.\"SPPLR_NM\", ROUND(SUM(f.\"PRCHS_AMNT\"), 2) AS total FROM \"T_PRCHS\" f JOIN \"T_SPPLR\" d ON f.\"SPPLR_ID\" = d.\"SPPLR_ID\" WHERE f.\"PRCHS_ON\" >= DATE '2025-01-01' AND f.\"PRCHS_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many suppliers had no supplier purchases at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_SPPLR\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_PRCHS\" f WHERE f.\"SPPLR_ID\" = d.\"SPPLR_ID\" AND f.\"PRCHS_ON\" >= DATE '2025-01-01' AND f.\"PRCHS_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different suppliers had at least one of the supplier purchases between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"SPPLR_ID\") FROM \"T_PRCHS\" WHERE \"PRCHS_ON\" >= DATE '2025-04-01' AND \"PRCHS_ON\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for supplier purchases last year?",
+   "id": "g12"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which outlet is the best one?",
+   "id": "g13"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1894
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(PRCHS_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     5348994.36
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(PRCHS_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     471107.42
+    ],
+    [
+     2,
+     392921.51
+    ],
+    [
+     3,
+     430863.8
+    ],
+    [
+     4,
+     450612.7
+    ],
+    [
+     5,
+     416438.06
+    ],
+    [
+     6,
+     399709.08
+    ],
+    [
+     7,
+     467592.7
+    ],
+    [
+     8,
+     523019.69
+    ],
+    [
+     9,
+     369358.79
+    ],
+    [
+     10,
+     520371.1
+    ],
+    [
+     11,
+     398365.55
+    ],
+    [
+     12,
+     508633.96
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "OTLT_FRMT",
+    "round(sum(f.PRCHS_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     "cafe",
+     1915613.69
+    ],
+    [
+     "restaurant",
+     1736749.56
+    ],
+    [
+     "kiosk",
+     1696631.11
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "OTLT_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Seremban 0043",
+     70618.86
+    ],
+    [
+     "Ipoh 0004",
+     70069.8
+    ],
+    [
+     "Seremban 0097",
+     68141.49
+    ],
+    [
+     "Bangsar 0014",
+     66062.85
+    ],
+    [
+     "Kuching 0044",
+     62093.05
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "count(DISTINCT OTLT_ID)"
+   ],
+   "rows": [
+    [
+     139
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "SPPLY_TYP",
+    "round(sum(f.PRCHS_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     "dry goods",
+     1465365.99
+    ],
+    [
+     "meat",
+     1244024.53
+    ],
+    [
+     "produce",
+     1188540.96
+    ],
+    [
+     "packaging",
+     1451062.88
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "SPPLR_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Segar 0038",
+     84834.15
+    ],
+    [
+     "Segar 0007",
+     78979.34
+    ],
+    [
+     "Halal 0074",
+     70546.11
+    ],
+    [
+     "Halal 0096",
+     70276.99
+    ],
+    [
+     "Kotak 0108",
+     68971.5
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count(DISTINCT SPPLR_ID)"
+   ],
+   "rows": [
+    [
+     114
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 11
+}

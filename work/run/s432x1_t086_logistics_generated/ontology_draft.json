@@ -1,0 +1,82 @@
+{
+ "status": "OK",
+ "entities": {
+  "tbl_depot": {
+   "label": "depot",
+   "role": "dimension",
+   "rows": 154,
+   "key": [
+    "depot_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "region"
+   ],
+   "names": [
+    "depot_name"
+   ]
+  },
+  "tbl_trip": {
+   "label": "trips",
+   "role": "fact",
+   "rows": 2776,
+   "key": [
+    "trip_id"
+   ],
+   "refs": {
+    "vehicle_id": [
+     "tbl_vehicle",
+     "vehicle_id"
+    ],
+    "depot_id": [
+     "tbl_depot",
+     "depot_id"
+    ]
+   },
+   "measures": [
+    "distance_km",
+    "fuel_cost"
+   ],
+   "time": [
+    "trip_date"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "tbl_vehicle": {
+   "label": "vehicle",
+   "role": "dimension",
+   "rows": 42,
+   "key": [
+    "vehicle_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "vehicle_class"
+   ],
+   "names": [
+    "vehicle_name"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "tbl_trip",
+   "vehicle_id",
+   "tbl_vehicle",
+   "vehicle_id",
+   "declared"
+  ],
+  [
+   "tbl_trip",
+   "depot_id",
+   "tbl_depot",
+   "depot_id",
+   "declared"
+  ]
+ ]
+}

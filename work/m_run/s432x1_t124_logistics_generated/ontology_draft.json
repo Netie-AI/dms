@@ -1,0 +1,82 @@
+{
+ "status": "OK",
+ "entities": {
+  "Depot": {
+   "label": "depot",
+   "role": "dimension",
+   "rows": 134,
+   "key": [
+    "depotId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "region"
+   ],
+   "names": [
+    "depotName"
+   ]
+  },
+  "Trip": {
+   "label": "trips",
+   "role": "fact",
+   "rows": 1313,
+   "key": [
+    "tripId"
+   ],
+   "refs": {
+    "vehicleId": [
+     "Vehicle",
+     "vehicleId"
+    ],
+    "depotId": [
+     "Depot",
+     "depotId"
+    ]
+   },
+   "measures": [
+    "distanceKm",
+    "fuelCost"
+   ],
+   "time": [
+    "tripDate"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "Vehicle": {
+   "label": "vehicle",
+   "role": "dimension",
+   "rows": 63,
+   "key": [
+    "vehicleId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "vehicleClass"
+   ],
+   "names": [
+    "vehicleName"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "Trip",
+   "vehicleId",
+   "Vehicle",
+   "vehicleId",
+   "declared"
+  ],
+  [
+   "Trip",
+   "depotId",
+   "Depot",
+   "depotId",
+   "declared"
+  ]
+ ]
+}

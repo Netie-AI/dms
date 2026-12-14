@@ -1,0 +1,233 @@
+{
+ "status": "OK",
+ "tables": {
+  "tbl_building": {
+   "rows": 96,
+   "columns": {
+    "building_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 96,
+     "min": 1,
+     "max": 96
+    },
+    "building_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 96
+    },
+    "district": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "building_id"
+    ]
+   ]
+  },
+  "tbl_contractor": {
+   "rows": 62,
+   "columns": {
+    "contractor_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 62,
+     "min": 1,
+     "max": 62
+    },
+    "contractor_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 62
+    },
+    "trade": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "contractor_id"
+    ]
+   ]
+  },
+  "tbl_rent_invoice": {
+   "rows": 2176,
+   "columns": {
+    "rent_invoice_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2176,
+     "min": 1,
+     "max": 2176
+    },
+    "tenant_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 49,
+     "min": 1,
+     "max": 49
+    },
+    "building_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 96,
+     "min": 1,
+     "max": 96
+    },
+    "invoice_date": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 533,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "rent_amount": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 63,
+     "distinct": 2111,
+     "min": 800.2,
+     "max": 24995.67
+    },
+    "status": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "rent_invoice_id"
+    ]
+   ]
+  },
+  "tbl_tenant": {
+   "rows": 49,
+   "columns": {
+    "tenant_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 49,
+     "min": 1,
+     "max": 49
+    },
+    "tenant_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 49
+    },
+    "tenant_type": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "tenant_id"
+    ]
+   ]
+  },
+  "tbl_work_order": {
+   "rows": 2973,
+   "columns": {
+    "work_order_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2973,
+     "min": 1,
+     "max": 2973
+    },
+    "building_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 96,
+     "min": 1,
+     "max": 96
+    },
+    "contractor_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 62,
+     "min": 1,
+     "max": 62
+    },
+    "raised_on": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 547,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "cost": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 97,
+     "distinct": 2872,
+     "min": 54.24,
+     "max": 11997.98
+    }
+   },
+   "key_candidates": [
+    [
+     "work_order_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "tbl_rent_invoice",
+   "tenant_id",
+   "tbl_tenant",
+   "tenant_id",
+   1.0,
+   44.408
+  ],
+  [
+   "tbl_rent_invoice",
+   "building_id",
+   "tbl_building",
+   "building_id",
+   1.0,
+   22.667
+  ],
+  [
+   "tbl_work_order",
+   "building_id",
+   "tbl_building",
+   "building_id",
+   1.0,
+   30.969
+  ],
+  [
+   "tbl_work_order",
+   "contractor_id",
+   "tbl_contractor",
+   "contractor_id",
+   1.0,
+   47.952
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "tbl_building": [
+   "building_id"
+  ],
+  "tbl_contractor": [
+   "contractor_id"
+  ],
+  "tbl_tenant": [
+   "tenant_id"
+  ],
+  "tbl_rent_invoice": [
+   "rent_invoice_id"
+  ],
+  "tbl_work_order": [
+   "work_order_id"
+  ]
+ }
+}

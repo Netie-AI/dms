@@ -1,0 +1,184 @@
+{
+ "status": "OK",
+ "tables": {
+  "branch": {
+   "rows": 122,
+   "columns": {
+    "branch_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 122,
+     "min": 1,
+     "max": 122
+    },
+    "branch_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 122
+    },
+    "state": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "branch_id"
+    ]
+   ]
+  },
+  "doctor": {
+   "rows": 93,
+   "columns": {
+    "doctor_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 93,
+     "min": 1,
+     "max": 93
+    },
+    "doctor_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 93
+    },
+    "specialty": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "doctor_id"
+    ]
+   ]
+  },
+  "patient": {
+   "rows": 68,
+   "columns": {
+    "patient_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 68,
+     "min": 1,
+     "max": 68
+    },
+    "patient_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 68
+    },
+    "insurance_tier": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "patient_id"
+    ]
+   ]
+  },
+  "visit": {
+   "rows": 1282,
+   "columns": {
+    "visit_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1282,
+     "min": 1,
+     "max": 1282
+    },
+    "patient_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 68,
+     "min": 1,
+     "max": 68
+    },
+    "doctor_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 93,
+     "min": 1,
+     "max": 93
+    },
+    "branch_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 122,
+     "min": 1,
+     "max": 122
+    },
+    "visit_date": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 490,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "fee": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 41,
+     "distinct": 1222,
+     "min": 30.39,
+     "max": 399.37
+    },
+    "visit_type": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "visit_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "visit",
+   "patient_id",
+   "patient",
+   "patient_id",
+   1.0,
+   18.853
+  ],
+  [
+   "visit",
+   "doctor_id",
+   "doctor",
+   "doctor_id",
+   1.0,
+   13.785
+  ],
+  [
+   "visit",
+   "branch_id",
+   "branch",
+   "branch_id",
+   1.0,
+   10.508
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "branch": [
+   "branch_id"
+  ],
+  "doctor": [
+   "doctor_id"
+  ],
+  "patient": [
+   "patient_id"
+  ],
+  "visit": [
+   "visit_id"
+  ]
+ }
+}

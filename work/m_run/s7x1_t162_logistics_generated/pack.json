@@ -1,0 +1,643 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many shipments were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total weight in kg across all shipments in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"weight_kg\"), 2) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total weight in kg for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"ship_date\")::INT AS month_no, ROUND(SUM(\"weight_kg\"), 2) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average freight charge per shipment in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"charge\"), 2) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average weight in kg of shipments with shipment status 'in transit' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"weight_kg\"), 2) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01' AND \"status\" = 'in transit'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many shipments were there in 2025 for each shipment status?",
+   "gold_sql": "SELECT \"status\", COUNT(*) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total weight in kg in 2025 by shipper customer segment.",
+   "gold_sql": "SELECT d.\"segment\", ROUND(SUM(f.\"weight_kg\"), 2) FROM \"shipment\" f JOIN \"shipper\" d ON f.\"shipper_id\" = d.\"shipper_id\" WHERE f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 shippers had the highest total weight in kg in 2025?",
+   "gold_sql": "SELECT d.\"shipper_name\", ROUND(SUM(f.\"weight_kg\"), 2) AS total FROM \"shipment\" f JOIN \"shipper\" d ON f.\"shipper_id\" = d.\"shipper_id\" WHERE f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many shippers had no shipments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"shipper\" d WHERE NOT EXISTS (SELECT 1 FROM \"shipment\" f WHERE f.\"shipper_id\" = d.\"shipper_id\" AND f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different shippers had at least one of the shipments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"shipper_id\") FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-04-01' AND \"ship_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "count_year",
+   "question": "How many trips were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"trip\" WHERE \"trip_date\" >= DATE '2025-01-01' AND \"trip_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total distance in km across all trips in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"distance_km\"), 2) FROM \"trip\" WHERE \"trip_date\" >= DATE '2025-01-01' AND \"trip_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total distance in km for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"trip_date\")::INT AS month_no, ROUND(SUM(\"distance_km\"), 2) FROM \"trip\" WHERE \"trip_date\" >= DATE '2025-01-01' AND \"trip_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average fuel cost per trip in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"fuel_cost\"), 2) FROM \"trip\" WHERE \"trip_date\" >= DATE '2025-01-01' AND \"trip_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total weight in kg in 2025 by depot region.",
+   "gold_sql": "SELECT d.\"region\", ROUND(SUM(f.\"weight_kg\"), 2) FROM \"shipment\" f JOIN \"depot\" d ON f.\"depot_id\" = d.\"depot_id\" WHERE f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 depots had the highest total weight in kg in 2025?",
+   "gold_sql": "SELECT d.\"depot_name\", ROUND(SUM(f.\"weight_kg\"), 2) AS total FROM \"shipment\" f JOIN \"depot\" d ON f.\"depot_id\" = d.\"depot_id\" WHERE f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many depots had no shipments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"depot\" d WHERE NOT EXISTS (SELECT 1 FROM \"shipment\" f WHERE f.\"depot_id\" = d.\"depot_id\" AND f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g17"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different depots had at least one of the shipments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"depot_id\") FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-04-01' AND \"ship_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g18"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total distance in km in 2025 by vehicle vehicle class.",
+   "gold_sql": "SELECT d.\"vehicle_class\", ROUND(SUM(f.\"distance_km\"), 2) FROM \"trip\" f JOIN \"vehicle\" d ON f.\"vehicle_id\" = d.\"vehicle_id\" WHERE f.\"trip_date\" >= DATE '2025-01-01' AND f.\"trip_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g19"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 vehicles had the highest total distance in km in 2025?",
+   "gold_sql": "SELECT d.\"vehicle_name\", ROUND(SUM(f.\"distance_km\"), 2) AS total FROM \"trip\" f JOIN \"vehicle\" d ON f.\"vehicle_id\" = d.\"vehicle_id\" WHERE f.\"trip_date\" >= DATE '2025-01-01' AND f.\"trip_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g20"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many vehicles had no trips at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"vehicle\" d WHERE NOT EXISTS (SELECT 1 FROM \"trip\" f WHERE f.\"vehicle_id\" = d.\"vehicle_id\" AND f.\"trip_date\" >= DATE '2025-01-01' AND f.\"trip_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g21"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different vehicles had at least one of the trips between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"vehicle_id\") FROM \"trip\" WHERE \"trip_date\" >= DATE '2025-04-01' AND \"trip_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g22"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total distance in km in 2025 by depot region.",
+   "gold_sql": "SELECT d.\"region\", ROUND(SUM(f.\"distance_km\"), 2) FROM \"trip\" f JOIN \"depot\" d ON f.\"depot_id\" = d.\"depot_id\" WHERE f.\"trip_date\" >= DATE '2025-01-01' AND f.\"trip_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g23"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for shipments last year?",
+   "id": "g24"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which depot is the best one?",
+   "id": "g25"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1620
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(weight_kg), 2)"
+   ],
+   "rows": [
+    [
+     727480.16
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(weight_kg), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     58334.22
+    ],
+    [
+     2,
+     56784.3
+    ],
+    [
+     3,
+     70931.39
+    ],
+    [
+     4,
+     62991.42
+    ],
+    [
+     5,
+     63258.12
+    ],
+    [
+     6,
+     48301.75
+    ],
+    [
+     7,
+     71880.9
+    ],
+    [
+     8,
+     60110.36
+    ],
+    [
+     9,
+     55848.51
+    ],
+    [
+     10,
+     55121.77
+    ],
+    [
+     11,
+     55402.74
+    ],
+    [
+     12,
+     68514.68
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(charge), 2)"
+   ],
+   "rows": [
+    [
+     1531.23
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "round(avg(weight_kg), 2)"
+   ],
+   "rows": [
+    [
+     463.96
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "status",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "in transit",
+     531
+    ],
+    [
+     "returned",
+     569
+    ],
+    [
+     "delivered",
+     520
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "segment",
+    "round(sum(f.weight_kg), 2)"
+   ],
+   "rows": [
+    [
+     "sme",
+     221384.47
+    ],
+    [
+     "government",
+     207932.94
+    ],
+    [
+     "enterprise",
+     298162.75
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "shipper_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Bina 0069",
+     13165.7
+    ],
+    [
+     "Gemilang 0047",
+     13145.79
+    ],
+    [
+     "Bina 0042",
+     12789.88
+    ],
+    [
+     "Bina 0066",
+     12610.2
+    ],
+    [
+     "Gemilang 0043",
+     12207.72
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count(DISTINCT shipper_id)"
+   ],
+   "rows": [
+    [
+     95
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     463
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "round(sum(distance_km), 2)"
+   ],
+   "rows": [
+    [
+     163529.43
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "month_no",
+    "round(sum(distance_km), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     14213.79
+    ],
+    [
+     2,
+     11557.14
+    ],
+    [
+     3,
+     14407.5
+    ],
+    [
+     4,
+     11605.39
+    ],
+    [
+     5,
+     12134.12
+    ],
+    [
+     6,
+     12402.56
+    ],
+    [
+     7,
+     13872.79
+    ],
+    [
+     8,
+     15284.86
+    ],
+    [
+     9,
+     15378.69
+    ],
+    [
+     10,
+     13967.49
+    ],
+    [
+     11,
+     16602.86
+    ],
+    [
+     12,
+     12102.24
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "round(avg(fuel_cost), 2)"
+   ],
+   "rows": [
+    [
+     451.72
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "region",
+    "round(sum(f.weight_kg), 2)"
+   ],
+   "rows": [
+    [
+     "central",
+     234251.6
+    ],
+    [
+     "east",
+     142200.57
+    ],
+    [
+     "south",
+     147030.35
+    ],
+    [
+     "north",
+     203997.64
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "depot_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Prai 0055",
+     12065.87
+    ],
+    [
+     "Kuantan 0029",
+     10228.52
+    ],
+    [
+     "Senai 0059",
+     10171.61
+    ],
+    [
+     "Prai 0016",
+     10131.72
+    ],
+    [
+     "Shah Alam 0025",
+     10041.33
+    ]
+   ]
+  },
+  "g17": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g18": {
+   "columns": [
+    "count(DISTINCT depot_id)"
+   ],
+   "rows": [
+    [
+     115
+    ]
+   ]
+  },
+  "g19": {
+   "columns": [
+    "vehicle_class",
+    "round(sum(f.distance_km), 2)"
+   ],
+   "rows": [
+    [
+     "10-tonne",
+     53264.99
+    ],
+    [
+     "3-tonne",
+     36138.07
+    ],
+    [
+     "prime mover",
+     32528.23
+    ],
+    [
+     "van",
+     41598.14
+    ]
+   ]
+  },
+  "g20": {
+   "columns": [
+    "vehicle_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "PKC 0063",
+     3866.79
+    ],
+    [
+     "WXA 0046",
+     3164.94
+    ],
+    [
+     "BMD 0142",
+     2763.19
+    ],
+    [
+     "JTB 0140",
+     2677.5
+    ],
+    [
+     "PKC 0136",
+     2639.71
+    ]
+   ]
+  },
+  "g21": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     6
+    ]
+   ]
+  },
+  "g22": {
+   "columns": [
+    "count(DISTINCT vehicle_id)"
+   ],
+   "rows": [
+    [
+     74
+    ]
+   ]
+  },
+  "g23": {
+   "columns": [
+    "region",
+    "round(sum(f.distance_km), 2)"
+   ],
+   "rows": [
+    [
+     "south",
+     29569.2
+    ],
+    [
+     "north",
+     46343.94
+    ],
+    [
+     "east",
+     33469.83
+    ],
+    [
+     "central",
+     54146.46
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 26
+}

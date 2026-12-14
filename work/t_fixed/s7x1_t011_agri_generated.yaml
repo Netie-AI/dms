@@ -1,0 +1,24 @@
+tenant: s7x1_t011_agri_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 11
+  rows_scale: 1.0
+  domain: agri
+  naming: legacy
+glossary:
+  T_ESTT: estate
+  T_ESTT.ESTT_ID: estate id
+  T_ESTT.ESTT_NM: estate name
+  T_ESTT.CRP: crop
+  T_GRDR: grader
+  T_GRDR.GRDR_ID: grader id
+  T_GRDR.GRDR_NM: grader name
+  T_GRDR.SHFT: shift
+  T_HRVST: harvests
+  T_HRVST.HRVST_ID: harvests id
+  T_HRVST.ESTT_ID: estate
+  T_HRVST.GRDR_ID: grader
+  T_HRVST.HRVST_DT: harvest date
+  T_HRVST.TNNS: tonnes harvested

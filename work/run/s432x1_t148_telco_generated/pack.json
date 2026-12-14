@@ -1,0 +1,661 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many top-ups were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_topup\" WHERE \"topup_date\" >= DATE '2025-01-01' AND \"topup_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total top-up amount across all top-ups in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"topup_amount\"), 2) FROM \"tbl_topup\" WHERE \"topup_date\" >= DATE '2025-01-01' AND \"topup_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total top-up amount for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"topup_date\")::INT AS month_no, ROUND(SUM(\"topup_amount\"), 2) FROM \"tbl_topup\" WHERE \"topup_date\" >= DATE '2025-01-01' AND \"topup_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average top-up amount of top-ups with payment method 'card' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"topup_amount\"), 2) FROM \"tbl_topup\" WHERE \"topup_date\" >= DATE '2025-01-01' AND \"topup_date\" < DATE '2026-01-01' AND \"method\" = 'card'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many top-ups were there in 2025 for each payment method?",
+   "gold_sql": "SELECT \"method\", COUNT(*) FROM \"tbl_topup\" WHERE \"topup_date\" >= DATE '2025-01-01' AND \"topup_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total top-up amount in 2025 by subscriber plan.",
+   "gold_sql": "SELECT d.\"plan\", ROUND(SUM(f.\"topup_amount\"), 2) FROM \"tbl_topup\" f JOIN \"tbl_subscriber\" d ON f.\"subscriber_id\" = d.\"subscriber_id\" WHERE f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 subscribers had the highest total top-up amount in 2025?",
+   "gold_sql": "SELECT d.\"subscriber_name\", ROUND(SUM(f.\"topup_amount\"), 2) AS total FROM \"tbl_topup\" f JOIN \"tbl_subscriber\" d ON f.\"subscriber_id\" = d.\"subscriber_id\" WHERE f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many subscribers had no top-ups at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_subscriber\" d WHERE NOT EXISTS (SELECT 1 FROM \"tbl_topup\" f WHERE f.\"subscriber_id\" = d.\"subscriber_id\" AND f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different subscribers had at least one of the top-ups between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"subscriber_id\") FROM \"tbl_topup\" WHERE \"topup_date\" >= DATE '2025-04-01' AND \"topup_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average voice minutes per usage record in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"voice_min\"), 2) FROM \"tbl_usage_record\" WHERE \"usage_date\" >= DATE '2025-01-01' AND \"usage_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "count_year",
+   "question": "How many usage records were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_usage_record\" WHERE \"usage_date\" >= DATE '2025-01-01' AND \"usage_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total data used in MB across all usage records in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"data_mb\"), 2) FROM \"tbl_usage_record\" WHERE \"usage_date\" >= DATE '2025-01-01' AND \"usage_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total data used in MB for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"usage_date\")::INT AS month_no, ROUND(SUM(\"data_mb\"), 2) FROM \"tbl_usage_record\" WHERE \"usage_date\" >= DATE '2025-01-01' AND \"usage_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total top-up amount in 2025 by dealer dealer type.",
+   "gold_sql": "SELECT d.\"dealer_type\", ROUND(SUM(f.\"topup_amount\"), 2) FROM \"tbl_topup\" f JOIN \"tbl_dealer\" d ON f.\"dealer_id\" = d.\"dealer_id\" WHERE f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 dealers had the highest total top-up amount in 2025?",
+   "gold_sql": "SELECT d.\"dealer_name\", ROUND(SUM(f.\"topup_amount\"), 2) AS total FROM \"tbl_topup\" f JOIN \"tbl_dealer\" d ON f.\"dealer_id\" = d.\"dealer_id\" WHERE f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many dealers had no top-ups at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_dealer\" d WHERE NOT EXISTS (SELECT 1 FROM \"tbl_topup\" f WHERE f.\"dealer_id\" = d.\"dealer_id\" AND f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different dealers had at least one of the top-ups between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"dealer_id\") FROM \"tbl_topup\" WHERE \"topup_date\" >= DATE '2025-04-01' AND \"topup_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g17"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total data used in MB in 2025 by subscriber plan.",
+   "gold_sql": "SELECT d.\"plan\", ROUND(SUM(f.\"data_mb\"), 2) FROM \"tbl_usage_record\" f JOIN \"tbl_subscriber\" d ON f.\"subscriber_id\" = d.\"subscriber_id\" WHERE f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g18"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 subscribers had the highest total data used in MB in 2025?",
+   "gold_sql": "SELECT d.\"subscriber_name\", ROUND(SUM(f.\"data_mb\"), 2) AS total FROM \"tbl_usage_record\" f JOIN \"tbl_subscriber\" d ON f.\"subscriber_id\" = d.\"subscriber_id\" WHERE f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g19"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many subscribers had no usage records at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_subscriber\" d WHERE NOT EXISTS (SELECT 1 FROM \"tbl_usage_record\" f WHERE f.\"subscriber_id\" = d.\"subscriber_id\" AND f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g20"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different subscribers had at least one of the usage records between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"subscriber_id\") FROM \"tbl_usage_record\" WHERE \"usage_date\" >= DATE '2025-04-01' AND \"usage_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g21"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total data used in MB in 2025 by cell site site region.",
+   "gold_sql": "SELECT d.\"site_region\", ROUND(SUM(f.\"data_mb\"), 2) FROM \"tbl_usage_record\" f JOIN \"tbl_cell_site\" d ON f.\"cell_site_id\" = d.\"cell_site_id\" WHERE f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g22"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 cell sites had the highest total data used in MB in 2025?",
+   "gold_sql": "SELECT d.\"cell_site_name\", ROUND(SUM(f.\"data_mb\"), 2) AS total FROM \"tbl_usage_record\" f JOIN \"tbl_cell_site\" d ON f.\"cell_site_id\" = d.\"cell_site_id\" WHERE f.\"usage_date\" >= DATE '2025-01-01' AND f.\"usage_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g23"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for top-ups last year?",
+   "id": "g24"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which cell site is the best one?",
+   "id": "g25"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1735
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(topup_amount), 2)"
+   ],
+   "rows": [
+    [
+     87961.53
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(topup_amount), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     8142.33
+    ],
+    [
+     2,
+     6969.09
+    ],
+    [
+     3,
+     7093.52
+    ],
+    [
+     4,
+     7542.35
+    ],
+    [
+     5,
+     8449.25
+    ],
+    [
+     6,
+     7911.78
+    ],
+    [
+     7,
+     7507.89
+    ],
+    [
+     8,
+     7293.51
+    ],
+    [
+     9,
+     6920.16
+    ],
+    [
+     10,
+     7515.22
+    ],
+    [
+     11,
+     6119.47
+    ],
+    [
+     12,
+     6496.96
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(topup_amount), 2)"
+   ],
+   "rows": [
+    [
+     52.42
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "method",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "ewallet",
+     567
+    ],
+    [
+     "card",
+     599
+    ],
+    [
+     "cash",
+     569
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "plan",
+    "round(sum(f.topup_amount), 2)"
+   ],
+   "rows": [
+    [
+     "postpaid basic",
+     18418.74
+    ],
+    [
+     "prepaid",
+     22094.27
+    ],
+    [
+     "postpaid max",
+     23705.84
+    ],
+    [
+     "family",
+     23742.68
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "subscriber_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "S-F 0061",
+     1689.26
+    ],
+    [
+     "S-C 0062",
+     1600.45
+    ],
+    [
+     "S-A 0074",
+     1592.86
+    ],
+    [
+     "S-D 0058",
+     1573.58
+    ],
+    [
+     "S-D 0038",
+     1537.57
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count(DISTINCT subscriber_id)"
+   ],
+   "rows": [
+    [
+     86
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "round(avg(voice_min), 2)"
+   ],
+   "rows": [
+    [
+     147.74
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     760
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "round(sum(data_mb), 2)"
+   ],
+   "rows": [
+    [
+     1827528.28
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "month_no",
+    "round(sum(data_mb), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     132045.23
+    ],
+    [
+     2,
+     111258.05
+    ],
+    [
+     3,
+     164381.54
+    ],
+    [
+     4,
+     154369.02
+    ],
+    [
+     5,
+     142245.19
+    ],
+    [
+     6,
+     126532.65
+    ],
+    [
+     7,
+     188411.71
+    ],
+    [
+     8,
+     180148.68
+    ],
+    [
+     9,
+     184738.63
+    ],
+    [
+     10,
+     180764.96
+    ],
+    [
+     11,
+     125360.51
+    ],
+    [
+     12,
+     137272.11
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "dealer_type",
+    "round(sum(f.topup_amount), 2)"
+   ],
+   "rows": [
+    [
+     "kiosk",
+     27169.71
+    ],
+    [
+     "store",
+     35407.66
+    ],
+    [
+     "online",
+     25384.16
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "dealer_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Mega 0073",
+     2195.44
+    ],
+    [
+     "Laman 0022",
+     1870.37
+    ],
+    [
+     "Laman 0017",
+     1769.09
+    ],
+    [
+     "Mega 0005",
+     1711.91
+    ],
+    [
+     "Laman 0051",
+     1606.77
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g17": {
+   "columns": [
+    "count(DISTINCT dealer_id)"
+   ],
+   "rows": [
+    [
+     77
+    ]
+   ]
+  },
+  "g18": {
+   "columns": [
+    "plan",
+    "round(sum(f.data_mb), 2)"
+   ],
+   "rows": [
+    [
+     "postpaid basic",
+     373532.05
+    ],
+    [
+     "prepaid",
+     393311.0
+    ],
+    [
+     "family",
+     534442.43
+    ],
+    [
+     "postpaid max",
+     526242.8
+    ]
+   ]
+  },
+  "g19": {
+   "columns": [
+    "subscriber_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "S-A 0063",
+     48158.66
+    ],
+    [
+     "S-F 0015",
+     48103.29
+    ],
+    [
+     "S-A 0008",
+     44555.31
+    ],
+    [
+     "S-F 0079",
+     41246.66
+    ],
+    [
+     "S-E 0004",
+     37627.79
+    ]
+   ]
+  },
+  "g20": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g21": {
+   "columns": [
+    "count(DISTINCT subscriber_id)"
+   ],
+   "rows": [
+    [
+     75
+    ]
+   ]
+  },
+  "g22": {
+   "columns": [
+    "site_region",
+    "round(sum(f.data_mb), 2)"
+   ],
+   "rows": [
+    [
+     "klang valley",
+     470840.72
+    ],
+    [
+     "southern",
+     685550.7
+    ],
+    [
+     "northern",
+     314424.76
+    ],
+    [
+     "borneo",
+     356712.1
+    ]
+   ]
+  },
+  "g23": {
+   "columns": [
+    "cell_site_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "SR 0028",
+     61284.88
+    ],
+    [
+     "BN 0017",
+     54994.61
+    ],
+    [
+     "SR 0034",
+     54349.07
+    ],
+    [
+     "SR 0009",
+     53831.72
+    ],
+    [
+     "NR 0020",
+     52376.23
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 25
+}

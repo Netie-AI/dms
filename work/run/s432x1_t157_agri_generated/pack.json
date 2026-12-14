@@ -1,0 +1,325 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many harvests were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Harvest\" WHERE \"harvestDate\" >= DATE '2025-01-01' AND \"harvestDate\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total tonnes harvested across all harvests in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"tonnes\"), 2) FROM \"Harvest\" WHERE \"harvestDate\" >= DATE '2025-01-01' AND \"harvestDate\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total tonnes harvested for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"harvestDate\")::INT AS month_no, ROUND(SUM(\"tonnes\"), 2) FROM \"Harvest\" WHERE \"harvestDate\" >= DATE '2025-01-01' AND \"harvestDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total tonnes harvested in 2025 by estate crop.",
+   "gold_sql": "SELECT d.\"crop\", ROUND(SUM(f.\"tonnes\"), 2) FROM \"Harvest\" f JOIN \"Estate\" d ON f.\"estateId\" = d.\"estateId\" WHERE f.\"harvestDate\" >= DATE '2025-01-01' AND f.\"harvestDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 estates had the highest total tonnes harvested in 2025?",
+   "gold_sql": "SELECT d.\"estateName\", ROUND(SUM(f.\"tonnes\"), 2) AS total FROM \"Harvest\" f JOIN \"Estate\" d ON f.\"estateId\" = d.\"estateId\" WHERE f.\"harvestDate\" >= DATE '2025-01-01' AND f.\"harvestDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many estates had no harvests at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Estate\" d WHERE NOT EXISTS (SELECT 1 FROM \"Harvest\" f WHERE f.\"estateId\" = d.\"estateId\" AND f.\"harvestDate\" >= DATE '2025-01-01' AND f.\"harvestDate\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different estates had at least one of the harvests between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"estateId\") FROM \"Harvest\" WHERE \"harvestDate\" >= DATE '2025-04-01' AND \"harvestDate\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total tonnes harvested in 2025 by grader shift.",
+   "gold_sql": "SELECT d.\"shift\", ROUND(SUM(f.\"tonnes\"), 2) FROM \"Harvest\" f JOIN \"Grader\" d ON f.\"graderId\" = d.\"graderId\" WHERE f.\"harvestDate\" >= DATE '2025-01-01' AND f.\"harvestDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 graders had the highest total tonnes harvested in 2025?",
+   "gold_sql": "SELECT d.\"graderName\", ROUND(SUM(f.\"tonnes\"), 2) AS total FROM \"Harvest\" f JOIN \"Grader\" d ON f.\"graderId\" = d.\"graderId\" WHERE f.\"harvestDate\" >= DATE '2025-01-01' AND f.\"harvestDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many graders had no harvests at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Grader\" d WHERE NOT EXISTS (SELECT 1 FROM \"Harvest\" f WHERE f.\"graderId\" = d.\"graderId\" AND f.\"harvestDate\" >= DATE '2025-01-01' AND f.\"harvestDate\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different graders had at least one of the harvests between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"graderId\") FROM \"Harvest\" WHERE \"harvestDate\" >= DATE '2025-04-01' AND \"harvestDate\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for harvests last year?",
+   "id": "g12"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which estate is the best one?",
+   "id": "g13"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     839
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(tonnes), 2)"
+   ],
+   "rows": [
+    [
+     33611.84
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(tonnes), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     3308.74
+    ],
+    [
+     2,
+     2724.84
+    ],
+    [
+     3,
+     2746.07
+    ],
+    [
+     4,
+     3195.21
+    ],
+    [
+     5,
+     2691.57
+    ],
+    [
+     6,
+     2610.12
+    ],
+    [
+     7,
+     3238.36
+    ],
+    [
+     8,
+     3138.09
+    ],
+    [
+     9,
+     2106.52
+    ],
+    [
+     10,
+     3016.82
+    ],
+    [
+     11,
+     2636.65
+    ],
+    [
+     12,
+     2198.85
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "crop",
+    "round(sum(f.tonnes), 2)"
+   ],
+   "rows": [
+    [
+     "cocoa",
+     10663.07
+    ],
+    [
+     "rubber",
+     6855.58
+    ],
+    [
+     "durian",
+     8342.05
+    ],
+    [
+     "oil palm",
+     7751.14
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "estateName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Bukit 0012",
+     1391.96
+    ],
+    [
+     "Bukit 0021",
+     1356.45
+    ],
+    [
+     "Tanjung 0025",
+     1269.78
+    ],
+    [
+     "Kampung 0001",
+     1247.86
+    ],
+    [
+     "Tanjung 0031",
+     1235.02
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "count(DISTINCT estateId)"
+   ],
+   "rows": [
+    [
+     32
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "shift",
+    "round(sum(f.tonnes), 2)"
+   ],
+   "rows": [
+    [
+     "evening",
+     10288.41
+    ],
+    [
+     "morning",
+     13193.31
+    ],
+    [
+     "night",
+     10130.12
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "graderName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Bakri 0021",
+     1447.85
+    ],
+    [
+     "Daud 0034",
+     1360.33
+    ],
+    [
+     "Effendy 0010",
+     1288.0
+    ],
+    [
+     "Bakri 0035",
+     1184.53
+    ],
+    [
+     "Azman 0005",
+     1183.23
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count(DISTINCT graderId)"
+   ],
+   "rows": [
+    [
+     36
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 11
+}

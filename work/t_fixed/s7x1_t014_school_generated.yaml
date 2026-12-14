@@ -1,0 +1,36 @@
+tenant: s7x1_t014_school_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 14
+  rows_scale: 1.0
+  domain: school
+  naming: prefixed
+glossary:
+  tbl_centre: centre
+  tbl_centre.centre_id: centre id
+  tbl_centre.centre_name: centre name
+  tbl_centre.city: city
+  tbl_course: course
+  tbl_course.course_id: course id
+  tbl_course.course_name: course name
+  tbl_course.subject: subject
+  tbl_student: student
+  tbl_student.student_id: student id
+  tbl_student.student_name: student name
+  tbl_student.level: level
+  tbl_enrolment: enrolments
+  tbl_enrolment.enrolment_id: enrolments id
+  tbl_enrolment.student_id: student
+  tbl_enrolment.course_id: course
+  tbl_enrolment.centre_id: centre
+  tbl_enrolment.enrolled_on: enrolment date
+  tbl_enrolment.fee_paid: fee paid
+  tbl_enrolment.status: enrolment status
+  tbl_assessment: assessments
+  tbl_assessment.assessment_id: assessments id
+  tbl_assessment.student_id: student
+  tbl_assessment.course_id: course
+  tbl_assessment.assessed_on: assessment date
+  tbl_assessment.score: score

@@ -1,0 +1,647 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many prescriptions were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_prescription\" WHERE \"issued_on\" >= DATE '2025-01-01' AND \"issued_on\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total prescription amount across all prescriptions in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"amount\"), 2) FROM \"tbl_prescription\" WHERE \"issued_on\" >= DATE '2025-01-01' AND \"issued_on\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total prescription amount for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"issued_on\")::INT AS month_no, ROUND(SUM(\"amount\"), 2) FROM \"tbl_prescription\" WHERE \"issued_on\" >= DATE '2025-01-01' AND \"issued_on\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total prescription amount in 2025 by patient insurance tier.",
+   "gold_sql": "SELECT d.\"insurance_tier\", ROUND(SUM(f.\"amount\"), 2) FROM \"tbl_prescription\" f JOIN \"tbl_patient\" d ON f.\"patient_id\" = d.\"patient_id\" WHERE f.\"issued_on\" >= DATE '2025-01-01' AND f.\"issued_on\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 patients had the highest total prescription amount in 2025?",
+   "gold_sql": "SELECT d.\"patient_name\", ROUND(SUM(f.\"amount\"), 2) AS total FROM \"tbl_prescription\" f JOIN \"tbl_patient\" d ON f.\"patient_id\" = d.\"patient_id\" WHERE f.\"issued_on\" >= DATE '2025-01-01' AND f.\"issued_on\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many patients had no prescriptions at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_patient\" d WHERE NOT EXISTS (SELECT 1 FROM \"tbl_prescription\" f WHERE f.\"patient_id\" = d.\"patient_id\" AND f.\"issued_on\" >= DATE '2025-01-01' AND f.\"issued_on\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different patients had at least one of the prescriptions between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"patient_id\") FROM \"tbl_prescription\" WHERE \"issued_on\" >= DATE '2025-04-01' AND \"issued_on\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "lines_sum",
+   "question": "What was the total item amount on prescription items for prescriptions in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(l.\"line_amount\"), 2) FROM \"tbl_prescription_item\" l JOIN \"tbl_prescription\" f ON l.\"prescription_id\" = f.\"prescription_id\" WHERE f.\"issued_on\" >= DATE '2025-01-01' AND f.\"issued_on\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "lines_avg_count",
+   "question": "On average, how many prescription items lines did each of the prescriptions in 2025 have?",
+   "gold_sql": "SELECT ROUND(COUNT(*) * 1.0 / COUNT(DISTINCT l.\"prescription_id\"), 2) FROM \"tbl_prescription_item\" l JOIN \"tbl_prescription\" f ON l.\"prescription_id\" = f.\"prescription_id\" WHERE f.\"issued_on\" >= DATE '2025-01-01' AND f.\"issued_on\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average consultation fee of visits with visit type 'walk-in' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"fee\"), 2) FROM \"tbl_visit\" WHERE \"visit_date\" >= DATE '2025-01-01' AND \"visit_date\" < DATE '2026-01-01' AND \"visit_type\" = 'walk-in'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many visits were there in 2025 for each visit type?",
+   "gold_sql": "SELECT \"visit_type\", COUNT(*) FROM \"tbl_visit\" WHERE \"visit_date\" >= DATE '2025-01-01' AND \"visit_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "count_year",
+   "question": "How many visits were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_visit\" WHERE \"visit_date\" >= DATE '2025-01-01' AND \"visit_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total consultation fee across all visits in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"fee\"), 2) FROM \"tbl_visit\" WHERE \"visit_date\" >= DATE '2025-01-01' AND \"visit_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total consultation fee for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"visit_date\")::INT AS month_no, ROUND(SUM(\"fee\"), 2) FROM \"tbl_visit\" WHERE \"visit_date\" >= DATE '2025-01-01' AND \"visit_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total prescription amount in 2025 by doctor specialty.",
+   "gold_sql": "SELECT d.\"specialty\", ROUND(SUM(f.\"amount\"), 2) FROM \"tbl_prescription\" f JOIN \"tbl_doctor\" d ON f.\"doctor_id\" = d.\"doctor_id\" WHERE f.\"issued_on\" >= DATE '2025-01-01' AND f.\"issued_on\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 doctors had the highest total prescription amount in 2025?",
+   "gold_sql": "SELECT d.\"doctor_name\", ROUND(SUM(f.\"amount\"), 2) AS total FROM \"tbl_prescription\" f JOIN \"tbl_doctor\" d ON f.\"doctor_id\" = d.\"doctor_id\" WHERE f.\"issued_on\" >= DATE '2025-01-01' AND f.\"issued_on\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many doctors had no prescriptions at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_doctor\" d WHERE NOT EXISTS (SELECT 1 FROM \"tbl_prescription\" f WHERE f.\"doctor_id\" = d.\"doctor_id\" AND f.\"issued_on\" >= DATE '2025-01-01' AND f.\"issued_on\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g17"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different doctors had at least one of the prescriptions between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"doctor_id\") FROM \"tbl_prescription\" WHERE \"issued_on\" >= DATE '2025-04-01' AND \"issued_on\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g18"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total consultation fee in 2025 by patient insurance tier.",
+   "gold_sql": "SELECT d.\"insurance_tier\", ROUND(SUM(f.\"fee\"), 2) FROM \"tbl_visit\" f JOIN \"tbl_patient\" d ON f.\"patient_id\" = d.\"patient_id\" WHERE f.\"visit_date\" >= DATE '2025-01-01' AND f.\"visit_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g19"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 patients had the highest total consultation fee in 2025?",
+   "gold_sql": "SELECT d.\"patient_name\", ROUND(SUM(f.\"fee\"), 2) AS total FROM \"tbl_visit\" f JOIN \"tbl_patient\" d ON f.\"patient_id\" = d.\"patient_id\" WHERE f.\"visit_date\" >= DATE '2025-01-01' AND f.\"visit_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g20"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many patients had no visits at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_patient\" d WHERE NOT EXISTS (SELECT 1 FROM \"tbl_visit\" f WHERE f.\"patient_id\" = d.\"patient_id\" AND f.\"visit_date\" >= DATE '2025-01-01' AND f.\"visit_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g21"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different patients had at least one of the visits between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"patient_id\") FROM \"tbl_visit\" WHERE \"visit_date\" >= DATE '2025-04-01' AND \"visit_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g22"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total consultation fee in 2025 by doctor specialty.",
+   "gold_sql": "SELECT d.\"specialty\", ROUND(SUM(f.\"fee\"), 2) FROM \"tbl_visit\" f JOIN \"tbl_doctor\" d ON f.\"doctor_id\" = d.\"doctor_id\" WHERE f.\"visit_date\" >= DATE '2025-01-01' AND f.\"visit_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g23"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for prescriptions last year?",
+   "id": "g24"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which clinic branch is the best one?",
+   "id": "g25"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     602
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(amount), 2)"
+   ],
+   "rows": [
+    [
+     74931.64
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(amount), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     7733.84
+    ],
+    [
+     2,
+     5063.51
+    ],
+    [
+     3,
+     6158.01
+    ],
+    [
+     4,
+     5992.29
+    ],
+    [
+     5,
+     7082.71
+    ],
+    [
+     6,
+     5646.09
+    ],
+    [
+     7,
+     6218.84
+    ],
+    [
+     8,
+     4767.09
+    ],
+    [
+     9,
+     4431.59
+    ],
+    [
+     10,
+     7311.36
+    ],
+    [
+     11,
+     6487.6
+    ],
+    [
+     12,
+     8038.71
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "insurance_tier",
+    "round(sum(f.amount), 2)"
+   ],
+   "rows": [
+    [
+     "gold",
+     19840.07
+    ],
+    [
+     "basic",
+     16469.25
+    ],
+    [
+     "none",
+     14037.31
+    ],
+    [
+     "silver",
+     24585.01
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "patient_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Grace 0034",
+     1611.24
+    ],
+    [
+     "Bala 0036",
+     1559.23
+    ],
+    [
+     "Devi 0001",
+     1465.62
+    ],
+    [
+     "Farid 0080",
+     1458.65
+    ],
+    [
+     "Aminah 0079",
+     1453.87
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "count(DISTINCT patient_id)"
+   ],
+   "rows": [
+    [
+     85
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "round(sum(l.line_amount), 2)"
+   ],
+   "rows": [
+    [
+     71489.35
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "round(((count_star() * 1.0) / count(DISTINCT l.prescription_id)), 2)"
+   ],
+   "rows": [
+    [
+     2.53
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "round(avg(fee), 2)"
+   ],
+   "rows": [
+    [
+     214.35
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "visit_type",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "walk-in",
+     890
+    ],
+    [
+     "follow-up",
+     876
+    ],
+    [
+     "booked",
+     879
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     2645
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "round(sum(fee), 2)"
+   ],
+   "rows": [
+    [
+     549270.49
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "month_no",
+    "round(sum(fee), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     48221.02
+    ],
+    [
+     2,
+     46174.03
+    ],
+    [
+     3,
+     48028.12
+    ],
+    [
+     4,
+     43259.94
+    ],
+    [
+     5,
+     47528.6
+    ],
+    [
+     6,
+     38440.0
+    ],
+    [
+     7,
+     41670.71
+    ],
+    [
+     8,
+     41293.2
+    ],
+    [
+     9,
+     49900.28
+    ],
+    [
+     10,
+     48881.44
+    ],
+    [
+     11,
+     45912.42
+    ],
+    [
+     12,
+     49960.73
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "specialty",
+    "round(sum(f.amount), 2)"
+   ],
+   "rows": [
+    [
+     "dermatology",
+     17214.93
+    ],
+    [
+     "cardiology",
+     17283.74
+    ],
+    [
+     "paediatrics",
+     22016.02
+    ],
+    [
+     "general",
+     18416.95
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "doctor_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Dr Rao 0081",
+     1751.36
+    ],
+    [
+     "Dr Lim 0094",
+     1395.17
+    ],
+    [
+     "Dr Rao 0023",
+     1374.74
+    ],
+    [
+     "Dr Lim 0007",
+     1357.23
+    ],
+    [
+     "Dr Tan 0056",
+     1348.27
+    ]
+   ]
+  },
+  "g17": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g18": {
+   "columns": [
+    "count(DISTINCT doctor_id)"
+   ],
+   "rows": [
+    [
+     99
+    ]
+   ]
+  },
+  "g19": {
+   "columns": [
+    "insurance_tier",
+    "round(sum(f.fee), 2)"
+   ],
+   "rows": [
+    [
+     "silver",
+     169147.24
+    ],
+    [
+     "gold",
+     155285.42
+    ],
+    [
+     "basic",
+     110584.71
+    ],
+    [
+     "none",
+     114253.12
+    ]
+   ]
+  },
+  "g20": {
+   "columns": [
+    "patient_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Grace 0029",
+     8057.93
+    ],
+    [
+     "Aminah 0100",
+     7926.28
+    ],
+    [
+     "Aminah 0079",
+     7872.01
+    ],
+    [
+     "Aminah 0020",
+     7797.91
+    ],
+    [
+     "Devi 0011",
+     7484.71
+    ]
+   ]
+  },
+  "g21": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g22": {
+   "columns": [
+    "count(DISTINCT patient_id)"
+   ],
+   "rows": [
+    [
+     109
+    ]
+   ]
+  },
+  "g23": {
+   "columns": [
+    "specialty",
+    "round(sum(f.fee), 2)"
+   ],
+   "rows": [
+    [
+     "dermatology",
+     137573.33
+    ],
+    [
+     "cardiology",
+     134227.35
+    ],
+    [
+     "paediatrics",
+     157415.85
+    ],
+    [
+     "general",
+     120053.96
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 26
+}

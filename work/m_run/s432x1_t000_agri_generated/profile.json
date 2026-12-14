@@ -1,0 +1,240 @@
+{
+ "status": "OK",
+ "tables": {
+  "Delivery": {
+   "rows": 2773,
+   "columns": {
+    "deliveryId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2773,
+     "min": 1,
+     "max": 2773
+    },
+    "estateId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 27,
+     "min": 1,
+     "max": 27
+    },
+    "millId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 31,
+     "min": 1,
+     "max": 31
+    },
+    "deliveredOn": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 546,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "netWeight": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 80,
+     "distinct": 2169,
+     "min": 2.0,
+     "max": 60.0
+    },
+    "payout": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 97,
+     "distinct": 2675,
+     "min": 507.69,
+     "max": 39997.24
+    },
+    "grade": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "deliveryId"
+    ]
+   ]
+  },
+  "Estate": {
+   "rows": 27,
+   "columns": {
+    "estateId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 27,
+     "min": 1,
+     "max": 27
+    },
+    "estateName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 27
+    },
+    "crop": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "estateId"
+    ]
+   ]
+  },
+  "Grader": {
+   "rows": 106,
+   "columns": {
+    "graderId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 106,
+     "min": 1,
+     "max": 106
+    },
+    "graderName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 106
+    },
+    "shift": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "graderId"
+    ]
+   ]
+  },
+  "Harvest": {
+   "rows": 929,
+   "columns": {
+    "harvestId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 929,
+     "min": 1,
+     "max": 929
+    },
+    "estateId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 27,
+     "min": 1,
+     "max": 27
+    },
+    "graderId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 106,
+     "min": 1,
+     "max": 106
+    },
+    "harvestDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 451,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "tonnes": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 27,
+     "distinct": 852,
+     "min": 1.1,
+     "max": 79.84
+    }
+   },
+   "key_candidates": [
+    [
+     "harvestId"
+    ]
+   ]
+  },
+  "Mill": {
+   "rows": 31,
+   "columns": {
+    "millId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 31,
+     "min": 1,
+     "max": 31
+    },
+    "millName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 31
+    },
+    "millState": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "millId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "Delivery",
+   "estateId",
+   "Estate",
+   "estateId",
+   1.0,
+   102.704
+  ],
+  [
+   "Delivery",
+   "millId",
+   "Mill",
+   "millId",
+   1.0,
+   89.452
+  ],
+  [
+   "Harvest",
+   "estateId",
+   "Estate",
+   "estateId",
+   1.0,
+   34.407
+  ],
+  [
+   "Harvest",
+   "graderId",
+   "Grader",
+   "graderId",
+   1.0,
+   8.764
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "Estate": [
+   "estateId"
+  ],
+  "Grader": [
+   "graderId"
+  ],
+  "Mill": [
+   "millId"
+  ],
+  "Harvest": [
+   "harvestId"
+  ],
+  "Delivery": [
+   "deliveryId"
+  ]
+ }
+}

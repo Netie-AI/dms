@@ -1,0 +1,657 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many supplier purchases were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Purchase\" WHERE \"purchasedOn\" >= DATE '2025-01-01' AND \"purchasedOn\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total purchase amount across all supplier purchases in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"purchaseAmount\"), 2) FROM \"Purchase\" WHERE \"purchasedOn\" >= DATE '2025-01-01' AND \"purchasedOn\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total purchase amount for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"purchasedOn\")::INT AS month_no, ROUND(SUM(\"purchaseAmount\"), 2) FROM \"Purchase\" WHERE \"purchasedOn\" >= DATE '2025-01-01' AND \"purchasedOn\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total purchase amount in 2025 by outlet outlet format.",
+   "gold_sql": "SELECT d.\"outletFormat\", ROUND(SUM(f.\"purchaseAmount\"), 2) FROM \"Purchase\" f JOIN \"Outlet\" d ON f.\"outletId\" = d.\"outletId\" WHERE f.\"purchasedOn\" >= DATE '2025-01-01' AND f.\"purchasedOn\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 outlets had the highest total purchase amount in 2025?",
+   "gold_sql": "SELECT d.\"outletName\", ROUND(SUM(f.\"purchaseAmount\"), 2) AS total FROM \"Purchase\" f JOIN \"Outlet\" d ON f.\"outletId\" = d.\"outletId\" WHERE f.\"purchasedOn\" >= DATE '2025-01-01' AND f.\"purchasedOn\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many outlets had no supplier purchases at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Outlet\" d WHERE NOT EXISTS (SELECT 1 FROM \"Purchase\" f WHERE f.\"outletId\" = d.\"outletId\" AND f.\"purchasedOn\" >= DATE '2025-01-01' AND f.\"purchasedOn\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different outlets had at least one of the supplier purchases between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"outletId\") FROM \"Purchase\" WHERE \"purchasedOn\" >= DATE '2025-04-01' AND \"purchasedOn\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average net sales per sale in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"netSales\"), 2) FROM \"Sale\" WHERE \"saleDate\" >= DATE '2025-01-01' AND \"saleDate\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average quantity sold of sales with order type 'takeaway' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"qty\"), 2) FROM \"Sale\" WHERE \"saleDate\" >= DATE '2025-01-01' AND \"saleDate\" < DATE '2026-01-01' AND \"orderType\" = 'takeaway'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many sales were there in 2025 for each order type?",
+   "gold_sql": "SELECT \"orderType\", COUNT(*) FROM \"Sale\" WHERE \"saleDate\" >= DATE '2025-01-01' AND \"saleDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "count_year",
+   "question": "How many sales were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Sale\" WHERE \"saleDate\" >= DATE '2025-01-01' AND \"saleDate\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total quantity sold across all sales in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"qty\"), 2) FROM \"Sale\" WHERE \"saleDate\" >= DATE '2025-01-01' AND \"saleDate\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total quantity sold for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"saleDate\")::INT AS month_no, ROUND(SUM(\"qty\"), 2) FROM \"Sale\" WHERE \"saleDate\" >= DATE '2025-01-01' AND \"saleDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total purchase amount in 2025 by supplier supply type.",
+   "gold_sql": "SELECT d.\"supplyType\", ROUND(SUM(f.\"purchaseAmount\"), 2) FROM \"Purchase\" f JOIN \"Supplier\" d ON f.\"supplierId\" = d.\"supplierId\" WHERE f.\"purchasedOn\" >= DATE '2025-01-01' AND f.\"purchasedOn\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 suppliers had the highest total purchase amount in 2025?",
+   "gold_sql": "SELECT d.\"supplierName\", ROUND(SUM(f.\"purchaseAmount\"), 2) AS total FROM \"Purchase\" f JOIN \"Supplier\" d ON f.\"supplierId\" = d.\"supplierId\" WHERE f.\"purchasedOn\" >= DATE '2025-01-01' AND f.\"purchasedOn\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many suppliers had no supplier purchases at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Supplier\" d WHERE NOT EXISTS (SELECT 1 FROM \"Purchase\" f WHERE f.\"supplierId\" = d.\"supplierId\" AND f.\"purchasedOn\" >= DATE '2025-01-01' AND f.\"purchasedOn\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different suppliers had at least one of the supplier purchases between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"supplierId\") FROM \"Purchase\" WHERE \"purchasedOn\" >= DATE '2025-04-01' AND \"purchasedOn\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g17"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total quantity sold in 2025 by outlet outlet format.",
+   "gold_sql": "SELECT d.\"outletFormat\", ROUND(SUM(f.\"qty\"), 2) FROM \"Sale\" f JOIN \"Outlet\" d ON f.\"outletId\" = d.\"outletId\" WHERE f.\"saleDate\" >= DATE '2025-01-01' AND f.\"saleDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g18"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 outlets had the highest total quantity sold in 2025?",
+   "gold_sql": "SELECT d.\"outletName\", ROUND(SUM(f.\"qty\"), 2) AS total FROM \"Sale\" f JOIN \"Outlet\" d ON f.\"outletId\" = d.\"outletId\" WHERE f.\"saleDate\" >= DATE '2025-01-01' AND f.\"saleDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g19"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many outlets had no sales at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Outlet\" d WHERE NOT EXISTS (SELECT 1 FROM \"Sale\" f WHERE f.\"outletId\" = d.\"outletId\" AND f.\"saleDate\" >= DATE '2025-01-01' AND f.\"saleDate\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g20"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different outlets had at least one of the sales between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"outletId\") FROM \"Sale\" WHERE \"saleDate\" >= DATE '2025-04-01' AND \"saleDate\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g21"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total quantity sold in 2025 by menu item menu category.",
+   "gold_sql": "SELECT d.\"menuCategory\", ROUND(SUM(f.\"qty\"), 2) FROM \"Sale\" f JOIN \"MenuItem\" d ON f.\"menuItemId\" = d.\"menuItemId\" WHERE f.\"saleDate\" >= DATE '2025-01-01' AND f.\"saleDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g22"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 menu items had the highest total quantity sold in 2025?",
+   "gold_sql": "SELECT d.\"menuItemName\", ROUND(SUM(f.\"qty\"), 2) AS total FROM \"Sale\" f JOIN \"MenuItem\" d ON f.\"menuItemId\" = d.\"menuItemId\" WHERE f.\"saleDate\" >= DATE '2025-01-01' AND f.\"saleDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g23"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for supplier purchases last year?",
+   "id": "g24"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which menu item is the best one?",
+   "id": "g25"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     818
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(purchaseAmount), 2)"
+   ],
+   "rows": [
+    [
+     2436476.32
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(purchaseAmount), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     223219.59
+    ],
+    [
+     2,
+     209431.71
+    ],
+    [
+     3,
+     213434.12
+    ],
+    [
+     4,
+     180968.29
+    ],
+    [
+     5,
+     209970.01
+    ],
+    [
+     6,
+     189711.56
+    ],
+    [
+     7,
+     245531.91
+    ],
+    [
+     8,
+     168467.82
+    ],
+    [
+     9,
+     222712.92
+    ],
+    [
+     10,
+     224951.49
+    ],
+    [
+     11,
+     189349.17
+    ],
+    [
+     12,
+     158727.73
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "outletFormat",
+    "round(sum(f.purchaseAmount), 2)"
+   ],
+   "rows": [
+    [
+     "kiosk",
+     809927.6
+    ],
+    [
+     "restaurant",
+     1044390.5
+    ],
+    [
+     "cafe",
+     582158.22
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "outletName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Bangsar 0033",
+     99025.01
+    ],
+    [
+     "Kuching 0001",
+     98657.14
+    ],
+    [
+     "Ipoh 0009",
+     88604.58
+    ],
+    [
+     "Puchong 0037",
+     85347.24
+    ],
+    [
+     "Seremban 0010",
+     83801.74
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "count(DISTINCT outletId)"
+   ],
+   "rows": [
+    [
+     39
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "round(avg(netSales), 2)"
+   ],
+   "rows": [
+    [
+     92.41
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "round(avg(qty), 2)"
+   ],
+   "rows": [
+    [
+     6.51
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "orderType",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "dine-in",
+     614
+    ],
+    [
+     "delivery",
+     621
+    ],
+    [
+     "takeaway",
+     628
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1863
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "round(sum(qty), 2)"
+   ],
+   "rows": [
+    [
+     11789.17
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "month_no",
+    "round(sum(qty), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     718.68
+    ],
+    [
+     2,
+     988.56
+    ],
+    [
+     3,
+     968.68
+    ],
+    [
+     4,
+     1102.59
+    ],
+    [
+     5,
+     1034.2
+    ],
+    [
+     6,
+     1152.91
+    ],
+    [
+     7,
+     1144.45
+    ],
+    [
+     8,
+     911.64
+    ],
+    [
+     9,
+     889.26
+    ],
+    [
+     10,
+     853.44
+    ],
+    [
+     11,
+     986.98
+    ],
+    [
+     12,
+     1037.78
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "supplyType",
+    "round(sum(f.purchaseAmount), 2)"
+   ],
+   "rows": [
+    [
+     "dry goods",
+     607877.68
+    ],
+    [
+     "meat",
+     577886.57
+    ],
+    [
+     "produce",
+     578269.54
+    ],
+    [
+     "packaging",
+     672442.53
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "supplierName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Kotak 0004",
+     35435.66
+    ],
+    [
+     "Halal 0064",
+     35200.29
+    ],
+    [
+     "Segar 0102",
+     35125.08
+    ],
+    [
+     "Segar 0058",
+     31192.32
+    ],
+    [
+     "Segar 0061",
+     30895.61
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  "g17": {
+   "columns": [
+    "count(DISTINCT supplierId)"
+   ],
+   "rows": [
+    [
+     115
+    ]
+   ]
+  },
+  "g18": {
+   "columns": [
+    "outletFormat",
+    "round(sum(f.qty), 2)"
+   ],
+   "rows": [
+    [
+     "kiosk",
+     4101.84
+    ],
+    [
+     "restaurant",
+     4858.88
+    ],
+    [
+     "cafe",
+     2828.45
+    ]
+   ]
+  },
+  "g19": {
+   "columns": [
+    "outletName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Puchong 0035",
+     389.12
+    ],
+    [
+     "Bangsar 0015",
+     382.75
+    ],
+    [
+     "Ipoh 0022",
+     362.18
+    ],
+    [
+     "Ipoh 0026",
+     359.0
+    ],
+    [
+     "Bangsar 0017",
+     357.28
+    ]
+   ]
+  },
+  "g20": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g21": {
+   "columns": [
+    "count(DISTINCT outletId)"
+   ],
+   "rows": [
+    [
+     39
+    ]
+   ]
+  },
+  "g22": {
+   "columns": [
+    "menuCategory",
+    "round(sum(f.qty), 2)"
+   ],
+   "rows": [
+    [
+     "drinks",
+     3210.02
+    ],
+    [
+     "dessert",
+     2433.93
+    ],
+    [
+     "rice",
+     3453.38
+    ],
+    [
+     "noodles",
+     2691.84
+    ]
+   ]
+  },
+  "g23": {
+   "columns": [
+    "menuItemName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Roti 0055",
+     194.75
+    ],
+    [
+     "Kuih 0063",
+     189.4
+    ],
+    [
+     "Nasi 0096",
+     182.51
+    ],
+    [
+     "Nasi 0086",
+     175.25
+    ],
+    [
+     "Roti 0009",
+     169.01
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 25
+}

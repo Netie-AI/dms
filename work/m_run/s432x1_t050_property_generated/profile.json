@@ -1,0 +1,139 @@
+{
+ "status": "OK",
+ "tables": {
+  "T_BLDNG": {
+   "rows": 17,
+   "columns": {
+    "BLDNG_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 17,
+     "min": 1,
+     "max": 17
+    },
+    "BLDNG_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 17
+    },
+    "DSTRC": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "BLDNG_ID"
+    ]
+   ]
+  },
+  "T_RNT_INVC": {
+   "rows": 3690,
+   "columns": {
+    "RNT_INVC_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3690,
+     "min": 1,
+     "max": 3690
+    },
+    "TNNT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 78,
+     "min": 1,
+     "max": 78
+    },
+    "BLDNG_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 17,
+     "min": 1,
+     "max": 17
+    },
+    "INVC_DT": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 546,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "RNT_AMNT": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 107,
+     "distinct": 3579,
+     "min": 800.07,
+     "max": 24995.13
+    },
+    "STTS": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "RNT_INVC_ID"
+    ]
+   ]
+  },
+  "T_TNNT": {
+   "rows": 78,
+   "columns": {
+    "TNNT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 78,
+     "min": 1,
+     "max": 78
+    },
+    "TNNT_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 78
+    },
+    "TNNT_TYP": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "TNNT_ID"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "T_RNT_INVC",
+   "TNNT_ID",
+   "T_TNNT",
+   "TNNT_ID",
+   1.0,
+   47.308
+  ],
+  [
+   "T_RNT_INVC",
+   "BLDNG_ID",
+   "T_BLDNG",
+   "BLDNG_ID",
+   1.0,
+   217.059
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "T_BLDNG": [
+   "BLDNG_ID"
+  ],
+  "T_TNNT": [
+   "TNNT_ID"
+  ],
+  "T_RNT_INVC": [
+   "RNT_INVC_ID"
+  ]
+ }
+}

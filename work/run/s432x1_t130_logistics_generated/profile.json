@@ -1,0 +1,141 @@
+{
+ "status": "OK",
+ "tables": {
+  "tbl_depot": {
+   "rows": 91,
+   "columns": {
+    "depot_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 91,
+     "min": 1,
+     "max": 91
+    },
+    "depot_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 91
+    },
+    "region": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "depot_id"
+    ]
+   ]
+  },
+  "tbl_trip": {
+   "rows": 1370,
+   "columns": {
+    "trip_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1370,
+     "min": 1,
+     "max": 1370
+    },
+    "vehicle_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 17,
+     "min": 1,
+     "max": 17
+    },
+    "depot_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 91,
+     "min": 1,
+     "max": 91
+    },
+    "trip_date": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 509,
+     "min": "2025-01-01",
+     "max": "2026-06-30"
+    },
+    "distance_km": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 52,
+     "distinct": 1303,
+     "min": 5.08,
+     "max": 699.99
+    },
+    "fuel_cost": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 39,
+     "distinct": 1318,
+     "min": 10.38,
+     "max": 899.27
+    }
+   },
+   "key_candidates": [
+    [
+     "trip_id"
+    ]
+   ]
+  },
+  "tbl_vehicle": {
+   "rows": 17,
+   "columns": {
+    "vehicle_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 17,
+     "min": 1,
+     "max": 17
+    },
+    "vehicle_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 17
+    },
+    "vehicle_class": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "vehicle_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "tbl_trip",
+   "vehicle_id",
+   "tbl_vehicle",
+   "vehicle_id",
+   1.0,
+   80.588
+  ],
+  [
+   "tbl_trip",
+   "depot_id",
+   "tbl_depot",
+   "depot_id",
+   1.0,
+   15.055
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "tbl_depot": [
+   "depot_id"
+  ],
+  "tbl_vehicle": [
+   "vehicle_id"
+  ],
+  "tbl_trip": [
+   "trip_id"
+  ]
+ }
+}

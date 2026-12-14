@@ -1,0 +1,81 @@
+{
+ "status": "OK",
+ "entities": {
+  "T_BLDNG": {
+   "label": "building",
+   "role": "dimension",
+   "rows": 98,
+   "key": [
+    "BLDNG_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "DSTRC"
+   ],
+   "names": [
+    "BLDNG_NM"
+   ]
+  },
+  "T_CNTRC": {
+   "label": "contractor",
+   "role": "dimension",
+   "rows": 131,
+   "key": [
+    "CNTRC_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "TRD"
+   ],
+   "names": [
+    "CNTRC_NM"
+   ]
+  },
+  "T_WRK_ORDR": {
+   "label": "maintenance work orders",
+   "role": "fact",
+   "rows": 1057,
+   "key": [
+    "WRK_ORDR_ID"
+   ],
+   "refs": {
+    "BLDNG_ID": [
+     "T_BLDNG",
+     "BLDNG_ID"
+    ],
+    "CNTRC_ID": [
+     "T_CNTRC",
+     "CNTRC_ID"
+    ]
+   },
+   "measures": [
+    "CST"
+   ],
+   "time": [
+    "RSD_ON"
+   ],
+   "categories": [],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "T_WRK_ORDR",
+   "BLDNG_ID",
+   "T_BLDNG",
+   "BLDNG_ID",
+   "declared"
+  ],
+  [
+   "T_WRK_ORDR",
+   "CNTRC_ID",
+   "T_CNTRC",
+   "CNTRC_ID",
+   "declared"
+  ]
+ ]
+}

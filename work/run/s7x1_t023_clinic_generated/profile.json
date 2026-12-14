@@ -1,0 +1,299 @@
+{
+ "status": "OK",
+ "tables": {
+  "Branch": {
+   "rows": 127,
+   "columns": {
+    "branchId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 127,
+     "min": 1,
+     "max": 127
+    },
+    "branchName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 127
+    },
+    "state": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "branchId"
+    ]
+   ]
+  },
+  "Doctor": {
+   "rows": 140,
+   "columns": {
+    "doctorId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 140,
+     "min": 1,
+     "max": 140
+    },
+    "doctorName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 140
+    },
+    "specialty": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "doctorId"
+    ]
+   ]
+  },
+  "Patient": {
+   "rows": 107,
+   "columns": {
+    "patientId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 107,
+     "min": 1,
+     "max": 107
+    },
+    "patientName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 107
+    },
+    "insuranceTier": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "patientId"
+    ]
+   ]
+  },
+  "Prescription": {
+   "rows": 3453,
+   "columns": {
+    "prescriptionId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3453,
+     "min": 1,
+     "max": 3453
+    },
+    "patientId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 107,
+     "min": 1,
+     "max": 107
+    },
+    "doctorId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 140,
+     "min": 1,
+     "max": 140
+    },
+    "issuedOn": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 545,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "amount": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 105,
+     "distinct": 3114,
+     "min": 5.1,
+     "max": 249.89
+    }
+   },
+   "key_candidates": [
+    [
+     "prescriptionId"
+    ]
+   ]
+  },
+  "PrescriptionItem": {
+   "rows": 8695,
+   "columns": {
+    "prescriptionId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3453,
+     "min": 1,
+     "max": 3453
+    },
+    "lineNo": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 4,
+     "min": 1,
+     "max": 4
+    },
+    "qty": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 0,
+     "distinct": 2746,
+     "min": 1.0,
+     "max": 30.0
+    },
+    "lineAmount": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 0,
+     "distinct": 5604,
+     "min": 2.0,
+     "max": 90.0
+    }
+   },
+   "key_candidates": [
+    [
+     "prescriptionId",
+     "lineNo"
+    ]
+   ]
+  },
+  "Visit": {
+   "rows": 1164,
+   "columns": {
+    "visitId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1164,
+     "min": 1,
+     "max": 1164
+    },
+    "patientId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 107,
+     "min": 1,
+     "max": 107
+    },
+    "doctorId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 140,
+     "min": 1,
+     "max": 140
+    },
+    "branchId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 127,
+     "min": 1,
+     "max": 127
+    },
+    "visitDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 485,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "fee": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 25,
+     "distinct": 1119,
+     "min": 30.05,
+     "max": 399.9
+    },
+    "visitType": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "visitId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "Prescription",
+   "patientId",
+   "Patient",
+   "patientId",
+   1.0,
+   32.271
+  ],
+  [
+   "Prescription",
+   "doctorId",
+   "Doctor",
+   "doctorId",
+   1.0,
+   24.664
+  ],
+  [
+   "PrescriptionItem",
+   "prescriptionId",
+   "Prescription",
+   "prescriptionId",
+   1.0,
+   2.518
+  ],
+  [
+   "Visit",
+   "patientId",
+   "Patient",
+   "patientId",
+   1.0,
+   10.879
+  ],
+  [
+   "Visit",
+   "doctorId",
+   "Doctor",
+   "doctorId",
+   1.0,
+   8.314
+  ],
+  [
+   "Visit",
+   "branchId",
+   "Branch",
+   "branchId",
+   1.0,
+   9.165
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "Branch": [
+   "branchId"
+  ],
+  "Doctor": [
+   "doctorId"
+  ],
+  "Patient": [
+   "patientId"
+  ],
+  "Visit": [
+   "visitId"
+  ],
+  "Prescription": [
+   "prescriptionId"
+  ],
+  "PrescriptionItem": [
+   "prescriptionId",
+   "lineNo"
+  ]
+ }
+}

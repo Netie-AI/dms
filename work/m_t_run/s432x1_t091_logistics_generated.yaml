@@ -1,0 +1,26 @@
+tenant: s432x1_t091_logistics_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 91
+  rows_scale: 1.0
+  domain: logistics
+  naming: legacy
+glossary:
+  T_DPT: depot
+  T_DPT.DPT_ID: depot id
+  T_DPT.DPT_NM: depot name
+  T_DPT.RGN: region
+  T_SHPPR: shipper
+  T_SHPPR.SHPPR_ID: shipper id
+  T_SHPPR.SHPPR_NM: shipper name
+  T_SHPPR.SGMNT: customer segment
+  T_SHPMN: shipments
+  T_SHPMN.SHPMN_ID: shipments id
+  T_SHPMN.SHPPR_ID: shipper
+  T_SHPMN.DPT_ID: depot
+  T_SHPMN.SHP_DT: ship date
+  T_SHPMN.WGHT_KG: weight in kg
+  T_SHPMN.CHRG: freight charge
+  T_SHPMN.STTS: shipment status

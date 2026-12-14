@@ -1,0 +1,240 @@
+{
+ "status": "OK",
+ "tables": {
+  "menu_item": {
+   "rows": 52,
+   "columns": {
+    "menu_item_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 52,
+     "min": 1,
+     "max": 52
+    },
+    "menu_item_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 52
+    },
+    "menu_category": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "menu_item_id"
+    ]
+   ]
+  },
+  "outlet": {
+   "rows": 38,
+   "columns": {
+    "outlet_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 38,
+     "min": 1,
+     "max": 38
+    },
+    "outlet_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 38
+    },
+    "outlet_format": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "outlet_id"
+    ]
+   ]
+  },
+  "purchase": {
+   "rows": 3635,
+   "columns": {
+    "purchase_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3635,
+     "min": 1,
+     "max": 3635
+    },
+    "outlet_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 38,
+     "min": 1,
+     "max": 38
+    },
+    "supplier_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 22,
+     "min": 1,
+     "max": 22
+    },
+    "purchased_on": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 547,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "purchase_amount": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 95,
+     "distinct": 3526,
+     "min": 41.34,
+     "max": 5999.02
+    }
+   },
+   "key_candidates": [
+    [
+     "purchase_id"
+    ]
+   ]
+  },
+  "sale": {
+   "rows": 1534,
+   "columns": {
+    "sale_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1534,
+     "min": 1,
+     "max": 1534
+    },
+    "outlet_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 38,
+     "min": 1,
+     "max": 38
+    },
+    "menu_item_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 52,
+     "min": 1,
+     "max": 52
+    },
+    "sale_date": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 515,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "qty": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 50,
+     "distinct": 834,
+     "min": 1.02,
+     "max": 11.96
+    },
+    "net_sales": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 44,
+     "distinct": 1430,
+     "min": 3.1,
+     "max": 179.99
+    },
+    "order_type": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "sale_id"
+    ]
+   ]
+  },
+  "supplier": {
+   "rows": 22,
+   "columns": {
+    "supplier_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 22,
+     "min": 1,
+     "max": 22
+    },
+    "supplier_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 22
+    },
+    "supply_type": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "supplier_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "purchase",
+   "outlet_id",
+   "outlet",
+   "outlet_id",
+   1.0,
+   95.658
+  ],
+  [
+   "purchase",
+   "supplier_id",
+   "supplier",
+   "supplier_id",
+   1.0,
+   165.227
+  ],
+  [
+   "sale",
+   "outlet_id",
+   "outlet",
+   "outlet_id",
+   1.0,
+   40.368
+  ],
+  [
+   "sale",
+   "menu_item_id",
+   "menu_item",
+   "menu_item_id",
+   1.0,
+   29.5
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "menu_item": [
+   "menu_item_id"
+  ],
+  "outlet": [
+   "outlet_id"
+  ],
+  "supplier": [
+   "supplier_id"
+  ],
+  "sale": [
+   "sale_id"
+  ],
+  "purchase": [
+   "purchase_id"
+  ]
+ }
+}

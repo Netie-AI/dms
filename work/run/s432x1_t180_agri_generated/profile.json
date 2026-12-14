@@ -1,0 +1,264 @@
+{
+ "status": "OK",
+ "tables": {
+  "tbl_delivery": {
+   "rows": 1037,
+   "columns": {
+    "delivery_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1037,
+     "min": 1,
+     "max": 1037
+    },
+    "estate_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 29,
+     "min": 1,
+     "max": 29
+    },
+    "mill_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 29,
+     "min": 1,
+     "max": 29
+    },
+    "delivered_on": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 460,
+     "min": "2025-01-02",
+     "max": "2026-06-30"
+    },
+    "net_weight": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 25,
+     "distinct": 930,
+     "min": 2.03,
+     "max": 59.87
+    },
+    "payout": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 28,
+     "distinct": 1009,
+     "min": 559.17,
+     "max": 39913.47
+    },
+    "grade": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "delivery_id"
+    ]
+   ]
+  },
+  "tbl_estate": {
+   "rows": 29,
+   "columns": {
+    "estate_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 29,
+     "min": 1,
+     "max": 29
+    },
+    "estate_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 29
+    },
+    "crop": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "estate_id"
+    ]
+   ]
+  },
+  "tbl_grader": {
+   "rows": 58,
+   "columns": {
+    "grader_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 58,
+     "min": 1,
+     "max": 58
+    },
+    "grader_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 58
+    },
+    "shift": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "grader_id"
+    ]
+   ]
+  },
+  "tbl_harvest": {
+   "rows": 1704,
+   "columns": {
+    "harvest_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1704,
+     "min": 1,
+     "max": 1704
+    },
+    "estate_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 29,
+     "min": 1,
+     "max": 29
+    },
+    "grader_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 58,
+     "min": 1,
+     "max": 58
+    },
+    "harvest_date": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 526,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "tonnes": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 35,
+     "distinct": 1491,
+     "min": 1.05,
+     "max": 79.87
+    }
+   },
+   "key_candidates": [
+    [
+     "harvest_id"
+    ]
+   ]
+  },
+  "tbl_mill": {
+   "rows": 29,
+   "columns": {
+    "mill_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 29,
+     "min": 1,
+     "max": 29
+    },
+    "mill_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 29
+    },
+    "mill_state": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "mill_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "tbl_delivery",
+   "estate_id",
+   "tbl_estate",
+   "estate_id",
+   1.0,
+   35.759
+  ],
+  [
+   "tbl_delivery",
+   "estate_id",
+   "tbl_mill",
+   "mill_id",
+   1.0,
+   35.759
+  ],
+  [
+   "tbl_delivery",
+   "mill_id",
+   "tbl_estate",
+   "estate_id",
+   1.0,
+   35.759
+  ],
+  [
+   "tbl_delivery",
+   "mill_id",
+   "tbl_mill",
+   "mill_id",
+   1.0,
+   35.759
+  ],
+  [
+   "tbl_harvest",
+   "estate_id",
+   "tbl_estate",
+   "estate_id",
+   1.0,
+   58.759
+  ],
+  [
+   "tbl_harvest",
+   "estate_id",
+   "tbl_mill",
+   "mill_id",
+   1.0,
+   58.759
+  ],
+  [
+   "tbl_harvest",
+   "grader_id",
+   "tbl_grader",
+   "grader_id",
+   1.0,
+   29.379
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "tbl_estate": [
+   "estate_id"
+  ],
+  "tbl_grader": [
+   "grader_id"
+  ],
+  "tbl_mill": [
+   "mill_id"
+  ],
+  "tbl_harvest": [
+   "harvest_id"
+  ],
+  "tbl_delivery": [
+   "delivery_id"
+  ]
+ }
+}

@@ -1,0 +1,661 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many mill deliveries were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_DLVRY\" WHERE \"DLVRD_ON\" >= DATE '2025-01-01' AND \"DLVRD_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total net weight across all mill deliveries in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"NT_WGHT\"), 2) FROM \"T_DLVRY\" WHERE \"DLVRD_ON\" >= DATE '2025-01-01' AND \"DLVRD_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total net weight for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"DLVRD_ON\")::INT AS month_no, ROUND(SUM(\"NT_WGHT\"), 2) FROM \"T_DLVRY\" WHERE \"DLVRD_ON\" >= DATE '2025-01-01' AND \"DLVRD_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average payout per mill deliverie in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"PYT\"), 2) FROM \"T_DLVRY\" WHERE \"DLVRD_ON\" >= DATE '2025-01-01' AND \"DLVRD_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average net weight of mill deliveries with fruit grade 'reject' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"NT_WGHT\"), 2) FROM \"T_DLVRY\" WHERE \"DLVRD_ON\" >= DATE '2025-01-01' AND \"DLVRD_ON\" < DATE '2026-01-01' AND \"GRD\" = 'reject'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many mill deliveries were there in 2025 for each fruit grade?",
+   "gold_sql": "SELECT \"GRD\", COUNT(*) FROM \"T_DLVRY\" WHERE \"DLVRD_ON\" >= DATE '2025-01-01' AND \"DLVRD_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total net weight in 2025 by estate crop.",
+   "gold_sql": "SELECT d.\"CRP\", ROUND(SUM(f.\"NT_WGHT\"), 2) FROM \"T_DLVRY\" f JOIN \"T_ESTT\" d ON f.\"ESTT_ID\" = d.\"ESTT_ID\" WHERE f.\"DLVRD_ON\" >= DATE '2025-01-01' AND f.\"DLVRD_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 estates had the highest total net weight in 2025?",
+   "gold_sql": "SELECT d.\"ESTT_NM\", ROUND(SUM(f.\"NT_WGHT\"), 2) AS total FROM \"T_DLVRY\" f JOIN \"T_ESTT\" d ON f.\"ESTT_ID\" = d.\"ESTT_ID\" WHERE f.\"DLVRD_ON\" >= DATE '2025-01-01' AND f.\"DLVRD_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many estates had no mill deliveries at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_ESTT\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_DLVRY\" f WHERE f.\"ESTT_ID\" = d.\"ESTT_ID\" AND f.\"DLVRD_ON\" >= DATE '2025-01-01' AND f.\"DLVRD_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different estates had at least one of the mill deliveries between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"ESTT_ID\") FROM \"T_DLVRY\" WHERE \"DLVRD_ON\" >= DATE '2025-04-01' AND \"DLVRD_ON\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "count_year",
+   "question": "How many harvests were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_HRVST\" WHERE \"HRVST_DT\" >= DATE '2025-01-01' AND \"HRVST_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total tonnes harvested across all harvests in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"TNNS\"), 2) FROM \"T_HRVST\" WHERE \"HRVST_DT\" >= DATE '2025-01-01' AND \"HRVST_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total tonnes harvested for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"HRVST_DT\")::INT AS month_no, ROUND(SUM(\"TNNS\"), 2) FROM \"T_HRVST\" WHERE \"HRVST_DT\" >= DATE '2025-01-01' AND \"HRVST_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total net weight in 2025 by mill mill state.",
+   "gold_sql": "SELECT d.\"MLL_STT\", ROUND(SUM(f.\"NT_WGHT\"), 2) FROM \"T_DLVRY\" f JOIN \"T_MLL\" d ON f.\"MLL_ID\" = d.\"MLL_ID\" WHERE f.\"DLVRD_ON\" >= DATE '2025-01-01' AND f.\"DLVRD_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 mills had the highest total net weight in 2025?",
+   "gold_sql": "SELECT d.\"MLL_NM\", ROUND(SUM(f.\"NT_WGHT\"), 2) AS total FROM \"T_DLVRY\" f JOIN \"T_MLL\" d ON f.\"MLL_ID\" = d.\"MLL_ID\" WHERE f.\"DLVRD_ON\" >= DATE '2025-01-01' AND f.\"DLVRD_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many mills had no mill deliveries at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_MLL\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_DLVRY\" f WHERE f.\"MLL_ID\" = d.\"MLL_ID\" AND f.\"DLVRD_ON\" >= DATE '2025-01-01' AND f.\"DLVRD_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different mills had at least one of the mill deliveries between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"MLL_ID\") FROM \"T_DLVRY\" WHERE \"DLVRD_ON\" >= DATE '2025-04-01' AND \"DLVRD_ON\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g17"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total tonnes harvested in 2025 by estate crop.",
+   "gold_sql": "SELECT d.\"CRP\", ROUND(SUM(f.\"TNNS\"), 2) FROM \"T_HRVST\" f JOIN \"T_ESTT\" d ON f.\"ESTT_ID\" = d.\"ESTT_ID\" WHERE f.\"HRVST_DT\" >= DATE '2025-01-01' AND f.\"HRVST_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g18"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 estates had the highest total tonnes harvested in 2025?",
+   "gold_sql": "SELECT d.\"ESTT_NM\", ROUND(SUM(f.\"TNNS\"), 2) AS total FROM \"T_HRVST\" f JOIN \"T_ESTT\" d ON f.\"ESTT_ID\" = d.\"ESTT_ID\" WHERE f.\"HRVST_DT\" >= DATE '2025-01-01' AND f.\"HRVST_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g19"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many estates had no harvests at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_ESTT\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_HRVST\" f WHERE f.\"ESTT_ID\" = d.\"ESTT_ID\" AND f.\"HRVST_DT\" >= DATE '2025-01-01' AND f.\"HRVST_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g20"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different estates had at least one of the harvests between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"ESTT_ID\") FROM \"T_HRVST\" WHERE \"HRVST_DT\" >= DATE '2025-04-01' AND \"HRVST_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g21"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total tonnes harvested in 2025 by grader shift.",
+   "gold_sql": "SELECT d.\"SHFT\", ROUND(SUM(f.\"TNNS\"), 2) FROM \"T_HRVST\" f JOIN \"T_GRDR\" d ON f.\"GRDR_ID\" = d.\"GRDR_ID\" WHERE f.\"HRVST_DT\" >= DATE '2025-01-01' AND f.\"HRVST_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g22"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 graders had the highest total tonnes harvested in 2025?",
+   "gold_sql": "SELECT d.\"GRDR_NM\", ROUND(SUM(f.\"TNNS\"), 2) AS total FROM \"T_HRVST\" f JOIN \"T_GRDR\" d ON f.\"GRDR_ID\" = d.\"GRDR_ID\" WHERE f.\"HRVST_DT\" >= DATE '2025-01-01' AND f.\"HRVST_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g23"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for mill deliveries last year?",
+   "id": "g24"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which estate is the best one?",
+   "id": "g25"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     933
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(NT_WGHT), 2)"
+   ],
+   "rows": [
+    [
+     28581.61
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(NT_WGHT), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     2497.53
+    ],
+    [
+     2,
+     1865.75
+    ],
+    [
+     3,
+     2645.49
+    ],
+    [
+     4,
+     2777.45
+    ],
+    [
+     5,
+     2230.63
+    ],
+    [
+     6,
+     2162.41
+    ],
+    [
+     7,
+     2207.03
+    ],
+    [
+     8,
+     2225.46
+    ],
+    [
+     9,
+     3176.89
+    ],
+    [
+     10,
+     2485.72
+    ],
+    [
+     11,
+     2317.09
+    ],
+    [
+     12,
+     1990.16
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(PYT), 2)"
+   ],
+   "rows": [
+    [
+     20007.77
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "round(avg(NT_WGHT), 2)"
+   ],
+   "rows": [
+    [
+     31.86
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "GRD",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "A",
+     306
+    ],
+    [
+     "B",
+     307
+    ],
+    [
+     "reject",
+     320
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "CRP",
+    "round(sum(f.NT_WGHT), 2)"
+   ],
+   "rows": [
+    [
+     "cocoa",
+     7006.05
+    ],
+    [
+     "oil palm",
+     8670.05
+    ],
+    [
+     "rubber",
+     5177.65
+    ],
+    [
+     "durian",
+     7727.86
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "ESTT_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Bukit 0098",
+     614.44
+    ],
+    [
+     "Kampung 0095",
+     514.22
+    ],
+    [
+     "Sungai 0026",
+     512.42
+    ],
+    [
+     "Sungai 0006",
+     504.1
+    ],
+    [
+     "Kampung 0032",
+     473.99
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count(DISTINCT ESTT_ID)"
+   ],
+   "rows": [
+    [
+     86
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     923
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "round(sum(TNNS), 2)"
+   ],
+   "rows": [
+    [
+     36355.32
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "month_no",
+    "round(sum(TNNS), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     2145.34
+    ],
+    [
+     2,
+     3225.87
+    ],
+    [
+     3,
+     3879.71
+    ],
+    [
+     4,
+     3836.63
+    ],
+    [
+     5,
+     2847.5
+    ],
+    [
+     6,
+     2431.36
+    ],
+    [
+     7,
+     3261.81
+    ],
+    [
+     8,
+     2914.58
+    ],
+    [
+     9,
+     2821.02
+    ],
+    [
+     10,
+     3008.32
+    ],
+    [
+     11,
+     3349.09
+    ],
+    [
+     12,
+     2634.09
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "MLL_STT",
+    "round(sum(f.NT_WGHT), 2)"
+   ],
+   "rows": [
+    [
+     "Pahang",
+     4882.94
+    ],
+    [
+     "Perak",
+     7808.39
+    ],
+    [
+     "Sabah",
+     9365.92
+    ],
+    [
+     "Johor",
+     6524.36
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "MLL_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Sandakan 0132",
+     433.3
+    ],
+    [
+     "Bera 0048",
+     413.59
+    ],
+    [
+     "Bera 0075",
+     396.83
+    ],
+    [
+     "Kluang 0106",
+     370.36
+    ],
+    [
+     "Sandakan 0110",
+     369.44
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  "g17": {
+   "columns": [
+    "count(DISTINCT MLL_ID)"
+   ],
+   "rows": [
+    [
+     119
+    ]
+   ]
+  },
+  "g18": {
+   "columns": [
+    "CRP",
+    "round(sum(f.TNNS), 2)"
+   ],
+   "rows": [
+    [
+     "cocoa",
+     8649.34
+    ],
+    [
+     "oil palm",
+     11158.8
+    ],
+    [
+     "durian",
+     10131.96
+    ],
+    [
+     "rubber",
+     6415.22
+    ]
+   ]
+  },
+  "g19": {
+   "columns": [
+    "ESTT_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Tanjung 0053",
+     704.08
+    ],
+    [
+     "Kampung 0061",
+     684.44
+    ],
+    [
+     "Bukit 0035",
+     662.3
+    ],
+    [
+     "Sungai 0087",
+     647.43
+    ],
+    [
+     "Bukit 0039",
+     643.6
+    ]
+   ]
+  },
+  "g20": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g21": {
+   "columns": [
+    "count(DISTINCT ESTT_ID)"
+   ],
+   "rows": [
+    [
+     88
+    ]
+   ]
+  },
+  "g22": {
+   "columns": [
+    "SHFT",
+    "round(sum(f.TNNS), 2)"
+   ],
+   "rows": [
+    [
+     "evening",
+     15281.15
+    ],
+    [
+     "morning",
+     12298.14
+    ],
+    [
+     "night",
+     8776.03
+    ]
+   ]
+  },
+  "g23": {
+   "columns": [
+    "GRDR_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Daud 0016",
+     831.6
+    ],
+    [
+     "Bakri 0034",
+     801.69
+    ],
+    [
+     "Chandran 0047",
+     761.56
+    ],
+    [
+     "Azman 0002",
+     749.5
+    ],
+    [
+     "Bakri 0067",
+     727.38
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 25
+}

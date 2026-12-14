@@ -1,0 +1,141 @@
+{
+ "status": "OK",
+ "entities": {
+  "delivery": {
+   "label": "mill deliveries",
+   "role": "fact",
+   "rows": 3172,
+   "key": [
+    "delivery_id"
+   ],
+   "refs": {
+    "estate_id": [
+     "estate",
+     "estate_id"
+    ],
+    "mill_id": [
+     "mill",
+     "mill_id"
+    ]
+   },
+   "measures": [
+    "net_weight",
+    "payout"
+   ],
+   "time": [
+    "delivered_on"
+   ],
+   "categories": [
+    "grade"
+   ],
+   "names": []
+  },
+  "estate": {
+   "label": "estate",
+   "role": "dimension",
+   "rows": 45,
+   "key": [
+    "estate_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "crop"
+   ],
+   "names": [
+    "estate_name"
+   ]
+  },
+  "grader": {
+   "label": "grader",
+   "role": "dimension",
+   "rows": 144,
+   "key": [
+    "grader_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "shift"
+   ],
+   "names": [
+    "grader_name"
+   ]
+  },
+  "harvest": {
+   "label": "harvests",
+   "role": "fact",
+   "rows": 3342,
+   "key": [
+    "harvest_id"
+   ],
+   "refs": {
+    "estate_id": [
+     "estate",
+     "estate_id"
+    ],
+    "grader_id": [
+     "grader",
+     "grader_id"
+    ]
+   },
+   "measures": [
+    "tonnes"
+   ],
+   "time": [
+    "harvest_date"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "mill": {
+   "label": "mill",
+   "role": "dimension",
+   "rows": 109,
+   "key": [
+    "mill_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "mill_state"
+   ],
+   "names": [
+    "mill_name"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "harvest",
+   "estate_id",
+   "estate",
+   "estate_id",
+   "declared"
+  ],
+  [
+   "harvest",
+   "grader_id",
+   "grader",
+   "grader_id",
+   "declared"
+  ],
+  [
+   "delivery",
+   "estate_id",
+   "estate",
+   "estate_id",
+   "declared"
+  ],
+  [
+   "delivery",
+   "mill_id",
+   "mill",
+   "mill_id",
+   "declared"
+  ]
+ ]
+}

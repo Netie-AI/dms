@@ -1,0 +1,134 @@
+{
+ "status": "OK",
+ "tables": {
+  "T_ESTT": {
+   "rows": 81,
+   "columns": {
+    "ESTT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 81,
+     "min": 1,
+     "max": 81
+    },
+    "ESTT_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 81
+    },
+    "CRP": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "ESTT_ID"
+    ]
+   ]
+  },
+  "T_GRDR": {
+   "rows": 82,
+   "columns": {
+    "GRDR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 82,
+     "min": 1,
+     "max": 82
+    },
+    "GRDR_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 82
+    },
+    "SHFT": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "GRDR_ID"
+    ]
+   ]
+  },
+  "T_HRVST": {
+   "rows": 1730,
+   "columns": {
+    "HRVST_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1730,
+     "min": 1,
+     "max": 1730
+    },
+    "ESTT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 81,
+     "min": 1,
+     "max": 81
+    },
+    "GRDR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 82,
+     "min": 1,
+     "max": 82
+    },
+    "HRVST_DT": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 522,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "TNNS": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 48,
+     "distinct": 1509,
+     "min": 1.05,
+     "max": 79.97
+    }
+   },
+   "key_candidates": [
+    [
+     "HRVST_ID"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "T_HRVST",
+   "ESTT_ID",
+   "T_ESTT",
+   "ESTT_ID",
+   1.0,
+   21.358
+  ],
+  [
+   "T_HRVST",
+   "GRDR_ID",
+   "T_GRDR",
+   "GRDR_ID",
+   1.0,
+   21.098
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "T_ESTT": [
+   "ESTT_ID"
+  ],
+  "T_GRDR": [
+   "GRDR_ID"
+  ],
+  "T_HRVST": [
+   "HRVST_ID"
+  ]
+ }
+}

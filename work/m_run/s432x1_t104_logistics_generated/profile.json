@@ -1,0 +1,247 @@
+{
+ "status": "OK",
+ "tables": {
+  "Depot": {
+   "rows": 57,
+   "columns": {
+    "depotId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 57,
+     "min": 1,
+     "max": 57
+    },
+    "depotName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 57
+    },
+    "region": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "depotId"
+    ]
+   ]
+  },
+  "Shipment": {
+   "rows": 1909,
+   "columns": {
+    "shipmentId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1909,
+     "min": 1,
+     "max": 1909
+    },
+    "shipperId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 120,
+     "min": 1,
+     "max": 120
+    },
+    "depotId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 57,
+     "min": 1,
+     "max": 57
+    },
+    "shipDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 532,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "weightKg": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 66,
+     "distinct": 1825,
+     "min": 1.02,
+     "max": 898.93
+    },
+    "charge": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 64,
+     "distinct": 1838,
+     "min": 15.21,
+     "max": 2999.53
+    },
+    "status": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "shipmentId"
+    ]
+   ]
+  },
+  "Shipper": {
+   "rows": 120,
+   "columns": {
+    "shipperId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 120,
+     "min": 1,
+     "max": 120
+    },
+    "shipperName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 120
+    },
+    "segment": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "shipperId"
+    ]
+   ]
+  },
+  "Trip": {
+   "rows": 3124,
+   "columns": {
+    "tripId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3124,
+     "min": 1,
+     "max": 3124
+    },
+    "vehicleId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 12,
+     "min": 1,
+     "max": 12
+    },
+    "depotId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 57,
+     "min": 1,
+     "max": 57
+    },
+    "tripDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 543,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "distanceKm": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 90,
+     "distinct": 2968,
+     "min": 5.14,
+     "max": 699.68
+    },
+    "fuelCost": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 91,
+     "distinct": 2977,
+     "min": 10.16,
+     "max": 899.88
+    }
+   },
+   "key_candidates": [
+    [
+     "tripId"
+    ]
+   ]
+  },
+  "Vehicle": {
+   "rows": 12,
+   "columns": {
+    "vehicleId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 12,
+     "min": 1,
+     "max": 12
+    },
+    "vehicleName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 12
+    },
+    "vehicleClass": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "vehicleId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "Shipment",
+   "shipperId",
+   "Shipper",
+   "shipperId",
+   1.0,
+   15.908
+  ],
+  [
+   "Shipment",
+   "depotId",
+   "Depot",
+   "depotId",
+   1.0,
+   33.491
+  ],
+  [
+   "Trip",
+   "vehicleId",
+   "Vehicle",
+   "vehicleId",
+   1.0,
+   260.333
+  ],
+  [
+   "Trip",
+   "depotId",
+   "Depot",
+   "depotId",
+   1.0,
+   54.807
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "Depot": [
+   "depotId"
+  ],
+  "Shipper": [
+   "shipperId"
+  ],
+  "Vehicle": [
+   "vehicleId"
+  ],
+  "Shipment": [
+   "shipmentId"
+  ],
+  "Trip": [
+   "tripId"
+  ]
+ }
+}

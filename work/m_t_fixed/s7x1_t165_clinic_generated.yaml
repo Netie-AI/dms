@@ -1,0 +1,30 @@
+tenant: s7x1_t165_clinic_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 165
+  rows_scale: 1.0
+  domain: clinic
+  naming: snake
+glossary:
+  branch: clinic branch
+  branch.branch_id: clinic branch id
+  branch.branch_name: clinic branch name
+  branch.state: state
+  doctor: doctor
+  doctor.doctor_id: doctor id
+  doctor.doctor_name: doctor name
+  doctor.specialty: specialty
+  patient: patient
+  patient.patient_id: patient id
+  patient.patient_name: patient name
+  patient.insurance_tier: insurance tier
+  visit: visits
+  visit.visit_id: visits id
+  visit.patient_id: patient
+  visit.doctor_id: doctor
+  visit.branch_id: clinic branch
+  visit.visit_date: visit date
+  visit.fee: consultation fee
+  visit.visit_type: visit type

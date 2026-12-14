@@ -1,0 +1,248 @@
+{
+ "status": "OK",
+ "tables": {
+  "T_ASSSS": {
+   "rows": 2815,
+   "columns": {
+    "ASSSS_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2815,
+     "min": 1,
+     "max": 2815
+    },
+    "STDNT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 150,
+     "min": 1,
+     "max": 150
+    },
+    "CRS_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 36,
+     "min": 1,
+     "max": 36
+    },
+    "ASSSS_ON": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 547,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "SCR": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 84,
+     "distinct": 2320,
+     "min": 20.02,
+     "max": 99.91
+    }
+   },
+   "key_candidates": [
+    [
+     "ASSSS_ID"
+    ]
+   ]
+  },
+  "T_CNTR": {
+   "rows": 124,
+   "columns": {
+    "CNTR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 124,
+     "min": 1,
+     "max": 124
+    },
+    "CNTR_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 124
+    },
+    "CTY": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "CNTR_ID"
+    ]
+   ]
+  },
+  "T_CRS": {
+   "rows": 36,
+   "columns": {
+    "CRS_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 36,
+     "min": 1,
+     "max": 36
+    },
+    "CRS_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 36
+    },
+    "SBJCT": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "CRS_ID"
+    ]
+   ]
+  },
+  "T_ENRLM": {
+   "rows": 2888,
+   "columns": {
+    "ENRLM_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2888,
+     "min": 1,
+     "max": 2888
+    },
+    "STDNT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 150,
+     "min": 1,
+     "max": 150
+    },
+    "CRS_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 36,
+     "min": 1,
+     "max": 36
+    },
+    "CNTR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 124,
+     "min": 1,
+     "max": 124
+    },
+    "ENRLL_ON": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 539,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "F_PD": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 83,
+     "distinct": 2763,
+     "min": 80.13,
+     "max": 1499.98
+    },
+    "STTS": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "ENRLM_ID"
+    ]
+   ]
+  },
+  "T_STDNT": {
+   "rows": 150,
+   "columns": {
+    "STDNT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 150,
+     "min": 1,
+     "max": 150
+    },
+    "STDNT_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 150
+    },
+    "LVL": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "STDNT_ID"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "T_ASSSS",
+   "STDNT_ID",
+   "T_STDNT",
+   "STDNT_ID",
+   1.0,
+   18.767
+  ],
+  [
+   "T_ASSSS",
+   "CRS_ID",
+   "T_CRS",
+   "CRS_ID",
+   1.0,
+   78.194
+  ],
+  [
+   "T_ENRLM",
+   "STDNT_ID",
+   "T_STDNT",
+   "STDNT_ID",
+   1.0,
+   19.253
+  ],
+  [
+   "T_ENRLM",
+   "CRS_ID",
+   "T_CRS",
+   "CRS_ID",
+   1.0,
+   80.222
+  ],
+  [
+   "T_ENRLM",
+   "CNTR_ID",
+   "T_CNTR",
+   "CNTR_ID",
+   1.0,
+   23.29
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "T_CNTR": [
+   "CNTR_ID"
+  ],
+  "T_CRS": [
+   "CRS_ID"
+  ],
+  "T_STDNT": [
+   "STDNT_ID"
+  ],
+  "T_ENRLM": [
+   "ENRLM_ID"
+  ],
+  "T_ASSSS": [
+   "ASSSS_ID"
+  ]
+ }
+}

@@ -1,0 +1,80 @@
+{
+ "tenant": "s7x1_t133_hospitality_generated",
+ "engine": "generated",
+ "stages": {
+  "extract": {
+   "status": "OK",
+   "engine": "generated",
+   "note": "in-process oracle, no connector (unit-test path)",
+   "views": "work/m_run/s7x1_t133_hospitality_generated/views.duckdb",
+   "tables": 5,
+   "rows": 12261,
+   "seconds": 0.222,
+   "rows_per_s": 55338,
+   "untyped": {}
+  },
+  "profile": {
+   "status": "OK",
+   "fk_candidates": 4,
+   "keys_source": "declared"
+  },
+  "ontology": {
+   "status": "OK",
+   "roles": {
+    "dimension": 3,
+    "lines": 1,
+    "fact": 1
+   },
+   "joins": 4
+  },
+  "pack": {
+   "status": "OK",
+   "questions": 18,
+   "answerable": 16,
+   "traps": 2,
+   "candidates": 16,
+   "dropped": []
+  }
+ },
+ "keys_read": {
+  "pk_tables": 5,
+  "fk_columns": 4
+ },
+ "eval": {
+  "keys": {
+   "pk_read": 5,
+   "pk_want": 5,
+   "fk_read": 4,
+   "fk_want": 4
+  },
+  "fk_inference": {
+   "candidates": 4,
+   "true": 4,
+   "precision": 1.0,
+   "recall": 1.0
+  },
+  "ontology": {
+   "roles_ok": 5,
+   "tables": 5,
+   "measures_ok": 2,
+   "measure_tables": 2
+  },
+  "fidelity": {
+   "gold_ok": 16,
+   "mismatch": 0,
+   "ids": []
+  },
+  "pack_status": "OK"
+ },
+ "space_id": null,
+ "warehouse": null,
+ "status": "OK",
+ "timings": {
+  "extract": 0.254,
+  "profile": 0.24,
+  "ontology": 0.0,
+  "pack": 0.812,
+  "eval": 1.022
+ },
+ "failures": []
+}

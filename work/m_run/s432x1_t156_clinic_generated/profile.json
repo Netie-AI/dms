@@ -1,0 +1,307 @@
+{
+ "status": "OK",
+ "tables": {
+  "T_BRNCH": {
+   "rows": 18,
+   "columns": {
+    "BRNCH_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 18,
+     "min": 1,
+     "max": 18
+    },
+    "BRNCH_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 18
+    },
+    "STT": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "BRNCH_ID"
+    ]
+   ]
+  },
+  "T_DCTR": {
+   "rows": 90,
+   "columns": {
+    "DCTR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 90,
+     "min": 1,
+     "max": 90
+    },
+    "DCTR_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 90
+    },
+    "SPCLT": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "DCTR_ID"
+    ]
+   ]
+  },
+  "T_PRSCR": {
+   "rows": 2226,
+   "columns": {
+    "PRSCR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2226,
+     "min": 1,
+     "max": 2226
+    },
+    "PTNT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 122,
+     "min": 1,
+     "max": 122
+    },
+    "DCTR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 90,
+     "min": 1,
+     "max": 90
+    },
+    "ISSD_ON": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 541,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "AMNT": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 62,
+     "distinct": 2085,
+     "min": 5.02,
+     "max": 249.97
+    }
+   },
+   "key_candidates": [
+    [
+     "PRSCR_ID"
+    ]
+   ]
+  },
+  "T_PRSCR_ITM": {
+   "rows": 5521,
+   "columns": {
+    "PRSCR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2226,
+     "min": 1,
+     "max": 2226
+    },
+    "LN_N": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 4,
+     "min": 1,
+     "max": 4
+    },
+    "QTY": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 0,
+     "distinct": 2477,
+     "min": 1.0,
+     "max": 30.0
+    },
+    "LN_AMNT": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 0,
+     "distinct": 4110,
+     "min": 2.0,
+     "max": 90.0
+    }
+   },
+   "key_candidates": [
+    [
+     "PRSCR_ID",
+     "LN_N"
+    ]
+   ]
+  },
+  "T_PTNT": {
+   "rows": 122,
+   "columns": {
+    "PTNT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 122,
+     "min": 1,
+     "max": 122
+    },
+    "PTNT_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 122
+    },
+    "INSRN_TR": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "PTNT_ID"
+    ]
+   ]
+  },
+  "T_VST": {
+   "rows": 2330,
+   "columns": {
+    "VST_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2330,
+     "min": 1,
+     "max": 2330
+    },
+    "PTNT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 122,
+     "min": 1,
+     "max": 122
+    },
+    "DCTR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 90,
+     "min": 1,
+     "max": 90
+    },
+    "BRNCH_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 18,
+     "min": 1,
+     "max": 18
+    },
+    "VST_DT": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 540,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "F": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 72,
+     "distinct": 2188,
+     "min": 30.05,
+     "max": 399.66
+    },
+    "VST_TYP": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "VST_ID"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "T_PRSCR",
+   "PTNT_ID",
+   "T_PTNT",
+   "PTNT_ID",
+   1.0,
+   18.246
+  ],
+  [
+   "T_PRSCR",
+   "DCTR_ID",
+   "T_DCTR",
+   "DCTR_ID",
+   1.0,
+   24.733
+  ],
+  [
+   "T_PRSCR_ITM",
+   "PRSCR_ID",
+   "T_PRSCR",
+   "PRSCR_ID",
+   1.0,
+   2.48
+  ],
+  [
+   "T_PRSCR_ITM",
+   "LN_N",
+   "T_BRNCH",
+   "BRNCH_ID",
+   0.222,
+   1380.25
+  ],
+  [
+   "T_VST",
+   "PTNT_ID",
+   "T_PTNT",
+   "PTNT_ID",
+   1.0,
+   19.098
+  ],
+  [
+   "T_VST",
+   "DCTR_ID",
+   "T_DCTR",
+   "DCTR_ID",
+   1.0,
+   25.889
+  ],
+  [
+   "T_VST",
+   "BRNCH_ID",
+   "T_BRNCH",
+   "BRNCH_ID",
+   1.0,
+   129.444
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "T_BRNCH": [
+   "BRNCH_ID"
+  ],
+  "T_DCTR": [
+   "DCTR_ID"
+  ],
+  "T_PTNT": [
+   "PTNT_ID"
+  ],
+  "T_VST": [
+   "VST_ID"
+  ],
+  "T_PRSCR": [
+   "PRSCR_ID"
+  ],
+  "T_PRSCR_ITM": [
+   "PRSCR_ID",
+   "LN_N"
+  ]
+ }
+}

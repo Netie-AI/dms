@@ -1,0 +1,35 @@
+tenant: s7x1_t190_hospitality_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 190
+  rows_scale: 1.0
+  domain: hospitality
+  naming: legacy
+glossary:
+  T_CHNNL: booking channel
+  T_CHNNL.CHNNL_ID: booking channel id
+  T_CHNNL.CHNNL_NM: booking channel name
+  T_CHNNL.CHNNL_GRP: channel group
+  T_GST: guest
+  T_GST.GST_ID: guest id
+  T_GST.GST_NM: guest name
+  T_GST.LYLTY_TR: loyalty tier
+  T_PRPRT: hotel
+  T_PRPRT.PRPRT_ID: hotel id
+  T_PRPRT.PRPRT_NM: hotel name
+  T_PRPRT.PRPRT_TYP: property type
+  T_RSRVT: reservations
+  T_RSRVT.RSRVT_ID: reservations id
+  T_RSRVT.GST_ID: guest
+  T_RSRVT.PRPRT_ID: hotel
+  T_RSRVT.CHNNL_ID: booking channel
+  T_RSRVT.CHCK_IN: check-in date
+  T_RSRVT.RM_RVN: room revenue
+  T_RSRVT.NGHTS: nights
+  T_RSRVT.STTS: reservation status
+  T_FL_CHRG: folio charges
+  T_FL_CHRG.RSRVT_ID: reservation
+  T_FL_CHRG.LN_N: line number
+  T_FL_CHRG.CHRG_AMNT: charge amount

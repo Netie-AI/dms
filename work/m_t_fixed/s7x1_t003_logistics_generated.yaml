@@ -1,0 +1,37 @@
+tenant: s7x1_t003_logistics_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 3
+  rows_scale: 1.0
+  domain: logistics
+  naming: snake
+glossary:
+  depot: depot
+  depot.depot_id: depot id
+  depot.depot_name: depot name
+  depot.region: region
+  shipper: shipper
+  shipper.shipper_id: shipper id
+  shipper.shipper_name: shipper name
+  shipper.segment: customer segment
+  vehicle: vehicle
+  vehicle.vehicle_id: vehicle id
+  vehicle.vehicle_name: vehicle name
+  vehicle.vehicle_class: vehicle class
+  shipment: shipments
+  shipment.shipment_id: shipments id
+  shipment.shipper_id: shipper
+  shipment.depot_id: depot
+  shipment.ship_date: ship date
+  shipment.weight_kg: weight in kg
+  shipment.charge: freight charge
+  shipment.status: shipment status
+  trip: trips
+  trip.trip_id: trips id
+  trip.vehicle_id: vehicle
+  trip.depot_id: depot
+  trip.trip_date: trip date
+  trip.distance_km: distance in km
+  trip.fuel_cost: fuel cost

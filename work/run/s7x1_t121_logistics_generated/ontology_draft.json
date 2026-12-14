@@ -1,0 +1,84 @@
+{
+ "status": "OK",
+ "entities": {
+  "depot": {
+   "label": "depot",
+   "role": "dimension",
+   "rows": 118,
+   "key": [
+    "depot_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "region"
+   ],
+   "names": [
+    "depot_name"
+   ]
+  },
+  "shipment": {
+   "label": "shipments",
+   "role": "fact",
+   "rows": 2634,
+   "key": [
+    "shipment_id"
+   ],
+   "refs": {
+    "shipper_id": [
+     "shipper",
+     "shipper_id"
+    ],
+    "depot_id": [
+     "depot",
+     "depot_id"
+    ]
+   },
+   "measures": [
+    "weight_kg",
+    "charge"
+   ],
+   "time": [
+    "ship_date"
+   ],
+   "categories": [
+    "status"
+   ],
+   "names": []
+  },
+  "shipper": {
+   "label": "shipper",
+   "role": "dimension",
+   "rows": 127,
+   "key": [
+    "shipper_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "segment"
+   ],
+   "names": [
+    "shipper_name"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "shipment",
+   "shipper_id",
+   "shipper",
+   "shipper_id",
+   "declared"
+  ],
+  [
+   "shipment",
+   "depot_id",
+   "depot",
+   "depot_id",
+   "declared"
+  ]
+ ]
+}

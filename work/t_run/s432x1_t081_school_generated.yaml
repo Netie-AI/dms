@@ -1,0 +1,36 @@
+tenant: s432x1_t081_school_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 81
+  rows_scale: 1.0
+  domain: school
+  naming: snake
+glossary:
+  centre: centre
+  centre.centre_id: centre id
+  centre.centre_name: centre name
+  centre.city: city
+  course: course
+  course.course_id: course id
+  course.course_name: course name
+  course.subject: subject
+  student: student
+  student.student_id: student id
+  student.student_name: student name
+  student.level: level
+  enrolment: enrolments
+  enrolment.enrolment_id: enrolments id
+  enrolment.student_id: student
+  enrolment.course_id: course
+  enrolment.centre_id: centre
+  enrolment.enrolled_on: enrolment date
+  enrolment.fee_paid: fee paid
+  enrolment.status: enrolment status
+  assessment: assessments
+  assessment.assessment_id: assessments id
+  assessment.student_id: student
+  assessment.course_id: course
+  assessment.assessed_on: assessment date
+  assessment.score: score

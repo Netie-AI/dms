@@ -1,0 +1,134 @@
+{
+ "status": "OK",
+ "tables": {
+  "Outlet": {
+   "rows": 147,
+   "columns": {
+    "outletId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 147,
+     "min": 1,
+     "max": 147
+    },
+    "outletName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 147
+    },
+    "outletFormat": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "outletId"
+    ]
+   ]
+  },
+  "Purchase": {
+   "rows": 1581,
+   "columns": {
+    "purchaseId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1581,
+     "min": 1,
+     "max": 1581
+    },
+    "outletId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 147,
+     "min": 1,
+     "max": 147
+    },
+    "supplierId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 62,
+     "min": 1,
+     "max": 62
+    },
+    "purchasedOn": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 522,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "purchaseAmount": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 47,
+     "distinct": 1529,
+     "min": 42.06,
+     "max": 5996.44
+    }
+   },
+   "key_candidates": [
+    [
+     "purchaseId"
+    ]
+   ]
+  },
+  "Supplier": {
+   "rows": 62,
+   "columns": {
+    "supplierId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 62,
+     "min": 1,
+     "max": 62
+    },
+    "supplierName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 62
+    },
+    "supplyType": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "supplierId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "Purchase",
+   "outletId",
+   "Outlet",
+   "outletId",
+   1.0,
+   10.755
+  ],
+  [
+   "Purchase",
+   "supplierId",
+   "Supplier",
+   "supplierId",
+   1.0,
+   25.5
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "Outlet": [
+   "outletId"
+  ],
+  "Supplier": [
+   "supplierId"
+  ],
+  "Purchase": [
+   "purchaseId"
+  ]
+ }
+}

@@ -1,0 +1,83 @@
+{
+ "status": "OK",
+ "entities": {
+  "T_BLDNG": {
+   "label": "building",
+   "role": "dimension",
+   "rows": 42,
+   "key": [
+    "BLDNG_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "DSTRC"
+   ],
+   "names": [
+    "BLDNG_NM"
+   ]
+  },
+  "T_RNT_INVC": {
+   "label": "rent invoices",
+   "role": "fact",
+   "rows": 3370,
+   "key": [
+    "RNT_INVC_ID"
+   ],
+   "refs": {
+    "TNNT_ID": [
+     "T_TNNT",
+     "TNNT_ID"
+    ],
+    "BLDNG_ID": [
+     "T_BLDNG",
+     "BLDNG_ID"
+    ]
+   },
+   "measures": [
+    "RNT_AMNT"
+   ],
+   "time": [
+    "INVC_DT"
+   ],
+   "categories": [
+    "STTS"
+   ],
+   "names": []
+  },
+  "T_TNNT": {
+   "label": "tenant",
+   "role": "dimension",
+   "rows": 150,
+   "key": [
+    "TNNT_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "TNNT_TYP"
+   ],
+   "names": [
+    "TNNT_NM"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "T_RNT_INVC",
+   "TNNT_ID",
+   "T_TNNT",
+   "TNNT_ID",
+   "declared"
+  ],
+  [
+   "T_RNT_INVC",
+   "BLDNG_ID",
+   "T_BLDNG",
+   "BLDNG_ID",
+   "declared"
+  ]
+ ]
+}

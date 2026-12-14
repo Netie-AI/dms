@@ -1,0 +1,25 @@
+tenant: s7x1_t198_telco_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 198
+  rows_scale: 1.0
+  domain: telco
+  naming: snake
+glossary:
+  cell_site: cell site
+  cell_site.cell_site_id: cell site id
+  cell_site.cell_site_name: cell site name
+  cell_site.site_region: site region
+  subscriber: subscriber
+  subscriber.subscriber_id: subscriber id
+  subscriber.subscriber_name: subscriber name
+  subscriber.plan: plan
+  usage_record: usage records
+  usage_record.usage_record_id: usage records id
+  usage_record.subscriber_id: subscriber
+  usage_record.cell_site_id: cell site
+  usage_record.usage_date: usage date
+  usage_record.data_mb: data used in MB
+  usage_record.voice_min: voice minutes

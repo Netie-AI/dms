@@ -1,0 +1,24 @@
+tenant: s7x1_t196_fnb_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 196
+  rows_scale: 1.0
+  domain: fnb
+  naming: snake
+glossary:
+  outlet: outlet
+  outlet.outlet_id: outlet id
+  outlet.outlet_name: outlet name
+  outlet.outlet_format: outlet format
+  supplier: supplier
+  supplier.supplier_id: supplier id
+  supplier.supplier_name: supplier name
+  supplier.supply_type: supply type
+  purchase: supplier purchases
+  purchase.purchase_id: supplier purchases id
+  purchase.outlet_id: outlet
+  purchase.supplier_id: supplier
+  purchase.purchased_on: purchase date
+  purchase.purchase_amount: purchase amount

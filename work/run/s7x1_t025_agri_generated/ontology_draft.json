@@ -1,0 +1,81 @@
+{
+ "status": "OK",
+ "entities": {
+  "T_ESTT": {
+   "label": "estate",
+   "role": "dimension",
+   "rows": 45,
+   "key": [
+    "ESTT_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "CRP"
+   ],
+   "names": [
+    "ESTT_NM"
+   ]
+  },
+  "T_GRDR": {
+   "label": "grader",
+   "role": "dimension",
+   "rows": 123,
+   "key": [
+    "GRDR_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "SHFT"
+   ],
+   "names": [
+    "GRDR_NM"
+   ]
+  },
+  "T_HRVST": {
+   "label": "harvests",
+   "role": "fact",
+   "rows": 909,
+   "key": [
+    "HRVST_ID"
+   ],
+   "refs": {
+    "ESTT_ID": [
+     "T_ESTT",
+     "ESTT_ID"
+    ],
+    "GRDR_ID": [
+     "T_GRDR",
+     "GRDR_ID"
+    ]
+   },
+   "measures": [
+    "TNNS"
+   ],
+   "time": [
+    "HRVST_DT"
+   ],
+   "categories": [],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "T_HRVST",
+   "ESTT_ID",
+   "T_ESTT",
+   "ESTT_ID",
+   "declared"
+  ],
+  [
+   "T_HRVST",
+   "GRDR_ID",
+   "T_GRDR",
+   "GRDR_ID",
+   "declared"
+  ]
+ ]
+}

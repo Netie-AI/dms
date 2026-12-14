@@ -1,0 +1,141 @@
+{
+ "status": "OK",
+ "entities": {
+  "T_CLL_ST": {
+   "label": "cell site",
+   "role": "dimension",
+   "rows": 132,
+   "key": [
+    "CLL_ST_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "ST_RGN"
+   ],
+   "names": [
+    "CLL_ST_NM"
+   ]
+  },
+  "T_DLR": {
+   "label": "dealer",
+   "role": "dimension",
+   "rows": 130,
+   "key": [
+    "DLR_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "DLR_TYP"
+   ],
+   "names": [
+    "DLR_NM"
+   ]
+  },
+  "T_SBSCR": {
+   "label": "subscriber",
+   "role": "dimension",
+   "rows": 31,
+   "key": [
+    "SBSCR_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "PLN"
+   ],
+   "names": [
+    "SBSCR_NM"
+   ]
+  },
+  "T_TPP": {
+   "label": "top-ups",
+   "role": "fact",
+   "rows": 1695,
+   "key": [
+    "TPP_ID"
+   ],
+   "refs": {
+    "SBSCR_ID": [
+     "T_SBSCR",
+     "SBSCR_ID"
+    ],
+    "DLR_ID": [
+     "T_DLR",
+     "DLR_ID"
+    ]
+   },
+   "measures": [
+    "TPP_AMNT"
+   ],
+   "time": [
+    "TPP_DT"
+   ],
+   "categories": [
+    "MTHD"
+   ],
+   "names": []
+  },
+  "T_USG_RCRD": {
+   "label": "usage records",
+   "role": "fact",
+   "rows": 2581,
+   "key": [
+    "USG_RCRD_ID"
+   ],
+   "refs": {
+    "SBSCR_ID": [
+     "T_SBSCR",
+     "SBSCR_ID"
+    ],
+    "CLL_ST_ID": [
+     "T_CLL_ST",
+     "CLL_ST_ID"
+    ]
+   },
+   "measures": [
+    "DT_MB",
+    "VC_MN"
+   ],
+   "time": [
+    "USG_DT"
+   ],
+   "categories": [],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "T_USG_RCRD",
+   "SBSCR_ID",
+   "T_SBSCR",
+   "SBSCR_ID",
+   "declared"
+  ],
+  [
+   "T_USG_RCRD",
+   "CLL_ST_ID",
+   "T_CLL_ST",
+   "CLL_ST_ID",
+   "declared"
+  ],
+  [
+   "T_TPP",
+   "SBSCR_ID",
+   "T_SBSCR",
+   "SBSCR_ID",
+   "declared"
+  ],
+  [
+   "T_TPP",
+   "DLR_ID",
+   "T_DLR",
+   "DLR_ID",
+   "declared"
+  ]
+ ]
+}

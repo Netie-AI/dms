@@ -1,0 +1,371 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many top-ups were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"topup\" WHERE \"topup_date\" >= DATE '2025-01-01' AND \"topup_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total top-up amount across all top-ups in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"topup_amount\"), 2) FROM \"topup\" WHERE \"topup_date\" >= DATE '2025-01-01' AND \"topup_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total top-up amount for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"topup_date\")::INT AS month_no, ROUND(SUM(\"topup_amount\"), 2) FROM \"topup\" WHERE \"topup_date\" >= DATE '2025-01-01' AND \"topup_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average top-up amount of top-ups with payment method 'cash' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"topup_amount\"), 2) FROM \"topup\" WHERE \"topup_date\" >= DATE '2025-01-01' AND \"topup_date\" < DATE '2026-01-01' AND \"method\" = 'cash'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many top-ups were there in 2025 for each payment method?",
+   "gold_sql": "SELECT \"method\", COUNT(*) FROM \"topup\" WHERE \"topup_date\" >= DATE '2025-01-01' AND \"topup_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total top-up amount in 2025 by subscriber plan.",
+   "gold_sql": "SELECT d.\"plan\", ROUND(SUM(f.\"topup_amount\"), 2) FROM \"topup\" f JOIN \"subscriber\" d ON f.\"subscriber_id\" = d.\"subscriber_id\" WHERE f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 subscribers had the highest total top-up amount in 2025?",
+   "gold_sql": "SELECT d.\"subscriber_name\", ROUND(SUM(f.\"topup_amount\"), 2) AS total FROM \"topup\" f JOIN \"subscriber\" d ON f.\"subscriber_id\" = d.\"subscriber_id\" WHERE f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many subscribers had no top-ups at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"subscriber\" d WHERE NOT EXISTS (SELECT 1 FROM \"topup\" f WHERE f.\"subscriber_id\" = d.\"subscriber_id\" AND f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different subscribers had at least one of the top-ups between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"subscriber_id\") FROM \"topup\" WHERE \"topup_date\" >= DATE '2025-04-01' AND \"topup_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total top-up amount in 2025 by dealer dealer type.",
+   "gold_sql": "SELECT d.\"dealer_type\", ROUND(SUM(f.\"topup_amount\"), 2) FROM \"topup\" f JOIN \"dealer\" d ON f.\"dealer_id\" = d.\"dealer_id\" WHERE f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 dealers had the highest total top-up amount in 2025?",
+   "gold_sql": "SELECT d.\"dealer_name\", ROUND(SUM(f.\"topup_amount\"), 2) AS total FROM \"topup\" f JOIN \"dealer\" d ON f.\"dealer_id\" = d.\"dealer_id\" WHERE f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many dealers had no top-ups at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"dealer\" d WHERE NOT EXISTS (SELECT 1 FROM \"topup\" f WHERE f.\"dealer_id\" = d.\"dealer_id\" AND f.\"topup_date\" >= DATE '2025-01-01' AND f.\"topup_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different dealers had at least one of the top-ups between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"dealer_id\") FROM \"topup\" WHERE \"topup_date\" >= DATE '2025-04-01' AND \"topup_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for top-ups last year?",
+   "id": "g14"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which dealer is the best one?",
+   "id": "g15"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1635
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(topup_amount), 2)"
+   ],
+   "rows": [
+    [
+     82313.22
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(topup_amount), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     6719.57
+    ],
+    [
+     2,
+     5161.62
+    ],
+    [
+     3,
+     7308.52
+    ],
+    [
+     4,
+     5443.65
+    ],
+    [
+     5,
+     7031.11
+    ],
+    [
+     6,
+     6776.7
+    ],
+    [
+     7,
+     5771.4
+    ],
+    [
+     8,
+     7654.12
+    ],
+    [
+     9,
+     7174.05
+    ],
+    [
+     10,
+     8169.69
+    ],
+    [
+     11,
+     7480.45
+    ],
+    [
+     12,
+     7622.34
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(topup_amount), 2)"
+   ],
+   "rows": [
+    [
+     50.46
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "method",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "card",
+     544
+    ],
+    [
+     "ewallet",
+     520
+    ],
+    [
+     "cash",
+     571
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "plan",
+    "round(sum(f.topup_amount), 2)"
+   ],
+   "rows": [
+    [
+     "postpaid basic",
+     20215.8
+    ],
+    [
+     "postpaid max",
+     22762.58
+    ],
+    [
+     "family",
+     19854.78
+    ],
+    [
+     "prepaid",
+     19480.06
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "subscriber_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "S-E 0035",
+     1667.13
+    ],
+    [
+     "S-F 0107",
+     1497.71
+    ],
+    [
+     "S-D 0112",
+     1193.05
+    ],
+    [
+     "S-F 0081",
+     1188.29
+    ],
+    [
+     "S-D 0087",
+     1110.78
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count(DISTINCT subscriber_id)"
+   ],
+   "rows": [
+    [
+     118
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "dealer_type",
+    "round(sum(f.topup_amount), 2)"
+   ],
+   "rows": [
+    [
+     "kiosk",
+     23317.63
+    ],
+    [
+     "store",
+     30683.13
+    ],
+    [
+     "online",
+     28312.46
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "dealer_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Kedai 0001",
+     2246.71
+    ],
+    [
+     "Mega 0009",
+     2121.03
+    ],
+    [
+     "Kedai 0041",
+     1917.94
+    ],
+    [
+     "Laman 0039",
+     1907.9
+    ],
+    [
+     "Mega 0036",
+     1905.01
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "count(DISTINCT dealer_id)"
+   ],
+   "rows": [
+    [
+     58
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 13
+}

@@ -1,0 +1,347 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many trips were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_trip\" WHERE \"trip_date\" >= DATE '2025-01-01' AND \"trip_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total distance in km across all trips in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"distance_km\"), 2) FROM \"tbl_trip\" WHERE \"trip_date\" >= DATE '2025-01-01' AND \"trip_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total distance in km for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"trip_date\")::INT AS month_no, ROUND(SUM(\"distance_km\"), 2) FROM \"tbl_trip\" WHERE \"trip_date\" >= DATE '2025-01-01' AND \"trip_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average fuel cost per trip in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"fuel_cost\"), 2) FROM \"tbl_trip\" WHERE \"trip_date\" >= DATE '2025-01-01' AND \"trip_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total distance in km in 2025 by vehicle vehicle class.",
+   "gold_sql": "SELECT d.\"vehicle_class\", ROUND(SUM(f.\"distance_km\"), 2) FROM \"tbl_trip\" f JOIN \"tbl_vehicle\" d ON f.\"vehicle_id\" = d.\"vehicle_id\" WHERE f.\"trip_date\" >= DATE '2025-01-01' AND f.\"trip_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 vehicles had the highest total distance in km in 2025?",
+   "gold_sql": "SELECT d.\"vehicle_name\", ROUND(SUM(f.\"distance_km\"), 2) AS total FROM \"tbl_trip\" f JOIN \"tbl_vehicle\" d ON f.\"vehicle_id\" = d.\"vehicle_id\" WHERE f.\"trip_date\" >= DATE '2025-01-01' AND f.\"trip_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many vehicles had no trips at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_vehicle\" d WHERE NOT EXISTS (SELECT 1 FROM \"tbl_trip\" f WHERE f.\"vehicle_id\" = d.\"vehicle_id\" AND f.\"trip_date\" >= DATE '2025-01-01' AND f.\"trip_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different vehicles had at least one of the trips between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"vehicle_id\") FROM \"tbl_trip\" WHERE \"trip_date\" >= DATE '2025-04-01' AND \"trip_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total distance in km in 2025 by depot region.",
+   "gold_sql": "SELECT d.\"region\", ROUND(SUM(f.\"distance_km\"), 2) FROM \"tbl_trip\" f JOIN \"tbl_depot\" d ON f.\"depot_id\" = d.\"depot_id\" WHERE f.\"trip_date\" >= DATE '2025-01-01' AND f.\"trip_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 depots had the highest total distance in km in 2025?",
+   "gold_sql": "SELECT d.\"depot_name\", ROUND(SUM(f.\"distance_km\"), 2) AS total FROM \"tbl_trip\" f JOIN \"tbl_depot\" d ON f.\"depot_id\" = d.\"depot_id\" WHERE f.\"trip_date\" >= DATE '2025-01-01' AND f.\"trip_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many depots had no trips at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"tbl_depot\" d WHERE NOT EXISTS (SELECT 1 FROM \"tbl_trip\" f WHERE f.\"depot_id\" = d.\"depot_id\" AND f.\"trip_date\" >= DATE '2025-01-01' AND f.\"trip_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different depots had at least one of the trips between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"depot_id\") FROM \"tbl_trip\" WHERE \"trip_date\" >= DATE '2025-04-01' AND \"trip_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for trips last year?",
+   "id": "g13"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which depot is the best one?",
+   "id": "g14"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     923
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(distance_km), 2)"
+   ],
+   "rows": [
+    [
+     319473.85
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(distance_km), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     24207.06
+    ],
+    [
+     2,
+     23262.28
+    ],
+    [
+     3,
+     22384.45
+    ],
+    [
+     4,
+     22235.49
+    ],
+    [
+     5,
+     24681.44
+    ],
+    [
+     6,
+     29025.9
+    ],
+    [
+     7,
+     33267.99
+    ],
+    [
+     8,
+     22705.82
+    ],
+    [
+     9,
+     34744.06
+    ],
+    [
+     10,
+     30930.38
+    ],
+    [
+     11,
+     24627.56
+    ],
+    [
+     12,
+     27401.42
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(fuel_cost), 2)"
+   ],
+   "rows": [
+    [
+     453.28
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "vehicle_class",
+    "round(sum(f.distance_km), 2)"
+   ],
+   "rows": [
+    [
+     "10-tonne",
+     79102.67
+    ],
+    [
+     "van",
+     86663.72
+    ],
+    [
+     "prime mover",
+     85038.99
+    ],
+    [
+     "3-tonne",
+     68668.47
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "vehicle_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "WXA 0007",
+     23911.95
+    ],
+    [
+     "JTB 0003",
+     22031.95
+    ],
+    [
+     "JTB 0005",
+     21966.09
+    ],
+    [
+     "JTB 0002",
+     21934.24
+    ],
+    [
+     "PKC 0011",
+     20105.78
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "count(DISTINCT vehicle_id)"
+   ],
+   "rows": [
+    [
+     17
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "region",
+    "round(sum(f.distance_km), 2)"
+   ],
+   "rows": [
+    [
+     "east",
+     47769.29
+    ],
+    [
+     "central",
+     90816.35
+    ],
+    [
+     "north",
+     91492.03
+    ],
+    [
+     "south",
+     89396.18
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "depot_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Ipoh 0047",
+     7776.26
+    ],
+    [
+     "Kuantan 0073",
+     6819.74
+    ],
+    [
+     "Ipoh 0055",
+     6592.56
+    ],
+    [
+     "Prai 0010",
+     6480.97
+    ],
+    [
+     "Kuantan 0059",
+     6163.81
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "count(DISTINCT depot_id)"
+   ],
+   "rows": [
+    [
+     82
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 12
+}

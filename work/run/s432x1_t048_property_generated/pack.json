@@ -1,0 +1,661 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many rent invoices were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_RNT_INVC\" WHERE \"INVC_DT\" >= DATE '2025-01-01' AND \"INVC_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total rent amount across all rent invoices in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"RNT_AMNT\"), 2) FROM \"T_RNT_INVC\" WHERE \"INVC_DT\" >= DATE '2025-01-01' AND \"INVC_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total rent amount for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"INVC_DT\")::INT AS month_no, ROUND(SUM(\"RNT_AMNT\"), 2) FROM \"T_RNT_INVC\" WHERE \"INVC_DT\" >= DATE '2025-01-01' AND \"INVC_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average rent amount of rent invoices with invoice status 'overdue' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"RNT_AMNT\"), 2) FROM \"T_RNT_INVC\" WHERE \"INVC_DT\" >= DATE '2025-01-01' AND \"INVC_DT\" < DATE '2026-01-01' AND \"STTS\" = 'overdue'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many rent invoices were there in 2025 for each invoice status?",
+   "gold_sql": "SELECT \"STTS\", COUNT(*) FROM \"T_RNT_INVC\" WHERE \"INVC_DT\" >= DATE '2025-01-01' AND \"INVC_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total rent amount in 2025 by tenant tenant type.",
+   "gold_sql": "SELECT d.\"TNNT_TYP\", ROUND(SUM(f.\"RNT_AMNT\"), 2) FROM \"T_RNT_INVC\" f JOIN \"T_TNNT\" d ON f.\"TNNT_ID\" = d.\"TNNT_ID\" WHERE f.\"INVC_DT\" >= DATE '2025-01-01' AND f.\"INVC_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 tenants had the highest total rent amount in 2025?",
+   "gold_sql": "SELECT d.\"TNNT_NM\", ROUND(SUM(f.\"RNT_AMNT\"), 2) AS total FROM \"T_RNT_INVC\" f JOIN \"T_TNNT\" d ON f.\"TNNT_ID\" = d.\"TNNT_ID\" WHERE f.\"INVC_DT\" >= DATE '2025-01-01' AND f.\"INVC_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many tenants had no rent invoices at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_TNNT\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_RNT_INVC\" f WHERE f.\"TNNT_ID\" = d.\"TNNT_ID\" AND f.\"INVC_DT\" >= DATE '2025-01-01' AND f.\"INVC_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different tenants had at least one of the rent invoices between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"TNNT_ID\") FROM \"T_RNT_INVC\" WHERE \"INVC_DT\" >= DATE '2025-04-01' AND \"INVC_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "count_year",
+   "question": "How many maintenance work orders were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_WRK_ORDR\" WHERE \"RSD_ON\" >= DATE '2025-01-01' AND \"RSD_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total repair cost across all maintenance work orders in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"CST\"), 2) FROM \"T_WRK_ORDR\" WHERE \"RSD_ON\" >= DATE '2025-01-01' AND \"RSD_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total repair cost for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"RSD_ON\")::INT AS month_no, ROUND(SUM(\"CST\"), 2) FROM \"T_WRK_ORDR\" WHERE \"RSD_ON\" >= DATE '2025-01-01' AND \"RSD_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total rent amount in 2025 by building district.",
+   "gold_sql": "SELECT d.\"DSTRC\", ROUND(SUM(f.\"RNT_AMNT\"), 2) FROM \"T_RNT_INVC\" f JOIN \"T_BLDNG\" d ON f.\"BLDNG_ID\" = d.\"BLDNG_ID\" WHERE f.\"INVC_DT\" >= DATE '2025-01-01' AND f.\"INVC_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 buildings had the highest total rent amount in 2025?",
+   "gold_sql": "SELECT d.\"BLDNG_NM\", ROUND(SUM(f.\"RNT_AMNT\"), 2) AS total FROM \"T_RNT_INVC\" f JOIN \"T_BLDNG\" d ON f.\"BLDNG_ID\" = d.\"BLDNG_ID\" WHERE f.\"INVC_DT\" >= DATE '2025-01-01' AND f.\"INVC_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many buildings had no rent invoices at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_BLDNG\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_RNT_INVC\" f WHERE f.\"BLDNG_ID\" = d.\"BLDNG_ID\" AND f.\"INVC_DT\" >= DATE '2025-01-01' AND f.\"INVC_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different buildings had at least one of the rent invoices between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"BLDNG_ID\") FROM \"T_RNT_INVC\" WHERE \"INVC_DT\" >= DATE '2025-04-01' AND \"INVC_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total repair cost in 2025 by building district.",
+   "gold_sql": "SELECT d.\"DSTRC\", ROUND(SUM(f.\"CST\"), 2) FROM \"T_WRK_ORDR\" f JOIN \"T_BLDNG\" d ON f.\"BLDNG_ID\" = d.\"BLDNG_ID\" WHERE f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g17"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 buildings had the highest total repair cost in 2025?",
+   "gold_sql": "SELECT d.\"BLDNG_NM\", ROUND(SUM(f.\"CST\"), 2) AS total FROM \"T_WRK_ORDR\" f JOIN \"T_BLDNG\" d ON f.\"BLDNG_ID\" = d.\"BLDNG_ID\" WHERE f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g18"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many buildings had no maintenance work orders at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_BLDNG\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_WRK_ORDR\" f WHERE f.\"BLDNG_ID\" = d.\"BLDNG_ID\" AND f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g19"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different buildings had at least one of the maintenance work orders between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"BLDNG_ID\") FROM \"T_WRK_ORDR\" WHERE \"RSD_ON\" >= DATE '2025-04-01' AND \"RSD_ON\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g20"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total repair cost in 2025 by contractor trade.",
+   "gold_sql": "SELECT d.\"TRD\", ROUND(SUM(f.\"CST\"), 2) FROM \"T_WRK_ORDR\" f JOIN \"T_CNTRC\" d ON f.\"CNTRC_ID\" = d.\"CNTRC_ID\" WHERE f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g21"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 contractors had the highest total repair cost in 2025?",
+   "gold_sql": "SELECT d.\"CNTRC_NM\", ROUND(SUM(f.\"CST\"), 2) AS total FROM \"T_WRK_ORDR\" f JOIN \"T_CNTRC\" d ON f.\"CNTRC_ID\" = d.\"CNTRC_ID\" WHERE f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g22"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many contractors had no maintenance work orders at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_CNTRC\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_WRK_ORDR\" f WHERE f.\"CNTRC_ID\" = d.\"CNTRC_ID\" AND f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g23"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for rent invoices last year?",
+   "id": "g24"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which building is the best one?",
+   "id": "g25"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1223
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(RNT_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     16183152.41
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(RNT_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     1220425.27
+    ],
+    [
+     2,
+     1171008.48
+    ],
+    [
+     3,
+     1427875.57
+    ],
+    [
+     4,
+     1554438.17
+    ],
+    [
+     5,
+     1389510.92
+    ],
+    [
+     6,
+     1324209.56
+    ],
+    [
+     7,
+     1275580.67
+    ],
+    [
+     8,
+     1449970.51
+    ],
+    [
+     9,
+     1501791.94
+    ],
+    [
+     10,
+     1265962.79
+    ],
+    [
+     11,
+     1250478.04
+    ],
+    [
+     12,
+     1351900.49
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(RNT_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     12823.59
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "STTS",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "overdue",
+     421
+    ],
+    [
+     "paid",
+     393
+    ],
+    [
+     "partial",
+     409
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "TNNT_TYP",
+    "round(sum(f.RNT_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     "office",
+     5932416.06
+    ],
+    [
+     "retail",
+     5182338.07
+    ],
+    [
+     "residential",
+     5068398.28
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "TNNT_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Firma C 0017",
+     338530.46
+    ],
+    [
+     "Kedai B 0054",
+     306170.41
+    ],
+    [
+     "Keluarga D 0082",
+     299137.71
+    ],
+    [
+     "Unit Holder A 0031",
+     277083.21
+    ],
+    [
+     "Firma C 0012",
+     276880.72
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count(DISTINCT TNNT_ID)"
+   ],
+   "rows": [
+    [
+     78
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     988
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "round(sum(CST), 2)"
+   ],
+   "rows": [
+    [
+     5716837.58
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "month_no",
+    "round(sum(CST), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     426427.57
+    ],
+    [
+     2,
+     450807.41
+    ],
+    [
+     3,
+     517257.61
+    ],
+    [
+     4,
+     447790.13
+    ],
+    [
+     5,
+     434133.05
+    ],
+    [
+     6,
+     540978.66
+    ],
+    [
+     7,
+     502218.27
+    ],
+    [
+     8,
+     477691.42
+    ],
+    [
+     9,
+     477402.52
+    ],
+    [
+     10,
+     463690.7
+    ],
+    [
+     11,
+     507395.36
+    ],
+    [
+     12,
+     471044.88
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "DSTRC",
+    "round(sum(f.RNT_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     "Petaling",
+     4307352.99
+    ],
+    [
+     "Hulu Langat",
+     3713277.51
+    ],
+    [
+     "Gombak",
+     4618156.94
+    ],
+    [
+     "Klang",
+     3544364.97
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "BLDNG_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Menara 0050",
+     280432.2
+    ],
+    [
+     "Plaza 0043",
+     242478.03
+    ],
+    [
+     "Residensi 0095",
+     230254.63
+    ],
+    [
+     "Plaza 0067",
+     216738.7
+    ],
+    [
+     "Residensi 0055",
+     215803.43
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "count(DISTINCT BLDNG_ID)"
+   ],
+   "rows": [
+    [
+     115
+    ]
+   ]
+  },
+  "g17": {
+   "columns": [
+    "DSTRC",
+    "round(sum(f.CST), 2)"
+   ],
+   "rows": [
+    [
+     "Petaling",
+     1380131.37
+    ],
+    [
+     "Gombak",
+     1473912.55
+    ],
+    [
+     "Klang",
+     1357710.81
+    ],
+    [
+     "Hulu Langat",
+     1505082.85
+    ]
+   ]
+  },
+  "g18": {
+   "columns": [
+    "BLDNG_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Plaza 0116",
+     108882.87
+    ],
+    [
+     "Residensi 0078",
+     100659.25
+    ],
+    [
+     "Plaza 0067",
+     99773.09
+    ],
+    [
+     "Menara 0123",
+     95706.27
+    ],
+    [
+     "Residensi 0027",
+     89841.97
+    ]
+   ]
+  },
+  "g19": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g20": {
+   "columns": [
+    "count(DISTINCT BLDNG_ID)"
+   ],
+   "rows": [
+    [
+     107
+    ]
+   ]
+  },
+  "g21": {
+   "columns": [
+    "TRD",
+    "round(sum(f.CST), 2)"
+   ],
+   "rows": [
+    [
+     "plumbing",
+     1775481.97
+    ],
+    [
+     "cleaning",
+     1508946.27
+    ],
+    [
+     "electrical",
+     1215910.84
+    ],
+    [
+     "lift",
+     1216498.5
+    ]
+   ]
+  },
+  "g22": {
+   "columns": [
+    "CNTRC_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Jaya 0029",
+     171101.66
+    ],
+    [
+     "Bersih 0042",
+     161602.7
+    ],
+    [
+     "Bersih 0033",
+     158665.33
+    ],
+    [
+     "Paip 0058",
+     135773.73
+    ],
+    [
+     "Bersih 0008",
+     134153.9
+    ]
+   ]
+  },
+  "g23": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 24
+}

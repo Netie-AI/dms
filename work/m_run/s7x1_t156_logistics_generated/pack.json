@@ -1,0 +1,643 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many shipments were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_SHPMN\" WHERE \"SHP_DT\" >= DATE '2025-01-01' AND \"SHP_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total weight in kg across all shipments in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"WGHT_KG\"), 2) FROM \"T_SHPMN\" WHERE \"SHP_DT\" >= DATE '2025-01-01' AND \"SHP_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total weight in kg for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"SHP_DT\")::INT AS month_no, ROUND(SUM(\"WGHT_KG\"), 2) FROM \"T_SHPMN\" WHERE \"SHP_DT\" >= DATE '2025-01-01' AND \"SHP_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average freight charge per shipment in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"CHRG\"), 2) FROM \"T_SHPMN\" WHERE \"SHP_DT\" >= DATE '2025-01-01' AND \"SHP_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average weight in kg of shipments with shipment status 'returned' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"WGHT_KG\"), 2) FROM \"T_SHPMN\" WHERE \"SHP_DT\" >= DATE '2025-01-01' AND \"SHP_DT\" < DATE '2026-01-01' AND \"STTS\" = 'returned'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many shipments were there in 2025 for each shipment status?",
+   "gold_sql": "SELECT \"STTS\", COUNT(*) FROM \"T_SHPMN\" WHERE \"SHP_DT\" >= DATE '2025-01-01' AND \"SHP_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total weight in kg in 2025 by shipper customer segment.",
+   "gold_sql": "SELECT d.\"SGMNT\", ROUND(SUM(f.\"WGHT_KG\"), 2) FROM \"T_SHPMN\" f JOIN \"T_SHPPR\" d ON f.\"SHPPR_ID\" = d.\"SHPPR_ID\" WHERE f.\"SHP_DT\" >= DATE '2025-01-01' AND f.\"SHP_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 shippers had the highest total weight in kg in 2025?",
+   "gold_sql": "SELECT d.\"SHPPR_NM\", ROUND(SUM(f.\"WGHT_KG\"), 2) AS total FROM \"T_SHPMN\" f JOIN \"T_SHPPR\" d ON f.\"SHPPR_ID\" = d.\"SHPPR_ID\" WHERE f.\"SHP_DT\" >= DATE '2025-01-01' AND f.\"SHP_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many shippers had no shipments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_SHPPR\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_SHPMN\" f WHERE f.\"SHPPR_ID\" = d.\"SHPPR_ID\" AND f.\"SHP_DT\" >= DATE '2025-01-01' AND f.\"SHP_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different shippers had at least one of the shipments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"SHPPR_ID\") FROM \"T_SHPMN\" WHERE \"SHP_DT\" >= DATE '2025-04-01' AND \"SHP_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "count_year",
+   "question": "How many trips were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_TRP\" WHERE \"TRP_DT\" >= DATE '2025-01-01' AND \"TRP_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total distance in km across all trips in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"DSTNC_KM\"), 2) FROM \"T_TRP\" WHERE \"TRP_DT\" >= DATE '2025-01-01' AND \"TRP_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total distance in km for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"TRP_DT\")::INT AS month_no, ROUND(SUM(\"DSTNC_KM\"), 2) FROM \"T_TRP\" WHERE \"TRP_DT\" >= DATE '2025-01-01' AND \"TRP_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average fuel cost per trip in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"FL_CST\"), 2) FROM \"T_TRP\" WHERE \"TRP_DT\" >= DATE '2025-01-01' AND \"TRP_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total weight in kg in 2025 by depot region.",
+   "gold_sql": "SELECT d.\"RGN\", ROUND(SUM(f.\"WGHT_KG\"), 2) FROM \"T_SHPMN\" f JOIN \"T_DPT\" d ON f.\"DPT_ID\" = d.\"DPT_ID\" WHERE f.\"SHP_DT\" >= DATE '2025-01-01' AND f.\"SHP_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 depots had the highest total weight in kg in 2025?",
+   "gold_sql": "SELECT d.\"DPT_NM\", ROUND(SUM(f.\"WGHT_KG\"), 2) AS total FROM \"T_SHPMN\" f JOIN \"T_DPT\" d ON f.\"DPT_ID\" = d.\"DPT_ID\" WHERE f.\"SHP_DT\" >= DATE '2025-01-01' AND f.\"SHP_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many depots had no shipments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_DPT\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_SHPMN\" f WHERE f.\"DPT_ID\" = d.\"DPT_ID\" AND f.\"SHP_DT\" >= DATE '2025-01-01' AND f.\"SHP_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g17"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different depots had at least one of the shipments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"DPT_ID\") FROM \"T_SHPMN\" WHERE \"SHP_DT\" >= DATE '2025-04-01' AND \"SHP_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g18"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total distance in km in 2025 by vehicle vehicle class.",
+   "gold_sql": "SELECT d.\"VHCL_CLSS\", ROUND(SUM(f.\"DSTNC_KM\"), 2) FROM \"T_TRP\" f JOIN \"T_VHCL\" d ON f.\"VHCL_ID\" = d.\"VHCL_ID\" WHERE f.\"TRP_DT\" >= DATE '2025-01-01' AND f.\"TRP_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g19"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 vehicles had the highest total distance in km in 2025?",
+   "gold_sql": "SELECT d.\"VHCL_NM\", ROUND(SUM(f.\"DSTNC_KM\"), 2) AS total FROM \"T_TRP\" f JOIN \"T_VHCL\" d ON f.\"VHCL_ID\" = d.\"VHCL_ID\" WHERE f.\"TRP_DT\" >= DATE '2025-01-01' AND f.\"TRP_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g20"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many vehicles had no trips at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_VHCL\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_TRP\" f WHERE f.\"VHCL_ID\" = d.\"VHCL_ID\" AND f.\"TRP_DT\" >= DATE '2025-01-01' AND f.\"TRP_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g21"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different vehicles had at least one of the trips between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"VHCL_ID\") FROM \"T_TRP\" WHERE \"TRP_DT\" >= DATE '2025-04-01' AND \"TRP_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g22"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total distance in km in 2025 by depot region.",
+   "gold_sql": "SELECT d.\"RGN\", ROUND(SUM(f.\"DSTNC_KM\"), 2) FROM \"T_TRP\" f JOIN \"T_DPT\" d ON f.\"DPT_ID\" = d.\"DPT_ID\" WHERE f.\"TRP_DT\" >= DATE '2025-01-01' AND f.\"TRP_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g23"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for shipments last year?",
+   "id": "g24"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which depot is the best one?",
+   "id": "g25"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1883
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(WGHT_KG), 2)"
+   ],
+   "rows": [
+    [
+     822392.09
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(WGHT_KG), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     67234.53
+    ],
+    [
+     2,
+     64831.0
+    ],
+    [
+     3,
+     75782.78
+    ],
+    [
+     4,
+     71259.73
+    ],
+    [
+     5,
+     68307.04
+    ],
+    [
+     6,
+     68426.51
+    ],
+    [
+     7,
+     65117.72
+    ],
+    [
+     8,
+     71912.97
+    ],
+    [
+     9,
+     62799.46
+    ],
+    [
+     10,
+     70233.35
+    ],
+    [
+     11,
+     66424.82
+    ],
+    [
+     12,
+     70062.18
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(CHRG), 2)"
+   ],
+   "rows": [
+    [
+     1521.27
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "round(avg(WGHT_KG), 2)"
+   ],
+   "rows": [
+    [
+     460.39
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "STTS",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "returned",
+     646
+    ],
+    [
+     "in transit",
+     626
+    ],
+    [
+     "delivered",
+     611
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "SGMNT",
+    "round(sum(f.WGHT_KG), 2)"
+   ],
+   "rows": [
+    [
+     "sme",
+     312644.63
+    ],
+    [
+     "government",
+     250971.94
+    ],
+    [
+     "enterprise",
+     258775.52
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "SHPPR_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Era 0014",
+     13892.11
+    ],
+    [
+     "Fokus 0060",
+     12286.11
+    ],
+    [
+     "Delta 0011",
+     11251.74
+    ],
+    [
+     "Alpha 0045",
+     11179.23
+    ],
+    [
+     "Alpha 0075",
+     10886.98
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count(DISTINCT SHPPR_ID)"
+   ],
+   "rows": [
+    [
+     114
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     2487
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "round(sum(DSTNC_KM), 2)"
+   ],
+   "rows": [
+    [
+     865330.54
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "month_no",
+    "round(sum(DSTNC_KM), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     71955.56
+    ],
+    [
+     2,
+     69551.31
+    ],
+    [
+     3,
+     70254.73
+    ],
+    [
+     4,
+     71225.05
+    ],
+    [
+     5,
+     71708.73
+    ],
+    [
+     6,
+     72344.95
+    ],
+    [
+     7,
+     77236.58
+    ],
+    [
+     8,
+     63427.52
+    ],
+    [
+     9,
+     79909.1
+    ],
+    [
+     10,
+     68702.04
+    ],
+    [
+     11,
+     74127.13
+    ],
+    [
+     12,
+     74887.84
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "round(avg(FL_CST), 2)"
+   ],
+   "rows": [
+    [
+     460.45
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "RGN",
+    "round(sum(f.WGHT_KG), 2)"
+   ],
+   "rows": [
+    [
+     "central",
+     247457.71
+    ],
+    [
+     "north",
+     269297.6
+    ],
+    [
+     "south",
+     141183.81
+    ],
+    [
+     "east",
+     164452.97
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "DPT_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Ipoh 0041",
+     18249.32
+    ],
+    [
+     "Ipoh 0043",
+     17764.86
+    ],
+    [
+     "Ipoh 0065",
+     17523.39
+    ],
+    [
+     "Ipoh 0035",
+     16485.78
+    ],
+    [
+     "Ipoh 0008",
+     16086.81
+    ]
+   ]
+  },
+  "g17": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g18": {
+   "columns": [
+    "count(DISTINCT DPT_ID)"
+   ],
+   "rows": [
+    [
+     66
+    ]
+   ]
+  },
+  "g19": {
+   "columns": [
+    "VHCL_CLSS",
+    "round(sum(f.DSTNC_KM), 2)"
+   ],
+   "rows": [
+    [
+     "10-tonne",
+     224823.68
+    ],
+    [
+     "3-tonne",
+     246116.67
+    ],
+    [
+     "prime mover",
+     148281.71
+    ],
+    [
+     "van",
+     246108.48
+    ]
+   ]
+  },
+  "g20": {
+   "columns": [
+    "VHCL_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "WXA 0035",
+     11700.96
+    ],
+    [
+     "JTB 0090",
+     11697.38
+    ],
+    [
+     "BMD 0085",
+     10956.68
+    ],
+    [
+     "PKC 0077",
+     10842.02
+    ],
+    [
+     "WXA 0028",
+     10733.09
+    ]
+   ]
+  },
+  "g21": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g22": {
+   "columns": [
+    "count(DISTINCT VHCL_ID)"
+   ],
+   "rows": [
+    [
+     119
+    ]
+   ]
+  },
+  "g23": {
+   "columns": [
+    "RGN",
+    "round(sum(f.DSTNC_KM), 2)"
+   ],
+   "rows": [
+    [
+     "central",
+     244856.49
+    ],
+    [
+     "east",
+     182712.2
+    ],
+    [
+     "south",
+     142253.22
+    ],
+    [
+     "north",
+     295508.63
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 26
+}

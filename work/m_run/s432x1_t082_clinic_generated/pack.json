@@ -1,0 +1,375 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many visits were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_VST\" WHERE \"VST_DT\" >= DATE '2025-01-01' AND \"VST_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total consultation fee across all visits in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"F\"), 2) FROM \"T_VST\" WHERE \"VST_DT\" >= DATE '2025-01-01' AND \"VST_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total consultation fee for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"VST_DT\")::INT AS month_no, ROUND(SUM(\"F\"), 2) FROM \"T_VST\" WHERE \"VST_DT\" >= DATE '2025-01-01' AND \"VST_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average consultation fee of visits with visit type 'walk-in' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"F\"), 2) FROM \"T_VST\" WHERE \"VST_DT\" >= DATE '2025-01-01' AND \"VST_DT\" < DATE '2026-01-01' AND \"VST_TYP\" = 'walk-in'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many visits were there in 2025 for each visit type?",
+   "gold_sql": "SELECT \"VST_TYP\", COUNT(*) FROM \"T_VST\" WHERE \"VST_DT\" >= DATE '2025-01-01' AND \"VST_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total consultation fee in 2025 by patient insurance tier.",
+   "gold_sql": "SELECT d.\"INSRN_TR\", ROUND(SUM(f.\"F\"), 2) FROM \"T_VST\" f JOIN \"T_PTNT\" d ON f.\"PTNT_ID\" = d.\"PTNT_ID\" WHERE f.\"VST_DT\" >= DATE '2025-01-01' AND f.\"VST_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 patients had the highest total consultation fee in 2025?",
+   "gold_sql": "SELECT d.\"PTNT_NM\", ROUND(SUM(f.\"F\"), 2) AS total FROM \"T_VST\" f JOIN \"T_PTNT\" d ON f.\"PTNT_ID\" = d.\"PTNT_ID\" WHERE f.\"VST_DT\" >= DATE '2025-01-01' AND f.\"VST_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many patients had no visits at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_PTNT\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_VST\" f WHERE f.\"PTNT_ID\" = d.\"PTNT_ID\" AND f.\"VST_DT\" >= DATE '2025-01-01' AND f.\"VST_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different patients had at least one of the visits between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"PTNT_ID\") FROM \"T_VST\" WHERE \"VST_DT\" >= DATE '2025-04-01' AND \"VST_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total consultation fee in 2025 by doctor specialty.",
+   "gold_sql": "SELECT d.\"SPCLT\", ROUND(SUM(f.\"F\"), 2) FROM \"T_VST\" f JOIN \"T_DCTR\" d ON f.\"DCTR_ID\" = d.\"DCTR_ID\" WHERE f.\"VST_DT\" >= DATE '2025-01-01' AND f.\"VST_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 doctors had the highest total consultation fee in 2025?",
+   "gold_sql": "SELECT d.\"DCTR_NM\", ROUND(SUM(f.\"F\"), 2) AS total FROM \"T_VST\" f JOIN \"T_DCTR\" d ON f.\"DCTR_ID\" = d.\"DCTR_ID\" WHERE f.\"VST_DT\" >= DATE '2025-01-01' AND f.\"VST_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many doctors had no visits at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_DCTR\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_VST\" f WHERE f.\"DCTR_ID\" = d.\"DCTR_ID\" AND f.\"VST_DT\" >= DATE '2025-01-01' AND f.\"VST_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different doctors had at least one of the visits between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"DCTR_ID\") FROM \"T_VST\" WHERE \"VST_DT\" >= DATE '2025-04-01' AND \"VST_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for visits last year?",
+   "id": "g14"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which clinic branch is the best one?",
+   "id": "g15"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1764
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(F), 2)"
+   ],
+   "rows": [
+    [
+     359907.28
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(F), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     33005.46
+    ],
+    [
+     2,
+     25865.38
+    ],
+    [
+     3,
+     31593.77
+    ],
+    [
+     4,
+     32983.95
+    ],
+    [
+     5,
+     27972.39
+    ],
+    [
+     6,
+     31976.95
+    ],
+    [
+     7,
+     28876.78
+    ],
+    [
+     8,
+     31053.89
+    ],
+    [
+     9,
+     28930.16
+    ],
+    [
+     10,
+     32544.4
+    ],
+    [
+     11,
+     28961.39
+    ],
+    [
+     12,
+     26142.76
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(F), 2)"
+   ],
+   "rows": [
+    [
+     204.37
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "VST_TYP",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "walk-in",
+     582
+    ],
+    [
+     "follow-up",
+     586
+    ],
+    [
+     "booked",
+     596
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "INSRN_TR",
+    "round(sum(f.F), 2)"
+   ],
+   "rows": [
+    [
+     "gold",
+     78918.91
+    ],
+    [
+     "silver",
+     95508.02
+    ],
+    [
+     "basic",
+     102771.45
+    ],
+    [
+     "none",
+     82708.9
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "PTNT_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Hafiz 0132",
+     4401.79
+    ],
+    [
+     "Farid 0015",
+     3942.89
+    ],
+    [
+     "Devi 0131",
+     3935.65
+    ],
+    [
+     "Farid 0138",
+     3869.95
+    ],
+    [
+     "Hafiz 0103",
+     3853.18
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count(DISTINCT PTNT_ID)"
+   ],
+   "rows": [
+    [
+     146
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "SPCLT",
+    "round(sum(f.F), 2)"
+   ],
+   "rows": [
+    [
+     "dermatology",
+     59651.23
+    ],
+    [
+     "cardiology",
+     106881.52
+    ],
+    [
+     "paediatrics",
+     107720.23
+    ],
+    [
+     "general",
+     85654.3
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "DCTR_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Dr Tan 0045",
+     7490.53
+    ],
+    [
+     "Dr Wong 0077",
+     6830.79
+    ],
+    [
+     "Dr Tan 0007",
+     6283.82
+    ],
+    [
+     "Dr Wong 0060",
+     6187.88
+    ],
+    [
+     "Dr Wong 0024",
+     6123.03
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "count(DISTINCT DCTR_ID)"
+   ],
+   "rows": [
+    [
+     82
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 13
+}

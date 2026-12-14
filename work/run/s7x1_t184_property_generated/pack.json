@@ -1,0 +1,371 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many rent invoices were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-01-01' AND \"invoiceDate\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total rent amount across all rent invoices in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"rentAmount\"), 2) FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-01-01' AND \"invoiceDate\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total rent amount for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"invoiceDate\")::INT AS month_no, ROUND(SUM(\"rentAmount\"), 2) FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-01-01' AND \"invoiceDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average rent amount of rent invoices with invoice status 'partial' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"rentAmount\"), 2) FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-01-01' AND \"invoiceDate\" < DATE '2026-01-01' AND \"status\" = 'partial'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many rent invoices were there in 2025 for each invoice status?",
+   "gold_sql": "SELECT \"status\", COUNT(*) FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-01-01' AND \"invoiceDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total rent amount in 2025 by tenant tenant type.",
+   "gold_sql": "SELECT d.\"tenantType\", ROUND(SUM(f.\"rentAmount\"), 2) FROM \"RentInvoice\" f JOIN \"Tenant\" d ON f.\"tenantId\" = d.\"tenantId\" WHERE f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 tenants had the highest total rent amount in 2025?",
+   "gold_sql": "SELECT d.\"tenantName\", ROUND(SUM(f.\"rentAmount\"), 2) AS total FROM \"RentInvoice\" f JOIN \"Tenant\" d ON f.\"tenantId\" = d.\"tenantId\" WHERE f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many tenants had no rent invoices at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Tenant\" d WHERE NOT EXISTS (SELECT 1 FROM \"RentInvoice\" f WHERE f.\"tenantId\" = d.\"tenantId\" AND f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different tenants had at least one of the rent invoices between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"tenantId\") FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-04-01' AND \"invoiceDate\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total rent amount in 2025 by building district.",
+   "gold_sql": "SELECT d.\"district\", ROUND(SUM(f.\"rentAmount\"), 2) FROM \"RentInvoice\" f JOIN \"Building\" d ON f.\"buildingId\" = d.\"buildingId\" WHERE f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 buildings had the highest total rent amount in 2025?",
+   "gold_sql": "SELECT d.\"buildingName\", ROUND(SUM(f.\"rentAmount\"), 2) AS total FROM \"RentInvoice\" f JOIN \"Building\" d ON f.\"buildingId\" = d.\"buildingId\" WHERE f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many buildings had no rent invoices at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"Building\" d WHERE NOT EXISTS (SELECT 1 FROM \"RentInvoice\" f WHERE f.\"buildingId\" = d.\"buildingId\" AND f.\"invoiceDate\" >= DATE '2025-01-01' AND f.\"invoiceDate\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different buildings had at least one of the rent invoices between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"buildingId\") FROM \"RentInvoice\" WHERE \"invoiceDate\" >= DATE '2025-04-01' AND \"invoiceDate\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for rent invoices last year?",
+   "id": "g14"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which building is the best one?",
+   "id": "g15"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     2611
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(rentAmount), 2)"
+   ],
+   "rows": [
+    [
+     32546291.68
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(rentAmount), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     2786259.92
+    ],
+    [
+     2,
+     2562626.98
+    ],
+    [
+     3,
+     2955367.9
+    ],
+    [
+     4,
+     2417784.07
+    ],
+    [
+     5,
+     2979481.8
+    ],
+    [
+     6,
+     3112134.41
+    ],
+    [
+     7,
+     2518955.93
+    ],
+    [
+     8,
+     2847361.52
+    ],
+    [
+     9,
+     2545252.18
+    ],
+    [
+     10,
+     2594243.09
+    ],
+    [
+     11,
+     2513398.32
+    ],
+    [
+     12,
+     2713425.56
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(rentAmount), 2)"
+   ],
+   "rows": [
+    [
+     12606.64
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "status",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "partial",
+     882
+    ],
+    [
+     "overdue",
+     872
+    ],
+    [
+     "paid",
+     857
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "tenantType",
+    "round(sum(f.rentAmount), 2)"
+   ],
+   "rows": [
+    [
+     "residential",
+     9874020.68
+    ],
+    [
+     "office",
+     12879833.51
+    ],
+    [
+     "retail",
+     9792437.49
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "tenantName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Kedai B 0018",
+     523135.92
+    ],
+    [
+     "Keluarga D 0053",
+     514319.13
+    ],
+    [
+     "Unit Holder A 0078",
+     512375.89
+    ],
+    [
+     "Keluarga D 0025",
+     493060.36
+    ],
+    [
+     "Firma C 0030",
+     489641.42
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count(DISTINCT tenantId)"
+   ],
+   "rows": [
+    [
+     90
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "district",
+    "round(sum(f.rentAmount), 2)"
+   ],
+   "rows": [
+    [
+     "Petaling",
+     8355581.19
+    ],
+    [
+     "Klang",
+     8626609.47
+    ],
+    [
+     "Hulu Langat",
+     9041781.58
+    ],
+    [
+     "Gombak",
+     6522319.44
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "buildingName",
+    "total"
+   ],
+   "rows": [
+    [
+     "Menara 0026",
+     571862.53
+    ],
+    [
+     "Plaza 0051",
+     548387.34
+    ],
+    [
+     "Plaza 0003",
+     532777.54
+    ],
+    [
+     "Plaza 0035",
+     521681.89
+    ],
+    [
+     "Plaza 0028",
+     518162.0
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "count(DISTINCT buildingId)"
+   ],
+   "rows": [
+    [
+     86
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 13
+}

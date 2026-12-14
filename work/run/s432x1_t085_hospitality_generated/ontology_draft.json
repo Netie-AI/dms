@@ -1,0 +1,140 @@
+{
+ "status": "OK",
+ "entities": {
+  "Channel": {
+   "label": "booking channel",
+   "role": "dimension",
+   "rows": 60,
+   "key": [
+    "channelId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "channelGroup"
+   ],
+   "names": [
+    "channelName"
+   ]
+  },
+  "FolioCharge": {
+   "label": "folio charges",
+   "role": "lines",
+   "rows": 2379,
+   "key": [
+    "reservationId",
+    "lineNo"
+   ],
+   "refs": {
+    "reservationId": [
+     "Reservation",
+     "reservationId"
+    ]
+   },
+   "measures": [
+    "chargeAmount"
+   ],
+   "time": [],
+   "categories": [],
+   "names": []
+  },
+  "Guest": {
+   "label": "guest",
+   "role": "dimension",
+   "rows": 98,
+   "key": [
+    "guestId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "loyaltyTier"
+   ],
+   "names": [
+    "guestName"
+   ]
+  },
+  "Property": {
+   "label": "hotel",
+   "role": "dimension",
+   "rows": 105,
+   "key": [
+    "propertyId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "propertyType"
+   ],
+   "names": [
+    "propertyName"
+   ]
+  },
+  "Reservation": {
+   "label": "reservations",
+   "role": "fact",
+   "rows": 957,
+   "key": [
+    "reservationId"
+   ],
+   "refs": {
+    "guestId": [
+     "Guest",
+     "guestId"
+    ],
+    "propertyId": [
+     "Property",
+     "propertyId"
+    ],
+    "channelId": [
+     "Channel",
+     "channelId"
+    ]
+   },
+   "measures": [
+    "roomRevenue",
+    "nights"
+   ],
+   "time": [
+    "checkIn"
+   ],
+   "categories": [
+    "status"
+   ],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "Reservation",
+   "guestId",
+   "Guest",
+   "guestId",
+   "declared"
+  ],
+  [
+   "Reservation",
+   "propertyId",
+   "Property",
+   "propertyId",
+   "declared"
+  ],
+  [
+   "Reservation",
+   "channelId",
+   "Channel",
+   "channelId",
+   "declared"
+  ],
+  [
+   "FolioCharge",
+   "reservationId",
+   "Reservation",
+   "reservationId",
+   "declared"
+  ]
+ ]
+}

@@ -1,0 +1,82 @@
+{
+ "status": "OK",
+ "entities": {
+  "CellSite": {
+   "label": "cell site",
+   "role": "dimension",
+   "rows": 159,
+   "key": [
+    "cellSiteId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "siteRegion"
+   ],
+   "names": [
+    "cellSiteName"
+   ]
+  },
+  "Subscriber": {
+   "label": "subscriber",
+   "role": "dimension",
+   "rows": 36,
+   "key": [
+    "subscriberId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "plan"
+   ],
+   "names": [
+    "subscriberName"
+   ]
+  },
+  "UsageRecord": {
+   "label": "usage records",
+   "role": "fact",
+   "rows": 3269,
+   "key": [
+    "usageRecordId"
+   ],
+   "refs": {
+    "subscriberId": [
+     "Subscriber",
+     "subscriberId"
+    ],
+    "cellSiteId": [
+     "CellSite",
+     "cellSiteId"
+    ]
+   },
+   "measures": [
+    "dataMb",
+    "voiceMin"
+   ],
+   "time": [
+    "usageDate"
+   ],
+   "categories": [],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "UsageRecord",
+   "subscriberId",
+   "Subscriber",
+   "subscriberId",
+   "declared"
+  ],
+  [
+   "UsageRecord",
+   "cellSiteId",
+   "CellSite",
+   "cellSiteId",
+   "declared"
+  ]
+ ]
+}

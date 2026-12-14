@@ -1,0 +1,84 @@
+{
+ "status": "OK",
+ "entities": {
+  "T_MN_ITM": {
+   "label": "menu item",
+   "role": "dimension",
+   "rows": 118,
+   "key": [
+    "MN_ITM_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "MN_CTGRY"
+   ],
+   "names": [
+    "MN_ITM_NM"
+   ]
+  },
+  "T_OTLT": {
+   "label": "outlet",
+   "role": "dimension",
+   "rows": 19,
+   "key": [
+    "OTLT_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "OTLT_FRMT"
+   ],
+   "names": [
+    "OTLT_NM"
+   ]
+  },
+  "T_SL": {
+   "label": "sales",
+   "role": "fact",
+   "rows": 3179,
+   "key": [
+    "SL_ID"
+   ],
+   "refs": {
+    "OTLT_ID": [
+     "T_OTLT",
+     "OTLT_ID"
+    ],
+    "MN_ITM_ID": [
+     "T_MN_ITM",
+     "MN_ITM_ID"
+    ]
+   },
+   "measures": [
+    "QTY",
+    "NT_SLS"
+   ],
+   "time": [
+    "SL_DT"
+   ],
+   "categories": [
+    "ORDR_TYP"
+   ],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "T_SL",
+   "OTLT_ID",
+   "T_OTLT",
+   "OTLT_ID",
+   "declared"
+  ],
+  [
+   "T_SL",
+   "MN_ITM_ID",
+   "T_MN_ITM",
+   "MN_ITM_ID",
+   "declared"
+  ]
+ ]
+}

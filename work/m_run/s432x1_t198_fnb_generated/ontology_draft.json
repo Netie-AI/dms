@@ -1,0 +1,81 @@
+{
+ "status": "OK",
+ "entities": {
+  "Outlet": {
+   "label": "outlet",
+   "role": "dimension",
+   "rows": 80,
+   "key": [
+    "outletId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "outletFormat"
+   ],
+   "names": [
+    "outletName"
+   ]
+  },
+  "Purchase": {
+   "label": "supplier purchases",
+   "role": "fact",
+   "rows": 2418,
+   "key": [
+    "purchaseId"
+   ],
+   "refs": {
+    "outletId": [
+     "Outlet",
+     "outletId"
+    ],
+    "supplierId": [
+     "Supplier",
+     "supplierId"
+    ]
+   },
+   "measures": [
+    "purchaseAmount"
+   ],
+   "time": [
+    "purchasedOn"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "Supplier": {
+   "label": "supplier",
+   "role": "dimension",
+   "rows": 49,
+   "key": [
+    "supplierId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "supplyType"
+   ],
+   "names": [
+    "supplierName"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "Purchase",
+   "outletId",
+   "Outlet",
+   "outletId",
+   "declared"
+  ],
+  [
+   "Purchase",
+   "supplierId",
+   "Supplier",
+   "supplierId",
+   "declared"
+  ]
+ ]
+}

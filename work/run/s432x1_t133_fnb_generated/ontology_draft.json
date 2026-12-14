@@ -1,0 +1,81 @@
+{
+ "status": "OK",
+ "entities": {
+  "tbl_outlet": {
+   "label": "outlet",
+   "role": "dimension",
+   "rows": 145,
+   "key": [
+    "outlet_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "outlet_format"
+   ],
+   "names": [
+    "outlet_name"
+   ]
+  },
+  "tbl_purchase": {
+   "label": "supplier purchases",
+   "role": "fact",
+   "rows": 2683,
+   "key": [
+    "purchase_id"
+   ],
+   "refs": {
+    "outlet_id": [
+     "tbl_outlet",
+     "outlet_id"
+    ],
+    "supplier_id": [
+     "tbl_supplier",
+     "supplier_id"
+    ]
+   },
+   "measures": [
+    "purchase_amount"
+   ],
+   "time": [
+    "purchased_on"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "tbl_supplier": {
+   "label": "supplier",
+   "role": "dimension",
+   "rows": 27,
+   "key": [
+    "supplier_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "supply_type"
+   ],
+   "names": [
+    "supplier_name"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "tbl_purchase",
+   "outlet_id",
+   "tbl_outlet",
+   "outlet_id",
+   "declared"
+  ],
+  [
+   "tbl_purchase",
+   "supplier_id",
+   "tbl_supplier",
+   "supplier_id",
+   "declared"
+  ]
+ ]
+}

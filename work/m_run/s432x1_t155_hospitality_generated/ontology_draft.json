@@ -1,0 +1,140 @@
+{
+ "status": "OK",
+ "entities": {
+  "channel": {
+   "label": "booking channel",
+   "role": "dimension",
+   "rows": 98,
+   "key": [
+    "channel_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "channel_group"
+   ],
+   "names": [
+    "channel_name"
+   ]
+  },
+  "folio_charge": {
+   "label": "folio charges",
+   "role": "lines",
+   "rows": 8918,
+   "key": [
+    "reservation_id",
+    "line_no"
+   ],
+   "refs": {
+    "reservation_id": [
+     "reservation",
+     "reservation_id"
+    ]
+   },
+   "measures": [
+    "charge_amount"
+   ],
+   "time": [],
+   "categories": [],
+   "names": []
+  },
+  "guest": {
+   "label": "guest",
+   "role": "dimension",
+   "rows": 40,
+   "key": [
+    "guest_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "loyalty_tier"
+   ],
+   "names": [
+    "guest_name"
+   ]
+  },
+  "property": {
+   "label": "hotel",
+   "role": "dimension",
+   "rows": 82,
+   "key": [
+    "property_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "property_type"
+   ],
+   "names": [
+    "property_name"
+   ]
+  },
+  "reservation": {
+   "label": "reservations",
+   "role": "fact",
+   "rows": 3574,
+   "key": [
+    "reservation_id"
+   ],
+   "refs": {
+    "guest_id": [
+     "guest",
+     "guest_id"
+    ],
+    "property_id": [
+     "property",
+     "property_id"
+    ],
+    "channel_id": [
+     "channel",
+     "channel_id"
+    ]
+   },
+   "measures": [
+    "room_revenue",
+    "nights"
+   ],
+   "time": [
+    "check_in"
+   ],
+   "categories": [
+    "status"
+   ],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "reservation",
+   "guest_id",
+   "guest",
+   "guest_id",
+   "declared"
+  ],
+  [
+   "reservation",
+   "property_id",
+   "property",
+   "property_id",
+   "declared"
+  ],
+  [
+   "reservation",
+   "channel_id",
+   "channel",
+   "channel_id",
+   "declared"
+  ],
+  [
+   "folio_charge",
+   "reservation_id",
+   "reservation",
+   "reservation_id",
+   "declared"
+  ]
+ ]
+}

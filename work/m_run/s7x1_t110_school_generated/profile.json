@@ -1,0 +1,134 @@
+{
+ "status": "OK",
+ "tables": {
+  "assessment": {
+   "rows": 3984,
+   "columns": {
+    "assessment_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3984,
+     "min": 1,
+     "max": 3984
+    },
+    "student_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 59,
+     "min": 1,
+     "max": 59
+    },
+    "course_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 21,
+     "min": 1,
+     "max": 21
+    },
+    "assessed_on": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 547,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "score": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 137,
+     "distinct": 3049,
+     "min": 20.0,
+     "max": 99.97
+    }
+   },
+   "key_candidates": [
+    [
+     "assessment_id"
+    ]
+   ]
+  },
+  "course": {
+   "rows": 21,
+   "columns": {
+    "course_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 21,
+     "min": 1,
+     "max": 21
+    },
+    "course_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 21
+    },
+    "subject": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "course_id"
+    ]
+   ]
+  },
+  "student": {
+   "rows": 59,
+   "columns": {
+    "student_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 59,
+     "min": 1,
+     "max": 59
+    },
+    "student_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 59
+    },
+    "level": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "student_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "assessment",
+   "student_id",
+   "student",
+   "student_id",
+   1.0,
+   67.525
+  ],
+  [
+   "assessment",
+   "course_id",
+   "course",
+   "course_id",
+   1.0,
+   189.714
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "course": [
+   "course_id"
+  ],
+  "student": [
+   "student_id"
+  ],
+  "assessment": [
+   "assessment_id"
+  ]
+ }
+}

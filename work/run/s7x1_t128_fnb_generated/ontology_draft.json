@@ -1,0 +1,81 @@
+{
+ "status": "OK",
+ "entities": {
+  "T_OTLT": {
+   "label": "outlet",
+   "role": "dimension",
+   "rows": 144,
+   "key": [
+    "OTLT_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "OTLT_FRMT"
+   ],
+   "names": [
+    "OTLT_NM"
+   ]
+  },
+  "T_PRCHS": {
+   "label": "supplier purchases",
+   "role": "fact",
+   "rows": 2807,
+   "key": [
+    "PRCHS_ID"
+   ],
+   "refs": {
+    "OTLT_ID": [
+     "T_OTLT",
+     "OTLT_ID"
+    ],
+    "SPPLR_ID": [
+     "T_SPPLR",
+     "SPPLR_ID"
+    ]
+   },
+   "measures": [
+    "PRCHS_AMNT"
+   ],
+   "time": [
+    "PRCHS_ON"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "T_SPPLR": {
+   "label": "supplier",
+   "role": "dimension",
+   "rows": 121,
+   "key": [
+    "SPPLR_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "SPPLY_TYP"
+   ],
+   "names": [
+    "SPPLR_NM"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "T_PRCHS",
+   "OTLT_ID",
+   "T_OTLT",
+   "OTLT_ID",
+   "declared"
+  ],
+  [
+   "T_PRCHS",
+   "SPPLR_ID",
+   "T_SPPLR",
+   "SPPLR_ID",
+   "declared"
+  ]
+ ]
+}

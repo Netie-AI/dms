@@ -1,0 +1,141 @@
+{
+ "status": "OK",
+ "entities": {
+  "tbl_menu_item": {
+   "label": "menu item",
+   "role": "dimension",
+   "rows": 57,
+   "key": [
+    "menu_item_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "menu_category"
+   ],
+   "names": [
+    "menu_item_name"
+   ]
+  },
+  "tbl_outlet": {
+   "label": "outlet",
+   "role": "dimension",
+   "rows": 132,
+   "key": [
+    "outlet_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "outlet_format"
+   ],
+   "names": [
+    "outlet_name"
+   ]
+  },
+  "tbl_purchase": {
+   "label": "supplier purchases",
+   "role": "fact",
+   "rows": 3832,
+   "key": [
+    "purchase_id"
+   ],
+   "refs": {
+    "outlet_id": [
+     "tbl_outlet",
+     "outlet_id"
+    ],
+    "supplier_id": [
+     "tbl_supplier",
+     "supplier_id"
+    ]
+   },
+   "measures": [
+    "purchase_amount"
+   ],
+   "time": [
+    "purchased_on"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "tbl_sale": {
+   "label": "sales",
+   "role": "fact",
+   "rows": 2897,
+   "key": [
+    "sale_id"
+   ],
+   "refs": {
+    "outlet_id": [
+     "tbl_outlet",
+     "outlet_id"
+    ],
+    "menu_item_id": [
+     "tbl_menu_item",
+     "menu_item_id"
+    ]
+   },
+   "measures": [
+    "qty",
+    "net_sales"
+   ],
+   "time": [
+    "sale_date"
+   ],
+   "categories": [
+    "order_type"
+   ],
+   "names": []
+  },
+  "tbl_supplier": {
+   "label": "supplier",
+   "role": "dimension",
+   "rows": 81,
+   "key": [
+    "supplier_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "supply_type"
+   ],
+   "names": [
+    "supplier_name"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "tbl_sale",
+   "outlet_id",
+   "tbl_outlet",
+   "outlet_id",
+   "declared"
+  ],
+  [
+   "tbl_sale",
+   "menu_item_id",
+   "tbl_menu_item",
+   "menu_item_id",
+   "declared"
+  ],
+  [
+   "tbl_purchase",
+   "outlet_id",
+   "tbl_outlet",
+   "outlet_id",
+   "declared"
+  ],
+  [
+   "tbl_purchase",
+   "supplier_id",
+   "tbl_supplier",
+   "supplier_id",
+   "declared"
+  ]
+ ]
+}

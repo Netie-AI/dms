@@ -1,0 +1,139 @@
+{
+ "status": "OK",
+ "tables": {
+  "building": {
+   "rows": 16,
+   "columns": {
+    "building_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 16,
+     "min": 1,
+     "max": 16
+    },
+    "building_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 16
+    },
+    "district": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "building_id"
+    ]
+   ]
+  },
+  "rent_invoice": {
+   "rows": 947,
+   "columns": {
+    "rent_invoice_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 947,
+     "min": 1,
+     "max": 947
+    },
+    "tenant_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 25,
+     "min": 1,
+     "max": 25
+    },
+    "building_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 16,
+     "min": 1,
+     "max": 16
+    },
+    "invoice_date": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 443,
+     "min": "2025-01-02",
+     "max": "2026-07-01"
+    },
+    "rent_amount": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 35,
+     "distinct": 912,
+     "min": 902.22,
+     "max": 24999.97
+    },
+    "status": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "rent_invoice_id"
+    ]
+   ]
+  },
+  "tenant": {
+   "rows": 25,
+   "columns": {
+    "tenant_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 25,
+     "min": 1,
+     "max": 25
+    },
+    "tenant_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 25
+    },
+    "tenant_type": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "tenant_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "rent_invoice",
+   "tenant_id",
+   "tenant",
+   "tenant_id",
+   1.0,
+   37.88
+  ],
+  [
+   "rent_invoice",
+   "building_id",
+   "building",
+   "building_id",
+   1.0,
+   59.188
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "building": [
+   "building_id"
+  ],
+  "tenant": [
+   "tenant_id"
+  ],
+  "rent_invoice": [
+   "rent_invoice_id"
+  ]
+ }
+}

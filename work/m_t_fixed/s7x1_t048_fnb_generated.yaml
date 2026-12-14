@@ -1,0 +1,36 @@
+tenant: s7x1_t048_fnb_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 48
+  rows_scale: 1.0
+  domain: fnb
+  naming: snake
+glossary:
+  menu_item: menu item
+  menu_item.menu_item_id: menu item id
+  menu_item.menu_item_name: menu item name
+  menu_item.menu_category: menu category
+  outlet: outlet
+  outlet.outlet_id: outlet id
+  outlet.outlet_name: outlet name
+  outlet.outlet_format: outlet format
+  supplier: supplier
+  supplier.supplier_id: supplier id
+  supplier.supplier_name: supplier name
+  supplier.supply_type: supply type
+  sale: sales
+  sale.sale_id: sales id
+  sale.outlet_id: outlet
+  sale.menu_item_id: menu item
+  sale.sale_date: sale date
+  sale.qty: quantity sold
+  sale.net_sales: net sales
+  sale.order_type: order type
+  purchase: supplier purchases
+  purchase.purchase_id: supplier purchases id
+  purchase.outlet_id: outlet
+  purchase.supplier_id: supplier
+  purchase.purchased_on: purchase date
+  purchase.purchase_amount: purchase amount

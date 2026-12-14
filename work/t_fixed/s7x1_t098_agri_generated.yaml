@@ -1,0 +1,24 @@
+tenant: s7x1_t098_agri_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 98
+  rows_scale: 1.0
+  domain: agri
+  naming: camel
+glossary:
+  Estate: estate
+  Estate.estateId: estate id
+  Estate.estateName: estate name
+  Estate.crop: crop
+  Grader: grader
+  Grader.graderId: grader id
+  Grader.graderName: grader name
+  Grader.shift: shift
+  Harvest: harvests
+  Harvest.harvestId: harvests id
+  Harvest.estateId: estate
+  Harvest.graderId: grader
+  Harvest.harvestDate: harvest date
+  Harvest.tonnes: tonnes harvested

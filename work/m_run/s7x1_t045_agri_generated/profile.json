@@ -1,0 +1,146 @@
+{
+ "status": "OK",
+ "tables": {
+  "tbl_delivery": {
+   "rows": 3986,
+   "columns": {
+    "delivery_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3986,
+     "min": 1,
+     "max": 3986
+    },
+    "estate_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 17,
+     "min": 1,
+     "max": 17
+    },
+    "mill_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 22,
+     "min": 1,
+     "max": 22
+    },
+    "delivered_on": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 546,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "net_weight": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 122,
+     "distinct": 2861,
+     "min": 2.02,
+     "max": 59.98
+    },
+    "payout": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 121,
+     "distinct": 3864,
+     "min": 518.69,
+     "max": 39993.71
+    },
+    "grade": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "delivery_id"
+    ]
+   ]
+  },
+  "tbl_estate": {
+   "rows": 17,
+   "columns": {
+    "estate_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 17,
+     "min": 1,
+     "max": 17
+    },
+    "estate_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 17
+    },
+    "crop": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "estate_id"
+    ]
+   ]
+  },
+  "tbl_mill": {
+   "rows": 22,
+   "columns": {
+    "mill_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 22,
+     "min": 1,
+     "max": 22
+    },
+    "mill_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 22
+    },
+    "mill_state": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "mill_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "tbl_delivery",
+   "estate_id",
+   "tbl_estate",
+   "estate_id",
+   1.0,
+   234.471
+  ],
+  [
+   "tbl_delivery",
+   "mill_id",
+   "tbl_mill",
+   "mill_id",
+   1.0,
+   181.182
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "tbl_estate": [
+   "estate_id"
+  ],
+  "tbl_mill": [
+   "mill_id"
+  ],
+  "tbl_delivery": [
+   "delivery_id"
+  ]
+ }
+}

@@ -1,0 +1,371 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many enrolments were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"enrolment\" WHERE \"enrolled_on\" >= DATE '2025-01-01' AND \"enrolled_on\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total fee paid across all enrolments in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"fee_paid\"), 2) FROM \"enrolment\" WHERE \"enrolled_on\" >= DATE '2025-01-01' AND \"enrolled_on\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total fee paid for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"enrolled_on\")::INT AS month_no, ROUND(SUM(\"fee_paid\"), 2) FROM \"enrolment\" WHERE \"enrolled_on\" >= DATE '2025-01-01' AND \"enrolled_on\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average fee paid of enrolments with enrolment status 'dropped' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"fee_paid\"), 2) FROM \"enrolment\" WHERE \"enrolled_on\" >= DATE '2025-01-01' AND \"enrolled_on\" < DATE '2026-01-01' AND \"status\" = 'dropped'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many enrolments were there in 2025 for each enrolment status?",
+   "gold_sql": "SELECT \"status\", COUNT(*) FROM \"enrolment\" WHERE \"enrolled_on\" >= DATE '2025-01-01' AND \"enrolled_on\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total fee paid in 2025 by student level.",
+   "gold_sql": "SELECT d.\"level\", ROUND(SUM(f.\"fee_paid\"), 2) FROM \"enrolment\" f JOIN \"student\" d ON f.\"student_id\" = d.\"student_id\" WHERE f.\"enrolled_on\" >= DATE '2025-01-01' AND f.\"enrolled_on\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 students had the highest total fee paid in 2025?",
+   "gold_sql": "SELECT d.\"student_name\", ROUND(SUM(f.\"fee_paid\"), 2) AS total FROM \"enrolment\" f JOIN \"student\" d ON f.\"student_id\" = d.\"student_id\" WHERE f.\"enrolled_on\" >= DATE '2025-01-01' AND f.\"enrolled_on\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many students had no enrolments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"student\" d WHERE NOT EXISTS (SELECT 1 FROM \"enrolment\" f WHERE f.\"student_id\" = d.\"student_id\" AND f.\"enrolled_on\" >= DATE '2025-01-01' AND f.\"enrolled_on\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different students had at least one of the enrolments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"student_id\") FROM \"enrolment\" WHERE \"enrolled_on\" >= DATE '2025-04-01' AND \"enrolled_on\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total fee paid in 2025 by course subject.",
+   "gold_sql": "SELECT d.\"subject\", ROUND(SUM(f.\"fee_paid\"), 2) FROM \"enrolment\" f JOIN \"course\" d ON f.\"course_id\" = d.\"course_id\" WHERE f.\"enrolled_on\" >= DATE '2025-01-01' AND f.\"enrolled_on\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 courses had the highest total fee paid in 2025?",
+   "gold_sql": "SELECT d.\"course_name\", ROUND(SUM(f.\"fee_paid\"), 2) AS total FROM \"enrolment\" f JOIN \"course\" d ON f.\"course_id\" = d.\"course_id\" WHERE f.\"enrolled_on\" >= DATE '2025-01-01' AND f.\"enrolled_on\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many courses had no enrolments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"course\" d WHERE NOT EXISTS (SELECT 1 FROM \"enrolment\" f WHERE f.\"course_id\" = d.\"course_id\" AND f.\"enrolled_on\" >= DATE '2025-01-01' AND f.\"enrolled_on\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different courses had at least one of the enrolments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"course_id\") FROM \"enrolment\" WHERE \"enrolled_on\" >= DATE '2025-04-01' AND \"enrolled_on\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for enrolments last year?",
+   "id": "g14"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which centre is the best one?",
+   "id": "g15"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     807
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(fee_paid), 2)"
+   ],
+   "rows": [
+    [
+     608826.26
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(fee_paid), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     50642.56
+    ],
+    [
+     2,
+     36033.98
+    ],
+    [
+     3,
+     39699.56
+    ],
+    [
+     4,
+     49644.87
+    ],
+    [
+     5,
+     46074.13
+    ],
+    [
+     6,
+     61563.4
+    ],
+    [
+     7,
+     62656.7
+    ],
+    [
+     8,
+     60270.4
+    ],
+    [
+     9,
+     54037.88
+    ],
+    [
+     10,
+     47771.22
+    ],
+    [
+     11,
+     48836.14
+    ],
+    [
+     12,
+     51595.42
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(fee_paid), 2)"
+   ],
+   "rows": [
+    [
+     771.26
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "status",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "dropped",
+     286
+    ],
+    [
+     "active",
+     261
+    ],
+    [
+     "completed",
+     260
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "level",
+    "round(sum(f.fee_paid), 2)"
+   ],
+   "rows": [
+    [
+     "lower secondary",
+     187178.35
+    ],
+    [
+     "primary",
+     211320.93
+    ],
+    [
+     "upper secondary",
+     210326.98
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "student_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Nurul 0012",
+     18731.91
+    ],
+    [
+     "Nurul 0013",
+     16391.56
+    ],
+    [
+     "Kumar 0015",
+     16198.51
+    ],
+    [
+     "Siti 0037",
+     15970.95
+    ],
+    [
+     "Ali 0023",
+     15534.5
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count(DISTINCT student_id)"
+   ],
+   "rows": [
+    [
+     54
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "subject",
+    "round(sum(f.fee_paid), 2)"
+   ],
+   "rows": [
+    [
+     "maths",
+     144073.54
+    ],
+    [
+     "coding",
+     110933.03
+    ],
+    [
+     "science",
+     202234.93
+    ],
+    [
+     "english",
+     151584.76
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "course_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Geometry 0005",
+     12486.39
+    ],
+    [
+     "Geometry 0068",
+     10978.21
+    ],
+    [
+     "Essay 0055",
+     9675.28
+    ],
+    [
+     "Algebra 0037",
+     9353.09
+    ],
+    [
+     "Physics 0042",
+     9346.15
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "count(DISTINCT course_id)"
+   ],
+   "rows": [
+    [
+     93
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 13
+}

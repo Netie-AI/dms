@@ -1,0 +1,24 @@
+tenant: s7x1_t140_fnb_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 140
+  rows_scale: 1.0
+  domain: fnb
+  naming: camel
+glossary:
+  Outlet: outlet
+  Outlet.outletId: outlet id
+  Outlet.outletName: outlet name
+  Outlet.outletFormat: outlet format
+  Supplier: supplier
+  Supplier.supplierId: supplier id
+  Supplier.supplierName: supplier name
+  Supplier.supplyType: supply type
+  Purchase: supplier purchases
+  Purchase.purchaseId: supplier purchases id
+  Purchase.outletId: outlet
+  Purchase.supplierId: supplier
+  Purchase.purchasedOn: purchase date
+  Purchase.purchaseAmount: purchase amount

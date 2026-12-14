@@ -1,0 +1,329 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many maintenance work orders were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_WRK_ORDR\" WHERE \"RSD_ON\" >= DATE '2025-01-01' AND \"RSD_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total repair cost across all maintenance work orders in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"CST\"), 2) FROM \"T_WRK_ORDR\" WHERE \"RSD_ON\" >= DATE '2025-01-01' AND \"RSD_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total repair cost for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"RSD_ON\")::INT AS month_no, ROUND(SUM(\"CST\"), 2) FROM \"T_WRK_ORDR\" WHERE \"RSD_ON\" >= DATE '2025-01-01' AND \"RSD_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total repair cost in 2025 by building district.",
+   "gold_sql": "SELECT d.\"DSTRC\", ROUND(SUM(f.\"CST\"), 2) FROM \"T_WRK_ORDR\" f JOIN \"T_BLDNG\" d ON f.\"BLDNG_ID\" = d.\"BLDNG_ID\" WHERE f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 buildings had the highest total repair cost in 2025?",
+   "gold_sql": "SELECT d.\"BLDNG_NM\", ROUND(SUM(f.\"CST\"), 2) AS total FROM \"T_WRK_ORDR\" f JOIN \"T_BLDNG\" d ON f.\"BLDNG_ID\" = d.\"BLDNG_ID\" WHERE f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many buildings had no maintenance work orders at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_BLDNG\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_WRK_ORDR\" f WHERE f.\"BLDNG_ID\" = d.\"BLDNG_ID\" AND f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different buildings had at least one of the maintenance work orders between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"BLDNG_ID\") FROM \"T_WRK_ORDR\" WHERE \"RSD_ON\" >= DATE '2025-04-01' AND \"RSD_ON\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total repair cost in 2025 by contractor trade.",
+   "gold_sql": "SELECT d.\"TRD\", ROUND(SUM(f.\"CST\"), 2) FROM \"T_WRK_ORDR\" f JOIN \"T_CNTRC\" d ON f.\"CNTRC_ID\" = d.\"CNTRC_ID\" WHERE f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 contractors had the highest total repair cost in 2025?",
+   "gold_sql": "SELECT d.\"CNTRC_NM\", ROUND(SUM(f.\"CST\"), 2) AS total FROM \"T_WRK_ORDR\" f JOIN \"T_CNTRC\" d ON f.\"CNTRC_ID\" = d.\"CNTRC_ID\" WHERE f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many contractors had no maintenance work orders at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_CNTRC\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_WRK_ORDR\" f WHERE f.\"CNTRC_ID\" = d.\"CNTRC_ID\" AND f.\"RSD_ON\" >= DATE '2025-01-01' AND f.\"RSD_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different contractors had at least one of the maintenance work orders between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"CNTRC_ID\") FROM \"T_WRK_ORDR\" WHERE \"RSD_ON\" >= DATE '2025-04-01' AND \"RSD_ON\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for maintenance work orders last year?",
+   "id": "g12"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which building is the best one?",
+   "id": "g13"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     717
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(CST), 2)"
+   ],
+   "rows": [
+    [
+     4114878.71
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(CST), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     326588.96
+    ],
+    [
+     2,
+     363692.87
+    ],
+    [
+     3,
+     247863.66
+    ],
+    [
+     4,
+     295165.4
+    ],
+    [
+     5,
+     308461.03
+    ],
+    [
+     6,
+     314825.88
+    ],
+    [
+     7,
+     427570.24
+    ],
+    [
+     8,
+     372698.79
+    ],
+    [
+     9,
+     384459.68
+    ],
+    [
+     10,
+     474797.01
+    ],
+    [
+     11,
+     257661.38
+    ],
+    [
+     12,
+     341093.81
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "DSTRC",
+    "round(sum(f.CST), 2)"
+   ],
+   "rows": [
+    [
+     "Petaling",
+     1089741.47
+    ],
+    [
+     "Hulu Langat",
+     718196.15
+    ],
+    [
+     "Klang",
+     1415281.92
+    ],
+    [
+     "Gombak",
+     891659.17
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "BLDNG_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Plaza 0021",
+     76992.48
+    ],
+    [
+     "Vista 0062",
+     76235.52
+    ],
+    [
+     "Plaza 0052",
+     74013.97
+    ],
+    [
+     "Menara 0055",
+     71350.73
+    ],
+    [
+     "Plaza 0095",
+     71317.88
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "count(DISTINCT BLDNG_ID)"
+   ],
+   "rows": [
+    [
+     80
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "TRD",
+    "round(sum(f.CST), 2)"
+   ],
+   "rows": [
+    [
+     "cleaning",
+     1175460.76
+    ],
+    [
+     "plumbing",
+     994906.81
+    ],
+    [
+     "lift",
+     1090715.9
+    ],
+    [
+     "electrical",
+     853795.24
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "CNTRC_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Bersih 0090",
+     68486.72
+    ],
+    [
+     "Jaya 0122",
+     60615.75
+    ],
+    [
+     "Paip 0043",
+     60021.87
+    ],
+    [
+     "Kuasa 0057",
+     59369.69
+    ],
+    [
+     "Bersih 0059",
+     59288.39
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count(DISTINCT CNTRC_ID)"
+   ],
+   "rows": [
+    [
+     95
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 11
+}

@@ -1,0 +1,151 @@
+{
+ "status": "OK",
+ "entities": {
+  "Assessment": {
+   "label": "assessments",
+   "role": "fact",
+   "rows": 648,
+   "key": [
+    "assessmentId"
+   ],
+   "refs": {
+    "studentId": [
+     "Student",
+     "studentId"
+    ],
+    "courseId": [
+     "Course",
+     "courseId"
+    ]
+   },
+   "measures": [
+    "score"
+   ],
+   "time": [
+    "assessedOn"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "Centre": {
+   "label": "centre",
+   "role": "dimension",
+   "rows": 146,
+   "key": [
+    "centreId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "city"
+   ],
+   "names": [
+    "centreName"
+   ]
+  },
+  "Course": {
+   "label": "course",
+   "role": "dimension",
+   "rows": 47,
+   "key": [
+    "courseId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "subject"
+   ],
+   "names": [
+    "courseName"
+   ]
+  },
+  "Enrolment": {
+   "label": "enrolments",
+   "role": "fact",
+   "rows": 3677,
+   "key": [
+    "enrolmentId"
+   ],
+   "refs": {
+    "studentId": [
+     "Student",
+     "studentId"
+    ],
+    "courseId": [
+     "Course",
+     "courseId"
+    ],
+    "centreId": [
+     "Centre",
+     "centreId"
+    ]
+   },
+   "measures": [
+    "feePaid"
+   ],
+   "time": [
+    "enrolledOn"
+   ],
+   "categories": [
+    "status"
+   ],
+   "names": []
+  },
+  "Student": {
+   "label": "student",
+   "role": "dimension",
+   "rows": 66,
+   "key": [
+    "studentId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "level"
+   ],
+   "names": [
+    "studentName"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "Enrolment",
+   "studentId",
+   "Student",
+   "studentId",
+   "declared"
+  ],
+  [
+   "Enrolment",
+   "courseId",
+   "Course",
+   "courseId",
+   "declared"
+  ],
+  [
+   "Enrolment",
+   "centreId",
+   "Centre",
+   "centreId",
+   "declared"
+  ],
+  [
+   "Assessment",
+   "studentId",
+   "Student",
+   "studentId",
+   "declared"
+  ],
+  [
+   "Assessment",
+   "courseId",
+   "Course",
+   "courseId",
+   "declared"
+  ]
+ ]
+}

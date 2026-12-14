@@ -1,0 +1,25 @@
+tenant: s432x1_t136_telco_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 136
+  rows_scale: 1.0
+  domain: telco
+  naming: camel
+glossary:
+  Dealer: dealer
+  Dealer.dealerId: dealer id
+  Dealer.dealerName: dealer name
+  Dealer.dealerType: dealer type
+  Subscriber: subscriber
+  Subscriber.subscriberId: subscriber id
+  Subscriber.subscriberName: subscriber name
+  Subscriber.plan: plan
+  Topup: top-ups
+  Topup.topupId: top-ups id
+  Topup.subscriberId: subscriber
+  Topup.dealerId: dealer
+  Topup.topupDate: top-up date
+  Topup.topupAmount: top-up amount
+  Topup.method: payment method

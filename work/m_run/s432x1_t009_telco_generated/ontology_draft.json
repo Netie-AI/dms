@@ -1,0 +1,83 @@
+{
+ "status": "OK",
+ "entities": {
+  "dealer": {
+   "label": "dealer",
+   "role": "dimension",
+   "rows": 58,
+   "key": [
+    "dealer_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "dealer_type"
+   ],
+   "names": [
+    "dealer_name"
+   ]
+  },
+  "subscriber": {
+   "label": "subscriber",
+   "role": "dimension",
+   "rows": 123,
+   "key": [
+    "subscriber_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "plan"
+   ],
+   "names": [
+    "subscriber_name"
+   ]
+  },
+  "topup": {
+   "label": "top-ups",
+   "role": "fact",
+   "rows": 2383,
+   "key": [
+    "topup_id"
+   ],
+   "refs": {
+    "subscriber_id": [
+     "subscriber",
+     "subscriber_id"
+    ],
+    "dealer_id": [
+     "dealer",
+     "dealer_id"
+    ]
+   },
+   "measures": [
+    "topup_amount"
+   ],
+   "time": [
+    "topup_date"
+   ],
+   "categories": [
+    "method"
+   ],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "topup",
+   "subscriber_id",
+   "subscriber",
+   "subscriber_id",
+   "declared"
+  ],
+  [
+   "topup",
+   "dealer_id",
+   "dealer",
+   "dealer_id",
+   "declared"
+  ]
+ ]
+}

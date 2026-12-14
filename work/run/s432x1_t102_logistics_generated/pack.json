@@ -1,0 +1,389 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many shipments were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total weight in kg across all shipments in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"weight_kg\"), 2) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total weight in kg for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"ship_date\")::INT AS month_no, ROUND(SUM(\"weight_kg\"), 2) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average freight charge per shipment in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"charge\"), 2) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average weight in kg of shipments with shipment status 'returned' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"weight_kg\"), 2) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01' AND \"status\" = 'returned'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many shipments were there in 2025 for each shipment status?",
+   "gold_sql": "SELECT \"status\", COUNT(*) FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-01-01' AND \"ship_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total weight in kg in 2025 by shipper customer segment.",
+   "gold_sql": "SELECT d.\"segment\", ROUND(SUM(f.\"weight_kg\"), 2) FROM \"shipment\" f JOIN \"shipper\" d ON f.\"shipper_id\" = d.\"shipper_id\" WHERE f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 shippers had the highest total weight in kg in 2025?",
+   "gold_sql": "SELECT d.\"shipper_name\", ROUND(SUM(f.\"weight_kg\"), 2) AS total FROM \"shipment\" f JOIN \"shipper\" d ON f.\"shipper_id\" = d.\"shipper_id\" WHERE f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many shippers had no shipments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"shipper\" d WHERE NOT EXISTS (SELECT 1 FROM \"shipment\" f WHERE f.\"shipper_id\" = d.\"shipper_id\" AND f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different shippers had at least one of the shipments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"shipper_id\") FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-04-01' AND \"ship_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total weight in kg in 2025 by depot region.",
+   "gold_sql": "SELECT d.\"region\", ROUND(SUM(f.\"weight_kg\"), 2) FROM \"shipment\" f JOIN \"depot\" d ON f.\"depot_id\" = d.\"depot_id\" WHERE f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 depots had the highest total weight in kg in 2025?",
+   "gold_sql": "SELECT d.\"depot_name\", ROUND(SUM(f.\"weight_kg\"), 2) AS total FROM \"shipment\" f JOIN \"depot\" d ON f.\"depot_id\" = d.\"depot_id\" WHERE f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many depots had no shipments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"depot\" d WHERE NOT EXISTS (SELECT 1 FROM \"shipment\" f WHERE f.\"depot_id\" = d.\"depot_id\" AND f.\"ship_date\" >= DATE '2025-01-01' AND f.\"ship_date\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different depots had at least one of the shipments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"depot_id\") FROM \"shipment\" WHERE \"ship_date\" >= DATE '2025-04-01' AND \"ship_date\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for shipments last year?",
+   "id": "g15"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which depot is the best one?",
+   "id": "g16"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1498
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(weight_kg), 2)"
+   ],
+   "rows": [
+    [
+     637538.79
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(weight_kg), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     51191.12
+    ],
+    [
+     2,
+     48071.74
+    ],
+    [
+     3,
+     59325.54
+    ],
+    [
+     4,
+     46440.21
+    ],
+    [
+     5,
+     57473.67
+    ],
+    [
+     6,
+     51006.54
+    ],
+    [
+     7,
+     64080.59
+    ],
+    [
+     8,
+     62058.69
+    ],
+    [
+     9,
+     48732.19
+    ],
+    [
+     10,
+     41960.42
+    ],
+    [
+     11,
+     49045.96
+    ],
+    [
+     12,
+     58152.12
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(charge), 2)"
+   ],
+   "rows": [
+    [
+     1487.27
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "round(avg(weight_kg), 2)"
+   ],
+   "rows": [
+    [
+     426.35
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "status",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "delivered",
+     468
+    ],
+    [
+     "in transit",
+     511
+    ],
+    [
+     "returned",
+     519
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "segment",
+    "round(sum(f.weight_kg), 2)"
+   ],
+   "rows": [
+    [
+     "enterprise",
+     201242.98
+    ],
+    [
+     "sme",
+     171606.85
+    ],
+    [
+     "government",
+     264688.96
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "shipper_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Cahaya 0019",
+     11499.9
+    ],
+    [
+     "Bina 0060",
+     11324.15
+    ],
+    [
+     "Era 0052",
+     11275.25
+    ],
+    [
+     "Gemilang 0011",
+     11138.12
+    ],
+    [
+     "Fokus 0030",
+     10927.66
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count(DISTINCT shipper_id)"
+   ],
+   "rows": [
+    [
+     87
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "region",
+    "round(sum(f.weight_kg), 2)"
+   ],
+   "rows": [
+    [
+     "central",
+     139834.12
+    ],
+    [
+     "east",
+     200239.31
+    ],
+    [
+     "south",
+     91172.15
+    ],
+    [
+     "north",
+     206293.21
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "depot_name",
+    "total"
+   ],
+   "rows": [
+    [
+     "Prai 0019",
+     20338.05
+    ],
+    [
+     "Senai 0048",
+     17917.01
+    ],
+    [
+     "Prai 0037",
+     16684.78
+    ],
+    [
+     "Ipoh 0045",
+     16621.22
+    ],
+    [
+     "Kuantan 0010",
+     16287.78
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "count(DISTINCT depot_id)"
+   ],
+   "rows": [
+    [
+     49
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 14
+}

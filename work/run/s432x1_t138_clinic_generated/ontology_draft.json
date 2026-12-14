@@ -1,0 +1,110 @@
+{
+ "status": "OK",
+ "entities": {
+  "Doctor": {
+   "label": "doctor",
+   "role": "dimension",
+   "rows": 47,
+   "key": [
+    "doctorId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "specialty"
+   ],
+   "names": [
+    "doctorName"
+   ]
+  },
+  "Patient": {
+   "label": "patient",
+   "role": "dimension",
+   "rows": 98,
+   "key": [
+    "patientId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "insuranceTier"
+   ],
+   "names": [
+    "patientName"
+   ]
+  },
+  "Prescription": {
+   "label": "prescriptions",
+   "role": "fact",
+   "rows": 3047,
+   "key": [
+    "prescriptionId"
+   ],
+   "refs": {
+    "patientId": [
+     "Patient",
+     "patientId"
+    ],
+    "doctorId": [
+     "Doctor",
+     "doctorId"
+    ]
+   },
+   "measures": [
+    "amount"
+   ],
+   "time": [
+    "issuedOn"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "PrescriptionItem": {
+   "label": "prescription items",
+   "role": "lines",
+   "rows": 7512,
+   "key": [
+    "prescriptionId",
+    "lineNo"
+   ],
+   "refs": {
+    "prescriptionId": [
+     "Prescription",
+     "prescriptionId"
+    ]
+   },
+   "measures": [
+    "qty",
+    "lineAmount"
+   ],
+   "time": [],
+   "categories": [],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "Prescription",
+   "patientId",
+   "Patient",
+   "patientId",
+   "declared"
+  ],
+  [
+   "Prescription",
+   "doctorId",
+   "Doctor",
+   "doctorId",
+   "declared"
+  ],
+  [
+   "PrescriptionItem",
+   "prescriptionId",
+   "Prescription",
+   "prescriptionId",
+   "declared"
+  ]
+ ]
+}

@@ -1,0 +1,140 @@
+{
+ "status": "OK",
+ "entities": {
+  "tbl_building": {
+   "label": "building",
+   "role": "dimension",
+   "rows": 96,
+   "key": [
+    "building_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "district"
+   ],
+   "names": [
+    "building_name"
+   ]
+  },
+  "tbl_contractor": {
+   "label": "contractor",
+   "role": "dimension",
+   "rows": 62,
+   "key": [
+    "contractor_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "trade"
+   ],
+   "names": [
+    "contractor_name"
+   ]
+  },
+  "tbl_rent_invoice": {
+   "label": "rent invoices",
+   "role": "fact",
+   "rows": 2176,
+   "key": [
+    "rent_invoice_id"
+   ],
+   "refs": {
+    "tenant_id": [
+     "tbl_tenant",
+     "tenant_id"
+    ],
+    "building_id": [
+     "tbl_building",
+     "building_id"
+    ]
+   },
+   "measures": [
+    "rent_amount"
+   ],
+   "time": [
+    "invoice_date"
+   ],
+   "categories": [
+    "status"
+   ],
+   "names": []
+  },
+  "tbl_tenant": {
+   "label": "tenant",
+   "role": "dimension",
+   "rows": 49,
+   "key": [
+    "tenant_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "tenant_type"
+   ],
+   "names": [
+    "tenant_name"
+   ]
+  },
+  "tbl_work_order": {
+   "label": "maintenance work orders",
+   "role": "fact",
+   "rows": 2973,
+   "key": [
+    "work_order_id"
+   ],
+   "refs": {
+    "building_id": [
+     "tbl_building",
+     "building_id"
+    ],
+    "contractor_id": [
+     "tbl_contractor",
+     "contractor_id"
+    ]
+   },
+   "measures": [
+    "cost"
+   ],
+   "time": [
+    "raised_on"
+   ],
+   "categories": [],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "tbl_rent_invoice",
+   "tenant_id",
+   "tbl_tenant",
+   "tenant_id",
+   "declared"
+  ],
+  [
+   "tbl_rent_invoice",
+   "building_id",
+   "tbl_building",
+   "building_id",
+   "declared"
+  ],
+  [
+   "tbl_work_order",
+   "building_id",
+   "tbl_building",
+   "building_id",
+   "declared"
+  ],
+  [
+   "tbl_work_order",
+   "contractor_id",
+   "tbl_contractor",
+   "contractor_id",
+   "declared"
+  ]
+ ]
+}

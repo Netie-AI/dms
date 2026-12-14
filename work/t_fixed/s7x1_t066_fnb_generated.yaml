@@ -1,0 +1,26 @@
+tenant: s7x1_t066_fnb_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 66
+  rows_scale: 1.0
+  domain: fnb
+  naming: prefixed
+glossary:
+  tbl_menu_item: menu item
+  tbl_menu_item.menu_item_id: menu item id
+  tbl_menu_item.menu_item_name: menu item name
+  tbl_menu_item.menu_category: menu category
+  tbl_outlet: outlet
+  tbl_outlet.outlet_id: outlet id
+  tbl_outlet.outlet_name: outlet name
+  tbl_outlet.outlet_format: outlet format
+  tbl_sale: sales
+  tbl_sale.sale_id: sales id
+  tbl_sale.outlet_id: outlet
+  tbl_sale.menu_item_id: menu item
+  tbl_sale.sale_date: sale date
+  tbl_sale.qty: quantity sold
+  tbl_sale.net_sales: net sales
+  tbl_sale.order_type: order type

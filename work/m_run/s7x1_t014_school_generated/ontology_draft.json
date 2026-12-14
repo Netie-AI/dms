@@ -1,0 +1,151 @@
+{
+ "status": "OK",
+ "entities": {
+  "tbl_assessment": {
+   "label": "assessments",
+   "role": "fact",
+   "rows": 629,
+   "key": [
+    "assessment_id"
+   ],
+   "refs": {
+    "student_id": [
+     "tbl_student",
+     "student_id"
+    ],
+    "course_id": [
+     "tbl_course",
+     "course_id"
+    ]
+   },
+   "measures": [
+    "score"
+   ],
+   "time": [
+    "assessed_on"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "tbl_centre": {
+   "label": "centre",
+   "role": "dimension",
+   "rows": 76,
+   "key": [
+    "centre_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "city"
+   ],
+   "names": [
+    "centre_name"
+   ]
+  },
+  "tbl_course": {
+   "label": "course",
+   "role": "dimension",
+   "rows": 116,
+   "key": [
+    "course_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "subject"
+   ],
+   "names": [
+    "course_name"
+   ]
+  },
+  "tbl_enrolment": {
+   "label": "enrolments",
+   "role": "fact",
+   "rows": 4000,
+   "key": [
+    "enrolment_id"
+   ],
+   "refs": {
+    "student_id": [
+     "tbl_student",
+     "student_id"
+    ],
+    "course_id": [
+     "tbl_course",
+     "course_id"
+    ],
+    "centre_id": [
+     "tbl_centre",
+     "centre_id"
+    ]
+   },
+   "measures": [
+    "fee_paid"
+   ],
+   "time": [
+    "enrolled_on"
+   ],
+   "categories": [
+    "status"
+   ],
+   "names": []
+  },
+  "tbl_student": {
+   "label": "student",
+   "role": "dimension",
+   "rows": 73,
+   "key": [
+    "student_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "level"
+   ],
+   "names": [
+    "student_name"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "tbl_enrolment",
+   "student_id",
+   "tbl_student",
+   "student_id",
+   "declared"
+  ],
+  [
+   "tbl_enrolment",
+   "course_id",
+   "tbl_course",
+   "course_id",
+   "declared"
+  ],
+  [
+   "tbl_enrolment",
+   "centre_id",
+   "tbl_centre",
+   "centre_id",
+   "declared"
+  ],
+  [
+   "tbl_assessment",
+   "student_id",
+   "tbl_student",
+   "student_id",
+   "declared"
+  ],
+  [
+   "tbl_assessment",
+   "course_id",
+   "tbl_course",
+   "course_id",
+   "declared"
+  ]
+ ]
+}

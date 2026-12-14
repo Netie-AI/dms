@@ -1,0 +1,25 @@
+tenant: s432x1_t050_property_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 50
+  rows_scale: 1.0
+  domain: property
+  naming: legacy
+glossary:
+  T_BLDNG: building
+  T_BLDNG.BLDNG_ID: building id
+  T_BLDNG.BLDNG_NM: building name
+  T_BLDNG.DSTRC: district
+  T_TNNT: tenant
+  T_TNNT.TNNT_ID: tenant id
+  T_TNNT.TNNT_NM: tenant name
+  T_TNNT.TNNT_TYP: tenant type
+  T_RNT_INVC: rent invoices
+  T_RNT_INVC.RNT_INVC_ID: rent invoices id
+  T_RNT_INVC.TNNT_ID: tenant
+  T_RNT_INVC.BLDNG_ID: building
+  T_RNT_INVC.INVC_DT: invoice date
+  T_RNT_INVC.RNT_AMNT: rent amount
+  T_RNT_INVC.STTS: invoice status

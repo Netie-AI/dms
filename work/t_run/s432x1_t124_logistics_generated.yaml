@@ -1,0 +1,25 @@
+tenant: s432x1_t124_logistics_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 124
+  rows_scale: 1.0
+  domain: logistics
+  naming: camel
+glossary:
+  Depot: depot
+  Depot.depotId: depot id
+  Depot.depotName: depot name
+  Depot.region: region
+  Vehicle: vehicle
+  Vehicle.vehicleId: vehicle id
+  Vehicle.vehicleName: vehicle name
+  Vehicle.vehicleClass: vehicle class
+  Trip: trips
+  Trip.tripId: trips id
+  Trip.vehicleId: vehicle
+  Trip.depotId: depot
+  Trip.tripDate: trip date
+  Trip.distanceKm: distance in km
+  Trip.fuelCost: fuel cost

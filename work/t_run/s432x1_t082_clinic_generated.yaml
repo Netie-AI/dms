@@ -1,0 +1,30 @@
+tenant: s432x1_t082_clinic_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 82
+  rows_scale: 1.0
+  domain: clinic
+  naming: legacy
+glossary:
+  T_BRNCH: clinic branch
+  T_BRNCH.BRNCH_ID: clinic branch id
+  T_BRNCH.BRNCH_NM: clinic branch name
+  T_BRNCH.STT: state
+  T_DCTR: doctor
+  T_DCTR.DCTR_ID: doctor id
+  T_DCTR.DCTR_NM: doctor name
+  T_DCTR.SPCLT: specialty
+  T_PTNT: patient
+  T_PTNT.PTNT_ID: patient id
+  T_PTNT.PTNT_NM: patient name
+  T_PTNT.INSRN_TR: insurance tier
+  T_VST: visits
+  T_VST.VST_ID: visits id
+  T_VST.PTNT_ID: patient
+  T_VST.DCTR_ID: doctor
+  T_VST.BRNCH_ID: clinic branch
+  T_VST.VST_DT: visit date
+  T_VST.F: consultation fee
+  T_VST.VST_TYP: visit type

@@ -1,0 +1,35 @@
+tenant: s432x1_t064_property_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 64
+  rows_scale: 1.0
+  domain: property
+  naming: prefixed
+glossary:
+  tbl_building: building
+  tbl_building.building_id: building id
+  tbl_building.building_name: building name
+  tbl_building.district: district
+  tbl_contractor: contractor
+  tbl_contractor.contractor_id: contractor id
+  tbl_contractor.contractor_name: contractor name
+  tbl_contractor.trade: trade
+  tbl_tenant: tenant
+  tbl_tenant.tenant_id: tenant id
+  tbl_tenant.tenant_name: tenant name
+  tbl_tenant.tenant_type: tenant type
+  tbl_rent_invoice: rent invoices
+  tbl_rent_invoice.rent_invoice_id: rent invoices id
+  tbl_rent_invoice.tenant_id: tenant
+  tbl_rent_invoice.building_id: building
+  tbl_rent_invoice.invoice_date: invoice date
+  tbl_rent_invoice.rent_amount: rent amount
+  tbl_rent_invoice.status: invoice status
+  tbl_work_order: maintenance work orders
+  tbl_work_order.work_order_id: maintenance work orders id
+  tbl_work_order.building_id: building
+  tbl_work_order.contractor_id: contractor
+  tbl_work_order.raised_on: date raised
+  tbl_work_order.cost: repair cost

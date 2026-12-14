@@ -1,0 +1,134 @@
+{
+ "status": "OK",
+ "tables": {
+  "T_OTLT": {
+   "rows": 144,
+   "columns": {
+    "OTLT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 144,
+     "min": 1,
+     "max": 144
+    },
+    "OTLT_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 144
+    },
+    "OTLT_FRMT": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "OTLT_ID"
+    ]
+   ]
+  },
+  "T_PRCHS": {
+   "rows": 2807,
+   "columns": {
+    "PRCHS_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2807,
+     "min": 1,
+     "max": 2807
+    },
+    "OTLT_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 144,
+     "min": 1,
+     "max": 144
+    },
+    "SPPLR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 121,
+     "min": 1,
+     "max": 121
+    },
+    "PRCHS_ON": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 545,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "PRCHS_AMNT": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 110,
+     "distinct": 2693,
+     "min": 40.09,
+     "max": 5998.74
+    }
+   },
+   "key_candidates": [
+    [
+     "PRCHS_ID"
+    ]
+   ]
+  },
+  "T_SPPLR": {
+   "rows": 121,
+   "columns": {
+    "SPPLR_ID": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 121,
+     "min": 1,
+     "max": 121
+    },
+    "SPPLR_NM": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 121
+    },
+    "SPPLY_TYP": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "SPPLR_ID"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "T_PRCHS",
+   "OTLT_ID",
+   "T_OTLT",
+   "OTLT_ID",
+   1.0,
+   19.493
+  ],
+  [
+   "T_PRCHS",
+   "SPPLR_ID",
+   "T_SPPLR",
+   "SPPLR_ID",
+   1.0,
+   23.198
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "T_OTLT": [
+   "OTLT_ID"
+  ],
+  "T_SPPLR": [
+   "SPPLR_ID"
+  ],
+  "T_PRCHS": [
+   "PRCHS_ID"
+  ]
+ }
+}

@@ -1,0 +1,151 @@
+{
+ "status": "OK",
+ "entities": {
+  "T_ASSSS": {
+   "label": "assessments",
+   "role": "fact",
+   "rows": 2541,
+   "key": [
+    "ASSSS_ID"
+   ],
+   "refs": {
+    "STDNT_ID": [
+     "T_STDNT",
+     "STDNT_ID"
+    ],
+    "CRS_ID": [
+     "T_CRS",
+     "CRS_ID"
+    ]
+   },
+   "measures": [
+    "SCR"
+   ],
+   "time": [
+    "ASSSS_ON"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "T_CNTR": {
+   "label": "centre",
+   "role": "dimension",
+   "rows": 104,
+   "key": [
+    "CNTR_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "CTY"
+   ],
+   "names": [
+    "CNTR_NM"
+   ]
+  },
+  "T_CRS": {
+   "label": "course",
+   "role": "dimension",
+   "rows": 88,
+   "key": [
+    "CRS_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "SBJCT"
+   ],
+   "names": [
+    "CRS_NM"
+   ]
+  },
+  "T_ENRLM": {
+   "label": "enrolments",
+   "role": "fact",
+   "rows": 2184,
+   "key": [
+    "ENRLM_ID"
+   ],
+   "refs": {
+    "STDNT_ID": [
+     "T_STDNT",
+     "STDNT_ID"
+    ],
+    "CRS_ID": [
+     "T_CRS",
+     "CRS_ID"
+    ],
+    "CNTR_ID": [
+     "T_CNTR",
+     "CNTR_ID"
+    ]
+   },
+   "measures": [
+    "F_PD"
+   ],
+   "time": [
+    "ENRLL_ON"
+   ],
+   "categories": [
+    "STTS"
+   ],
+   "names": []
+  },
+  "T_STDNT": {
+   "label": "student",
+   "role": "dimension",
+   "rows": 41,
+   "key": [
+    "STDNT_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "LVL"
+   ],
+   "names": [
+    "STDNT_NM"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "T_ENRLM",
+   "STDNT_ID",
+   "T_STDNT",
+   "STDNT_ID",
+   "declared"
+  ],
+  [
+   "T_ENRLM",
+   "CRS_ID",
+   "T_CRS",
+   "CRS_ID",
+   "declared"
+  ],
+  [
+   "T_ENRLM",
+   "CNTR_ID",
+   "T_CNTR",
+   "CNTR_ID",
+   "declared"
+  ],
+  [
+   "T_ASSSS",
+   "STDNT_ID",
+   "T_STDNT",
+   "STDNT_ID",
+   "declared"
+  ],
+  [
+   "T_ASSSS",
+   "CRS_ID",
+   "T_CRS",
+   "CRS_ID",
+   "declared"
+  ]
+ ]
+}

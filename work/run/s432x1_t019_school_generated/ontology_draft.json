@@ -1,0 +1,81 @@
+{
+ "status": "OK",
+ "entities": {
+  "Assessment": {
+   "label": "assessments",
+   "role": "fact",
+   "rows": 3387,
+   "key": [
+    "assessmentId"
+   ],
+   "refs": {
+    "studentId": [
+     "Student",
+     "studentId"
+    ],
+    "courseId": [
+     "Course",
+     "courseId"
+    ]
+   },
+   "measures": [
+    "score"
+   ],
+   "time": [
+    "assessedOn"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "Course": {
+   "label": "course",
+   "role": "dimension",
+   "rows": 47,
+   "key": [
+    "courseId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "subject"
+   ],
+   "names": [
+    "courseName"
+   ]
+  },
+  "Student": {
+   "label": "student",
+   "role": "dimension",
+   "rows": 69,
+   "key": [
+    "studentId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "level"
+   ],
+   "names": [
+    "studentName"
+   ]
+  }
+ },
+ "joins": [
+  [
+   "Assessment",
+   "studentId",
+   "Student",
+   "studentId",
+   "declared"
+  ],
+  [
+   "Assessment",
+   "courseId",
+   "Course",
+   "courseId",
+   "declared"
+  ]
+ ]
+}

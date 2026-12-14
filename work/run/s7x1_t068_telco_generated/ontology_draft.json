@@ -1,0 +1,141 @@
+{
+ "status": "OK",
+ "entities": {
+  "CellSite": {
+   "label": "cell site",
+   "role": "dimension",
+   "rows": 48,
+   "key": [
+    "cellSiteId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "siteRegion"
+   ],
+   "names": [
+    "cellSiteName"
+   ]
+  },
+  "Dealer": {
+   "label": "dealer",
+   "role": "dimension",
+   "rows": 139,
+   "key": [
+    "dealerId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "dealerType"
+   ],
+   "names": [
+    "dealerName"
+   ]
+  },
+  "Subscriber": {
+   "label": "subscriber",
+   "role": "dimension",
+   "rows": 28,
+   "key": [
+    "subscriberId"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "plan"
+   ],
+   "names": [
+    "subscriberName"
+   ]
+  },
+  "Topup": {
+   "label": "top-ups",
+   "role": "fact",
+   "rows": 1619,
+   "key": [
+    "topupId"
+   ],
+   "refs": {
+    "subscriberId": [
+     "Subscriber",
+     "subscriberId"
+    ],
+    "dealerId": [
+     "Dealer",
+     "dealerId"
+    ]
+   },
+   "measures": [
+    "topupAmount"
+   ],
+   "time": [
+    "topupDate"
+   ],
+   "categories": [
+    "method"
+   ],
+   "names": []
+  },
+  "UsageRecord": {
+   "label": "usage records",
+   "role": "fact",
+   "rows": 3178,
+   "key": [
+    "usageRecordId"
+   ],
+   "refs": {
+    "subscriberId": [
+     "Subscriber",
+     "subscriberId"
+    ],
+    "cellSiteId": [
+     "CellSite",
+     "cellSiteId"
+    ]
+   },
+   "measures": [
+    "dataMb",
+    "voiceMin"
+   ],
+   "time": [
+    "usageDate"
+   ],
+   "categories": [],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "UsageRecord",
+   "subscriberId",
+   "Subscriber",
+   "subscriberId",
+   "declared"
+  ],
+  [
+   "UsageRecord",
+   "cellSiteId",
+   "CellSite",
+   "cellSiteId",
+   "declared"
+  ],
+  [
+   "Topup",
+   "subscriberId",
+   "Subscriber",
+   "subscriberId",
+   "declared"
+  ],
+  [
+   "Topup",
+   "dealerId",
+   "Dealer",
+   "dealerId",
+   "declared"
+  ]
+ ]
+}

@@ -1,0 +1,180 @@
+{
+ "status": "OK",
+ "entities": {
+  "T_BRNCH": {
+   "label": "clinic branch",
+   "role": "dimension",
+   "rows": 145,
+   "key": [
+    "BRNCH_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "STT"
+   ],
+   "names": [
+    "BRNCH_NM"
+   ]
+  },
+  "T_DCTR": {
+   "label": "doctor",
+   "role": "dimension",
+   "rows": 37,
+   "key": [
+    "DCTR_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "SPCLT"
+   ],
+   "names": [
+    "DCTR_NM"
+   ]
+  },
+  "T_PRSCR": {
+   "label": "prescriptions",
+   "role": "fact",
+   "rows": 1498,
+   "key": [
+    "PRSCR_ID"
+   ],
+   "refs": {
+    "PTNT_ID": [
+     "T_PTNT",
+     "PTNT_ID"
+    ],
+    "DCTR_ID": [
+     "T_DCTR",
+     "DCTR_ID"
+    ]
+   },
+   "measures": [
+    "AMNT"
+   ],
+   "time": [
+    "ISSD_ON"
+   ],
+   "categories": [],
+   "names": []
+  },
+  "T_PRSCR_ITM": {
+   "label": "prescription items",
+   "role": "lines",
+   "rows": 3659,
+   "key": [
+    "PRSCR_ID",
+    "LN_N"
+   ],
+   "refs": {
+    "PRSCR_ID": [
+     "T_PRSCR",
+     "PRSCR_ID"
+    ]
+   },
+   "measures": [
+    "QTY",
+    "LN_AMNT"
+   ],
+   "time": [],
+   "categories": [],
+   "names": []
+  },
+  "T_PTNT": {
+   "label": "patient",
+   "role": "dimension",
+   "rows": 149,
+   "key": [
+    "PTNT_ID"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "INSRN_TR"
+   ],
+   "names": [
+    "PTNT_NM"
+   ]
+  },
+  "T_VST": {
+   "label": "visits",
+   "role": "fact",
+   "rows": 621,
+   "key": [
+    "VST_ID"
+   ],
+   "refs": {
+    "PTNT_ID": [
+     "T_PTNT",
+     "PTNT_ID"
+    ],
+    "DCTR_ID": [
+     "T_DCTR",
+     "DCTR_ID"
+    ],
+    "BRNCH_ID": [
+     "T_BRNCH",
+     "BRNCH_ID"
+    ]
+   },
+   "measures": [
+    "F"
+   ],
+   "time": [
+    "VST_DT"
+   ],
+   "categories": [
+    "VST_TYP"
+   ],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "T_VST",
+   "PTNT_ID",
+   "T_PTNT",
+   "PTNT_ID",
+   "declared"
+  ],
+  [
+   "T_VST",
+   "DCTR_ID",
+   "T_DCTR",
+   "DCTR_ID",
+   "declared"
+  ],
+  [
+   "T_VST",
+   "BRNCH_ID",
+   "T_BRNCH",
+   "BRNCH_ID",
+   "declared"
+  ],
+  [
+   "T_PRSCR",
+   "PTNT_ID",
+   "T_PTNT",
+   "PTNT_ID",
+   "declared"
+  ],
+  [
+   "T_PRSCR",
+   "DCTR_ID",
+   "T_DCTR",
+   "DCTR_ID",
+   "declared"
+  ],
+  [
+   "T_PRSCR_ITM",
+   "PRSCR_ID",
+   "T_PRSCR",
+   "PRSCR_ID",
+   "declared"
+  ]
+ ]
+}

@@ -1,0 +1,146 @@
+{
+ "status": "OK",
+ "tables": {
+  "tbl_depot": {
+   "rows": 47,
+   "columns": {
+    "depot_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 47,
+     "min": 1,
+     "max": 47
+    },
+    "depot_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 47
+    },
+    "region": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "depot_id"
+    ]
+   ]
+  },
+  "tbl_shipment": {
+   "rows": 2960,
+   "columns": {
+    "shipment_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 2960,
+     "min": 1,
+     "max": 2960
+    },
+    "shipper_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 107,
+     "min": 1,
+     "max": 107
+    },
+    "depot_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 47,
+     "min": 1,
+     "max": 47
+    },
+    "ship_date": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 544,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "weight_kg": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 99,
+     "distinct": 2819,
+     "min": 1.04,
+     "max": 899.53
+    },
+    "charge": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 78,
+     "distinct": 2867,
+     "min": 15.28,
+     "max": 2999.53
+    },
+    "status": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "shipment_id"
+    ]
+   ]
+  },
+  "tbl_shipper": {
+   "rows": 107,
+   "columns": {
+    "shipper_id": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 107,
+     "min": 1,
+     "max": 107
+    },
+    "shipper_name": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 107
+    },
+    "segment": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "shipper_id"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "tbl_shipment",
+   "shipper_id",
+   "tbl_shipper",
+   "shipper_id",
+   1.0,
+   27.664
+  ],
+  [
+   "tbl_shipment",
+   "depot_id",
+   "tbl_depot",
+   "depot_id",
+   1.0,
+   62.979
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "tbl_depot": [
+   "depot_id"
+  ],
+  "tbl_shipper": [
+   "shipper_id"
+  ],
+  "tbl_shipment": [
+   "shipment_id"
+  ]
+ }
+}

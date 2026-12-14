@@ -1,0 +1,26 @@
+tenant: s432x1_t177_logistics_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 177
+  rows_scale: 1.0
+  domain: logistics
+  naming: camel
+glossary:
+  Depot: depot
+  Depot.depotId: depot id
+  Depot.depotName: depot name
+  Depot.region: region
+  Shipper: shipper
+  Shipper.shipperId: shipper id
+  Shipper.shipperName: shipper name
+  Shipper.segment: customer segment
+  Shipment: shipments
+  Shipment.shipmentId: shipments id
+  Shipment.shipperId: shipper
+  Shipment.depotId: depot
+  Shipment.shipDate: ship date
+  Shipment.weightKg: weight in kg
+  Shipment.charge: freight charge
+  Shipment.status: shipment status

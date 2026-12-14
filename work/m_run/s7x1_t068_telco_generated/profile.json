@@ -1,0 +1,240 @@
+{
+ "status": "OK",
+ "tables": {
+  "CellSite": {
+   "rows": 48,
+   "columns": {
+    "cellSiteId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 48,
+     "min": 1,
+     "max": 48
+    },
+    "cellSiteName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 48
+    },
+    "siteRegion": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "cellSiteId"
+    ]
+   ]
+  },
+  "Dealer": {
+   "rows": 139,
+   "columns": {
+    "dealerId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 139,
+     "min": 1,
+     "max": 139
+    },
+    "dealerName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 139
+    },
+    "dealerType": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "dealerId"
+    ]
+   ]
+  },
+  "Subscriber": {
+   "rows": 28,
+   "columns": {
+    "subscriberId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 28,
+     "min": 1,
+     "max": 28
+    },
+    "subscriberName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 28
+    },
+    "plan": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "subscriberId"
+    ]
+   ]
+  },
+  "Topup": {
+   "rows": 1619,
+   "columns": {
+    "topupId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1619,
+     "min": 1,
+     "max": 1619
+    },
+    "subscriberId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 28,
+     "min": 1,
+     "max": 28
+    },
+    "dealerId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 139,
+     "min": 1,
+     "max": 139
+    },
+    "topupDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 524,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "topupAmount": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 47,
+     "distinct": 1450,
+     "min": 5.02,
+     "max": 99.91
+    },
+    "method": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "topupId"
+    ]
+   ]
+  },
+  "UsageRecord": {
+   "rows": 3178,
+   "columns": {
+    "usageRecordId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3178,
+     "min": 1,
+     "max": 3178
+    },
+    "subscriberId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 28,
+     "min": 1,
+     "max": 28
+    },
+    "cellSiteId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 48,
+     "min": 1,
+     "max": 48
+    },
+    "usageDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 547,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "dataMb": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 102,
+     "distinct": 3066,
+     "min": 1.29,
+     "max": 4999.45
+    },
+    "voiceMin": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 111,
+     "distinct": 2911,
+     "min": 0.24,
+     "max": 299.75
+    }
+   },
+   "key_candidates": [
+    [
+     "usageRecordId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "Topup",
+   "subscriberId",
+   "Subscriber",
+   "subscriberId",
+   1.0,
+   57.821
+  ],
+  [
+   "Topup",
+   "dealerId",
+   "Dealer",
+   "dealerId",
+   1.0,
+   11.647
+  ],
+  [
+   "UsageRecord",
+   "subscriberId",
+   "Subscriber",
+   "subscriberId",
+   1.0,
+   113.5
+  ],
+  [
+   "UsageRecord",
+   "cellSiteId",
+   "CellSite",
+   "cellSiteId",
+   1.0,
+   66.208
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "CellSite": [
+   "cellSiteId"
+  ],
+  "Dealer": [
+   "dealerId"
+  ],
+  "Subscriber": [
+   "subscriberId"
+  ],
+  "UsageRecord": [
+   "usageRecordId"
+  ],
+  "Topup": [
+   "topupId"
+  ]
+ }
+}

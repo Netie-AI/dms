@@ -1,0 +1,36 @@
+tenant: s432x1_t189_fnb_generated
+source:
+  kind: generated
+generated:
+  seed: 432
+  index: 189
+  rows_scale: 1.0
+  domain: fnb
+  naming: legacy
+glossary:
+  T_MN_ITM: menu item
+  T_MN_ITM.MN_ITM_ID: menu item id
+  T_MN_ITM.MN_ITM_NM: menu item name
+  T_MN_ITM.MN_CTGRY: menu category
+  T_OTLT: outlet
+  T_OTLT.OTLT_ID: outlet id
+  T_OTLT.OTLT_NM: outlet name
+  T_OTLT.OTLT_FRMT: outlet format
+  T_SPPLR: supplier
+  T_SPPLR.SPPLR_ID: supplier id
+  T_SPPLR.SPPLR_NM: supplier name
+  T_SPPLR.SPPLY_TYP: supply type
+  T_SL: sales
+  T_SL.SL_ID: sales id
+  T_SL.OTLT_ID: outlet
+  T_SL.MN_ITM_ID: menu item
+  T_SL.SL_DT: sale date
+  T_SL.QTY: quantity sold
+  T_SL.NT_SLS: net sales
+  T_SL.ORDR_TYP: order type
+  T_PRCHS: supplier purchases
+  T_PRCHS.PRCHS_ID: supplier purchases id
+  T_PRCHS.OTLT_ID: outlet
+  T_PRCHS.SPPLR_ID: supplier
+  T_PRCHS.PRCHS_ON: purchase date
+  T_PRCHS.PRCHS_AMNT: purchase amount

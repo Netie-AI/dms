@@ -1,0 +1,139 @@
+{
+ "status": "OK",
+ "tables": {
+  "Building": {
+   "rows": 86,
+   "columns": {
+    "buildingId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 86,
+     "min": 1,
+     "max": 86
+    },
+    "buildingName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 86
+    },
+    "district": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "buildingId"
+    ]
+   ]
+  },
+  "RentInvoice": {
+   "rows": 3920,
+   "columns": {
+    "rentInvoiceId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 3920,
+     "min": 1,
+     "max": 3920
+    },
+    "tenantId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 90,
+     "min": 1,
+     "max": 90
+    },
+    "buildingId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 86,
+     "min": 1,
+     "max": 86
+    },
+    "invoiceDate": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 547,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "rentAmount": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 119,
+     "distinct": 3800,
+     "min": 801.31,
+     "max": 24986.51
+    },
+    "status": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "rentInvoiceId"
+    ]
+   ]
+  },
+  "Tenant": {
+   "rows": 90,
+   "columns": {
+    "tenantId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 90,
+     "min": 1,
+     "max": 90
+    },
+    "tenantName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 90
+    },
+    "tenantType": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 3
+    }
+   },
+   "key_candidates": [
+    [
+     "tenantId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "RentInvoice",
+   "tenantId",
+   "Tenant",
+   "tenantId",
+   1.0,
+   43.556
+  ],
+  [
+   "RentInvoice",
+   "buildingId",
+   "Building",
+   "buildingId",
+   1.0,
+   45.581
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "Building": [
+   "buildingId"
+  ],
+  "Tenant": [
+   "tenantId"
+  ],
+  "RentInvoice": [
+   "rentInvoiceId"
+  ]
+ }
+}

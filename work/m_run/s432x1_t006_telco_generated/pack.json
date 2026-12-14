@@ -1,0 +1,661 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many top-ups were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_TPP\" WHERE \"TPP_DT\" >= DATE '2025-01-01' AND \"TPP_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total top-up amount across all top-ups in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"TPP_AMNT\"), 2) FROM \"T_TPP\" WHERE \"TPP_DT\" >= DATE '2025-01-01' AND \"TPP_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total top-up amount for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"TPP_DT\")::INT AS month_no, ROUND(SUM(\"TPP_AMNT\"), 2) FROM \"T_TPP\" WHERE \"TPP_DT\" >= DATE '2025-01-01' AND \"TPP_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average top-up amount of top-ups with payment method 'card' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"TPP_AMNT\"), 2) FROM \"T_TPP\" WHERE \"TPP_DT\" >= DATE '2025-01-01' AND \"TPP_DT\" < DATE '2026-01-01' AND \"MTHD\" = 'card'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many top-ups were there in 2025 for each payment method?",
+   "gold_sql": "SELECT \"MTHD\", COUNT(*) FROM \"T_TPP\" WHERE \"TPP_DT\" >= DATE '2025-01-01' AND \"TPP_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total top-up amount in 2025 by subscriber plan.",
+   "gold_sql": "SELECT d.\"PLN\", ROUND(SUM(f.\"TPP_AMNT\"), 2) FROM \"T_TPP\" f JOIN \"T_SBSCR\" d ON f.\"SBSCR_ID\" = d.\"SBSCR_ID\" WHERE f.\"TPP_DT\" >= DATE '2025-01-01' AND f.\"TPP_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 subscribers had the highest total top-up amount in 2025?",
+   "gold_sql": "SELECT d.\"SBSCR_NM\", ROUND(SUM(f.\"TPP_AMNT\"), 2) AS total FROM \"T_TPP\" f JOIN \"T_SBSCR\" d ON f.\"SBSCR_ID\" = d.\"SBSCR_ID\" WHERE f.\"TPP_DT\" >= DATE '2025-01-01' AND f.\"TPP_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many subscribers had no top-ups at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_SBSCR\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_TPP\" f WHERE f.\"SBSCR_ID\" = d.\"SBSCR_ID\" AND f.\"TPP_DT\" >= DATE '2025-01-01' AND f.\"TPP_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different subscribers had at least one of the top-ups between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"SBSCR_ID\") FROM \"T_TPP\" WHERE \"TPP_DT\" >= DATE '2025-04-01' AND \"TPP_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "avg_year",
+   "question": "What was the average voice minutes per usage record in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"VC_MN\"), 2) FROM \"T_USG_RCRD\" WHERE \"USG_DT\" >= DATE '2025-01-01' AND \"USG_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "count_year",
+   "question": "How many usage records were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_USG_RCRD\" WHERE \"USG_DT\" >= DATE '2025-01-01' AND \"USG_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total data used in MB across all usage records in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"DT_MB\"), 2) FROM \"T_USG_RCRD\" WHERE \"USG_DT\" >= DATE '2025-01-01' AND \"USG_DT\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total data used in MB for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"USG_DT\")::INT AS month_no, ROUND(SUM(\"DT_MB\"), 2) FROM \"T_USG_RCRD\" WHERE \"USG_DT\" >= DATE '2025-01-01' AND \"USG_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total top-up amount in 2025 by dealer dealer type.",
+   "gold_sql": "SELECT d.\"DLR_TYP\", ROUND(SUM(f.\"TPP_AMNT\"), 2) FROM \"T_TPP\" f JOIN \"T_DLR\" d ON f.\"DLR_ID\" = d.\"DLR_ID\" WHERE f.\"TPP_DT\" >= DATE '2025-01-01' AND f.\"TPP_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 dealers had the highest total top-up amount in 2025?",
+   "gold_sql": "SELECT d.\"DLR_NM\", ROUND(SUM(f.\"TPP_AMNT\"), 2) AS total FROM \"T_TPP\" f JOIN \"T_DLR\" d ON f.\"DLR_ID\" = d.\"DLR_ID\" WHERE f.\"TPP_DT\" >= DATE '2025-01-01' AND f.\"TPP_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many dealers had no top-ups at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_DLR\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_TPP\" f WHERE f.\"DLR_ID\" = d.\"DLR_ID\" AND f.\"TPP_DT\" >= DATE '2025-01-01' AND f.\"TPP_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different dealers had at least one of the top-ups between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"DLR_ID\") FROM \"T_TPP\" WHERE \"TPP_DT\" >= DATE '2025-04-01' AND \"TPP_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g17"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total data used in MB in 2025 by subscriber plan.",
+   "gold_sql": "SELECT d.\"PLN\", ROUND(SUM(f.\"DT_MB\"), 2) FROM \"T_USG_RCRD\" f JOIN \"T_SBSCR\" d ON f.\"SBSCR_ID\" = d.\"SBSCR_ID\" WHERE f.\"USG_DT\" >= DATE '2025-01-01' AND f.\"USG_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g18"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 subscribers had the highest total data used in MB in 2025?",
+   "gold_sql": "SELECT d.\"SBSCR_NM\", ROUND(SUM(f.\"DT_MB\"), 2) AS total FROM \"T_USG_RCRD\" f JOIN \"T_SBSCR\" d ON f.\"SBSCR_ID\" = d.\"SBSCR_ID\" WHERE f.\"USG_DT\" >= DATE '2025-01-01' AND f.\"USG_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g19"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many subscribers had no usage records at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_SBSCR\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_USG_RCRD\" f WHERE f.\"SBSCR_ID\" = d.\"SBSCR_ID\" AND f.\"USG_DT\" >= DATE '2025-01-01' AND f.\"USG_DT\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g20"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different subscribers had at least one of the usage records between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"SBSCR_ID\") FROM \"T_USG_RCRD\" WHERE \"USG_DT\" >= DATE '2025-04-01' AND \"USG_DT\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g21"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total data used in MB in 2025 by cell site site region.",
+   "gold_sql": "SELECT d.\"ST_RGN\", ROUND(SUM(f.\"DT_MB\"), 2) FROM \"T_USG_RCRD\" f JOIN \"T_CLL_ST\" d ON f.\"CLL_ST_ID\" = d.\"CLL_ST_ID\" WHERE f.\"USG_DT\" >= DATE '2025-01-01' AND f.\"USG_DT\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g22"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 cell sites had the highest total data used in MB in 2025?",
+   "gold_sql": "SELECT d.\"CLL_ST_NM\", ROUND(SUM(f.\"DT_MB\"), 2) AS total FROM \"T_USG_RCRD\" f JOIN \"T_CLL_ST\" d ON f.\"CLL_ST_ID\" = d.\"CLL_ST_ID\" WHERE f.\"USG_DT\" >= DATE '2025-01-01' AND f.\"USG_DT\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g23"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for top-ups last year?",
+   "id": "g24"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which cell site is the best one?",
+   "id": "g25"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     547
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(TPP_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     28269.23
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(TPP_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     2755.19
+    ],
+    [
+     2,
+     1384.78
+    ],
+    [
+     3,
+     2873.58
+    ],
+    [
+     4,
+     2594.45
+    ],
+    [
+     5,
+     1644.5
+    ],
+    [
+     6,
+     2453.57
+    ],
+    [
+     7,
+     2284.01
+    ],
+    [
+     8,
+     2634.71
+    ],
+    [
+     9,
+     2184.18
+    ],
+    [
+     10,
+     2405.07
+    ],
+    [
+     11,
+     2821.15
+    ],
+    [
+     12,
+     2234.04
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "round(avg(TPP_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     53.0
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "MTHD",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "ewallet",
+     172
+    ],
+    [
+     "card",
+     206
+    ],
+    [
+     "cash",
+     169
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "PLN",
+    "round(sum(f.TPP_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     "postpaid max",
+     9758.09
+    ],
+    [
+     "family",
+     4165.86
+    ],
+    [
+     "postpaid basic",
+     5544.76
+    ],
+    [
+     "prepaid",
+     8800.52
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "SBSCR_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "S-B 0018",
+     1881.21
+    ],
+    [
+     "S-C 0001",
+     1879.32
+    ],
+    [
+     "S-A 0009",
+     1878.64
+    ],
+    [
+     "S-B 0008",
+     1733.09
+    ],
+    [
+     "S-C 0013",
+     1701.25
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "count(DISTINCT SBSCR_ID)"
+   ],
+   "rows": [
+    [
+     19
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "round(avg(VC_MN), 2)"
+   ],
+   "rows": [
+    [
+     155.04
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     956
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "round(sum(DT_MB), 2)"
+   ],
+   "rows": [
+    [
+     2279122.32
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "month_no",
+    "round(sum(DT_MB), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     200773.74
+    ],
+    [
+     2,
+     175287.0
+    ],
+    [
+     3,
+     151612.52
+    ],
+    [
+     4,
+     185087.16
+    ],
+    [
+     5,
+     176958.75
+    ],
+    [
+     6,
+     159540.41
+    ],
+    [
+     7,
+     223693.97
+    ],
+    [
+     8,
+     209734.63
+    ],
+    [
+     9,
+     167195.89
+    ],
+    [
+     10,
+     220812.52
+    ],
+    [
+     11,
+     184505.07
+    ],
+    [
+     12,
+     223920.66
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "DLR_TYP",
+    "round(sum(f.TPP_AMNT), 2)"
+   ],
+   "rows": [
+    [
+     "kiosk",
+     9349.07
+    ],
+    [
+     "online",
+     10493.49
+    ],
+    [
+     "store",
+     8426.67
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "DLR_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Pusat 0053",
+     593.39
+    ],
+    [
+     "Mega 0072",
+     515.84
+    ],
+    [
+     "Mega 0049",
+     512.46
+    ],
+    [
+     "Kedai 0025",
+     493.73
+    ],
+    [
+     "Mega 0008",
+     481.12
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     2
+    ]
+   ]
+  },
+  "g17": {
+   "columns": [
+    "count(DISTINCT DLR_ID)"
+   ],
+   "rows": [
+    [
+     82
+    ]
+   ]
+  },
+  "g18": {
+   "columns": [
+    "PLN",
+    "round(sum(f.DT_MB), 2)"
+   ],
+   "rows": [
+    [
+     "postpaid basic",
+     488539.09
+    ],
+    [
+     "prepaid",
+     671034.98
+    ],
+    [
+     "family",
+     357308.48
+    ],
+    [
+     "postpaid max",
+     762239.77
+    ]
+   ]
+  },
+  "g19": {
+   "columns": [
+    "SBSCR_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "S-A 0003",
+     163848.87
+    ],
+    [
+     "S-A 0016",
+     148322.45
+    ],
+    [
+     "S-B 0008",
+     143222.3
+    ],
+    [
+     "S-E 0012",
+     143023.47
+    ],
+    [
+     "S-C 0001",
+     142865.74
+    ]
+   ]
+  },
+  "g20": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g21": {
+   "columns": [
+    "count(DISTINCT SBSCR_ID)"
+   ],
+   "rows": [
+    [
+     19
+    ]
+   ]
+  },
+  "g22": {
+   "columns": [
+    "ST_RGN",
+    "round(sum(f.DT_MB), 2)"
+   ],
+   "rows": [
+    [
+     "klang valley",
+     736534.45
+    ],
+    [
+     "southern",
+     598850.23
+    ],
+    [
+     "borneo",
+     390415.49
+    ],
+    [
+     "northern",
+     553322.15
+    ]
+   ]
+  },
+  "g23": {
+   "columns": [
+    "CLL_ST_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "KV 0107",
+     38332.61
+    ],
+    [
+     "SR 0009",
+     34186.47
+    ],
+    [
+     "BN 0097",
+     33323.83
+    ],
+    [
+     "NR 0128",
+     32221.57
+    ],
+    [
+     "BN 0047",
+     29112.21
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 25
+}

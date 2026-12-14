@@ -1,0 +1,134 @@
+{
+ "status": "OK",
+ "tables": {
+  "Building": {
+   "rows": 117,
+   "columns": {
+    "buildingId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 117,
+     "min": 1,
+     "max": 117
+    },
+    "buildingName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 117
+    },
+    "district": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "buildingId"
+    ]
+   ]
+  },
+  "Contractor": {
+   "rows": 99,
+   "columns": {
+    "contractorId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 99,
+     "min": 1,
+     "max": 99
+    },
+    "contractorName": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 99
+    },
+    "trade": {
+     "type": "VARCHAR",
+     "nulls": 0,
+     "distinct": 4
+    }
+   },
+   "key_candidates": [
+    [
+     "contractorId"
+    ]
+   ]
+  },
+  "WorkOrder": {
+   "rows": 1343,
+   "columns": {
+    "workOrderId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 1343,
+     "min": 1,
+     "max": 1343
+    },
+    "buildingId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 117,
+     "min": 1,
+     "max": 117
+    },
+    "contractorId": {
+     "type": "BIGINT",
+     "nulls": 0,
+     "distinct": 99,
+     "min": 1,
+     "max": 99
+    },
+    "raisedOn": {
+     "type": "DATE",
+     "nulls": 0,
+     "distinct": 506,
+     "min": "2025-01-01",
+     "max": "2026-07-01"
+    },
+    "cost": {
+     "type": "DECIMAL(12,2)",
+     "nulls": 39,
+     "distinct": 1304,
+     "min": 70.91,
+     "max": 11991.0
+    }
+   },
+   "key_candidates": [
+    [
+     "workOrderId"
+    ]
+   ]
+  }
+ },
+ "fk_candidates": [
+  [
+   "WorkOrder",
+   "buildingId",
+   "Building",
+   "buildingId",
+   1.0,
+   11.479
+  ],
+  [
+   "WorkOrder",
+   "contractorId",
+   "Contractor",
+   "contractorId",
+   1.0,
+   13.566
+  ]
+ ],
+ "keys_source": "declared",
+ "pk_used": {
+  "Building": [
+   "buildingId"
+  ],
+  "Contractor": [
+   "contractorId"
+  ],
+  "WorkOrder": [
+   "workOrderId"
+  ]
+ }
+}

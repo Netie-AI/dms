@@ -1,0 +1,35 @@
+tenant: s7x1_t060_property_generated
+source:
+  kind: generated
+generated:
+  seed: 7
+  index: 60
+  rows_scale: 1.0
+  domain: property
+  naming: camel
+glossary:
+  Building: building
+  Building.buildingId: building id
+  Building.buildingName: building name
+  Building.district: district
+  Contractor: contractor
+  Contractor.contractorId: contractor id
+  Contractor.contractorName: contractor name
+  Contractor.trade: trade
+  Tenant: tenant
+  Tenant.tenantId: tenant id
+  Tenant.tenantName: tenant name
+  Tenant.tenantType: tenant type
+  RentInvoice: rent invoices
+  RentInvoice.rentInvoiceId: rent invoices id
+  RentInvoice.tenantId: tenant
+  RentInvoice.buildingId: building
+  RentInvoice.invoiceDate: invoice date
+  RentInvoice.rentAmount: rent amount
+  RentInvoice.status: invoice status
+  WorkOrder: maintenance work orders
+  WorkOrder.workOrderId: maintenance work orders id
+  WorkOrder.buildingId: building
+  WorkOrder.contractorId: contractor
+  WorkOrder.raisedOn: date raised
+  WorkOrder.cost: repair cost

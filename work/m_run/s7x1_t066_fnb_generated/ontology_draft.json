@@ -1,0 +1,84 @@
+{
+ "status": "OK",
+ "entities": {
+  "tbl_menu_item": {
+   "label": "menu item",
+   "role": "dimension",
+   "rows": 127,
+   "key": [
+    "menu_item_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "menu_category"
+   ],
+   "names": [
+    "menu_item_name"
+   ]
+  },
+  "tbl_outlet": {
+   "label": "outlet",
+   "role": "dimension",
+   "rows": 36,
+   "key": [
+    "outlet_id"
+   ],
+   "refs": {},
+   "measures": [],
+   "time": [],
+   "categories": [
+    "outlet_format"
+   ],
+   "names": [
+    "outlet_name"
+   ]
+  },
+  "tbl_sale": {
+   "label": "sales",
+   "role": "fact",
+   "rows": 3360,
+   "key": [
+    "sale_id"
+   ],
+   "refs": {
+    "outlet_id": [
+     "tbl_outlet",
+     "outlet_id"
+    ],
+    "menu_item_id": [
+     "tbl_menu_item",
+     "menu_item_id"
+    ]
+   },
+   "measures": [
+    "qty",
+    "net_sales"
+   ],
+   "time": [
+    "sale_date"
+   ],
+   "categories": [
+    "order_type"
+   ],
+   "names": []
+  }
+ },
+ "joins": [
+  [
+   "tbl_sale",
+   "outlet_id",
+   "tbl_outlet",
+   "outlet_id",
+   "declared"
+  ],
+  [
+   "tbl_sale",
+   "menu_item_id",
+   "tbl_menu_item",
+   "menu_item_id",
+   "declared"
+  ]
+ ]
+}

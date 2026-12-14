@@ -1,0 +1,657 @@
+{
+ "status": "OK",
+ "questions": [
+  {
+   "template": "count_year",
+   "question": "How many assessments were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_ASSSS\" WHERE \"ASSSS_ON\" >= DATE '2025-01-01' AND \"ASSSS_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g01"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total score across all assessments in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"SCR\"), 2) FROM \"T_ASSSS\" WHERE \"ASSSS_ON\" >= DATE '2025-01-01' AND \"ASSSS_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g02"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total score for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"ASSSS_ON\")::INT AS month_no, ROUND(SUM(\"SCR\"), 2) FROM \"T_ASSSS\" WHERE \"ASSSS_ON\" >= DATE '2025-01-01' AND \"ASSSS_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g03"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total score in 2025 by student level.",
+   "gold_sql": "SELECT d.\"LVL\", ROUND(SUM(f.\"SCR\"), 2) FROM \"T_ASSSS\" f JOIN \"T_STDNT\" d ON f.\"STDNT_ID\" = d.\"STDNT_ID\" WHERE f.\"ASSSS_ON\" >= DATE '2025-01-01' AND f.\"ASSSS_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g04"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 students had the highest total score in 2025?",
+   "gold_sql": "SELECT d.\"STDNT_NM\", ROUND(SUM(f.\"SCR\"), 2) AS total FROM \"T_ASSSS\" f JOIN \"T_STDNT\" d ON f.\"STDNT_ID\" = d.\"STDNT_ID\" WHERE f.\"ASSSS_ON\" >= DATE '2025-01-01' AND f.\"ASSSS_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g05"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many students had no assessments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_STDNT\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_ASSSS\" f WHERE f.\"STDNT_ID\" = d.\"STDNT_ID\" AND f.\"ASSSS_ON\" >= DATE '2025-01-01' AND f.\"ASSSS_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g06"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different students had at least one of the assessments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"STDNT_ID\") FROM \"T_ASSSS\" WHERE \"ASSSS_ON\" >= DATE '2025-04-01' AND \"ASSSS_ON\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g07"
+  },
+  {
+   "template": "avg_filtered",
+   "question": "What was the average fee paid of enrolments with enrolment status 'active' in 2025?",
+   "gold_sql": "SELECT ROUND(AVG(\"F_PD\"), 2) FROM \"T_ENRLM\" WHERE \"ENRLL_ON\" >= DATE '2025-01-01' AND \"ENRLL_ON\" < DATE '2026-01-01' AND \"STTS\" = 'active'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g08"
+  },
+  {
+   "template": "share_by_status",
+   "question": "How many enrolments were there in 2025 for each enrolment status?",
+   "gold_sql": "SELECT \"STTS\", COUNT(*) FROM \"T_ENRLM\" WHERE \"ENRLL_ON\" >= DATE '2025-01-01' AND \"ENRLL_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g09"
+  },
+  {
+   "template": "count_year",
+   "question": "How many enrolments were there in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_ENRLM\" WHERE \"ENRLL_ON\" >= DATE '2025-01-01' AND \"ENRLL_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g10"
+  },
+  {
+   "template": "sum_year",
+   "question": "What was the total fee paid across all enrolments in 2025?",
+   "gold_sql": "SELECT ROUND(SUM(\"F_PD\"), 2) FROM \"T_ENRLM\" WHERE \"ENRLL_ON\" >= DATE '2025-01-01' AND \"ENRLL_ON\" < DATE '2026-01-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g11"
+  },
+  {
+   "template": "monthly",
+   "question": "Show the total fee paid for each month of 2025, by month number.",
+   "gold_sql": "SELECT EXTRACT(month FROM \"ENRLL_ON\")::INT AS month_no, ROUND(SUM(\"F_PD\"), 2) FROM \"T_ENRLM\" WHERE \"ENRLL_ON\" >= DATE '2025-01-01' AND \"ENRLL_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY 1",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g12"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total score in 2025 by course subject.",
+   "gold_sql": "SELECT d.\"SBJCT\", ROUND(SUM(f.\"SCR\"), 2) FROM \"T_ASSSS\" f JOIN \"T_CRS\" d ON f.\"CRS_ID\" = d.\"CRS_ID\" WHERE f.\"ASSSS_ON\" >= DATE '2025-01-01' AND f.\"ASSSS_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g13"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 courses had the highest total score in 2025?",
+   "gold_sql": "SELECT d.\"CRS_NM\", ROUND(SUM(f.\"SCR\"), 2) AS total FROM \"T_ASSSS\" f JOIN \"T_CRS\" d ON f.\"CRS_ID\" = d.\"CRS_ID\" WHERE f.\"ASSSS_ON\" >= DATE '2025-01-01' AND f.\"ASSSS_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g14"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many courses had no assessments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_CRS\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_ASSSS\" f WHERE f.\"CRS_ID\" = d.\"CRS_ID\" AND f.\"ASSSS_ON\" >= DATE '2025-01-01' AND f.\"ASSSS_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g15"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different courses had at least one of the assessments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"CRS_ID\") FROM \"T_ASSSS\" WHERE \"ASSSS_ON\" >= DATE '2025-04-01' AND \"ASSSS_ON\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g16"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total fee paid in 2025 by student level.",
+   "gold_sql": "SELECT d.\"LVL\", ROUND(SUM(f.\"F_PD\"), 2) FROM \"T_ENRLM\" f JOIN \"T_STDNT\" d ON f.\"STDNT_ID\" = d.\"STDNT_ID\" WHERE f.\"ENRLL_ON\" >= DATE '2025-01-01' AND f.\"ENRLL_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g17"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 students had the highest total fee paid in 2025?",
+   "gold_sql": "SELECT d.\"STDNT_NM\", ROUND(SUM(f.\"F_PD\"), 2) AS total FROM \"T_ENRLM\" f JOIN \"T_STDNT\" d ON f.\"STDNT_ID\" = d.\"STDNT_ID\" WHERE f.\"ENRLL_ON\" >= DATE '2025-01-01' AND f.\"ENRLL_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g18"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many students had no enrolments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_STDNT\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_ENRLM\" f WHERE f.\"STDNT_ID\" = d.\"STDNT_ID\" AND f.\"ENRLL_ON\" >= DATE '2025-01-01' AND f.\"ENRLL_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g19"
+  },
+  {
+   "template": "distinct_dims_q2",
+   "question": "How many different students had at least one of the enrolments between April and June 2025?",
+   "gold_sql": "SELECT COUNT(DISTINCT \"STDNT_ID\") FROM \"T_ENRLM\" WHERE \"ENRLL_ON\" >= DATE '2025-04-01' AND \"ENRLL_ON\" < DATE '2025-07-01'",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g20"
+  },
+  {
+   "template": "by_dim_category",
+   "question": "Break down the total fee paid in 2025 by course subject.",
+   "gold_sql": "SELECT d.\"SBJCT\", ROUND(SUM(f.\"F_PD\"), 2) FROM \"T_ENRLM\" f JOIN \"T_CRS\" d ON f.\"CRS_ID\" = d.\"CRS_ID\" WHERE f.\"ENRLL_ON\" >= DATE '2025-01-01' AND f.\"ENRLL_ON\" < DATE '2026-01-01' GROUP BY 1",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g21"
+  },
+  {
+   "template": "top5_dim",
+   "question": "Which 5 courses had the highest total fee paid in 2025?",
+   "gold_sql": "SELECT d.\"CRS_NM\", ROUND(SUM(f.\"F_PD\"), 2) AS total FROM \"T_ENRLM\" f JOIN \"T_CRS\" d ON f.\"CRS_ID\" = d.\"CRS_ID\" WHERE f.\"ENRLL_ON\" >= DATE '2025-01-01' AND f.\"ENRLL_ON\" < DATE '2026-01-01' GROUP BY 1 ORDER BY total DESC LIMIT 5",
+   "ordered": true,
+   "expect": "answer",
+   "id": "g22"
+  },
+  {
+   "template": "dims_without_fact",
+   "question": "How many courses had no enrolments at all in 2025?",
+   "gold_sql": "SELECT COUNT(*) FROM \"T_CRS\" d WHERE NOT EXISTS (SELECT 1 FROM \"T_ENRLM\" f WHERE f.\"CRS_ID\" = d.\"CRS_ID\" AND f.\"ENRLL_ON\" >= DATE '2025-01-01' AND f.\"ENRLL_ON\" < DATE '2026-01-01')",
+   "ordered": false,
+   "expect": "answer",
+   "id": "g23"
+  },
+  {
+   "template": "trap_refuse",
+   "expect": "refuse",
+   "question": "What were the total carbon offset credits for assessments last year?",
+   "id": "g24"
+  },
+  {
+   "template": "trap_clarify",
+   "expect": "clarify",
+   "question": "Which centre is the best one?",
+   "id": "g25"
+  }
+ ],
+ "gold": {
+  "g01": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1076
+    ]
+   ]
+  },
+  "g02": {
+   "columns": [
+    "round(sum(SCR), 2)"
+   ],
+   "rows": [
+    [
+     62974.09
+    ]
+   ]
+  },
+  "g03": {
+   "columns": [
+    "month_no",
+    "round(sum(SCR), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     4687.32
+    ],
+    [
+     2,
+     5091.12
+    ],
+    [
+     3,
+     5015.17
+    ],
+    [
+     4,
+     4745.81
+    ],
+    [
+     5,
+     4823.17
+    ],
+    [
+     6,
+     5802.26
+    ],
+    [
+     7,
+     5253.27
+    ],
+    [
+     8,
+     4708.36
+    ],
+    [
+     9,
+     6517.1
+    ],
+    [
+     10,
+     6511.15
+    ],
+    [
+     11,
+     4980.47
+    ],
+    [
+     12,
+     4838.89
+    ]
+   ]
+  },
+  "g04": {
+   "columns": [
+    "LVL",
+    "round(sum(f.SCR), 2)"
+   ],
+   "rows": [
+    [
+     "primary",
+     19813.77
+    ],
+    [
+     "lower secondary",
+     23219.33
+    ],
+    [
+     "upper secondary",
+     19940.99
+    ]
+   ]
+  },
+  "g05": {
+   "columns": [
+    "STDNT_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Kumar 0016",
+     1224.16
+    ],
+    [
+     "Ali 0101",
+     1094.16
+    ],
+    [
+     "Nurul 0010",
+     1075.36
+    ],
+    [
+     "Jason 0001",
+     940.61
+    ],
+    [
+     "Ali 0024",
+     938.2
+    ]
+   ]
+  },
+  "g06": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g07": {
+   "columns": [
+    "count(DISTINCT STDNT_ID)"
+   ],
+   "rows": [
+    [
+     102
+    ]
+   ]
+  },
+  "g08": {
+   "columns": [
+    "round(avg(F_PD), 2)"
+   ],
+   "rows": [
+    [
+     805.76
+    ]
+   ]
+  },
+  "g09": {
+   "columns": [
+    "STTS",
+    "count_star()"
+   ],
+   "rows": [
+    [
+     "dropped",
+     192
+    ],
+    [
+     "active",
+     206
+    ],
+    [
+     "completed",
+     183
+    ]
+   ]
+  },
+  "g10": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     581
+    ]
+   ]
+  },
+  "g11": {
+   "columns": [
+    "round(sum(F_PD), 2)"
+   ],
+   "rows": [
+    [
+     433179.53
+    ]
+   ]
+  },
+  "g12": {
+   "columns": [
+    "month_no",
+    "round(sum(F_PD), 2)"
+   ],
+   "rows": [
+    [
+     1,
+     39375.1
+    ],
+    [
+     2,
+     31457.83
+    ],
+    [
+     3,
+     36233.27
+    ],
+    [
+     4,
+     30113.36
+    ],
+    [
+     5,
+     35235.97
+    ],
+    [
+     6,
+     39513.78
+    ],
+    [
+     7,
+     47409.3
+    ],
+    [
+     8,
+     29119.51
+    ],
+    [
+     9,
+     40971.7
+    ],
+    [
+     10,
+     37217.49
+    ],
+    [
+     11,
+     37173.4
+    ],
+    [
+     12,
+     29358.82
+    ]
+   ]
+  },
+  "g13": {
+   "columns": [
+    "SBJCT",
+    "round(sum(f.SCR), 2)"
+   ],
+   "rows": [
+    [
+     "english",
+     15895.73
+    ],
+    [
+     "maths",
+     18305.6
+    ],
+    [
+     "science",
+     14622.67
+    ],
+    [
+     "coding",
+     14150.09
+    ]
+   ]
+  },
+  "g14": {
+   "columns": [
+    "CRS_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Essay 0064",
+     1018.69
+    ],
+    [
+     "Algebra 0052",
+     990.81
+    ],
+    [
+     "Python 0033",
+     963.83
+    ],
+    [
+     "Physics 0078",
+     945.4
+    ],
+    [
+     "Python 0032",
+     943.28
+    ]
+   ]
+  },
+  "g15": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     0
+    ]
+   ]
+  },
+  "g16": {
+   "columns": [
+    "count(DISTINCT CRS_ID)"
+   ],
+   "rows": [
+    [
+     104
+    ]
+   ]
+  },
+  "g17": {
+   "columns": [
+    "LVL",
+    "round(sum(f.F_PD), 2)"
+   ],
+   "rows": [
+    [
+     "lower secondary",
+     155543.72
+    ],
+    [
+     "primary",
+     134948.65
+    ],
+    [
+     "upper secondary",
+     142687.16
+    ]
+   ]
+  },
+  "g18": {
+   "columns": [
+    "STDNT_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Nurul 0106",
+     8353.95
+    ],
+    [
+     "Mei 0026",
+     7696.91
+    ],
+    [
+     "Ali 0006",
+     7417.81
+    ],
+    [
+     "Nurul 0105",
+     7131.28
+    ],
+    [
+     "Kumar 0027",
+     7107.36
+    ]
+   ]
+  },
+  "g19": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  "g20": {
+   "columns": [
+    "count(DISTINCT STDNT_ID)"
+   ],
+   "rows": [
+    [
+     77
+    ]
+   ]
+  },
+  "g21": {
+   "columns": [
+    "SBJCT",
+    "round(sum(f.F_PD), 2)"
+   ],
+   "rows": [
+    [
+     "english",
+     88130.81
+    ],
+    [
+     "science",
+     107138.49
+    ],
+    [
+     "coding",
+     109983.66
+    ],
+    [
+     "maths",
+     127926.57
+    ]
+   ]
+  },
+  "g22": {
+   "columns": [
+    "CRS_NM",
+    "total"
+   ],
+   "rows": [
+    [
+     "Essay 0006",
+     8732.0
+    ],
+    [
+     "Geometry 0110",
+     7842.71
+    ],
+    [
+     "Geometry 0073",
+     7675.7
+    ],
+    [
+     "Python 0099",
+     7410.08
+    ],
+    [
+     "Physics 0050",
+     7360.98
+    ]
+   ]
+  },
+  "g23": {
+   "columns": [
+    "count_star()"
+   ],
+   "rows": [
+    [
+     1
+    ]
+   ]
+  }
+ },
+ "dropped": [],
+ "candidates": 24
+}
