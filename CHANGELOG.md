@@ -2,15 +2,22 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-<<<<<<< HEAD
+## 2026-12-14 - merge batch: jobs, streaming ingest, tool wire, lease close, figure check, scale gate
+
+- **#1008** (`487e9a32`) DMS-JOBS-01. Big queries run as async jobs with progress, cancel and spill to disk.
+- **#1006** (`4d7cded6`) DMS-INGEST-01. Folder and zip ingest stream to Parquet with a manifest and per-file receipts. Peak RSS is read from `VmHWM`, not the parent's `ru_maxrss`.
+- **#1014** (`212f2f38`) PLAIN-TOOLS-WIRE-01. The plain path speaks the OpenAI tool wire. Refs #978: the issue stays open until the live run on the cloud VM is recorded.
+- **#1003** (`851201f1`) The plain path closes its Db handle for every dialect. DuckDB was leaking one serving lease per ask.
+- **#1004** (`68542c79`) Closes #996. A figure check that cannot run serves no model text: the answer shows the executed rows behind "I could not check the figures", and the cause is logged.
+- **#1015** (`2f69d96f`) The scale nightly gate runs the smoke in a fresh process and reads its own `VmHWM`. It had scored the pytest shard's peak (1.22 GiB on #1005). The 1 GiB cap is unchanged.
+- Removed the merge-conflict markers #1012 left around its own entry below. Its text is unchanged.
+
 ## 2026-12-12 - bulk row-log spans, streaming uploads, non-blocking staged ingest
 
 - **Why.** NAS ingest ran at ~100 s/MB (29 files / 15 MB took 1,576 s; 3 files / 2.2 MB took 240 s) because `_write_land_row_log` inserted one record per row via DuckDB `executemany`, while Studio routes read whole uploads into memory (blocking 1 GB+ files under the 3 GiB container limit) and `batch_ingest` swallowed mid-batch `IngestWaitTimeout` as per-file `ingest_error`.
 - **What.** `bronze._land_row_ranges` stores contiguous row-fate spans via bulk `read_csv`, with `bronze._land_row_log` preserved as a `generate_series` view (migrating existing base tables in a transaction). `/v1/studio/ingest` and `/ingest-batch` stream 1 MiB chunks to disk, close `UploadFile` spools immediately, scan bounded prefixes in `guard_upload_path`, and run `batch_ingest` via `run_in_threadpool`. CSV and `.xlsx` triage/trim stream rows without full grids in RAM; CSVs >= 1 MiB stage off-lake with single-pass `DECIMAL(38,s)` casting, `(rowid + 1)` `_src` lineage, and sliced publish so concurrent readers stay non-blocking while `IngestWaitTimeout` propagates to HTTP 409.
 - **Tests.** `tests/test_ingest_scale_01.py` and `scripts/verify/ingest_scale_bench.py`: 100 MiB (25 files) in 20.84 s (4.80 MiB/s, 176.5 MiB RSS) and 1 GiB CSV in 60.01 s (17.07 MiB/s, 1,053.1 MiB RSS) vs 0.062 MiB/s legacy.
 
-=======
->>>>>>> origin/main
 ## 2026-12-12 - deterministic table summary, grouped money, name-column charts (#1007)
 
 - **Why.** NAS of `c42904f7` was 5/5 and 7.6-9.7s, but the first top-5 after container start was still `Here are the query results.`, money was `110277.305`, chart x used CustomerID, and `act_as_user` asked Northwind questions in Warehouse Ops / `bronze`.

@@ -14,12 +14,14 @@ No eval-pack text. The gender-label case uses a tiny invented warehouse.
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
 
 import duckdb
 import pytest
+from dms_executor import ai_floor_direct, plain_path
 from dms_executor.demo_warehouse import SERVING_DIALECT, connect_serving
 from dms_executor.envelope import assert_envelope_valid
 from dms_executor.lake_registry import (
@@ -282,3 +284,162 @@ def test_serving_lease_cap_is_not_raised_after_idle_asks(tmp_path: Path) -> None
     except ServingLeaseCap:
         pytest.fail("ServingLeaseCap after idle sequential builds")
     _assert_idle(path)
+
+
+# ------------------------------------------------- every dialect, every exit
+# The plain path serves two dialects: the DuckDB lake (serving leases) and
+# SQLite files (BIRD-style warehouses). Each Db handle it opens must be closed
+# on success, on a SQL error, on a raise, and on a statement timeout.
+
+#: Still running when the shortened statement timer fires.
+_SLOW_SQL = {
+    SERVING_DIALECT: "select sum(hash(i)) as n from range(1000000000000) t(i)",
+    "sqlite": (
+        "with recursive c(x) as (select 1 union all select x + 1 from c "
+        "where x < 1000000000000) select sum(x) as n from c"
+    ),
+}
+
+
+def _sqlite(path: Path) -> None:
+    con = sqlite3.connect(path)
+    con.execute("create table people (qty integer)")
+    con.execute("insert into people values (2), (5)")
+    con.commit()
+    con.close()
+
+
+def _warehouse(tmp_path: Path, dialect: str) -> Path:
+    if dialect == "sqlite":
+        path = tmp_path / "lake.sqlite"
+        _sqlite(path)
+    else:
+        path = tmp_path / "lake.duckdb"
+        _duck(path)
+    return path
+
+
+class _Handles:
+    """Every Db the plain path opens, so a test can prove each one closed."""
+
+    def __init__(self) -> None:
+        self.opened: list[Any] = []
+
+    def assert_all_closed(self, path: Path, dialect: str) -> None:
+        assert self.opened, "the plain path opened no Db handle"
+        for db in self.opened:
+            assert db.closed, f"Db handle left open on {db.dialect}"
+            if dialect == "sqlite":
+                with pytest.raises(sqlite3.ProgrammingError):
+                    db.con.execute("select 1")
+        if dialect != "sqlite":
+            _assert_idle(path)
+        self.opened.clear()
+
+
+@pytest.fixture()
+def handles(monkeypatch: pytest.MonkeyPatch) -> _Handles:
+    seen = _Handles()
+    base = ai_floor_direct.Db
+
+    class _Tracked(base):  # type: ignore[misc, valid-type]
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self.closed = False
+            seen.opened.append(self)
+
+        def close(self) -> None:
+            super().close()
+            self.closed = True
+
+    monkeypatch.setattr(ai_floor_direct, "Db", _Tracked)
+    return seen
+
+
+@pytest.mark.parametrize("dialect", [SERVING_DIALECT, "sqlite"])
+def test_execute_and_build_map_close_on_ok_error_and_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handles: _Handles, dialect: str
+) -> None:
+    path = _warehouse(tmp_path, dialect)
+
+    mapped = _build_map(path, {"people"}, dialect=dialect, space_id=None, ontology_items=[])
+    assert mapped["dialect"] == dialect
+    handles.assert_all_closed(path, dialect)
+
+    rows, err = _execute(path, dialect, "select qty from people order by qty")
+    assert err is None and rows is not None
+    assert rows["rows"] == [{"qty": 2}, {"qty": 5}]
+    handles.assert_all_closed(path, dialect)
+
+    rows, err = _execute(path, dialect, "select nope from people")
+    assert rows is None and err and err != "statement_timeout"
+    handles.assert_all_closed(path, dialect)
+
+    monkeypatch.setattr(plain_path, "STATEMENT_TIMEOUT_S", 0.2)
+    started = time.monotonic()
+    rows, err = _execute(path, dialect, _SLOW_SQL[dialect])
+    assert time.monotonic() - started < 20.0
+    assert rows is None and err == "statement_timeout"
+    handles.assert_all_closed(path, dialect)
+
+    def _boom(*_a: Any, **_k: Any) -> list[str]:
+        raise RuntimeError("sample failed")
+
+    monkeypatch.setattr(ai_floor_direct.Db, "samples", _boom)
+    with pytest.raises(RuntimeError, match="sample failed"):
+        _build_map(path, {"people"}, dialect=dialect, space_id=None, ontology_items=[])
+    handles.assert_all_closed(path, dialect)
+
+
+@pytest.mark.parametrize("dialect", [SERVING_DIALECT, "sqlite"])
+def test_run_plain_closes_on_ok_error_raise_and_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, handles: _Handles, dialect: str
+) -> None:
+    path = _warehouse(tmp_path, dialect)
+
+    served = run_plain(
+        "qty ok", warehouse=path, grantable={"people"}, dialect=dialect, chat=_ok_chat()
+    )
+    assert served["abstained"] is False
+    assert {row["qty"] for row in served["rows"]} == {2, 5}
+    assert_envelope_valid(served["envelope"])
+    handles.assert_all_closed(path, dialect)
+
+    reset_cache()
+    missed = run_plain(
+        "qty miss",
+        warehouse=path,
+        grantable={"people"},
+        dialect=dialect,
+        chat=Script([_use("run_sql", {"sql": "select nope from people"}, "1")]),
+    )
+    assert not missed.get("rows")
+    assert not _cap_in(missed)
+    handles.assert_all_closed(path, dialect)
+
+    reset_cache()
+
+    def _raise(*_a: Any, **_k: Any) -> dict[str, Any]:
+        raise RuntimeError("model failed")
+
+    raised = run_plain(
+        "qty raise", warehouse=path, grantable={"people"}, dialect=dialect, chat=_raise
+    )
+    assert not raised.get("rows")
+    assert not _cap_in(raised)
+    handles.assert_all_closed(path, dialect)
+
+    reset_cache()
+    monkeypatch.setattr(plain_path, "STATEMENT_TIMEOUT_S", 0.2)
+    slow = run_plain(
+        "qty slow",
+        warehouse=path,
+        grantable={"people"},
+        dialect=dialect,
+        chat=Script([_use("run_sql", {"sql": _SLOW_SQL[dialect]}, "1")]),
+    )
+    # A timed-out statement returns no rows, so no figure is served from it.
+    assert not slow.get("rows")
+    assert slow["abstained"] is True
+    assert not _cap_in(slow)
+    handles.assert_all_closed(path, dialect)
