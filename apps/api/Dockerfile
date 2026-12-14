@@ -4,6 +4,9 @@ WORKDIR /app
 COPY pyproject.toml README.md alembic.ini ./
 COPY packages ./packages
 COPY apps/api ./apps/api
+# plain_path.prompt_dir() reads <root>/prompts/plain (DMS_PLAIN_PATH). Without it
+# every plain ask abstains schema_unavailable.
+COPY prompts ./prompts
 COPY contract ./contract
 COPY alembic ./alembic
 # cortex-contract is private (Netie-AI/Cortex) and on no package index, so the
@@ -45,13 +48,14 @@ RUN set -eu; \
         exit 1; \
     fi
 
+# opentelemetry-api<1.46: same bound and reason as pyproject.toml (this image never installs the root project).
 RUN set -eu; \
     pip install --no-cache-dir -c /tmp/cortex-contract.pin \
         -e ./packages/core \
         -e ./packages/cortex_client \
         -e ./packages/executor \
         -e ./packages/ledger \
-        "fastapi>=0.110" "uvicorn[standard]>=0.27" "httpx>=0.27" "pydantic-settings>=2.2" \
+        "fastapi>=0.110" "opentelemetry-api<1.46" "uvicorn[standard]>=0.27" "httpx>=0.27" "pydantic-settings>=2.2" \
         "duckdb>=1.0,<2" "psycopg[binary]>=3.1" "sqlalchemy>=2.0" "alembic>=1.13" "python-multipart>=0.0.9"; \
     rm -f /tmp/cortex-contract.pin
 

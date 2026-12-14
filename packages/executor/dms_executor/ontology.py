@@ -2210,8 +2210,8 @@ def _payload_columns(payload: Mapping[str, Any]) -> set[str]:
             if isinstance(attr, str) and attr.strip():
                 cols.add(attr.strip().casefold())
             elif isinstance(attr, dict):
-                for field in ("source_column", "column", "name"):
-                    val = attr.get(field)
+                for col_key in ("source_column", "column", "name"):
+                    val = attr.get(col_key)
                     if isinstance(val, str) and val.strip():
                         cols.add(val.strip().casefold())
                         break

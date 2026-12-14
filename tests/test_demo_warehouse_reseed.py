@@ -8,7 +8,10 @@ import duckdb
 import pytest
 from dms_executor.demo_warehouse import (
     _SEEDED,
+    DEMO_SEED_MARKER_SCHEMA,
+    DEMO_SEED_MARKER_TABLE,
     DEMO_TABLES,
+    REFUSE_UNMARKED_OPERATOR_FILE,
     SCHEMA_VERSION,
     ensure_demo_warehouse,
 )
@@ -79,12 +82,109 @@ def _counts(path: Path) -> tuple[int, int, str | None, str | None, str | None]:
         con.close()
 
 
-def test_first_ensure_this_process_reseeds_thin(tmp_path: Path) -> None:
+def test_customer_meta_spoof_does_not_authorize_drop(tmp_path: Path, caplog) -> None:
+    """A customer ``meta.demo_seed`` row cannot authorize DROP."""
+    path = tmp_path / "spoof.duckdb"
+    con = duckdb.connect(str(path))
+    try:
+        con.execute("CREATE TABLE meta (key VARCHAR PRIMARY KEY, value VARCHAR)")
+        con.execute("INSERT INTO meta VALUES ('demo_seed', '1')")
+        con.execute("CREATE TABLE inventory (sku VARCHAR, quantity_kg DOUBLE)")
+        con.execute("INSERT INTO inventory VALUES ('KEEP', 999)")
+    finally:
+        con.close()
+    before = path.read_bytes()
+    _SEEDED.clear()
+    with caplog.at_level("WARNING"):
+        ensure_demo_warehouse(path)
+        ensure_demo_warehouse(path)
+    assert path.read_bytes() == before
+    assert REFUSE_UNMARKED_OPERATOR_FILE in caplog.text
+    con = duckdb.connect(str(path))
+    try:
+        keep = con.execute(
+            "SELECT sku, quantity_kg FROM inventory"
+        ).fetchall()
+    finally:
+        con.close()
+    assert keep == [("KEEP", 999)]
+
+
+def test_main_dms_demo_seed_table_does_not_authorize_drop(
+    tmp_path: Path, caplog
+) -> None:
+    """A customer table named ``_dms_demo_seed`` in main cannot re-open DROP."""
+    path = tmp_path / "spoof_marker.duckdb"
+    con = duckdb.connect(str(path))
+    try:
+        con.execute(
+            "CREATE TABLE _dms_demo_seed (seeder VARCHAR PRIMARY KEY)"
+        )
+        con.execute("INSERT INTO _dms_demo_seed VALUES ('dms_demo_warehouse')")
+        con.execute("CREATE TABLE inventory (sku VARCHAR, quantity_kg DOUBLE)")
+        con.execute("INSERT INTO inventory VALUES ('KEEP', 999)")
+    finally:
+        con.close()
+    before = path.read_bytes()
+    _SEEDED.clear()
+    with caplog.at_level("WARNING"):
+        ensure_demo_warehouse(path)
+        ensure_demo_warehouse(path)
+    assert path.read_bytes() == before
+    assert REFUSE_UNMARKED_OPERATOR_FILE in caplog.text
+    con = duckdb.connect(str(path))
+    try:
+        keep = con.execute(
+            "SELECT sku FROM inventory"
+        ).fetchone()
+    finally:
+        con.close()
+    assert keep is not None and str(keep[0]) == "KEEP"
+
+
+def test_unmarked_operator_file_byte_identical(tmp_path: Path, caplog) -> None:
+    """Operator path with user tables and no demo_seed marker must not be dropped."""
     path = tmp_path / "local.duckdb"
     _dirty_local(path)
+    before = path.read_bytes()
     _SEEDED.clear()
-    out = ensure_demo_warehouse(path)
+    with caplog.at_level("WARNING"):
+        out = ensure_demo_warehouse(path)
     assert out == path
+    assert path.read_bytes() == before
+    assert REFUSE_UNMARKED_OPERATOR_FILE in caplog.text
+
+    con = duckdb.connect(str(path))
+    try:
+        inv = int(con.execute("SELECT COUNT(*) FROM inventory").fetchone()[0])
+        txn = con.execute(
+            "SELECT txn_type FROM transactions WHERE txn_id = 'T001'"
+        ).fetchone()
+        extra = int(con.execute("SELECT id FROM founder_extra").fetchone()[0])
+    finally:
+        con.close()
+    assert inv == 100
+    assert txn is not None and str(txn[0]) == "OUT"
+    assert extra == 42
+
+
+def test_marked_file_thin_reseeds_thin_fixture(tmp_path: Path) -> None:
+    path = tmp_path / "local.duckdb"
+    _SEEDED.clear()
+    ensure_demo_warehouse(path)
+    con = duckdb.connect(str(path))
+    try:
+        con.execute("CREATE TABLE founder_extra (id INTEGER)")
+        con.execute("INSERT INTO founder_extra VALUES (99)")
+        con.execute(
+            "CREATE TABLE _verified_queries (query_id VARCHAR PRIMARY KEY)"
+        )
+        con.execute("INSERT INTO _verified_queries VALUES ('vq_keep')")
+    finally:
+        con.close()
+
+    _SEEDED.clear()
+    ensure_demo_warehouse(path)
 
     inv, sup, country, category, txn = _counts(path)
     assert inv == 7
@@ -106,6 +206,10 @@ def test_first_ensure_this_process_reseeds_thin(tmp_path: Path) -> None:
             "SELECT value FROM meta WHERE key = 'schema_version'"
         ).fetchone()
         assert ver is not None and int(ver[0]) == SCHEMA_VERSION
+        marker = con.execute(
+            f"SELECT seeder FROM {DEMO_SEED_MARKER_SCHEMA}.{DEMO_SEED_MARKER_TABLE}"
+        ).fetchone()
+        assert marker is not None
         loc_cols = {
             str(r[0]).lower()
             for r in con.execute(
@@ -204,3 +308,11 @@ def test_missing_operator_path_is_seeded(
     assert inv == 7
     assert country == "MY"
     assert txn == "outbound"
+    con = duckdb.connect(str(missing))
+    try:
+        marker = con.execute(
+            f"SELECT seeder FROM {DEMO_SEED_MARKER_SCHEMA}.{DEMO_SEED_MARKER_TABLE}"
+        ).fetchone()
+        assert marker is not None
+    finally:
+        con.close()

@@ -19,7 +19,12 @@ export default defineConfig({
       url: `http://127.0.0.1:${port}/health`,
       reuseExistingServer: false,
       timeout: 120_000,
-      env: { ...process.env, DMS_SELL_PROFILE: "1", DMS_SELL_DEMO_PORT: port },
+      env: {
+        ...process.env,
+        DMS_SELL_PROFILE: "1",
+        DMS_PLAIN_PATH: "0",
+        DMS_SELL_DEMO_PORT: port,
+      },
     },
     {
       command: "npm run dev -- --host 127.0.0.1 --port 3011 --strictPort",

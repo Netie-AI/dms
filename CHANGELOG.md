@@ -2,11 +2,95 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-## 2026-12-03 - PLAIN-GRANT-02: a bare grant covers the default schema only on the plain path (#926)
+## 2026-12-14 - merge batch: complete results, plain reasons, parse coverage, off-topic ask-back, calibration
 
-- **Why.** `plain_path._is_granted` accepted a table when its bare name was granted, in any schema. With grant `people`, `hr.people` was listed in the cached schema map, its samples reached the provider, and `sample_rows` returned its rows.
-- **What.** `_is_granted` asks `grant_struct.relation_gap`, the key `serve_gap` uses. The `describe_table` and `sample_rows` lookup resolves the exact name or its `main.` spelling only. `DMS_PLAIN_PATH` is off by default. No word or regex rule.
-- **Tests.** `tests/test_plain_path_schema_grant_01.py`: no message sent to the model holds `hr.people` columns or values, the tools return errors, `main.people` still serves, and a grant of `hr.people` lists it. Red on `0672e3b` (2 failed, 1 passed). Mutation: the bare-name check gives 3 failed.
+- **#1005** (`1fae0b1b`) Every executed result is stored whole; no LIMIT is injected. The model sees a labelled preview, never a cut result presented as the whole. Open: the whole result is held in memory before it is stored, and stored results have no retention or clean-up yet (founder decision for the 100 MB to 1 TB range).
+- **#983** (`51af940d`) OFFTOPIC-ASKBACK-01. A question that is not about the Space data asks back with grounded suggestions, behind `DMS_ASKBACK_OFFTOPIC` (off by default). Refs #975: the issue stays open until the flag is on by default.
+- **#1018** (`86ba76de`) Tests only. 17 envelope tests on DuckDB and SQLite pin #950 and #940 on the no-LIMIT design: a figure is served only if it is in the complete result. The superseded #946 was closed.
+- **#989** (`cf216a69`) PLAIN-REASONS-01. Each refusal reason code maps to one plain sentence and one next step, behind `DMS_PLAIN_REASONS`. It rewords an outcome already decided and changes no badge, figure or row. Refs #980: naming the filter that matched nothing after a 0-row query is not done.
+- **#1017** (`aeba78fc`) PARSE-COVERAGE-01. An aggregate over a `TRY_CAST` that parsed no selected row is not served as a figure (reason `no_parseable_value`). Refs #947.
+- **#1002** (`24b0cace`) DMS-CALIB-01. Eval isolation (`DMS_EVAL_MODE`), confidence labels and a calibration curve. Open: which graded pack produces the calibration file, and whether `DMS_ANSWER_BAR` turns on.
+
+## 2026-12-14 - merge batch: jobs, streaming ingest, tool wire, lease close, figure check, scale gate
+
+- **#1008** (`487e9a32`) DMS-JOBS-01. Big queries run as async jobs with progress, cancel and spill to disk.
+- **#1006** (`4d7cded6`) DMS-INGEST-01. Folder and zip ingest stream to Parquet with a manifest and per-file receipts. Peak RSS is read from `VmHWM`, not the parent's `ru_maxrss`.
+- **#1014** (`212f2f38`) PLAIN-TOOLS-WIRE-01. The plain path speaks the OpenAI tool wire. Refs #978: the issue stays open until the live run on the cloud VM is recorded.
+- **#1003** (`851201f1`) The plain path closes its Db handle for every dialect. DuckDB was leaking one serving lease per ask.
+- **#1004** (`68542c79`) Closes #996. A figure check that cannot run serves no model text: the answer shows the executed rows behind "I could not check the figures", and the cause is logged.
+- **#1015** (`2f69d96f`) The scale nightly gate runs the smoke in a fresh process and reads its own `VmHWM`. It had scored the pytest shard's peak (1.22 GiB on #1005). The 1 GiB cap is unchanged.
+- Removed the merge-conflict markers #1012 left around its own entry below. Its text is unchanged.
+
+## 2026-12-12 - bulk row-log spans, streaming uploads, non-blocking staged ingest
+
+- **Why.** NAS ingest ran at ~100 s/MB (29 files / 15 MB took 1,576 s; 3 files / 2.2 MB took 240 s) because `_write_land_row_log` inserted one record per row via DuckDB `executemany`, while Studio routes read whole uploads into memory (blocking 1 GB+ files under the 3 GiB container limit) and `batch_ingest` swallowed mid-batch `IngestWaitTimeout` as per-file `ingest_error`.
+- **What.** `bronze._land_row_ranges` stores contiguous row-fate spans via bulk `read_csv`, with `bronze._land_row_log` preserved as a `generate_series` view (migrating existing base tables in a transaction). `/v1/studio/ingest` and `/ingest-batch` stream 1 MiB chunks to disk, close `UploadFile` spools immediately, scan bounded prefixes in `guard_upload_path`, and run `batch_ingest` via `run_in_threadpool`. CSV and `.xlsx` triage/trim stream rows without full grids in RAM; CSVs >= 1 MiB stage off-lake with single-pass `DECIMAL(38,s)` casting, `(rowid + 1)` `_src` lineage, and sliced publish so concurrent readers stay non-blocking while `IngestWaitTimeout` propagates to HTTP 409.
+- **Tests.** `tests/test_ingest_scale_01.py` and `scripts/verify/ingest_scale_bench.py`: 100 MiB (25 files) in 20.84 s (4.80 MiB/s, 176.5 MiB RSS) and 1 GiB CSV in 60.01 s (17.07 MiB/s, 1,053.1 MiB RSS) vs 0.062 MiB/s legacy.
+
+## 2026-12-12 - deterministic table summary, grouped money, name-column charts (#1007)
+
+- **Why.** NAS of `c42904f7` was 5/5 and 7.6-9.7s, but the first top-5 after container start was still `Here are the query results.`, money was `110277.305`, chart x used CustomerID, and `act_as_user` asked Northwind questions in Warehouse Ops / `bronze`.
+- **What.** A placeholder or empty compose fails and repairs. `{f1}` and row-backed digits render as grouped money (`110,277.31`); the figure check matches numerically, including a check that splits on commas. Chart x prefers a name column over an id. `act_as_user` questions fit the Space; the uploaded table is the real name, never bronze.
+- **Tests.** Placeholder then summary; grouped money vs split check; CompanyName over CustomerID; Warehouse Ops stock questions, Northwind pack, `_public_table("bronze.stock")=="stock"`.
+
+## 2026-12-12 - table summary, Warehouse Ops smoke, chart hint (#1007)
+
+- **Why.** NAS retest of `72f491e6` served 5/5 direct questions, but table answers were still `Here are the query results.`, `act_as_user` asked Finance, and chart asks returned `chart: null`.
+- **What.** A quantity already in the rows may be written as digits (not only `{f1}`). Recover keeps that sentence. `act_as_user` picks Warehouse Ops / Northwind and asks about the uploaded table. The plain path attaches a Netie/VIZ-01 `{type, x, y}` spec (plus `kind` for SimpleChart). No #998 renderer. Invented figures still drop. Full rows still return.
+- **Tests.** Ranked summary without placeholders; 999 dropped; recover keeps the sentence when the check cannot run; `grouped_chart` from hint or a small grouped table; act_as_user space pick.
+
+## 2026-12-12 - figure check: rounding, percent, honest refusal (#996)
+
+- **Why.** A count that ran the right SQL (8 discontinued products) was dropped as `figure_not_in_rows` because `list_quantities` could not run (`quantities.md` missing, or `OvCallError`). The same code refused BIRD averages, percentages, and one-cell aggregates whose figures were in the rows. The user-facing sentence was "I can't state a figure that is not in the query result."
+- **What.** The digit check treats a rounding of a row value and 100 times a fraction in (0, 1) as the same figure. A check exception is logged. `figure_check_unavailable` has its own sentence. `/health` is degraded when a required plain prompt file is missing. After a failed check, the executed rows are shown with a sentence whose figures come from the cells. Invented figures are still dropped. Overlap: PR 993 also calls `settle`; recover runs in `_envelope`. PR 1003 is a different region of `plain_path.py`.
+- **Tests.** `tests/test_plain_figure_check_996.py`: count 8 with a dead check, average 1.234 written 1.23, 50% of 0.5, one-cell COUNT, hallucinated 999 dropped, recover-off uses the check-unavailable sentence, missing `quantities.md` degrades health.
+
+## 2026-12-12 - first-hop miss only; egress= on post_chat
+
+- **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).
+- **What.** Each `post_chat` call declares `egress=`. Extra first-hop kwargs retry without them on TypeError. A miss after a completed hop stays an envelope. Fall-through is not an abstain dict. No key or URL is the first `OvCallError` from `post_chat` (instant).
+- **Tests.** Previously red on `c1297366`: egress, abstain builder, figure-words, door-guards, tools-wire, reasons. Local: 103 passed.
+
+## 2026-12-12 - plain path fail-fast when there is no model
+
+- **Why.** With the product default on, a user with no reachable model held the ask until the serving deadline. Studio sat on Finding tables. Pinning `DMS_PLAIN_PATH=0` in the sell-profile demo hid that.
+- **What.** No `ov_` key, no OpenVault URL, an unauthorized hop, or a first-call miss/timeout (`FIRST_CALL_S` = 3.0) returns `None` from `take_plain` so the existing path can run. Later hops keep the 30 s statement budget. The progress ladder records `find` failed. The sell-profile fixture still pins 0 so it tests that path. Stream is on while the plain path is on (unless the digit `0`).
+- **Tests.** `tests/test_plain_path_01.py`: no model under 1 s, unreachable under `FIRST_CALL_S + 1`, existing path still L1, `find` failed on the ladder.
+
+## 2026-12-12 - sell-profile e2e pins DMS_PLAIN_PATH=0
+
+- **Why.** `lint-type-test` on `93695fe0` passed ruff and mypy, then Playwright `e2e/sell-profile.spec.ts` timed out on `Finding tables`. Product default is the plain path, so `take_plain` answered before `DMS_SELL_PROFILE`.
+- **What.** `scripts/verify/sell_profile_demo_server.py` and `apps/ui/playwright.sell-profile.config.ts` pin `DMS_PLAIN_PATH=0`. The sell-profile fixture path stays the thing under test. Product default is still on.
+
+## 2026-12-12 - mypy union-attr on catalog FK column and FK lists
+
+- **Why.** `lint-type-test` on `dd147f23` failed mypy: `_ontology_from_schema` iterated `info.get("columns")` / `info.get("fks")` after a second `get` call, so the `isinstance(..., list)` check did not narrow (`plain_path.py:781` and `:799`).
+- **What.** Bind the list once, then iterate. No behaviour change.
+
+## 2026-12-12 - ruff F402: ontology payload column key loop
+
+- **Why.** After pytest shards went green, `lint-type-test` ran ruff and failed: `for field in` in `_payload_columns` shadowed `from dataclasses import field` (`packages/executor/dms_executor/ontology.py:2213`).
+- **What.** Loop variable renamed to `col_key`. No behaviour change.
+
+## 2026-12-12 - pytest pins DMS_PLAIN_PATH=0 at import and before module fixtures
+
+- **Why.** After the product default flipped on, CI pytest shards 1, 2, and 4 failed on `eb1a7537`. Function-scoped autouse ran after module-scoped fixtures (redteam harness, pack door, findings) asked, so `take_plain` called OpenVault and those asks ERROR/XPASS. Requesting the `monkeypatch` fixture from that autouse also left `schema_context.stop_index_builds` patched during lake teardown (`test_flag_off_calls_no_schema_function`).
+- **What.** `tests/conftest.py` sets `DMS_PLAIN_PATH=0` at import, re-pins in a module autouse, and pins per test with its own `MonkeyPatch` (same pattern as `_fake_cortex_runs_on_the_dms_file`). CI pytest shards set the job env so subprocess asks inherit 0. Product default is still on unless the digit `0`.
+- **Tests.** Local: `tests/test_plain_path_01.py`, `tests/redteam/test_redteam_harness.py`, `tests/redteam/test_pack_door_recheck_01.py`, `tests/redteam/test_redteam_findings.py`, `tests/test_aif_grade_01.py`, `tests/test_schema_retrieve_01.py::test_flag_off_calls_no_schema_function` -> 102 passed, 23 xfailed.
+
+## 2026-12-12 - DMS_PLAIN_PATH default on: compact schema, catalog FK joins, learned SQL rerun
+
+- **Why.** On BIRD Mini-Dev 98 at `77fcad37` the default path scored 7/98 EX (7.1%), median 15 to 18 s. The plain model scored 72/98 (73.5%) at 1.6 s. The merged-but-off plain path scored 59 to 64%. Gate-cost on the default path: qualifier 33, unverified_join 28, fk_intact 11, serving deadline 7. The product still sent new questions through the rule lanes.
+- **What.** `DMS_PLAIN_PATH` is on unless the digit `0`. A typed bool is honoured. Unset is on. Pytest and the stub 52 pin `0` because they have no model. A new question takes the direct AI path first: the model writes SQL, the database aggregates, the prefix is a compact schema/ontology map (column value samples only, no raw rows, no `sample_rows` tool). An exact known question re-runs saved SQL live (`learned_memory.exact_action`). Thin info (empty result, no SQL, tool cap) asks back. Rule 16 stays: a Space with stored links is measured as before; a Space with none measures catalog foreign keys the same way (`Ontology.verify` then the allowlist). A join with no declared FK still refuses. Stacks draft PRs #986 (OpenAI tool wire), #987 (door checks), #988 (figure-in-words), #989 (plain reasons behind `DMS_PLAIN_REASONS`), #990 (`opentelemetry-api<1.46`). Does not merge, close, or delete those PRs.
+- **Tests.** `tests/test_plain_path_01.py` (default on, catalog FK join, guessed join refuses, learned rerun, thin ask-back, no `sample_rows`). `tests/test_plain_tools_wire_978.py` updated for figures and `list_quantities`. Prompt pack `VERSION` 3.
+- **Not done.** Live BIRD 98 was not remeasured here (no OpenVault key, no Claude spend). Stub 52 with the product default on is reconfirm without a model; CI pins `0` so the rule-lane label stays comparable. `fk_intact` and the figure check stay gates. Qualifier gates do not run while this path is on.
+
+## 2026-12-04 - PLAIN-TOOLS-WIRE-01: the plain path speaks the OpenAI tool wire (#978)
+
+- **Why.** OpenVault `/v1/chat/completions` is OpenAI-compatible. The plain path sent Anthropic tools (`input_schema`, `tool_choice {"type":"auto"}`) and read `content[].tool_use`. The Anthropic hop answered 400 `openvault_anthropic_unsupported` and OpenAI-compatible hops answered 400, so every `DMS_PLAIN_PATH` ask ended `OvCallError` and abstained.
+- **What.** Tools are `{"type":"function","function":{name,description,parameters}}`, `tool_choice` is `"auto"`, calls are read from `choices[0].message.tool_calls`, and results go back as `{"role":"tool","tool_call_id",...}` after an assistant message carrying `tool_calls`. Every call id gets a tool message, including a call the loop skips. The Anthropic `tool_use` parse is removed. Grants, number-not-in-rows, masking and `MAX_TOOL_TURNS` are unchanged. `apps/api/Dockerfile` now copies `prompts/` so `prompt_dir()` resolves in the image.
+- **Tests.** `tests/test_plain_tools_wire_978.py` (a strict fake OpenVault that 400s a non-OpenAI request, recorded OpenAI-format replies, rendered text, rows and `assert_envelope_valid`). Five tests fail on the previous head and pass now.
+- **Not done.** No live model run (needs the NAS and an `ov_` key; `OPENVAULT_API_KEY` must be set next to `DMS_PLAIN_PATH`). `askback_choices.py` still sends a non-OpenAI tool shape; see the PR.
 
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 

@@ -185,6 +185,7 @@ _KEEP_KEYS = frozenset(
         "route",
         "plan_source",
         "drillthrough_token",
+        "confidence",
     }
 )
 
@@ -989,7 +990,12 @@ def _should_mask_cell(
     if kind == "passport" and _code_source_skips_passport(column, value, column_sources):
         kind = None
     if kind:
-        if isinstance(value, (int, float, Decimal)) and kind == "name":
+        # A number is neither a name nor an email address (F-TBD-135): a count
+        # aliased ``suppliers_without_email`` is a figure, not a contact.
+        if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) and kind in (
+            "name",
+            "email",
+        ):
             return None
         return kind
     try:

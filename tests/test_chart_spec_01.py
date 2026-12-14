@@ -262,3 +262,50 @@ def test_flag_off_ask_route_and_chart_match_flag_on(monkeypatch: pytest.MonkeyPa
     for key in ("route", "chart", "badge", "abstained", "sql_used", "text", "rows"):
         assert on[key] == off[key]
     assert on["chart_spec"] == {"kind": "pie", "x": "category", "y": ["qty"], "series": None}
+
+
+def test_type_alias_and_grouped_chart_from_hint_or_shape(cs) -> None:
+    rows = [
+        {"warehouse": "WH-A", "qty": 110},
+        {"warehouse": "WH-B", "qty": 80},
+        {"warehouse": "WH-C", "qty": 40},
+    ]
+    hinted = cs.grouped_chart(
+        rows, '{"type":"bar","x":"warehouse","y":["qty"]}', result_id="ans_1"
+    )
+    assert hinted["type"] == "bar"
+    assert hinted["kind"] == "bar"
+    assert hinted["x"] == "warehouse"
+    assert hinted["y"] == ["qty"]
+    assert hinted["result_id"] == "ans_1"
+    assert hinted["aggregations"] == {}
+    assert hinted["kpis"] == []
+    assert "110" not in hinted["title"]
+    area = cs.grouped_chart(rows, '{"type":"area","x":"warehouse","y":["qty"]}')
+    assert area["type"] == "line"
+    assert area["kind"] == "line"
+    inferred = cs.grouped_chart(rows, "none")
+    assert inferred["type"] == "bar"
+    assert inferred["x"] == "warehouse"
+    assert inferred["y"] == ["qty"]
+    assert cs.grouped_chart([{"n": 408}], None) is None
+    assert cs.grouped_chart([{"warehouse": "WH-A", "qty": 1}] * 25, None) is None
+    profile = cs.column_profile(rows)
+    missing = cs.validate_spec({"type": "bar", "x": "missing", "y": ["qty"]}, profile)
+    assert missing is None
+    kept = cs.validate_spec({"type": "bar", "x": "warehouse", "y": ["qty"]}, profile)
+    assert kept == {"kind": "bar", "x": "warehouse", "y": ["qty"], "series": None}
+
+
+def test_grouped_chart_prefers_name_column_over_id(cs) -> None:
+    rows = [
+        {"CustomerID": "QUICK", "CompanyName": "QUICK-Stop", "revenue": 110277.305},
+        {"CustomerID": "ERNSH", "CompanyName": "Ernst Handel", "revenue": 104874.98},
+    ]
+    hinted = cs.grouped_chart(
+        rows, '{"type":"bar","x":"CustomerID","y":["revenue"]}'
+    )
+    assert hinted["x"] == "CompanyName"
+    assert hinted["y"] == ["revenue"]
+    inferred = cs.grouped_chart(rows, "none")
+    assert inferred["x"] == "CompanyName"

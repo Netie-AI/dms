@@ -1495,8 +1495,50 @@ def missing_filter_value_reason(
             "exist in the data, so no figure was returned."
         )
     if not misses:
+        return _after_filter_checks(sql, warehouse, grantable, dialect)
+    reason = f"{misses[0].reason_head}:{misses[0].sentence()}"
+    if len(misses) == 1 and misses[0].kind == "split":
+        _offer_filter_split(sql, reason, warehouse, grantable, dialect)
+    return reason
+
+
+def _after_filter_checks(
+    sql: str,
+    warehouse: Path | None,
+    grantable: Iterable[str] | None,
+    dialect: str | None,
+) -> str | None:
+    """Clause 1's checks that run once every filter value is stored, in order.
+
+    F-TBD-117: spellings that split a GROUP BY or COUNT(DISTINCT) result. Then, under
+    ``DMS_PARSE_COVERAGE=1`` only, PARSE-COVERAGE-01 (dms#947): an aggregate over a
+    TRY_CAST that parsed none of the rows it selected. Flag off, that check is not entered.
+    """
+    from dms_executor.value_variants import group_split_reason
+
+    split = group_split_reason(sql, warehouse, grantable=grantable, dialect=dialect)
+    if split is not None:
+        return split
+    from dms_executor import parse_coverage
+
+    if not parse_coverage.enabled():
         return None
-    return f"{misses[0].reason_head}:{misses[0].sentence()}"
+    return parse_coverage.no_parseable_value_reason(
+        sql, warehouse, grantable=grantable, dialect=dialect
+    )
+
+
+def _offer_filter_split(
+    sql: str,
+    reason: str,
+    warehouse: Path | None,
+    grantable: Iterable[str] | None,
+    dialect: str | None,
+) -> None:
+    """F-TBD-116 picks: a filter split the customer can settle is offered (``pick_kinds``)."""
+    from dms_executor.value_split_picks import offer_split
+
+    offer_split(sql, reason, warehouse, grantable, dialect)
 
 
 _MISS_COLUMN = re.compile(
@@ -1859,8 +1901,13 @@ def normalise_filter_values(
         )
     roots, misses = scanned
     if not misses:
-        return Normalised(sql)
+        # F-TBD-117: no filter to read; a group the spellings split still refuses. The
+        # same tail as ``missing_filter_value_reason`` (PARSE-COVERAGE-01 under its flag).
+        split = _after_filter_checks(sql, warehouse, grantable, dialect)
+        return Normalised(sql, refusal=split) if split else Normalised(sql)
     first = f"{misses[0].miss.reason_head}:{misses[0].miss.sentence()}"
+    if len(misses) == 1 and misses[0].miss.kind == "split":
+        _offer_filter_split(sql, first, warehouse, grantable, dialect)
     if warehouse is None:
         return Normalised(sql, refusal=first)
     try:
@@ -1880,6 +1927,14 @@ def normalise_filter_values(
         return Normalised(sql, refusal=first)
     finally:
         con.close()
+    # A stored value the statement already names is not read a second time: the fold
+    # would make ``SUM(CASE WHEN s = 'in-transit' ..) + SUM(CASE WHEN s = 'IN_TRANSIT' ..)``
+    # count that value twice (F-TBD-115 PR-b review).
+    written = {
+        str(lit.this) for root in roots for lit in root.find_all(exp.Literal) if lit.is_string
+    }
+    if any(r.stored in written for r in reads):
+        return Normalised(sql, refusal=first)
     for edit in edits:
         edit()
     rewritten = "; ".join(r.sql(dialect=read) for r in roots)

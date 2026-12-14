@@ -203,7 +203,10 @@ def main(argv: list[str] | None = None) -> int:
             return code
         if code:
             return code
-    report = paired_score(_load(args.cases))
+    from eval_isolation import scoped_arm
+
+    with scoped_arm():
+        report = paired_score(_load(args.cases))
     report["live"] = True
     _print_report(report, label="cases")
     print("live file scored. Not PASS unless wrong is 0 on the held-out split.")

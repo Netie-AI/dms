@@ -8,6 +8,7 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Callable
 from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
@@ -24,6 +25,7 @@ from dms_executor import action_keys as action_keys
 from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, for wiring
 from dms_executor import executed_trace
 from dms_executor import feedback_loop as feedback_loop
+from dms_executor import inplace_query as inplace_query  # QUERY-IN-PLACE, for wiring
 from dms_executor import profile_card as profile_card  # PROFILE-CARD-01, for wiring
 from dms_executor.abstain import (
     backstop_missing_ticket,
@@ -44,7 +46,9 @@ from dms_executor.auto_onto import latest_job as auto_onto_latest_job
 from dms_executor.batch_ingest import ingest_batch
 from dms_executor.bronze import (
     IngestReceipt,
+    bronze_source_counts_by_space,
     ingest_csv_bytes,
+    ingest_csv_file,
     list_bronze_tables,
     list_source_pulls,
     write_bronze_rows,
@@ -209,6 +213,7 @@ from dms_executor.lake_registry import (
     SERVING_DEADLINE_RESERVE_REASON,
     SERVING_ERRORS,
     AskControl,
+    IngestWaitTimeout,
     ServingDeadlineExceeded,
     ServingDeadlineReserve,
     ServingLeaseCap,
@@ -220,6 +225,7 @@ from dms_executor.lake_registry import (
     bind_ask_deadline,
     block_serving_lease,
     current_ask_control,
+    ingest_after_readers,
     raise_if_ask_stopped,
     reset_ask_control,
     reset_ask_deadline,
@@ -264,12 +270,42 @@ from dms_executor.pipeline_loader import (
     load_pipeline_yaml,
     validate_pipeline_dict,
 )
+from dms_executor.plain_figures import (
+    missing_prompts,  # noqa: F401 - re-exported; wiring health reads it
+)
 from dms_executor.promote import (
     LakeBusy,
     latest_promote_receipt,
     run_promote,
     sign_gold_metric,
 )
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported (DMS-JOBS-01)
+    JobRefused as QueryJobRefusedError,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    JobsBusy as QueryJobsBusyError,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    cancel as query_job_cancel,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    enabled as query_jobs_enabled,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    read as query_job_read,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    rows as query_job_rows,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    submit as query_job_submit,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    wait_events as query_job_wait_events,
+)
+from dms_executor.result_store import ResultNotFound
+from dms_executor.result_store import download as download_stored_result
+from dms_executor.result_store import page as page_stored_result
 from dms_executor.reveal import (
     allowlisted_roots,
     is_filesystem_uri,
@@ -303,6 +339,7 @@ from dms_executor.space_ontology import (
     bronze_catalog,
     check_sql_against_space,
     derive_and_store,
+    derive_upload_catalog,
     load_space_ontology,
     ontology_store,
     set_ontology_store,
@@ -324,7 +361,7 @@ from dms_executor.stated_values import (
 from dms_executor.tag_check import TagCheck
 from dms_executor.tag_check import refusal_text as tag_refusal_text
 from dms_executor.total_guard import repeated_input_reason
-from dms_executor.triage import classify_bytes, classify_grid
+from dms_executor.triage import classify_bytes, classify_grid, classify_path
 from dms_executor.verified_queries import (
     list_verified_queries,
     maybe_save_checked_sql,
@@ -682,6 +719,9 @@ class Executor:
     def _store_turn(
         self, session_id: str | None, space_id: str | None, env: dict[str, Any]
     ) -> None:
+        from dms_executor.confidence import finalize_confidence
+
+        finalize_confidence(env)
         key = turn_key(session_id, space_id)
         if key is None:
             return
@@ -769,7 +809,9 @@ class Executor:
         path. ``DMS_RULES_OFF`` returns an ask-back, and a model client
         takes the AI path instead of serving that card.
         """
-        if is_demo_space(space_id):
+        from dms_core.people_map import space_map_store
+
+        if is_demo_space(space_id) and not space_map_store().has_space_ops(space_id):
             ensure_demo_warehouse(self._warehouse)
             env = answer_demo_question(question, space_id=space_id)
             if allow_live and self._cortex is not None and is_rules_off_envelope(env):
@@ -791,7 +833,9 @@ class Executor:
                 space_id=space_id,
                 missing="it has no granted table",
             )
-        if self._cortex is None:
+        from dms_core.people_map import space_map_store
+
+        if self._cortex is None and not space_map_store().has_space_ops(space_id):
             return None
         return self.live_ask(question, space_id=space_id)
 
@@ -854,6 +898,30 @@ class Executor:
                 ", ".join(bad),
             )
         granted = [t for t in granted if t not in bad]
+        from dms_core.people_map import VIRTUAL_MAP_TABLES, current_caller, space_map_store
+
+        smap = space_map_store()
+        if smap.has_space_ops(space_id):
+            caller_id = current_caller() or getattr(self, "learned_asker", None)
+            allowed_map, denied_map = smap.allowed_and_denied_tables(space_id, caller_id)
+            extra_tables: set[str] = set(VIRTUAL_MAP_TABLES) | set(allowed_map)
+            for cfg in smap.list_inplace_sources(space_id):
+                if smap.can_person_query_source(space_id, cfg.source_id, caller_id):
+                    try:
+                        from dms_executor.inplace_query import introspect_inplace_source
+
+                        info = introspect_inplace_source(cfg)
+                        extra_tables.update(t["name"] for t in info["tables"].values())
+                    except Exception:
+                        extra_tables.update(
+                            t if "." in t else f"{cfg.alias}.{t}" for t in cfg.tables
+                        )
+            filtered = [
+                t
+                for t in granted
+                if t.casefold() not in denied_map and t.casefold().split(".")[-1] not in denied_map
+            ]
+            granted = sorted({*filtered, *(t for t in extra_tables if _grant_name_ok(t))})
         # NAME-ECHO-01: the scrub reads this set; it never derives its own.
         note_turn_grants(self, space_id, granted)
         return granted
@@ -1122,6 +1190,9 @@ class Executor:
 
         parse_token = bind_ask_parse()
         values_tokens = bind_ask_values()
+        from dms_executor.pick_kinds import clear_offer
+
+        clear_offer()  # F-TBD-117: no pick offer outlives the ask that made it
         try:
             from dms_executor.ai_first import ai_first_enabled, begin_example_turn
             from dms_executor.arbiter import arbiter_enabled
@@ -1380,7 +1451,9 @@ class Executor:
         GEN-RESTORE-01: no lane POSTs Cortex ``/dms/query`` and no lane binds a
         keyword plan (``bind_on_miss=False`` everywhere).
         """
-        if self._cortex is None:
+        from dms_core.people_map import space_map_store
+
+        if self._cortex is None and not space_map_store().has_space_ops(space_id):
             raise RuntimeError("CortexClient required for live_ask")
         raise_if_ask_stopped()
         # F-TBD-110: no declared value group carries over from another ask or Space. The
@@ -1504,6 +1577,39 @@ class Executor:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
         if allow_gen and granted:
+            from dms_core.people_map import current_caller
+
+            from dms_executor.inplace_ask import take_inplace_ask
+
+            inplace_env = take_inplace_ask(
+                question,
+                warehouse=ask_lake(self._warehouse),
+                grantable=set(granted),
+                dialect=self.dialect or SERVING_DIALECT,
+                space_id=space_id,
+                session_id=session_id,
+                asker=current_caller() or getattr(self, "learned_asker", None) or session_id,
+                ledger_append=(
+                    None
+                    if self._cortex is None
+                    else lambda payload: self._ledger_verified_query(
+                        asset_sql=str(payload.get("sql") or ""),
+                        run_id=str(payload.get("run_id") or ""),
+                        space_id=space_id,
+                        session_id=session_id,
+                        event_type="ask.generated_ontology",
+                    )
+                ),
+            )
+            if inplace_env is not None:
+                if inplace_env.get("sql_used") and not inplace_env.get("abstained"):
+                    executed_trace.record(
+                        str(inplace_env["sql_used"]),
+                        len(inplace_env.get("rows") or []),
+                    )
+                self._store_turn(session_id, space_id, inplace_env)
+                return inplace_env
+
             from dms_executor.plain_path import take_plain
 
             plain_env = take_plain(
@@ -1957,6 +2063,8 @@ class Executor:
             )
             self._store_turn(session_id, space_id, env)
             return env
+        if self._cortex is None:
+            raise RuntimeError("CortexClient required for live_ask")
         acl = self.demo_acl(session_id=session_id, space_id=space_id, tables=tables)
         if acl.session_id not in self._bound_sessions:
             self.bind_session(acl)
@@ -2244,6 +2352,148 @@ class Executor:
         self._store_turn(session_id, space_id, env)
         return env
 
+    def _pick_card(
+        self,
+        env: dict[str, Any],
+        *,
+        question: str,
+        space_id: str | None,
+        session_id: str | None,
+    ) -> dict[str, Any] | None:
+        """F-TBD-117: an abstain a registered pick family can settle becomes its card.
+
+        The refusing check offered the statement as written (``pick_kinds.offer``); the
+        card keeps it server side, hashed, with one button per kind. A Space that
+        remembers a pick of this question runs that kind again at L2. None: no card.
+        """
+        from dms_executor import pick_kinds
+
+        if not isinstance(env, dict) or env.get("abstained") is not True:
+            pick_kinds.clear_offer()
+            return None
+        if isinstance(env.get("clarify"), dict):
+            pick_kinds.clear_offer()
+            return None
+        stamps = env.get("assumptions")
+        reasons = [env.get("abstain_reason"), env.get("reason"),
+                   *(stamps if isinstance(stamps, list) else [])]
+        held = pick_kinds.take_offer(str(r) for r in reasons if isinstance(r, str))
+        if held is None:
+            return None
+        lake = self._ask_lake()
+        if lake is None or not _same_file(held.warehouse, lake):
+            return None
+        # F-TBD-123b: a pick reads and runs on the ask's file. Unless that is the file
+        # the engine runs on, the card would offer a choice about other data.
+        engine = self._engine_lake()
+        if engine is None or not _same_file(lake, engine):
+            return None
+        kinds = pick_kinds.kinds_for(held.family)
+        if not kinds:
+            return None
+        grants = sorted(str(t) for t in self.grantable_tables(space_id=space_id))
+
+        def reading(kind: Any, text: str) -> dict[str, Any]:
+            return {
+                "sql": held.sql,
+                "text": text,
+                "question": question,
+                "space_id": space_id,
+                "session_id": session_id,
+                "warehouse": str(lake),
+                "grantable": grants,
+                "pick_kind": kind.kind,
+                "pick_reason": held.reason,
+            }
+
+        remembered = self._remembered_pick(kinds, held, question, space_id, reading)
+        if remembered is not None:
+            return remembered
+        from dms_core.ids import mint_id
+
+        from dms_executor.clarify import save_sql_readings
+        from dms_executor.envelope import assert_envelope_valid, attach_clarify_block
+
+        clarify_id = mint_id("clr")
+        buttons = [
+            {
+                "id": f"p{i}",
+                "text": kind.label,
+                "sql": held.sql,
+                "pick_kind": kind.kind,
+                "pick_reason": held.reason,
+            }
+            for i, kind in enumerate(kinds, start=1)
+        ]
+        save_sql_readings(
+            clarify_id,
+            question=question,
+            readings=buttons,
+            space_id=space_id,
+            session_id=session_id,
+            warehouse=str(lake),
+        )
+        out = attach_clarify_block(
+            dict(env),
+            question=question,
+            readings=[{"id": b["id"], "text": b["text"]} for b in buttons],
+            clarify_id=clarify_id,
+        )
+        out["assumptions"] = [*(stamps if isinstance(stamps, list) else []),
+                              f"pick_card:{held.family}"]
+        assert_envelope_valid(out)
+        return out
+
+    def _remembered_pick(
+        self,
+        kinds: list[Any],
+        held: Any,
+        question: str,
+        space_id: str | None,
+        reading: Callable[[Any, str], dict[str, Any]],
+    ) -> dict[str, Any] | None:
+        """The kind this Space picked for this question before, run again, or None.
+
+        LEARN-PICKS-01 keeps a pick as the SQL that ran; a kind matches when its rewrite
+        of this statement is that SQL. Served at L2 like the pick, never higher. A kind
+        whose rewrite leaves the statement as written ("as stored") is never replayed:
+        any earlier pick of that same SQL would match it, chosen or not.
+        """
+        from dms_executor.pick_memory import pick_memory_enabled
+
+        if not pick_memory_enabled() or not isinstance(space_id, str) or not space_id.strip():
+            return None
+        from dms_executor.skills_quarantine import item_content_hash
+        from dms_executor.verified_queries import pick_rows
+
+        try:
+            picks = pick_rows(question, space_id=space_id, warehouse=held.warehouse)
+        except Exception:  # noqa: BLE001 - an unreadable memory asks again
+            return None
+        written = item_content_hash(held.sql)
+        replayable: dict[str, Any] = {}
+        for kind in kinds:
+            done = kind.rewrite(held.sql, held.warehouse, held.dialect)
+            if done is not None and item_content_hash(done.sql) != written:
+                replayable[item_content_hash(done.sql)] = kind
+        # The latest kept choice wins: a later "as stored" pick (the statement as
+        # written) stops an earlier merge from being replayed.
+        latest = sorted(picks, key=lambda row: str(row.get("created_at") or ""), reverse=True)
+        for row in latest:
+            hashed = item_content_hash(str(row.get("sql") or ""))
+            if hashed == written:
+                return None
+            if hashed not in replayable:
+                continue
+            kind = replayable[hashed]
+            ran = self._run_specific_reading(reading(kind, question))
+            if ran.get("abstained") is True:
+                break  # the remembered pick no longer serves: the card asks again
+            ran["assumptions"] = [*ran.get("assumptions", []), "pick_memory:remembered"]
+            ran["pick_memory"] = "remembered"
+            return ran
+        return None
+
     def offer_reconfirm(
         self,
         env: dict[str, Any],
@@ -2256,6 +2506,11 @@ class Executor:
         cortex: Any = None,
     ) -> dict[str, Any]:
         """Attach a reconfirm offer when this envelope is not a checked answer."""
+        # F-TBD-117: a refusal the customer can settle is a pick card, not a reconfirm.
+        picked = self._pick_card(env, question=question, space_id=space_id,
+                                 session_id=session_id)
+        if picked is not None:
+            return picked
         from dms_executor.reconfirm import (
             apply_reconfirm,
             complete_with_model,
@@ -2608,9 +2863,12 @@ class Executor:
 
             # F-TBD-110: a filter value that is not stored names the column and
             # lists its values. Every other refusal keeps the card's sentence.
+            # PARSE-COVERAGE-01: a figure no selected row parsed names its columns.
             text = (
                 customer_abstain_text(reason)
-                if str(reason or "").startswith(("value_not_found:", "value_split:"))
+                if str(reason or "").startswith(
+                    ("value_not_found:", "value_split:", "no_parseable_value:")
+                )
                 else "That reading did not pass the check, so I am not running it."
             )
             env = build_abstain(
@@ -2636,6 +2894,14 @@ class Executor:
             return abstain("reading_missing")
         if lake_changed:
             return abstain("reading_lake_changed")
+        # F-TBD-117: a registered pick kind settles its own refusal and runs its rewrite,
+        # after the statement as written has passed every gate below.
+        from dms_executor import pick_kinds
+
+        kind_name = str(pending.get("pick_kind") or "")
+        kind = pick_kinds.kind_of(kind_name) if kind_name else None
+        if kind_name and kind is None:
+            return abstain("pick_kind_unknown")
         from dms_executor.generative_ask import stored_select_join_reason
 
         lake = warehouse if isinstance(warehouse, Path) else None
@@ -2678,34 +2944,69 @@ class Executor:
         # IMPOSSIBLE-FILTER-ZERO-01 (F-TBD-110): a picked reading whose filter
         # matches no row is not served as a 0. Probed on the file it runs on.
         missing = norm.refusal
+        if (
+            missing
+            and kind is not None
+            and warehouse is not None
+            # The refusal the card showed, word for word: a spelling or a column that
+            # appeared since the card was shown is a refusal the customer never saw.
+            and missing == str(pending.get("pick_reason") or "")
+            and kind.excuses(missing, sql, Path(warehouse), grantable, self.dialect)
+        ):
+            missing = None
         if missing:
             return abstain(missing)
         if warehouse is None or not Path(warehouse).is_file():
             return abstain("warehouse_missing")
+        notes = [r.line() for r in norm.reads]
+        stamps = ["yes:reconfirm", *(r.assumption() for r in norm.reads)]
+        run_sql = sql
+        if kind is not None:
+            done = kind.rewrite(sql, Path(warehouse), self.dialect)
+            if done is None:
+                return abstain("pick_rewrite_failed")
+            if done.sql != sql:
+                # The rewrite is checked again as the statement that will run.
+                from dms_executor.manifest import SecurityEvent, reject_hostile_chat_sql
+
+                try:
+                    reject_hostile_chat_sql(done.sql)
+                except SecurityEvent:
+                    return abstain("pick_rewrite_rejected")
+                again = validate_compiled_sql(
+                    done.sql, grantable=grantable, warehouse=warehouse, dialect=self.dialect
+                )
+                if again:
+                    return abstain(f"pick_rewrite_rejected:{again}")
+            run_sql = done.sql
+            notes.append(done.line)
+            stamps.append(f"pick:{kind.kind}")
         from dms_core.harness_sec import enabled as harness_enabled
 
         if harness_enabled():
             rows, err = run_readonly(
-                sql, Path(warehouse), grants=grantable, prompt=question
+                run_sql, Path(warehouse), grants=grantable, prompt=question
             )
         else:
-            rows, err = run_readonly(sql, Path(warehouse))
+            rows, err = run_readonly(run_sql, Path(warehouse))
         if err or rows is None:
             return abstain(err or "execute_failed")
         from dms_executor.row_listing import served_reading_text
 
         # F-TBD-125: the reading's label and its rows, through the one listing writer.
+        # A pick kind's button is not a reading: the answer is labelled by the question.
         label = str(
-            pending.get("text") or pending.get("suggested_question") or question
+            (question if kind is not None else "")
+            or pending.get("text") or pending.get("suggested_question") or question
         )
         env = build_answer_envelope(
             answer_id="ans_askback_specific_yes",
-            text=served_reading_text(label, rows, [r.line() for r in norm.reads]),
+            text=served_reading_text(label, rows, notes),
             badge="L2_VALIDATED",
             abstained=False,
             rows=rows,
-            sql_used=sql,
-            assumptions=["yes:reconfirm", *(r.assumption() for r in norm.reads)],
+            sql_used=run_sql,
+            assumptions=stamps,
             as_of=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             space_id=space_id,
             session_id=session_id,
@@ -2716,6 +3017,9 @@ class Executor:
         assert_envelope_valid(env)
         env["reconfirm_accepted"] = True
         env["provenance"] = "yes:reconfirm"
+        if kind is not None:
+            # A pick is the customer's reading, never a checked statement to replay.
+            return env
         route = env.get("served_route")
         maybe_save_checked_sql(
             question=question,
@@ -3497,6 +3801,7 @@ __all__ = [
     "run_golden",
     "Executor",
     "IngestReceipt",
+    "IngestWaitTimeout",
     "ManifestMinter",
     "SessionAcl",
     "SessionContext",
@@ -3508,7 +3813,9 @@ __all__ = [
     "build_library_tree",
     "classify_bytes",
     "classify_grid",
+    "classify_path",
     "connector_tables",
+    "ingest_after_readers",
     "ingest_batch",
     "DEFAULT_MAX_ROWS",
     "SourceConfig",
@@ -3516,10 +3823,13 @@ __all__ = [
     "UnknownSourceTable",
     "tls_mode",
     "ingest_csv_bytes",
+    "ingest_csv_file",
     "ingest_source_database",
     "verify_source_links",
     "bronze_catalog",
+    "bronze_source_counts_by_space",
     "derive_and_store",
+    "derive_upload_catalog",
     "load_space_ontology",
     "ontology_store",
     "set_ontology_store",
@@ -3580,6 +3890,14 @@ __all__ = [
     "MlRunBusy",
     "ml_read_run",
     "ml_start_run",
+    "QueryJobRefusedError",
+    "QueryJobsBusyError",
+    "query_job_cancel",
+    "query_job_read",
+    "query_job_rows",
+    "query_job_submit",
+    "query_job_wait_events",
+    "query_jobs_enabled",
     "create_context_enabled",
     "create_context_list",
     "create_context_save_chat",
@@ -3596,6 +3914,9 @@ __all__ = [
     "match_service_bearer",
     "preview_bronze_table",
     "preview_warehouse_table",
+    "page_stored_result",
+    "download_stored_result",
+    "ResultNotFound",
     "preview_adjusted_sql",
     "register_verified_query",
     "save_steward_adjusted",

@@ -72,6 +72,8 @@ DRAFT_MAX_TOKENS = 8192
 LINK_COVERAGE_MIN = 0.95
 MAX_TABLES = 40
 MAX_COLUMNS = 60
+#: SILENT-CAPS-01: how many cut column names ``capped`` lists per table. The count is whole.
+CAPPED_SHOWN = 10
 SAMPLE_ROWS = 5
 
 _NAME = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
@@ -232,7 +234,7 @@ def draft_space_ontology(
     ``trigger`` is recorded in the version provenance. Stores ``proposed``
     only; nothing here approves.
     """
-    granted = _granted(tables)
+    granted, cut_tables = _granted_and_cut(tables)
     path = Path(warehouse)
     if not granted:
         return _refused("no_granted_tables")
@@ -242,15 +244,17 @@ def draft_space_ontology(
 
     con = connect_serving(path)
     try:
-        schema = _schema(con, granted)
+        cut_columns: list[dict[str, Any]] = []
+        schema = _schema(con, granted, cut=cut_columns)
+        capped = _capped(cut_tables, cut_columns)
         if not schema:
-            return _refused("no_readable_tables")
+            return _with_capped(_refused("no_readable_tables"), capped)
         context = _context(con, schema)
         draft, reason, parts = _draft_in_parts(context, client)
         if draft is None:
             out = _refused(reason or "model_unavailable")
             out["parts"] = parts
-            return out
+            return _with_capped(out, capped)
         items, dropped = _check(con, schema, draft)
         dropped.extend(
             {"kind": "table", "item": table, "reason": f"draft_{part['reason']}"}
@@ -264,7 +268,7 @@ def draft_space_ontology(
     if not items:
         out = _refused("nothing_survived_checks")
         out["dropped"] = dropped
-        return out
+        return _with_capped(out, capped)
     from dms_core.control_plane.onto_data import store_proposal
 
     prompt_version = _prompt_version(context)
@@ -285,9 +289,13 @@ def draft_space_ontology(
         },
         "import_items": items,
     }
+    if capped:
+        provenance = body["provenance"]
+        if isinstance(provenance, dict):
+            provenance["capped"] = capped
     stored = store_proposal(body, created_by=actor, space_id=space_id, tenant_id=tenant_id)
     stored["dropped"] = dropped
-    return stored
+    return _with_capped(stored, capped)
 
 
 def _refused(reason: str) -> dict[str, Any]:
@@ -300,13 +308,33 @@ def _refused(reason: str) -> dict[str, Any]:
     }
 
 
-def _granted(tables: Sequence[str]) -> list[str]:
+def _granted_and_cut(tables: Sequence[str]) -> tuple[list[str], list[str]]:
+    """The first ``MAX_TABLES`` distinct names, and the names past the cap."""
     out: list[str] = []
     for raw in tables:
         name = str(raw or "").strip()
         if name and name not in out:
             out.append(name)
-    return out[:MAX_TABLES]
+    return out[:MAX_TABLES], out[MAX_TABLES:]
+
+
+def _capped(cut_tables: Sequence[str], cut_columns: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """SILENT-CAPS-01: what the caps kept out of the draft context, by name.
+
+    Empty when nothing was cut. Catalog names only, never cell values.
+    """
+    out: dict[str, Any] = {}
+    if cut_tables:
+        out["tables"] = {"cap": MAX_TABLES, "count": len(cut_tables), "names": list(cut_tables)}
+    if cut_columns:
+        out["columns"] = {"cap": MAX_COLUMNS, "by_table": [dict(c) for c in cut_columns]}
+    return out
+
+
+def _with_capped(out: dict[str, Any], capped: Mapping[str, Any]) -> dict[str, Any]:
+    if capped:
+        out["capped"] = dict(capped)
+    return out
 
 
 def _relation(name: str) -> str:
@@ -318,8 +346,14 @@ def _ident(column: str) -> str:
     return '"' + column.replace('"', '""') + '"'
 
 
-def _schema(con: Any, tables: Sequence[str]) -> dict[str, dict[str, str]]:
-    """``{table: {column: type}}`` for every table this connection can read."""
+def _schema(
+    con: Any, tables: Sequence[str], *, cut: list[dict[str, Any]] | None = None
+) -> dict[str, dict[str, str]]:
+    """``{table: {column: type}}`` for every table this connection can read.
+
+    A table past ``MAX_COLUMNS`` keeps its first columns. When ``cut`` is given,
+    each such table is appended to it with the count and the first cut names.
+    """
     out: dict[str, dict[str, str]] = {}
     for table in tables:
         try:
@@ -329,7 +363,11 @@ def _schema(con: Any, tables: Sequence[str]) -> dict[str, dict[str, str]]:
         cols = {str(row[0]): str(row[1]) for row in described}
         cols = {c: t for c, t in cols.items() if not c.startswith("_dms_")}
         if cols:
-            out[table] = dict(list(cols.items())[:MAX_COLUMNS])
+            listed = list(cols.items())
+            out[table] = dict(listed[:MAX_COLUMNS])
+            rest = [name for name, _type in listed[MAX_COLUMNS:]]
+            if rest and cut is not None:
+                cut.append({"table": table, "count": len(rest), "first": rest[:CAPPED_SHOWN]})
     return out
 
 
