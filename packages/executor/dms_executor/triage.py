@@ -12,8 +12,11 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import itertools
 import re
 from collections import Counter
+from collections.abc import Iterable, Iterator, Sequence
+from pathlib import Path
 from typing import Any
 
 from dms_core.triage import FileTriageResult, ShapeFingerprint, SheetClass
@@ -438,6 +441,389 @@ def classify_bytes(
             return [classify_grid(grid, file=filename)]
         lines = [[ln] for ln in text.splitlines()]
         return [classify_grid(lines, file=filename)]
+    except Exception:  # noqa: BLE001
+        return [
+            FileTriageResult(
+                file=filename,
+                sheet=None,
+                classification=SheetClass.UNSTRUCTURED,
+                reason="unreadable_bytes",
+                fix=_FIXES["UNSTRUCTURED"],
+                confidence=0.7,
+            )
+        ]
+
+
+_STREAM_HEAD_ROWS = 512
+_CSV_FULL_SCAN_BYTES = 2 * 1024 * 1024
+_CSV_SAMPLE_HEAD_ROWS = 4096
+_CSV_SAMPLE_TAIL_BYTES = 64 * 1024
+
+
+def classify_row_stream(
+    rows: Iterable[Sequence[Any]],
+    *,
+    file: str = "sheet",
+    sheet: str | None = None,
+) -> FileTriageResult:
+    """Classify a row stream in O(columns) memory without materialising the grid."""
+    it = iter(rows)
+    head = [list(r) for r in itertools.islice(it, _STREAM_HEAD_ROWS)]
+    if len(head) < _STREAM_HEAD_ROWS:
+        return classify_grid(head, file=file, sheet=sheet)
+
+    hdr_scores = score_header_row(head)
+    header_idx: int | None = hdr_scores[0][0] if hdr_scores else None
+    header_cells: list[str] = []
+    if header_idx is not None:
+        header_cells = [_cell_str(c) for c in head[header_idx]]
+        while header_cells and header_cells[-1] == "":
+            header_cells.pop()
+    hdr_col_count = len(header_cells)
+
+    max_row_len = 0
+    nonempty_rows_n = 0
+    widths_sum = 0
+    long_text = 0
+
+    region_start: int | None = None
+    region_first_row: list[Any] | None = None
+    substantial_count = 0
+    first_substantial_start: int | None = None
+    first_substantial_row: list[Any] | None = None
+
+    num_n: list[int] = [0] * hdr_col_count
+    text_n: list[int] = [0] * hdr_col_count
+    null_n: list[int] = [0] * hdr_col_count
+    first_kind: list[str | None] = [None] * hdr_col_count
+    has_thousands = False
+    dense = 0
+    trailing_cand = False
+    data_rows = 0
+    total_rows = 0
+
+    for idx, r in enumerate(itertools.chain(head, it)):
+        total_rows = idx + 1
+        r_len = len(r)
+        if r_len > max_row_len:
+            max_row_len = r_len
+        nb = _row_nonblank(r)  # type: ignore[arg-type]
+        blank = not nb
+
+        if not blank and region_start is None:
+            region_start = idx
+            if first_substantial_start is None:
+                region_first_row = list(r)
+        elif blank and region_start is not None:
+            if idx - region_start >= 2:
+                substantial_count += 1
+                if first_substantial_start is None:
+                    first_substantial_start = region_start
+                    first_substantial_row = region_first_row
+            region_start = None
+            region_first_row = None
+
+        if not blank:
+            nonempty_rows_n += 1
+            widths_sum += len(nb)
+            for c in nb:
+                if len(c) > 40 and not _is_numericish(c):
+                    long_text += 1
+
+        if header_idx is not None and idx > header_idx:
+            data_rows += 1
+            if not blank:
+                if len(nb) >= 2:
+                    dense += 1
+                elif dense >= 2 and len(nb[0]) > 20:
+                    trailing_cand = True
+                need = max(hdr_col_count, r_len)
+                if need > len(num_n):
+                    grow = need - len(num_n)
+                    num_n.extend([0] * grow)
+                    text_n.extend([0] * grow)
+                    null_n.extend([0] * grow)
+                    first_kind.extend([None] * grow)
+                for col_i in range(need):
+                    v = _cell_str(r[col_i]) if col_i < r_len else ""
+                    if not v:
+                        null_n[col_i] += 1
+                    else:
+                        if _THOUSANDS_RE.match(v.replace(" ", "")):
+                            has_thousands = True
+                            kind = "num"
+                        elif _is_numericish(v):
+                            kind = "num"
+                        else:
+                            kind = "text"
+                        if kind == "num":
+                            num_n[col_i] += 1
+                        else:
+                            text_n[col_i] += 1
+                        if first_kind[col_i] is None:
+                            first_kind[col_i] = kind
+
+    if region_start is not None and total_rows - region_start >= 2:
+        substantial_count += 1
+        if first_substantial_start is None:
+            first_substantial_start = region_start
+            first_substantial_row = region_first_row
+
+    empty_hash = hashlib.sha256(b"").hexdigest()[:16]
+    if nonempty_rows_n == 0:
+        return FileTriageResult(
+            file=file,
+            sheet=sheet,
+            classification=SheetClass.UNSTRUCTURED,
+            reason="empty_or_blank_sheet",
+            fix=_FIXES["UNSTRUCTURED"],
+            confidence=1.0,
+            shape_fingerprint=ShapeFingerprint(
+                col_count=max_row_len, header_text_hash=empty_hash, type_signature="unknown"
+            ),
+        )
+
+    avg_w = widths_sum / nonempty_rows_n
+    is_unstructured = (
+        (widths_sum <= 2 and avg_w <= 1.0)
+        or (avg_w <= 1.5 and long_text >= max(2, nonempty_rows_n // 2))
+        or (widths_sum <= 3 and nonempty_rows_n >= 3 and long_text >= 2)
+    )
+    if is_unstructured:
+        return FileTriageResult(
+            file=file,
+            sheet=sheet,
+            classification=SheetClass.UNSTRUCTURED,
+            reason="prose_or_notes_not_tabular",
+            fix=_FIXES["UNSTRUCTURED"],
+            confidence=0.9,
+            shape_fingerprint=ShapeFingerprint(
+                col_count=max_row_len, header_text_hash=empty_hash, type_signature="unknown"
+            ),
+        )
+
+    def _build_fp(hdr_cells: list[str], consistency_val: float) -> ShapeFingerprint:
+        c_count = len(hdr_cells)
+        h_text = "|".join(hdr_cells).lower()
+        h_digest = hashlib.sha256(h_text.encode("utf-8")).hexdigest()[:16]
+        sigs: list[str] = []
+        for col_i in range(c_count):
+            nn = num_n[col_i] if col_i < len(num_n) else 0
+            tn = text_n[col_i] if col_i < len(text_n) else 0
+            zn = null_n[col_i] if col_i < len(null_n) else 0
+            if nn + tn + zn == 0:
+                sigs.append("empty")
+            elif nn + tn == 0:
+                sigs.append("null")
+            elif nn > tn:
+                sigs.append("num")
+            elif tn > nn:
+                sigs.append("text")
+            else:
+                sigs.append(first_kind[col_i] or "text")
+        t_sig = ",".join(sigs) if sigs else f"consistency:{consistency_val:.2f}"
+        return ShapeFingerprint(col_count=c_count, header_text_hash=h_digest, type_signature=t_sig)
+
+    consistencies = [
+        max(nn, tn) / (nn + tn)
+        for nn, tn in zip(num_n, text_n, strict=True)
+        if (nn + tn) > 0
+    ]
+    consistency = min(consistencies) if consistencies else 1.0
+
+    if substantial_count >= 2:
+        eff_hdr = header_idx if header_idx is not None else (first_substantial_start or 0)
+        if header_idx is not None:
+            eff_cells = header_cells
+        else:
+            eff_cells = [_cell_str(c) for c in (first_substantial_row or [])]
+            while eff_cells and eff_cells[-1] == "":
+                eff_cells.pop()
+        return FileTriageResult(
+            file=file,
+            sheet=sheet,
+            classification=SheetClass.MULTI_TABLE,
+            reason=f"blank_band_regions:{substantial_count}",
+            fix=_FIXES["MULTI_TABLE"],
+            confidence=0.85,
+            header_row=eff_hdr,
+            shape_fingerprint=_build_fp(eff_cells, consistency if header_idx is not None else 1.0),
+        )
+
+    if header_idx is None:
+        return FileTriageResult(
+            file=file,
+            sheet=sheet,
+            classification=SheetClass.HEADERLESS,
+            reason="no_header_row_scored",
+            fix=_FIXES["HEADERLESS"],
+            confidence=0.8,
+            shape_fingerprint=ShapeFingerprint(
+                col_count=max_row_len, header_text_hash=empty_hash, type_signature="unknown"
+            ),
+        )
+
+    hdr_score = hdr_scores[0][1]
+    trailing = trailing_cand and data_rows >= 3 and header_idx < total_rows - 2
+    merged = _merged_header_heuristic(head, header_idx)
+    fp = _build_fp(header_cells, consistency)
+
+    dirty_reasons: list[str] = []
+    if has_thousands:
+        dirty_reasons.append("numbers_as_text_thousands_separators")
+    if trailing:
+        dirty_reasons.append("trailing_notes_rows")
+    if merged:
+        dirty_reasons.append("title_or_merged_row_above_header")
+    if consistency < 0.9:
+        dirty_reasons.append("column_type_inconsistency")
+
+    if dirty_reasons:
+        return FileTriageResult(
+            file=file,
+            sheet=sheet,
+            classification=SheetClass.TABULAR_DIRTY,
+            reason="+".join(dirty_reasons),
+            fix=_FIXES["TABULAR_DIRTY"],
+            confidence=min(0.95, 0.55 + hdr_score * 0.3),
+            header_row=header_idx,
+            shape_fingerprint=fp,
+        )
+
+    return FileTriageResult(
+        file=file,
+        sheet=sheet,
+        classification=SheetClass.TABULAR_CLEAN,
+        reason="header_and_types_ok",
+        fix=_FIXES["TABULAR_CLEAN"],
+        confidence=min(0.99, 0.7 + hdr_score * 0.25),
+        header_row=header_idx,
+        shape_fingerprint=fp,
+    )
+
+
+def _iter_csv_triage_rows(path: Path) -> Iterator[list[str]]:
+    size = path.stat().st_size
+    if size <= _CSV_FULL_SCAN_BYTES:
+        with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+            yield from csv.reader(handle)
+        return
+
+    seen = 0
+    with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+        for row in csv.reader(handle):
+            yield row
+            seen += 1
+            if seen >= _CSV_SAMPLE_HEAD_ROWS:
+                break
+
+    if seen < _CSV_SAMPLE_HEAD_ROWS:
+        return
+
+    with path.open("rb") as raw_handle:
+        raw_handle.seek(max(0, size - _CSV_SAMPLE_TAIL_BYTES))
+        tail_bytes = raw_handle.read()
+    nl = tail_bytes.find(b"\n")
+    if nl == -1 or nl + 1 >= len(tail_bytes):
+        return
+    tail_text = tail_bytes[nl + 1 :].decode("utf-8", errors="replace")
+    try:
+        for row in csv.reader(io.StringIO(tail_text)):
+            yield row
+    except csv.Error:
+        return
+
+
+def classify_path(*, filename: str, path: Path) -> list[FileTriageResult]:
+    """Stream-classify a file on disk without holding the whole file in memory."""
+    lower = filename.lower()
+    if lower.endswith((".csv", ".tsv")):
+        try:
+            return [classify_row_stream(_iter_csv_triage_rows(path), file=filename, sheet=None)]
+        except Exception:  # noqa: BLE001
+            return [
+                FileTriageResult(
+                    file=filename,
+                    sheet=None,
+                    classification=SheetClass.UNSTRUCTURED,
+                    reason="unreadable_bytes",
+                    fix=_FIXES["UNSTRUCTURED"],
+                    confidence=0.7,
+                )
+            ]
+    if lower.endswith((".xlsx", ".xlsm")):
+        from openpyxl import load_workbook
+
+        fh = None
+        try:
+            fh = path.open("rb")
+            wb = load_workbook(fh, read_only=True, data_only=True)
+        except Exception as exc:  # noqa: BLE001
+            if fh is not None:
+                fh.close()
+            return [
+                FileTriageResult(
+                    file=filename,
+                    sheet=None,
+                    classification=SheetClass.UNSTRUCTURED,
+                    reason=f"xlsx_read_error:{exc}"[:180],
+                    fix="Re-export sheet as CSV or fix the workbook, then re-ingest.",
+                    confidence=0.5,
+                )
+            ]
+        try:
+            names = list(wb.sheetnames)
+            if not names:
+                return [
+                    FileTriageResult(
+                        file=filename,
+                        sheet=None,
+                        classification=SheetClass.UNSTRUCTURED,
+                        reason="xlsx_no_sheets",
+                        fix=_FIXES["UNSTRUCTURED"],
+                        confidence=1.0,
+                    )
+                ]
+            return [
+                classify_row_stream(
+                    wb[name].iter_rows(values_only=True), file=filename, sheet=name
+                )
+                for name in names
+            ]
+        except Exception as exc:  # noqa: BLE001
+            return [
+                FileTriageResult(
+                    file=filename,
+                    sheet=None,
+                    classification=SheetClass.UNSTRUCTURED,
+                    reason=f"xlsx_read_error:{exc}"[:180],
+                    fix="Re-export sheet as CSV or fix the workbook, then re-ingest.",
+                    confidence=0.5,
+                )
+            ]
+        finally:
+            wb.close()
+            fh.close()
+    if lower.endswith(".xls"):
+        return [
+            FileTriageResult(
+                file=filename,
+                sheet=None,
+                classification=SheetClass.UNSTRUCTURED,
+                reason="xls_legacy_unsupported",
+                fix="Save as .xlsx or CSV, then re-ingest.",
+                confidence=1.0,
+            )
+        ]
+    try:
+        with path.open("rb") as handle:
+            prefix = handle.read(_CSV_FULL_SCAN_BYTES)
+        text = prefix.decode("utf-8", errors="replace")
+        first_line = text.splitlines()[0] if text.splitlines() else ""
+        if "\t" in text or "," in first_line:
+            return [classify_row_stream(_iter_csv_triage_rows(path), file=filename)]
+        lines = ([ln] for ln in text.splitlines())
+        return [classify_row_stream(lines, file=filename)]
     except Exception:  # noqa: BLE001
         return [
             FileTriageResult(

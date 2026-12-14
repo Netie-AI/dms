@@ -945,7 +945,7 @@ jobs:
           pip install fastapi uvicorn httpx pydantic-settings cryptography
 
       - name: Ruff
-        run: ruff check apps packages tests
+        run: ruff check apps packages tests tools
 
       - name: Mypy
         run: mypy apps/api/dms_api packages/core/dms_core packages/cortex_client/cortex_client packages/executor/dms_executor packages/ledger/dms_ledger

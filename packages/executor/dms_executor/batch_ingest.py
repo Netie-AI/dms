@@ -5,10 +5,13 @@ Each data row's land decision is appended to ``bronze._land_row_log``.
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import logging
 import os
 import re
+import shutil
+import tempfile
 import uuid
 from collections import deque
 from collections.abc import Iterable, Iterator, Sequence
@@ -22,14 +25,29 @@ from dms_executor.bronze import (
     COLLISION_NOTE_SUFFIX,
     bronze_table_for_sheet,
     ingest_csv_bytes,
+    refresh_upload_groups,
 )
 from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse, warehouse_path
 from dms_executor.document_chunks import index_unstructured_upload
+from dms_executor.lake_registry import IngestWaitTimeout
 from dms_executor.lake_schema import ensure_lake_schemas
-from dms_executor.triage import classify_bytes, parse_csv_grid
+from dms_executor.triage import classify_path, parse_csv_grid
 from dms_executor.warehouse_identity import maybe_sync_bronze_to_serving, sync_receipt_state
 
 logger = logging.getLogger(__name__)
+
+_HASH_CHUNK_BYTES = 1024 * 1024
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(_HASH_CHUNK_BYTES)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _blob_put(key: str, data: bytes, *, root: Path) -> str:
@@ -38,6 +56,15 @@ def _blob_put(key: str, data: bytes, *, root: Path) -> str:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not dest.exists():
         dest.write_bytes(data)
+    return str(dest.as_posix())
+
+
+def _blob_put_file(key: str, src: Path, *, root: Path) -> str:
+    """Stream-copy ``src`` into the local blob store without whole-file RAM."""
+    dest = root / "blobs" / "sha256" / key[:2] / key[2:4] / key
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if not dest.exists():
+        shutil.copyfile(src, dest)
     return str(dest.as_posix())
 
 
@@ -78,11 +105,15 @@ def _looks_like_header(cells: list[str]) -> bool:
 # id, status, reason, cells (set only for an accepted data row).
 _Fate = tuple[int, str, str, list[str] | None]
 
-#: Leading underscore keeps this out of list_bronze_tables / the file picker.
-# ponytail: one append-only table on the ingest file. Ceiling: it grows with
-# every batch for the life of that file. Upgrade: drop by ingest_id if a
-# warehouse is kept across months of uploads.
+#: Leading underscore keeps these out of list_bronze_tables / the file picker.
+#: Contiguous row-fate spans live in ``_land_row_ranges`` and ``_land_row_log``
+#: projects per-row lineage via ``generate_series``, keeping O(spans) writes and
+#: full per-row query compatibility.
 _LAND_ROW_LOG = "bronze._land_row_log"
+_LAND_ROW_RANGES = "bronze._land_row_ranges"
+
+# (id_start, id_end, source, status, reason) — 1-based inclusive row bounds.
+_LogSpan = tuple[int, int, str, str, str]
 
 
 def _source_label(filename: str, sheet: str | None) -> str:
@@ -243,46 +274,310 @@ def _load_grid(filename: str, data: bytes, sheet: str | None) -> list[list[Any]]
         return None
 
 
-def _remember(
-    log: list[tuple[int, str, str, str]], source: str, fates: list[_Fate]
+def _append_span(
+    spans: list[_LogSpan],
+    id_start: int,
+    id_end: int,
+    source: str,
+    status: str,
+    reason: str,
 ) -> None:
-    for row_id, status, reason, _cells in fates:
-        log.append((row_id, source, status, reason))
+    if id_end < id_start:
+        return
+    if spans:
+        p_start, p_end, p_src, p_status, p_reason = spans[-1]
+        if (
+            p_src == source
+            and p_status == status
+            and p_reason == reason
+            and id_start == p_end + 1
+        ):
+            spans[-1] = (p_start, id_end, source, status, reason)
+            return
+    spans.append((id_start, id_end, source, status, reason))
+
+
+def _refused_spans(row_count: int, *, source: str, status: str, reason: str) -> list[_LogSpan]:
+    why = reason or "unspecified"
+    if row_count <= 0:
+        return [(1, 1, source, status, why)]
+    return [(1, row_count, source, status, why)]
+
+
+def _fail_accepted_spans(
+    spans: list[_LogSpan], *, source: str, reason: str
+) -> list[_LogSpan]:
+    why = reason or "ingest_failed"
+    if not spans:
+        return [(1, 1, source, "failed", why)]
+    out: list[_LogSpan] = []
+    for id_start, id_end, src, status, prev in spans:
+        if status == "accepted":
+            _append_span(out, id_start, id_end, src, "failed", why)
+        else:
+            _append_span(out, id_start, id_end, src, status, prev)
+    return out
+
+
+def _count_csv_rows(path: Path) -> int:
+    try:
+        with path.open("r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+            return sum(1 for _ in csv.reader(handle))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _count_source_rows(filename: str, path: Path, sheet: str | None, wb: Any = None) -> int:
+    lower = filename.lower()
+    try:
+        if lower.endswith((".xlsx", ".xlsm")):
+            if wb is not None:
+                for name in wb.sheetnames:
+                    if sheet is None or name == sheet:
+                        return sum(1 for _ in wb[name].iter_rows(values_only=True))
+                return 0
+            from openpyxl import load_workbook
+
+            with path.open("rb") as fh:
+                opened = load_workbook(fh, read_only=True, data_only=True)
+                try:
+                    for name in opened.sheetnames:
+                        if sheet is None or name == sheet:
+                            return sum(1 for _ in opened[name].iter_rows(values_only=True))
+                    return 0
+                finally:
+                    opened.close()
+        if lower.endswith(".xls"):
+            return 0
+        return _count_csv_rows(path)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _stream_trim_to_csv(
+    rows: Iterable[Sequence[Any]],
+    header_row: int,
+    out_csv: Path,
+    *,
+    source: str,
+) -> list[_LogSpan]:
+    """Stream-trim ``rows`` directly to ``out_csv`` and return ``_LogSpan``s."""
+    spans: list[_LogSpan] = []
+    it = iter(rows)
+    idx = 0
+    while idx < header_row:
+        try:
+            next(it)
+        except StopIteration:
+            out_csv.write_bytes(b"")
+            return [(1, max(1, idx), source, "failed", "no_extractable_grid")]
+        idx += 1
+
+    try:
+        raw_hdr = next(it)
+    except StopIteration:
+        out_csv.write_bytes(b"")
+        return [(1, max(1, idx), source, "failed", "no_extractable_grid")]
+
+    if header_row > 0:
+        _append_span(spans, 1, header_row, source, "dropped", "above_header")
+
+    hdr_cells = _row_cells(list(raw_hdr))
+    header_key = tuple(c.lower() for c in hdr_cells)
+    next_idx = header_row + 1
+    pushback: deque[tuple[int, list[str]]] = deque()
+
+    def _pull() -> tuple[int, list[str]] | None:
+        nonlocal next_idx
+        if pushback:
+            return pushback.popleft()
+        try:
+            raw = next(it)
+        except StopIteration:
+            return None
+        cur = next_idx
+        next_idx += 1
+        return cur, _row_cells(list(raw))
+
+    def _count_rest() -> int:
+        nonlocal next_idx
+        pushback.clear()
+        for _ in it:
+            next_idx += 1
+        return next_idx
+
+    with out_csv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(hdr_cells)
+        while True:
+            item = _pull()
+            if item is None:
+                break
+            i, cells = item
+            if _blank_row(cells):
+                _append_span(spans, i + 1, i + 1, source, "dropped", "blank_row")
+                continue
+            nonempty = [c for c in cells if c]
+            if len(nonempty) == 1 and len(nonempty[0]) > 40:
+                total = _count_rest()
+                _append_span(spans, i + 1, total, source, "dropped", "trailing_note")
+                break
+            if nonempty and nonempty[0].lower() in {"total", "grand total", "sum"}:
+                total = _count_rest()
+                _append_span(spans, i + 1, total, source, "dropped", "total_row")
+                break
+            row_key = tuple(c.lower() for c in cells)
+            if row_key == header_key:
+                _append_span(spans, i + 1, i + 1, source, "dropped", "duplicate_header")
+                continue
+            if _looks_like_header(cells) and row_key != header_key:
+                total = _count_rest()
+                _append_span(spans, i + 1, total, source, "dropped", "second_table")
+                break
+            if len(nonempty) == 1:
+                blanks: list[tuple[int, list[str]]] = []
+                nxt_item: tuple[int, list[str]] | None = None
+                while True:
+                    cand = _pull()
+                    if cand is None:
+                        break
+                    if _blank_row(cand[1]):
+                        blanks.append(cand)
+                    else:
+                        nxt_item = cand
+                        break
+                if nxt_item is not None and _looks_like_header(nxt_item[1]):
+                    nxt_key = tuple(c.lower() for c in nxt_item[1])
+                    if nxt_key != header_key:
+                        total = _count_rest()
+                        _append_span(spans, i + 1, total, source, "dropped", "section_break")
+                        break
+                if nxt_item is not None:
+                    pushback.appendleft(nxt_item)
+                for b_item in reversed(blanks):
+                    pushback.appendleft(b_item)
+            writer.writerow(cells)
+            _append_span(spans, i + 1, i + 1, source, "accepted", "landed")
+    return spans
+
+
+_ROW_LOG_VIEW_SQL = f"""
+CREATE VIEW IF NOT EXISTS {_LAND_ROW_LOG} AS
+SELECT
+  r.ingest_id,
+  g.id AS id,
+  r.source,
+  r.status,
+  r.reason
+FROM {_LAND_ROW_RANGES} AS r,
+     generate_series(r.id_start, r.id_end) AS g(id)
+"""
+
+
+def _ensure_land_row_log_schema(con: Any) -> None:
+    con.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS {_LAND_ROW_RANGES} (
+          ingest_id VARCHAR,
+          id_start BIGINT,
+          id_end BIGINT,
+          source VARCHAR,
+          status VARCHAR,
+          reason VARCHAR
+        )
+        """
+    )
+    existing = con.execute(
+        """
+        SELECT table_type FROM information_schema.tables
+        WHERE table_schema = 'bronze' AND table_name = '_land_row_log'
+        """
+    ).fetchone()
+    if existing and str(existing[0]).upper() == "BASE TABLE":
+        con.execute("BEGIN TRANSACTION")
+        try:
+            con.execute(
+                f"""
+                INSERT INTO {_LAND_ROW_RANGES}
+                  (ingest_id, id_start, id_end, source, status, reason)
+                SELECT ingest_id, id::BIGINT, id::BIGINT, source, status, reason
+                FROM {_LAND_ROW_LOG}
+                """
+            )
+            con.execute(f"DROP TABLE {_LAND_ROW_LOG}")
+            con.execute(_ROW_LOG_VIEW_SQL)
+        except Exception:  # noqa: BLE001
+            con.execute("ROLLBACK")
+            raise
+        con.execute("COMMIT")
+    elif existing is None:
+        con.execute(_ROW_LOG_VIEW_SQL)
 
 
 def _write_land_row_log(
-    path: Path, ingest_id: str, rows: list[tuple[int, str, str, str]]
+    path: Path,
+    ingest_id: str,
+    rows: Sequence[_LogSpan | tuple[int, str, str, str]],
 ) -> None:
+    """Bulk-append row-fate spans into ``bronze._land_row_ranges`` via ``read_csv``."""
+    spans: list[_LogSpan] = []
+    for entry in rows:
+        if len(entry) == 5:
+            s_start, s_end, src, st, rsn = entry  # type: ignore[misc]
+            _append_span(spans, int(s_start), int(s_end), str(src), str(st), str(rsn))
+        else:
+            r_id, src, st, rsn = entry  # type: ignore[misc]
+            _append_span(spans, int(r_id), int(r_id), str(src), str(st), str(rsn))
+
+    tmp_csv: Path | None = None
+    if spans:
+        tmp_csv = path.parent / f"_row_ranges_{ingest_id}.csv"
+        with tmp_csv.open("w", encoding="utf-8", newline="") as handle:
+            csv.writer(handle, lineterminator="\n").writerows(spans)
+
     con = connect_file(path, write=True)
     try:
         ensure_lake_schemas(con)
+        _ensure_land_row_log_schema(con)
+        if not spans or tmp_csv is None:
+            return
         con.execute(
             f"""
-            CREATE TABLE IF NOT EXISTS {_LAND_ROW_LOG} (
-              ingest_id VARCHAR,
-              id INTEGER,
-              source VARCHAR,
-              status VARCHAR,
-              reason VARCHAR
+            INSERT INTO {_LAND_ROW_RANGES}
+              (ingest_id, id_start, id_end, source, status, reason)
+            SELECT
+              ?,
+              id_start,
+              id_end,
+              COALESCE(source, ''),
+              COALESCE(status, ''),
+              COALESCE(reason, '')
+            FROM read_csv(
+              ?,
+              columns := {{
+                'id_start': 'BIGINT',
+                'id_end': 'BIGINT',
+                'source': 'VARCHAR',
+                'status': 'VARCHAR',
+                'reason': 'VARCHAR'
+              }},
+              header := false,
+              auto_detect := false,
+              delim := ',',
+              quote := '\"',
+              escape := '\"',
+              strict_mode := false
             )
-            """
-        )
-        if not rows:
-            return
-        con.executemany(
-            f"INSERT INTO {_LAND_ROW_LOG} (ingest_id, id, source, status, reason) "
-            "VALUES (?, ?, ?, ?, ?)",
-            [
-                (ingest_id, row_id, source, status, reason)
-                for row_id, source, status, reason in rows
-            ],
+            """,
+            [ingest_id, tmp_csv.as_posix()],
         )
     finally:
         con.close()
+        if tmp_csv is not None:
+            tmp_csv.unlink(missing_ok=True)
 
 
 def _grid_to_csv_bytes(grid: list[list[Any]], header_row: int) -> bytes:
-    import csv
     import io
 
     if header_row >= len(grid):
@@ -298,7 +593,7 @@ def _grid_to_csv_bytes(grid: list[list[Any]], header_row: int) -> bytes:
 
 
 def ingest_batch(
-    files: list[tuple[str, bytes]],
+    files: Sequence[tuple[str, bytes | Path]],
     *,
     path: Path | None = None,
     space_id: str | None = None,
@@ -307,7 +602,11 @@ def ingest_batch(
 ) -> TriageReceipt:
     """Classify every file/sheet; ingest clean/dirty tabular; blob unstructured.
 
-    Never hard-fails the whole batch — each file gets a named reason.
+    Accepts ``(filename, Path)`` on disk (streaming, zero whole-file memory) or
+    ``(filename, bytes)`` for in-memory callers.
+
+    Never hard-fails the whole batch — each file gets a named reason, except
+    ``IngestWaitTimeout`` which propagates so HTTP callers retry on 409.
     UNSTRUCTURED with ``space_id`` + Postgres writes space-scoped chunks (RAG-01);
     without either, ``document_index`` stays ``pending`` — never a silent table.
     """
@@ -318,171 +617,271 @@ def ingest_batch(
     per_class: dict[str, int] = {}
     ingested_count = 0
     need_attention = 0
-    log_rows: list[tuple[int, str, str, str]] = []
+    log_spans: list[_LogSpan] = []
     conninfo = database_url if database_url is not None else os.environ.get("DATABASE_URL")
     tid = tenant_id or os.environ.get(
         "DMS_TENANT_ID", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     )
 
-    for filename, data in files:
-        triages = classify_bytes(filename=filename, data=data)
-        for tr in triages:
-            per_class[tr.classification.value] = per_class.get(tr.classification.value, 0) + 1
-            source = _source_label(filename, tr.sheet)
-            if tr.classification == SheetClass.UNSTRUCTURED:
-                key = hashlib.sha256(data).hexdigest()
-                blob_key = _blob_put(key, data, root=blob_root)
-                tr.blob_key = blob_key
-                tr.ingested = False
-                tr.document_index = "pending"
-                if space_id and conninfo:
-                    try:
-                        indexed = index_unstructured_upload(
-                            filename=filename,
-                            data=data,
-                            space_id=space_id,
-                            blob_key=blob_key,
-                            database_url=conninfo,
-                            tenant_id=tid,
-                        )
-                        tr.document_index = indexed["document_index"]
-                        tr.chunk_count = int(indexed["chunk_count"])
-                        tr.source_id = str(indexed["source_id"])
-                    except Exception as exc:  # noqa: BLE001
-                        tr.reason = f"{tr.reason}+chunk_index_failed:{exc}"[:180]
-                        need_attention += 1
-                else:
-                    if not space_id:
-                        tr.reason = f"{tr.reason}+awaiting_space_id"
-                    elif not conninfo:
-                        tr.reason = f"{tr.reason}+awaiting_database_url"
-                    need_attention += 1
-                _remember(
-                    log_rows,
-                    source,
-                    _refused_fates(
-                        _load_grid(filename, data, tr.sheet),
-                        status="dropped",
-                        reason=tr.reason,
-                    ),
-                )
-                results.append(tr)
-                continue
+    with tempfile.TemporaryDirectory(prefix="dms-batch-") as scratch_str:
+        scratch = Path(scratch_str)
+        for file_idx, (filename, payload) in enumerate(files):
+            if isinstance(payload, Path):
+                src_path = payload
+            else:
+                ext = Path(filename).suffix.lower()
+                safe_ext = ext if ext and len(ext) <= 10 and ext[1:].isalnum() else ".bin"
+                src_path = scratch / f"in_{file_idx}{safe_ext}"
+                src_path.write_bytes(bytes(payload))
 
-            if tr.classification == SheetClass.HEADERLESS:
-                tr.ingested = False
-                need_attention += 1
-                _remember(
-                    log_rows,
-                    source,
-                    _refused_fates(
-                        _load_grid(filename, data, tr.sheet),
-                        status="failed",
-                        reason=tr.reason,
-                    ),
-                )
-                results.append(tr)
-                continue
+            triages = classify_path(filename=filename, path=src_path)
+            is_xlsx = filename.lower().endswith((".xlsx", ".xlsm"))
+            wb = None
+            wb_fh = None
+            if is_xlsx:
+                try:
+                    from openpyxl import load_workbook
 
-            # TABULAR_CLEAN / TABULAR_DIRTY / MULTI_TABLE — attempt bronze write.
-            # MULTI_TABLE still needs attention (split remaining regions), but the
-            # first header band is what a uniquely scoped sheet ask can certify.
-            # Dirty still lands (honest receipt names the fix) so steward can repair later
-            fates: list[_Fate] = []
+                    wb_fh = src_path.open("rb")
+                    wb = load_workbook(wb_fh, read_only=True, data_only=True)
+                except Exception:  # noqa: BLE001
+                    wb = None
+                    if wb_fh is not None:
+                        wb_fh.close()
+                        wb_fh = None
+
             try:
-                if filename.lower().endswith((".xlsx", ".xlsm")):
-                    from dms_executor.triage import parse_xlsx_grids
+                file_digest: str | None = None
+                for sheet_idx, tr in enumerate(triages):
+                    per_class[tr.classification.value] = (
+                        per_class.get(tr.classification.value, 0) + 1
+                    )
+                    source = _source_label(filename, tr.sheet)
 
-                    sheets = parse_xlsx_grids(data)
-                    sheet_grid = None
-                    for name, g in sheets:
-                        if tr.sheet is None or name == tr.sheet:
-                            sheet_grid = g
-                            break
-                    if sheet_grid is None or tr.header_row is None:
+                    if tr.classification == SheetClass.UNSTRUCTURED:
+                        if file_digest is None:
+                            file_digest = _sha256_file(src_path)
+                        blob_key = _blob_put_file(file_digest, src_path, root=blob_root)
+                        tr.blob_key = blob_key
                         tr.ingested = False
-                        tr.reason = tr.reason + "+no_extractable_grid"
-                        need_attention += 1
-                        _remember(
-                            log_rows,
-                            source,
-                            _refused_fates(
-                                sheet_grid, status="failed", reason=tr.reason
-                            ),
-                        )
+                        tr.document_index = "pending"
+                        if space_id and conninfo:
+                            try:
+                                indexed = index_unstructured_upload(
+                                    filename=filename,
+                                    file_path=src_path,
+                                    space_id=space_id,
+                                    blob_key=blob_key,
+                                    database_url=conninfo,
+                                    tenant_id=tid,
+                                )
+                                tr.document_index = indexed["document_index"]
+                                tr.chunk_count = int(indexed["chunk_count"])
+                                tr.source_id = str(indexed["source_id"])
+                            except Exception as exc:  # noqa: BLE001
+                                tr.reason = f"{tr.reason}+chunk_index_failed:{exc}"[:180]
+                                need_attention += 1
+                        else:
+                            if not space_id:
+                                tr.reason = f"{tr.reason}+awaiting_space_id"
+                            elif not conninfo:
+                                tr.reason = f"{tr.reason}+awaiting_database_url"
+                            need_attention += 1
+                        n_rows = _count_source_rows(filename, src_path, tr.sheet, wb=wb)
+                        for s_start, s_end, s_src, s_st, s_rsn in _refused_spans(
+                            n_rows, source=source, status="dropped", reason=tr.reason
+                        ):
+                            _append_span(log_spans, s_start, s_end, s_src, s_st, s_rsn)
                         results.append(tr)
                         continue
-                    fates = _grid_fates(sheet_grid, tr.header_row)
-                    csv_bytes = _grid_to_csv_bytes(sheet_grid, tr.header_row)
-                    sheet = tr.sheet or "sheet"
-                    stem = f"{Path(filename).stem}_{sheet}"
-                    # BRONZE-SPACE-NAME-01 (F-TBD-111): the sheet name is a
-                    # proposal that goes through the Space-aware claim. A fixed
-                    # table_name skipped the claim, so the same workbook stem and
-                    # sheet from another Space, or from another folder, DROPped
-                    # the earlier table.
-                    receipt = ingest_csv_bytes(
-                        filename=f"{stem}.csv",
-                        data=csv_bytes,
-                        path=db_path,
-                        claim_name=bronze_table_for_sheet(filename, sheet).split(".", 1)[-1],
-                        owner=f"{filename}#{sheet}",
-                        space_id=space_id,
-                    )
-                else:
-                    # CSV: title row, or MULTI_TABLE first band (stop at blank).
-                    # Whole-file ingest would union stacked tables — the merge trap.
-                    if _trim_before_land(tr.classification, tr.header_row):
-                        grid = parse_csv_grid(data)
-                        header_row = tr.header_row or 0
-                        fates = _grid_fates(grid, header_row)
-                        csv_bytes = _grid_to_csv_bytes(grid, header_row)
-                        receipt = ingest_csv_bytes(
-                            filename=filename,
-                            data=csv_bytes,
-                            path=db_path,
-                            space_id=space_id,
-                        )
-                    else:
-                        fates = _whole_file_fates(parse_csv_grid(data))
-                        receipt = ingest_csv_bytes(
-                            filename=filename,
-                            data=data,
-                            path=db_path,
-                            space_id=space_id,
-                        )
-                if receipt.quarantined and not receipt.table:
-                    tr.ingested = False
-                    tr.reason = receipt.reasons[0]["reason"] if receipt.reasons else "ingest_failed"
-                    need_attention += 1
-                    fates = _fail_accepted(fates, tr.reason)
-                else:
-                    tr.ingested = True
-                    tr.table = receipt.table
-                    ingested_count += 1
-                    # BRONZE-SPACE-NAME-01: a name another file or Space holds is
-                    # stored under a suffixed name. The receipt says so (R-0011),
-                    # instead of reporting the table as if nothing collided.
-                    for note in receipt.reasons or ():
-                        text = str(note.get("reason") or "")
-                        if text.startswith("name ") and text.endswith(COLLISION_NOTE_SUFFIX):
-                            tr.reason = f"{tr.reason}+{text}"
-                    if tr.classification in (
-                        SheetClass.TABULAR_DIRTY,
-                        SheetClass.MULTI_TABLE,
-                    ):
-                        need_attention += 1  # ingested but needs attention
-            except Exception as exc:  # noqa: BLE001
-                tr.ingested = False
-                tr.reason = f"ingest_error:{exc}"[:180]
-                need_attention += 1
-                fates = _fail_accepted(fates, tr.reason)
-            _remember(log_rows, source, fates)
-            results.append(tr)
+
+                    if tr.classification == SheetClass.HEADERLESS:
+                        tr.ingested = False
+                        need_attention += 1
+                        n_rows = _count_source_rows(filename, src_path, tr.sheet, wb=wb)
+                        for s_start, s_end, s_src, s_st, s_rsn in _refused_spans(
+                            n_rows, source=source, status="failed", reason=tr.reason
+                        ):
+                            _append_span(log_spans, s_start, s_end, s_src, s_st, s_rsn)
+                        results.append(tr)
+                        continue
+
+                    file_spans: list[_LogSpan] = []
+                    trimmed_csv: Path | None = None
+                    whole_csv_mode = False
+                    try:
+                        if is_xlsx:
+                            ws = None
+                            if wb is not None:
+                                for s_name in wb.sheetnames:
+                                    if tr.sheet is None or s_name == tr.sheet:
+                                        ws = wb[s_name]
+                                        break
+                            if ws is None or tr.header_row is None:
+                                tr.ingested = False
+                                tr.reason = tr.reason + "+no_extractable_grid"
+                                need_attention += 1
+                                n_rows = (
+                                    sum(1 for _ in ws.iter_rows(values_only=True))
+                                    if ws is not None
+                                    else 0
+                                )
+                                for s_start, s_end, s_src, s_st, s_rsn in _refused_spans(
+                                    n_rows, source=source, status="failed", reason=tr.reason
+                                ):
+                                    _append_span(log_spans, s_start, s_end, s_src, s_st, s_rsn)
+                                results.append(tr)
+                                continue
+
+                            trimmed_csv = scratch / f"trim_{file_idx}_{sheet_idx}.csv"
+                            file_spans = _stream_trim_to_csv(
+                                ws.iter_rows(values_only=True),
+                                tr.header_row,
+                                trimmed_csv,
+                                source=source,
+                            )
+                            sheet = tr.sheet or "sheet"
+                            stem = f"{Path(filename).stem}_{sheet}"
+                            receipt = ingest_csv_bytes(
+                                filename=f"{stem}.csv",
+                                file_path=trimmed_csv,
+                                path=db_path,
+                                claim_name=bronze_table_for_sheet(filename, sheet).split(".", 1)[
+                                    -1
+                                ],
+                                owner=f"{filename}#{sheet}",
+                                space_id=space_id,
+                            )
+                        elif _trim_before_land(tr.classification, tr.header_row):
+                            trimmed_csv = scratch / f"trim_{file_idx}_{sheet_idx}.csv"
+                            with src_path.open(
+                                "r", encoding="utf-8-sig", errors="replace", newline=""
+                            ) as reader_fh:
+                                file_spans = _stream_trim_to_csv(
+                                    csv.reader(reader_fh),
+                                    tr.header_row or 0,
+                                    trimmed_csv,
+                                    source=source,
+                                )
+                            receipt = ingest_csv_bytes(
+                                filename=filename,
+                                file_path=trimmed_csv,
+                                path=db_path,
+                                space_id=space_id,
+                            )
+                        else:
+                            whole_csv_mode = True
+                            receipt = ingest_csv_bytes(
+                                filename=filename,
+                                file_path=src_path,
+                                path=db_path,
+                                space_id=space_id,
+                            )
+
+                        if receipt.quarantined and not receipt.table:
+                            tr.ingested = False
+                            tr.reason = (
+                                receipt.reasons[0]["reason"]
+                                if receipt.reasons
+                                else "ingest_failed"
+                            )
+                            need_attention += 1
+                            if whole_csv_mode:
+                                total_rows = _count_csv_rows(src_path)
+                                file_spans = (
+                                    [(2, total_rows, source, "failed", tr.reason)]
+                                    if total_rows >= 2
+                                    else [(1, 1, source, "failed", tr.reason)]
+                                )
+                            else:
+                                file_spans = _fail_accepted_spans(
+                                    file_spans, source=source, reason=tr.reason
+                                )
+                        else:
+                            tr.ingested = True
+                            tr.table = receipt.table
+                            ingested_count += 1
+                            if whole_csv_mode and receipt.ingested > 0:
+                                personal_hdr = any(
+                                    r.get("reason") == "csv_header_personal"
+                                    for r in (receipt.reasons or ())
+                                )
+                                first_data_row = 1 if personal_hdr else 2
+                                file_spans = [
+                                    (
+                                        first_data_row,
+                                        first_data_row + receipt.ingested - 1,
+                                        source,
+                                        "accepted",
+                                        "landed",
+                                    )
+                                ]
+                            for note in receipt.reasons or ():
+                                text = str(note.get("reason") or "")
+                                if text.startswith("name ") and text.endswith(
+                                    COLLISION_NOTE_SUFFIX
+                                ):
+                                    tr.reason = f"{tr.reason}+{text}"
+                            if tr.classification in (
+                                SheetClass.TABULAR_DIRTY,
+                                SheetClass.MULTI_TABLE,
+                            ):
+                                need_attention += 1
+                    except IngestWaitTimeout:
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        tr.ingested = False
+                        tr.reason = f"ingest_error:{exc}"[:180]
+                        need_attention += 1
+                        if whole_csv_mode:
+                            total_rows = _count_csv_rows(src_path)
+                            file_spans = (
+                                [(2, total_rows, source, "failed", tr.reason)]
+                                if total_rows >= 2
+                                else [(1, 1, source, "failed", tr.reason)]
+                            )
+                        else:
+                            file_spans = _fail_accepted_spans(
+                                file_spans, source=source, reason=tr.reason
+                            )
+                    finally:
+                        if trimmed_csv is not None:
+                            trimmed_csv.unlink(missing_ok=True)
+
+                    for s_start, s_end, s_src, s_st, s_rsn in file_spans:
+                        _append_span(log_spans, s_start, s_end, s_src, s_st, s_rsn)
+                    results.append(tr)
+            finally:
+                if wb is not None:
+                    wb.close()
+                if wb_fh is not None:
+                    wb_fh.close()
 
     # Row fates are known before serving sync. Write them first so a sync
     # failure cannot skip the audit of what landed.
-    _write_land_row_log(db_path, ingest_id, log_rows)
+    _write_land_row_log(db_path, ingest_id, log_spans)
+
+    logical_tables: list[dict[str, Any]] = []
+    if ingested_count:
+        shape_hashes: dict[str, str] = {}
+        for tr in results:
+            if tr.ingested and tr.table and tr.shape_fingerprint is not None:
+                fp = tr.shape_fingerprint
+                shape_hashes[tr.table] = (
+                    f"{fp.col_count}:{fp.header_text_hash}:{fp.type_signature}"
+                )
+        try:
+            member_to_group, logical_tables = refresh_upload_groups(
+                path=db_path,
+                space_id=space_id,
+                shape_hashes=shape_hashes,
+            )
+            for tr in results:
+                if tr.ingested and tr.table and tr.table in member_to_group:
+                    tr.logical_table = member_to_group[tr.table]
+                    tr.table = member_to_group[tr.table]
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("upload group build skipped: %s", exc)
 
     # The sync outcome rides out on the receipt, not only in a log line. A
     # customer reads the receipt; nobody reads the warning (R-0011).
@@ -500,4 +899,5 @@ def ingest_batch(
         ingest_id=ingest_id,
         serving_sync=sync_state,
         serving_sync_detail=sync_detail,
+        logical_tables=logical_tables,
     )
