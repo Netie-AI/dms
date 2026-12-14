@@ -53,6 +53,7 @@ from bench.bird.corpus import (  # noqa: E402
 from bench.bird.ex import nearest_rank  # noqa: E402
 from bench.bird.gold import locate_db, schema_block  # noqa: E402
 from bench.bird.run import post_json  # noqa: E402
+from eval_isolation import scoped_arm  # noqa: E402
 
 FLAG = "DMS_GENERALITY"
 SLICE = ROOT / "tests" / "fixtures" / "generality" / "slice.json"
@@ -1142,7 +1143,8 @@ def main(argv: list[str] | None = None) -> int:
             write_outputs(args.out, report)
             print(render_md(report))
             return 0 if report["complete"] else 1
-        return run_live(args)
+        with scoped_arm():
+            return run_live(args)
     except GeneralityError as exc:
         print(f"FAIL: {exc}")
         return 1

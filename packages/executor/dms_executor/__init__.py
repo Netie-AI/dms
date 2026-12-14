@@ -719,6 +719,9 @@ class Executor:
     def _store_turn(
         self, session_id: str | None, space_id: str | None, env: dict[str, Any]
     ) -> None:
+        from dms_executor.confidence import finalize_confidence
+
+        finalize_confidence(env)
         key = turn_key(session_id, space_id)
         if key is None:
             return

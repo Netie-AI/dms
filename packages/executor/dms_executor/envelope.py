@@ -2483,8 +2483,9 @@ def build_answer_envelope(
     from cortex_client.runtime_check import attach_runtime_banner
 
     from dms_executor.chart_spec import attach_chart_spec
+    from dms_executor.confidence import stamp_confidence
 
-    return attach_runtime_banner(attach_chart_spec(masked))
+    return stamp_confidence(attach_runtime_banner(attach_chart_spec(masked)))
 
 
 def _infer_source_kind(name: str, raw_kind: str | None) -> str:

@@ -32,6 +32,7 @@ SCRIPTS = Path(__file__).resolve().parent
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+from eval_isolation import scoped_arm  # noqa: E402
 from score_bound import (  # noqa: E402
     bound_line,
     bound_pct,
@@ -782,7 +783,8 @@ def main(argv: list[str]) -> int:
     if args.minidev or args.compare:
         from bird_minidev import run_minidev_cli
 
-        return run_minidev_cli(args, dict(os.environ))
+        with scoped_arm():
+            return run_minidev_cli(args, dict(os.environ))
     space = (args.space or os.environ.get("BIRD_SPACE_ID") or BIRD_SPACE).strip()
     if args.live:
         try:
@@ -791,9 +793,11 @@ def main(argv: list[str]) -> int:
             print(f"CONFIG: {exc}")
             print("VERDICT: CONFIG")
             return EXIT_CONFIG
-        return live(url, args.timeout, space, args.oracle_db)
+        with scoped_arm():
+            return live(url, args.timeout, space, args.oracle_db)
     if args.ab:
-        return ab_offline(args.oracle_db)
+        with scoped_arm():
+            return ab_offline(args.oracle_db)
     print(
         "usage: python scripts/score_bird.py --self-check | --ab | --live | "
         "--minidev JSON --live | --compare A B\n"
