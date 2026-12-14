@@ -163,6 +163,143 @@ def test_timeout_is_an_error_not_a_limit() -> None:
     assert err == "statement_timeout"
 
 
+def test_5000_row_list_on_chat_ask_envelope_is_whole_and_stored(
+    tmp_path: Path, store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#940/#950: a 5,000-row answer returns and stores every row, no LIMIT injected.
+
+    Asserted on the POST /v1/chat/ask envelope (rule 10a) and on the stored
+    result read back through /v1/results, not only on the SQL.
+    """
+    import json
+    from typing import Any
+
+    import httpx
+    from dms_core import ov_chat
+    from dms_executor import plain_path
+    from dms_executor.envelope import assert_envelope_valid
+    from test_ov_wait_01 import _SPACE, _ask_client, _Cortex
+    from test_plain_path_01 import Script, _answer, _quantities, _use
+
+    n = 5000
+    monkeypatch.setattr(ov_chat, "_sleep", lambda _s: None)
+    monkeypatch.setattr(
+        httpx,
+        "post",
+        lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("no live network")),
+    )
+    client = _ask_client(tmp_path, monkeypatch, _Cortex())
+    con = duckdb.connect(str(tmp_path / "ov_wait.duckdb"))
+    try:
+        con.execute("DELETE FROM suppliers")
+        con.execute(
+            "INSERT INTO suppliers "
+            "(supplier_id, supplier_name, country, lead_time_days, risk_score, last_audit_date) "
+            "SELECT 'SUP-' || lpad(CAST(i AS VARCHAR), 5, '0'), "
+            "'Supplier ' || CAST(i AS VARCHAR), 'MY', i, 10.25 + i, DATE '2026-09-01' "
+            f"FROM generate_series(1, {n}) t(i)"
+        )
+        source = con.execute("SELECT count(*) FROM suppliers").fetchone()
+    finally:
+        con.close()
+    assert source is not None and int(source[0]) == n
+
+    sql = "SELECT supplier_id, lead_time_days FROM suppliers ORDER BY lead_time_days"
+
+    def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        tools = script.calls[-1]["tools"]
+        if tools == ["list_quantities"]:
+            return _quantities([n, 1, n])
+        if tools == ["return_answer"]:
+            return _answer(
+                "{f1} suppliers are listed, lead times from {f2} to {f3} days.",
+                (n, 1, n),
+            )
+        return _use("run_sql", {"sql": sql}, "sql_5000")
+
+    script = Script([_step])
+    monkeypatch.setenv(plain_path.FLAG, "1")
+    monkeypatch.setattr(plain_path, "ov_chat", script)
+    try:
+        resp = client.post(
+            "/v1/chat/ask",
+            json={
+                "question": "List every supplier with its lead time",
+                "space_id": _SPACE,
+                "session_id": "ses_5000_rows",
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert_envelope_valid(body)
+        assert body["badge"] == "AI_SQL_RAN", body["text"]
+        assert body["abstained"] is False
+        assert "5000 suppliers are listed" in body["text"]
+        for word in ("capped", "truncat", "first 1000", "first 50 "):
+            assert word not in body["text"].lower()
+
+        # Every row is on the envelope, in order, and the count matches the source.
+        rows = body["rows"]
+        assert len(rows) == n == int(source[0])
+        assert rows[0] == {"supplier_id": "SUP-00001", "lead_time_days": 1}
+        assert rows[999]["supplier_id"] == "SUP-01000"
+        assert rows[1000]["supplier_id"] == "SUP-01001"
+        assert rows[n - 1] == {"supplier_id": "SUP-05000", "lead_time_days": n}
+        assert [r["lead_time_days"] for r in rows] == list(range(1, n + 1))
+
+        # The executed SQL is the model's SQL, unchanged: no injected LIMIT.
+        assert body["sql_used"].strip() == sql
+        assert "LIMIT" not in body["sql_used"].upper()
+
+        # The stored result is whole and matches the envelope rows byte for byte.
+        result = body["result"]
+        assert result["row_count"] == n
+        stored = get(result["id"])
+        assert stored.row_count == n
+        assert stored.sql.strip() == sql
+        assert sql_injects_row_cap(stored.sql) is False
+        assert stored.sha256 == result["sha256"]
+        assert stored.sha256 == canonical_sha256(["supplier_id", "lead_time_days"], rows)
+        pq = duckdb.connect(":memory:")
+        try:
+            counted = pq.execute(
+                "SELECT count(*), min(lead_time_days), max(lead_time_days) FROM read_parquet('"
+                + str(stored.parquet_path).replace("'", "''")
+                + "')"
+            ).fetchone()
+        finally:
+            pq.close()
+        assert counted == (n, 1, n)
+
+        # Paging and download read the stored result, not a preview.
+        tail = client.get(f"/v1/results/{result['id']}", params={"offset": n - 2, "limit": 10})
+        assert tail.status_code == 200, tail.text
+        tail_body = tail.json()
+        assert tail_body["row_count"] == n
+        assert [r["supplier_id"] for r in tail_body["rows"]] == ["SUP-04999", "SUP-05000"]
+        csv_resp = client.get(f"/v1/results/{result['id']}/download", params={"format": "csv"})
+        assert csv_resp.status_code == 200
+        lines = csv_resp.text.strip().splitlines()
+        assert len(lines) == n + 1
+        assert lines[-1] == "SUP-05000,5000"
+
+        # The model saw a preview that says it is one, plus the exact count.
+        compose = next(c for c in script.calls if c["tools"] == ["return_answer"])
+        tool_msg = next(m for m in compose["messages"] if m.get("role") == "tool")
+        payload = json.loads(tool_msg["content"])
+        assert payload["row_count"] == n
+        assert payload["truncated"] is False
+        assert payload["result_id"] == result["id"]
+        assert payload["preview_rows"] == len(payload["rows"]) < n
+        compose_text = json.dumps(compose["messages"])
+        assert f"<row_count>{n}</row_count>" in compose_text
+        assert f"of the {n} stored rows" in compose_text
+    finally:
+        from dms_api import settings as settings_mod
+
+        settings_mod.get_settings.cache_clear()
+
+
 def test_http_page_and_download(store: Path) -> None:
     from dms_api.app import create_app
     from dms_api.settings import get_settings
