@@ -72,7 +72,7 @@ from dms_api.settings import get_settings
 from dms_api.store.binding import StoreBinding
 from dms_api.store.memory import DemoSpaceStore
 from dms_api.tenant_http import install as install_tenant_errors
-from dms_api.wiring import build_ask_service
+from dms_api.wiring import build_ask_service, health_plain_prompts
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +154,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from dms_core.ov_chat import warn_direct_startup
 
     warn_direct_startup(logger)
+    # PLAIN-CHECK-SILENT-01 (#996): a missing plain-path prompt file is named
+    # at startup, not first found by a refused answer. /health reads the same
+    # check and reports status "degraded" while it fails.
+    prompts = health_plain_prompts()
+    if not prompts.get("ok"):
+        logger.error(
+            "plain-path prompt files missing or empty: %s (error=%s); "
+            "/health reports degraded and the figure check cannot run",
+            ",".join(prompts.get("missing") or []) or "-",
+            prompts.get("error") or "-",
+        )
     migrate_error: str | None = None
     if settings.database_url:
         try:
