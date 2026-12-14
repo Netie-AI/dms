@@ -574,8 +574,10 @@ def _build_map(
             for table in db.tables()
             if not table.split(".")[-1].startswith("_")
         ]
-        names = [table for table in all_tables if _is_granted(table, grantable)]
-        ungranted = [table for table in all_tables if not _is_granted(table, grantable)]
+        names = [table for table in all_tables if _is_granted(table, grantable, db.dialect)]
+        ungranted = [
+            table for table in all_tables if not _is_granted(table, grantable, db.dialect)
+        ]
         raw_members, group_files, member_to_group = _grouped_info_from_con(db, space_id)
         tables: dict[str, dict[str, Any]] = {}
         for table in names:
@@ -3115,22 +3117,28 @@ def _cost(reply: Mapping[str, Any]) -> float:
     return 0.0
 
 
-def _is_granted(table: str, grantable: set[str]) -> bool:
-    low = table.lower()
-    bare = low.split(".")[-1]
-    return low in grantable or bare in grantable or f"main.{bare}" in grantable
+def _is_granted(table: str, grantable: set[str], dialect: str | None) -> bool:
+    """The grant key ``serve_gap`` uses (PLAIN-GRANT-02, #926).
+
+    A bare grant covers the default schema only, so ``people`` does not
+    grant ``hr.people``. A check that cannot settle the name refuses.
+    """
+    from dms_executor.grant_struct import relation_gap
+
+    try:
+        return relation_gap(table, grantable=set(grantable), dialect=dialect) is None
+    except Exception:  # noqa: BLE001 - an unsettled name is not granted
+        return False
 
 
 def _table_info(state: _Loop, table: str) -> dict[str, Any] | None:
-    key = table.lower()
+    # Exact name, or the default-schema spelling of it. ``hr.people`` never
+    # resolves to a granted ``people`` (PLAIN-GRANT-02, #926).
+    key = table.strip().lower()
     info = state.mapped["tables"].get(key)
-    if info is not None:
-        return info
-    bare = key.split(".")[-1]
-    for name, item in state.mapped["tables"].items():
-        if name.split(".")[-1] == bare:
-            return item
-    return None
+    if info is None and key.startswith("main."):
+        info = state.mapped["tables"].get(key[len("main.") :])
+    return info if isinstance(info, dict) else None
 
 
 def _known_ungranted(state: _Loop, table: str) -> str:
