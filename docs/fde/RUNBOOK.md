@@ -86,7 +86,7 @@ Done when the receipt has 0 truncated tables and 0 skipped tables, and the untyp
 
 1. Derive from the connected data: `POST /v1/spaces/{space_id}/ontology/derive`, then read `GET /v1/spaces/{space_id}/ontology`.
    - Objects come from tables and keys. Links come from declared FKs. Each link starts `unverified` and is measured against the landed rows; only verified links are used to join.
-   - Check that the link count matches what the DBA says they declared. If it is zero on PostgreSQL with a read-only login, you are hitting the INFORMATION_SCHEMA blind spot that #545 fixes.
+   - Check that the link count matches what the DBA says they declared. If it is zero on PostgreSQL with a read-only login, check you are on a build with #545 (merged 2026-11-27 MYT), which reads keys from `pg_catalog`.
 2. AI-assisted compile (flag `DMS_AO_COMPILE`, needs an OpenVault-issued key for DMS): `POST /v1/ontology/data/compile?space_id=...`, then `GET /v1/ontology/data/diff`. This proposes grains, measures and descriptions. See the PII note in the security section before turning it on.
    - FDE setting: `DMS_AO_RESPONSE_FORMAT=1`. That sends a JSON schema on the ontology role. The product default stays off. Do not flip it in a tenant sheet unless you meant to. Record it with the other flags.
    - `DMS_AO_COMPILE_RESILIENT=1` (default off) keeps one bad table call from failing the POST. The route returns 200 with `status` `partial` or `refused` and a `gaps` list, or a typed 4xx/503. It compiles only that Space's granted tables. `DMS_AO_COMPILE_DEADLINE_S` is the caller budget in seconds. Unset means no fixed client timeout. A timeout is `ao_ov_timeout`.
@@ -211,7 +211,7 @@ At fleet scale, `factory` makes seeded tenants (8 domains x 4 naming styles, any
   - Rotating, minting or changing keys and auth is a founder-approved change with a 1-hour objection window.
 - **PII.**
   - Before connecting, ask the steward to list personal-data columns (names, emails, phone numbers, national IDs, salaries).
-  - AO-MASK-01 (#505, still open) makes AI compile prompts carry only masked or non-personal sample values. Until it lands, keep PII columns out of the grant for any Space where `DMS_AO_COMPILE` is on.
+  - AO-MASK-01 (#505, merged 2026-12-01 MYT) makes AI compile prompts carry only masked or non-personal sample values. Still keep PII columns out of the grant unless a question needs them.
   - Where a question does not need a PII column, leave it out of the grant.
   - The practice HR pack has `full_name` and `email` on purpose, so the team rehearses this.
 - **Tenant isolation.** One tenant per company, then one Space per company, with grants scoped to that Space. Never point a second company at the default tenant, and never reuse a Space or a bronze lake across customers.
