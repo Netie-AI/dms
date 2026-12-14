@@ -151,9 +151,10 @@ def test_readonly_sql_rejects_before_execute(
         assert not missing.exists()
 
 
-def test_row_cap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_row_cap_is_removed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("DMS_HARNESS_SEC", "1")
     monkeypatch.setenv("DMS_HARNESS_ROW_CAP", "2")
+    monkeypatch.setenv("DMS_RESULT_STORE", str(tmp_path / "results"))
     import duckdb
     from dms_executor.sql_loop import run_readonly
 
@@ -163,8 +164,9 @@ def test_row_cap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     con.execute("INSERT INTO nums VALUES (1), (2), (3)")
     con.close()
     rows, err = run_readonly("SELECT n FROM nums", path, grants={"nums"})
-    assert rows is None
-    assert err == "row_cap"
+    assert err is None
+    assert rows is not None
+    assert [row["n"] for row in rows] == [1, 2, 3]
 
 
 def test_statement_timeout_drops_rows() -> None:

@@ -35,8 +35,9 @@ import re
 import threading
 import time
 from collections import deque
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import duckdb
 
@@ -135,8 +136,10 @@ class WarehouseBusy(IngestWaitTimeout):
 
     Cortex serves reads from its own read-only instance of the shared file,
     and DuckDB lets no process open the file read-write beside it. That hold
-    is short (one ask). This is the named refusal when it was not: the API
-    answers 503 ``warehouse_busy`` and the caller retries. Nothing was written.
+    is short (one ask). This is the named refusal when it was not. It is an
+    ``IngestWaitTimeout``, so ``ingest_after_readers`` retries it with backoff
+    and the API then answers 409 ``warehouse_busy`` with a plain message.
+    Nothing was written by the open that failed.
     """
 
     code = "warehouse_busy"
@@ -204,6 +207,34 @@ SERVING_ERRORS: tuple[type[Exception], ...] = (
 
 def ingest_wait_s() -> float:
     return _env_float(_INGEST_WAIT_ENV, DEFAULT_INGEST_WAIT_S)
+
+
+_T = TypeVar("_T")
+INGEST_BUSY_ATTEMPTS = 4
+
+
+def ingest_after_readers(run: Callable[[], _T], *, attempts: int = INGEST_BUSY_ATTEMPTS) -> _T:
+    """Run ingest after readers drain. Retries ``IngestWaitTimeout`` with backoff.
+
+    One acquire already waits ``DMS_LAKE_INGEST_WAIT_S``. A leaked or in-flight
+    serving read can still hold the file past that bound; backoff lets it go
+    before the HTTP layer names the lake busy. Callers that still see
+    ``IngestWaitTimeout`` must not turn it into HTTP 500.
+    """
+    delay = 0.5
+    last: IngestWaitTimeout | None = None
+    rounds = max(1, int(attempts))
+    for i in range(rounds):
+        try:
+            return run()
+        except IngestWaitTimeout as exc:
+            last = exc
+            if i + 1 >= rounds:
+                break
+            time.sleep(delay)
+            delay = min(delay * 2, 8.0)
+    assert last is not None
+    raise last
 
 
 def serving_lease_cap() -> int:
@@ -1005,6 +1036,44 @@ def _give_back(
         lake.mu.notify_all()
 
 
+def connect_readonly_file(path: Path | str) -> duckdb.DuckDBPyConnection:
+    """Open a DuckDB file read-only outside the warehouse serving pool.
+
+    QUERY-IN-PLACE uses this for a customer-attached ``.duckdb`` source. It is
+    not a lake parent: no serving memory limit, no config lock, no registry lease.
+    """
+    key = _key(path)
+    return duckdb.connect(key, read_only=True)
+
+
+def connect_job_file(
+    path: Path | str,
+    *,
+    memory_limit: str,
+    threads: int,
+    temp_directory: Path | str,
+) -> duckdb.DuckDBPyConnection:
+    """Open the lake read-only inside a query-job child process (DMS-JOBS-01).
+
+    The child is its own process, so it cannot borrow this process's serving
+    parent; the API process holds a serving lease from ``open_lake`` for the
+    job's whole run, which is what keeps ingest waiting. The child needs its
+    own ``memory_limit``, ``threads`` and ``temp_directory`` (the job's spill
+    directory) set at connect, before it turns progress on and locks the
+    config. Read-only: DuckDB rejects every write statement on it.
+    """
+    key = _key(path)
+    return duckdb.connect(
+        key,
+        read_only=True,
+        config={
+            "memory_limit": str(memory_limit),
+            "threads": int(threads),
+            "temp_directory": str(temp_directory),
+        },
+    )
+
+
 def open_lake(path: Path | str, *, write: bool = False) -> _Lease:
     """Cursor for ``path``.
 
@@ -1140,6 +1209,22 @@ def close_lakes() -> None:
             _shutdown_locked(lake)
             lake.refs = 0
             lake.mu.notify_all()
+
+
+def forget_lake(path: Path | str) -> None:
+    """Close and evict a temporary staging lake from ``_LAKES``."""
+    text = str(path)
+    if text in {":memory:", ""}:
+        return
+    key = _key(path)
+    with _GUARD:
+        lake = _LAKES.pop(key, None)
+    if lake is None:
+        return
+    with lake.mu:
+        _shutdown_locked(lake)
+        lake.refs = 0
+        lake.mu.notify_all()
 
 
 _REAL_CONNECT = duckdb.connect

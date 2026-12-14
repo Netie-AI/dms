@@ -20,6 +20,8 @@ SCRIPTS = ROOT / "scripts"
 if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
+from eval_isolation import scoped_arm  # noqa: E402
+
 from bench.bird.corpus import fetch_release, load_questions, validate_full  # noqa: E402
 from bench.bird.ex import self_check as ex_self_check  # noqa: E402
 from bench.bird.gold import execute_readonly  # noqa: E402
@@ -153,20 +155,21 @@ def cmd_run(args: argparse.Namespace) -> int:
     out = Path(args.out)
     prior = load_jsonl(out)
     evidence = args.evidence == "on"
-    run_questions(
-        questions,
-        arm=args.arm,
-        db_root=Path(args.db_root),
-        spaces=spaces,
-        evidence=evidence,
-        simulate_yes=not args.no_yes,
-        concurrency=args.concurrency,
-        out=out,
-        api_base=api_base,
-        ov_url=ov_url,
-        ov_headers=headers,
-        prior=prior,
-    )
+    with scoped_arm():
+        run_questions(
+            questions,
+            arm=args.arm,
+            db_root=Path(args.db_root),
+            spaces=spaces,
+            evidence=evidence,
+            simulate_yes=not args.no_yes,
+            concurrency=args.concurrency,
+            out=out,
+            api_base=api_base,
+            ov_url=ov_url,
+            ov_headers=headers,
+            prior=prior,
+        )
     summary = report(load_jsonl(out))
     print(format_report(summary))
     if args.limit is not None:

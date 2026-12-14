@@ -5,6 +5,11 @@ read-only DuckDB instance. DuckDB lets no second process open the file
 read-write beside it, so the ingest write failed with "Could not set lock on
 file" and the route answered 500. The holder here is a real second process
 doing what Cortex does. The assertions are on the HTTP receipt, not internals.
+
+The wait is bounded: each open waits ``DMS_LAKE_INGEST_WAIT_S`` and
+``ingest_after_readers`` tries ``INGEST_BUSY_ATTEMPTS`` times with backoff. Past
+that the upload is the same named 409 a reader lease in this process gives,
+with code ``warehouse_busy`` and a plain message.
 """
 
 from __future__ import annotations
@@ -111,14 +116,31 @@ def test_upload_while_cortex_holds_the_file_briefly_is_ingested(
 def test_upload_while_cortex_holds_the_file_too_long_is_a_named_refusal(
     warehouse: Path, client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("DMS_LAKE_INGEST_WAIT_S", "0.5")
+    from dms_api.wiring import INGEST_BUSY_MESSAGE
+    from dms_executor.lake_registry import INGEST_BUSY_ATTEMPTS
+
+    monkeypatch.setenv("DMS_LAKE_INGEST_WAIT_S", "0.2")
+    # Every try waits 0.2s; backoff between tries is 0.5, 1, 2 (capped at 8).
+    bound = INGEST_BUSY_ATTEMPTS * 0.2 + sum(
+        min(0.5 * 2**i, 8.0) for i in range(INGEST_BUSY_ATTEMPTS - 1)
+    )
+    hold = bound + 3.0
     before = _tables(warehouse)
-    with _cortex_holds_the_file(warehouse, 3.0):
+    with _cortex_holds_the_file(warehouse, hold) as holder:
+        started = time.monotonic()
         res = _upload(client)
-    assert res.status_code == 503, res.text  # a named refusal, never a 500
-    assert res.json()["detail"]["code"] == "warehouse_busy"
+        elapsed = time.monotonic() - started
+        still_held = holder.poll() is None
+    assert still_held  # the refusal came while the file was still held: no endless block
+    assert elapsed < bound + 2.0, elapsed  # bounded by the wait and the retries
+    assert res.status_code == 409, res.text  # a named refusal, never a 500
+    detail = res.json()["detail"]
+    assert detail["code"] == "warehouse_busy"
+    assert detail["status"] == "busy, retrying"
+    assert detail["message"] == INGEST_BUSY_MESSAGE  # plain words the user reads
     assert res.headers["retry-after"] == "5"
     assert "lock" not in res.text.lower()  # no driver text reaches the user
+    assert "duckdb" not in res.text.lower()
     assert _tables(warehouse) == before  # nothing half-written
 
     again = _upload(client)  # the holder is gone: the same upload now lands

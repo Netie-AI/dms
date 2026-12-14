@@ -1090,7 +1090,15 @@ def main(argv: list[str] | None = None) -> int:
             f"scored_hashes={len(pack['scored_item_hashes'])} -> {SCORED_ITEM_HASHES_FILE_ENV}"
         )
         return 0
+    _repo_paths()
+    from eval_isolation import scoped_arm
+
     pack = json.loads(args.pack.read_text(encoding="utf-8"))
+    with scoped_arm():
+        return _grade_cmd(args, pack)
+
+
+def _grade_cmd(args: argparse.Namespace, pack: dict) -> int:
     if args.arm == "dms":
         if args.results is None:
             raise SystemExit("eval_pack: --arm dms needs --results")
