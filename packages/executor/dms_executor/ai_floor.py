@@ -48,7 +48,7 @@ _DEADLINE_MARGIN_S = 0.25
 _CHECKS = ("grant", "read_only", "explain", "total_guard", "currency", "shape")
 _ROLE = (
     "You are the analyst for this Space. "
-    "The harness executes SQL, caps the rows, and checks the grant. "
+    "The harness executes SQL and checks the grant. "
     "You do not state a figure. "
     "Think, then call the run_sql tool with one read-only SELECT. "
     "When a tool_result arrives, call run_sql again if the SQL should change. "

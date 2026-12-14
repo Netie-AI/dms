@@ -25,6 +25,11 @@ export function AnswerRowsTable({
   const isLg = useIsLg();
   const scroller = useRef<HTMLDivElement>(null);
   const [moreRight, setMoreRight] = useState(false);
+  const [clientOffset, setClientOffset] = useState(0);
+
+  useEffect(() => {
+    setClientOffset(0);
+  }, [rows]);
 
   // Below lg the table scrolls sideways inside its box; say so while columns hide.
   useEffect(() => {
@@ -48,13 +53,28 @@ export function AnswerRowsTable({
   if (!rows.length) return null;
   const cols = Object.keys(rows[0]);
   const serverPaging = totalRows != null && pageSize != null && onPageChange != null;
-  const shown = serverPaging ? rows : rows.slice(0, maxRows);
+  const clientPaging = !serverPaging && rows.length > maxRows;
+  const activeOffset = serverPaging
+    ? pageOffset
+    : clientPaging
+      ? Math.min(clientOffset, Math.max(0, Math.floor((rows.length - 1) / maxRows) * maxRows))
+      : 0;
+  const shown = serverPaging ? rows : rows.slice(activeOffset, activeOffset + maxRows);
   const total = serverPaging ? totalRows : rows.length;
   const size = serverPaging ? pageSize : maxRows;
-  const start = serverPaging ? pageOffset + 1 : 1;
-  const end = serverPaging ? pageOffset + shown.length : Math.min(maxRows, rows.length);
-  const canPrev = serverPaging && pageOffset > 0;
-  const canNext = serverPaging && pageOffset + shown.length < total;
+  const start = activeOffset + 1;
+  const end = activeOffset + shown.length;
+  const showPager = serverPaging || clientPaging;
+  const canPrev = showPager && activeOffset > 0;
+  const canNext = showPager && activeOffset + shown.length < total;
+  const changePage = (next: number) => {
+    const clamped = Math.max(0, next);
+    if (serverPaging) {
+      onPageChange(clamped);
+    } else {
+      setClientOffset(clamped);
+    }
+  };
   const isNumeric = (c: string) =>
     shown.every((r) => r[c] == null || typeof r[c] === "number") &&
     shown.some((r) => typeof r[c] === "number");
@@ -106,7 +126,7 @@ export function AnswerRowsTable({
               className="max-lg:bg-[var(--color-paper)] max-lg:odd:bg-[color-mix(in_srgb,var(--color-surface)_40%,var(--color-paper))] lg:odd:bg-[var(--color-surface)]/40"
             >
               <td className="border-b border-[var(--color-line)]/50 px-2 py-1 tabular-nums text-[var(--color-ink-muted)]">
-                {serverPaging ? pageOffset + i + 1 : i + 1}
+                {activeOffset + i + 1}
               </td>
               {cols.map((c, ci) => (
                 <td
@@ -143,15 +163,15 @@ export function AnswerRowsTable({
           {end} of {total.toLocaleString()}
           {isLg ? ` row${total === 1 ? "" : "s"}` : ""}
           {!serverPaging && rows.length > maxRows
-            ? " — Download CSV for the full set."
+            ? " - Download CSV for the full set."
             : ""}
         </p>
-        {serverPaging && (
+        {showPager && (
           <div className="flex items-center gap-1">
             <button
               type="button"
               disabled={!canPrev}
-              onClick={() => onPageChange(Math.max(0, pageOffset - size))}
+              onClick={() => changePage(activeOffset - size)}
               className="border border-[var(--color-line)] px-2 py-0.5 disabled:opacity-40 max-lg:min-h-11 max-lg:min-w-11"
             >
               Prev
@@ -159,7 +179,7 @@ export function AnswerRowsTable({
             <button
               type="button"
               disabled={!canNext}
-              onClick={() => onPageChange(pageOffset + size)}
+              onClick={() => changePage(activeOffset + size)}
               className="border border-[var(--color-line)] px-2 py-0.5 disabled:opacity-40 max-lg:min-h-11 max-lg:min-w-11"
             >
               Next
