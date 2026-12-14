@@ -4,6 +4,7 @@ import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { AnswerMessage, layerCopy } from "@/components/AnswerMessage";
 import { AppProvider } from "@/context/AppContext";
+import { rowsToCsv } from "@/lib/rowsToCsv";
 import type { AnswerEnvelope } from "@/lib/types";
 
 function markup(envelope: AnswerEnvelope): string {
@@ -178,5 +179,41 @@ describe("Document answer layer copy", () => {
     expect(layerCopy({ ...doc, route: "rag" }).headline).toBe(
       "This SQL was generated, then checked.",
     );
+  });
+
+  it("renders a 214-row list with 25-row paged preview and full 214-row CSV export", () => {
+    const rows = Array.from({ length: 214 }, (_, idx) => ({
+      supplier_id: `SUP-${String(idx + 1).padStart(3, "0")}`,
+      lead_time_days: idx + 1,
+    }));
+    const fullList: AnswerEnvelope = {
+      answer_id: "ans_214",
+      text: "214 suppliers are listed.",
+      values: [{ id: "v_count", value: 214, label: "row_count" }],
+      badge: "AI_SQL_RAN",
+      abstained: false,
+      sql_used: "SELECT supplier_id, lead_time_days FROM suppliers ORDER BY lead_time_days",
+      assumptions: [],
+      as_of: "2026-12-12T00:00:00Z",
+      contributing_sources: [],
+      rows,
+    };
+    const html = markup(fullList);
+    const tableAt = html.indexOf('data-testid="rows-table"');
+    const tableEnd = html.indexOf("</table>", tableAt);
+    const firstTable = html.slice(tableAt, tableEnd);
+    expect(firstTable).toContain("SUP-001");
+    expect(firstTable).toContain("SUP-025");
+    expect(firstTable).not.toContain("SUP-026");
+    expect(html).toContain("Showing 1-25 of 214 rows - Download CSV for the full set.");
+    expect(html).toContain(">Prev<");
+    expect(html).toContain(">Next<");
+    expect(html).toContain("Download CSV");
+    expect(html).toContain("Download Excel");
+    const csv = rowsToCsv(rows);
+    const lines = csv.trim().split("\r\n");
+    expect(lines).toHaveLength(215);
+    expect(lines[1]).toContain("SUP-001,1");
+    expect(lines[214]).toContain("SUP-214,214");
   });
 });
