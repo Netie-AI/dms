@@ -386,6 +386,10 @@ def chat_ask(
     if body.space_id and store.get(body.space_id) is None:
         raise HTTPException(status_code=404, detail="space_not_found")
 
+    from dms_api.persona_actor import resolve_space_caller
+
+    resolved_caller = resolve_space_caller(request, settings, space_id=body.space_id)
+
     # The clock covers the gate and the answer. A refused lane or an unknown
     # Space never reaches here, so those are not asks.
     clock_token = ensure_clock()
@@ -423,6 +427,7 @@ def chat_ask(
                 cortex=cortex,
                 ask=ask,
                 request=request,
+                caller_actor=resolved_caller,
             )
             with span("reconfirm_build"):
                 note_stage("reconfirm_build", "started")
@@ -658,14 +663,28 @@ def _answer_ask(
     cortex: CortexClient | None,
     ask: AskServicePort,
     request: Request,
+    caller_actor: str | None = None,
 ) -> dict[str, Any]:
     """The ask ladder after the compliance gate. Moved here unchanged by BANK-02
     so ``chat_ask`` can record the outcome; the gate stays in the route."""
+    from dms_core.people_map import bind_caller, reset_caller, space_map_store
+
+    from dms_api.persona_actor import resolve_space_caller
+
+    active_caller = (
+        caller_actor
+        if caller_actor is not None
+        else resolve_space_caller(request, settings, space_id=body.space_id)
+    )
     want_demo = settings.dms_ask_mode == "demo"
     if want_demo:
         if not decision.allowed and decision.reason not in _SOFT_GATE:
             raise HTTPException(status_code=403, detail=decision.reason)
-        env = ask.demo_ask(body.question, space_id=body.space_id)
+        demo_caller = bind_caller(active_caller)
+        try:
+            env = ask.demo_ask(body.question, space_id=body.space_id)
+        finally:
+            reset_caller(demo_caller)
         # None: a customer Space that still needs the live path. A live
         # envelope keeps its own ask_mode, including the rules_off ask-back
         # when no model client is configured. Only a demo-router envelope
@@ -681,7 +700,8 @@ def _answer_ask(
     if not decision.allowed and decision.reason not in _SOFT_GATE:
         raise HTTPException(status_code=403, detail=decision.reason)
 
-    if cortex is None:
+    has_ops = bool(body.space_id and space_map_store().has_space_ops(body.space_id))
+    if cortex is None and not has_ops:
         if settings.dms_demo_fallback:
             env = ask.demo_ask(body.question, space_id=body.space_id, allow_live=False)
             if isinstance(env, dict) and env.get("ask_mode") == "demo":
@@ -691,6 +711,7 @@ def _answer_ask(
             detail={"code": "cortex_unavailable", "message": "Cortex client not configured"},
         )
 
+    caller_token = bind_caller(active_caller)
     begin = getattr(ask, "begin_client_watch", None)
     watch = begin() if callable(begin) else None
     task = _arm_client_disconnect(request, watch[1]) if watch is not None else None
@@ -719,6 +740,7 @@ def _answer_ask(
                 )
             )
     finally:
+        reset_caller(caller_token)
         if watch is not None and watch[1].disconnected.is_set():
             mark_cancelled()
         _stop_client_disconnect(task)
@@ -934,6 +956,17 @@ def chat_drillthrough(
     )
     if not decision.allowed and decision.reason not in _SOFT_GATE:
         raise HTTPException(status_code=403, detail=decision.reason)
+
+    if body.token.startswith("dtinplace"):
+        from dms_api.wiring import inplace_drillthrough
+
+        resolved = inplace_drillthrough(body.token)
+        if resolved is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "drillthrough_not_found", "message": "drillthrough token unknown"},
+            )
+        return resolved
 
     if cortex is None:
         raise HTTPException(

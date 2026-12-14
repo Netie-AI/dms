@@ -112,14 +112,14 @@ run_gate() {
 }
 
 case "$GATE" in
-  ruff)    run_gate ruff ruff check apps packages tests "$@" ;;
+  ruff)    run_gate ruff ruff check apps packages tests tools "$@" ;;
   mypy)    run_gate mypy mypy apps/api/dms_api packages/core/dms_core \
              packages/cortex_client/cortex_client packages/executor/dms_executor \
              packages/ledger/dms_ledger "$@" ;;
   imports) run_gate import-linter lint-imports "$@" ;;
   pytest)  DMS_SKIP_CONTROL_PLANE_TESTS=1 run_gate pytest python -m pytest tests/ -q --tb=short "$@" ;;
   all)
-    run_gate ruff ruff check apps packages tests
+    run_gate ruff ruff check apps packages tests tools
     run_gate mypy mypy apps/api/dms_api packages/core/dms_core \
       packages/cortex_client/cortex_client packages/executor/dms_executor \
       packages/ledger/dms_ledger

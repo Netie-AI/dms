@@ -343,6 +343,9 @@ _group(
         "plain_ask_back": (
             f"This question needs a table that has not been granted to this Space, {_NO_FIGURE}"
         ),
+        "source_permission_denied": (
+            f"Your account cannot query that connected source in this Space, {_NO_FIGURE}"
+        ),
     },
 )
 _group(
@@ -378,6 +381,9 @@ _group(
 _group(
     ADMIN,
     {
+        "figure_check_unavailable": (
+            "I could not check the figures in that answer, so I did not give it."
+        ),
         "ask_failed": f"The answer service did not return a result, {_NO_FIGURE}",
         "model_unreachable": f"I could not reach the AI service just now, {_NO_FIGURE}",
         "insights_ai_error": f"The analysis service returned an error, {_NO_FIGURE}",

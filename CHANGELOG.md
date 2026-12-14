@@ -2,12 +2,32 @@
 
 Append-only. Never edited, only added to. Newest first.
 
-## 2026-12-12 - DMS-JOBS-01: async query jobs, progress, cancel, spill, summary tables
+<<<<<<< HEAD
+## 2026-12-12 - bulk row-log spans, streaming uploads, non-blocking staged ingest
 
-- **Why.** Big reads had only the ask deadline: no estimate, no progress, no cancel, no spill directory, and no way to keep a minute-long query's full result. Lane A ticket 13 of the large-data harness plan.
-- **What.** `DMS_QUERY_JOBS` default off (digit 1 only). On, `/v1/query-jobs` gates one SELECT with `validate_compiled_sql` (the Space's grants), then a child process runs it read-only with external access off, `DMS_LAKE_MEMORY_LIMIT`, `DMS_LAKE_THREADS` and its own spill directory under `DMS_QUERY_JOBS_DIR`. Events (SSE): queued, estimate (EXPLAIN JSON), running (DuckDB progress, `source=engine`, plus 0%/100% `source=boundary` edges), writing, done/failed/cancelled/timeout. Cancel interrupts, then kills after 5 s. The full result goes to Parquet (exact `row_count`, `sha256`, no LIMIT); preview and pages are PII-masked. The job holds one serving lease, so ingest waits for it. `dms_summary.table_stats` and steward-declared rollups are rebuilt on CSV ingest; a failed rebuild keeps the old table and says `stale`. UI: `apps/ui/src/lib/queryJobs.ts` (reducer and EventSource client, not mounted yet). Bench: `scripts/bench_tpch_jobs.py`.
-- **Measured.** NAS (i5-1235U, 46.8 GiB). TPC-H SF10, 2 GB cap, 4 threads: 22/22 done, 22/22 with DuckDB progress samples, p50 1.63 s, p95 3.67 s, max peak RSS 1983 MB, no spill. 500 MB cap: 22/22 done, 3 spilled (max 422 MB), max RSS 744 MB, same 22 result hashes. SF1: 22/22 row counts match DuckDB's answers. Not PASS.
-- **Tests.** `tests/test_query_jobs_01.py`, `apps/ui/src/lib/queryJobs.test.ts`.
+- **Why.** NAS ingest ran at ~100 s/MB (29 files / 15 MB took 1,576 s; 3 files / 2.2 MB took 240 s) because `_write_land_row_log` inserted one record per row via DuckDB `executemany`, while Studio routes read whole uploads into memory (blocking 1 GB+ files under the 3 GiB container limit) and `batch_ingest` swallowed mid-batch `IngestWaitTimeout` as per-file `ingest_error`.
+- **What.** `bronze._land_row_ranges` stores contiguous row-fate spans via bulk `read_csv`, with `bronze._land_row_log` preserved as a `generate_series` view (migrating existing base tables in a transaction). `/v1/studio/ingest` and `/ingest-batch` stream 1 MiB chunks to disk, close `UploadFile` spools immediately, scan bounded prefixes in `guard_upload_path`, and run `batch_ingest` via `run_in_threadpool`. CSV and `.xlsx` triage/trim stream rows without full grids in RAM; CSVs >= 1 MiB stage off-lake with single-pass `DECIMAL(38,s)` casting, `(rowid + 1)` `_src` lineage, and sliced publish so concurrent readers stay non-blocking while `IngestWaitTimeout` propagates to HTTP 409.
+- **Tests.** `tests/test_ingest_scale_01.py` and `scripts/verify/ingest_scale_bench.py`: 100 MiB (25 files) in 20.84 s (4.80 MiB/s, 176.5 MiB RSS) and 1 GiB CSV in 60.01 s (17.07 MiB/s, 1,053.1 MiB RSS) vs 0.062 MiB/s legacy.
+
+=======
+>>>>>>> origin/main
+## 2026-12-12 - deterministic table summary, grouped money, name-column charts (#1007)
+
+- **Why.** NAS of `c42904f7` was 5/5 and 7.6-9.7s, but the first top-5 after container start was still `Here are the query results.`, money was `110277.305`, chart x used CustomerID, and `act_as_user` asked Northwind questions in Warehouse Ops / `bronze`.
+- **What.** A placeholder or empty compose fails and repairs. `{f1}` and row-backed digits render as grouped money (`110,277.31`); the figure check matches numerically, including a check that splits on commas. Chart x prefers a name column over an id. `act_as_user` questions fit the Space; the uploaded table is the real name, never bronze.
+- **Tests.** Placeholder then summary; grouped money vs split check; CompanyName over CustomerID; Warehouse Ops stock questions, Northwind pack, `_public_table("bronze.stock")=="stock"`.
+
+## 2026-12-12 - table summary, Warehouse Ops smoke, chart hint (#1007)
+
+- **Why.** NAS retest of `72f491e6` served 5/5 direct questions, but table answers were still `Here are the query results.`, `act_as_user` asked Finance, and chart asks returned `chart: null`.
+- **What.** A quantity already in the rows may be written as digits (not only `{f1}`). Recover keeps that sentence. `act_as_user` picks Warehouse Ops / Northwind and asks about the uploaded table. The plain path attaches a Netie/VIZ-01 `{type, x, y}` spec (plus `kind` for SimpleChart). No #998 renderer. Invented figures still drop. Full rows still return.
+- **Tests.** Ranked summary without placeholders; 999 dropped; recover keeps the sentence when the check cannot run; `grouped_chart` from hint or a small grouped table; act_as_user space pick.
+
+## 2026-12-12 - figure check: rounding, percent, honest refusal (#996)
+
+- **Why.** A count that ran the right SQL (8 discontinued products) was dropped as `figure_not_in_rows` because `list_quantities` could not run (`quantities.md` missing, or `OvCallError`). The same code refused BIRD averages, percentages, and one-cell aggregates whose figures were in the rows. The user-facing sentence was "I can't state a figure that is not in the query result."
+- **What.** The digit check treats a rounding of a row value and 100 times a fraction in (0, 1) as the same figure. A check exception is logged. `figure_check_unavailable` has its own sentence. `/health` is degraded when a required plain prompt file is missing. After a failed check, the executed rows are shown with a sentence whose figures come from the cells. Invented figures are still dropped. Overlap: PR 993 also calls `settle`; recover runs in `_envelope`. PR 1003 is a different region of `plain_path.py`.
+- **Tests.** `tests/test_plain_figure_check_996.py`: count 8 with a dead check, average 1.234 written 1.23, 50% of 0.5, one-cell COUNT, hallucinated 999 dropped, recover-off uses the check-unavailable sentence, missing `quantities.md` degrades health.
 
 ## 2026-12-12 - first-hop miss only; egress= on post_chat
 
