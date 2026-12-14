@@ -79,6 +79,40 @@ def test_grant_parses_grow_with_tables_plus_grants_not_their_product(
     assert calls["n"] <= 6 * tables, calls["n"]
 
 
+def _schema_context_parses(path: Path, tables: int, monkeypatch: pytest.MonkeyPatch) -> int:
+    """Grant parses for one schema context at this width. A count, not a clock."""
+    grants = _wide_lake(path, tables)
+    _fp, schema = read_catalog(path, grants, "duckdb")
+    assert len(schema["datasets"]) == tables
+    calls = {"n": 0}
+    real = grant_struct._grant_relation_key
+
+    def counted(name: str, *, dialect: str | None) -> str | None:
+        calls["n"] += 1
+        return real(name, dialect=dialect)
+
+    _clear()
+    with monkeypatch.context() as count:
+        count.setattr(grant_struct, "_grant_relation_key", counted)
+        ctx = build_schema_context("total amount by region", schema, grantable=grants)
+    assert "bronze.t000" in ctx.prompt
+    return calls["n"]
+
+
+def test_grant_parses_grow_linearly_when_tables_and_grants_both_grow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Four times the tables, each one granted: at most about four times the parses.
+
+    O(tables x grants) is sixteen times. The memo-bypassed build (the #755
+    defect) fails this; so would any new per-table re-parse of the grants.
+    """
+    small = _schema_context_parses(tmp_path / "small.duckdb", 20, monkeypatch)
+    large = _schema_context_parses(tmp_path / "large.duckdb", 80, monkeypatch)
+    assert small > 0
+    assert large <= 5 * small, (small, large)
+
+
 def test_every_grant_decision_is_the_one_main_gave() -> None:
     corpus = json.loads(_CORPUS.read_text(encoding="utf-8"))
     assert len(corpus) == 260
@@ -109,6 +143,26 @@ def test_two_grant_sets_never_read_each_others_keys() -> None:
         )
 
 
+def test_a_revoke_is_refused_by_the_memo_itself() -> None:
+    """The memo alone, with no other gate behind it, never serves a revoked grant.
+
+    The ask path has more than one grant check, so an envelope test can stay
+    green over a stale memo. This one cannot: warm the memo with the full set,
+    drop one grant, and the very next decision on that name must refuse.
+    """
+    full = {"bronze.orders", "bronze.customers"}
+    for _ in range(3):
+        assert relation_gap("bronze.orders", grantable=full, dialect="duckdb") is None
+    revoked = full - {"bronze.orders"}
+    assert (
+        relation_gap("bronze.orders", grantable=revoked, dialect="duckdb")
+        == "sql_relation_not_granted"
+    )
+    assert relation_gap("bronze.customers", grantable=revoked, dialect="duckdb") is None
+    # Granting it back is a third set; it answers again.
+    assert relation_gap("bronze.orders", grantable=full, dialect="duckdb") is None
+
+
 def _shape(env: dict[str, Any]) -> tuple[Any, ...]:
     return (env.get("text"), env.get("rows"), env.get("badge"), env.get("abstained"))
 
@@ -137,3 +191,50 @@ def test_the_served_envelope_is_the_same_with_the_memo_bypassed(
     for table in ("bronze.orders", "bronze.customers"):
         assert table in listed and table in listed_before, table
     assert "bronze.secrets" not in listed
+
+
+def test_a_revoked_grant_is_refused_on_the_next_ask_with_the_memo_warm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memo must never serve a grant after its revoke.
+
+    Ask once so the memo holds the Space's full grant set. Revoke
+    ``bronze.orders`` from the Space (the ``_Revoked`` shape of
+    ``tests/test_connect_ask_04.py``: its source id leaves the Space). The
+    next ask, same model SQL, must refuse: abstained, no rows, no figure, and
+    the table is not in the prompt. Restoring the grant serves again, so the
+    refusal is the revoke and nothing else.
+    """
+    from dms_executor.demo_grants import DemoSessionStore, source_id_for
+
+    path = tmp_path / "revoke.duckdb"
+    app, space_id = _file_app(path, monkeypatch)
+
+    served, served_posts = _ask(app, path, ONE_TABLE_SQL, space_id, monkeypatch)
+    assert_envelope_valid(served)
+    assert served.get("abstained") is not True, served.get("text")
+    assert int((served.get("rows") or [{}])[0]["total"]) == 250
+    assert "bronze.orders" in " ".join(p for post in served_posts for p in _prompts(post))
+    warm = grant_struct._grant_keys_for.cache_info()
+    assert warm.currsize > 0, warm
+
+    real = DemoSessionStore.list_space_source_ids
+    gone = source_id_for("bronze.orders")
+
+    def revoked(self: DemoSessionStore, sid: str) -> list[Any]:
+        return [s for s in real(self, sid) if s != gone]
+
+    with monkeypatch.context() as revoke:
+        revoke.setattr(DemoSessionStore, "list_space_source_ids", revoked)
+        refused, refused_posts = _ask(app, path, ONE_TABLE_SQL, space_id, monkeypatch)
+    assert_envelope_valid(refused)
+    assert refused.get("abstained") is True, refused.get("text")
+    assert refused.get("rows") in ([], None), refused.get("rows")
+    assert not refused.get("values"), refused.get("values")
+    assert "250" not in str(refused.get("text") or "")
+    assert "bronze.orders" not in " ".join(p for post in refused_posts for p in _prompts(post))
+
+    again, _posts = _ask(app, path, ONE_TABLE_SQL, space_id, monkeypatch)
+    assert_envelope_valid(again)
+    assert again.get("abstained") is not True, again.get("text")
+    assert int((again.get("rows") or [{}])[0]["total"]) == 250
