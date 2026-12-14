@@ -10,10 +10,12 @@ The AI floor without the Cortex think step. One harness, any database:
   and fed into the next attempt; from attempt 3 the role is ``reason``
   (OpenVault picks the stronger model)
 
-The database does every sum and grouping. Every row the query produces returns.
-Abstain only on an ungranted table or a statement that is not a read-only
-SELECT. A miss after the last attempt states no figure and keeps the first
-failure reason. No provider and no model id are named here.
+The database does every sum and grouping. Every row the query produces
+returns and is stored. The model sees a 50-row preview plus the exact
+row_count and schema. Slow queries time out. Abstain only on an ungranted
+table or a statement that is not a read-only SELECT. A miss after the last
+attempt states no figure and keeps the first failure reason. No provider
+and no model id are named here.
 """
 
 from __future__ import annotations
@@ -44,12 +46,13 @@ from dms_core.ov_chat import (
 )
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.result_store import PREVIEW_ROWS, store_rows
 
 DIRECT_ENV = "DMS_AI_FLOOR_DIRECT"
 ATTEMPTS_ENV = "DMS_AI_FLOOR_ATTEMPTS"
 TIMEOUT_ENV = "DMS_AI_FLOOR_CALL_TIMEOUT_S"
 SCHEMA_CHARS_ENV = "DMS_AI_FLOOR_SCHEMA_CHARS"
-ROW_CAP = 200
+ROW_CAP = PREVIEW_ROWS
 DEFAULT_ATTEMPTS = 4
 DEFAULT_TIMEOUT_S = 120.0
 DEFAULT_OV_URL = "http://127.0.0.1:5000"
@@ -131,13 +134,13 @@ class Db:
     def run(
         self, sql: str, cap: int | None = None
     ) -> tuple[list[str], list[tuple[Any, ...]], bool]:
+        """Execute ``sql`` unchanged. Every row is stored. ``cap`` is ignored."""
+        _ = cap
         cur = self.con.execute(sql)
         cols = [c[0] for c in (cur.description or [])]
-        if cap is None:
-            rows = cur.fetchall()
-            return cols, [tuple(r) for r in rows], False
-        rows = cur.fetchmany(cap + 1)
-        return cols, [tuple(r) for r in rows[:cap]], len(rows) > cap
+        raw = [tuple(r) for r in cur.fetchall()]
+        store_rows(cols, [dict(zip(cols, row, strict=False)) for row in raw], sql=sql)
+        return cols, raw, False
 
     def tables(self) -> list[str]:
         if self.dialect == "sqlite":
@@ -532,7 +535,7 @@ def run_direct(
                 # with its result head and decides (WRONG must stay 0).
                 rec["result_preview"] = {
                     "columns": res["columns"],
-                    "rows": [list(map(str, r))[:8] for r in res["rows"][:5]],
+                    "rows": [list(map(str, r))[:8] for r in res["rows"][:PREVIEW_ROWS]],
                     "row_count": len(res["rows"]),
                 }
         else:
