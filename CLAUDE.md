@@ -178,6 +178,10 @@ If acceptance is verifiable from a terminal → Claude Code. If you need to look
 3. **Never quote scored-pack or held-out pack content** (questions, gold SQL, ids, table or row totals) in a review, a finding or a commit, even to show a leak. Name the commit and the file instead.
 4. **Merge lane.** `tier:full` merges are serial. While another merger is working the queue, Claude Code supplies the AGREE or the DMS Check leg (`CLEAR` or `HOLD` @ head, with the gate output) and does not squash.
 
+## Handoff between Netie Lead and Claude
+
+Goal and reconciled rules: [handoff/NORTHSTAR.md](handoff/NORTHSTAR.md). Who does what and the takeover protocol: [handoff/CONTRACT.md](handoff/CONTRACT.md). Read both before work when you take over.
+
 ## Archive
 
 Retired text: [T0 scope](docs/archive/2026-10-06_CLAUDE_t0-scope.md), [pre-index AGENTS.md](docs/archive/2026-10-06_AGENTS_pre-index.md) (DOCS-01, [#371](https://github.com/Netie-AI/dms/issues/371)).
