@@ -1136,6 +1136,15 @@ def ingest_csv_bytes(
                     raise
                 con.execute("COMMIT")
                 n = scalar_int(con.execute(f'SELECT COUNT(*) FROM bronze."{safe}"').fetchone())
+                # DMS-JOBS-01: summary tables that read this table are rebuilt on the
+                # same write lease. Flag off returns before touching ``con``. A failed
+                # rebuild is marked stale on the rollup and never fails the ingest.
+                try:
+                    from dms_executor.summary_tables import refresh_on_ingest
+
+                    refresh_on_ingest(con, [table_qual], ingest_id=ingest_id)
+                except Exception:  # noqa: BLE001
+                    pass
             except IngestWaitTimeout:
                 raise
             except Exception as exc:  # noqa: BLE001
@@ -1272,6 +1281,15 @@ def ingest_csv_bytes(
                         n = scalar_int(
                             con.execute(f'SELECT COUNT(*) FROM bronze."{safe}"').fetchone()
                         )
+                        # DMS-JOBS-01: summary tables that read this table are rebuilt on the
+                        # same write lease. Flag off returns before touching ``con``. A failed
+                        # rebuild is marked stale on the rollup and never fails the ingest.
+                        try:
+                            from dms_executor.summary_tables import refresh_on_ingest
+
+                            refresh_on_ingest(con, [table_qual], ingest_id=ingest_id)
+                        except Exception:  # noqa: BLE001
+                            pass
                 except BaseException as exc:
                     if created_on_lake and not isinstance(exc, IngestWaitTimeout):
                         try:

@@ -279,6 +279,30 @@ from dms_executor.promote import (
     run_promote,
     sign_gold_metric,
 )
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported (DMS-JOBS-01)
+    JobRefused as QueryJobRefusedError,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    JobsBusy as QueryJobsBusyError,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    cancel as query_job_cancel,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    enabled as query_jobs_enabled,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    read as query_job_read,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    rows as query_job_rows,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    submit as query_job_submit,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    wait_events as query_job_wait_events,
+)
 from dms_executor.reveal import (
     allowlisted_roots,
     is_filesystem_uri,
@@ -3857,6 +3881,14 @@ __all__ = [
     "MlRunBusy",
     "ml_read_run",
     "ml_start_run",
+    "QueryJobRefusedError",
+    "QueryJobsBusyError",
+    "query_job_cancel",
+    "query_job_read",
+    "query_job_rows",
+    "query_job_submit",
+    "query_job_wait_events",
+    "query_jobs_enabled",
     "create_context_enabled",
     "create_context_list",
     "create_context_save_chat",
