@@ -40,9 +40,8 @@ EMPTY_RESULT = "empty_result"
 _MISSING = object()
 #: Stage prefixes in front of a SQL-check code (``validate:``, ``checker:``).
 _PREFIXES = ("validate:", "checker:")
-#: Codes whose body is already a customer sentence with the stored values in it, or
-#: (``no_parseable_value``, PARSE-COVERAGE-01) the output and source column it names.
-_VALUE_HEADS = frozenset({"value_not_found", "value_split", "no_parseable_value"})
+#: Codes whose body is already a customer sentence with the stored values in it.
+_VALUE_HEADS = frozenset({"value_not_found", "value_split"})
 _BUSY = "ov_busy"
 
 # The next steps. Every sentence in the table ends with exactly one of these.
