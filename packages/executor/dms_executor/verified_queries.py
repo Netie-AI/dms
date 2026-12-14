@@ -113,7 +113,12 @@ def normalize_verified_question(question: str) -> str:
 
 
 def vq_rag_enabled() -> bool:
-    """``DMS_VQ_RAG`` is off unless set to a true token."""
+    """``DMS_VQ_RAG`` is off unless set to a true token.
+
+    ``DMS_EVAL_MODE=1`` keeps the flag reading honest for tests, and the
+    store functions still refuse IO. Retrieval itself is blocked in
+    ``_rows_for_space`` / ``_connect``.
+    """
     return os.environ.get(_FLAG, "").strip().lower() in _FLAG_ON
 
 
@@ -200,7 +205,10 @@ def _connect(
     path: Path | None, *, write: bool = False, seed: bool = True
 ) -> duckdb.DuckDBPyConnection:
     from dms_executor.demo_warehouse import connect_file, connect_serving
+    from dms_executor.eval_mode import EvalIsolation, blocks_memory
 
+    if blocks_memory():
+        raise EvalIsolation("eval_mode_blocks_verified_queries")
     if not seed:
         db = Path(path) if path is not None else warehouse_path()
         if not db.is_file():
@@ -280,7 +288,12 @@ def _rows_for_space(db: Path, sid: str, *, seed: bool = True) -> list[dict[str, 
 
     Register creates the table. Lookup does not: a missing table is no rows.
     A table from before a column existed is read with a null for that column.
+    ``DMS_EVAL_MODE=1`` is no rows and does not open the store.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return []
 
     def _expr(names: set[str], column: str) -> str:
         return column if column in names else "NULL"
@@ -330,6 +343,10 @@ def register_verified_query(
     dialect: str | None = None,
 ) -> dict[str, Any]:
     """Persist a Space-scoped Q→SQL asset after hostile + grant checks."""
+    from dms_executor.eval_mode import EvalIsolation, blocks_memory
+
+    if blocks_memory():
+        raise EvalIsolation("eval_mode_blocks_verified_queries")
     sid = scope_key(space_id)
     q = (question or "").strip()
     sql_text = (sql or "").strip()
@@ -628,7 +645,12 @@ def retrieve_verified_examples(
     rung) or ``DMS_FEEDBACK_LOOP`` is on. The feedback flag, with retrieval
     otherwise off, returns only ``feedback_yes`` and ``feedback_approved``.
     Revoked rows and scored-pack rows are absent.
+    ``DMS_EVAL_MODE=1`` returns nothing.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return []
     rag = vq_rag_enabled()
     feedback_only = False
     if not force and not rag:
@@ -742,6 +764,10 @@ def maybe_save_checked_sql(
 
     A failure here does not change the answer the caller already has.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return None
     if not vq_rag_enabled() or abstained:
         return None
     if not _provenance_ok(provenance):
@@ -775,6 +801,10 @@ def _save_example(
     actor: str | None = None,
     proposal: bool = False,
 ) -> dict[str, Any] | None:
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return None
     sid = scope_key(space_id)
     q = (question or "").strip()
     sql_text = (sql or "").strip()
@@ -1177,7 +1207,12 @@ def maybe_verified_ask(
     must be Cortex HTTP ledger. Missing either does not fall back to local DuckDB
     (F83). Grounded-file asks skip this path. Foreign Spaces miss on ``space_id``.
     ``DMS_VQ_RAG`` on: None. Stored SQL is not the answer.
+    ``DMS_EVAL_MODE=1``: None. The store is not read.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return None
     if vq_rag_enabled():
         return None
     hit = lookup_verified_query(

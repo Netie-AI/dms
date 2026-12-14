@@ -24,6 +24,7 @@ from dms_executor.bronze import (
     unicode_ident_enabled,
 )
 from dms_executor.demo_warehouse import DEMO_TABLES, RESERVED_PARAM_AS_OF, clear_engine_clock
+from dms_executor.plain_reasons import EMPTY_RESULT, plain_text
 
 ALLOWED_BADGES = frozenset(
     {
@@ -520,7 +521,11 @@ _PER_GROUP_ASK = re.compile(
     r"|\bbreakdown\b"
     r"|\bgroup(?:ed)?\s+by\b"
     r"|\brank\s+[a-z_]+"
-    r"|\bby\s+[a-z_][a-z0-9_]*",
+    # E10-NAMED-AGENT-01: "sites managed by Siti Nurhaliza" names who, not a
+    # grouping. A ``by`` after an -ed / -en verb and before a capitalised name is
+    # skipped; "shipped by carrier" stays a group.
+    r"|\bby(?!(?<=ed\sby)\s+(?-i:[A-Z][a-z]))(?!(?<=en\sby)\s+(?-i:[A-Z][a-z]))"
+    r"\s+[a-z_][a-z0-9_]*",
     re.I,
 )
 _GROUP_BY = re.compile(r"\bgroup\s+by\b", re.I)
@@ -536,6 +541,28 @@ def _requests_multiple_rows(question: str | None) -> bool:
         except ValueError:
             pass
     return bool(_PER_GROUP_ASK.search(q))
+
+
+
+#: E10-PIVOT-01: a conditional aggregate, one per asked group, side by side.
+_CONDITIONAL_AGG = re.compile(
+    r"\bfilter\s*\(\s*where\b|\b(?:sum|count|avg|min|max)\s*\(\s*case\s+when\b", re.I
+)
+
+
+def _conditional_pivot(sql: str, rows: list[dict[str, Any]]) -> bool:
+    """One row whose figures are conditional aggregates: the groups are its columns.
+
+    "June vs May, which month more" answered as ``count(*) FILTER (WHERE May)``
+    beside ``count(*) FILTER (WHERE June)`` is a breakdown laid out across one
+    row, not a substituted total. Needs at least two conditional aggregates and
+    at least two numeric cells; one plain total still demotes.
+    """
+    if len(_CONDITIONAL_AGG.findall(sql)) < 2:
+        return False
+    cells = rows[0].values() if rows and isinstance(rows[0], dict) else ()
+    numeric = [v for v in cells if isinstance(v, (int, float, Decimal)) and not isinstance(v, bool)]
+    return len(numeric) >= 2
 
 
 def _should_demote_shape_mismatch(
@@ -578,7 +605,58 @@ def _should_demote_shape_mismatch(
     stripped = _SQL_COMMENT.sub("", str(sql))
     if not stripped.strip():
         return False
-    return not _GROUP_BY.search(stripped)
+    if _GROUP_BY.search(stripped):
+        return False
+    if _place_in_ranking(stripped, rows):
+        return False
+    return not _conditional_pivot(stripped, rows)
+
+
+def _place_in_ranking(sql: str, rows: list[dict[str, Any]]) -> bool:
+    """E10-RANK-PLACE-01 (F-TBD-137, refs #48): one entity's place in a full ranking.
+
+    "Where does Klang rank on capacity" answered as ``RANK() OVER (ORDER BY
+    capacity DESC)`` over every location, filtered to Klang, is the grouped
+    ranking with one row picked out by a name. It is not a dropped grouping.
+    Read off the SQL only: a ranking window whose value the returned row
+    carries, no predicate on that value anywhere, and no ``LIMIT 1``. "Top 3"
+    answered with ``WHERE rn = 1``, ``QUALIFY rn <= 1`` or ``LIMIT 1`` still
+    demotes. A statement that does not parse is not this shape.
+    """
+    if len(rows) != 1 or not isinstance(rows[0], dict):
+        return False
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        from dms_executor.demo_warehouse import SERVING_DIALECT
+
+        trees = [t for t in sqlglot.parse(sql, read=SERVING_DIALECT) if t is not None]
+    except Exception:  # noqa: BLE001 - unparsed is not the shape
+        return False
+    if len(trees) != 1:
+        return False
+    tree = trees[0]
+    ranks = (exp.Rank, exp.DenseRank, exp.RowNumber, exp.PercentRank, exp.CumeDist, exp.Ntile)
+    names: set[str] = set()
+    for win in tree.find_all(exp.Window):
+        if isinstance(win.this, ranks) and isinstance(win.parent, exp.Alias):
+            names.add(str(win.parent.alias).lower())
+    if not names:
+        return False
+    if not names & {str(k).lower() for k in rows[0]}:
+        return False
+    for lim in tree.find_all(exp.Limit, exp.Fetch):
+        n = lim.args.get("expression") or lim.args.get("count")
+        if not isinstance(n, exp.Literal) or n.is_string or str(n.this) in {"0", "1"}:
+            return False
+    for clause in tree.find_all(exp.Where, exp.Qualify, exp.Having):
+        for col in clause.find_all(exp.Column):
+            if col.name.lower() in names:
+                return False
+        if clause.find(exp.Window) is not None:
+            return False
+    return True
 
 
 _XLSX_IN_ASK = re.compile(r"[\w.-]+\.xlsx", re.I)
@@ -894,7 +972,7 @@ def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
         return None
     stripped = _SQL_COMMENT.sub("", str(sql))
     for year in asked_calendar_years(question):
-        if not _year_in_sql(stripped, year):
+        if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
             return year
     return None
 
@@ -907,13 +985,51 @@ def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
     return _executed_query(sql)
 
 
+def _year_in_bronze(sql: str, year: str) -> bool:
+    """True when a read ``bronze.*`` table's own source file(s) all carry ``year``."""
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        from dms_executor.bronze import grouped_member_map, lookup_ingest_watermarks
+        from dms_executor.demo_warehouse import SERVING_DIALECT
+
+        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+        bronze_names = [
+            f"bronze.{str(t.name).lower()}"
+            for t in (tree.find_all(exp.Table) if tree is not None else [])
+            if str(t.db or "").lower() == "bronze" and t.name
+        ]
+    except Exception:  # noqa: BLE001
+        return False
+    if not bronze_names:
+        return False
+    _members, groups = grouped_member_map()
+    marks = lookup_ingest_watermarks()
+    for bname in bronze_names:
+        files = groups.get(bname)
+        if files and all(_year_in_sql(f, year) for f in files):
+            return True
+        rec = marks.get(bname)
+        src = str((rec or {}).get("source") or "")
+        if src and not src.startswith("group://") and _year_in_sql(src, year):
+            return True
+    return False
+
+
+_ATTACHED_CURRENCY = re.compile(
+    r"(?<![A-Za-z0-9_])(RM|MYR|SGD|USD|EUR|GBP|AUD|JPY|CNY|RMB|HKD|IDR|THB|PHP|VND|INR)(?=\d)"
+)
+
+
 def _money_like(text: str) -> list[float]:
-    """Decimal / thousand-separated literals — the ones a reader treats as figures.
+    """Decimal / thousand-separated literals - the ones a reader treats as figures.
 
     Same filter E4 uses: bare integers are ranks, years and SKU tails.
     """
+    spaced = _ATTACHED_CURRENCY.sub(r"\1 ", text or "")
     out: list[float] = []
-    for m in _NUMBER_IN_TEXT.finditer(text or ""):
+    for m in _NUMBER_IN_TEXT.finditer(spaced):
         raw = m.group(1)
         if "," not in raw and "." not in raw:
             continue
@@ -1184,17 +1300,36 @@ def _value_nums(values: list[dict[str, Any]] | None) -> list[float]:
     return out
 
 
+def without_column_labels(text: str, rows: list[dict[str, Any]] | None) -> str:
+    """E4-LABEL-01: drop ``<column>=`` labels whose name holds a figure.
+
+    An unaliased expression column (``(100.0 * count_star())``) is printed by the
+    listing as its own name. The ``100.0`` in that name is not a stated figure,
+    so E4 does not read it. Only the exact ``name=`` label of a column this
+    result holds is dropped; every value, and every other figure, is still read.
+    """
+    out = text or ""
+    names = {str(col) for row in rows or [] if isinstance(row, dict) for col in row}
+    for name in sorted(names, key=len, reverse=True):
+        if _money_like(name):
+            out = out.replace(f"{name}=", "=")
+    return out
+
+
 def orphan_money_figures(
     text: str,
     values: list[dict[str, Any]] | None,
+    rows: list[dict[str, Any]] | None = None,
 ) -> list[float]:
     """Money-like prose figures with no matching entry in ``values[]`` (E4).
 
     Same filter ``assert_envelope_valid`` uses: bare integers are ranks / years /
-    SKU tails and are ignored.
+    SKU tails and are ignored. With ``rows``, a result column's own name label
+    is not prose (``without_column_labels``).
     """
     have = _value_nums(values)
-    return [n for n in _money_like(text or "") if not any(_close(n, h) for h in have)]
+    scanned = without_column_labels(text or "", rows)
+    return [n for n in _money_like(scanned) if not any(_close(n, h) for h in have)]
 
 
 def _cell_float(val: Any) -> float | None:
@@ -1213,16 +1348,22 @@ def _row_grounded_candidates(rows: list[dict[str, Any]]) -> list[float]:
     cell or same-row absolute difference.
     """
     out: list[float] = []
-    for row in rows[:50]:
+    seen: set[float] = set()
+    for row in rows:
         nums: list[float] = []
         for val in row.values():
             num = _cell_float(val)
             if num is not None:
                 nums.append(num)
-        out.extend(nums)
+                if num not in seen:
+                    seen.add(num)
+                    out.append(num)
         for i, a in enumerate(nums):
             for b in nums[i + 1 :]:
-                out.append(abs(a - b))
+                diff = abs(a - b)
+                if diff not in seen:
+                    seen.add(diff)
+                    out.append(diff)
     return out
 
 
@@ -1240,16 +1381,19 @@ def _grounded_prose_figures(
     """
     if not rows:
         return []
-    grounded = _row_grounded_candidates(rows)
-    if not grounded:
-        return []
+    grounded = _row_grounded_candidates(rows) + _full_numeric_column_sums(rows)
+    row_total = float(len(rows))
     have = _value_nums(existing)
     out: list[dict[str, Any]] = []
     idx = len(existing)
     for n in _money_like(text or ""):
         if any(_close(n, h) for h in have):
             continue
-        if not any(_close(n, g) for g in grounded):
+        if n == row_total:
+            out.append({"id": "v_count", "value": row_total, "label": "row_count"})
+            have.append(row_total)
+            continue
+        if not grounded or not any(_close(n, g) for g in grounded):
             continue
         out.append({"id": f"v{idx}", "value": n, "label": "grounded"})
         have.append(n)
@@ -1613,7 +1757,7 @@ def _ensure_values(
 
     rows = list(rows or [])
     idx = len(out)
-    for row in rows[:50]:
+    for row in rows:
         for key, val in row.items():
             fv = _cell_float(val)
             if fv is None:
@@ -1926,6 +2070,7 @@ def build_answer_envelope(
             "(e.g. BETA vs SKU-BETA, KL vs Kuala Lumpur). Use the exact value "
             "from the data, or ask without that filter."
         )
+        text = plain_text(EMPTY_RESULT, text)
         assumptions_list.append(
             "empty result after executed SQL: withheld (hard rule 12)"
         )
@@ -2050,6 +2195,29 @@ def build_answer_envelope(
         assumptions_list.append(
             "scalar ask answered by a grouped ranking: shape mismatch (E12/ANS-02)"
         )
+
+    # WALL-CLOCK-01 (F-TBD-133) — the SQL compares the data with today, and the
+    # data it reads ends well before today: the figure counts the gap, not the
+    # business. Reads the SQL and the lake the answer ran on, never the question.
+    if not abstained and _executed_query(sql_used):
+        from dms_executor.wall_clock import stale_clock
+        from dms_executor.warehouse_identity import executed_lake
+
+        stale = stale_clock(sql_used, executed_lake())
+        if stale is not None:
+            badge_out = "ABSTAIN"
+            abstained = True
+            text = (
+                f"This query compares the data with today's date ({stale.today:%d %b %Y}), "
+                f"but the data it reads ends on {stale.data_end:%d %b %Y}. "
+                "A figure from it would count everything after that date as if it "
+                "had happened, so I'm not showing it. Ask again with a date inside "
+                f"the data, for example \"as of {stale.data_end:%d %b %Y}\"."
+            )
+            assumptions_list.append(
+                f"query reads today's date but its data ends {stale.data_end.isoformat()} "
+                f"({', '.join(stale.columns)}): figure withheld (WALL-CLOCK-01)"
+            )
 
     # Named-workbook ask answered from the demo warehouse (not bronze).
     if not abstained and _should_demote_xlsx_ask_hit_demo_warehouse(
@@ -2178,7 +2346,7 @@ def build_answer_envelope(
         values_out = values_out + _grounded_prose_figures(
             text or "", values_out, rows_out
         )
-        orphans = orphan_money_figures(text or "", values_out)
+        orphans = orphan_money_figures(text or "", values_out, rows_out)
         if orphans:
             badge_out = "ABSTAIN"
             abstained = True
@@ -2315,8 +2483,9 @@ def build_answer_envelope(
     from cortex_client.runtime_check import attach_runtime_banner
 
     from dms_executor.chart_spec import attach_chart_spec
+    from dms_executor.confidence import stamp_confidence
 
-    return attach_runtime_banner(attach_chart_spec(masked))
+    return stamp_confidence(attach_runtime_banner(attach_chart_spec(masked)))
 
 
 def _infer_source_kind(name: str, raw_kind: str | None) -> str:
@@ -2511,7 +2680,12 @@ def assert_envelope_valid(envelope: dict[str, Any]) -> None:
 
     # E4 — money-like / decimal literals in prose must appear in values[]
     if values and text and not abstained:
-        orphans = orphan_money_figures(text, values if isinstance(values, list) else [])
+        env_rows_e4 = envelope.get("rows")
+        orphans = orphan_money_figures(
+            text,
+            values if isinstance(values, list) else [],
+            env_rows_e4 if isinstance(env_rows_e4, list) else [],
+        )
         assert not orphans, (
             f"E4: orphan number {orphans[0]} in text not in "
             f"values[]={_value_nums(values if isinstance(values, list) else [])}"

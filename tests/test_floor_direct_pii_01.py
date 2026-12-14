@@ -119,3 +119,33 @@ def test_database_error_text_is_masked(tmp_path: Path, dialect: str) -> None:
     _run(path, dialect, chat, prior)
     for sent in chat.sent:
         assert "ada@example.com" not in sent
+
+
+@pytest.mark.parametrize("dialect", sorted(WAREHOUSES))
+def test_floor_compute_seam_never_sends_a_personal_value(tmp_path: Path, dialect: str) -> None:
+    # The seam ai_floor.run_floor calls: each compute() is one model attempt and
+    # every earlier attempt is fed back. The first SQL aliases personal columns;
+    # its re-run result head goes into the second prompt.
+    from dms_executor.ai_floor_direct import floor_compute
+
+    path = WAREHOUSES[dialect](tmp_path)
+    chat = Chat(
+        [
+            "```sql\nselect full_name as who, email as contact, phone as p, qty from people\n```",
+            "```sql\nselect sum(qty) as n from people where team = 'north'\n```",
+        ]
+    )
+    compute = floor_compute(
+        "who is in north", db_path=path, grantable={"people"}, dialect=dialect, chat=chat
+    )
+    first = compute({})
+    assert "who" in str(first.get("query_sql") or ""), first
+    second = compute({})
+    assert "sum(qty)" in str(second.get("query_sql") or ""), second
+    assert len(chat.sent) == 2
+    for sent in chat.sent:
+        for raw in RAW:
+            assert raw not in sent, raw
+    assert "EARLIER ATTEMPTS THAT RAN" in chat.sent[1]
+    assert WITHHELD in chat.sent[1]
+    assert "north" in chat.sent[0]

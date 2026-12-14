@@ -11,6 +11,12 @@ forward reference inside a CTE body is a relation. A file or external reader
 anywhere in the tree is refused. Every FROM, JOIN and LATERAL item is a plain
 table name, a subquery or a VALUES list; anything else (a table function, a
 table macro, a generator, ``LATERAL f(...)``) is not a relation and refuses.
+One exception (GEN-SERIES-01, F-TBD-138): ``generate_series`` or ``range``
+whose arguments read nothing (literals and arithmetic on them, no column,
+subquery, star or table) is a calendar, not data, and serves when it is
+joined to another relation on a key (``ON t.x = cal.k`` or ``USING``) in a
+statement that reads a grant. Alone, or beside a grant any other way, it
+still refuses: the figure could be the series itself.
 A fold that invents an ASCII letter (Kelvin sign to ``k``) is not settled:
 sqlglot folds with Python ``str.lower``, the engine folds ASCII. A letter
 that stays non-ASCII (``Ä``) is the ASCII-folded original and stays distinct
@@ -236,7 +242,10 @@ def serve_gap(
     those selects is bare ``ungranted``: the parsed tree has no granted
     base table. A file or external reader is ``sql_relation_not_granted``
     even beside a granted table. A generator is that same code, alone or
-    beside a grant. Any other FROM, JOIN or LATERAL item that is not a
+    beside a grant, except a ``generate_series``/``range`` whose arguments
+    read nothing and that is joined on a key, which serves in a statement
+    that reads a granted table (GEN-SERIES-01) and is still that code alone
+    or when joined any other way. Any other FROM, JOIN or LATERAL item that is not a
     table name, a subquery or a VALUES list is bare ``ungranted`` when
     the statement reads no granted table, and ``sql_relation_not_granted``
     when it does.
@@ -811,6 +820,120 @@ def _is_generator(node: exp.Expression | None) -> bool:
     return isinstance(node, exp.Table) and isinstance(node.this, (exp.GenerateSeries, exp.Unnest))
 
 
+#: What a series argument may be made of (GEN-SERIES-01). Nothing here reads.
+_SERIES_ARG_NODES = (
+    exp.Literal, exp.Cast, exp.DataType, exp.DataTypeParam, exp.Interval, exp.Var,
+    exp.Neg, exp.Paren, exp.Add, exp.Sub, exp.Mul, exp.Div,
+)
+
+
+def _series_reads_nothing(node: exp.Expression | None) -> bool:
+    """GENERATOR-SERIES-01 (F-TBD-138): a ``generate_series`` / ``range`` that reads no table.
+
+    True only for the typed series (not ``unnest``) whose arguments are an
+    allowlist: literals, casts, intervals and arithmetic on them. No column,
+    subquery, star, table or function call (``current_setting('x')`` reads
+    the settings). sqlglot reads DuckDB's ``(TABLE t)`` as a column, so that
+    trick stays refused. Such a series beside a granted table is a calendar
+    or a counter, not a relation; alone it still reads no granted data and
+    refuses.
+    """
+    gen = node.this if isinstance(node, exp.Table) else node
+    if not isinstance(gen, exp.GenerateSeries):
+        return False
+    return all(isinstance(n, _SERIES_ARG_NODES) for n in gen.walk() if n is not gen)
+
+
+def _ref(node: exp.Expression | None) -> str:
+    return str(getattr(node, "alias_or_name", "") or "").lower()
+
+
+def _series_keyed(tree: exp.Expression) -> bool:
+    """GEN-SERIES-01: every literal series is a calendar joined to another relation on a key.
+
+    A series counts as joined when its alias, or the name or alias of a CTE that
+    reads only it, is one side of an ``ON a.x = cal.k`` conjunct (qualified
+    columns, not under OR) or of a ``USING`` join to a source that is not a
+    calendar. Beside a grant any other way (a comma, ``ON TRUE``, ``CROSS JOIN``,
+    ``LATERAL``, only an ``EXISTS``) the figure can be the series itself, so it
+    refuses: ``COUNT(*) FROM range(4242) WHERE EXISTS (SELECT 1 FROM inventory)``.
+    """
+    series = [
+        t for t in tree.find_all(exp.Table) if _is_generator(t) and _series_reads_nothing(t)
+    ]
+    wrapped = {id(t.this) for t in series}
+    if any(id(g) not in wrapped for g in tree.find_all(exp.GenerateSeries)):
+        return False  # ``LATERAL generate_series(...)`` or a series outside a FROM item
+    if not series:
+        return True
+    owner: dict[int, str] = {}  # id(series) -> the CTE that reads only it
+    for cte in tree.find_all(exp.CTE):
+        body = cte.this
+        src = body.args.get("from") if isinstance(body, exp.Select) else None
+        if src is not None and not body.args.get("joins") and src.this in series:
+            owner[id(src.this)] = _ref(cte)
+    cte_names = set(owner.values())
+    calendar = {_ref(t) for t in series if id(t) not in owner}
+    calendar |= {
+        _ref(t) for t in tree.find_all(exp.Table)
+        if str(t.name or "").lower() in cte_names and not _is_generator(t)
+    }
+    keyed: set[str] = set()
+    for join in tree.find_all(exp.Join):
+        if str(join.args.get("kind") or "").upper() == "CROSS":
+            continue
+        if join.args.get("using"):
+            select = join.parent
+            src = select.args.get("from") if isinstance(select, exp.Select) else None
+            pair = {_ref(join.this), _ref(src.this) if src is not None else ""}
+            if pair & calendar and pair - calendar - {""}:
+                keyed |= pair & calendar
+            continue
+        on = join.args.get("on")
+        conjuncts = list(on.flatten()) if isinstance(on, exp.And) else [on]
+        for part in conjuncts:
+            if not isinstance(part, exp.EQ):
+                continue
+            left, right = part.this, part.expression
+            if not (isinstance(left, exp.Column) and isinstance(right, exp.Column)):
+                continue
+            sides = {str(left.table or "").lower(), str(right.table or "").lower()}
+            if "" in sides or len(sides) != 2:
+                continue
+            if sides & calendar and sides - calendar:
+                keyed |= sides & calendar
+    for t in series:
+        name = owner.get(id(t))
+        if name is None:
+            if _ref(t) not in keyed:
+                return False
+        elif not any(
+            _ref(r) in keyed for r in tree.find_all(exp.Table)
+            if str(r.name or "").lower() == name and not _is_generator(r)
+        ):
+            return False
+    return True
+
+
+def literal_series_only(sql: str, *, dialect: str) -> bool:
+    """True when every series ``sql`` holds reads nothing (GEN-SERIES-01).
+
+    For the served-answer check: the audit lists a series as ``generate_series()``.
+    False on a parse failure, on more than one statement, or on any series with an
+    argument outside the allowlist.
+    """
+    try:
+        from dms_executor.sql_parse import parse_cached
+
+        trees = [t for t in parse_cached(sql, dialect) if t is not None]
+    except Exception:  # noqa: BLE001 - unparsed proves nothing
+        return False
+    if len(trees) != 1:
+        return False
+    found = list(trees[0].find_all(exp.GenerateSeries))
+    return bool(found) and all(_series_reads_nothing(g) for g in found)
+
+
 def _cite_label(names: list[str], *, catalog: bool) -> str:
     """What ``cite_missing`` puts after ``ungranted:``.
 
@@ -853,6 +976,7 @@ def _allow(
     bad_ident = False
     hidden = False
     generator = False
+    series = False
     closed = False
     unclassified = False
     saw_granted = False
@@ -864,7 +988,10 @@ def _allow(
     for clause in tree.find_all(exp.From, exp.Join, exp.Lateral):
         item = clause.this
         if _is_generator(item):
-            generator = True
+            if _series_reads_nothing(item):
+                series = True
+            else:
+                generator = True
             continue
         anon = item if isinstance(item, exp.Anonymous) else None
         if anon is None and isinstance(item, exp.Table) and isinstance(item.this, exp.Anonymous):
@@ -887,7 +1014,10 @@ def _allow(
             # the table slot is unclassified: a table macro can read a named
             # table, a file, the settings or the secrets.
             if _is_generator(this) or _is_generator(table):
-                generator = True
+                if _series_reads_nothing(table):
+                    series = True
+                else:
+                    generator = True
             elif isinstance(this, exp.Anonymous):
                 if _call_is_closed(this):
                     closed = True
@@ -975,6 +1105,8 @@ def _allow(
     if hidden:
         return "sql_relation_unresolved"
     if bad_ident or generator or closed:
+        return "sql_relation_not_granted"
+    if series and (not saw_granted or not _series_keyed(tree)):
         return "sql_relation_not_granted"
     if unclassified and saw_granted:
         return "sql_relation_not_granted"
@@ -1073,6 +1205,46 @@ def _duckdb_statements(sql: str) -> list[Any] | str:
     return statements
 
 
+#: DuckDB's names for the typed series sqlglot calls ``GenerateSeries``.
+_DUCKDB_SERIES = frozenset({"generate_series", "range"})
+#: The only expression classes a series argument may hold on DuckDB's parse, and the
+#: only functions: arithmetic and the ones DuckDB writes an INTERVAL literal as.
+_DUCKDB_ARG_CLASSES = frozenset({"CONSTANT", "CAST", "FUNCTION"})
+_DUCKDB_ARG_FUNCS = frozenset(
+    {"+", "-", "*", "/", "trunc", "to_days", "to_weeks", "to_months", "to_quarters",
+     "to_years", "to_hours", "to_minutes", "to_seconds", "to_milliseconds",
+     "to_microseconds"}
+)
+
+
+def _duckdb_series_reads_nothing(node: dict[str, Any]) -> bool:
+    """GENERATOR-SERIES-01 on DuckDB's own parse: the same rule as ``_series_reads_nothing``."""
+    fn = node.get("function")
+    if not isinstance(fn, dict) or str(fn.get("function_name") or "").lower() not in _DUCKDB_SERIES:
+        return False
+    if str(fn.get("schema") or ""):
+        return False
+
+    def clean(value: Any) -> bool:
+        if isinstance(value, list):
+            return all(clean(v) for v in value)
+        if not isinstance(value, dict):
+            return True
+        cls = value.get("class")
+        if isinstance(cls, str):
+            if cls not in _DUCKDB_ARG_CLASSES:
+                return False
+            if cls == "FUNCTION" and (
+                str(value.get("function_name") or "").lower() not in _DUCKDB_ARG_FUNCS
+                or str(value.get("schema") or "")
+                or str(value.get("catalog") or "")
+            ):
+                return False
+        return all(clean(v) for v in value.values())
+
+    return clean(fn.get("children"))
+
+
 def duckdb_read_relations(statements: Any) -> list[tuple[str, ...]] | None:
     """Every base table DuckDB's parse reads, as its written name parts.
 
@@ -1095,6 +1267,9 @@ def duckdb_read_relations(statements: Any) -> list[tuple[str, ...]] | None:
         if not isinstance(node, dict):
             return True
         kind = node.get("type")
+        if kind == "TABLE_FUNCTION" and "class" not in node:
+            # GENERATOR-SERIES-01: a series that reads no table is not a relation.
+            return _duckdb_series_reads_nothing(node)
         if isinstance(kind, str) and "class" not in node:
             if "modifiers" in node and kind not in _DUCKDB_QUERY_NODES:
                 return False

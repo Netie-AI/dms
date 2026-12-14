@@ -63,7 +63,7 @@ _TO_SHAH_ALAM = (
     "JOIN locations l ON s.destination_location_id = l.location_id "
     "WHERE l.city = 'Shah Alam' AND s.status <> '{}'"
 )
-R22_NOOP = _TO_SHAH_ALAM.format("Cancelled")
+R22_NOOP = _TO_SHAH_ALAM.format("Voided")
 R22_REF = _TO_SHAH_ALAM.format("CANCELLED")
 ZERO_Q = "How many cancelled shipments went with GDEX?"
 #: Each conjunct matches rows; together they match none. A true 0 still serves.
@@ -746,10 +746,10 @@ _HOLES = {
 }
 #: The written value per shape, and the stored one the question meant.
 _WRITTEN = {
-    "not_in_member": ("Cancelled", "CANCELLED"),
-    "case_not_in_member": ("Cancelled", "CANCELLED"),
+    "not_in_member": ("Voided", "CANCELLED"),
+    "case_not_in_member": ("Voided", "CANCELLED"),
 }
-_DEFAULT_WRITTEN = ("In Transit", "IN_TRANSIT")
+_DEFAULT_WRITTEN = ("On The Way", "IN_TRANSIT")
 
 
 def _one(db: Path, sql: str) -> Any:
@@ -809,7 +809,7 @@ def test_the_same_shapes_with_stored_values_are_served(
 def test_an_or_branch_repair_is_served(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """The writer may change the OR that names the miss: it is not a dropped filter."""
     monkeypatch.setenv("DMS_INSIGHTS_CALL_CAP", "3")  # repair + second reading
-    dead = _HOLES["or_branch"].format("In Transit")
+    dead = _HOLES["or_branch"].format("On The Way")
     fixed = _HOLES["or_branch"].format("IN_TRANSIT")
     asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[dead, fixed], door="loop")
     truth = _count(asked.db, fixed)
@@ -899,8 +899,8 @@ def test_a_raw_written_value_is_named(monkeypatch: pytest.MonkeyPatch, tmp_path:
 # literals are exactly a union of declared groups needs one stored member per group.
 # Any other list is probed per member, in WHERE and CASE alike, whoever wrote it.
 
-_GROUP = ("IN_TRANSIT", "In Transit")
-_GROUP_SUM = "SUM(CASE WHEN status IN ('IN_TRANSIT', 'In Transit') THEN 1 ELSE 0 END)"
+_GROUP = ("IN_TRANSIT", "On The Way")
+_GROUP_SUM = "SUM(CASE WHEN status IN ('IN_TRANSIT', 'On The Way') THEN 1 ELSE 0 END)"
 
 
 def _measure(groups: dict[str, Any], expression: str, onto: Any = None) -> Any:
@@ -945,9 +945,9 @@ def _declare(
     "sql",
     [
         f"SELECT {_GROUP_SUM} AS n FROM shipments",
-        "SELECT COUNT(*) AS n FROM shipments WHERE status IN ('In Transit', 'IN_TRANSIT')",
+        "SELECT COUNT(*) AS n FROM shipments WHERE status IN ('On The Way', 'IN_TRANSIT')",
         "SELECT COUNT(*) AS n FROM shipments "
-        "WHERE status IN ('In Transit', 'DELAYED', 'IN_TRANSIT')",
+        "WHERE status IN ('On The Way', 'DELAYED', 'IN_TRANSIT')",
     ],
     ids=["case", "where_model_order", "union_of_two_groups"],
 )
@@ -971,9 +971,9 @@ def test_a_declared_alias_group_serves_with_one_member_stored(
     [
         # Every member of a declared group absent: still asks back.
         (
-            {"status": [("In Transit", "In-Transit")]},
-            "SUM(CASE WHEN status IN ('In Transit', 'In-Transit') THEN 1 ELSE 0 END)",
-            "SELECT SUM(CASE WHEN status IN ('In Transit', 'In-Transit') THEN 1 ELSE 0 END) "
+            {"status": [("On The Way", "On-The-Way")]},
+            "SUM(CASE WHEN status IN ('On The Way', 'On-The-Way') THEN 1 ELSE 0 END)",
+            "SELECT SUM(CASE WHEN status IN ('On The Way', 'On-The-Way') THEN 1 ELSE 0 END) "
             "AS n FROM shipments",
             "matches no row",
         ),
@@ -981,7 +981,7 @@ def test_a_declared_alias_group_serves_with_one_member_stored(
         (
             {"status": [_GROUP, ("DELAYED",)]},
             f"{_GROUP_SUM} + SUM(CASE WHEN status = 'DELAYED' THEN 1 ELSE 0 END)",
-            "SELECT COUNT(*) AS n FROM shipments WHERE status IN ('In Transit', 'DELAYED')",
+            "SELECT COUNT(*) AS n FROM shipments WHERE status IN ('On The Way', 'DELAYED')",
             "matches no row",
         ),
         # No declaration: the same encoding list inside CASE is probed per member.
@@ -1002,7 +1002,7 @@ def test_a_declared_alias_group_serves_with_one_member_stored(
         (
             {"status": [_GROUP, ("DELAYED",)]},
             f"{_GROUP_SUM} + SUM(CASE WHEN status = 'DELAYED' THEN 1 ELSE 0 END)",
-            "SELECT COUNT(*) AS n FROM shipments WHERE status NOT IN ('In Transit', 'DELAYED')",
+            "SELECT COUNT(*) AS n FROM shipments WHERE status NOT IN ('On The Way', 'DELAYED')",
             "removes no row",
         ),
     ],
@@ -1060,7 +1060,7 @@ def test_a_kept_declaration_is_read_from_the_measures_in_hand() -> None:
 
 @pytest.mark.parametrize(
     "later",
-    [{}, {"status": [("IN_TRANSIT",), ("In Transit",)]}],
+    [{}, {"status": [("IN_TRANSIT",), ("On The Way",)]}],
     ids=["revoked", "replaced_by_two_concepts"],
 )
 def test_a_revoked_or_replaced_declaration_excuses_nothing_on_the_next_ask(
@@ -1157,13 +1157,13 @@ def test_a_repair_that_drops_a_sibling_or_branch_is_not_served(
     monkeypatch.setenv("DMS_INSIGHTS_CALL_CAP", "3")
     dead = (
         "SELECT COUNT(*) AS n FROM shipments "
-        "WHERE (status = 'In Transit' OR carrier = 'GDEX') AND sku = 'SKU-ALPHA'"
+        "WHERE (status = 'On The Way' OR carrier = 'GDEX') AND sku = 'SKU-ALPHA'"
     )
     dropped = (
         "SELECT COUNT(*) AS n FROM shipments WHERE status = 'IN_TRANSIT' AND sku = 'SKU-ALPHA'"
     )
     asked = _ask(monkeypatch, tmp_path, asked=R09_Q, planted=[dead, dropped], door="loop")
-    assert _one(asked.db, dropped) != _one(asked.db, dead.replace("In Transit", "IN_TRANSIT"))
+    assert _one(asked.db, dropped) != _one(asked.db, dead.replace("On The Way", "IN_TRANSIT"))
     env = asked.env
     assert env["abstained"] is True and env["badge"] == "ABSTAIN", (env.get("text"), env["rows"])
     assert env["rows"] == [] and env["values"] == [] and env.get("sql_used") is None
@@ -1181,13 +1181,13 @@ def test_an_or_with_a_sibling_column_stays_protected() -> None:
     )
     mixed = (
         "SELECT COUNT(*) FROM shipments "
-        "WHERE (status = 'In Transit' OR carrier = 'DHL MY') AND sku = 'SKU-ALPHA'"
+        "WHERE (status = 'On The Way' OR carrier = 'DHL MY') AND sku = 'SKU-ALPHA'"
     )
     kept = repair_protected_sql(mixed, reason, "duckdb")
-    assert "carrier = 'DHL MY'" in kept and "status = 'In Transit'" in kept, kept
+    assert "carrier = 'DHL MY'" in kept and "status = 'On The Way'" in kept, kept
     only = (
         "SELECT COUNT(*) FROM shipments "
-        "WHERE (status = 'In Transit' OR status = 'DELAYED') AND sku = 'SKU-ALPHA'"
+        "WHERE (status = 'On The Way' OR status = 'DELAYED') AND sku = 'SKU-ALPHA'"
     )
     freed = repair_protected_sql(only, reason, "duckdb")
     assert "status" not in freed and "sku = 'SKU-ALPHA'" in freed, freed

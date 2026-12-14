@@ -393,7 +393,7 @@ def test_other_catalog_or_hidden_qualified_name_is_refused(
     assert body["rows"] == []
     assert body["values"] == []
     assert body["sql_used"] is None
-    assert body["text"].startswith("I cannot certify")
+    assert body["text"].startswith("I cannot answer this")
     assert cortex.sql_submits == 0
 
 

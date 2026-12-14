@@ -42,6 +42,8 @@ for _path in (SCRIPTS, SCRIPTS / "fde", SCRIPTS / "verify", ROOT / "tests" / "fd
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
+from eval_isolation import scoped_arm  # noqa: E402
+
 FLAG = "DMS_BENCH_MATRIX"
 TICKET = "BENCH-MATRIX-01"
 KIND = "dms.bench_matrix"
@@ -1607,7 +1609,8 @@ def main(argv: list[str] | None = None) -> int:
         if not flag_on():
             print("CONFIG: DMS_BENCH_MATRIX is off. No ask was sent. Not a score.")
             return EXIT_CONFIG
-        return run_cli(args)
+        with scoped_arm():
+            return run_cli(args)
     except ConfigError as exc:
         print(f"CONFIG: {exc.code}. Not a score.")
         return EXIT_CONFIG

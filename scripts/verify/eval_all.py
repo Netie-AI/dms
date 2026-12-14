@@ -33,6 +33,7 @@ for entry in (str(VERIFY), str(SCRIPTS)):
 
 import ambig_pack  # noqa: E402
 import grade52  # noqa: E402
+from eval_isolation import scoped_arm  # noqa: E402
 
 # Scripts and CI only. There is no DMS_* flag on the ask path.
 SERVING_FLAG = None
@@ -361,6 +362,11 @@ def write_outputs(report: Mapping[str, Any], out: Path) -> tuple[Path, Path]:
 
 
 def run_stub(out: Path) -> int:
+    import os
+
+    # Product default is on. The stub has no model, so the 52 stays on the
+    # rule lanes. This does not change the product default.
+    os.environ.setdefault("DMS_PLAIN_PATH", "0")
     started = time.perf_counter()
     off = grade52.grade_main()
     on = grade52.grade_main(ai_first=True)
@@ -459,7 +465,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.stub == args.armed:
         raise SystemExit("eval_all: pass exactly one of --stub or --armed")
     if args.armed:
-        return run_armed(args.out)
+        with scoped_arm():
+            return run_armed(args.out)
     return run_stub(args.out)
 
 

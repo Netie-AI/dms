@@ -7,29 +7,54 @@ search with lexical — upgrade to pgvector + model_provider when wired).
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
+_MAX_UNSTRUCTURED_TEXT_BYTES = 16 * 1024 * 1024
 
-def extract_text(filename: str, data: bytes) -> str:
-    """Pull readable text from UNSTRUCTURED workbook/doc bytes."""
+
+def extract_text(
+    filename: str,
+    data: bytes | None = None,
+    *,
+    file_path: Path | None = None,
+) -> str:
+    """Pull readable text from UNSTRUCTURED workbook/doc bytes or path."""
     lower = filename.lower()
     if lower.endswith((".xlsx", ".xlsm")):
         from io import BytesIO
 
         from openpyxl import load_workbook
 
-        wb = load_workbook(BytesIO(data), read_only=True, data_only=True)
-        parts: list[str] = []
+        fh = file_path.open("rb") if file_path is not None else None
+        source: Any = fh if fh is not None else BytesIO(data or b"")
         try:
-            for sheet in wb.worksheets:
-                for row in sheet.iter_rows(values_only=True):
-                    cells = [str(c).strip() for c in row if c is not None and str(c).strip()]
-                    if cells:
-                        parts.append(" ".join(cells))
+            wb = load_workbook(source, read_only=True, data_only=True)
+            parts: list[str] = []
+            total_chars = 0
+            try:
+                for sheet in wb.worksheets:
+                    for row in sheet.iter_rows(values_only=True):
+                        cells = [str(c).strip() for c in row if c is not None and str(c).strip()]
+                        if cells:
+                            line = " ".join(cells)
+                            parts.append(line)
+                            total_chars += len(line)
+                            if total_chars >= _MAX_UNSTRUCTURED_TEXT_BYTES:
+                                break
+                    if total_chars >= _MAX_UNSTRUCTURED_TEXT_BYTES:
+                        break
+            finally:
+                wb.close()
         finally:
-            wb.close()
+            if fh is not None:
+                fh.close()
         return "\n".join(parts)
-    return data.decode("utf-8", errors="replace")
+    if file_path is not None:
+        with file_path.open("rb") as handle:
+            raw = handle.read(_MAX_UNSTRUCTURED_TEXT_BYTES)
+        return raw.decode("utf-8", errors="replace")
+    return (data or b"").decode("utf-8", errors="replace")
 
 
 def chunk_text(text: str, *, max_chars: int = 800) -> list[str]:
@@ -65,7 +90,8 @@ def chunk_text(text: str, *, max_chars: int = 800) -> list[str]:
 def index_unstructured_upload(
     *,
     filename: str,
-    data: bytes,
+    data: bytes | None = None,
+    file_path: Path | None = None,
     space_id: str,
     blob_key: str | None,
     database_url: str | None = None,
@@ -80,7 +106,7 @@ def index_unstructured_upload(
     tid = tenant_id or os.environ.get(
         "DMS_TENANT_ID", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
     )
-    text = extract_text(filename, data)
+    text = extract_text(filename, data, file_path=file_path)
     chunks = chunk_text(text)
     if not chunks:
         raise ValueError("no_extractable_text")

@@ -33,6 +33,7 @@ ROOT = Path(__file__).resolve().parents[1]
 _SCRIPTS = Path(__file__).resolve().parent
 if str(_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(_SCRIPTS))
+from eval_isolation import scoped_arm  # noqa: E402
 from oracle_row_match import (  # noqa: E402
     envelope_rows,
     read_schema_version,
@@ -4609,7 +4610,8 @@ def main(argv: list[str]) -> int:
             return EXIT_CONFIG
         assert oracle_db is not None
         url = (args.url or os.environ.get("DMS_URL") or DEFAULT_URL).rstrip("/")
-        return live(url, args.timeout, oracle_db)
+        with scoped_arm():
+            return live(url, args.timeout, oracle_db)
     print(
         "usage: python scripts/score_curated.py "
         "--self-check | --live --oracle-db PATH | --ab [--oracle-db PATH] | "
