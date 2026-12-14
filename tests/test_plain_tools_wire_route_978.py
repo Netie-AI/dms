@@ -370,3 +370,21 @@ def test_the_fake_hop_rejects_the_old_anthropic_wire() -> None:
     found = set(hop.rejected[0])
     assert {"tool_not_openai_function", "tool_choice_not_auto_string"} <= found
     assert {"anthropic_tool_result", "anthropic_input_schema"} <= found
+
+
+def test_deploy_docs_list_the_ov_key_next_to_the_flag_and_the_image_has_the_prompts() -> None:
+    """The two #978 packaging gaps: the key is documented, the prompts ship."""
+    import re
+
+    root = Path(__file__).resolve().parents[1]
+    deploy = (root / "docs" / "DEPLOY.md").read_text(encoding="utf-8")
+    section = deploy.split("## AI ask path (`DMS_PLAIN_PATH`)", 1)
+    assert len(section) == 2, "DEPLOY.md has no AI ask path section"
+    body = section[1].split("\n## ", 1)[0]
+    for name in ("DMS_PLAIN_PATH", "OPENVAULT_URL", "OPENVAULT_API_KEY", "CORTEX_API_KEY"):
+        assert f"`{name}`" in body, name
+    dockerfile = (root / "apps" / "api" / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"(?m)^COPY prompts \./prompts\s*$", dockerfile)
+    ignored = (root / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert not any(line.strip().rstrip("/") in {"prompts", "prompts/plain"} for line in ignored)
+    assert (root / "prompts" / "plain" / "system.md").is_file()

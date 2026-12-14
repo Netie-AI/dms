@@ -90,6 +90,19 @@ Set `CORTEX_URL` and `OPENVAULT_URL` to reachable siblings. The compose file doe
 
 Beside the compose appliance, run OpenVault on the host, bound to `127.0.0.1` (the host install below). Cortex's `compose.constructor.yml` publishes `8010:8080` on every interface; bind it to `127.0.0.1` before you use it.
 
+## AI ask path (`DMS_PLAIN_PATH`) and its OpenVault key
+
+`DMS_PLAIN_PATH` is on unless its value is the digit `0`. On, a new question goes first to OpenVault role `sql` at `POST {OPENVAULT_URL}/v1/chat/completions`. Tools go in the OpenAI format (`type: function`, `tool_choice: "auto"`, replies read from `choices[0].message.tool_calls`), so OpenVault must route role `sql` to a model that takes OpenAI tool calls (dms#978).
+
+| Variable | Needed for | Notes |
+|----------|-----------|-------|
+| `DMS_PLAIN_PATH` | the AI ask path | On unless `0`. |
+| `OPENVAULT_URL` | the model call | Same value the rest of DMS uses. |
+| `OPENVAULT_API_KEY` | the model call | An OpenVault-issued `ov_` key (`dms_core.ov_chat.load_api_key`). If it is unset or does not start with `ov_`, DMS uses `CORTEX_API_KEY` when that starts with `ov_`. Keep it in a mode-600 env file, never on a command line. |
+| `DMS_PLAIN_PROMPT_DIR` | optional | Overrides the prompt directory. Default `<install root>/prompts/plain`. The API image copies `prompts/` (`apps/api/Dockerfile`), and a host install reads `/opt/netie/dms/prompts/plain` from the checkout. |
+
+With no `ov_` key or no URL, the AI path does not run and the ask goes on the existing path. That also happens if the first hop is dead within `DMS_PLAIN_FIRST_CALL_S`, and the progress ladder then shows find failed. No figure is invented. On the host install below, the DMS-to-Cortex key (`/etc/netie/dms_cortex_api_key`, exported as `CORTEX_API_KEY`) is an `ov_` key, so the fallback already supplies one. Set `OPENVAULT_API_KEY` only when the model call needs a different key. In the compose appliance, the `api` service passes only `CORTEX_API_KEY` from `deploy/compose/.env`. The NAS demo mode below (`DMS_LLM_DIRECT=1`) needs no key.
+
 ## NAS demo mode (no OpenVault seal)
 
 Demo and test only. A customer tenant keeps OpenVault. `DMS_LLM_DIRECT` is off unless the exact digit `1`. A `DMS_TENANT_ID` that is not the demo id (`aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa`) refuses the flag and OpenVault stays the model path.
@@ -279,6 +292,8 @@ DMS_HARNESS_SEC=1
 DMS_CONNECT_AUTH=1     # required on any host reachable from outside; DMS_HARNESS_SEC=1 implies it
 DMS_INSIGHTS_TIMEOUT_S=60
 CORS_ORIGINS=https://studio.example.com     # your Studio DNS name
+# DMS_PLAIN_PATH is on by default; its model call takes the ov_ key from OPENVAULT_API_KEY,
+# else CORTEX_API_KEY (the launcher exports it). See "AI ask path" above.
 # DMS_TENANT_ID is added in step 7 below; CORTEX_WAREHOUSE_DB and DMS_ASK_ENGINE_LAKE=1 in "Serving file" at the end of this page
 # DMS_ACTOR_USER_ID is added just below: the steward
 ```
