@@ -544,6 +544,15 @@ _AMOUNT_LINK = re.compile(
     re.I,
 )
 _TRAILING_WORD = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]+\s*$")
+#: 20.50 / 1,000 / 2x. Not a 19xx/20xx year bound (those stay for ranges).
+_TRAILING_NUM = re.compile(r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)*[A-Za-z]*\s*$")
+_YEARISH_NUM = re.compile(r"(?<![A-Za-z0-9])(?:19|20)\d{2}\s*$")
+#: Superlative / participle: "highest in 2023", not a hedge of an amount.
+_PREDICATE_WORD = re.compile(r"^[A-Za-z]{3,}(?:est|ed|en|ing)$", re.I)
+_LOCATIVE_MARK = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:in|during|within)[\s\-]*$",
+    re.I,
+)
 _QUANTITY_VERB = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:sold|dropped|went|reached|shipped)\s*$",
     re.I,
@@ -638,20 +647,35 @@ def _some_prefix_is_linker(s: str) -> bool:
     return bool(s) and _has_amount_link(s)
 
 
-def _expose_amount_link(head: str) -> str:
-    """Peel trailing modifiers so a copula/comparison linker at the left is visible."""
+def _expose_amount_link(head: str, *, locative: bool = False) -> str:
+    """Peel trailing modifiers so a copula/comparison linker at the left is visible.
+
+    Locative ``in``/``during``/``within``: leave a predicate (``highest in``)
+    and a number that is the copula complement (``is 20.50 in``). FY/Q/H/year
+    still peels those tokens so the year stays the value.
+    """
     s = head
     while True:
         s = _strip_linker_wrap(s)
         if _has_amount_link(s):
             return s
-        match = _TRAILING_WORD.search(s)
-        if not match:
-            return s
-        before = s[: match.start()]
-        if not _some_prefix_is_linker(before):
-            return s
-        s = before
+        word = _TRAILING_WORD.search(s)
+        if word:
+            before = s[: word.start()]
+            if _some_prefix_is_linker(before):
+                if locative and _PREDICATE_WORD.match(word.group(0).strip()):
+                    return s
+                s = before
+                continue
+        num = _TRAILING_NUM.search(s)
+        if num and not _YEARISH_NUM.search(s):
+            before = s[: num.start()]
+            if _some_prefix_is_linker(before):
+                if locative and _has_amount_link(before):
+                    return s
+                s = before
+                continue
+        return s
 
 
 def _break_continues_amount(text: str, left: int, at: int) -> bool:
@@ -750,13 +774,14 @@ def _plain_affix(prefix: str, suffix: str) -> tuple[str, str]:
     return p, s
 
 
-def _peel_period_marks(prefix: str) -> tuple[str, bool, bool, bool, bool]:
+def _peel_period_marks(prefix: str) -> tuple[str, bool, bool, bool, bool, bool]:
     """Strip trailing time-prepositions and period codes so a value-linker stays visible."""
     s = prefix
     peeled = False
     had_time = False
     sold_time = False
     had_in = False
+    had_locative = False
     while True:
         s = _strip_linker_wrap(s)
         match = _PEEL_MARK.search(s)
@@ -767,6 +792,8 @@ def _peel_period_marks(prefix: str) -> tuple[str, bool, bool, bool, bool]:
                 sold_time = True
             if _IN_MARK.search(s):
                 had_in = True
+            if _LOCATIVE_MARK.search(s):
+                had_locative = True
             s = s[: match.start()]
             peeled = True
             continue
@@ -793,15 +820,15 @@ def _peel_period_marks(prefix: str) -> tuple[str, bool, bool, bool, bool]:
             peeled = True
             had_time = True
             continue
-        return s, peeled, had_time, sold_time, had_in
+        return s, peeled, had_time, sold_time, had_in, had_locative
 
 
 def _is_measure_frame(
-    head: str, prefix: str, *, time_prep: bool, sold_time: bool
+    head: str, prefix: str, *, time_prep: bool, sold_time: bool, locative: bool = False
 ) -> bool:
     """True when the year is the complement/value of an amount expression."""
     if (
-        _has_amount_link(_expose_amount_link(head))
+        _has_amount_link(_expose_amount_link(head, locative=locative))
         or _OUT_OF.search(prefix)
         or _MEASURE_NOUN_OF.search(prefix)
     ):
@@ -821,8 +848,12 @@ def _is_period_year_label(
     del has_other_backed
     left, right = _sentence_bounds(text, start, end)
     prefix, suffix = _plain_affix(text[left:start], text[end:right])
-    head, had_period, had_time, sold_time, had_in = _peel_period_marks(prefix)
-    if _is_measure_frame(head, prefix, time_prep=had_time, sold_time=sold_time):
+    head, had_period, had_time, sold_time, had_in, had_locative = _peel_period_marks(
+        prefix
+    )
+    if _is_measure_frame(
+        head, prefix, time_prep=had_time, sold_time=sold_time, locative=had_locative
+    ):
         return False
     if _COUNT_HEAD.search(head):
         if _VALUE_AFTER.match(suffix) or _YEAR_THEN_AGGREGATE.match(suffix):

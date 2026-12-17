@@ -1,6 +1,6 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-17, E2E-LAND-01 linker-prefix modifiers / bare total
-**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition attached to a noun, not after an amount linker plus modifiers. `2023 total.` is a measure. 4-digit amounts are not year-range bounds. Self-join stays unverified_join. Default unbacked. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 numeric modifiers vs locative predicates
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition attached to a noun or predicate (`highest in 2023`), not after an amount linker plus modifiers including numbers (`exactly 2 FY 2023`). A copula complement number plus locative (`is 20.50 in 2023`) stays a period. Self-join stays unverified_join. Default unbacked. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 colon-total years / is-in / glued FY2023
 **Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period phrasing (in/Qn/Hn/FY including glued FY2023; year+noun+total/sum). Copula measure slots, "is/was in", "is for year", "comes in", and total/count/sum labels before "<year> months/years" stay unbacked. Word-form years must spell the full year. Date idents allow utc/at/on affixes; `day_count`/`createdBy` are not. Unverified inferred links stay abstain/ask-back. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 copula measure years / H1 period / date affixes

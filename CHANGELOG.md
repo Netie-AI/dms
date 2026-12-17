@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: numeric modifiers vs locative predicates
+
+- Numbers and number-like tokens (`2`, `2x`, `12.50`) between an amount linker and FY/Q/H/year are modifiers, so the year is the value. `in`/`during`/`within` after a predicate (`highest`, `reported`) stays a locative period; a number that is the copula complement (`is 20.50 in 2023`) stays a period.
+
 ## 2026-12-17 - E2E-LAND-01 review: linker-prefix modifiers, bare total, 4-digit amount
 
 - A copula/comparison linker with only modifiers between it and a period mark is a measure (`exactly FY 2023`). Sentence-initial `2023 total.` is a measure. A 4-digit amount such as 1000 is not a prior year bound.

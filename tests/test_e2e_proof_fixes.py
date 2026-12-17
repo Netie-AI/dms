@@ -255,6 +255,13 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "Just under FY 2023. The largest line is 12.50.",
     "2023 total.",
     "2023 totals.",
+    "The total is exactly 2 FY 2023.",
+    "The total is exactly 1 FY 2023.",
+    "The total is 12.50, exactly FY 2023.",
+    "The total is exactly 12.50 FY 2023.",
+    "The total is 12.50 exactly FY 2023.",
+    "The total is 2x FY 2023.",
+    "The total is exactly 2 in 2023.",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -307,6 +314,12 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "The sum in 2023 is 12.50.",
     "Count for 2023 total 20.50.",
     "The total is 20.50 in 2023.",
+    "Sales are highest in 2023.",
+    "The total is highest in 2023.",
+    "The total is reported in 2023.",
+    "Revenue is highest in 2023.",
+    "Orders are lowest in 2023.",
+    "The total is recorded in 2023.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (
@@ -443,8 +456,16 @@ def _stated_quantities(text: str, year: float = 2023.0) -> list[float]:
         values.append(8.00)
     if "20.50" in text:
         values.append(20.50)
-    if "There are 2" in text or "is 2." in text or ": 2." in text:
+    if (
+        "There are 2" in text
+        or "is 2." in text
+        or ": 2." in text
+        or " 2 " in text
+        or "2x" in text
+    ):
         values.append(2.0)
+    if " 1 " in text:
+        values.append(1.0)
     if "2022" in text:
         values.append(2022.0)
     if "1500" in text:
