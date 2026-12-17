@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: period-label years and ident tokens
+
+- A date-cell year in a measure slot ("The total is 2023. The largest line is 12.50.") stays unbacked even when another figure is row-backed. It may still label a period ("in 2023", "2023 orders"). Compact YYYYMM on candidate/validate/mandate/runtime is not a year filter; whole tokens only (`order_date`, `yyyymm`, DATE literals still count).
+
 ## 2026-12-17 - E2E-LAND-01: land #1013 on main with three gate fixes
 
 - **Why.** PR #1013 (HTTP API e2e proof) sat behind main. Reviewers flagged three green-wrong gates: a year taken from a date cell backing a measure figure, YYYYMM/YYYYMMDD in sku/id counting as a year filter, and a strict unverified join passing because `plausible_links` was non-empty and `_evaluate_join_and_union` returned no error from fewer than two physical tables.

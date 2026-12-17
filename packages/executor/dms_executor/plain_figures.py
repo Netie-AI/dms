@@ -194,15 +194,10 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     embedded_lits = _embedded_literals_in_text(text, [*rows, *masked_rows])
     date_years = _date_cell_years([*rows, *masked_rows])
     backed_plus_derived = sorted(backed + derived)
-    has_backed_measure = any(
-        figure_supported(v, asked) or figure_supported(v, backed_plus_derived)
-        for v in stated
-        if v not in date_years
-    )
     for value in stated:
         if figure_supported(value, asked):
             continue
-        if value in date_years and has_backed_measure:
+        if value in date_years and not _date_year_in_measure_position(spaced_text, value):
             continue
         if value in embedded_lits:
             continue
@@ -457,6 +452,40 @@ def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return out
 
 
+_PERIOD_YEAR_BEFORE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:in|during|for|of|from|to|through|until|since|over|"
+    r"as\s+of|year|yyyy|fy|q[1-4])[\s\-]*$",
+    re.I,
+)
+_PERIOD_YEAR_AFTER = re.compile(
+    r"^[\s\-]+(?:orders?|sales|revenues?|rows?|records?|shipments?|transactions?|"
+    r"months?|weeks?|days?|years?|q[1-4]|"
+    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|"
+    r"dec(?:ember)?)(?![A-Za-z0-9])",
+    re.I,
+)
+
+
+def _is_period_year_label(text: str, start: int, end: int) -> bool:
+    """True when the year token labels a period (in 2023, 2023 orders), not a measure."""
+    return bool(
+        _PERIOD_YEAR_BEFORE.search(text[:start]) or _PERIOD_YEAR_AFTER.match(text[end:])
+    )
+
+
+def _date_year_in_measure_position(text: str, year: Decimal) -> bool:
+    """True when ``year`` appears in ``text`` outside a date/period label."""
+    from dms_core.pii import NUMBER_LITERAL
+
+    for match in NUMBER_LITERAL.finditer(text or ""):
+        if _number(match.group(0)) != year:
+            continue
+        if not _is_period_year_label(text, match.start(), match.end()):
+            return True
+    return False
+
+
 def _date_cell_years(rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
     """Calendar years taken from date/ISO cells. Not measure figures."""
     years: set[Decimal] = set()
@@ -647,7 +676,7 @@ def first_unbacked_literal(
     date_years = _date_cell_years(string_source)
     stripped = _strip_cell_strings(text or "", string_source)
     scanned = _space_currency(stripped, string_source)
-    pending: list[tuple[str, Decimal]] = []
+    pending: list[tuple[str, Decimal, int, int]] = []
     for match in NUMBER_LITERAL.finditer(scanned):
         raw = match.group(0)
         parsed = _number(raw)
@@ -660,12 +689,9 @@ def first_unbacked_literal(
             parsed, pct_figs
         ):
             continue
-        pending.append((raw, parsed))
-    has_backed_measure = any(
-        figure_supported(parsed, figures) for _raw, parsed in pending if parsed not in date_years
-    )
-    for raw, parsed in pending:
-        if parsed in date_years and has_backed_measure:
+        pending.append((raw, parsed, match.start(), match.end()))
+    for raw, parsed, start, end in pending:
+        if parsed in date_years and _is_period_year_label(scanned, start, end):
             continue
         if not figure_supported(parsed, figures):
             return raw

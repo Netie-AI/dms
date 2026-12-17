@@ -78,6 +78,16 @@ def test_year_from_date_cell_does_not_back_a_measure_figure() -> None:
     assert first_unbacked_literal("Orders in 2023 total 20.50.", _DATE_ROWS) is None
 
 
+def test_date_cell_year_in_measure_position_with_another_backed_figure() -> None:
+    """A date-cell year in a measure slot stays unbacked even if another figure is."""
+    mixed = "The total is 2023. The largest line is 12.50."
+    unbacked = first_unbacked_literal(mixed, _DATE_ROWS)
+    assert unbacked is not None
+    assert "2023" in unbacked
+    assert first_unbacked_literal("Orders in 2023 total 20.50.", _DATE_ROWS) is None
+    assert first_unbacked_literal("2023 orders total 20.50.", _DATE_ROWS) is None
+
+
 def test_people_map_owner_question_is_not_pii_direct_abstain() -> None:
     env = {
         "abstained": False,
@@ -106,6 +116,19 @@ def test_yyyymm_in_non_date_column_is_not_a_year_filter() -> None:
             "sales in 2023", "SELECT * FROM bronze.orders WHERE yyyymm = 202303"
         )
         is None
+    )
+
+
+def test_compact_yyyymm_on_non_date_idents_is_not_a_year_filter() -> None:
+    """candidate/validate/mandate/runtime are not date columns (no suffix-of-word)."""
+    for ident in ("candidate", "validate", "mandate", "runtime"):
+        sql = f"SELECT * FROM items WHERE {ident} = 202301"
+        assert not _year_in_sql(sql, "2023"), ident
+        assert _all_time_year_pad("sales in 2023", sql) == "2023", ident
+    assert _year_in_sql("SELECT * FROM bronze.orders WHERE yyyymm = 202303", "2023")
+    assert _year_in_sql("SELECT * FROM bronze.orders WHERE order_date = 20230115", "2023")
+    assert _year_in_sql(
+        "WHERE order_date BETWEEN DATE '2023-03-01' AND DATE '2023-03-31'", "2023"
     )
 
 

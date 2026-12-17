@@ -991,29 +991,20 @@ _DATE_PERIOD_IDENTS = frozenset(
         "updated",
     }
 )
-_DATE_PERIOD_SUFFIXES = (
-    "date",
-    "year",
-    "yyyymm",
-    "yyyymmdd",
-    "period",
-    "month",
-    "week",
-    "time",
-    "timestamp",
-    "dt",
-)
+def _ident_tokens(name: str) -> list[str]:
+    """Split an identifier on ``_`` / non-alnum and camelCase into whole tokens."""
+    if not name:
+        return []
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    return [part.casefold() for part in re.split(r"[^A-Za-z0-9]+", spaced) if part]
 
 
 def _is_date_period_ident(name: str) -> bool:
-    folded = (name or "").casefold()
-    compact = re.sub(r"[^a-z0-9]", "", folded)
+    compact = re.sub(r"[^a-z0-9]", "", (name or "").casefold())
     if compact in _DATE_PERIOD_IDENTS:
         return True
-    tokens = [t for t in re.split(r"[^a-z0-9]+", folded) if t]
-    if any(t in _DATE_PERIOD_IDENTS for t in tokens):
-        return True
-    return any(compact.endswith(suf) and compact != suf for suf in _DATE_PERIOD_SUFFIXES)
+    return any(tok in _DATE_PERIOD_IDENTS for tok in _ident_tokens(name))
 
 
 _COMPARE_OPS = r"(?:=|IN|BETWEEN|LIKE|>=|<=|>|<)"
