@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - Pharmacy chain and pharma distributor sell demos, one-command seed (SELL-DEMO-01)
+
+- **Why.** Malaysian pharmacy-chain and pharma-distributor prospects need buyer-ready live Spaces, seeded into a running DMS over HTTP, with eight business questions and ground truth each.
+- **What.** `scripts/demo/seed_sell_demo.py --api-base URL --scenario pharmacy|distributor|both` creates or reuses Spaces named "Pharmacy chain demo" and "Pharma distributor demo", ingests via the same routes as `e2e_api_proof.py`, derives ontology, adds people, prints Studio deep links (`/studio?space=` and optional `&persona=`), and writes `demo_questions.md`. Studio selects that Space on load; an unknown Space keeps the picker and a short notice. Pharmacy reuses Seri Medika (`tests/fixtures/malaysian_pharma.py`); supplier names in that fixture are fictional. New `tests/fixtures/my_pharma_distributor.py`: fictional Sinar Medisupply, three warehouses (Shah Alam, Penang, Johor Bahru), 50k order lines, SQLite ERP + DuckDB finance + monthly `wh_stock_YYYY_MM.xlsx` files. Buyer questions are plain business language. `--dataset pharmacy_demo` and `--dataset distributor` score that set; `--dataset pharma` keeps the technical #1013 questions. Exact-match scoring (wrong/abstain counted honestly, floor 1dp). Stacks on #1013. Not PASS.
+- **Tests.** `tests/test_my_pharma_distributor_fixture.py`, `tests/test_seed_sell_demo.py` (mock HTTP request plan, reuse by name, no DELETE).
+
 ## 2026-12-13 - HTTP API e2e proof runner, MY pharma demo, hop-path bugfixes
 
 - **Why.** The NAS (Claude Code CLI shim on :8091) was offline. A Cloud Agent VM had to prove DMS through `/v1/chat/ask` only, with a real model hop or a labelled deterministic backend, on four datasets including a Malaysian pharmacy demo.

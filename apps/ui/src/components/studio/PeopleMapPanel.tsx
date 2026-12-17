@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useApp } from "@/context/AppContext";
 
 export type MappedPerson = {
   person_id: string;
@@ -575,10 +576,11 @@ export function PeopleMapPanelView({
 }
 
 export function PeopleMapPanel({ spaceId }: { spaceId: string | null }) {
+  const { actAsPerson, setActAsPerson } = useApp();
   const [map, setMap] = useState<SpacePeopleMap | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
-  const [actAs, setActAs] = useState("");
+  const actAs = actAsPerson;
 
   const actHeaders = useCallback(
     (jsonBody = false): Record<string, string> => {
@@ -681,7 +683,7 @@ export function PeopleMapPanel({ spaceId }: { spaceId: string | null }) {
       busy={busy}
       note={note}
       actAsPerson={actAs}
-      onActAsChange={setActAs}
+      onActAsChange={setActAsPerson}
       onMarkReceived={(id) => void markReceived(id)}
       onAddPerson={(p) => void addPerson(p)}
       onCreateRequest={(r) => void createRequest(r)}

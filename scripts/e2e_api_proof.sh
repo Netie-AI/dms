@@ -2,7 +2,7 @@
 # Reproducible end-to-end HTTP API proof runner for Netie DMS.
 #
 # Usage:
-#   bash scripts/e2e_api_proof.sh [--dataset all|acme|straits|pharma|bird]
+#   bash scripts/e2e_api_proof.sh [--dataset all|acme|straits|pharma|pharmacy_demo|distributor|bird]
 #                                 [--concurrency 4]
 #                                 [--out-json /tmp/dms-e2e-proof-report.json]
 #                                 [--keep-running]

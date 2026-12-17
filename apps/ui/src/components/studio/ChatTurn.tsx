@@ -76,7 +76,7 @@ function joinLabel(row: JoinItem): string {
 }
 
 export function ChatTurn({ spaceId }: { spaceId: string | null }) {
-  const { setActiveSpaceId, spaces, spacesFromApi, sellProfile, sessionId } = useApp();
+  const { setActiveSpaceId, spaces, spacesFromApi, sellProfile, sessionId, actAsPerson } = useApp();
   const [draft, setDraft] = useState("");
   const [edit, setEdit] = useState("");
   const [reply, setReply] = useState("");
@@ -109,7 +109,12 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
     setRunning(true);
     try {
       const env = await postAsk(
-        { question: asked, space_id: nextSpace, session_id: sessionId },
+        {
+          question: asked,
+          space_id: nextSpace,
+          session_id: sessionId,
+          act_as: actAsPerson || undefined,
+        },
         ctrl.signal,
         id,
       );
@@ -185,7 +190,12 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
       setAskId(id);
       setRunning(true);
       const env = await postAsk(
-        { question: asked, space_id: spaceId, session_id: sessionId },
+        {
+          question: asked,
+          space_id: spaceId,
+          session_id: sessionId,
+          act_as: actAsPerson || undefined,
+        },
         ctrl.signal,
         id,
       );
@@ -223,6 +233,7 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
           question: gate.question,
           space_id: spaceId,
           session_id: sessionId,
+          act_as: actAsPerson || undefined,
         },
         ctrl.signal,
         id,
@@ -254,11 +265,14 @@ export function ChatTurn({ spaceId }: { spaceId: string | null }) {
     setCardError(null);
     try {
       const env = await postClarifyPick(
-        clarifyPickBody(clarify, reading, {
-          question: plannedQuestion,
-          space_id: spaceId,
-          session_id: sessionId,
-        }),
+        {
+          ...clarifyPickBody(clarify, reading, {
+            question: plannedQuestion,
+            space_id: spaceId,
+            session_id: sessionId,
+          }),
+          act_as: actAsPerson || undefined,
+        },
       );
       setResult(env);
     } catch {

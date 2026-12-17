@@ -1,9 +1,8 @@
 # ruff: noqa: E501
-"""Malaysian Pharmacy & Distributor Demo Scenario - Seri Medika Pharma & Wellness Sdn Bhd.
+"""Malaysian Pharmacy chain demo - Seri Medika Pharma & Wellness Sdn Bhd.
 
-Synthetic sales-demo scenario tailored for Malaysian pharmaceutical distributors and
-retail pharmacy chains (e.g. Pharmaniaga, Duopharma, DKSH, Zuellig, Big Caring,
-AA Pharmacy, Alpro). All figures and entities are 100% synthetic.
+Synthetic sales-demo scenario for Malaysian retail pharmacy chains.
+All company names, people, and figures in the data are fictional.
 
 Covers:
   - 8 branches across 7 Malaysian states (Selangor, Kuala Lumpur, Penang, Johor,
@@ -233,22 +232,22 @@ REPORTED_BRANCH_BATCHES: dict[int, tuple[str, str, str, list[tuple[str, str, str
 }
 
 PURCHASE_ORDERS_ROWS: tuple[tuple[str, str, str, str, str, str, int, float, str], ...] = (
-    ("PO-5001", "BR-PJ01", "SKU-AMOX-500", "Pharmaniaga Logistics", "2026-12-08", "2026-12-16", 120, 2220.0, "IN_TRANSIT"),
-    ("PO-5002", "BR-PJ01", "SKU-GLAR-100", "Zuellig ColdChain MY", "2026-12-09", "2026-12-15", 40, 3400.0, "IN_TRANSIT"),
-    ("PO-5003", "BR-KL02", "SKU-ATOR-20", "DKSH Healthcare MY", "2026-12-07", "2026-12-14", 80, 2560.0, "IN_TRANSIT"),
-    ("PO-5004", "BR-PG03", "SKU-GLAR-100", "Zuellig ColdChain MY", "2026-12-10", "2026-12-17", 45, 3825.0, "OPEN"),
-    ("PO-5005", "BR-JB04", "SKU-DENG-RTK", "Duopharma Biotech", "2026-12-06", "2026-12-14", 100, 2200.0, "IN_TRANSIT"),
-    ("PO-5006", "BR-SB05", "SKU-AMOX-500", "Pharmaniaga Logistics", "2026-12-05", "2026-12-18", 110, 2035.0, "OPEN"),
-    ("PO-5007", "BR-SW06", "SKU-DENG-RTK", "Duopharma Biotech", "2026-12-04", "2026-12-12", 80, 1760.0, "DELIVERED"),
-    ("PO-5008", "BR-IP07", "SKU-PARA-500", "Duopharma Biotech", "2026-12-09", "2026-12-16", 200, 2200.0, "OPEN"),
+    ("PO-5001", "BR-PJ01", "SKU-AMOX-500", "Selat Medlog Sdn Bhd", "2026-12-08", "2026-12-16", 120, 2220.0, "IN_TRANSIT"),
+    ("PO-5002", "BR-PJ01", "SKU-GLAR-100", "FrostLink Cold Chain MY", "2026-12-09", "2026-12-15", 40, 3400.0, "IN_TRANSIT"),
+    ("PO-5003", "BR-KL02", "SKU-ATOR-20", "Peninsula Healthcare Supply", "2026-12-07", "2026-12-14", 80, 2560.0, "IN_TRANSIT"),
+    ("PO-5004", "BR-PG03", "SKU-GLAR-100", "FrostLink Cold Chain MY", "2026-12-10", "2026-12-17", 45, 3825.0, "OPEN"),
+    ("PO-5005", "BR-JB04", "SKU-DENG-RTK", "Helixora Formulations", "2026-12-06", "2026-12-14", 100, 2200.0, "IN_TRANSIT"),
+    ("PO-5006", "BR-SB05", "SKU-AMOX-500", "Selat Medlog Sdn Bhd", "2026-12-05", "2026-12-18", 110, 2035.0, "OPEN"),
+    ("PO-5007", "BR-SW06", "SKU-DENG-RTK", "Helixora Formulations", "2026-12-04", "2026-12-12", 80, 1760.0, "DELIVERED"),
+    ("PO-5008", "BR-IP07", "SKU-PARA-500", "Helixora Formulations", "2026-12-09", "2026-12-16", 200, 2200.0, "OPEN"),
 )
 
 DISTRIBUTOR_INVOICES_ROWS: tuple[tuple[str, str, str, float, float, float, str], ...] = (
-    ("DINV-801", "PO-5001", "Pharmaniaga Logistics", 2220.0, 111.0, 2109.0, "UNPAID"),
-    ("DINV-802", "PO-5002", "Zuellig ColdChain MY", 3400.0, 170.0, 3230.0, "UNPAID"),
-    ("DINV-803", "PO-5003", "DKSH Healthcare MY", 2560.0, 128.0, 2432.0, "PAID"),
-    ("DINV-804", "PO-5005", "Duopharma Biotech", 2200.0, 110.0, 2090.0, "UNPAID"),
-    ("DINV-805", "PO-5007", "Duopharma Biotech", 1760.0, 88.0, 1672.0, "PAID"),
+    ("DINV-801", "PO-5001", "Selat Medlog Sdn Bhd", 2220.0, 111.0, 2109.0, "UNPAID"),
+    ("DINV-802", "PO-5002", "FrostLink Cold Chain MY", 3400.0, 170.0, 3230.0, "UNPAID"),
+    ("DINV-803", "PO-5003", "Peninsula Healthcare Supply", 2560.0, 128.0, 2432.0, "PAID"),
+    ("DINV-804", "PO-5005", "Helixora Formulations", 2200.0, 110.0, 2090.0, "UNPAID"),
+    ("DINV-805", "PO-5007", "Helixora Formulations", 1760.0, 88.0, 1672.0, "PAID"),
 )
 
 DATA_REQUESTS_SPEC: tuple[dict[str, Any], ...] = (
@@ -517,6 +516,98 @@ PHARMA_DEMO_QUESTIONS: tuple[PharmaDemoQuestion, ...] = (
             "List all 256 weekly sell-out records from pharma_erp.sell_out_weekly with "
             "sale_id, branch_id, sku_code, week_ending, and units_sold ordered by sale_id ascending."
         ),
+        description="Verifies in-place ERP pushdown with >200 rows returned uncapped.",
+        gold_id="q08_all_sellout_uncapped",
+        min_rows=256,
+    ),
+)
+
+# Buyer-facing wording for live sell demos. Same gold as PHARMA_DEMO_QUESTIONS.
+# The proof runner keeps the technical #1013 questions above untouched.
+PHARMA_SELL_DEMO_QUESTIONS: tuple[PharmaDemoQuestion, ...] = (
+    PharmaDemoQuestion(
+        qid="pharma_sell_q01_stock_owners",
+        actor="nur_aisyah_hq",
+        question=(
+            "Who looks after each stock file, the till system, and finance here, "
+            "where are they based, and how do I reach them on chat?"
+        ),
+        description="Shows who owns branch stock registers, HQ consolidated stock, ERP, and Finance.",
+        gold_id="q01_stock_owners",
+        min_rows=5,
+        must_mention=("Siti Hajar Mohd", "Kavitha Murugan", "Jason Lim Wei Jie"),
+    ),
+    PharmaDemoQuestion(
+        qid="pharma_sell_q02_overdue_branches",
+        actor="nur_aisyah_hq",
+        question=(
+            "Which branches still have not sent this week's physical stock count, "
+            "and who should I chase, in which city, on which chat channel?"
+        ),
+        description="Identifies Ipoh Greentown and Kuantan IM overdue reports and responsible managers.",
+        gold_id="q02_overdue_branches",
+        min_rows=2,
+        must_mention=("Rajesh Krishnan", "Nurul Farhana Zulkifli"),
+    ),
+    PharmaDemoQuestion(
+        qid="pharma_sell_q03_near_expiry_by_branch",
+        actor="nur_aisyah_hq",
+        question=(
+            "Which branches are holding stock that expires on or before 13 March 2027, "
+            "and what is that stock worth in MYR? Highest cost first."
+        ),
+        description="FEFO near-expiry stock exposure across Malaysian states by branch.",
+        gold_id="q03_near_expiry_by_branch",
+        min_rows=6,
+    ),
+    PharmaDemoQuestion(
+        qid="pharma_sell_q04_stockout_risk",
+        actor="nur_aisyah_hq",
+        question=(
+            "Which products at which branches are below the reorder level, "
+            "and how many units short are we? Biggest shortfall first."
+        ),
+        description="Pinpoints immediate branch stock-out risks and unit shortfalls.",
+        gold_id="q04_stockout_risk",
+        min_rows=7,
+    ),
+    PharmaDemoQuestion(
+        qid="pharma_sell_q05_reconcile_sellout_vs_stock",
+        actor="nur_aisyah_hq",
+        question=(
+            "Do the last four weeks of till sales match the stock we counted on the shelves, "
+            "for every product?"
+        ),
+        description="Cross-source reconcile between live ERP POS sell-out and uploaded branch stock.",
+        gold_id="q05_reconcile_sellout_vs_stock",
+        min_rows=8,
+    ),
+    PharmaDemoQuestion(
+        qid="pharma_sell_q06_branch_manager_own_branch",
+        actor="siti_pj",
+        question=(
+            "I run the Petaling Jaya SS2 branch. What stock batches do we have, "
+            "nearest expiry first?"
+        ),
+        description="Access-aware answer: PJ SS2 manager sees only Petaling Jaya SS2 batches.",
+        gold_id="q06_pj_own_batches",
+        ordered=True,
+        min_rows=4,
+        must_not_mention=("B-PG-301", "B-JB-401", "B-KL-201"),
+    ),
+    PharmaDemoQuestion(
+        qid="pharma_sell_q07_branch_manager_denied_other_and_finance",
+        actor="siti_pj",
+        question="Show me the distributor rebate invoices and unpaid bills in finance.",
+        description="Access-aware refusal: branch manager is denied HQ Finance distributor rebates.",
+        expect_abstain_reason="source_permission_denied",
+        must_mention=("Jason Lim Wei Jie", "#finance-pharma-hq"),
+        must_not_mention=("2109", "3230"),
+    ),
+    PharmaDemoQuestion(
+        qid="pharma_sell_q08_all_sellout_uncapped",
+        actor="nur_aisyah_hq",
+        question="List every weekly till-sales record across the chain for the last four weeks.",
         description="Verifies in-place ERP pushdown with >200 rows returned uncapped.",
         gold_id="q08_all_sellout_uncapped",
         min_rows=256,

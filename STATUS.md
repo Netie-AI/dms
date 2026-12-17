@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-17, pharmacy chain and pharma distributor sell demos (SELL-DEMO-01)
+**Tip:** `python scripts/demo/seed_sell_demo.py --api-base URL --scenario both` seeds Spaces named "Pharmacy chain demo" and "Pharma distributor demo" over HTTP (idempotent by name, never deletes). Studio opens `https://studio.netie.ai/studio?space=<id>&persona=<id>`. Business questions via `--dataset pharmacy_demo` / `--dataset distributor`. Technical #1013 pharma set stays `--dataset pharma`. Not PASS.
 **Last updated:** 2026-12-13, HTTP API e2e proof runner on a Cloud Agent VM
 **Tip:** `scripts/e2e_api_proof.sh` proves `/v1/chat/ask` with `DMS_LLM_DIRECT=1` and learned answers off. Live: Acme 11/11, Straits 10/10 (Farah 3/3), Pharma 8/8, BIRD 20 cold 10/4/6, 0 placeholders. Acme/Straits/Pharma hops: Gemini 4 Carbon via CLI shim queue. BIRD hops: Grok 4.6 parent after Gemini quota. Not PASS.
 **Last updated:** 2026-12-12, bulk row-log spans + streaming upload ingest + NAS summary format (#1012)

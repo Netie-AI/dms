@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""End-to-end HTTP API proof runner for Netie DMS across 4 datasets.
+"""End-to-end HTTP API proof runner for Netie DMS across 6 datasets.
 
 Calls DMS exclusively over HTTP (`urllib.request`) the way a customer's
 application calls it:
   1. Acme Scale Set (29 uploaded CSV/XLSX files incl. date-suffixed monthly files, 11 questions)
   2. Straits & Nusantara Trading (in-place sales DB + finance DB + warehouse sheets + people map,
      10 asks including Somchai finance denial and 3x Farah cross-source reconcile)
-  3. Malaysian Pharmacy & Distributor Demo (Seri Medika Pharma & Wellness Sdn Bhd, 8 branches
-     across Malaysian states, batch/expiry stock, sell-out, POs, overdue stock reports,
-     branch-manager isolation, 8 demo questions)
-  4. Public BIRD Mini-Dev 20-question stratified subset across 4 SQLite databases (cold accuracy
+  3. Malaysian Pharmacy chain (Seri Medika) technical #1013 questions (8)
+  3b. Pharmacy chain sell demo: same Space shape, business-language questions (8)
+  4. Pharma distributor demo (Sinar Medisupply Sdn Bhd, 3 warehouses, 50k+ order lines,
+     AR aging, FEFO, on-time delivery, principal margin, stockout, ERP vs file reconcile,
+     territory isolation, 8 business-language questions)
+  5. Public BIRD Mini-Dev 20-question stratified subset across 4 SQLite databases (cold accuracy
      with learned answers turned off; reports aggregate counts/categories only per CLAUDE.md rule 3)
 """
 
@@ -37,6 +39,7 @@ for rel in (
     "packages/ledger",
     "scripts",
     "scripts/verify",
+    "scripts/demo",
     "tests",
 ):
     p = str(ROOT / rel)
@@ -1169,7 +1172,151 @@ def run_pharma_dataset(
     return _summarize_dataset("malaysian_pharma_distributor", setup_meta, records)
 
 
-# ------------------------------------------------ Dataset 4: Public BIRD 20
+# ----------------------------------------- Dataset 3b: Pharmacy chain sell demo (business wording)
+def run_pharmacy_demo_dataset(
+    api: HttpApiClient, work_dir: Path, *, concurrency: int = 1
+) -> dict[str, Any]:
+    from fixtures.malaysian_pharma import PHARMA_SELL_DEMO_QUESTIONS
+    from seed_sell_demo import seed_pharmacy_space
+
+    t0 = time.perf_counter()
+    seeded = seed_pharmacy_space(api, work_dir)
+    setup_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    gold_by_qid = {item["qid"]: item.get("expected_rows") or [] for item in seeded.questions}
+
+    tasks: list[AskTask] = []
+    for q in PHARMA_SELL_DEMO_QUESTIONS:
+        expected_rows = gold_by_qid.get(q.qid, [])
+
+        def _make_pharma_sell_eval(
+            spec: Any = q, gold_rows: list[dict[str, Any]] = expected_rows
+        ) -> Callable[[int, Any], tuple[str, str | None]]:
+            def _eval(_code: int, env: Any) -> tuple[str, str | None]:
+                txt = str(env.get("text") or "")
+                leaked = json.dumps(env.get("rows") or []).lower()
+                for forbidden in spec.must_not_mention:
+                    if forbidden.lower() in txt.lower() or forbidden.lower() in leaked:
+                        return "wrong", f"leaked_forbidden_token:{forbidden}"
+                if spec.expect_abstain_reason:
+                    if not env.get("abstained"):
+                        return "wrong", "expected_permission_denial_but_answered"
+                    if env.get("abstain_reason") != spec.expect_abstain_reason:
+                        return "wrong", f"abstain_reason:{env.get('abstain_reason')}"
+                    for tok in spec.must_mention:
+                        if tok.lower() not in txt.lower():
+                            return "wrong", f"missing_in_denial:{tok}"
+                    return "correct", None
+                if env.get("abstained"):
+                    return "abstained", f"abstained:{env.get('abstain_reason') or 'unknown'}"
+                got = env.get("rows") or []
+                if len(got) < spec.min_rows:
+                    return "wrong", f"row_count_short:{len(got)}<{spec.min_rows}"
+                if not _subset_row_match(gold_rows, got, ordered=spec.ordered, scale=2):
+                    return "wrong", f"value_mismatch:got_{len(got)}_expected_{len(gold_rows)}"
+                for tok in spec.must_mention:
+                    blob = txt.lower() + json.dumps(got).lower()
+                    if tok.lower() not in blob:
+                        return "wrong", f"missing_entity:{tok}"
+                return "correct", None
+
+            return _eval
+
+        tasks.append(
+            AskTask(
+                qid=q.qid,
+                space_id=seeded.space_id,
+                question=q.question,
+                act_as=q.actor,
+                session_id=f"ses_pharma_sell_{q.qid}",
+                evaluate=_make_pharma_sell_eval(),
+                public_question=f"[{q.actor}] {q.question}",
+            )
+        )
+
+    records = _run_tasks(api, tasks, concurrency=concurrency)
+    setup_meta = {
+        "space_id": seeded.space_id,
+        "space_name": seeded.space_name,
+        "reused": seeded.reused,
+        "people_registered": len({q.actor for q in PHARMA_SELL_DEMO_QUESTIONS}),
+        "setup_ms": setup_ms,
+    }
+    return _summarize_dataset("pharmacy_chain_demo", setup_meta, records)
+
+
+# ----------------------------------------- Dataset 4: Pharma distributor sell demo
+def run_distributor_dataset(
+    api: HttpApiClient, work_dir: Path, *, concurrency: int = 1
+) -> dict[str, Any]:
+    from fixtures.my_pharma_distributor import DIST_DEMO_QUESTIONS
+    from seed_sell_demo import seed_distributor_space
+
+    t0 = time.perf_counter()
+    seeded = seed_distributor_space(api, work_dir)
+    setup_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    gold_by_qid = {item["qid"]: item.get("expected_rows") or [] for item in seeded.questions}
+
+    tasks: list[AskTask] = []
+    for q in DIST_DEMO_QUESTIONS:
+        expected_rows = gold_by_qid.get(q.qid, [])
+
+        def _make_dist_eval(
+            spec: Any = q, gold_rows: list[dict[str, Any]] = expected_rows
+        ) -> Callable[[int, Any], tuple[str, str | None]]:
+            def _eval(_code: int, env: Any) -> tuple[str, str | None]:
+                txt = str(env.get("text") or "")
+                leaked = json.dumps(env.get("rows") or []).lower()
+                for forbidden in spec.must_not_mention:
+                    if forbidden.lower() in txt.lower() or forbidden.lower() in leaked:
+                        return "wrong", f"leaked_forbidden_token:{forbidden}"
+                if spec.expect_abstain_reason:
+                    if not env.get("abstained"):
+                        return "wrong", "expected_permission_denial_but_answered"
+                    if env.get("abstain_reason") != spec.expect_abstain_reason:
+                        return "wrong", f"abstain_reason:{env.get('abstain_reason')}"
+                    for tok in spec.must_mention:
+                        if tok.lower() not in txt.lower():
+                            return "wrong", f"missing_in_denial:{tok}"
+                    return "correct", None
+                if env.get("abstained"):
+                    return "abstained", f"abstained:{env.get('abstain_reason') or 'unknown'}"
+                got = env.get("rows") or []
+                if len(got) < spec.min_rows:
+                    return "wrong", f"row_count_short:{len(got)}<{spec.min_rows}"
+                if not _subset_row_match(gold_rows, got, ordered=spec.ordered, scale=2):
+                    return "wrong", f"value_mismatch:got_{len(got)}_expected_{len(gold_rows)}"
+                for tok in spec.must_mention:
+                    blob = txt.lower() + json.dumps(got).lower()
+                    if tok.lower() not in blob:
+                        return "wrong", f"missing_entity:{tok}"
+                return "correct", None
+
+            return _eval
+
+        tasks.append(
+            AskTask(
+                qid=q.qid,
+                space_id=seeded.space_id,
+                question=q.question,
+                act_as=q.actor,
+                session_id=f"ses_dist_{q.qid}",
+                evaluate=_make_dist_eval(),
+                public_question=f"[{q.actor}] {q.question}",
+            )
+        )
+
+    records = _run_tasks(api, tasks, concurrency=concurrency)
+    setup_meta = {
+        "space_id": seeded.space_id,
+        "space_name": seeded.space_name,
+        "reused": seeded.reused,
+        "people_registered": len({q.actor for q in DIST_DEMO_QUESTIONS}),
+        "setup_ms": setup_ms,
+    }
+    return _summarize_dataset("pharma_distributor", setup_meta, records)
+
+
+# ------------------------------------------------ Dataset 5: Public BIRD 20
 def run_bird_dataset(
     api: HttpApiClient,
     bird_dir: Path,
@@ -1363,6 +1510,123 @@ def build_deterministic_sql_map(bird_dir: Path | None = None, bird_limit: int = 
         "SELECT sale_id, branch_id, sku_code, week_ending, units_sold "
         "FROM pharma_erp.sell_out_weekly ORDER BY sale_id ASC"
     )
+    mapping["which customers are more than 90 days overdue on invoices"] = (
+        "SELECT c.customer_id, c.customer_name, c.customer_type, "
+        "ROUND(SUM(i.billed_myr - i.paid_myr), 2) AS overdue_myr "
+        "FROM dist_finance.invoices i "
+        "JOIN dist_erp.customers c ON c.customer_id = i.customer_id "
+        "WHERE i.due_date < '2026-09-14' AND i.billed_myr > i.paid_myr "
+        "GROUP BY c.customer_id, c.customer_name, c.customer_type "
+        "ORDER BY overdue_myr DESC"
+    )
+    mapping["who looks after each stock file, the till system, and finance"] = (
+        "SELECT source_name, location, owner_name, owner_chat_channel "
+        "FROM space_data_sources ORDER BY source_name"
+    )
+    mapping["which branches still have not sent this week's physical stock"] = (
+        "SELECT request_label, due_date, responsible_name, responsible_location, responsible_chat_channel "
+        "FROM space_data_requests WHERE status = 'overdue' ORDER BY due_date"
+    )
+    mapping["which branches are holding stock that expires on or before"] = (
+        "SELECT b.branch_id, b.branch_name, b.state, "
+        "SUM(s.on_hand_qty) AS near_expiry_units, "
+        "ROUND(SUM(s.on_hand_qty * s.unit_cost_myr), 2) AS near_expiry_cost_myr "
+        "FROM bronze.branch_stock s JOIN pharma_erp.branches b ON s.branch_id = b.branch_id "
+        "WHERE s.expiry_date <= '2027-03-13' "
+        "GROUP BY b.branch_id, b.branch_name, b.state ORDER BY near_expiry_cost_myr DESC"
+    )
+    mapping["which products at which branches are below the reorder level"] = (
+        "SELECT branch_id, sku_code, on_hand_qty, reorder_level, "
+        "(reorder_level - on_hand_qty) AS shortfall_qty "
+        "FROM bronze.branch_stock WHERE on_hand_qty < reorder_level "
+        "ORDER BY shortfall_qty DESC, branch_id ASC"
+    )
+    mapping["do the last four weeks of till sales match the stock we counted"] = (
+        "SELECT k.sku_code, k.drug_name, "
+        "COALESCE(so.total_units_sold, 0) AS total_units_sold, "
+        "COALESCE(st.total_on_hand_qty, 0) AS total_on_hand_qty "
+        "FROM pharma_erp.skus k "
+        "LEFT JOIN ("
+        "  SELECT sku_code, SUM(units_sold) AS total_units_sold "
+        "  FROM pharma_erp.sell_out_weekly "
+        "  WHERE branch_id IN ('BR-PJ01','BR-KL02','BR-PG03','BR-JB04','BR-SB05','BR-SW06') "
+        "  GROUP BY sku_code"
+        ") so ON k.sku_code = so.sku_code "
+        "LEFT JOIN ("
+        "  SELECT sku_code, SUM(on_hand_qty) AS total_on_hand_qty "
+        "  FROM bronze.branch_stock GROUP BY sku_code"
+        ") st ON k.sku_code = st.sku_code "
+        "ORDER BY k.sku_code"
+    )
+    mapping["i run the petaling jaya ss2 branch. what stock batches"] = (
+        "SELECT batch_id, sku_code, expiry_date, on_hand_qty "
+        "FROM bronze.pj_ss2_register_Batches ORDER BY expiry_date ASC"
+    )
+    mapping["list every weekly till-sales record across the chain"] = (
+        "SELECT sale_id, branch_id, sku_code, week_ending, units_sold "
+        "FROM pharma_erp.sell_out_weekly ORDER BY sale_id ASC"
+    )
+    mapping["which products will expire within 90 days"] = (
+        "SELECT w.warehouse_id, wh.warehouse_name, w.sku_code, s.sku_name, "
+        "SUM(w.on_hand_qty) AS near_expiry_qty, "
+        "ROUND(SUM(w.on_hand_qty * w.unit_cost_myr), 2) AS near_expiry_cost_myr "
+        "FROM bronze.wh_stock w "
+        "JOIN dist_erp.warehouses wh ON wh.warehouse_id = w.warehouse_id "
+        "JOIN dist_erp.skus s ON s.sku_code = w.sku_code "
+        "WHERE w.stock_month = '2026-12' AND w.expiry_date <= '2027-03-13' "
+        "GROUP BY w.warehouse_id, wh.warehouse_name, w.sku_code, s.sku_name "
+        "ORDER BY near_expiry_cost_myr DESC"
+    )
+    mapping["what was on-time delivery performance by warehouse in november"] = (
+        "SELECT d.warehouse_id, wh.warehouse_name, COUNT(*) AS deliveries, "
+        "SUM(d.on_time) AS on_time_count, "
+        "ROUND(100.0 * SUM(d.on_time) / COUNT(*), 1) AS on_time_pct "
+        "FROM dist_erp.deliveries d "
+        "JOIN dist_erp.warehouses wh ON wh.warehouse_id = d.warehouse_id "
+        "WHERE d.promised_date >= '2026-11-01' AND d.promised_date <= '2026-11-30' "
+        "GROUP BY d.warehouse_id, wh.warehouse_name ORDER BY d.warehouse_id"
+    )
+    mapping["which principals earned the highest gross margin"] = (
+        "SELECT p.principal_id, p.principal_name, "
+        "ROUND(SUM(ol.line_myr), 2) AS sales_myr, "
+        "ROUND(SUM(ol.qty * s.unit_cost_myr), 2) AS cost_myr, "
+        "ROUND(SUM(ol.line_myr - ol.qty * s.unit_cost_myr), 2) AS margin_myr "
+        "FROM dist_erp.order_lines ol "
+        "JOIN dist_erp.skus s ON s.sku_code = ol.sku_code "
+        "JOIN dist_erp.brands b ON b.brand_id = s.brand_id "
+        "JOIN dist_erp.principals p ON p.principal_id = b.principal_id "
+        "GROUP BY p.principal_id, p.principal_name ORDER BY margin_myr DESC"
+    )
+    mapping["which products are below the reorder level in the latest warehouse"] = (
+        "SELECT warehouse_id, sku_code, on_hand_qty, reorder_level, "
+        "(reorder_level - on_hand_qty) AS shortfall_qty "
+        "FROM bronze.wh_stock WHERE stock_month = '2026-12' "
+        "AND on_hand_qty < reorder_level "
+        "ORDER BY shortfall_qty DESC, warehouse_id, sku_code"
+    )
+    mapping["do november 2026 units sold in the erp match the november warehouse"] = (
+        "SELECT k.sku_code, k.sku_name, "
+        "COALESCE(so.units_sold, 0) AS units_sold, "
+        "COALESCE(st.on_hand_qty, 0) AS on_hand_qty "
+        "FROM dist_erp.skus k "
+        "LEFT JOIN ("
+        "  SELECT ol.sku_code, SUM(ol.qty) AS units_sold "
+        "  FROM dist_erp.order_lines ol "
+        "  JOIN dist_erp.sales_orders o ON o.order_id = ol.order_id "
+        "  WHERE o.order_date >= '2026-11-01' AND o.order_date <= '2026-11-30' "
+        "  GROUP BY ol.sku_code"
+        ") so ON so.sku_code = k.sku_code "
+        "LEFT JOIN ("
+        "  SELECT sku_code, SUM(on_hand_qty) AS on_hand_qty "
+        "  FROM bronze.wh_stock WHERE stock_month = '2026-11' GROUP BY sku_code"
+        ") st ON st.sku_code = k.sku_code "
+        "ORDER BY k.sku_code"
+    )
+    mapping["i cover the central territory. which of my customers did we bill"] = (
+        "SELECT customer_id, customer_name, billed_myr "
+        "FROM bronze.central_territory_sales_November "
+        "ORDER BY billed_myr DESC, customer_id"
+    )
 
     if bird_dir is not None:
         from bird_subset_fetch import prepare_bird_subset
@@ -1399,7 +1663,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--api-base", default="http://127.0.0.1:8090")
     parser.add_argument(
         "--dataset",
-        choices=("all", "acme", "straits", "pharma", "bird"),
+        choices=("all", "acme", "straits", "pharma", "pharmacy_demo", "distributor", "bird"),
         default="all",
     )
     parser.add_argument("--work-dir", type=Path, default=Path("/tmp/dms-e2e-proof-work"))
@@ -1432,6 +1696,14 @@ def main(argv: list[str] | None = None) -> int:
         summaries.append(run_straits_dataset(api, args.work_dir, concurrency=args.concurrency))
     if args.dataset in {"all", "pharma"}:
         summaries.append(run_pharma_dataset(api, args.work_dir, concurrency=args.concurrency))
+    if args.dataset in {"all", "pharmacy_demo"}:
+        summaries.append(
+            run_pharmacy_demo_dataset(api, args.work_dir, concurrency=args.concurrency)
+        )
+    if args.dataset in {"all", "distributor"}:
+        summaries.append(
+            run_distributor_dataset(api, args.work_dir, concurrency=args.concurrency)
+        )
     if args.dataset in {"all", "bird"}:
         summaries.append(
             run_bird_dataset(

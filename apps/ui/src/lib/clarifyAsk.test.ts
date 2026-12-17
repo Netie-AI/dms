@@ -49,6 +49,9 @@ describe("ask body flag off", () => {
     expect(JSON.stringify(askRequestBody({ question: "q", clarify_id: "c1" }))).toBe(
       '{"question":"q"}',
     );
+    expect(JSON.stringify(askRequestBody({ question: "q", act_as: "aina_hq" }))).toBe(
+      '{"question":"q"}',
+    );
   });
 });
 
