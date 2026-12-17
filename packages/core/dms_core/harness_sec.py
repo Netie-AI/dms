@@ -35,6 +35,7 @@ _KEY_ENVS = (
     "OPENVAULT_API_KEY",
     "DMS_OV_SERVICE_TOKEN",
     "CURSOR_API_KEY",
+    "ANTHROPIC_API_KEY",
 )
 _KEY_RE = re.compile(
     r"\b(?:ov_|sk-ant-|sk-|gsk_|cursor_|crsr_)[A-Za-z0-9_\-]{8,}\b"

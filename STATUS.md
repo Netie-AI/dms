@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-17, DIRECT-FALLBACK-01 keyed Sonnet hop (draft)
+**Tip:** `DMS_LLM_DIRECT_HOPS` accepts `url|model|KEY_ENV_NAME`. The named env is read at call time, sent as Bearer, never logged. Keyed hops allowlist default `api.anthropic.com` (`DMS_LLM_DIRECT_KEYED_HOSTS`). Shim stays first; walk on refused/timeout/5xx/busy/empty, not on 400. Envelope stamps `served_provider` (`claude-code` vs `anthropic-api`). Customer tenant still refuses `DMS_LLM_DIRECT`. Not PASS.
 **Last updated:** 2026-12-13, bulk row-log spans + streaming upload ingest on main after #1011/#1012 merge queue
 **Tip:** Row log writes contiguous spans in `bronze._land_row_ranges` via DuckDB `read_csv` and keeps `bronze._land_row_log` as a view; uploads stream 1 MiB chunks to disk, `.xlsx` streams via read-only openpyxl, >=1 MiB CSVs stage off-lake with sliced publish so readers stay non-blocking, and `IngestWaitTimeout` maps to 409 (bench: 100 MiB / 25 files in 20.84s at 176.5 MiB RSS; 1 GiB CSV in 60.01s at 1053.1 MiB RSS vs 0.062 MiB/s legacy). Not PASS.
 **Last updated:** 2026-12-12, query-in-place + people-map (#1011)
