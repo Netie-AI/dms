@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-17, E2E-LAND-01 schema subject, locative fallback
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition when the subject names a dimension/cell or, with no schema hit, a locative predicate. Numeric-column subjects, reporting verbs, degree+determiner, non-total ``X of Y``, and follow-ons are measures. Self-join stays unverified_join. Default unbacked. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 metric subjects default to measure
 **Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition on an entity/activity or total. Other copula+predicate+in-year subjects are measures (`The value is reported in YEAR`). Closed list is the entity side. Self-join stays unverified_join. Default unbacked. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 colon-total years / is-in / glued FY2023

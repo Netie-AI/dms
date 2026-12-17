@@ -306,6 +306,8 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "The value, reported in 2023, is high.",
     "The average of totals is reported in 2023.",
     "The value is high in 2023.",
+    "Orders of magnitude are reported in 2023.",
+    "Store is reported in 2023, largest 12.50",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -377,6 +379,18 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "The market is strong in 2023.",
     "The business is growing in 2023.",
     "The company is profitable in 2023.",
+    "The warehouse is busy in 2023.",
+    "The shop is busy in 2023.",
+    "The branch is profitable in 2023.",
+    "The region is growing in 2023.",
+    "Demand is high in 2023.",
+    "Traffic is heavy in 2023.",
+    "The product is popular in 2023.",
+    "Shipments are delayed in 2023.",
+    "The economy is strong in 2023.",
+    "The team is growing in 2023.",
+    "The total of units is reported in 2023.",
+    "The sum of counts is reported in 2023.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (

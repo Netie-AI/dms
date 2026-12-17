@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: schema subject, locative fallback
+
+- A subject that names a numeric column is a metric; a dimension/category column or cell value is an entity. No noun list. Fallback when the subject is not in the row schema: locative ``is PRED in YEAR`` is a period, except reporting verbs, degree adjectives with a determiner, ``X of Y`` where X is not total/sum/revenue, and a non-bare follow-on. ``The warehouse is busy in 2023`` and ``Demand is high in 2023`` stay periods. ``Orders of magnitude are reported in 2023`` and ``Store is reported in 2023, largest 12.50`` stay measures. ``The total of units is reported in 2023`` stays a total-head period.
+
 ## 2026-12-17 - E2E-LAND-01 review: metric subjects default to measure
 
 - ``is PRED in YEAR`` is a measure unless the subject head is an entity/activity (store, market, company, business, sales, orders, customers) or total/sum/revenue. ``The value is reported in 2023`` and ``average of totals is`` stay measures. ``X is YEAR`` cannot tell value from store, so the closed list is the entity side.
