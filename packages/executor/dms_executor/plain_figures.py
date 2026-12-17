@@ -533,7 +533,7 @@ _AMOUNT_LINK = re.compile(
     r"(?:comes?|came)(?:\s+(?:to|in))?|"
     r"totalled|totaled|totalling|totaling|"
     r"just\s+(?:over|above|below)|up\s+to|(?<![A-Za-z])(?:over|above|below))\s*$"
-    r"|[=\:\-]\s*$",
+    r"|(?:[=:]|(?<![0-9])-)\s*$",
     re.I,
 )
 _QUANTITY_VERB = re.compile(
@@ -606,16 +606,23 @@ _TENS = (
 
 
 def _strip_linker_wrap(s: str) -> str:
-    """A run of non-letters/non-digits does not hide a value-linker."""
+    """Skip a trailing non-word run. Do not strip a trailing amount-linker symbol."""
     i = len(s)
     while i > 0 and not s[i - 1].isalnum():
+        if _AMOUNT_LINK.search(s[:i]):
+            break
         i -= 1
     return s[:i]
 
 
+def _has_amount_link(text: str) -> bool:
+    """True if an amount linker is visible before or after skipping separators."""
+    return bool(_AMOUNT_LINK.search(text) or _AMOUNT_LINK.search(_strip_linker_wrap(text)))
+
+
 def _break_continues_amount(text: str, left: int, at: int) -> bool:
     """True when a sentence break sits after a value-linker (``is; FY 2023``)."""
-    return bool(_AMOUNT_LINK.search(_strip_linker_wrap(text[left:at])))
+    return _has_amount_link(text[left:at])
 
 
 def _sentence_bounds(text: str, start: int, end: int) -> tuple[int, int]:
@@ -759,11 +766,7 @@ def _is_measure_frame(
     head: str, prefix: str, *, time_prep: bool, sold_time: bool
 ) -> bool:
     """True when the year is the complement/value of an amount expression."""
-    if (
-        _AMOUNT_LINK.search(_strip_linker_wrap(head))
-        or _OUT_OF.search(prefix)
-        or _MEASURE_NOUN_OF.search(prefix)
-    ):
+    if _has_amount_link(head) or _OUT_OF.search(prefix) or _MEASURE_NOUN_OF.search(prefix):
         return True
     if _QUANTITY_VERB.search(head):
         # "Sold in 2023": year locates the selling. "Sold for 2023" is a value.
