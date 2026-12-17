@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: quantity subjects are measures
+
+- ``the {noun} is PRED in YEAR`` is a measure unless ``{noun}`` is total/sum/revenue. ``Number of orders is reported in 2023`` is a measure. ``The total is reported in 2023`` and ``Sales are high in 2023`` stay periods.
+
 ## 2026-12-17 - E2E-LAND-01 review: count heads, for-locative, fraction tokens
 
 - A count/units subject plus `in YEAR` stays a measure (`The count is reported in 2023`). A total-head predicate plus a follow-on (`..., largest 12.50`) stays a measure; a bare `The total is reported in 2023.` stays a period. A copula complement number plus `for YEAR` is a period. Fractions (`½`) peel as numeric modifiers.

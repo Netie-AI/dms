@@ -558,12 +558,25 @@ _LOCATIVE_MARK = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:in|during|within)[\s\-]*$",
     re.I,
 )
+#: Bare plural count heads without a determiner ("Units are recorded in 2023").
 _COUNT_SUBJECT = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:counts?|units?|items?|rows?|records?)\b",
     re.I,
 )
 _TOTAL_SUBJECT = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:totals?|sums?|revenues?)\b",
+    re.I,
+)
+_TOTAL_NOUN = re.compile(r"^(?:totals?|sums?|revenues?)$", re.I)
+#: "The number is high in 2023" / "The amount of X is reported in 2023".
+_DET_NOUN_COPULA = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:the|a|an)\s+([A-Za-z]+)(?:\s+of\s+[A-Za-z]+)?\s+"
+    r"(?:is|are|was|were)\b",
+    re.I,
+)
+#: "Number of orders is reported in 2023".
+_NOUN_OF_COPULA = re.compile(
+    r"(?:^|[^A-Za-z0-9])([A-Za-z]+)\s+of\s+[A-Za-z]+\s+(?:is|are|was|were)\b",
     re.I,
 )
 _QUANTITY_VERB = re.compile(
@@ -676,14 +689,30 @@ def _suffix_is_bare(suffix: str) -> bool:
     return not re.sub(r"[\s.!?]+", "", suffix or "")
 
 
+def _is_quantity_subject(text: str) -> bool:
+    """True when the copula subject is a generic quantity, not total/revenue.
+
+    ``the number/amount/quantity is PRED in YEAR`` states the year as that
+    quantity. ``the total is PRED in YEAR`` and bare ``Sales are high in YEAR``
+    stay locative periods. Determiner-less count plurals stay on the old list.
+    """
+    match = _DET_NOUN_COPULA.search(text)
+    if match and not _TOTAL_NOUN.match(match.group(1)):
+        return True
+    match = _NOUN_OF_COPULA.search(text)
+    if match and not _TOTAL_NOUN.match(match.group(1)):
+        return True
+    return bool(_COUNT_SUBJECT.search(text))
+
+
 def _expose_amount_link(
     head: str, *, keep_predicate: bool = False, keep_number: bool = False
 ) -> str:
     """Peel trailing modifiers so a copula/comparison linker at the left is visible.
 
     Locative ``in``/``during``/``within``: leave a predicate (``highest in``)
-    unless the subject is a count. A number that is the copula complement
-    (``is 20.50 in/for``) stays. FY/Q/H/year still peels those tokens.
+    unless the subject is a generic quantity. A number that is the copula
+    complement (``is 20.50 in/for``) stays. FY/Q/H/year still peels those tokens.
     """
     s = head
     while True:
@@ -698,7 +727,7 @@ def _expose_amount_link(
                 if (
                     keep_predicate
                     and _is_locative_predicate(token)
-                    and not _COUNT_SUBJECT.search(before)
+                    and not _is_quantity_subject(before)
                 ):
                     return s
                 s = before

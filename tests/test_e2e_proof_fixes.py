@@ -272,6 +272,18 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "The count is reported in 2023. The largest line is 12.50.",
     "The total is exactly ½ FY 2023.",
     "The total is ½ of FY 2023.",
+    "The number is reported in 2023, largest 12.50",
+    "The amount is reported in 2023, largest 12.50",
+    "The quantity is reported in 2023, largest 12.50",
+    "The figure is reported in 2023, largest 12.50",
+    "The volume is reported in 2023, largest 12.50",
+    "The tally is reported in 2023, largest 12.50",
+    "The number is high in 2023.",
+    "The amount is high in 2023.",
+    "The quantity is highest in 2023.",
+    "The number is reported in 2023. The largest line is 12.50.",
+    "The amount is recorded in 2023.",
+    "Number of orders is reported in 2023.",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
