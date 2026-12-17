@@ -1586,24 +1586,10 @@ def _check_cross_source_joins(
         columns_of[low_name] = cols_set
         columns_of[low_name.split(".")[-1]] = cols_set
 
-    strict_err = unverified_join_reason(sql, onto, violations, columns_of=columns_of)
-    if strict_err is None:
-        return None
-    if catalog.get("plausible_links"):
-        from dms_executor.plain_path import _evaluate_join_and_union
-
-        eval_err, _bases, _choices = _evaluate_join_and_union(
-            sql,
-            space_id=str(catalog.get("space_id") or ""),
-            mapped={
-                "dialect": SERVING_DIALECT,
-                "tables": catalog["tables"],
-                "plausible_links": catalog["plausible_links"],
-            },
-        )
-        if eval_err is None:
-            return None
-    return strict_err
+    # Unverified inferred links stay an abstain / ask-back. A no-error from
+    # _evaluate_join_and_union that came from fewer than two physical tables
+    # (or from plausible_links being non-empty) must not green a strict miss.
+    return unverified_join_reason(sql, onto, violations, columns_of=columns_of)
 
 
 # ------------------------------------------------------------------ pushdown execution

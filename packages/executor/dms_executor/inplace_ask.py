@@ -30,6 +30,7 @@ from dms_executor.inplace_query import (
 from dms_executor.plain_path import (
     MAX_TOOL_TURNS,
     PLAIN_BADGE,
+    STATEMENT_TIMEOUT_S,
     Chat,
     _after_first,
     _answer_tool,
@@ -446,7 +447,11 @@ def _run_loop(state: _InplaceState, chat: Chat) -> float:
     cost = 0.0
     tools = _inplace_tools()
     while state.tool_turns < MAX_TOOL_TURNS:
-        reply = chat(state.messages, tools=tools, timeout=model_call_s())
+        reply = chat(
+            state.messages,
+            tools=tools,
+            timeout=max(STATEMENT_TIMEOUT_S, model_call_s()),
+        )
         cost += _cost(reply)
         _note_model(state, reply)
         calls = _tool_calls(reply)
@@ -724,7 +729,9 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
             ),
         }
     )
-    reply = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
+    reply = chat(
+        state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
+    )
     _note_model(state, reply)
     ok, spent = settle(state, reply, chat)
     if ok or state.failed == CHECK_UNAVAILABLE:
@@ -739,7 +746,9 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
             ),
         }
     )
-    repair = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
+    repair = chat(
+        state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
+    )
     _note_model(state, repair)
     ok, again = settle(state, repair, chat)
     if ok:

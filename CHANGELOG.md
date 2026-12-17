@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - Merge #1029 e2e-proof-land into sell-demo (#1023)
+
+- **Why.** Draft PR #1029 @0ef50a11 is green on required CI. Sell-demo #1023 needs the three e2e-proof gate holes without dropping E12, hop-path LinkType, or the NAS fixture work.
+- **What.** Normal merge commit (no force-push). Gate C: unverified inferred joins stay abstain/ask-back. Date-cell year does not back a measure. YYYYMM/YYYYMMDD on a non-date column is not a year filter. Keep E12 `for every` / which-at-which (no bare `every`). Hop-path unique parent stays `many_to_one` plus `one_to_one`. Allowlist `envelope.py` line numbers only.
+- **Tests.** `tests/test_e2e_proof_fixes.py`; sell-demo fixture/scorer tests; E12 `_requests_multiple_rows`; `rule_inventory --check`.
+
 ## 2026-12-17 - Hop-path LinkType cardinality stays many_to_one
 
 - **Why.** lint-type-test on `4850606a`: mypy rejected `LinkType(..., "one_to_one" if is_1to1 else "many_to_one")`. `Cardinality` is `many_to_one` / `many_to_many` / `unverified`; 1-to-1 is the `one_to_one` bool (A2-03).
@@ -37,6 +43,12 @@ Append-only. Never edited, only added to. Newest first.
 - **Why.** Malaysian pharmacy-chain and pharma-distributor prospects need buyer-ready live Spaces, seeded into a running DMS over HTTP, with eight business questions and ground truth each.
 - **What.** `scripts/demo/seed_sell_demo.py --api-base URL --scenario pharmacy|distributor|both` creates or reuses Spaces named "Pharmacy chain demo" and "Pharma distributor demo", ingests via the same routes as `e2e_api_proof.py`, derives ontology, adds people, prints Studio deep links (`/studio?space=` and optional `&persona=`), and writes `demo_questions.md`. Studio selects that Space on load; an unknown Space keeps the picker and a short notice. Pharmacy reuses Seri Medika (`tests/fixtures/malaysian_pharma.py`); supplier names in that fixture are fictional. New `tests/fixtures/my_pharma_distributor.py`: fictional Sinar Medisupply, three warehouses (Shah Alam, Penang, Johor Bahru), 50k order lines, SQLite ERP + DuckDB finance + monthly `wh_stock_YYYY_MM.xlsx` files. Buyer questions are plain business language. `--dataset pharmacy_demo` and `--dataset distributor` score that set; `--dataset pharma` keeps the technical #1013 questions. Exact-match scoring (wrong/abstain counted honestly, floor 1dp). Stacks on #1013. Not PASS.
 - **Tests.** `tests/test_my_pharma_distributor_fixture.py`, `tests/test_seed_sell_demo.py` (mock HTTP request plan, reuse by name, no DELETE).
+
+## 2026-12-17 - E2E-LAND-01: land #1013 on main with three gate fixes
+
+- **Why.** PR #1013 (HTTP API e2e proof) sat behind main. Reviewers flagged three green-wrong gates: a year taken from a date cell backing a measure figure, YYYYMM/YYYYMMDD in sku/id counting as a year filter, and a strict unverified join passing because `plausible_links` was non-empty and `_evaluate_join_and_union` returned no error from fewer than two physical tables.
+- **What.** Merge origin/main `49243f3a` into a new land branch (keep both sides' intent on the ten conflicts). A date-cell year may label a period next to a backed measure but does not back "The total is 2023." Compact YYYYMM/YYYYMMDD on a non-date column is not a year predicate; a bare YYYY still is. Unverified inferred links stay an abstain / ask-back. No grant check loosened.
+- **Tests.** `tests/test_e2e_proof_fixes.py`: date-cell year vs measure, sku/id YYYYMM pad, unverified join with stubbed few-physical-tables eval.
 
 ## 2026-12-13 - HTTP API e2e proof runner, MY pharma demo, hop-path bugfixes
 
