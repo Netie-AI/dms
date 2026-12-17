@@ -525,9 +525,16 @@ def _should_demote_ambiguous_ranking(
 #: "per country" - E12 must not treat the word "total" as a one-number ask
 #: when a grouping preposition is present (live 2026-08-28: Finance spend
 #: and stock-by-category certified queries were demoted).
+#: "which products at which branches" / "for every product" / "list" are the
+#: same class: two grouping dimensions, an explicit per-item ask, or a list,
+#: even when "how many" also appears (live 2026-12-17: E12 demoted a stockout
+#: list; BIRD list asks were scored as one total).
 _TOP_N_ASK = re.compile(r"\b(?:top|bottom|first|last|highest|lowest)\s+(\d+)\b", re.I)
 _PER_GROUP_ASK = re.compile(
-    r"\b(?:for\s+each|per|each)\s+[a-z_]+"
+    r"\b(?:for\s+each|for\s+every|per|each|every)\s+[a-z_]+"
+    r"|\blist\b"
+    r"|\bwhich\s+[a-z][a-z0-9_]*s\b"
+    r"|\bwhich\s+[a-z][a-z0-9_]*\s+(?:at|and)\s+which\b"
     r"|\bbreakdown\b"
     r"|\bgroup(?:ed)?\s+by\b"
     r"|\brank\s+[a-z_]+"
@@ -551,7 +558,6 @@ def _requests_multiple_rows(question: str | None) -> bool:
         except ValueError:
             pass
     return bool(_PER_GROUP_ASK.search(q))
-
 
 
 #: E10-PIVOT-01: a conditional aggregate, one per asked group, side by side.

@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-17, HARNESS-PRECISION-01 on `cursor/harness-precision-nl93`
+**Tip:** Fewer false refusals and exact projections on the NAS BIRD 100 cold miss (33/100), distributor 2/8 then 6/8, pharmacy q03 2x join fan-out. One post-SQL projection trim (asked columns only, never a row cut). Whole-answer PII only for hard kinds; warehouse/facility/branch/company names are not personal. list/plural-which/for every/top N/each are multi-row. Recover from rows on `mask_token_leak` and one E4 hop. First hop with no SQL gets one `run_sql` nudge. Thin empty/no-SQL does not ask the person to name tables. Aggregate-over-join with a non-unique dimension is `fanout_refused` (one rewrite, then abstain; never serve a doubled sum). Year pad is not this change. Waiting to merge land #1029 when its required CI is green. Unit tests only. Not PASS.
 **Last updated:** 2026-12-13, HTTP API e2e proof runner on a Cloud Agent VM
 **Tip:** `scripts/e2e_api_proof.sh` proves `/v1/chat/ask` with `DMS_LLM_DIRECT=1` and learned answers off. Live: Acme 11/11, Straits 10/10 (Farah 3/3), Pharma 8/8, BIRD 20 cold 10/4/6, 0 placeholders. Acme/Straits/Pharma hops: Gemini 4 Carbon via CLI shim queue. BIRD hops: Grok 4.6 parent after Gemini quota. Not PASS.
 **Last updated:** 2026-12-12, bulk row-log spans + streaming upload ingest + NAS summary format (#1012)

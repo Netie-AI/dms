@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - HARNESS-PRECISION-01 fewer false refusals, exact projections
+
+- **Why.** NAS 17 Dec BIRD Mini-Dev first 100 cold (learned memory off) was 33/100: 26 extra/missing columns, 9 list-vs-total cardinality, 12 name/address PII abstains on public granted data, 7 grouped/ranked demotes, 4 mask_token_leak, 4 first-hop prose, 4 scalar. `week_ending` was tagged DOB.
+- **What.** Prompt/tool pack VERSION 8 asks for exactly the named columns in order, aggregate only, no helper id/name unless asked. One post-SQL projection trim when the question names N items and SQL returns more, or SELECT *, or a single-total ask with extra columns; rows stay full. `question_requests_pii` abstains only on hard kinds (email, NRIC, phone, account, DOB, passport). `_TYPED_DATE_COL` treats `_ending` as a period date. E12 `_PER_GROUP_ASK` includes list, plural which, for every. Recover from executed rows on `mask_token_leak` when unmask is granted. One E4 recover hop from rows. Facility, warehouse, branch, and company names are not personal; a hospital-shaped warehouse label stays visible. A first hop with no SQL gets one `run_sql` nudge instead of giving up. Thin empty/no-SQL refusals do not ask the person to name tables. An aggregate over a join whose dimension keys are not unique is `fanout_refused`: one rewrite to pre-aggregate or DISTINCT the dimension, then abstain; a 2x doubled sum is never served green. Invented figures, unverified joins, and grants stay closed. Year-pad on a 2026 ask is not this change.
+- **Tests.** `tests/test_harness_precision_01.py`. Prompt pack version 8. No BIRD remeasure here.
+
 ## 2026-12-13 - HTTP API e2e proof runner, MY pharma demo, hop-path bugfixes
 
 - **Why.** The NAS (Claude Code CLI shim on :8091) was offline. A Cloud Agent VM had to prove DMS through `/v1/chat/ask` only, with a real model hop or a labelled deterministic backend, on four datasets including a Malaysian pharmacy demo.

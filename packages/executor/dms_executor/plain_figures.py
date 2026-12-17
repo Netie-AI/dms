@@ -659,23 +659,30 @@ def recover(state: Any) -> bool:
     """Replace the model text with a deterministic row-backed sentence for any shape."""
     from dms_core.pii import NUMBER_LITERAL
 
+    from dms_executor.plain_path import UNMASK_ALL
+
     rows = state.rows or []
     if not rows:
         return False
     masked = state.rows_masked if state.rows_masked is not None else rows
+    allowed = getattr(state, "unmask_columns", None)
+    unmask_all = allowed is None or UNMASK_ALL in allowed
+    cover = rows if unmask_all else masked
     asked = str(getattr(state, "question", "") or "")
     text = str(getattr(state, "kept_answer", "") or "").strip()
     if (
         not text
+        or "DMSMASK_" in text
         or PLACEHOLDER.search(text)
-        or not NUMBER_LITERAL.search(_space_currency(text, [*rows, *masked]))
-        or not numbers_backed(text, rows, question=asked, masked_rows=masked)
+        or not NUMBER_LITERAL.search(_space_currency(text, [*rows, *cover]))
+        or not numbers_backed(text, rows, question=asked, masked_rows=cover)
     ):
-        text = narrative_from_rows(rows, masked, question=asked)
+        text = narrative_from_rows(rows, cover, question=asked)
     if (
         not text
+        or "DMSMASK_" in text
         or PLACEHOLDER.search(text)
-        or not numbers_backed(text, rows, question=asked, masked_rows=masked)
+        or not numbers_backed(text, rows, question=asked, masked_rows=cover)
     ):
         return False
     state.answer_src = text
@@ -686,7 +693,7 @@ def recover(state: Any) -> bool:
         setattr(state, src, "")
         setattr(state, shown, "")
     state.failed = ""
-    _polish(state, rows, asked, masked_rows=masked)
+    _polish(state, rows, asked, masked_rows=cover)
     return True
 
 
