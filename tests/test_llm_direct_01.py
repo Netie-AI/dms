@@ -9,12 +9,17 @@ from typing import Any
 import httpx
 import pytest
 from dms_core.ov_chat import (
+    ANTHROPIC_BASE,
+    ANTHROPIC_MODEL,
     CHAT_PATH,
+    CODE_DIRECT_HOPS_INVALID,
+    CODE_DIRECT_KEYED_HOST,
     CODE_DIRECT_KEYS_PERMS,
     CODE_KEY_MISSING,
     DIRECT_FLAG,
     DIRECT_HOPS_ENV,
     DIRECT_KEYS_FILE_ENV,
+    KEYED_HOSTS_ENV,
     NVIDIA_BASE,
     NVIDIA_MODEL,
     Egress,
@@ -33,6 +38,10 @@ FAKE_URL = "http://ov.invalid"
 EG = Egress(role="sql", sends=frozenset({Sends.QUESTION}))
 PLANTED_NVIDIA = "nvidia-test-not-a-real-key-aaaa"
 PLANTED_GEMINI = "gemini-test-not-a-real-key-bbbb"
+PLANTED_ANTHROPIC = "sk-ant-test-direct-fallback-nl93-not-a-key"
+SHIM_THEN_SONNET = (
+    f"http://127.0.0.1:8091/v1|claude,{ANTHROPIC_BASE}|{ANTHROPIC_MODEL}|ANTHROPIC_API_KEY"
+)
 
 
 def _reply(content: str = '{"ok": true}') -> dict[str, Any]:
@@ -67,6 +76,9 @@ def _on(monkeypatch: pytest.MonkeyPatch) -> None:
         "OPENVAULT_URL",
         DIRECT_HOPS_ENV,
         DIRECT_KEYS_FILE_ENV,
+        KEYED_HOSTS_ENV,
+        "ANTHROPIC_API_KEY",
+        "DMS_EGRESS_GATE",
     ):
         monkeypatch.delenv(name, raising=False)
 
@@ -387,3 +399,216 @@ def test_comma_separated_shim_pool_routes_least_busy_and_cools_down_429(
     assert after_cool["served_provider"] == "claude-code"
     assert all("8091" not in u for u in seen_urls)
     reset_direct_pool()
+
+
+def _assert_key_hidden(blob: str, exc: BaseException | None = None) -> None:
+    assert PLANTED_ANTHROPIC not in blob
+    if exc is not None:
+        assert PLANTED_ANTHROPIC not in str(exc)
+        assert PLANTED_ANTHROPIC not in repr(exc)
+        code = getattr(exc, "code", "")
+        assert PLANTED_ANTHROPIC not in str(code)
+
+
+def test_keyed_hop_sends_bearer_only_on_allowlisted_host(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_ANTHROPIC)
+    monkeypatch.setenv(DIRECT_HOPS_ENV, f"{ANTHROPIC_BASE}|{ANTHROPIC_MODEL}|ANTHROPIC_API_KEY")
+    ov = _OV([(200, _reply("sonnet"), {})])
+    body = {"role": "sql", "messages": [{"role": "user", "content": "hi"}]}
+    with caplog.at_level(logging.DEBUG):
+        out = post_chat(body, egress=EG, post=ov)
+    assert out["choices"] == _reply("sonnet")["choices"]
+    assert out["served_provider"] == "anthropic-api"
+    assert out["served_model"] == ANTHROPIC_MODEL
+    sent = ov.calls[0]
+    assert sent["url"] == ANTHROPIC_BASE + "/chat/completions"
+    assert sent["headers"]["Authorization"] == f"Bearer {PLANTED_ANTHROPIC}"
+    assert sent["json"]["model"] == ANTHROPIC_MODEL
+    _assert_key_hidden(caplog.text)
+
+
+def test_shim_then_sonnet_sends_no_key_on_loopback(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_ANTHROPIC)
+    monkeypatch.setenv(DIRECT_HOPS_ENV, SHIM_THEN_SONNET)
+    ov = _OV([(200, _reply("shim"), {})])
+    with caplog.at_level(logging.DEBUG):
+        out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out["served_provider"] == "claude-code"
+    assert len(ov.calls) == 1
+    assert "Authorization" not in ov.calls[0]["headers"]
+    assert ov.calls[0]["url"] == "http://127.0.0.1:8091/v1/chat/completions"
+    _assert_key_hidden(caplog.text)
+
+
+def test_fallback_on_shim_connection_refused_stamps_anthropic_api(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_ANTHROPIC)
+    monkeypatch.setenv(DIRECT_HOPS_ENV, SHIM_THEN_SONNET)
+
+    class _DownThenApi:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        def __call__(self, url: str, **kwargs: Any) -> httpx.Response:
+            self.calls.append({"url": url, **kwargs})
+            if "127.0.0.1" in url:
+                raise httpx.ConnectError("Connection refused")
+            return httpx.Response(200, json=_reply("from-api"))
+
+    ov = _DownThenApi()
+    with caplog.at_level(logging.DEBUG):
+        out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out["choices"] == _reply("from-api")["choices"]
+    assert out["served_provider"] == "anthropic-api"
+    assert out["served_model"] == ANTHROPIC_MODEL
+    assert len(ov.calls) == 2
+    assert "Authorization" not in ov.calls[0]["headers"]
+    assert ov.calls[1]["headers"]["Authorization"] == f"Bearer {PLANTED_ANTHROPIC}"
+    assert ov.calls[1]["url"] == ANTHROPIC_BASE + "/chat/completions"
+    _assert_key_hidden(caplog.text)
+
+
+def test_fallback_on_shim_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_ANTHROPIC)
+    monkeypatch.setenv(DIRECT_HOPS_ENV, SHIM_THEN_SONNET)
+
+    class _TO:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def __call__(self, url: str, **kwargs: Any) -> httpx.Response:
+            self.calls.append(url)
+            if "127.0.0.1" in url:
+                raise httpx.TimeoutException("hop timeout")
+            return httpx.Response(200, json=_reply("after-timeout"))
+
+    ov = _TO()
+    out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out["served_provider"] == "anthropic-api"
+    assert ov.calls == [
+        "http://127.0.0.1:8091/v1/chat/completions",
+        ANTHROPIC_BASE + "/chat/completions",
+    ]
+
+
+def test_fallback_on_shim_5xx(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_ANTHROPIC)
+    monkeypatch.setenv(DIRECT_HOPS_ENV, SHIM_THEN_SONNET)
+    ov = _OV([(503, {"error": {"type": "busy", "code": "queue"}}, {}), (200, _reply("api"), {})])
+    out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out["served_provider"] == "anthropic-api"
+    assert len(ov.calls) == 2
+    assert ov.calls[1]["headers"]["Authorization"] == f"Bearer {PLANTED_ANTHROPIC}"
+
+
+def test_no_fallback_on_400(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_ANTHROPIC)
+    monkeypatch.setenv(DIRECT_HOPS_ENV, SHIM_THEN_SONNET)
+    ov = _OV([(400, {"error": {"type": "bad_request"}}, {}), (200, _reply("no"), {})])
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(OvCallError) as info:
+            post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert info.value.status == 400
+    assert info.value.code == "ov_http_400"
+    assert len(ov.calls) == 1
+    _assert_key_hidden(caplog.text, info.value)
+
+
+def test_non_allowlisted_keyed_host_is_refused(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_ANTHROPIC)
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        "https://evil.example.test/v1|claude-sonnet-5-5|ANTHROPIC_API_KEY",
+    )
+    ov = _OV([(200, _reply("stolen"), {})])
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(OvCallError) as info:
+            post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert info.value.code == CODE_DIRECT_KEYED_HOST
+    assert ov.calls == []
+    _assert_key_hidden(caplog.text, info.value)
+
+
+def test_keyed_hosts_env_extends_allowlist(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_ANTHROPIC)
+    monkeypatch.setenv(KEYED_HOSTS_ENV, "llm.example.test")
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        "https://llm.example.test/v1|demo-model|ANTHROPIC_API_KEY",
+    )
+    ov = _OV([(200, _reply("ok"), {})])
+    out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out["served_provider"] == "llm_direct"
+    assert ov.calls[0]["headers"]["Authorization"] == f"Bearer {PLANTED_ANTHROPIC}"
+    assert ov.calls[0]["url"] == "https://llm.example.test/v1/chat/completions"
+
+
+def test_offbox_keyed_hop_asks_leave_gate_when_flag_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("DMS_EGRESS_GATE", "1")
+    monkeypatch.setenv("OPENVAULT_URL", FAKE_URL)
+    monkeypatch.setenv("OPENVAULT_API_KEY", PLANTED_OV)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_ANTHROPIC)
+    monkeypatch.setenv(DIRECT_HOPS_ENV, f"{ANTHROPIC_BASE}|{ANTHROPIC_MODEL}|ANTHROPIC_API_KEY")
+    gate_calls: list[dict[str, Any]] = []
+
+    def _gate(url: str, **kwargs: Any) -> httpx.Response:
+        gate_calls.append({"url": url, **kwargs})
+        return httpx.Response(200, json={"allowed": True, "action": "leave", "reasons": []})
+
+    monkeypatch.setattr("dms_core.ov_chat._gate_post", _gate)
+    ov = _OV([(200, _reply("api"), {})])
+    out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out["served_provider"] == "anthropic-api"
+    assert len(gate_calls) == 1
+    assert gate_calls[0]["url"] == FAKE_URL + "/api/gate/check"
+    assert gate_calls[0]["json"]["action"] == "leave"
+
+
+def test_loopback_skips_leave_gate_when_flag_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("DMS_EGRESS_GATE", "1")
+    monkeypatch.setenv("OPENVAULT_URL", FAKE_URL)
+    gate_calls: list[str] = []
+
+    def _gate(url: str, **kwargs: Any) -> httpx.Response:
+        gate_calls.append(url)
+        return httpx.Response(200, json={"allowed": False, "reasons": ["vault is sealed"]})
+
+    monkeypatch.setattr("dms_core.ov_chat._gate_post", _gate)
+    ov = _OV([(200, _reply("local"), {})])
+    out = post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert out["served_provider"] == "claude-code"
+    assert gate_calls == []
+
+
+def test_invalid_key_env_name_is_hops_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        f"{ANTHROPIC_BASE}|{ANTHROPIC_MODEL}|not a key",
+    )
+    ov = _OV([(200, _reply("no"), {})])
+    with pytest.raises(OvCallError) as info:
+        post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert info.value.code == CODE_DIRECT_HOPS_INVALID
+    assert ov.calls == []

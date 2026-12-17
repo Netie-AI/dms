@@ -109,9 +109,11 @@ Demo and test only. A customer tenant keeps OpenVault. `DMS_LLM_DIRECT` is off u
 
 Swap: customer install leaves the flag unset. The API then requires an `ov_` key and `OPENVAULT_URL` as before.
 
-On the NAS, next to `netie-dms` (the DMS API). The CLI shim is the model path. No provider API keys.
+On the NAS, next to `netie-dms` (the DMS API). The CLI shim (loopback `:8091`) is the primary model path. When the shim fails (connection refused, timeout, 5xx, busy/queue full, empty reply), DMS walks to the next hop. A 4xx that means the request itself is bad (for example 400) does not walk.
 
-1. Confirm `claude -p` and/or `cursor-agent -p` work as the `netie` user. Do not set `ANTHROPIC_API_KEY`. The shim refuses to start if that variable is present.
+Optional Sonnet fallback: a third hop field `url|model|KEY_ENV_NAME` reads that env var at call time only and sends `Authorization: Bearer`. The value is never logged and never placed in an error code, body or reply. Keyed hops may only target `api.anthropic.com` unless you extend `DMS_LLM_DIRECT_KEYED_HOSTS`. A keyed hop to any other host refuses `llm_direct_keyed_host_refused`. Loopback hops still send no key. Anthropic's OpenAI-compatible endpoint is `https://api.anthropic.com/v1` `POST /chat/completions`, model `claude-sonnet-5-5`. The envelope stamps `served_provider` / `served_model` (`claude-code` vs `anthropic-api`). Off-box hops still meet EGRESS-GATE-01 (`DMS_EGRESS_GATE=1`).
+
+1. Confirm `claude -p` and/or `cursor-agent -p` work as the `netie` user. Do not set `ANTHROPIC_API_KEY` in the shim process: the shim refuses to start if that variable is present. Set it only in the DMS API process when using the keyed fallback.
 2. Start the shim on loopback (host process, preferred):
 
 ```bash
@@ -131,13 +133,19 @@ It binds `127.0.0.1` only. `GET http://127.0.0.1:8091/health` must be `ok`. Logs
 ```bash
 DMS_LLM_DIRECT=1
 DMS_TENANT_ID=aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa
-DMS_LLM_DIRECT_HOPS=http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent
+DMS_LLM_DIRECT_HOPS=http://127.0.0.1:8091/v1|claude,https://api.anthropic.com/v1|claude-sonnet-5-5|ANTHROPIC_API_KEY
 DMS_PLAIN_FIRST_CALL_S=30
 ```
 
-Restart `netie-dms`. Startup must log that `DMS_LLM_DIRECT=1` is on. The API no longer needs an `ov_` key for chat. Default hops (when `DMS_LLM_DIRECT_HOPS` is unset) are the same two shim models. Provider URLs are not appended.
+Shim-only (no provider key):
 
-Walk to the next hop on 429, 402, 404, 410, 5xx, or timeout.
+```bash
+DMS_LLM_DIRECT_HOPS=http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent
+```
+
+Restart `netie-dms`. Startup must log that `DMS_LLM_DIRECT=1` is on. The API no longer needs an `ov_` key for chat. Default hops (when `DMS_LLM_DIRECT_HOPS` is unset) are the two shim models. A keyed Anthropic hop is opt-in via the hops string above; put `ANTHROPIC_API_KEY` in this same mode-600 file (the API process), never in the shim process env.
+
+Walk to the next hop on connection refused, timeout, 5xx, busy/queue full, empty reply, 429, 402, 404, or 410. Do not walk on 400.
 
 Demo questions (warehouse pack): "How much stock is in each warehouse?", "Who are the suppliers?", "What are the warehouse names?"
 
@@ -428,7 +436,7 @@ Not yet proven on a clean VM (VM-PROVE-01 pending): every box above.
 
 - Provider keys live only in OpenVault (sealed `keys.db` under `OPENVAULT_HOME`, master key wrapped by your passphrase). Custody routes answer loopback only and are audited.
 - DMS and Cortex hold only OpenVault-issued bearers, each a mode-600 file: the DMS service bearer (`DMS_OV_SERVICE_TOKEN_FILE`, minted by DMS), the DMS-to-Cortex key (`/etc/netie/dms_cortex_api_key`, exported as `CORTEX_API_KEY`), and Cortex's verify bearer (`CORTEX_OV_SERVICE_TOKEN_FILE`).
-- One DMS code path still reads a provider key from the environment: `DMS_CREATE_GENERATOR=cursor_api` reads `CURSOR_API_KEY`. Leave it unset. `DMS_HARNESS_SEC=1` refuses it (`cursor_direct_refused`). The `DMS_CCA_PROPOSER=anthropic` recogniser, which read `ANTHROPIC_API_KEY`, was removed by EGRESS-GATE-01 (F-TBD-69): that value now fails with `ProposerUnavailable`, and no DMS code reads `ANTHROPIC_API_KEY`.
+- One DMS code path still reads a provider key from the environment for Create: `DMS_CREATE_GENERATOR=cursor_api` reads `CURSOR_API_KEY`. Leave it unset. `DMS_HARNESS_SEC=1` refuses it (`cursor_direct_refused`). The `DMS_CCA_PROPOSER=anthropic` recogniser, which read `ANTHROPIC_API_KEY`, was removed by EGRESS-GATE-01 (F-TBD-69): that value now fails with `ProposerUnavailable`. Demo hops (`DMS_LLM_DIRECT=1` on the demo tenant) may read `ANTHROPIC_API_KEY` only when a hop names that env (`url|model|ANTHROPIC_API_KEY`) and the host is allowlisted (default `api.anthropic.com`). A customer tenant still refuses `DMS_LLM_DIRECT`.
 - Models are routed by role, with hard USD caps, in the route policy file (`OPENVAULT_ROUTE_POLICY`, read per request). A paid model with no price is refused (`cost_unknown`), and a call that would pass a cap is refused with 402 `budget_exceeded` instead of moving to another model. DMS never names a model.
 - With `DMS_HARNESS_SEC=1`, every provider call is refused (`tenant_budget_denied`) until HARNESS-BUDGET-01 (F-TBD-73) lands. There is no OpenVault route to set a per-tenant cap today. The per-route USD caps in the OpenVault route policy (above) still apply.
 
