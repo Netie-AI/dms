@@ -238,10 +238,15 @@ def test_grade_rows_decide_correct() -> None:
     assert fab.grade_bird(200, {"rows": [{"v": 1}, {"v": 2}]}, gold) == ("wrong", "value_mismatch")
     assert fab.grade_bird(200, {"rows": gold, "truncated": True}, gold)[0] == "wrong"
     # Rows alone never make an abstention correct.
-    abst = {"abstained": True, "rows": [{"v": 10}, {"v": 20}], "assumptions": ["source:x", "no_sql"]}
+    abst = {
+        "abstained": True,
+        "rows": [{"v": 10}, {"v": 20}],
+        "assumptions": ["source:x", "no_sql"],
+    }
     assert fab.grade_bird(200, abst, gold) == ("abstain", "no_sql")
     assert fab.grade_bird(500, {"detail": "x"}, gold) == ("error", "http_500")
-    assert fab.grade_bird(0, {"error": "transport:URLError"}, gold) == ("error", "transport:URLError")
+    down = {"error": "transport:URLError"}
+    assert fab.grade_bird(0, down, gold) == ("error", "transport:URLError")
 
 
 def test_invalid_envelope_is_wrong_even_with_gold_rows() -> None:
@@ -254,7 +259,8 @@ def test_invalid_envelope_is_wrong_even_with_gold_rows() -> None:
 
 def test_abstain_cause_is_a_token_never_prose() -> None:
     assert fab.abstain_cause({"assumptions": ["the answer is 42 because"]}) == "abstained"
-    assert fab.abstain_cause({"abstain_reason": "unverified_join:fanout"}) == "unverified_join:fanout"
+    reason = "unverified_join:fanout"
+    assert fab.abstain_cause({"abstain_reason": reason}) == reason
 
 
 # ------------------------------------------------------------------- report
