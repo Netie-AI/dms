@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - Hop-path LinkType cardinality stays many_to_one
+
+- **Why.** lint-type-test on `4850606a`: mypy rejected `LinkType(..., "one_to_one" if is_1to1 else "many_to_one")`. `Cardinality` is `many_to_one` / `many_to_many` / `unverified`; 1-to-1 is the `one_to_one` bool (A2-03).
+- **What.** Unique parent key still measures `many_to_one` with `one_to_one=is_1to1`. Same shape as `Ontology.verify`.
+- **Tests.** mypy on `packages/executor/dms_executor`.
+
 ## 2026-12-17 - E12: for every / which-at-which, not bare every
 
 - **Why.** CI on `fa7cfbd6`: `test_r9_a_clean_named_engine_still_serves_its_own_figure` abstained. `_PER_GROUP_ASK` treated bare "every" as a per-item ask, so "Across every supplier lot, what does the stock cost us in total?" demoted a one-row SUM. Allowlist line numbers in `envelope.py` were also stale after the E12 insert.

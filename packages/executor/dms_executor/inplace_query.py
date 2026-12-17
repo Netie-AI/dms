@@ -1556,7 +1556,7 @@ def _check_cross_source_joins(
                 link.from_columns,
                 link.to_object,
                 link.to_columns,
-                "one_to_one" if is_1to1 else "many_to_one",
+                "many_to_one",
                 1,
                 is_1to1,
             )
