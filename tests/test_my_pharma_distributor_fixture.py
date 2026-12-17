@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 from fixtures.my_pharma_distributor import (
@@ -15,6 +17,7 @@ from fixtures.my_pharma_distributor import (
     WAREHOUSES_ROWS,
     compute_distributor_ground_truth,
     generate_operational_bundle,
+    seed_distributor_finance_duckdb,
 )
 
 
@@ -107,3 +110,31 @@ def test_distributor_ground_truth_row_counts(tmp_path: Path) -> None:
     again = compute_distributor_ground_truth(tmp_path)
     assert again["q01_ar_over_90"] == q01
     assert again["q06_reconcile_erp_vs_files"] == truth["q06_reconcile_erp_vs_files"]
+
+
+def test_seeded_distributor_duckdb_opens_read_only_from_another_process(
+    tmp_path: Path,
+) -> None:
+    """NAS 2026-12-17: inplace probe got source_probe_failed:IOException.
+
+    Writer left a WAL. DuckDB read_only cannot replay it. Seed must CHECKPOINT
+    and close so the API process can open the file.
+    """
+    path = (tmp_path / "dist_finance.duckdb").resolve()
+    seed_distributor_finance_duckdb(path)
+    assert path.is_file()
+    assert not Path(str(path) + ".wal").exists()
+    script = (
+        "import duckdb\n"
+        f"con = duckdb.connect({str(path)!r}, read_only=True)\n"
+        "n = con.execute('SELECT COUNT(*) FROM invoices').fetchone()[0]\n"
+        "con.close()\n"
+        "print(n)\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    assert int(proc.stdout.strip()) > 0

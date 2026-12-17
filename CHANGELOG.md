@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - Sell-demo NAS RCA: DuckDB CHECKPOINT, E12 list-ask, week_ending, holding cost
+
+- **Why.** Live NAS @93b3daf: `--dataset distributor` crashed on finance inplace probe `source_probe_failed:IOException`. `--dataset pharmacy_demo` was 4/8: q03 worth vs cost, q04 E12 demoted a per-product list, q05 answered four weeks, q08 DMSMASK on non-PII till-sales.
+- **What.** Seeded DuckDB files CHECKPOINT and close (absolute path) so another process can open `read_only`. E12 cardinality: `which X at which Y` and `for every` are multi-row asks; a bare `how many` still demotes a grouped ranking. `*_ending` is a typed date column so `week_ending` stays visible; SELECT * and birth_date stay fail-closed. Pharmacy sell q03 asks holding cost (GT remains unit cost); q05 leads with for every product. No question-specific product rules. Did not merge `cursor/e2e-proof-land-nl93` (no PR on GitHub yet).
+- **Tests.** `test_seeded_distributor_duckdb_opens_read_only_from_another_process`; E12 envelope + `_requests_multiple_rows` / `_requests_single_total`; `test_week_ending_till_sales_stay_visible_and_birth_stays_masked`; sell-question wording pins.
+
 ## 2026-12-17 - Pharmacy chain and pharma distributor sell demos, one-command seed (SELL-DEMO-01)
 
 - **Why.** Malaysian pharmacy-chain and pharma-distributor prospects need buyer-ready live Spaces, seeded into a running DMS over HTTP, with eight business questions and ground truth each.

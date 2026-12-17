@@ -58,6 +58,11 @@ def test_pharma_sell_questions_are_business_language_same_gold() -> None:
     denied = [q for q in PHARMA_SELL_DEMO_QUESTIONS if q.expect_abstain_reason]
     assert len(denied) == 1
     assert denied[0].actor == "siti_pj"
+    q03 = PHARMA_SELL_DEMO_QUESTIONS[2].question.lower()
+    assert "holding cost" in q03
+    assert "worth" not in q03
+    q05 = PHARMA_SELL_DEMO_QUESTIONS[4].question.lower()
+    assert q05.startswith("for every product")
 
 
 def test_pharma_ground_truth_row_counts(tmp_path: Path) -> None:

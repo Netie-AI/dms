@@ -525,12 +525,16 @@ def _should_demote_ambiguous_ranking(
 #: "per country" - E12 must not treat the word "total" as a one-number ask
 #: when a grouping preposition is present (live 2026-08-28: Finance spend
 #: and stock-by-category certified queries were demoted).
+#: "which products at which branches" / "for every product" are the same
+#: class: two grouping dimensions or an explicit per-item ask, even when
+#: "how many" also appears (live 2026-12-17: E12 demoted a stockout list).
 _TOP_N_ASK = re.compile(r"\b(?:top|bottom|first|last|highest|lowest)\s+(\d+)\b", re.I)
 _PER_GROUP_ASK = re.compile(
-    r"\b(?:for\s+each|per|each)\s+[a-z_]+"
+    r"\b(?:for\s+each|for\s+every|per|each|every)\s+[a-z_]+"
     r"|\bbreakdown\b"
     r"|\bgroup(?:ed)?\s+by\b"
     r"|\brank\s+[a-z_]+"
+    r"|\bwhich\s+[a-z][a-z0-9_]*\s+(?:at|and)\s+which\b"
     # E10-NAMED-AGENT-01: "sites managed by Siti Nurhaliza" names who, not a
     # grouping. A ``by`` after an -ed / -en verb and before a capitalised name is
     # skipped; "shipped by carrier" stays a group.

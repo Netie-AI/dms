@@ -359,10 +359,16 @@ def seed_pharma_erp_sqlite(path: Path) -> None:
         con.close()
 
 
+def _unlink_duckdb_files(path: Path) -> None:
+    path = Path(path)
+    path.unlink(missing_ok=True)
+    Path(str(path) + ".wal").unlink(missing_ok=True)
+
+
 def seed_pharma_finance_duckdb(path: Path) -> None:
+    path = Path(path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        path.unlink()
+    _unlink_duckdb_files(path)
     con = duckdb.connect(str(path))
     try:
         con.execute(
@@ -374,8 +380,10 @@ def seed_pharma_finance_duckdb(path: Path) -> None:
             "INSERT INTO distributor_invoices VALUES (?, ?, ?, ?, ?, ?, ?)",
             list(DISTRIBUTOR_INVOICES_ROWS),
         )
+        con.execute("CHECKPOINT")
     finally:
         con.close()
+    Path(str(path) + ".wal").unlink(missing_ok=True)
 
 
 def build_pharma_branch_workbooks() -> dict[str, bytes]:
@@ -554,7 +562,7 @@ PHARMA_SELL_DEMO_QUESTIONS: tuple[PharmaDemoQuestion, ...] = (
         actor="nur_aisyah_hq",
         question=(
             "Which branches are holding stock that expires on or before 13 March 2027, "
-            "and what is that stock worth in MYR? Highest cost first."
+            "and what is the holding cost of that stock in MYR? Highest cost first."
         ),
         description="FEFO near-expiry stock exposure across Malaysian states by branch.",
         gold_id="q03_near_expiry_by_branch",
@@ -575,8 +583,8 @@ PHARMA_SELL_DEMO_QUESTIONS: tuple[PharmaDemoQuestion, ...] = (
         qid="pharma_sell_q05_reconcile_sellout_vs_stock",
         actor="nur_aisyah_hq",
         question=(
-            "Do the last four weeks of till sales match the stock we counted on the shelves, "
-            "for every product?"
+            "For every product, do the last four weeks of till sales match the stock "
+            "we counted on the shelves?"
         ),
         description="Cross-source reconcile between live ERP POS sell-out and uploaded branch stock.",
         gold_id="q05_reconcile_sellout_vs_stock",

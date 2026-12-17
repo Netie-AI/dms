@@ -1,4 +1,6 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-17, sell-demo NAS RCA @93b3daf (DuckDB CHECKPOINT, E12 list-ask, week_ending, holding cost)
+**Tip:** Seeded DuckDB finance CHECKPOINTs before close so another process can `read_only` open it. E12 treats `which X at which Y` and `for every` as multi-row (bare `how many` still demotes a ranking). `week_ending` is a typed date, not DOB. Pharmacy sell q03 asks holding cost, not worth. `cursor/e2e-proof-land-nl93` not on GitHub yet; merge when that draft is green. Not PASS.
 **Last updated:** 2026-12-17, pharmacy chain and pharma distributor sell demos (SELL-DEMO-01)
 **Tip:** `python scripts/demo/seed_sell_demo.py --api-base URL --scenario both` seeds Spaces named "Pharmacy chain demo" and "Pharma distributor demo" over HTTP (idempotent by name, never deletes). Studio opens `https://studio.netie.ai/studio?space=<id>&persona=<id>`. Business questions via `--dataset pharmacy_demo` / `--dataset distributor`. Technical #1013 pharma set stays `--dataset pharma`. Not PASS.
 **Last updated:** 2026-12-13, HTTP API e2e proof runner on a Cloud Agent VM

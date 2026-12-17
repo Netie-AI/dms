@@ -16,6 +16,8 @@ INVARIANT-CHANGE: E11 (FF-02) — a negated ask must not keep L1_GOVERNED_METRIC
 when the matched metric's filter asserts the positive of that negation.
 INVARIANT-CHANGE: E12 (ANS-02) — a one-number ask must not keep a confident
 badge when the matched query returns a grouped ranking.
+INVARIANT-CHANGE: E12 (ANS-02) — which-X-at-which-Y and for-every are
+multi-row asks; a bare how-many still demotes a grouped ranking.
 INVARIANT-CHANGE: E9-03 — a confident badge with no executed rows and no SQL
 must demote to ABSTAIN (governed_metric empty-result shrug).
 INVARIANT-CHANGE: xlsx-named ask answered from demo warehouse SQL demotes.
@@ -661,6 +663,99 @@ def test_e12_plain_scalar_ask_still_certifies():
     assert env["badge"] == "L1_GOVERNED_METRIC"
     assert env["abstained"] is False
     assert env["values"][0]["value"] == 91
+    assert_envelope_valid(env)
+
+
+def test_e12_which_x_at_which_y_keeps_ranking():
+    """A per-item list that also says 'how many' is not a one-total ask.
+
+    Live 2026-12-17: 'Which products at which branches ... how many units short'
+    returned a grouped ranking and E12 demoted it as ANS-02.
+    """
+    env = build_answer_envelope(
+        answer_id="ans_e12_which_at_which",
+        text="SKU-A at BR-01 short 12; SKU-B at BR-02 short 8",
+        badge="L2_VALIDATED",
+        abstained=False,
+        values=[
+            {"id": "v0", "value": 12, "label": "SKU-A"},
+            {"id": "v1", "value": 8, "label": "SKU-B"},
+        ],
+        sql_used=(
+            "SELECT branch_id, sku_code, "
+            "(reorder_level - on_hand_qty) AS shortfall_qty "
+            "FROM branch_stock WHERE on_hand_qty < reorder_level "
+            "GROUP BY branch_id, sku_code, reorder_level, on_hand_qty "
+            "ORDER BY shortfall_qty DESC"
+        ),
+        rows=[
+            {"branch_id": "BR-01", "sku_code": "SKU-A", "shortfall_qty": 12},
+            {"branch_id": "BR-02", "sku_code": "SKU-B", "shortfall_qty": 8},
+        ],
+        question=(
+            "Which products at which branches are below the reorder level, "
+            "and how many units short are we? Biggest shortfall first."
+        ),
+    )
+    assert env["badge"] == "L2_VALIDATED"
+    assert env["abstained"] is False
+    assert len(env["rows"]) == 2
+    assert_envelope_valid(env)
+
+
+def test_e12_for_every_product_keeps_ranking():
+    """'for every product' is a breakdown ask, not ANS-02."""
+    env = build_answer_envelope(
+        answer_id="ans_e12_for_every",
+        text="SKU-A sold 40 on hand 12; SKU-B sold 18 on hand 4",
+        badge="L2_VALIDATED",
+        abstained=False,
+        values=[
+            {"id": "v0", "value": 40, "label": "SKU-A"},
+            {"id": "v1", "value": 18, "label": "SKU-B"},
+        ],
+        sql_used=(
+            "SELECT sku_code, SUM(units_sold) AS total_units_sold, "
+            "SUM(on_hand_qty) AS total_on_hand_qty "
+            "FROM sell_out GROUP BY sku_code"
+        ),
+        rows=[
+            {"sku_code": "SKU-A", "total_units_sold": 40, "total_on_hand_qty": 12},
+            {"sku_code": "SKU-B", "total_units_sold": 18, "total_on_hand_qty": 4},
+        ],
+        question=(
+            "For every product, do the last four weeks of till sales match the stock "
+            "we counted on the shelves?"
+        ),
+    )
+    assert env["badge"] == "L2_VALIDATED"
+    assert env["abstained"] is False
+    assert len(env["rows"]) == 2
+    assert_envelope_valid(env)
+
+
+def test_e12_how_many_units_alone_still_demotes_ranking():
+    """The real one-total guard: 'how many' with no grouping phrase still ANS-02."""
+    env = build_answer_envelope(
+        answer_id="ans_e12_how_many_alone",
+        text="Found 2 row(s).",
+        badge="L2_VALIDATED",
+        abstained=False,
+        values=[{"id": "v0", "value": 12, "label": "shortfall_qty"}],
+        sql_used=(
+            "SELECT sku_code, (reorder_level - on_hand_qty) AS shortfall_qty "
+            "FROM branch_stock GROUP BY sku_code, reorder_level, on_hand_qty"
+        ),
+        rows=[
+            {"sku_code": "SKU-A", "shortfall_qty": 12},
+            {"sku_code": "SKU-B", "shortfall_qty": 8},
+        ],
+        question="How many units short are we?",
+    )
+    assert env["badge"] == "ABSTAIN"
+    assert env["abstained"] is True
+    assert not env["values"]
+    assert "different question" in env["text"].lower()
     assert_envelope_valid(env)
 
 

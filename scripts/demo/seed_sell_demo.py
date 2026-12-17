@@ -316,7 +316,7 @@ def seed_pharmacy_space(
 
     pdir = work_dir / "pharmacy"
     pdir.mkdir(parents=True, exist_ok=True)
-    erp_path = pdir / "pharma_erp.sqlite"
+    erp_path = (pdir / "pharma_erp.sqlite").resolve()
     seed_pharma_erp_sqlite(erp_path)
     _register_inplace(
         api,
@@ -336,7 +336,7 @@ def seed_pharmacy_space(
         act_as="nur_aisyah_hq",
         calls=calls,
     )
-    fin_path = pdir / "pharma_finance.duckdb"
+    fin_path = (pdir / "pharma_finance.duckdb").resolve()
     seed_pharma_finance_duckdb(fin_path)
     _register_inplace(
         api,
@@ -524,7 +524,7 @@ def seed_distributor_space(
 
     ddir = work_dir / "distributor"
     ddir.mkdir(parents=True, exist_ok=True)
-    erp_path = ddir / "dist_erp.sqlite"
+    erp_path = (ddir / "dist_erp.sqlite").resolve()
     seed_distributor_erp_sqlite(erp_path)
     hq_query = ["aina_hq", "marcus_fin", "roslan_sa", "priya_pg", "johan_jb"]
     _register_inplace(
@@ -545,7 +545,7 @@ def seed_distributor_space(
         act_as="aina_hq",
         calls=calls,
     )
-    fin_path = ddir / "dist_finance.duckdb"
+    fin_path = (ddir / "dist_finance.duckdb").resolve()
     seed_distributor_finance_duckdb(fin_path)
     _register_inplace(
         api,

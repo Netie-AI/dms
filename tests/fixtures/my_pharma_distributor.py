@@ -675,10 +675,16 @@ def seed_distributor_erp_sqlite(path: Path) -> None:
         con.close()
 
 
+def _unlink_duckdb_files(path: Path) -> None:
+    path = Path(path)
+    path.unlink(missing_ok=True)
+    Path(str(path) + ".wal").unlink(missing_ok=True)
+
+
 def seed_distributor_finance_duckdb(path: Path) -> None:
+    path = Path(path).resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
-    if path.exists():
-        path.unlink()
+    _unlink_duckdb_files(path)
     bundle = generate_operational_bundle()
     con = duckdb.connect(str(path))
     try:
@@ -692,8 +698,12 @@ def seed_distributor_finance_duckdb(path: Path) -> None:
             "INSERT INTO invoices VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             list(bundle.invoices),
         )
+        # NAS 2026-12-17: without CHECKPOINT the WAL stays and the API's
+        # read_only probe raises IOException (source_probe_failed).
+        con.execute("CHECKPOINT")
     finally:
         con.close()
+    Path(str(path) + ".wal").unlink(missing_ok=True)
 
 
 def build_distributor_workbooks() -> dict[str, bytes]:
