@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01: land #1013 on main with three gate fixes
+
+- **Why.** PR #1013 (HTTP API e2e proof) sat behind main. Reviewers flagged three green-wrong gates: a year taken from a date cell backing a measure figure, YYYYMM/YYYYMMDD in sku/id counting as a year filter, and a strict unverified join passing because `plausible_links` was non-empty and `_evaluate_join_and_union` returned no error from fewer than two physical tables.
+- **What.** Merge origin/main `49243f3a` into a new land branch (keep both sides' intent on the ten conflicts). A date-cell year may label a period next to a backed measure but does not back "The total is 2023." Compact YYYYMM/YYYYMMDD on a non-date column is not a year predicate; a bare YYYY still is. Unverified inferred links stay an abstain / ask-back. No grant check loosened.
+- **Tests.** `tests/test_e2e_proof_fixes.py`: date-cell year vs measure, sku/id YYYYMM pad, unverified join with stubbed few-physical-tables eval.
+
 ## 2026-12-14 - merge batch: complete results, plain reasons, parse coverage, off-topic ask-back, calibration
 
 - **#1005** (`1fae0b1b`) Every executed result is stored whole; no LIMIT is injected. The model sees a labelled preview, never a cut result presented as the whole. Open: the whole result is held in memory before it is stored, and stored results have no retention or clean-up yet (founder decision for the 100 MB to 1 TB range).

@@ -972,14 +972,91 @@ def asked_calendar_years(question: str | None) -> tuple[str, ...]:
     return tuple(_CALENDAR_YEAR.findall(question))
 
 
-def _year_in_sql(sql: str, year: str) -> bool:
-    y = re.escape(year)
-    return bool(
-        re.search(
-            rf"(?<![A-Za-z0-9]){y}(?:(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])?)?(?![A-Za-z0-9])",
-            sql,
-        )
+_DATE_PERIOD_IDENTS = frozenset(
+    {
+        "year",
+        "yyyy",
+        "yyyymm",
+        "yyyymmdd",
+        "date",
+        "dt",
+        "dts",
+        "period",
+        "month",
+        "week",
+        "day",
+        "time",
+        "timestamp",
+        "created",
+        "updated",
+    }
+)
+_DATE_PERIOD_SUFFIXES = (
+    "date",
+    "year",
+    "yyyymm",
+    "yyyymmdd",
+    "period",
+    "month",
+    "week",
+    "time",
+    "timestamp",
+    "dt",
+)
+
+
+def _is_date_period_ident(name: str) -> bool:
+    folded = (name or "").casefold()
+    compact = re.sub(r"[^a-z0-9]", "", folded)
+    if compact in _DATE_PERIOD_IDENTS:
+        return True
+    tokens = [t for t in re.split(r"[^a-z0-9]+", folded) if t]
+    if any(t in _DATE_PERIOD_IDENTS for t in tokens):
+        return True
+    return any(compact.endswith(suf) and compact != suf for suf in _DATE_PERIOD_SUFFIXES)
+
+
+_COMPARE_OPS = r"(?:=|IN|BETWEEN|LIKE|>=|<=|>|<)"
+
+
+def _ident_before_compare(prefix: str) -> str | None:
+    s = re.sub(
+        rf"{_COMPARE_OPS}\s*(?:DATE\s+)?['\"]?\s*$",
+        "",
+        prefix.rstrip(),
+        flags=re.I,
+    ).rstrip(" \t('\"")
+    match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", s)
+    return match.group(1) if match else None
+
+
+def _ident_after_compare(suffix: str) -> str | None:
+    match = re.match(
+        rf"['\"]?\s*{_COMPARE_OPS}\s*(?:DATE\s+)?([A-Za-z_][A-Za-z0-9_]*)",
+        suffix,
+        re.I,
     )
+    return match.group(1) if match else None
+
+
+def _year_in_sql(sql: str, year: str) -> bool:
+    """True when ``sql`` filters to ``year`` via a date/period column or year predicate.
+
+    A YYYYMM or YYYYMMDD token in a non-date column (sku, id) does not count.
+    A bare YYYY token still counts (LIKE '2099%', DATE '2023-01-01', year = 2023).
+    """
+    y = re.escape(year)
+    if re.search(rf"(?<![A-Za-z0-9]){y}(?![A-Za-z0-9])", sql):
+        return True
+    compact = rf"{y}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])?"
+    for match in re.finditer(rf"(?<![A-Za-z0-9])({compact})(?![A-Za-z0-9])", sql):
+        before = _ident_before_compare(sql[: match.start()])
+        after = _ident_after_compare(sql[match.end() :])
+        if (before and _is_date_period_ident(before)) or (
+            after and _is_date_period_ident(after)
+        ):
+            return True
+    return False
 
 
 def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
@@ -1001,8 +1078,19 @@ def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
     return _executed_query(sql)
 
 
+def _year_token_in_text(text: str, year: str) -> bool:
+    """Year (or YYYYMM / YYYYMMDD) as a token, for filenames not SQL columns."""
+    y = re.escape(year)
+    return bool(
+        re.search(
+            rf"(?<![A-Za-z0-9]){y}(?:(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])?)?(?![A-Za-z0-9])",
+            text,
+        )
+    )
+
+
 def _year_in_filename(filename: str, year: str) -> bool:
-    if _year_in_sql(filename, year):
+    if _year_token_in_text(filename, year):
         return True
     y = re.escape(year)
     # Recognize YYYYMM (e.g. 202303), month+YYYY / YYYY+month (apr2023), and Q1..Q4+YYYY
