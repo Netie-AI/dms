@@ -37,6 +37,9 @@ The model writes the SQL and the answer. This module is the harness:
   no key, no URL, or a dead first hop returns None in FIRST_CALL_S so the
   existing path can run; the progress ladder records find failed
   the badge is AI_SQL_RAN: the SQL ran, and Cortex L2 did not
+  DMS_SCHEMA_LINK=hybrid (default off) swaps the whole-schema block for a
+  per-question selection in M-Schema form plus a <schema_left_out> block that
+  names every table and column it did not send (schema_link.py)
 
 Provenance of a plain-path envelope is ``ai``. No provider and no model id
 are named here. No per-run dollar cap.
@@ -45,6 +48,7 @@ are named here. No per-run dollar cap.
 from __future__ import annotations
 
 import json
+import logging
 import math
 import os
 import re
@@ -53,6 +57,8 @@ import time
 from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 FLAG = "DMS_PLAIN_PATH"
 SKIP_COMPOSE_ENV = "DMS_PLAIN_SKIP_COMPOSE"
@@ -261,9 +267,19 @@ def run_plain(
             started=started,
             cost=0.0,
         )
+    prefix = mapped["prefix"]
+    link_meta: dict[str, Any] | None = None
+    if schema_link_enabled():
+        prefix, link_meta = _linked_prefix(
+            question,
+            mapped,
+            grants=grants,
+            space_id=space_id,
+            ontology_items=ontology_items,
+        )
     examples = _learned_examples(question, space_id=space_id, asker=asker or session_id)
     messages: list[dict[str, Any]] = [
-        _system_message(mapped["prefix"]),
+        _system_message(prefix),
         {"role": "user", "content": _user_block(question, examples)},
     ]
     state = _Loop(
@@ -319,7 +335,10 @@ def run_plain(
             assumptions = env.get("assumptions")
             if isinstance(assumptions, list):
                 assumptions.append("ledger_append_failed")
-    return _finish(env, started=started, cost=cost, state=state)
+    result = _finish(env, started=started, cost=cost, state=state)
+    if link_meta is not None:
+        result["schema_link"] = link_meta
+    return result
 
 
 def schema_map(
@@ -597,12 +616,16 @@ def _build_map(
             member_to_group=member_to_group,
         )
         blocks: list[str] = []
+        # The same tables, columns and masked samples, kept for DMS_SCHEMA_LINK.
+        # Collected while the blocks are built, so the flag-off text is unchanged.
+        link_tables: dict[str, Any] = {}
         for tkey, info in tables.items():
             if tkey in active_members:
                 continue
             table = str(info["name"])
             lines = [table]
             g_files = group_files.get(tkey)
+            note = ""
             if g_files:
                 preview = (
                     f"{g_files[0]} .. {g_files[-1]} ({len(g_files)} files)"
@@ -610,7 +633,9 @@ def _build_map(
                     else ", ".join(g_files)
                 )
                 lines.append(f"  grouped_files: {preview}")
+                note = f"grouped_files: {preview}"
             is_bronze = table.lower().startswith("bronze.")
+            link_cols: list[Any] = []
             for col in info["columns"]:
                 cname = str(col["name"])
                 if is_bronze and cname in _INTERNAL_BRONZE_COLS:
@@ -622,6 +647,10 @@ def _build_map(
                 ]
                 shown = ", ".join(_cell(value) for value in values) or "-"
                 lines.append(f"  {cname} {col['type']}{mark} samples: {shown}")
+                link_cols.append(
+                    (cname, str(col["type"]), bool(col.get("pk")), [_cell(v) for v in values])
+                )
+            link_tables[tkey] = (table, note, link_cols)
             for fk in info["fks"]:
                 lines.append(f"  fk {fk['column']} -> {fk['ref']}({fk['ref_column']})")
             blocks.append("\n".join(lines))
@@ -648,7 +677,134 @@ def _build_map(
         "token_columns": token_columns,
         "plausible_links": plausible_links,
         "active_members": active_members,
+        "link_tables": link_tables,
+        "onto_text": onto,
     }
+
+
+def schema_link_enabled() -> bool:
+    """``DMS_SCHEMA_LINK=hybrid``. Off keeps the whole-schema prefix byte for byte."""
+    from dms_executor.schema_link import enabled as _on
+
+    return _on()
+
+
+def link_selection(
+    question: str,
+    mapped: Mapping[str, Any],
+    *,
+    grants: set[str],
+    space_id: str | None,
+    ontology_items: Sequence[Mapping[str, Any]] | None,
+) -> tuple[Any, dict[str, Any], dict[tuple[str, str], list[str]]]:
+    """The hybrid selection over the granted map: selection, link tables, column notes."""
+    from dms_executor import schema_link as sl
+    from dms_executor.value_link import column_hits
+    from dms_executor.value_link import enabled as value_link_enabled
+
+    raw = mapped.get("link_tables") or {}
+    tables: dict[str, Any] = {}
+    for tkey, (name, note, cols) in raw.items():
+        tables[tkey] = sl.Table(
+            key=tkey,
+            name=name,
+            note=note,
+            columns=tuple(
+                sl.Column(cname, ctype, pk, tuple(v for v in shown if v))
+                for cname, ctype, pk, shown in cols
+            ),
+        )
+    rows: Sequence[Mapping[str, Any]]
+    if ontology_items is not None:
+        rows = ontology_items
+    else:
+        try:
+            from dms_core.control_plane.onto_data import approved_items
+
+            rows = approved_items(space_id)
+        except Exception:
+            rows = []
+    onto_tables, onto_cols = sl.ontology_text_by_target(rows, tables)
+    info = mapped.get("tables") or {}
+    edges = sl.edges_from(
+        tables,
+        {key: (info.get(key) or {}).get("fks") or [] for key in tables},
+        mapped.get("plausible_links") or (),
+    )
+    # The value profile reads every cleared column once per file: minutes on a
+    # wide schema. The linker uses it only when DMS_VALUE_LINK already pays it.
+    hits = (
+        column_hits(
+            question,
+            warehouse=mapped.get("path"),
+            grantable=grants,
+            dialect=str(mapped.get("dialect") or ""),
+        )
+        if value_link_enabled()
+        else set()
+    )
+    selection = sl.select(
+        question,
+        tables,
+        edges,
+        onto_tables=onto_tables,
+        onto_cols=onto_cols,
+        value_hits=hits,
+    )
+    return selection, tables, onto_cols
+
+
+def _linked_prefix(
+    question: str,
+    mapped: Mapping[str, Any],
+    *,
+    grants: set[str],
+    space_id: str | None,
+    ontology_items: Sequence[Mapping[str, Any]] | None,
+) -> tuple[str, dict[str, Any]]:
+    """Per-question prefix: the selected schema in M-Schema form, and what was left out.
+
+    A selector failure sends the whole-schema prefix and says so in the meta.
+    """
+    from dms_executor import schema_link as sl
+
+    try:
+        selection, tables, onto_cols = link_selection(
+            question,
+            mapped,
+            grants=grants,
+            space_id=space_id,
+            ontology_items=ontology_items,
+        )
+    except Exception as exc:  # noqa: BLE001 - the whole schema is the safe prompt
+        logger.warning("schema_link_failed %s", type(exc).__name__)
+        return str(mapped["prefix"]), {"mode": sl.MODE, "failed": type(exc).__name__}
+    schema = sl.render_mschema(selection, tables, onto_cols=onto_cols)
+    left = sl.render_left_out(selection, tables)
+    parts = [
+        system_prompt(),
+        f"prompt_version: {prompt_version()}",
+        "<schema>\n" + _xml(schema) + "\n</schema>",
+    ]
+    if left:
+        parts.append("<schema_left_out>\n" + _xml(left) + "\n</schema_left_out>")
+    parts.extend(
+        [
+            "<ontology>\n" + _xml(str(mapped.get("onto_text") or "")) + "\n</ontology>",
+            "<ungranted_tables>\n"
+            + _xml("\n".join(mapped.get("ungranted") or []))
+            + "\n</ungranted_tables>",
+        ]
+    )
+    meta = selection.meta(tables)
+    logger.info(
+        "schema_link_picked tables=%s columns_sent=%s columns_total=%s left_tables=%s",
+        ",".join(meta["tables"]),
+        meta["columns_sent"],
+        meta["columns_total"],
+        len(meta["left_tables"]),
+    )
+    return "\n\n".join(parts), meta
 
 
 def _ontology_text(
