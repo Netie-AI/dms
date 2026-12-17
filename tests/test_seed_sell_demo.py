@@ -158,7 +158,7 @@ def _stub_heavy_io(seed: ModuleType, monkeypatch: Any) -> None:
             "warehouse_stock_october_2026.xlsx": b"xlsx",
             "warehouse_stock_november_2026.xlsx": b"xlsx",
             "warehouse_stock_december_2026.xlsx": b"xlsx",
-            "central_territory_sales_november_2026.xlsx": b"xlsx",
+            "central_sales_november_2026.xlsx": b"xlsx",
         },
     )
     monkeypatch.setattr(seed, "compute_pharma_ground_truth", lambda _p: {})

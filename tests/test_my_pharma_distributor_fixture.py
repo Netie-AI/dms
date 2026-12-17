@@ -134,7 +134,7 @@ def test_distributor_month_files_group_to_one_bronze_stem() -> None:
     assert stems == {"warehouse_stock"}
     assert all(upload_group_stem(stock_filename(m))[1] for m in STOCK_MONTHS)
     central_stem, central_part = upload_group_stem(CENTRAL_SALES_FILENAME)
-    assert central_stem == "central_territory_sales"
+    assert central_stem == "central_sales"
     assert central_part is True
 
 

@@ -51,6 +51,7 @@ from fixtures.malaysian_pharma import (  # noqa: E402
 from fixtures.my_pharma_distributor import (  # noqa: E402
     AS_OF_DATE as DIST_AS_OF,
     CENTRAL_SALES_FILENAME,
+    CENTRAL_SALES_SHEET,
     DIST_DEMO_QUESTIONS,
     DIST_PEOPLE,
     STOCK_MONTHS,
@@ -65,6 +66,7 @@ XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 PHARMACY_SPACE_NAME = "Pharmacy chain demo"
 DISTRIBUTOR_SPACE_NAME = "Pharma distributor demo"
 DEFAULT_STUDIO_BASE = "https://studio.netie.ai"
+_CENTRAL_TABLE = "bronze.central_sales_november_2026_November"
 
 
 class HttpApiClient:
@@ -649,9 +651,9 @@ def seed_distributor_space(
         )
         calls.append(SeedCall("POST", "/v1/studio/ingest", "central territory"))
         _require(ust, ubody, {200}, "central territory ingest")
-        landed = _logical_bronze_table(ubody, "bronze.central_territory_sales")
+        landed = _logical_bronze_table(ubody, _CENTRAL_TABLE)
     else:
-        landed = "bronze.central_territory_sales"
+        landed = _CENTRAL_TABLE
     _map_source(
         api,
         space_id,
@@ -663,7 +665,7 @@ def seed_distributor_space(
             "location": "Petaling Jaya",
             "tables": [landed],
             "query_person_ids": ["amirul_central", "aina_hq"],
-            "origin_uri": "central_territory_sales_november_2026.xlsx#November",
+            "origin_uri": f"{CENTRAL_SALES_FILENAME}#{CENTRAL_SALES_SHEET}",
             "description": "Central-only billed MYR for the Central sales rep.",
             "in_place": False,
         },
