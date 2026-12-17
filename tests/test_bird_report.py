@@ -151,6 +151,23 @@ def test_release_pin_hash_and_known_release(tmp_path: Path) -> None:
     assert report.KNOWN_RELEASES[known]["date"].startswith("20")
 
 
+def test_full_file_with_a_shared_question_id_is_refused() -> None:
+    rows = [dict(question_id=(498 if i == 499 else i), db_id=f"d{i % 11}") for i in range(500)]
+    assert corpus.validate_full(rows, limit=None) == "release_duplicate_ids:498"
+    rows[499]["question_id"] = 499
+    assert corpus.validate_full(rows, limit=None) is None
+    assert corpus.validate_full(rows[:3], limit=3) is None
+
+
+def test_duplicate_ids_in_the_file_are_made_unique_on_load(tmp_path: Path) -> None:
+    rows = [dict(question_id=137, question="a"), dict(question_id=137, question="b")]
+    p = tmp_path / "q.json"
+    p.write_text(json.dumps(rows), encoding="utf-8")
+    loaded = corpus.load_questions(p)
+    assert [corpus.question_id(r) for r in loaded] == ["137", "137#2"]
+    assert [r["question"] for r in loaded] == ["a", "b"]
+
+
 def test_jsonl_questions_load(tmp_path: Path) -> None:
     qs = _questions()
     p = tmp_path / "mini_dev_sqlite.jsonl"

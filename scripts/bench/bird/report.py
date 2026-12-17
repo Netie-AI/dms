@@ -24,6 +24,12 @@ DIFFICULTIES = ("simple", "moderate", "challenging")
 # sha256 of the question file as published. A file not listed here is
 # reported as ``unknown``; the hash is still pinned in the report.
 KNOWN_RELEASES: dict[str, dict[str, str]] = {
+    "4ba5fa8de55856222f484d380d2ba872b380bf79d825de70478e2120cb0fc43b": {
+        "release": "2024-06 official zip (minidev.zip, Last-Modified 2024-06-20), "
+        "mini_dev_sqlite.json; repeats ids 137 and 138",
+        "version": "2024-06",
+        "date": "2024-06-20",
+    },
     "926af2a0d1b47e5d0d15a7aa8a34d4721007f4550a881555b6a89496b54a2606": {
         "release": (
             "2026-10-28 update (HF data/mini_dev_sqlite.jsonl, "
