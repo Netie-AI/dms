@@ -520,6 +520,32 @@ def test_ontology_synonym_links_a_cryptic_column() -> None:
     assert "net_revenue" in sl.render_mschema(linked, tables, onto_cols=by_col)
 
 
+def test_abbreviated_column_names_meet_whole_words() -> None:
+    assert sl.norm_text("AdmFName1") == "adm f name 1"
+    assert "p4writ" in sl.prefix_text("AvgScrWrite", query=False).split()
+    assert "p4writ" in sl.prefix_text("average writing score", query=True).split()
+    assert "p3adm" in sl.prefix_text("administrator", query=True).split()
+    cols = [sl.Column("rec_id", "INTEGER", True), sl.Column("AvgScrWrite", "REAL", False)]
+    cols += [sl.Column(f"Metric{chr(65 + i)}{chr(65 + j)}", "REAL", False)
+             for i in range(6) for j in range(8)]
+    tables = {"scores": sl.Table("scores", "scores", tuple(cols))}
+    picked = sl.select("average writing score", tables, [], column_budget=6)
+    assert "AvgScrWrite" in picked.columns["scores"]
+
+
+def test_a_top_column_brings_its_table_past_the_table_rank() -> None:
+    tables, edges = wide_tables()
+    selection = sl.select(
+        "customer name, customer segment, customer loyalty tier and the carrier scac code",
+        tables,
+        edges,
+        table_k=1,
+    )
+    assert selection.tables[0] == "customer"
+    assert "carrier" in selection.tables
+    assert "scac_code" in selection.columns["carrier"]
+
+
 def test_value_hit_and_embedder_are_optional_signals() -> None:
     tables = {
         "t": sl.Table(
@@ -537,7 +563,8 @@ def test_value_hit_and_embedder_are_optional_signals() -> None:
     assert "c42" in hit.columns["t"]
 
     def embedder(texts: list[str]) -> list[list[float]]:
-        return [[1.0, 0.0] if "c7" in text.split() or i == 0 else [0.0, 1.0]
+        # texts[0] is the question; the rest are normalised column docs ("c 7 c 7").
+        return [[1.0, 0.0] if i == 0 or "7" in text.split() else [0.0, 1.0]
                 for i, text in enumerate(texts)]
 
     embedded = sl.select("shipped orders", tables, [], embedder=embedder, column_budget=8)

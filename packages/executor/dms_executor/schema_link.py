@@ -50,6 +50,8 @@ ENV = "DMS_SCHEMA_LINK"
 MODE = "hybrid"
 #: Tables ranked into the selection before the join walk adds bridges.
 TABLE_K = 6
+#: The best columns anywhere: each brings its table into the selection.
+COLUMN_PULL = 8
 #: Columns sent in total. Keys and join keys are kept even past it.
 COLUMN_BUDGET = 40
 #: Ranked non-key columns every picked table keeps, budget permitting.
@@ -62,12 +64,15 @@ DESC_CHARS = 80
 
 # Signal weights. Each signal is scaled to 0..1 by its own maximum first.
 W_NAME = 1.0
+W_PREFIX = 0.5
 W_TABLE = 0.35
 W_VALUE = 0.5
 W_HIT = 1.0
 W_EMBED = 0.7
 
-_CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_CAMEL = re.compile(
+    r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])|(?<=[A-Za-z])(?=[0-9])"
+)
 _PIECE = re.compile(r"[a-z0-9]+")
 _IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
@@ -86,6 +91,30 @@ def norm_text(text: str) -> str:
         out.append(piece)
         if len(piece) > 3 and piece.endswith("s") and not piece.endswith("ss"):
             out.append(piece[:-1])
+    return " ".join(out)
+
+
+def prefix_text(text: str, *, query: bool) -> str:
+    """Prefix tokens for abbreviated identifiers. Not a word list.
+
+    An identifier piece of three letters is an abbreviation (``adm``,
+    ``scr``); a longer piece is folded to its first four letters (``write``
+    and ``writing`` share ``writ``). The question side emits both prefixes of
+    every word, so either form can meet it.
+    """
+    out: list[str] = []
+    spaced = _CAMEL.sub(" ", str(text or "")).replace("_", " ").casefold()
+    for piece in _PIECE.findall(spaced):
+        if not piece.isalpha() or len(piece) < 3:
+            continue
+        if query:
+            out.append("p3" + piece[:3])
+            if len(piece) >= 4:
+                out.append("p4" + piece[:4])
+        elif len(piece) == 3:
+            out.append("p3" + piece)
+        else:
+            out.append("p4" + piece[:4])
     return " ".join(out)
 
 
@@ -302,15 +331,18 @@ def score_columns(
     """Column and table scores. Column keys are ``(table_key, column_name)``."""
     onto_tables = onto_tables or {}
     onto_cols = onto_cols or {}
-    query = norm_text(question)
+    # Each question word counts once: "name" three times is not three times the evidence.
+    query = " ".join(dict.fromkeys(norm_text(question).split()))
     keys: list[tuple[str, str]] = []
     name_docs: list[str] = []
+    prefix_docs: list[str] = []
     value_docs: list[str] = []
     for tkey, table in tables.items():
         for col in table.columns:
             keys.append((tkey, col.name))
             extra = " ".join(onto_cols.get((tkey, col.name), ()))
             name_docs.append(norm_text(f"{col.name} {col.name} {extra}"))
+            prefix_docs.append(prefix_text(col.name, query=False))
             shown = [s for s in col.samples if not s.startswith("DMSMASK_")]
             value_docs.append(norm_text(" ".join(shown)))
     table_keys = list(tables)
@@ -326,6 +358,8 @@ def score_columns(
     ]
     s_name = _scaled(_bm25_scores(query, name_docs)) if keys else []
     s_value = _scaled(_bm25_scores(query, value_docs)) if keys else []
+    prefix_query = " ".join(dict.fromkeys(prefix_text(question, query=True).split()))
+    s_prefix_q = _scaled(_bm25_scores(prefix_query, prefix_docs)) if keys else []
     s_table_raw = _scaled(_bm25_scores(query, table_docs)) if table_keys else []
     s_table = dict(zip(table_keys, s_table_raw))
     s_embed = _embed_scores(question, name_docs, embedder)
@@ -333,7 +367,12 @@ def score_columns(
     col_scores: dict[tuple[str, str], float] = {}
     for i, key in enumerate(keys):
         tkey, cname = key
-        score = W_NAME * s_name[i] + W_VALUE * s_value[i] + W_TABLE * s_table[tkey]
+        score = (
+            W_NAME * s_name[i]
+            + W_PREFIX * s_prefix_q[i]
+            + W_VALUE * s_value[i]
+            + W_TABLE * s_table[tkey]
+        )
         bare = tkey.split(".")[-1]
         if (tkey, cname.casefold()) in hits or (bare, cname.casefold()) in hits:
             score += W_HIT
@@ -399,10 +438,12 @@ def select(
     onto_cols: Mapping[tuple[str, str], list[str]] | None = None,
     value_hits: Collection[tuple[str, str]] = (),
     embedder: Callable[[list[str]], Any] | None = None,
-    table_k: int = TABLE_K,
-    column_budget: int = COLUMN_BUDGET,
+    table_k: int | None = None,
+    column_budget: int | None = None,
 ) -> Selection:
     """Rank, walk the join graph, cut to the budget, and name the rest."""
+    table_k = TABLE_K if table_k is None else table_k
+    column_budget = COLUMN_BUDGET if column_budget is None else column_budget
     col_scores, table_scores = score_columns(
         question,
         tables,
@@ -428,6 +469,14 @@ def select(
     if not primary:
         # Nothing scored. Send the first tables in catalog order and name the rest.
         primary = order[: max(1, table_k)]
+    # A top-scoring column brings its table, even past the table rank.
+    best_cols = sorted(
+        (item for item in col_scores.items() if item[1] > 0),
+        key=lambda item: (-item[1], order.index(item[0][0]), _pos(tables[item[0][0]], item[0][1])),
+    )[:COLUMN_PULL]
+    for (tkey, _name), _score in best_cols:
+        if tkey not in primary:
+            primary.append(tkey)
     adj = _adjacency(edges)
     chosen: list[str] = [primary[0]]
     bridges: list[str] = []
