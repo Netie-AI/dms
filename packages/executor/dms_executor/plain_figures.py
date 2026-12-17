@@ -693,6 +693,7 @@ def recover(state: Any) -> bool:
     ``figure_check_unavailable`` sentence, so the degradation shows (#996).
     """
     from dms_core.pii import NUMBER_LITERAL
+
     from dms_executor.plain_path import UNMASK_ALL
 
     rows = state.rows or []
