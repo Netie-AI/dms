@@ -142,8 +142,6 @@ export const REASON_COPY: Record<string, string> = {
   serving_lease_cap: "Every answer slot is in use. Ask again in a moment.",
   serving_lease_queue_full: "The queue for answers is full. Ask again in a moment.",
   shape_misfit: "The query does not match the shape of the question, so no figure was given.",
-  source_permission_denied:
-    "This Space is not allowed to read that source, so no figure was given.",
   space_catalog:
     "No approved measure for this Space answered the question, so no figure was given.",
   sql_column_not_granted: "This Space is not allowed to read that column, so no figure was given.",

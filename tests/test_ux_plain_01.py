@@ -100,11 +100,13 @@ def _record_keys(source: str, export_name: str, end_marker: str) -> dict[str, st
     for line in body.splitlines():
         one = re.match(r'  ([A-Za-z0-9_]+): "(.*)"', line)
         if one:
+            assert one.group(1) not in pairs, one.group(1)
             pairs[one.group(1)] = one.group(2)
             key = None
             continue
         start = re.match(r"  ([A-Za-z0-9_]+):\s*$", line)
         if start:
+            assert start.group(1) not in pairs, start.group(1)
             key = start.group(1)
             continue
         if key and '"' in line:
