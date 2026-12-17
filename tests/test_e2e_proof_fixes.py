@@ -190,6 +190,10 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "The total is roughly FY 2023.",
     "The total stands at in 2023.",
     "Orders totalled in 2023, largest 12.50",
+    "Just below FY 2023.",
+    "The total is set at FY 2023.",
+    "The sum in 2023, largest 12.50",
+    "Revenue in 2023, largest 12.50",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -232,6 +236,11 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "Orders in '2023' total 20.50.",
     "Units sold in 2023 total 20.50.",
     "Total 2023 is 20.50.",
+    "Orders through 2023 total 20.50.",
+    "Orders across 2023 total 20.50.",
+    "Sold in 2023: 20.50 total.",
+    "Orders by 2023 total 20.50.",
+    "Orders until 2023 total 20.50.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (

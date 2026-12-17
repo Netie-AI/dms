@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: just-below, set-at, through/across
+
+- `just below` and `is set at` are amount complements. `sum`/`revenue` in YEAR is a period only with copula/colon after the year. `through`/`across`/`until`/`by` and `Sold in YEAR` are periods.
+
 ## 2026-12-17 - E2E-LAND-01 review: just-above, total-in comma, self-join
 
 - Amount-link continues across a newline (`is\\nFY 2023`). `just above` is a measure comparator. `The total in 2023` is a period only with copula/colon after the year. `Units sold in` and `between YEAR and YEAR` are periods. Self-join of one physical table is still unverified_join.
