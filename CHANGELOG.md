@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: wrap-transparent linker, year ranges
+
+- Commas, parens and quotes around a period mark do not hide an amount linker. A year range (`2022 and 2023`, `2022-2023`) is a period. `Revenue for YEAR` stays a period; `sum`/`revenue` in YEAR without copula stays unbacked.
+
 ## 2026-12-17 - E2E-LAND-01 review: just-below, set-at, through/across
 
 - `just below` and `is set at` are amount complements. `sum`/`revenue` in YEAR is a period only with copula/colon after the year. `through`/`across`/`until`/`by` and `Sold in YEAR` are periods.
