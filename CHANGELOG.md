@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: non-word wrap, in-year total
+
+- Any run of non-letters/non-digits between an amount linker and a period mark is transparent (semicolon, dash, slash, curly quotes). A following `total`/`is` keeps `revenue`/`sum` in YEAR a period. `&` and `/` year ranges stay period.
+
 ## 2026-12-17 - E2E-LAND-01 review: wrap-transparent linker, year ranges
 
 - Commas, parens and quotes around a period mark do not hide an amount linker. A year range (`2022 and 2023`, `2022-2023`) is a period. `Revenue for YEAR` stays a period; `sum`/`revenue` in YEAR without copula stays unbacked.

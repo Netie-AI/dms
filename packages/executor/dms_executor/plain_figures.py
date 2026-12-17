@@ -492,14 +492,13 @@ _BETWEEN_YEAR_AND = re.compile(
     r"between[\s\-]+(?:(?:fy|fiscal|q[1-4]|h[12])[\s\-]*)?\d{4}[\s\-]+and[\s\-]*$",
     re.I,
 )
-#: Second bound of a year range: ``2022 and 2023``, ``2022-2023``, quoted years.
+#: Second bound of a year range. Punctuation between years is already stripped.
 _RANGE_TAIL = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:(?:fy|fiscal|q[1-4]|h[12])[\s\-]*)?"
-    r"['\"`]?\d{4}['\"`]?[\s]*(?:and|to|[-])[\s\-]*$",
+    r"['\"`]?\d{4}['\"`]?(?:\s+(?:and|to))?\s*$",
     re.I,
 )
 _IN_MARK = re.compile(r"(?<![A-Za-z])in[\s\-]*$", re.I)
-_LINKER_WRAP = " \t\r\n,([{<\"'`"
 _CODE_BEFORE_OF = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:fy|fiscal|q[1-4]|h[12])[\s\-]*$",
     re.I,
@@ -607,13 +606,16 @@ _TENS = (
 
 
 def _strip_linker_wrap(s: str) -> str:
-    """Commas, parens and quotes around a period mark do not hide a value-linker."""
-    return s.rstrip(_LINKER_WRAP)
+    """A run of non-letters/non-digits does not hide a value-linker."""
+    i = len(s)
+    while i > 0 and not s[i - 1].isalnum():
+        i -= 1
+    return s[:i]
 
 
-def _newline_continues_amount(text: str, left: int, nl_at: int) -> bool:
-    """True when a newline sits after a value-linker (``is\\nFY 2023``)."""
-    return bool(_AMOUNT_LINK.search(_strip_linker_wrap(text[left:nl_at])))
+def _break_continues_amount(text: str, left: int, at: int) -> bool:
+    """True when a sentence break sits after a value-linker (``is; FY 2023``)."""
+    return bool(_AMOUNT_LINK.search(_strip_linker_wrap(text[left:at])))
 
 
 def _sentence_bounds(text: str, start: int, end: int) -> tuple[int, int]:
@@ -621,7 +623,7 @@ def _sentence_bounds(text: str, start: int, end: int) -> tuple[int, int]:
     left = 0
     right = len(text)
     for match in _SENTENCE_BREAK.finditer(text):
-        if "\n" in match.group(0) and _newline_continues_amount(text, left, match.start()):
+        if _break_continues_amount(text, left, match.start()):
             continue
         if match.end() <= start:
             left = match.end()
@@ -781,15 +783,20 @@ def _is_period_year_label(
     head, had_period, had_time, sold_time, had_in = _peel_period_marks(prefix)
     if _is_measure_frame(head, prefix, time_prep=had_time, sold_time=sold_time):
         return False
-    if _COUNT_HEAD.search(head) and not _VALUE_AFTER.match(suffix):
+    if _COUNT_HEAD.search(head):
+        if _VALUE_AFTER.match(suffix) or _YEAR_THEN_AGGREGATE.match(suffix):
+            return True
+        if had_time and not had_in:
+            return True
         return False
     if _BILL_HEAD.search(head):
         return False
     if _TOTAL_HEAD.search(head):
-        # "Revenue for 2023 total 20.50" is a period. "The sum in 2023, largest" is not.
+        # "Revenue for 2023" is a period. "The sum in 2023, largest" is not.
+        # "Revenue in 2023 total 20.50" / "The sum in 2023 is 12.50" keep the year a label.
         if had_time and not had_in:
             return True
-        return bool(_VALUE_AFTER.match(suffix))
+        return bool(_VALUE_AFTER.match(suffix) or _YEAR_THEN_AGGREGATE.match(suffix))
     if had_period:
         return True
     if _PERIOD_CODE_AFTER.match(suffix) or _PERIOD_NOUN_THEN_AGGREGATE.match(suffix):

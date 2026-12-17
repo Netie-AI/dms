@@ -1,6 +1,6 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-17, E2E-LAND-01 wrap-transparent linker / year ranges
-**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition, including year ranges. Commas, parens and quotes around a period mark do not hide an amount linker. Self-join stays unverified_join. Default unbacked. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 non-word wrap / in-year total
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition, including year ranges. Any non-letter/non-digit run between an amount linker and a period mark is transparent. Self-join stays unverified_join. Default unbacked. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 colon-total years / is-in / glued FY2023
 **Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period phrasing (in/Qn/Hn/FY including glued FY2023; year+noun+total/sum). Copula measure slots, "is/was in", "is for year", "comes in", and total/count/sum labels before "<year> months/years" stay unbacked. Word-form years must spell the full year. Date idents allow utc/at/on affixes; `day_count`/`createdBy` are not. Unverified inferred links stay abstain/ask-back. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 copula measure years / H1 period / date affixes
