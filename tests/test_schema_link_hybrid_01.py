@@ -358,7 +358,7 @@ def test_flag_on_small_schema_is_sent_whole_in_mschema(
     tail = _tail(prefix)
     assert tail.startswith("<schema>\n# Table: customers\n[\n")
     assert "(customer_id:INTEGER, Primary Key" in prefix
-    assert "(customer_id:INTEGER, Maps to customers.customer_id" in prefix
+    assert "(customer_id:INTEGER, Examples: [1, 2])" in prefix
     fks = prefix.split("# Foreign keys\n", 1)[1].split("\n</schema>", 1)[0].splitlines()
     assert "orders.customer_id=customers.customer_id" in fks
     assert "Examples: [Kuala Lumpur, Penang]" in prefix

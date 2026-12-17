@@ -588,10 +588,6 @@ def render_mschema(
 ) -> str:
     """M-Schema style block: one bracketed list per table, then the foreign keys."""
     onto_cols = onto_cols or {}
-    fk_of: dict[tuple[str, str], str] = {}
-    for edge in selection.edges:
-        right = tables[edge.right].name
-        fk_of.setdefault((edge.left, edge.left_col.casefold()), f"{right}.{edge.right_col}")
     blocks: list[str] = []
     for tkey in selection.tables:
         table = tables[tkey]
@@ -607,9 +603,6 @@ def render_mschema(
             bits = [f"{col.name}:{col.type_name}"]
             if col.pk:
                 bits.append("Primary Key")
-            target = fk_of.get((tkey, col.name.casefold()))
-            if target:
-                bits.append(f"Maps to {target}")
             desc = " ".join(onto_cols.get((tkey, col.name), ()))
             if desc:
                 bits.append(" ".join(desc.split())[:DESC_CHARS])
