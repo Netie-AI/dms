@@ -436,7 +436,7 @@ def abstain_cause(env: Mapping[str, Any]) -> str:
     if isinstance(assumptions, list):
         picks += [a for a in reversed(assumptions) if not str(a).startswith("source:")]
     for raw in picks:
-        token = str(raw or "").strip().split(" ", 1)[0]
+        token = str(raw or "").strip()
         if token and _CAUSE_TOKEN.match(token):
             return token
     return "abstained"
