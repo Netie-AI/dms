@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: same-sentence period years
+
+- A date-cell year backs a token only in clearly period phrasing in the same sentence, and only when that sentence also states a different row-backed measure. Word-form years stay unbacked even if a digit year elsewhere is a period. Date idents are the whole name or the last token (`order_date`, `last_updated`); prefix tokens (`day_count`, `time_zone`) are not. Double-quoted `"order_date"` counts.
+
 ## 2026-12-17 - E2E-LAND-01 review: period allowlist and date-ident tokens
 
 - A date-cell year backs a token only in an explicit period construct: preceded by in|during|since|as of|as at|FY|fiscal|year|Q1-Q4, or "for <year>" when another figure is row-backed, or "<year> <period noun>" (year/quarter/month/H1/H2). Measure slots stay unbacked, including word-form years. `created`/`updated` are date idents only with a following at/on/date/time/ts or ident ending At/On; `datetime` is a date token. Compact YYYYMM in IN() and quoted `[order_date]` / `` `order_date` `` still count.

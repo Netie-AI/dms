@@ -197,9 +197,21 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     for value in stated:
         if figure_supported(value, asked):
             continue
-        if value in date_years and not _date_year_in_measure_position(
-            spaced_text, value, figures=backed_plus_derived
-        ):
+        if value in date_years:
+            if not _date_year_in_measure_position(
+                spaced_text, value, figures=backed_plus_derived
+            ):
+                continue
+            if not figure_supported(value, backed_plus_derived):
+                log.warning(
+                    "plain_figure_rejected stage=stated_quantity "
+                    "failed_figure=%s stated=%s row_count=%d",
+                    _literal(value),
+                    [_literal(s) for s in stated],
+                    len(rows),
+                )
+                state.failed = NOT_IN_ROWS
+                return False, cost
             continue
         if value in embedded_lits:
             continue
@@ -455,37 +467,123 @@ def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 #: Allowlist only. A date-cell year backs a token in these constructs, nothing else.
+#: Every construct also needs a different row-backed figure in the same sentence.
 _PERIOD_YEAR_BEFORE = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:in|during|since|as\s+of|as\s+at|fy|fiscal|year|q[1-4])[\s\-]*$",
+    r"(?:^|[^A-Za-z0-9])(?:in|during|since|as\s+of|as\s+at|fy|fiscal|year|q[1-4]|for)[\s\-]*$",
     re.I,
 )
 _PERIOD_YEAR_AFTER = re.compile(
     r"^[\s\-]+(?:years?|quarters?|months?|h[12])(?![A-Za-z0-9])",
     re.I,
 )
-_FOR_YEAR_BEFORE = re.compile(r"(?:^|[^A-Za-z0-9])for[\s\-]*$", re.I)
 _YEAR_NOUN_AFTER = re.compile(r"^[\s\-]+[A-Za-z]{2,}(?![A-Za-z0-9])")
-_COPULA_BEFORE_YEAR = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?|comes?|came)\s+$",
-    re.I,
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?;])\s+")
+_ARTICLE_PREFIX = re.compile(r"^(?:the|a|an)$", re.I)
+_XML_TAG = re.compile(r"</?[^>]+>")
+_ONES = (
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
 )
+_TEENS = (
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+)
+_TENS = (
+    "",
+    "",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+)
+
+
+def _sentence_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    """Inclusive-exclusive span of the sentence that holds ``text[start:end]``."""
+    left = 0
+    right = len(text)
+    for match in _SENTENCE_BREAK.finditer(text):
+        if match.end() <= start:
+            left = match.end()
+        elif match.start() >= end:
+            right = match.start()
+            break
+    return left, right
+
+
+def _under_100_words(n: int) -> tuple[str, ...]:
+    if n < 10:
+        return (_ONES[n],)
+    if n < 20:
+        return (_TEENS[n - 10],)
+    tens, ones = divmod(n, 10)
+    if ones == 0:
+        return (_TENS[tens],)
+    return (f"{_TENS[tens]}-{_ONES[ones]}", f"{_TENS[tens]} {_ONES[ones]}")
+
+
+def _year_word_forms(year: Decimal) -> tuple[str, ...]:
+    """English spellings of a calendar year. Figure check only, not an answer writer."""
+    try:
+        y = int(year)
+    except (ValueError, OverflowError):
+        return ()
+    if y < 1900 or y > 2099:
+        return ()
+    century, rest = divmod(y, 100)
+    forms: list[str] = []
+    if 2000 <= y <= 2099:
+        if rest == 0:
+            forms.append("two thousand")
+        else:
+            for part in _under_100_words(rest):
+                forms.append(f"two thousand {part}")
+                forms.append(f"two thousand and {part}")
+    if rest:
+        for c in _under_100_words(century):
+            for r in _under_100_words(rest):
+                forms.append(f"{c} {r}")
+    return tuple(forms)
+
+
+def _word_form_year_in_text(text: str, year: Decimal) -> bool:
+    blob = f" {re.sub(r'[^a-z]+', ' ', (text or '').casefold())} "
+    return any(f" {form.replace('-', ' ')} " in blob for form in _year_word_forms(year))
 
 
 def _is_period_year_label(
     text: str, start: int, end: int, *, has_other_backed: bool = False
 ) -> bool:
-    """True when the year token is an allowlisted period construct, not a measure."""
-    prefix = text[:start]
-    suffix = text[end:]
+    """True when the year token is an allowlisted period construct in this sentence."""
+    if not has_other_backed:
+        return False
+    left, right = _sentence_bounds(text, start, end)
+    prefix = text[left:start]
+    suffix = text[end:right]
     if _PERIOD_YEAR_BEFORE.search(prefix) or _PERIOD_YEAR_AFTER.match(suffix):
         return True
-    if has_other_backed and _FOR_YEAR_BEFORE.search(prefix):
-        return True
-    if (
-        has_other_backed
-        and _YEAR_NOUN_AFTER.match(suffix)
-        and not _COPULA_BEFORE_YEAR.search(prefix)
-    ):
+    head = _XML_TAG.sub(" ", prefix).strip()
+    if (not head or _ARTICLE_PREFIX.fullmatch(head)) and _YEAR_NOUN_AFTER.match(suffix):
         return True
     return False
 
@@ -510,15 +608,19 @@ def _date_year_in_measure_position(
     """True when ``year`` is a measure (digit or word-form), not only a period label.
 
     No digit occurrence means a word-form year: that is a measure position.
+    A word-form year stays a measure even if a digit year elsewhere is a period.
     """
     from dms_core.pii import NUMBER_LITERAL
 
-    has_other = _other_row_backed_literal(text, year, figures)
+    if _word_form_year_in_text(text, year):
+        return True
     seen = False
     for match in NUMBER_LITERAL.finditer(text or ""):
         if _number(match.group(0)) != year:
             continue
         seen = True
+        left, right = _sentence_bounds(text, match.start(), match.end())
+        has_other = _other_row_backed_literal(text[left:right], year, figures)
         if not _is_period_year_label(
             text, match.start(), match.end(), has_other_backed=has_other
         ):
@@ -731,9 +833,12 @@ def first_unbacked_literal(
             continue
         pending.append((raw, parsed, match.start(), match.end()))
     for raw, parsed, start, end in pending:
+        left, right = _sentence_bounds(scanned, start, end)
         has_other = any(
-            other != parsed and figure_supported(other, figures)
-            for _raw, other, _s, _e in pending
+            other != parsed
+            and left <= s < right
+            and figure_supported(other, figures)
+            for _raw, other, s, _e in pending
         )
         if parsed in date_years and _is_period_year_label(
             scanned, start, end, has_other_backed=has_other
