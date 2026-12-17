@@ -262,9 +262,20 @@ def run_plain(
             cost=0.0,
         )
     examples = _learned_examples(question, space_id=space_id, asker=asker or session_id)
+    from dms_executor.plain_levers import user_content
+
+    # DMS_PLAIN_VQ / DMS_PLAIN_VALUE_LINK. Both off: _user_block, unchanged.
+    content = user_content(
+        question,
+        examples,
+        warehouse=Path(warehouse),
+        grants=grants,
+        space_id=space_id,
+        mapped=mapped,
+    )
     messages: list[dict[str, Any]] = [
         _system_message(mapped["prefix"]),
-        {"role": "user", "content": _user_block(question, examples)},
+        {"role": "user", "content": content},
     ]
     state = _Loop(
         question=question,

@@ -199,7 +199,38 @@ def values_context(
     return _render(question, profile)
 
 
+def hint_lines(
+    question: str,
+    *,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str,
+) -> list[str]:
+    """The ``table.column=value`` and ``table.column=lo..hi`` lines, unwrapped.
+
+    Does not read ``DMS_VALUE_LINK``: the caller owns its own flag (the plain
+    path reads ``DMS_PLAIN_VALUE_LINK``). Same profile, cache and PII gate as
+    :func:`values_context`. Empty when nothing matched or on any error.
+    """
+    if warehouse is None:
+        _mark_tie(False)
+        return []
+    try:
+        profile = _profile(Path(warehouse), set(grantable), dialect)
+    except Exception:
+        _mark_tie(False)
+        return []
+    return _lines(question, profile)
+
+
 def _render(question: str, profile: Profile) -> str:
+    lines = _lines(question, profile)
+    if not lines:
+        return ""
+    return "<values>\n" + "\n".join(lines) + "\n</values>"
+
+
+def _lines(question: str, profile: Profile) -> list[str]:
     from dms_executor.value_match import ColumnInput, _fold, _spans, match_prompt
 
     columns = []
@@ -210,7 +241,7 @@ def _render(question: str, profile: Profile) -> str:
         matched = match_prompt(columns, question or "", active=True)
     except Exception:
         _mark_tie(False)
-        return ""
+        return []
     _mark_tie(bool(matched.readings))
     lines = [f"{item.table}.{item.column}={item.value}" for item in matched.candidates]
     spans = {folded for folded, _original in _spans(question or "")}
@@ -219,6 +250,4 @@ def _render(question: str, profile: Profile) -> str:
         folded = _fold(column)
         if folded and folded in spans:
             lines.append(f"{key}={lo}..{hi}")
-    if not lines:
-        return ""
-    return "<values>\n" + "\n".join(lines) + "\n</values>"
+    return lines
