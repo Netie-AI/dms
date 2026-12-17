@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: months-after-year, count-in, date_created_utc
+
+- "<year> months/years/quarters" is a period only with total/sum after the noun, or Qn/Hn after the year. Count/units/items "in <year>" stay unbacked even with another figure, unless "is <row-count>". "The 2023 total", "Orders for 2023.", markdown/newline "in 2023", glued FY2023 stay served. `date_created_utc` and `(order_date)` are year filters.
+
 ## 2026-12-17 - E2E-LAND-01 review: colon-total years, is-in, glued FY2023
 
 - A date-cell year after a total/count/sum label ("The total: 2023 months", "Sum: 2023 months") stays unbacked even when the suffix is a period noun. Copula "is/was in" and "is for year" are measure slots, same as "is for". Glued `FY2023` is a period construct like `FY 2023`.

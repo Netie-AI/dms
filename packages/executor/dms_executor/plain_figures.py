@@ -477,14 +477,27 @@ _PERIOD_CODE_BEFORE = re.compile(
 )
 _FOR_BEFORE = re.compile(r"(?:^|[^A-Za-z0-9])for[\s\-]*$", re.I)
 _YEAR_WORD_BEFORE = re.compile(r"(?:^|[^A-Za-z0-9])year[\s\-]*$", re.I)
-_PERIOD_YEAR_AFTER = re.compile(
-    r"^[\s\-]+(?:years?|quarters?|months?|h[12]|q[1-4])(?![A-Za-z0-9])",
+_PERIOD_CODE_AFTER = re.compile(
+    r"^[\s\-]+(?:h[12]|q[1-4])(?![A-Za-z0-9])",
+    re.I,
+)
+_PERIOD_NOUN_THEN_AGGREGATE = re.compile(
+    r"^[\s\-]+(?:years?|quarters?|months?)\s+(?:totals?|sum|sums)(?![A-Za-z0-9])",
+    re.I,
+)
+_YEAR_THEN_AGGREGATE = re.compile(
+    r"^[\s\-]+(?:totals?|sum|sums)(?![A-Za-z0-9])",
     re.I,
 )
 _AGGREGATE_AFTER_NOUN = re.compile(
     r"^[\s\-]+[A-Za-z]{2,}[\s\-]+(?:totals?|sum|sums)(?![A-Za-z0-9])",
     re.I,
 )
+_COPULA_AFTER = re.compile(
+    r"^[\s\-]+(?:is|was|were|been|be|are|equals?)\s+",
+    re.I,
+)
+_MD_WRAP = re.compile(r"[*_`]+")
 _COMES_IN = re.compile(r"(?:^|[^A-Za-z0-9])(?:comes?|came)\s+in[\s\-]*$", re.I)
 _COPULA_END = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+$",
@@ -502,8 +515,12 @@ _COPULA_THEN_IN = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+in[\s\-]*$",
     re.I,
 )
-_MEASURE_IN = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:counts?|totals?|units?|items?|rows?|records?)\s+in[\s\-]*$",
+_COUNT_IN = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:counts?|units?|items?|rows?|records?)\s+in[\s\-]*$",
+    re.I,
+)
+_TOTAL_IN = re.compile(
+    r"(?:^|[^A-Za-z0-9])totals?\s+in[\s\-]*$",
     re.I,
 )
 _MEASURE_LABEL_BEFORE = re.compile(
@@ -514,7 +531,7 @@ _GLUED_PERIOD_YEAR = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:fy|fiscal|q[1-4]|h[12])(\d{4})(?![A-Za-z0-9])",
     re.I,
 )
-_SENTENCE_BREAK = re.compile(r"(?:(?<=[.!?;])\s+)|\n+")
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?;])\s+")
 _ARTICLE_PREFIX = re.compile(r"^(?:the|a|an)$", re.I)
 _XML_TAG = re.compile(r"</?[^>]+>")
 _ONES = (
@@ -619,8 +636,8 @@ def _is_period_year_label(
 ) -> bool:
     """True when the year token is an allowlisted period construct in this sentence."""
     left, right = _sentence_bounds(text, start, end)
-    prefix = text[left:start]
-    suffix = text[end:right]
+    prefix = _MD_WRAP.sub("", text[left:start])
+    suffix = _MD_WRAP.sub("", text[end:right])
     if (
         _COMES_IN.search(prefix)
         or _COPULA_THEN_FOR.search(prefix)
@@ -632,23 +649,26 @@ def _is_period_year_label(
         return False
     if _PERIOD_CODE_BEFORE.search(prefix):
         return True
-    if _PERIOD_YEAR_AFTER.match(suffix):
+    if _PERIOD_CODE_AFTER.match(suffix):
+        return True
+    if _PERIOD_NOUN_THEN_AGGREGATE.match(suffix):
         if _MEASURE_LABEL_BEFORE.search(prefix):
             return False
         return True
     if _PERIOD_PREP.search(prefix):
-        if _MEASURE_IN.search(prefix) and not has_other_backed:
+        if _COUNT_IN.search(prefix):
+            return bool(_COPULA_AFTER.match(suffix))
+        if _TOTAL_IN.search(prefix) and not has_other_backed:
             return False
         return True
     if _FOR_BEFORE.search(prefix):
-        return has_other_backed
+        return True
     if _YEAR_WORD_BEFORE.search(prefix):
         return True
     head = _XML_TAG.sub(" ", prefix).strip()
-    if (not head or _ARTICLE_PREFIX.fullmatch(head)) and _AGGREGATE_AFTER_NOUN.match(
-        suffix
-    ):
-        return True
+    if not head or _ARTICLE_PREFIX.fullmatch(head):
+        if _YEAR_THEN_AGGREGATE.match(suffix) or _AGGREGATE_AFTER_NOUN.match(suffix):
+            return True
     return False
 
 

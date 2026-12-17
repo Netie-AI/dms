@@ -158,6 +158,16 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "The total is in 2023.",
     "The total is for year 2023, largest 12.50",
     "The total is for year 2023.",
+    "Just over 2023 months.",
+    "Up to 2023 years.",
+    "Revenue over 2023 months.",
+    "The total is equal to 2023 months.",
+    "The total is about 2023 months, largest 12.50",
+    "Sold 2023 months, largest 12.50",
+    "The count in 2023, largest 12.50",
+    "Units in 2023, largest 12.50",
+    "Items in 2023, largest 12.50",
+    "The count in 2023 and the largest line is 12.50",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -180,11 +190,19 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "FY2023 totals 20.50.",
     "FY2023 revenue was 20.50.",
     "In FY2023 orders total 20.50.",
+    "The 2023 total is 20.50.",
+    "Orders for 2023.",
+    "Orders in **2023** total 20.50.",
+    "Orders in\n2023 total 20.50.",
+    "The count in 2023 is 2.",
+    "2023 years total 20.50.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (
     "order_date_utc",
     "created_at_utc",
+    "date_created",
+    "date_created_utc",
     "order_created_at",
     "shipment_date_utc",
     "event_time_utc",
@@ -283,7 +301,7 @@ def _stated_quantities(text: str, year: float = 2023.0) -> list[float]:
         values.append(8.00)
     if "20.50" in text:
         values.append(20.50)
-    if "There are 2" in text:
+    if "There are 2" in text or "is 2." in text:
         values.append(2.0)
     return values
 
@@ -404,6 +422,12 @@ def test_utc_at_on_date_idents_are_year_filters(ident: str) -> None:
     sql = f"SELECT * FROM items WHERE {ident} = 20230115"
     assert _year_in_sql(sql, "2023"), ident
     assert _all_time_year_pad("sales in 2023", sql) is None, ident
+
+
+def test_parenthesized_order_date_is_a_year_filter() -> None:
+    sql = "SELECT * FROM items WHERE (order_date) = 20230115"
+    assert _year_in_sql(sql, "2023")
+    assert _all_time_year_pad("sales in 2023", sql) is None
 
 
 @pytest.mark.parametrize("ident", _NON_DATE_IDENTS)
