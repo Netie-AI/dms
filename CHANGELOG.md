@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: linker-prefix modifiers, bare total, 4-digit amount
+
+- A copula/comparison linker with only modifiers between it and a period mark is a measure (`exactly FY 2023`). Sentence-initial `2023 total.` is a measure. A 4-digit amount such as 1000 is not a prior year bound.
+
 ## 2026-12-17 - E2E-LAND-01 review: keep symbol linkers while stripping wrap
 
 - A trailing `=` / `:` / hyphen amount linker is not stripped with the separator run after it (`Total =; FY 2023`). A hyphen after a digit stays a range mark (`2022-2023`).

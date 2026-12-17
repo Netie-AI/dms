@@ -492,10 +492,10 @@ _BETWEEN_YEAR_AND = re.compile(
     r"between[\s\-]+(?:(?:fy|fiscal|q[1-4]|h[12])[\s\-]*)?\d{4}[\s\-]+and[\s\-]*$",
     re.I,
 )
-#: Second bound of a year range. Punctuation between years is already stripped.
+#: Second bound of a year range. Only 19xx/20xx, so 1000 in 2023 stays a period.
 _RANGE_TAIL = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:(?:fy|fiscal|q[1-4]|h[12])[\s\-]*)?"
-    r"['\"`]?\d{4}['\"`]?(?:\s+(?:and|to))?\s*$",
+    r"['\"`]?(?:19|20)\d{2}['\"`]?(?:\s+(?:and|to))?\s*$",
     re.I,
 )
 _IN_MARK = re.compile(r"(?<![A-Za-z])in[\s\-]*$", re.I)
@@ -515,6 +515,11 @@ _YEAR_THEN_AGGREGATE = re.compile(
     r"^(?:'s)?[\s\-]*(?:totals?|sum|sums)(?![A-Za-z0-9])",
     re.I,
 )
+#: "2023 total." names the year as the total. "2023's total is 20.50" does not.
+_BARE_YEAR_AGGREGATE = re.compile(
+    r"^(?:'s)?[\s\-]*(?:totals?|sum|sums)[\s.]*$",
+    re.I,
+)
 _AGGREGATE_AFTER_NOUN = re.compile(
     r"^[\s\-]+[A-Za-z]{2,}[\s\-]+(?:totals?|sum|sums)(?![A-Za-z0-9])",
     re.I,
@@ -532,10 +537,13 @@ _AMOUNT_LINK = re.compile(
     r"|(?:^|[^A-Za-z0-9])(?:amounts?\s+to|stands?\s+at|set\s+at|"
     r"(?:comes?|came)(?:\s+(?:to|in))?|"
     r"totalled|totaled|totalling|totaling|"
-    r"just\s+(?:over|above|below)|up\s+to|(?<![A-Za-z])(?:over|above|below))\s*$"
+    r"just\s+(?:over|above|below|under)|up\s+to|"
+    r"(?:(?:no\s+)?more|less|fewer|greater)\s+than|at\s+(?:least|most)|"
+    r"(?<![A-Za-z])(?:over|above|below|under|than))\s*$"
     r"|(?:[=:]|(?<![0-9])-)\s*$",
     re.I,
 )
+_TRAILING_WORD = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]+\s*$")
 _QUANTITY_VERB = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:sold|dropped|went|reached|shipped)\s*$",
     re.I,
@@ -618,6 +626,32 @@ def _strip_linker_wrap(s: str) -> str:
 def _has_amount_link(text: str) -> bool:
     """True if an amount linker is visible before or after skipping separators."""
     return bool(_AMOUNT_LINK.search(text) or _AMOUNT_LINK.search(_strip_linker_wrap(text)))
+
+
+def _some_prefix_is_linker(s: str) -> bool:
+    """True when an amount linker sits at some token end inside ``s``."""
+    for i, ch in enumerate(s):
+        if i + 1 < len(s) and ch.isalnum() and s[i + 1].isalnum():
+            continue
+        if _has_amount_link(s[: i + 1]):
+            return True
+    return bool(s) and _has_amount_link(s)
+
+
+def _expose_amount_link(head: str) -> str:
+    """Peel trailing modifiers so a copula/comparison linker at the left is visible."""
+    s = head
+    while True:
+        s = _strip_linker_wrap(s)
+        if _has_amount_link(s):
+            return s
+        match = _TRAILING_WORD.search(s)
+        if not match:
+            return s
+        before = s[: match.start()]
+        if not _some_prefix_is_linker(before):
+            return s
+        s = before
 
 
 def _break_continues_amount(text: str, left: int, at: int) -> bool:
@@ -766,7 +800,11 @@ def _is_measure_frame(
     head: str, prefix: str, *, time_prep: bool, sold_time: bool
 ) -> bool:
     """True when the year is the complement/value of an amount expression."""
-    if _has_amount_link(head) or _OUT_OF.search(prefix) or _MEASURE_NOUN_OF.search(prefix):
+    if (
+        _has_amount_link(_expose_amount_link(head))
+        or _OUT_OF.search(prefix)
+        or _MEASURE_NOUN_OF.search(prefix)
+    ):
         return True
     if _QUANTITY_VERB.search(head):
         # "Sold in 2023": year locates the selling. "Sold for 2023" is a value.
@@ -806,7 +844,9 @@ def _is_period_year_label(
         return True
     stripped_head = _XML_TAG.sub(" ", head).strip()
     if not stripped_head or _ARTICLE_PREFIX.fullmatch(stripped_head):
-        if _YEAR_THEN_AGGREGATE.match(suffix) or _AGGREGATE_AFTER_NOUN.match(suffix):
+        if _YEAR_THEN_AGGREGATE.match(suffix) and not _BARE_YEAR_AGGREGATE.match(suffix):
+            return True
+        if _AGGREGATE_AFTER_NOUN.match(suffix):
             return True
     return False
 
