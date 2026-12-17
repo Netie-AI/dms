@@ -156,6 +156,21 @@ def _refusal_codes(env: dict[str, Any]) -> list[str]:
     return found
 
 
+def _only_people_map_sources(env: dict[str, Any]) -> bool:
+    if env.get("abstained") is True:
+        return False
+    lineage = env.get("source_lineage")
+    if not isinstance(lineage, dict):
+        return False
+    srcs = lineage.get("sources")
+    if not isinstance(srcs, list) or not srcs:
+        return False
+    return all(
+        isinstance(s, dict) and s.get("source_id") == "space_people_map"
+        for s in srcs
+    )
+
+
 def direct_abstain_reason(env: dict[str, Any], question: str) -> str | None:
     """A closed reason that must stay an abstain, or None when reconfirm applies.
 
@@ -164,7 +179,7 @@ def direct_abstain_reason(env: dict[str, Any], question: str) -> str | None:
     """
     from dms_executor.pipeline_failure import reconfirm_disposition
 
-    if question_requests_pii(question):
+    if question_requests_pii(question) and not _only_people_map_sources(env):
         return "pii"
     if question_is_destructive(question):
         return "hostile_sql"

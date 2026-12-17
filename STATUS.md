@@ -1,4 +1,16 @@
 # STATUS.md - DMS
+**Last updated:** 2026-12-17, E2E-LAND-01 schema subject, locative fallback
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition when the subject names a dimension/cell or, with no schema hit, a locative predicate. Numeric-column subjects, reporting verbs, degree+determiner, non-total ``X of Y``, and follow-ons are measures. Self-join stays unverified_join. Default unbacked. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 metric subjects default to measure
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition on an entity/activity or total. Other copula+predicate+in-year subjects are measures (`The value is reported in YEAR`). Closed list is the entity side. Self-join stays unverified_join. Default unbacked. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 colon-total years / is-in / glued FY2023
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period phrasing (in/Qn/Hn/FY including glued FY2023; year+noun+total/sum). Copula measure slots, "is/was in", "is for year", "comes in", and total/count/sum labels before "<year> months/years" stay unbacked. Word-form years must spell the full year. Date idents allow utc/at/on affixes; `day_count`/`createdBy` are not. Unverified inferred links stay abstain/ask-back. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 copula measure years / H1 period / date affixes
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period phrasing (in/Qn/Hn/FY; sentence-initial year+noun+total/sum). Copula measure slots and "comes in" stay unbacked even with another figure in the same sentence. Word-form years must spell the full year. Date idents allow utc/at/on affixes after a date head; `day_count`/`createdBy` are not. Unverified inferred links stay abstain/ask-back. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 same-sentence period years
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only same-sentence period phrasing with a different row-backed measure. Word-form years stay unbacked. Date idents are the last token (`last_updated`, `"order_date"`); `day_count`/`time_zone` are not. Unverified inferred links stay abstain/ask-back. Not PASS.
+**Last updated:** 2026-12-13, HTTP API e2e proof runner on a Cloud Agent VM
+**Tip:** `scripts/e2e_api_proof.sh` proves `/v1/chat/ask` with `DMS_LLM_DIRECT=1` and learned answers off. Live: Acme 11/11, Straits 10/10 (Farah 3/3), Pharma 8/8, BIRD 20 cold 10/4/6, 0 placeholders. Acme/Straits/Pharma hops: Gemini 4 Carbon via CLI shim queue. BIRD hops: Grok 4.6 parent after Gemini quota. Not PASS.
 **Last updated:** 2026-12-13, bulk row-log spans + streaming upload ingest on main after #1011/#1012 merge queue
 **Tip:** Row log writes contiguous spans in `bronze._land_row_ranges` via DuckDB `read_csv` and keeps `bronze._land_row_log` as a view; uploads stream 1 MiB chunks to disk, `.xlsx` streams via read-only openpyxl, >=1 MiB CSVs stage off-lake with sliced publish so readers stay non-blocking, and `IngestWaitTimeout` maps to 409 (bench: 100 MiB / 25 files in 20.84s at 176.5 MiB RSS; 1 GiB CSV in 60.01s at 1053.1 MiB RSS vs 0.062 MiB/s legacy). Not PASS.
 **Last updated:** 2026-12-12, query-in-place + people-map (#1011)
