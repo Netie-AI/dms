@@ -8,6 +8,14 @@ Append-only. Never edited, only added to. Newest first.
 - **What.** Prompt/tool pack VERSION 8 asks for exactly the named columns in order, aggregate only, no helper id/name unless asked. One post-SQL projection trim when the question names N items and SQL returns more, or SELECT *, or a single-total ask with extra columns; rows stay full. `question_requests_pii` abstains only on hard kinds (email, NRIC, phone, account, DOB, passport). `_TYPED_DATE_COL` treats `_ending` as a period date. E12 `_PER_GROUP_ASK` includes list, plural which, for every. Recover from executed rows on `mask_token_leak` when unmask is granted. One E4 recover hop from rows. Facility, warehouse, branch, and company names are not personal; a hospital-shaped warehouse label stays visible. A first hop with no SQL gets one `run_sql` nudge instead of giving up. Thin empty/no-SQL refusals do not ask the person to name tables. An aggregate over a join whose dimension keys are not unique is `fanout_refused`: one rewrite to pre-aggregate or DISTINCT the dimension, then abstain; a 2x doubled sum is never served green. Invented figures, unverified joins, and grants stay closed. Year-pad on a 2026 ask is not this change.
 - **Tests.** `tests/test_harness_precision_01.py`. Prompt pack version 8. No BIRD remeasure here.
 
+## 2026-12-17 - E2E-LAND-01 review: just-above, total-in comma, self-join
+
+- Amount-link continues across a newline (`is\\nFY 2023`). `just above` is a measure comparator. `The total in 2023` is a period only with copula/colon after the year. `Units sold in` and `between YEAR and YEAR` are periods. Self-join of one physical table is still unverified_join.
+
+## 2026-12-17 - E2E-LAND-01 review: amount complement vs time preposition
+
+- A date-cell year is a measure when it is the value of an amount expression (`=`, amounts to, stands at, is roughly, totalled). It is a period after a time preposition (in/throughout/within/early/from-to) or as a noun modifier. Wrapped `_2023_` / `'2023'` stay period. Default unbacked.
+
 ## 2026-12-17 - E2E-LAND-01 review: structural period vs measure year
 
 - A date-cell year backs a token only as a period reference that is not a measure frame (copula, colon, just over, up to, over, sold). Newlines are sentence breaks again. Default unbacked. `from`/`Q1 of`/`2023's total`/paren `in (2023)`/word-form `in two thousand twenty-three` stay served. `( order_date )` is a year filter.

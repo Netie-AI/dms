@@ -1,8 +1,8 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-17, HARNESS-PRECISION-01 plus land #1029 @ `c414dc09`
-**Tip:** Fewer false refusals and exact projections on the NAS BIRD 100 cold miss (33/100), distributor 2/8 then 6/8, pharmacy q03 2x join fan-out. Projection trim, hard-PII whole-answer only, place/org names not personal, list/plural-which multi-row, mask recover, E4 hop, first-hop SQL nudge, no table-name ask-back, `fanout_refused` on non-unique dimension aggregates. Merged land #1029 @ `c414dc09` (date-cell years back only as period references that are not measure frames; unverified inferred links stay abstain). Unit tests only. Not PASS.
-**Last updated:** 2026-12-17, E2E-LAND-01 structural period vs measure year
-**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only as period references that are not measure frames (copula/colon/just over/up to/over/sold). Newlines are sentence breaks. Default unbacked. Unverified inferred links stay abstain/ask-back. Not PASS.
+**Last updated:** 2026-12-17, HARNESS-PRECISION-01 plus land #1029 @ `9fb28950`
+**Tip:** Fewer false refusals and exact projections on the NAS BIRD 100 cold miss (33/100), distributor 2/8 then 6/8, pharmacy q03 2x join fan-out. Projection trim, hard-PII whole-answer only, place/org names not personal, list/plural-which multi-row, mask recover, E4 hop, first-hop SQL nudge, no table-name ask-back, `fanout_refused` on non-unique dimension aggregates. Merged land #1029 @ `9fb28950` (date-cell years back as period after a time preposition, not as an amount value; self-join stays unverified_join). Unit tests only. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 just-above / total-in comma / self-join
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition, not as the value of an amount expression. Self-join of one physical table stays unverified_join. Default unbacked. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 colon-total years / is-in / glued FY2023
 **Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period phrasing (in/Qn/Hn/FY including glued FY2023; year+noun+total/sum). Copula measure slots, "is/was in", "is for year", "comes in", and total/count/sum labels before "<year> months/years" stay unbacked. Word-form years must spell the full year. Date idents allow utc/at/on affixes; `day_count`/`createdBy` are not. Unverified inferred links stay abstain/ask-back. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 copula measure years / H1 period / date affixes
