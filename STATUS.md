@@ -1,6 +1,8 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-17, HARNESS-PRECISION-01 plus land #1029 @ `558939f8`
-**Tip:** Fewer false refusals and exact projections on the NAS BIRD 100 cold miss (33/100), distributor 2/8 then 6/8, pharmacy q03 2x join fan-out. Projection trim, hard-PII whole-answer only, place/org names not personal, list/plural-which multi-row, mask recover, E4 hop, first-hop SQL nudge, no table-name ask-back, `fanout_refused` on non-unique dimension aggregates. Merged land #1029 @ `558939f8` (wrap-transparent amount linker, year ranges, revenue-for; self-join stays unverified_join). Unit tests only. Not PASS.
+**Last updated:** 2026-12-17, HARNESS-PRECISION-01 plus land #1029 @ `1504b803`
+**Tip:** Fewer false refusals and exact projections on the NAS BIRD 100 cold miss (33/100), distributor 2/8 then 6/8, pharmacy q03 2x join fan-out. Projection trim, hard-PII whole-answer only, place/org names not personal, list/plural-which multi-row, mask recover, E4 hop, first-hop SQL nudge, no table-name ask-back, `fanout_refused` on non-unique dimension aggregates. Merged land #1029 @ `1504b803` (non-word wrap transparent, in-year total stays period; self-join stays unverified_join). Unit tests only. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 non-word wrap / in-year total
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition, including year ranges. Any non-letter/non-digit run between an amount linker and a period mark is transparent. Self-join stays unverified_join. Default unbacked. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 wrap-transparent linker / year ranges
 **Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition, including year ranges. Commas, parens and quotes around a period mark do not hide an amount linker. Self-join stays unverified_join. Default unbacked. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 just-above / total-in comma / self-join

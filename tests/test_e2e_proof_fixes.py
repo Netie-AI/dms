@@ -203,6 +203,16 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "The total is\n(FY 2023).",
     "The total is approximately (FY 2023).",
     "The total is, FY 2023. The largest line is 12.50.",
+    "The total is; for 2023.",
+    "The total is; FY 2023.",
+    "The total is; (FY 2023).",
+    "The total is \u2014 FY 2023.",
+    "The total is \u2013 FY 2023.",
+    "The total is / FY 2023.",
+    "The total is | FY 2023.",
+    "The total is \u201cFY 2023\u201d.",
+    "The total is ~FY 2023.",
+    "The total is + FY 2023.",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -251,6 +261,9 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "Orders by 2023 total 20.50.",
     "Orders until 2023 total 20.50.",
     "Revenue for 2023 total 20.50.",
+    "Revenue in 2023 total 20.50.",
+    "The sum in 2023 is 12.50.",
+    "Count for 2023 total 20.50.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (
@@ -292,6 +305,8 @@ _RANGE_PERIOD_SENTENCES = (
     "Orders for 2022 and 2023 total 20.50.",
     "Orders between '2022' and '2023' total 20.50.",
     "Orders in 2022-2023 total 20.50.",
+    "Orders in 2022 & 2023 total 20.50.",
+    "Orders in 2022/2023 total 20.50.",
 )
 
 _WORD_FORM_UNBACKED = (
