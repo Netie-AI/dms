@@ -999,7 +999,7 @@ _DATE_PERIOD_IDENTS = frozenset(
 _CREATED_UPDATED = frozenset({"created", "updated"})
 _DATE_FOLLOW_TOKENS = frozenset({"at", "on", "date", "time", "ts", "datetime"})
 _DATE_AFFIX_TOKENS = frozenset({"utc", "gmt", "tz", "at", "on", "ts", "iso", "local"})
-_IDENT_CLOSE = re.compile(r'["`\[\]]?([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*$')
+_IDENT_CLOSE = re.compile(r'["`\[\](]?([A-Za-z_][A-Za-z0-9_]*)["`\]\)]?\s*$')
 
 
 def _ident_tokens(name: str) -> list[str]:
@@ -1027,7 +1027,9 @@ def _is_date_period_ident(name: str) -> bool:
         (i for i, tok in enumerate(tokens) if tok in _DATE_PERIOD_IDENTS),
         default=-1,
     )
-    if last_head >= 0 and all(tok in _DATE_AFFIX_TOKENS for tok in tokens[last_head + 1 :]):
+    if last_head >= 0 and all(
+        tok in _DATE_AFFIX_TOKENS | _CREATED_UPDATED for tok in tokens[last_head + 1 :]
+    ):
         return True
     for i, tok in enumerate(tokens):
         if tok not in _CREATED_UPDATED:
@@ -1039,6 +1041,8 @@ def _is_date_period_ident(name: str) -> bool:
             t in _DATE_AFFIX_TOKENS | _DATE_FOLLOW_TOKENS for t in rest[1:]
         ):
             return True
+        if all(t in _DATE_AFFIX_TOKENS for t in rest):
+            return True
     return False
 
 
@@ -1049,7 +1053,7 @@ def _ident_before_compare(prefix: str) -> str | None:
     s = re.sub(
         rf"{_COMPARE_OPS}\s*(?:DATE\s+)?[\[`'\"]*\s*$",
         "",
-        prefix.rstrip().rstrip(" \t([`'\""),
+        prefix.rstrip().rstrip(" \t()[`'\""),
         flags=re.I,
     )
     match = _IDENT_CLOSE.search(s)

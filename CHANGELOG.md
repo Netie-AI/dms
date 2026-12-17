@@ -8,6 +8,14 @@ Append-only. Never edited, only added to. Newest first.
 - **What.** Prompt/tool pack VERSION 8 asks for exactly the named columns in order, aggregate only, no helper id/name unless asked. One post-SQL projection trim when the question names N items and SQL returns more, or SELECT *, or a single-total ask with extra columns; rows stay full. `question_requests_pii` abstains only on hard kinds (email, NRIC, phone, account, DOB, passport). `_TYPED_DATE_COL` treats `_ending` as a period date. E12 `_PER_GROUP_ASK` includes list, plural which, for every. Recover from executed rows on `mask_token_leak` when unmask is granted. One E4 recover hop from rows. Facility, warehouse, branch, and company names are not personal; a hospital-shaped warehouse label stays visible. A first hop with no SQL gets one `run_sql` nudge instead of giving up. Thin empty/no-SQL refusals do not ask the person to name tables. An aggregate over a join whose dimension keys are not unique is `fanout_refused`: one rewrite to pre-aggregate or DISTINCT the dimension, then abstain; a 2x doubled sum is never served green. Invented figures, unverified joins, and grants stay closed. Year-pad on a 2026 ask is not this change.
 - **Tests.** `tests/test_harness_precision_01.py`. Prompt pack version 8. No BIRD remeasure here.
 
+## 2026-12-17 - E2E-LAND-01 review: months-after-year, count-in, date_created_utc
+
+- "<year> months/years/quarters" is a period only with total/sum after the noun, or Qn/Hn after the year. Count/units/items "in <year>" stay unbacked even with another figure, unless "is <row-count>". "The 2023 total", "Orders for 2023.", markdown/newline "in 2023", glued FY2023 stay served. `date_created_utc` and `(order_date)` are year filters.
+
+## 2026-12-17 - E2E-LAND-01 review: colon-total years, is-in, glued FY2023
+
+- A date-cell year after a total/count/sum label ("The total: 2023 months", "Sum: 2023 months") stays unbacked even when the suffix is a period noun. Copula "is/was in" and "is for year" are measure slots, same as "is for". Glued `FY2023` is a period construct like `FY 2023`.
+
 ## 2026-12-17 - E2E-LAND-01 review: copula measure years, H1/in-2023 period, date affixes
 
 - A date-cell year in a copula measure slot ("is 2023 months", "is for 2023", "comes in 2023") stays unbacked even when another figure is in the same comma/and/newline span. Sentence-initial "<year> <noun>" is a period only when an aggregate (total/sum) follows the noun, so "2023 orders total 20.50." stays served and "2023 units were sold" does not. "in 2023" / Qn / Hn / FY are period without needing a second figure. Word-form years must spell the full year ("two thousand five"), not a bare small number ("twenty five" for 2005). Date heads may be followed by utc/at/on affixes (`order_date_utc`, `created_at_utc`); `day_count` / `createdBy` stay non-dates.
