@@ -700,6 +700,7 @@ def link_selection(
     """The hybrid selection over the granted map: selection, link tables, column notes."""
     from dms_executor import schema_link as sl
     from dms_executor.value_link import column_hits
+    from dms_executor.value_link import enabled as value_link_enabled
 
     raw = mapped.get("link_tables") or {}
     tables: dict[str, Any] = {}
@@ -730,11 +731,17 @@ def link_selection(
         {key: (info.get(key) or {}).get("fks") or [] for key in tables},
         mapped.get("plausible_links") or (),
     )
-    hits = column_hits(
-        question,
-        warehouse=mapped.get("path"),
-        grantable=grants,
-        dialect=str(mapped.get("dialect") or ""),
+    # The value profile reads every cleared column once per file: minutes on a
+    # wide schema. The linker uses it only when DMS_VALUE_LINK already pays it.
+    hits = (
+        column_hits(
+            question,
+            warehouse=mapped.get("path"),
+            grantable=grants,
+            dialect=str(mapped.get("dialect") or ""),
+        )
+        if value_link_enabled()
+        else set()
     )
     selection = sl.select(
         question,

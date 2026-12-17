@@ -14,6 +14,8 @@ an intent rule. It scores, ranks and cuts. It never writes SQL or an answer:
   The repo ships no local embedding model and this module calls no network.
 - Value hits: columns whose cleared distinct values match a span of the
   question (the ``value_link`` profile and the ``value_match`` n-gram index).
+  The plain path passes them only when ``DMS_VALUE_LINK=1`` already builds
+  that profile; its first build reads every cleared column.
 - A foreign-key and join-graph walk. Every picked table is joined to the
   picked set by its shortest path (at most ``PATH_HOPS`` hops), so a picked
   column brings the join path to its table. Primary keys and the join keys on
