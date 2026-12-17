@@ -587,8 +587,8 @@ PHARMA_SELL_DEMO_QUESTIONS: tuple[PharmaDemoQuestion, ...] = (
         qid="pharma_sell_q05_reconcile_sellout_vs_stock",
         actor="nur_aisyah_hq",
         question=(
-            "For every product, at the branches that sent this week's stock count, "
-            "do the last four weeks of till sales match the stock we counted on the shelves?"
+            "For every product, looking only at branches that have already reported, "
+            "do the last four weeks of till sales match the stock on the shelves?"
         ),
         description="Cross-source reconcile between live ERP POS sell-out and uploaded branch stock.",
         gold_id="q05_reconcile_sellout_vs_stock",
@@ -624,6 +624,7 @@ PHARMA_SELL_DEMO_QUESTIONS: tuple[PharmaDemoQuestion, ...] = (
         description="Verifies in-place ERP pushdown with >200 rows returned uncapped.",
         gold_id="q08_all_sellout_uncapped",
         min_rows=256,
+        score_columns=("branch_id", "sku_code", "week_ending", "units_sold"),
     ),
 )
 
@@ -763,7 +764,10 @@ def compute_pharma_ground_truth(work_dir: Path) -> dict[str, Any]:
             LEFT JOIN (
                 SELECT sku_code, SUM(units_sold) AS total_units_sold
                 FROM pharma_erp.sell_out_weekly
-                WHERE branch_id IN ('BR-PJ01','BR-KL02','BR-PG03','BR-JB04','BR-SB05','BR-SW06')
+                WHERE branch_id IN (
+                    SELECT branch_id FROM pharma_erp.branches
+                    WHERE reporting_status = 'reported'
+                )
                 GROUP BY sku_code
             ) so ON k.sku_code = so.sku_code
             LEFT JOIN (

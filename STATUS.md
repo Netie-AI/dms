@@ -1,6 +1,6 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-17, sell-demo NAS @59f1421 pharmacy 6/8 + distributor 2/8: asked-column scorer, q02 warehouse grain, month files
-**Tip:** Business-demo scorer compares keys plus asked figures (exact). Pharmacy q05 is 6 reported branches. Distributor invoices include customer_name; q02 is warehouse holding cost; stock files are warehouse_stock_<month>_2026.xlsx. PII/year-pad left to other PRs. Merged origin/main so pull_request CI can start. Land/harness-precision not on GitHub yet. Not PASS.
+**Last updated:** 2026-12-17, sell-demo NAS @28faddb pharmacy 5/8 + distributor 6/8: q05 reporting-status wording, q08 drop sale_id, q03 2x fan-out fixture
+**Tip:** Pharmacy q05 scopes to branches that have already reported (not the requests table). q08 scores branch_id/sku/week/units, not unasked sale_id. q03 5570/4540 is 2x gold 2785/2270; fixture test fails that; join-cardinality gate is harness-precision. Not PASS.
 **Last updated:** 2026-12-13, HTTP API e2e proof runner on a Cloud Agent VM
 **Tip:** `scripts/e2e_api_proof.sh` proves `/v1/chat/ask` with `DMS_LLM_DIRECT=1` and learned answers off. Live: Acme 11/11, Straits 10/10 (Farah 3/3), Pharma 8/8, BIRD 20 cold 10/4/6, 0 placeholders. Not PASS.
 **Last updated:** 2026-12-13, bulk row-log spans + streaming upload ingest on main after #1011/#1012 merge queue

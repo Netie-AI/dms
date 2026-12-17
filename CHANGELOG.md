@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - Sell-demo NAS @28faddb: q05 reporting status, q08 asked columns, q03 fan-out fixture
+
+- **Why.** Live NAS @28faddb (Claude Code shim, learned memory off, 17 Dec 19:20 SGT): distributor 6/8; pharmacy_demo 5/8. q03 served George Town RM 5570 / PJ SS2 RM 4540 = 2x gold (2785 / 2270) after a 2-row join fan-out. q05 returned 4 overdue stock-count requests (`row_count_short 4<8`) because "sent this week's stock count" pointed at the requests table. q08 `value_mismatch` on 256/256 rows because gold required unasked `sale_id`.
+- **What.** Pharmacy sell q05 names branch reporting status ("already reported"), not sent/stock-count/request. Gold till-sales filter uses `reporting_status = 'reported'`. q08 `score_columns` are `branch_id`, `sku_code`, `week_ending`, `units_sold`. Fixture test: HQ stock's two query persons joined before SUM doubles GT/PJ to the NAS figures and the asked-column scorer rejects them. Did not ship the join-cardinality gate (harness-precision). Wrong figures still fail.
+- **Tests.** `test_q03_query_person_fanout_doubles_holding_cost`; `test_q05_four_request_rows_fail_product_reconcile`; `test_q08_asked_columns_drop_unasked_sale_id`; wording pins drop "sent" / "stock count".
+
 ## 2026-12-17 - Sell-demo asked-column scorer, pharmacy q05 scope, distributor fixture grain
 
 - **Why.** Live NAS @59f1421 (Claude Code shim, learned memory off): pharmacy_demo 6/8; distributor 2/8, 4 wrong, 2 abstained, 0 placeholders. Pharmacy q03 figures matched gold; the scorer failed on unasked `branch_id`/`state`. Pharmacy q05 sold 808/848 vs gold 564/664 (all eight branches vs six that sent a stock count). Distributor: q01 AR needed a finance-only customer name (cross-source join 0 rows); q02 listed lots not warehouse holding cost; q04 extra gold `principal_id`; q06 `wh_stock_YYYY_MM` month filter; q03 warehouse PII and q07 year pad left to other PRs.

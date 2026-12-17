@@ -63,7 +63,10 @@ def test_pharma_sell_questions_are_business_language_same_gold() -> None:
     assert "worth" not in q03
     q05 = PHARMA_SELL_DEMO_QUESTIONS[4].question.lower()
     assert q05.startswith("for every product")
-    assert "branches that sent" in q05
+    assert "already reported" in q05
+    assert "sent" not in q05
+    assert "stock count" not in q05
+    assert "request" not in q05
 
 
 def test_pharma_ground_truth_row_counts(tmp_path: Path) -> None:
