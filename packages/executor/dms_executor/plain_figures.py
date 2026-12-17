@@ -466,17 +466,16 @@ def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return out
 
 
-#: Allowlist only. A date-cell year backs a token in these constructs, nothing else.
-_PERIOD_PREP = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:in|during|since|as\s+of|as\s+at)[\s\-]*$",
+#: Date-cell year: peel period marks, reject measure frames, else period, else unbacked.
+_PEEL_MARK = re.compile(
+    r"(?:fy|fiscal|q[1-4]|h[12]|year|during|since|from|for|in|as\s+of|as\s+at)[\s\-]*$",
     re.I,
 )
-_PERIOD_CODE_BEFORE = re.compile(
+_PEEL_OF = re.compile(r"of[\s\-]*$", re.I)
+_CODE_BEFORE_OF = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:fy|fiscal|q[1-4]|h[12])[\s\-]*$",
     re.I,
 )
-_FOR_BEFORE = re.compile(r"(?:^|[^A-Za-z0-9])for[\s\-]*$", re.I)
-_YEAR_WORD_BEFORE = re.compile(r"(?:^|[^A-Za-z0-9])year[\s\-]*$", re.I)
 _PERIOD_CODE_AFTER = re.compile(
     r"^[\s\-]+(?:h[12]|q[1-4])(?![A-Za-z0-9])",
     re.I,
@@ -486,52 +485,55 @@ _PERIOD_NOUN_THEN_AGGREGATE = re.compile(
     re.I,
 )
 _YEAR_THEN_AGGREGATE = re.compile(
-    r"^[\s\-]+(?:totals?|sum|sums)(?![A-Za-z0-9])",
+    r"^(?:'s)?[\s\-]*(?:totals?|sum|sums)(?![A-Za-z0-9])",
     re.I,
 )
 _AGGREGATE_AFTER_NOUN = re.compile(
     r"^[\s\-]+[A-Za-z]{2,}[\s\-]+(?:totals?|sum|sums)(?![A-Za-z0-9])",
     re.I,
 )
-_COPULA_AFTER = re.compile(
-    r"^[\s\-]+(?:is|was|were|been|be|are|equals?)\s+",
+_VALUE_AFTER = re.compile(
+    r"^[\s\-]*(?:[:\-]|is|was|were|been|be|are|equals?)\s+",
     re.I,
 )
 _MD_WRAP = re.compile(r"[*_`]+")
-_COMES_IN = re.compile(r"(?:^|[^A-Za-z0-9])(?:comes?|came)\s+in[\s\-]*$", re.I)
-_COPULA_END = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+$",
+_MEASURE_COPULA = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)"
+    r"(?:\s+(?:equal\s+to|about|to))?\s*$",
     re.I,
 )
-_COPULA_THEN_FOR = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+for(?:\s+year)?[\s\-]*$",
+_MEASURE_CMP = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:just\s+over|up\s+to|(?<![A-Za-z])over|sold)\s*$",
     re.I,
 )
-_COPULA_THEN_YEAR = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+year[\s\-]*$",
+_MEASURE_COME = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:comes?|came)(?:\s+(?:to|in))?\s*$",
     re.I,
 )
-_COPULA_THEN_IN = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+in[\s\-]*$",
+_MEASURE_VERB = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:dropped|went|reached|shipped|sold)\s*$",
     re.I,
 )
-_COUNT_IN = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:counts?|units?|items?|rows?|records?)\s+in[\s\-]*$",
+_MEASURE_COLON = re.compile(r"[:\-]\s*$")
+_OUT_OF = re.compile(r"(?:^|[^A-Za-z0-9])out\s+of[\s\-]*$", re.I)
+_MEASURE_NOUN_OF = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:(?:the|a|an)\s+)?(?:totals?|counts?|sums?)\s+of[\s\-]*$",
     re.I,
 )
-_TOTAL_IN = re.compile(
-    r"(?:^|[^A-Za-z0-9])totals?\s+in[\s\-]*$",
+_COUNT_HEAD = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:counts?|units?|items?|rows?|records?)\s*$",
     re.I,
 )
-_MEASURE_LABEL_BEFORE = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:(?:the|a|an)\s+)?(?:totals?|counts?|sums?)\s*[:\-]?\s*$",
+_TOTAL_HEAD = re.compile(r"(?:^|[^A-Za-z0-9])totals?\s*$", re.I)
+_BILL_HEAD = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:(?:the|a|an)\s+)?bills?\s*$",
     re.I,
 )
 _GLUED_PERIOD_YEAR = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:fy|fiscal|q[1-4]|h[12])(\d{4})(?![A-Za-z0-9])",
     re.I,
 )
-_SENTENCE_BREAK = re.compile(r"(?<=[.!?;])\s+")
+_SENTENCE_BREAK = re.compile(r"(?:(?<=[.!?;])\s+)|\n+")
 _ARTICLE_PREFIX = re.compile(r"^(?:the|a|an)$", re.I)
 _XML_TAG = re.compile(r"</?[^>]+>")
 _ONES = (
@@ -631,42 +633,90 @@ def _word_form_year_in_text(text: str, year: Decimal) -> bool:
     return any(f" {form.replace('-', ' ')} " in blob for form in _year_word_forms(year))
 
 
+def _word_form_year_spans(text: str, year: Decimal) -> list[tuple[int, int]]:
+    """Spans of spelled-out calendar years. Longest match wins; no overlap."""
+    occupied = [False] * (len(text or "") + 1)
+    spans: list[tuple[int, int]] = []
+    for form in sorted(_year_word_forms(year), key=len, reverse=True):
+        parts = [re.escape(p) for p in re.split(r"[\s\-]+", form) if p]
+        if not parts:
+            continue
+        gap = r"[\s\-]+"
+        regex = re.compile(rf"(?<![A-Za-z]){gap.join(parts)}(?![A-Za-z])", re.I)
+        for match in regex.finditer(text or ""):
+            if any(occupied[i] for i in range(match.start(), match.end())):
+                continue
+            for i in range(match.start(), match.end()):
+                occupied[i] = True
+            spans.append((match.start(), match.end()))
+    return spans
+
+
+def _plain_affix(prefix: str, suffix: str) -> tuple[str, str]:
+    p = _MD_WRAP.sub("", prefix)
+    s = _MD_WRAP.sub("", suffix)
+    p = re.sub(r"[\s]*[(\[][\s]*$", " ", p)
+    s = re.sub(r"^[\s]*[)\]][\s]*", " ", s)
+    return p, s
+
+
+def _peel_period_marks(prefix: str) -> tuple[str, bool]:
+    """Strip trailing FY/Qn/in/for/... so a copula before them stays visible."""
+    s = prefix
+    peeled = False
+    while True:
+        s = s.rstrip(" \t-")
+        match = _PEEL_MARK.search(s)
+        if match and (match.start() == 0 or not s[match.start() - 1].isalnum()):
+            s = s[: match.start()]
+            peeled = True
+            continue
+        match = _PEEL_OF.search(s)
+        if match and _CODE_BEFORE_OF.search(s[: match.start()]):
+            s = s[: match.start()]
+            peeled = True
+            continue
+        return s, peeled
+
+
+def _is_measure_frame(head: str, prefix: str) -> bool:
+    """True when the sentence frames the year as a total/count/measure value."""
+    if (
+        _MEASURE_COPULA.search(head)
+        or _MEASURE_CMP.search(head)
+        or _MEASURE_COME.search(head)
+        or _MEASURE_VERB.search(head)
+        or _MEASURE_COLON.search(head)
+        or _OUT_OF.search(prefix)
+        or _MEASURE_NOUN_OF.search(prefix)
+    ):
+        return True
+    return False
+
+
 def _is_period_year_label(
     text: str, start: int, end: int, *, has_other_backed: bool = False
 ) -> bool:
-    """True when the year token is an allowlisted period construct in this sentence."""
+    """True when the year is a period reference and not a measure value. Default False."""
     left, right = _sentence_bounds(text, start, end)
-    prefix = _MD_WRAP.sub("", text[left:start])
-    suffix = _MD_WRAP.sub("", text[end:right])
-    if (
-        _COMES_IN.search(prefix)
-        or _COPULA_THEN_FOR.search(prefix)
-        or _COPULA_THEN_YEAR.search(prefix)
-        or _COPULA_THEN_IN.search(prefix)
+    prefix, suffix = _plain_affix(text[left:start], text[end:right])
+    head, had_period = _peel_period_marks(prefix)
+    if _is_measure_frame(head, prefix):
+        return False
+    if _COUNT_HEAD.search(head) and not _VALUE_AFTER.match(suffix):
+        return False
+    if _BILL_HEAD.search(head):
+        return False
+    if _TOTAL_HEAD.search(head) and not (
+        _VALUE_AFTER.match(suffix) or has_other_backed
     ):
         return False
-    if _COPULA_END.search(prefix):
-        return False
-    if _PERIOD_CODE_BEFORE.search(prefix):
+    if had_period:
         return True
-    if _PERIOD_CODE_AFTER.match(suffix):
+    if _PERIOD_CODE_AFTER.match(suffix) or _PERIOD_NOUN_THEN_AGGREGATE.match(suffix):
         return True
-    if _PERIOD_NOUN_THEN_AGGREGATE.match(suffix):
-        if _MEASURE_LABEL_BEFORE.search(prefix):
-            return False
-        return True
-    if _PERIOD_PREP.search(prefix):
-        if _COUNT_IN.search(prefix):
-            return bool(_COPULA_AFTER.match(suffix))
-        if _TOTAL_IN.search(prefix) and not has_other_backed:
-            return False
-        return True
-    if _FOR_BEFORE.search(prefix):
-        return True
-    if _YEAR_WORD_BEFORE.search(prefix):
-        return True
-    head = _XML_TAG.sub(" ", prefix).strip()
-    if not head or _ARTICLE_PREFIX.fullmatch(head):
+    stripped_head = _XML_TAG.sub(" ", head).strip()
+    if not stripped_head or _ARTICLE_PREFIX.fullmatch(stripped_head):
         if _YEAR_THEN_AGGREGATE.match(suffix) or _AGGREGATE_AFTER_NOUN.match(suffix):
             return True
     return False
@@ -686,37 +736,55 @@ def _other_row_backed_literal(
     return False
 
 
+def _year_occurrence_is_measure(
+    text: str, start: int, end: int, year: Decimal, figures: Sequence[Decimal]
+) -> bool:
+    left, right = _sentence_bounds(text, start, end)
+    has_other = _other_row_backed_literal(text[left:right], year, figures)
+    return not _is_period_year_label(
+        text, start, end, has_other_backed=has_other
+    )
+
+
 def _date_year_in_measure_position(
     text: str, year: Decimal, *, figures: Sequence[Decimal] = ()
 ) -> bool:
     """True when ``year`` is a measure (digit or word-form), not only a period label.
 
-    No digit occurrence means a word-form year: that is a measure position.
-    A word-form year stays a measure even if a digit year elsewhere is a period.
+    A word-form year is a measure unless that span is a period reference.
+    Default: no occurrence is a measure (unbacked).
     """
     from dms_core.pii import NUMBER_LITERAL
 
-    if _word_form_year_in_text(text, year):
+    word_spans = _word_form_year_spans(text, year)
+    if _word_form_year_in_text(text, year) and not word_spans:
         return True
     seen = False
+    for start, end in word_spans:
+        seen = True
+        if _year_occurrence_is_measure(text, start, end, year, figures):
+            return True
     for match in NUMBER_LITERAL.finditer(text or ""):
         if _number(match.group(0)) != year:
             continue
         seen = True
-        left, right = _sentence_bounds(text, match.start(), match.end())
-        has_other = _other_row_backed_literal(text[left:right], year, figures)
-        if not _is_period_year_label(
-            text, match.start(), match.end(), has_other_backed=has_other
+        if _year_occurrence_is_measure(
+            text, match.start(), match.end(), year, figures
         ):
             return True
     try:
         y = int(year)
     except (ValueError, OverflowError):
         y = None
-    if y is not None and any(
-        int(match.group(1)) == y for match in _GLUED_PERIOD_YEAR.finditer(text or "")
-    ):
-        seen = True
+    if y is not None:
+        for match in _GLUED_PERIOD_YEAR.finditer(text or ""):
+            if int(match.group(1)) != y:
+                continue
+            seen = True
+            if _year_occurrence_is_measure(
+                text, match.start(1), match.end(1), year, figures
+            ):
+                return True
     return not seen
 
 
@@ -911,6 +979,7 @@ def first_unbacked_literal(
     stripped = _strip_cell_strings(text or "", string_source)
     scanned = _space_currency(stripped, string_source)
     pending: list[tuple[str, Decimal, int, int]] = []
+    seen_spans: set[int] = set()
     for match in NUMBER_LITERAL.finditer(scanned):
         raw = match.group(0)
         parsed = _number(raw)
@@ -924,6 +993,14 @@ def first_unbacked_literal(
         ):
             continue
         pending.append((raw, parsed, match.start(), match.end()))
+        seen_spans.add(match.start())
+    for match in _GLUED_PERIOD_YEAR.finditer(scanned):
+        parsed = Decimal(match.group(1))
+        start, end = match.start(1), match.end(1)
+        if parsed not in date_years or start in seen_spans:
+            continue
+        pending.append((match.group(1), parsed, start, end))
+        seen_spans.add(start)
     for raw, parsed, start, end in pending:
         left, right = _sentence_bounds(scanned, start, end)
         has_other = any(

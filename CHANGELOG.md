@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: structural period vs measure year
+
+- A date-cell year backs a token only as a period reference that is not a measure frame (copula, colon, just over, up to, over, sold). Newlines are sentence breaks again. Default unbacked. `from`/`Q1 of`/`2023's total`/paren `in (2023)`/word-form `in two thousand twenty-three` stay served. `( order_date )` is a year filter.
+
 ## 2026-12-17 - E2E-LAND-01 review: months-after-year, count-in, date_created_utc
 
 - "<year> months/years/quarters" is a period only with total/sum after the noun, or Qn/Hn after the year. Count/units/items "in <year>" stay unbacked even with another figure, unless "is <row-count>". "The 2023 total", "Orders for 2023.", markdown/newline "in 2023", glued FY2023 stay served. `date_created_utc` and `(order_date)` are year filters.

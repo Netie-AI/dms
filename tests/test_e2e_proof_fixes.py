@@ -168,6 +168,18 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "Units in 2023, largest 12.50",
     "Items in 2023, largest 12.50",
     "The count in 2023 and the largest line is 12.50",
+    "Just over 2023 H1.",
+    "The total: 2023 H1, largest 12.50",
+    "Sold 2023 Q1, largest 12.50",
+    "Up to 2023 Q4.",
+    "The total is H1 2023.",
+    "The total is Q1 2023. The largest line is 12.50.",
+    "The total is FY 2023.",
+    "The total is FY2023.",
+    "The total is Q12023.",
+    "Sold for 2023.",
+    "The bill for 2023, largest 12.50",
+    "The total in 2023\nThe largest line is 12.50.",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -196,6 +208,12 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "Orders in\n2023 total 20.50.",
     "The count in 2023 is 2.",
     "2023 years total 20.50.",
+    "Orders from 2023 total 20.50.",
+    "Orders in (2023) total 20.50.",
+    "Q1 of 2023 totals 20.50.",
+    "2023's total is 20.50.",
+    "The count in 2023: 2.",
+    "Orders in two thousand twenty-three total 20.50.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (
@@ -301,7 +319,7 @@ def _stated_quantities(text: str, year: float = 2023.0) -> list[float]:
         values.append(8.00)
     if "20.50" in text:
         values.append(20.50)
-    if "There are 2" in text or "is 2." in text:
+    if "There are 2" in text or "is 2." in text or ": 2." in text:
         values.append(2.0)
     return values
 
@@ -424,10 +442,16 @@ def test_utc_at_on_date_idents_are_year_filters(ident: str) -> None:
     assert _all_time_year_pad("sales in 2023", sql) is None, ident
 
 
-def test_parenthesized_order_date_is_a_year_filter() -> None:
-    sql = "SELECT * FROM items WHERE (order_date) = 20230115"
-    assert _year_in_sql(sql, "2023")
-    assert _all_time_year_pad("sales in 2023", sql) is None
+@pytest.mark.parametrize(
+    "sql",
+    (
+        "SELECT * FROM items WHERE (order_date) = 20230115",
+        "SELECT * FROM items WHERE ( order_date ) = 20230115",
+    ),
+)
+def test_parenthesized_order_date_is_a_year_filter(sql: str) -> None:
+    assert _year_in_sql(sql, "2023"), sql
+    assert _all_time_year_pad("sales in 2023", sql) is None, sql
 
 
 @pytest.mark.parametrize("ident", _NON_DATE_IDENTS)

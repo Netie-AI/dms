@@ -1,6 +1,6 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-17, E2E-LAND-01 months-after-year / count-in / date_created_utc
-**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period phrasing (in/Qn/Hn/FY including glued FY2023; year+months/years only with total/sum). Copula, is-in, count/units/items in <year>, and "Just over 2023 months" stay unbacked. "The 2023 total", "Orders for 2023.", markdown/newline in 2023, `date_created_utc`, `(order_date)` served. Unverified inferred links stay abstain/ask-back. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 structural period vs measure year
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only as period references that are not measure frames (copula/colon/just over/up to/over/sold). Newlines are sentence breaks. Default unbacked. Unverified inferred links stay abstain/ask-back. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 colon-total years / is-in / glued FY2023
 **Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period phrasing (in/Qn/Hn/FY including glued FY2023; year+noun+total/sum). Copula measure slots, "is/was in", "is for year", "comes in", and total/count/sum labels before "<year> months/years" stay unbacked. Word-form years must spell the full year. Date idents allow utc/at/on affixes; `day_count`/`createdBy` are not. Unverified inferred links stay abstain/ask-back. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 copula measure years / H1 period / date affixes
