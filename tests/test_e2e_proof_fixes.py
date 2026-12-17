@@ -146,6 +146,18 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "Sold e.g. 2023 units, largest 12.50.",
     "No. 2023 units were sold, largest 12.50.",
     "Sold! 2023 units, largest 12.50.",
+    "The total: 2023 months, largest 12.50",
+    "Total 2023 months, largest 12.50",
+    "The total: 2023 months",
+    "Total 2023 years",
+    "The count: 2023 months, largest 12.50",
+    "Sum: 2023 months, largest 12.50",
+    "The total is in 2023, largest 12.50",
+    "The total was in 2023, largest 12.50",
+    "Revenue is in 2023, largest 12.50",
+    "The total is in 2023.",
+    "The total is for year 2023, largest 12.50",
+    "The total is for year 2023.",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -165,6 +177,9 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "Q1 2023 totals 20.50.",
     "H1 2023 totals 20.50.",
     "Orders in H1 2023 total 20.50.",
+    "FY2023 totals 20.50.",
+    "FY2023 revenue was 20.50.",
+    "In FY2023 orders total 20.50.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (

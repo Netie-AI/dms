@@ -491,15 +491,27 @@ _COPULA_END = re.compile(
     re.I,
 )
 _COPULA_THEN_FOR = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+for[\s\-]*$",
+    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+for(?:\s+year)?[\s\-]*$",
     re.I,
 )
 _COPULA_THEN_YEAR = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+year[\s\-]*$",
     re.I,
 )
+_COPULA_THEN_IN = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+in[\s\-]*$",
+    re.I,
+)
 _MEASURE_IN = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:counts?|totals?|units?|items?|rows?|records?)\s+in[\s\-]*$",
+    re.I,
+)
+_MEASURE_LABEL_BEFORE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:(?:the|a|an)\s+)?(?:totals?|counts?|sums?)\s*[:\-]?\s*$",
+    re.I,
+)
+_GLUED_PERIOD_YEAR = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:fy|fiscal|q[1-4]|h[12])(\d{4})(?![A-Za-z0-9])",
     re.I,
 )
 _SENTENCE_BREAK = re.compile(r"(?:(?<=[.!?;])\s+)|\n+")
@@ -609,8 +621,11 @@ def _is_period_year_label(
     left, right = _sentence_bounds(text, start, end)
     prefix = text[left:start]
     suffix = text[end:right]
-    if _COMES_IN.search(prefix) or _COPULA_THEN_FOR.search(prefix) or _COPULA_THEN_YEAR.search(
-        prefix
+    if (
+        _COMES_IN.search(prefix)
+        or _COPULA_THEN_FOR.search(prefix)
+        or _COPULA_THEN_YEAR.search(prefix)
+        or _COPULA_THEN_IN.search(prefix)
     ):
         return False
     if _COPULA_END.search(prefix):
@@ -618,6 +633,8 @@ def _is_period_year_label(
     if _PERIOD_CODE_BEFORE.search(prefix):
         return True
     if _PERIOD_YEAR_AFTER.match(suffix):
+        if _MEASURE_LABEL_BEFORE.search(prefix):
+            return False
         return True
     if _PERIOD_PREP.search(prefix):
         if _MEASURE_IN.search(prefix) and not has_other_backed:
@@ -672,6 +689,14 @@ def _date_year_in_measure_position(
             text, match.start(), match.end(), has_other_backed=has_other
         ):
             return True
+    try:
+        y = int(year)
+    except (ValueError, OverflowError):
+        y = None
+    if y is not None and any(
+        int(match.group(1)) == y for match in _GLUED_PERIOD_YEAR.finditer(text or "")
+    ):
+        seen = True
     return not seen
 
 
