@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: metric subjects default to measure
+
+- ``is PRED in YEAR`` is a measure unless the subject head is an entity/activity (store, market, company, business, sales, orders, customers) or total/sum/revenue. ``The value is reported in 2023`` and ``average of totals is`` stay measures. ``X is YEAR`` cannot tell value from store, so the closed list is the entity side.
+
 ## 2026-12-17 - E2E-LAND-01 review: quantity head noun vs entity period
 
 - The noun next to the copula is the subject head, so ``this number`` / ``total number`` / ``Numbers are`` are measures and ``the store is busy in YEAR`` is a period. A comma-set-off predicate on a quantity NP (``The count, reported in 2023``) is a measure. Quantity vs entity is a closed head-noun list.

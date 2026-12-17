@@ -562,25 +562,22 @@ _TOTAL_SUBJECT = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:totals?|sums?|revenues?)\b",
     re.I,
 )
-#: Head noun of a quantity NP. Store/market/company are not on this list.
-_QUANTITY_NOUN = (
-    r"(?:counts?|numbers?|amounts?|quantity|quantities|figures?|volumes?|"
-    r"tally|tallies|units?|items?|rows?|records?)"
-)
-#: Noun nearest the copula is the head: "this number is", "total number is".
-_QUANTITY_COPULA = re.compile(
-    rf"(?:^|[^A-Za-z0-9]){_QUANTITY_NOUN}\s+(?:is|are|was|were)\b",
+#: Locative ``is PRED in YEAR`` stays a period only for these heads plus total/sum/revenue.
+#: Metric heads (value, average, score, ...) are the open class. ``X is YEAR`` is a
+#: measure for both store and value, so that probe cannot separate them.
+_ENTITY_NOUN = re.compile(
+    r"^(?:stores?|markets?|compan(?:y|ies)|business(?:es)?|"
+    r"sales|orders?|customers?)$",
     re.I,
 )
-#: "Number of orders is reported in 2023".
-_QUANTITY_OF_COPULA = re.compile(
-    rf"(?:^|[^A-Za-z0-9]){_QUANTITY_NOUN}\s+of\s+[A-Za-z]+\s+"
-    r"(?:is|are|was|were)\b",
+_TOTAL_NOUN = re.compile(r"^(?:totals?|sums?|revenues?)$", re.I)
+_COPULA_TAIL = re.compile(
+    r"(?:^|[^A-Za-z0-9])([A-Za-z]+)\s+of\s+[A-Za-z]+\s+(?:is|are|was|were)\b"
+    r"|(?:^|[^A-Za-z0-9])([A-Za-z]+)\s+(?:is|are|was|were)\b",
     re.I,
 )
-#: "The count, reported in 2023, is high."
-_QUANTITY_COMMA_PRED = re.compile(
-    rf"(?:^|[^A-Za-z0-9]){_QUANTITY_NOUN}\s*,\s*[A-Za-z]+\s*$",
+_COMMA_PRED = re.compile(
+    r"(?:^|[^A-Za-z0-9])([A-Za-z]+)\s*,\s*[A-Za-z]+\s*$",
     re.I,
 )
 _QUANTITY_VERB = re.compile(
@@ -693,19 +690,35 @@ def _suffix_is_bare(suffix: str) -> bool:
     return not re.sub(r"[\s.!?]+", "", suffix or "")
 
 
-def _is_quantity_subject(text: str) -> bool:
-    """True when the copula head noun names a quantity, not an entity or total.
+def _is_entity_or_total(noun: str) -> bool:
+    return bool(_ENTITY_NOUN.match(noun) or _TOTAL_NOUN.match(noun))
 
-    Head noun is the token next to the copula, so ``total number is`` is a
-    number and ``grand total is`` / ``total revenue is`` stay totals. Entity
-    subjects (``the store is busy in YEAR``) are not quantity heads. Quantity
-    vs entity is a closed list: number cannot be told from store by form.
+
+def _subject_head(text: str) -> str | None:
+    """Head noun of a copula subject. ``X of Y is`` heads at X; else the noun by the copula."""
+    match = _COPULA_TAIL.search(text)
+    if not match:
+        return None
+    return match.group(1) or match.group(2)
+
+
+def _is_quantity_subject(text: str) -> bool:
+    """True when the copula head is a metric, not an entity or total.
+
+    ``average of totals is`` heads at average. ``total number is`` heads at
+    number. ``the store is busy in YEAR`` and ``the total is reported in YEAR``
+    stay locative periods.
     """
-    return bool(
-        _QUANTITY_OF_COPULA.search(text)
-        or _QUANTITY_COPULA.search(text)
-        or _QUANTITY_COMMA_PRED.search(text)
-    )
+    head = _subject_head(text)
+    if not head:
+        return False
+    return not _is_entity_or_total(head)
+
+
+def _is_metric_comma_pred(head: str) -> bool:
+    """True for ``The value, reported in YEAR``: metric NP plus a set-off predicate."""
+    match = _COMMA_PRED.search(head)
+    return bool(match and not _is_entity_or_total(match.group(1)))
 
 
 def _expose_amount_link(
@@ -901,7 +914,7 @@ def _is_measure_frame(
                 head, keep_predicate=locative, keep_number=time_prep or locative
             )
         )
-        or _QUANTITY_COMMA_PRED.search(head)
+        or _is_metric_comma_pred(head)
         or _OUT_OF.search(prefix)
         or _MEASURE_NOUN_OF.search(prefix)
     ):

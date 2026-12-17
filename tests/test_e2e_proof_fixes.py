@@ -292,6 +292,20 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "Figures are reported in 2023.",
     "Tallies are reported in 2023.",
     "The count, reported in 2023, is high.",
+    "The value is reported in 2023.",
+    "The balance is reported in 2023.",
+    "The average is reported in 2023.",
+    "The score is reported in 2023.",
+    "The rate is reported in 2023.",
+    "The percentage is reported in 2023.",
+    "The level is reported in 2023.",
+    "The size is reported in 2023.",
+    "The price is reported in 2023.",
+    "The cost is reported in 2023.",
+    "Values are reported in 2023.",
+    "The value, reported in 2023, is high.",
+    "The average of totals is reported in 2023.",
+    "The value is high in 2023.",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
