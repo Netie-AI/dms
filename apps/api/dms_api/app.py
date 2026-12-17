@@ -49,7 +49,9 @@ from dms_api.routes import (
     ping,
     pipelines,
     profile,
+    query_jobs,
     ready,
+    results,
     runs,
     semantic_import,
     skills,
@@ -71,7 +73,7 @@ from dms_api.settings import get_settings
 from dms_api.store.binding import StoreBinding
 from dms_api.store.memory import DemoSpaceStore
 from dms_api.tenant_http import install as install_tenant_errors
-from dms_api.wiring import build_ask_service
+from dms_api.wiring import build_ask_service, health_plain_prompts
 
 logger = logging.getLogger(__name__)
 
@@ -153,6 +155,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     from dms_core.ov_chat import warn_direct_startup
 
     warn_direct_startup(logger)
+    # PLAIN-CHECK-SILENT-01 (#996): a missing plain-path prompt file is named
+    # at startup, not first found by a refused answer. /health reads the same
+    # check and reports status "degraded" while it fails.
+    prompts = health_plain_prompts()
+    if not prompts.get("ok"):
+        logger.error(
+            "plain-path prompt files missing or empty: %s (error=%s); "
+            "/health reports degraded and the figure check cannot run",
+            ",".join(prompts.get("missing") or []) or "-",
+            prompts.get("error") or "-",
+        )
     migrate_error: str | None = None
     if settings.database_url:
         try:
@@ -284,6 +297,7 @@ def create_app() -> FastAPI:
     app.include_router(spaces.router)
     app.include_router(space_ops.router)
     app.include_router(chat.router)
+    app.include_router(results.router)
     app.include_router(connect.router)
     app.include_router(studio.router)
     app.include_router(studio_chat.router)
@@ -340,6 +354,8 @@ def create_app() -> FastAPI:
         app.include_router(web_insight.router)
     if ml_studio.enabled():
         app.include_router(ml_studio.router)
+    if query_jobs.enabled():
+        app.include_router(query_jobs.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
     # the package imports, so the UI can see enabled:false without Cortex.
     _mount_create_docs(app)

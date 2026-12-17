@@ -74,6 +74,8 @@ DATA_REVEALING_CALLEES = frozenset(
         "gold_sign_metric",
         "list_verified_queries",
         "register_verified_query",
+        "result_page",
+        "result_download",
     }
 )
 

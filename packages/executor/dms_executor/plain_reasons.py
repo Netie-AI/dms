@@ -176,6 +176,9 @@ _group(
         "mask_token_leak": (
             "The answer held a placeholder for hidden personal data, so I did not give it."
         ),
+        "placeholder_answer": (
+            "The answer came back as a blank template with no real words, so I did not give it."
+        ),
         "filter_dropped": f"A filter in your question was left out of the query, {_NO_FIGURE}",
         "filter_parse_failed": f"I could not read a filter in your question, {_NO_FIGURE}",
         "unhonored_qualifier": f"Part of your question was left out of the query, {_NO_FIGURE}",
@@ -235,6 +238,7 @@ _group(
         ),
         "clarify_ambiguous": _TWO_WAYS,
         "vague_question": _TWO_WAYS,
+        "unsure": f"This result was not checked against a second query, {_NO_FIGURE}",
         "measure_tie": f"Two measures fit your question equally well, {_NO_FIGURE}",
         "measure_unranked": f"No single measure stood out for your question, {_NO_FIGURE}",
         "value_split": (
@@ -344,7 +348,7 @@ _group(
             f"This question needs a table that has not been granted to this Space, {_NO_FIGURE}"
         ),
         "source_permission_denied": (
-            f"This Space is not allowed to read that source, {_NO_FIGURE}"
+            f"Your account cannot query that connected source in this Space, {_NO_FIGURE}"
         ),
     },
 )
@@ -359,6 +363,10 @@ _group(
         ),
         "table_not_found": (
             f"That table is not in the sources this Space can read, {_NO_FIGURE}"
+        ),
+        "no_parseable_value": (
+            "The column this figure reads holds no value that reads as a number or date for "
+            f"the records you asked about, {_NO_FIGURE}"
         ),
     },
 )

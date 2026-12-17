@@ -44,28 +44,104 @@ from test_plain_figure_words_01 import (
 )
 from test_plain_path_01 import Script, _answer, _use
 
+_COUNT_SQL = "SELECT 8 AS discontinued_count FROM suppliers WHERE supplier_id = 'SUP-01'"
+_UNCHECKED = "I could not check the figures in that answer, so I did not give it."
 
-def test_count_from_996_is_served_when_the_check_cannot_run(
+
+def _assert_check_unavailable_shown(body: dict[str, Any]) -> None:
+    """The #996 envelope: rows served, the check failure said, no model prose."""
+    text = body["text"]
+    assert body["badge"] == "AI_SQL_RAN", text
+    assert body["abstained"] is False
+    assert body["rows"] == [{"discontinued_count": 8}]
+    assert text.startswith(_UNCHECKED), text
+    assert "not in the query result" not in text
+    # The model wrote "There are 8 discontinued products, about a dozen
+    # suppliers." The check never read it, so none of it is served.
+    assert "dozen" not in text
+    assert "discontinued products" not in text
+    # The one figure served is the executed cell.
+    assert "The result is 8." in text
+
+
+def test_check_call_error_says_the_figures_were_not_checked_and_logs_the_cause(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Rows [{discontinued_count: 8}], figures [8]. Check errors. Serve 8."""
+    """#996 cause 2: list_quantities raised OvCallError ov_http_400."""
     import logging
 
-    sql = "SELECT 8 AS discontinued_count FROM suppliers WHERE supplier_id = 'SUP-01'"
+    from dms_core.ov_chat import OvCallError
+
     script = _model(
-        [_answer("There are {f1} discontinued products.", (8,))],
-        [RuntimeError("ov_http_400")],
-        sql=sql,
+        [
+            _answer(
+                "There are {f1} discontinued products, about a dozen suppliers.", (8,)
+            )
+        ],
+        [
+            OvCallError(
+                "ov_http_400", status=400, error_type="openvault_anthropic_unsupported"
+            )
+        ],
+        sql=_COUNT_SQL,
     )
     with caplog.at_level(logging.ERROR, logger="dms_executor.plain_figures"):
         body = _ask(tmp_path, monkeypatch, script)
+    _assert_check_unavailable_shown(body)
+    assert "OvCallError: ov_http_400" in caplog.text
+    # Fail closed: no repair turn is spent on a check that cannot run.
+    assert _offered(script, "return_answer") == 1
+    assert _offered(script, "list_quantities") == 1
+
+
+def test_missing_prompt_file_says_the_figures_were_not_checked_and_logs_the_cause(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#996 cause 1: quantities.md missing from DMS_PLAIN_PROMPT_DIR."""
+    import logging
+    import shutil
+
+    from dms_executor.plain_path import prompt_dir
+
+    mounted = tmp_path / "prompts"
+    shutil.copytree(prompt_dir(), mounted)
+    (mounted / "quantities.md").unlink()
+    monkeypatch.setenv("DMS_PLAIN_PROMPT_DIR", str(mounted))
+    script = _model(
+        [
+            _answer(
+                "There are {f1} discontinued products, about a dozen suppliers.", (8,)
+            )
+        ],
+        [_quantities([8])],
+        sql=_COUNT_SQL,
+    )
+    with caplog.at_level(logging.ERROR, logger="dms_executor.plain_figures"):
+        body = _ask(tmp_path, monkeypatch, script)
+    _assert_check_unavailable_shown(body)
+    assert "FileNotFoundError" in caplog.text
+    assert "quantities.md" in caplog.text
+    # The check could not be built, so no check call reached the model.
+    assert _offered(script, "list_quantities") == 0
+    assert _offered(script, "return_answer") == 1
+
+
+def test_count_from_996_is_served_with_its_rows_when_the_check_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rows [{discontinued_count: 8}], figures [8], check lists [8]. Serve 8."""
+    script = _model(
+        [_answer("There are {f1} discontinued products.", (8,))],
+        [_quantities([8])],
+        sql=_COUNT_SQL,
+    )
+    body = _ask(tmp_path, monkeypatch, script)
     assert body["badge"] == "AI_SQL_RAN", body["text"]
     assert body["abstained"] is False
     assert body["rows"] == [{"discontinued_count": 8}]
-    assert "8" in body["text"]
-    assert "There are 8 discontinued products." in body["text"]
+    assert body["text"].startswith("There are 8 discontinued products."), body["text"]
+    assert "could not check" not in body["text"]
     assert "not in the query result" not in body["text"]
-    assert "ov_http_400" in caplog.text or "RuntimeError" in caplog.text
     assert _offered(script, "return_answer") == 1
 
 
