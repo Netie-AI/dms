@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: amount complement vs time preposition
+
+- A date-cell year is a measure when it is the value of an amount expression (`=`, amounts to, stands at, is roughly, totalled). It is a period after a time preposition (in/throughout/within/early/from-to) or as a noun modifier. Wrapped `_2023_` / `'2023'` stay period. Default unbacked.
+
 ## 2026-12-17 - E2E-LAND-01 review: structural period vs measure year
 
 - A date-cell year backs a token only as a period reference that is not a measure frame (copula, colon, just over, up to, over, sold). Newlines are sentence breaks again. Default unbacked. `from`/`Q1 of`/`2023's total`/paren `in (2023)`/word-form `in two thousand twenty-three` stay served. `( order_date )` is a year filter.

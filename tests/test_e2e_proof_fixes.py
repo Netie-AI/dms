@@ -180,6 +180,11 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "Sold for 2023.",
     "The bill for 2023, largest 12.50",
     "The total in 2023\nThe largest line is 12.50.",
+    "Total = in 2023",
+    "The total amounts to in 2023.",
+    "The total is roughly FY 2023.",
+    "The total stands at in 2023.",
+    "Orders totalled in 2023, largest 12.50",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -214,6 +219,12 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "2023's total is 20.50.",
     "The count in 2023: 2.",
     "Orders in two thousand twenty-three total 20.50.",
+    "Orders in early 2023 total 20.50.",
+    "Orders throughout 2023 total 20.50.",
+    "Orders within 2023 total 20.50.",
+    "Orders from 2023 to 2023 total 20.50.",
+    "Orders in _2023_ total 20.50.",
+    "Orders in '2023' total 20.50.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (

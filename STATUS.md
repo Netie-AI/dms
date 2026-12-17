@@ -1,6 +1,6 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-17, E2E-LAND-01 structural period vs measure year
-**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only as period references that are not measure frames (copula/colon/just over/up to/over/sold). Newlines are sentence breaks. Default unbacked. Unverified inferred links stay abstain/ask-back. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 amount complement vs time preposition
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition, not as the value of an amount expression (`=`, amounts to, stands at, roughly, totalled). Default unbacked. Unverified inferred links stay abstain/ask-back. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 colon-total years / is-in / glued FY2023
 **Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period phrasing (in/Qn/Hn/FY including glued FY2023; year+noun+total/sum). Copula measure slots, "is/was in", "is for year", "comes in", and total/count/sum labels before "<year> months/years" stay unbacked. Word-form years must spell the full year. Date idents allow utc/at/on affixes; `day_count`/`createdBy` are not. Unverified inferred links stay abstain/ask-back. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 copula measure years / H1 period / date affixes
