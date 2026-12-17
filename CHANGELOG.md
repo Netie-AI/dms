@@ -8,6 +8,14 @@ Append-only. Never edited, only added to. Newest first.
 - **What.** Prompt/tool pack VERSION 8 asks for exactly the named columns in order, aggregate only, no helper id/name unless asked. One post-SQL projection trim when the question names N items and SQL returns more, or SELECT *, or a single-total ask with extra columns; rows stay full. `question_requests_pii` abstains only on hard kinds (email, NRIC, phone, account, DOB, passport). `_TYPED_DATE_COL` treats `_ending` as a period date. E12 `_PER_GROUP_ASK` includes list, plural which, for every. Recover from executed rows on `mask_token_leak` when unmask is granted. One E4 recover hop from rows. Facility, warehouse, branch, and company names are not personal; a hospital-shaped warehouse label stays visible. A first hop with no SQL gets one `run_sql` nudge instead of giving up. Thin empty/no-SQL refusals do not ask the person to name tables. An aggregate over a join whose dimension keys are not unique is `fanout_refused`: one rewrite to pre-aggregate or DISTINCT the dimension, then abstain; a 2x doubled sum is never served green. Invented figures, unverified joins, and grants stay closed. Year-pad on a 2026 ask is not this change.
 - **Tests.** `tests/test_harness_precision_01.py`. Prompt pack version 8. No BIRD remeasure here.
 
+## 2026-12-17 - E2E-LAND-01 review: period allowlist and date-ident tokens
+
+- A date-cell year backs a token only in an explicit period construct: preceded by in|during|since|as of|as at|FY|fiscal|year|Q1-Q4, or "for <year>" when another figure is row-backed, or "<year> <period noun>" (year/quarter/month/H1/H2). Measure slots stay unbacked, including word-form years. `created`/`updated` are date idents only with a following at/on/date/time/ts or ident ending At/On; `datetime` is a date token. Compact YYYYMM in IN() and quoted `[order_date]` / `` `order_date` `` still count.
+
+## 2026-12-17 - E2E-LAND-01 review: period-label years and ident tokens
+
+- A date-cell year in a measure slot ("The total is 2023. The largest line is 12.50.") stays unbacked even when another figure is row-backed. It may still label a period ("in 2023", "2023 orders"). Compact YYYYMM on candidate/validate/mandate/runtime is not a year filter; whole tokens only (`order_date`, `yyyymm`, DATE literals still count).
+
 ## 2026-12-17 - E2E-LAND-01: land #1013 on main with three gate fixes
 
 - **Why.** PR #1013 (HTTP API e2e proof) sat behind main. Reviewers flagged three green-wrong gates: a year taken from a date cell backing a measure figure, YYYYMM/YYYYMMDD in sku/id counting as a year filter, and a strict unverified join passing because `plausible_links` was non-empty and `_evaluate_join_and_union` returned no error from fewer than two physical tables.

@@ -1,8 +1,8 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-17, HARNESS-PRECISION-01 plus land #1029 @ `0ef50a11`
-**Tip:** Fewer false refusals and exact projections on the NAS BIRD 100 cold miss (33/100), distributor 2/8 then 6/8, pharmacy q03 2x join fan-out. Projection trim, hard-PII whole-answer only, place/org names not personal, list/plural-which multi-row, mask recover, E4 hop, first-hop SQL nudge, no table-name ask-back, `fanout_refused` on non-unique dimension aggregates. Merged land #1029 (date-cell years do not back a measure; YYYYMM/YYYYMMDD in sku/id is not a year filter; unverified inferred links stay abstain). Unit tests only. Not PASS.
-**Last updated:** 2026-12-17, E2E-LAND-01 land #1013 onto main with three gate fixes
-**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years do not back a measure figure; YYYYMM/YYYYMMDD in sku/id is not a year filter; unverified inferred links stay abstain/ask-back, never a backed green. Not PASS.
+**Last updated:** 2026-12-17, HARNESS-PRECISION-01 plus land #1029 @ `99370102`
+**Tip:** Fewer false refusals and exact projections on the NAS BIRD 100 cold miss (33/100), distributor 2/8 then 6/8, pharmacy q03 2x join fan-out. Projection trim, hard-PII whole-answer only, place/org names not personal, list/plural-which multi-row, mask recover, E4 hop, first-hop SQL nudge, no table-name ask-back, `fanout_refused` on non-unique dimension aggregates. Merged land #1029 @ `99370102` (date-cell years back only allowlisted period constructs; YYYYMM in sku/id is not a year filter; unverified inferred links stay abstain). Unit tests only. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 period allowlist + date-ident tokens
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period constructs (in/during/since/FY/Q1-Q4; for <year> with another backed measure; year + period noun). Word-form years in a measure slot stay unbacked. created/updated need at/on; datetime is a date token. Unverified inferred links stay abstain/ask-back. Not PASS.
 **Last updated:** 2026-12-13, HTTP API e2e proof runner on a Cloud Agent VM
 **Tip:** `scripts/e2e_api_proof.sh` proves `/v1/chat/ask` with `DMS_LLM_DIRECT=1` and learned answers off. Live: Acme 11/11, Straits 10/10 (Farah 3/3), Pharma 8/8, BIRD 20 cold 10/4/6, 0 placeholders. Acme/Straits/Pharma hops: Gemini 4 Carbon via CLI shim queue. BIRD hops: Grok 4.6 parent after Gemini quota. Not PASS.
 **Last updated:** 2026-12-13, bulk row-log spans + streaming upload ingest on main after #1011/#1012 merge queue

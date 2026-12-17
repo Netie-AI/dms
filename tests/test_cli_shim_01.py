@@ -281,22 +281,23 @@ def test_timeout_returns_5xx(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_logs_omit_prompt_bodies(config: Any, caplog: pytest.LogCaptureFixture) -> None:
+    """The status line is logged after the response is written (handler thread)."""
+    caplog.set_level(logging.INFO, logger="cli_shim")
     secret = "PROMPT_BODY_MUST_NOT_APPEAR_xyz"
     httpd = _start(config)
     try:
-        with caplog.at_level(logging.INFO, logger="cli_shim"):
-            httpx.post(
-                _url(httpd) + "/v1/chat/completions",
-                json={"model": "claude", "messages": [{"role": "user", "content": secret}]},
-                timeout=2.0,
-            )
-        assert secret not in caplog.text
-        assert "POST /v1/chat/completions" in caplog.text
-        assert "latency_ms=" in caplog.text
-        assert "backend=" in caplog.text
+        httpx.post(
+            _url(httpd) + "/v1/chat/completions",
+            json={"model": "claude", "messages": [{"role": "user", "content": secret}]},
+            timeout=2.0,
+        )
     finally:
         httpd.shutdown()
         httpd.server_close()
+    assert secret not in caplog.text
+    assert "POST /v1/chat/completions" in caplog.text
+    assert "latency_ms=" in caplog.text
+    assert "backend=" in caplog.text
 
 
 def test_child_env_strips_anthropic_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

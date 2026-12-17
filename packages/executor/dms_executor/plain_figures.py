@@ -194,15 +194,12 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     embedded_lits = _embedded_literals_in_text(text, [*rows, *masked_rows])
     date_years = _date_cell_years([*rows, *masked_rows])
     backed_plus_derived = sorted(backed + derived)
-    has_backed_measure = any(
-        figure_supported(v, asked) or figure_supported(v, backed_plus_derived)
-        for v in stated
-        if v not in date_years
-    )
     for value in stated:
         if figure_supported(value, asked):
             continue
-        if value in date_years and has_backed_measure:
+        if value in date_years and not _date_year_in_measure_position(
+            spaced_text, value, figures=backed_plus_derived
+        ):
             continue
         if value in embedded_lits:
             continue
@@ -457,6 +454,78 @@ def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return out
 
 
+#: Allowlist only. A date-cell year backs a token in these constructs, nothing else.
+_PERIOD_YEAR_BEFORE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:in|during|since|as\s+of|as\s+at|fy|fiscal|year|q[1-4])[\s\-]*$",
+    re.I,
+)
+_PERIOD_YEAR_AFTER = re.compile(
+    r"^[\s\-]+(?:years?|quarters?|months?|h[12])(?![A-Za-z0-9])",
+    re.I,
+)
+_FOR_YEAR_BEFORE = re.compile(r"(?:^|[^A-Za-z0-9])for[\s\-]*$", re.I)
+_YEAR_NOUN_AFTER = re.compile(r"^[\s\-]+[A-Za-z]{2,}(?![A-Za-z0-9])")
+_COPULA_BEFORE_YEAR = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?|comes?|came)\s+$",
+    re.I,
+)
+
+
+def _is_period_year_label(
+    text: str, start: int, end: int, *, has_other_backed: bool = False
+) -> bool:
+    """True when the year token is an allowlisted period construct, not a measure."""
+    prefix = text[:start]
+    suffix = text[end:]
+    if _PERIOD_YEAR_BEFORE.search(prefix) or _PERIOD_YEAR_AFTER.match(suffix):
+        return True
+    if has_other_backed and _FOR_YEAR_BEFORE.search(prefix):
+        return True
+    if (
+        has_other_backed
+        and _YEAR_NOUN_AFTER.match(suffix)
+        and not _COPULA_BEFORE_YEAR.search(prefix)
+    ):
+        return True
+    return False
+
+
+def _other_row_backed_literal(
+    text: str, year: Decimal, figures: Sequence[Decimal]
+) -> bool:
+    from dms_core.pii import NUMBER_LITERAL
+
+    for match in NUMBER_LITERAL.finditer(text or ""):
+        parsed = _number(match.group(0))
+        if parsed is None or parsed == year:
+            continue
+        if figure_supported(parsed, figures):
+            return True
+    return False
+
+
+def _date_year_in_measure_position(
+    text: str, year: Decimal, *, figures: Sequence[Decimal] = ()
+) -> bool:
+    """True when ``year`` is a measure (digit or word-form), not only a period label.
+
+    No digit occurrence means a word-form year: that is a measure position.
+    """
+    from dms_core.pii import NUMBER_LITERAL
+
+    has_other = _other_row_backed_literal(text, year, figures)
+    seen = False
+    for match in NUMBER_LITERAL.finditer(text or ""):
+        if _number(match.group(0)) != year:
+            continue
+        seen = True
+        if not _is_period_year_label(
+            text, match.start(), match.end(), has_other_backed=has_other
+        ):
+            return True
+    return not seen
+
+
 def _date_cell_years(rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
     """Calendar years taken from date/ISO cells. Not measure figures."""
     years: set[Decimal] = set()
@@ -647,7 +716,7 @@ def first_unbacked_literal(
     date_years = _date_cell_years(string_source)
     stripped = _strip_cell_strings(text or "", string_source)
     scanned = _space_currency(stripped, string_source)
-    pending: list[tuple[str, Decimal]] = []
+    pending: list[tuple[str, Decimal, int, int]] = []
     for match in NUMBER_LITERAL.finditer(scanned):
         raw = match.group(0)
         parsed = _number(raw)
@@ -660,12 +729,15 @@ def first_unbacked_literal(
             parsed, pct_figs
         ):
             continue
-        pending.append((raw, parsed))
-    has_backed_measure = any(
-        figure_supported(parsed, figures) for _raw, parsed in pending if parsed not in date_years
-    )
-    for raw, parsed in pending:
-        if parsed in date_years and has_backed_measure:
+        pending.append((raw, parsed, match.start(), match.end()))
+    for raw, parsed, start, end in pending:
+        has_other = any(
+            other != parsed and figure_supported(other, figures)
+            for _raw, other, _s, _e in pending
+        )
+        if parsed in date_years and _is_period_year_label(
+            scanned, start, end, has_other_backed=has_other
+        ):
             continue
         if not figure_supported(parsed, figures):
             return raw

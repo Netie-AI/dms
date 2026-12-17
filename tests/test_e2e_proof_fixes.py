@@ -14,7 +14,9 @@ tables.
 from __future__ import annotations
 
 import datetime
+import json
 from decimal import Decimal
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,7 +26,12 @@ from dms_executor.envelope import (
     _year_in_filename,
     _year_in_sql,
 )
-from dms_executor.plain_figures import first_unbacked_literal
+from dms_executor.plain_figures import (
+    NOT_IN_ROWS,
+    _date_year_in_measure_position,
+    first_unbacked_literal,
+    settle,
+)
 from dms_executor.reconfirm import direct_abstain_reason
 
 
@@ -78,6 +85,145 @@ def test_year_from_date_cell_does_not_back_a_measure_figure() -> None:
     assert first_unbacked_literal("Orders in 2023 total 20.50.", _DATE_ROWS) is None
 
 
+def test_date_cell_year_in_measure_position_with_another_backed_figure() -> None:
+    """A date-cell year in a measure slot stays unbacked even if another figure is."""
+    mixed = "The total is 2023. The largest line is 12.50."
+    unbacked = first_unbacked_literal(mixed, _DATE_ROWS)
+    assert unbacked is not None
+    assert "2023" in unbacked
+    assert first_unbacked_literal("Orders in 2023 total 20.50.", _DATE_ROWS) is None
+    assert first_unbacked_literal("2023 orders total 20.50.", _DATE_ROWS) is None
+
+
+_UNBACKED_DATE_YEAR_SENTENCES = (
+    "The total is 2023.",
+    "The total is 2023. The largest line is 12.50.",
+    "The total of 2023. The largest line is 12.50.",
+    "2 out of 2023.",
+    "The total comes to 2023.",
+    "The total comes to 2023. The largest line is 12.50.",
+    "The largest line went from 8.00 to 2023.",
+    "Just over 2023.",
+    "Just over 2023. The largest line is 12.50.",
+    "The total is 2023 orders.",
+    "The total is 2023 sales.",
+    "The count is 2023 rows.",
+    "Up to 2023",
+    "Dropped from 2023",
+    "Revenue over 2023",
+    "The bill is for 2023",
+    "Orders (2023) total 20.50.",
+)
+
+_PERIOD_DATE_YEAR_SENTENCES = (
+    "Orders in 2023 total 20.50.",
+    "Orders during 2023 total 20.50.",
+    "Orders for 2023 total 20.50.",
+    "Orders since 2023 total 20.50.",
+    "Orders in Q1 2023 total 20.50.",
+    "FY 2023 totals 20.50.",
+    "Orders as of 2023 total 20.50.",
+    "Orders as at 2023 total 20.50.",
+    "2023 orders total 20.50.",
+    "The 2023 year total is 20.50.",
+)
+
+
+@pytest.mark.parametrize("text", _UNBACKED_DATE_YEAR_SENTENCES)
+def test_date_cell_year_measure_sentences_are_unbacked(text: str) -> None:
+    unbacked = first_unbacked_literal(text, _DATE_ROWS)
+    assert unbacked is not None, text
+    if "2023" in text and text != "2 out of 2023.":
+        assert "2023" in unbacked, text
+
+
+@pytest.mark.parametrize("text", _PERIOD_DATE_YEAR_SENTENCES)
+def test_date_cell_year_period_sentences_are_backed(text: str) -> None:
+    assert first_unbacked_literal(text, _DATE_ROWS) is None, text
+
+
+def test_word_form_year_in_measure_position_is_not_served() -> None:
+    """A spelled-out date-cell year is a measure and must be row-backed."""
+    text = "The total is two thousand twenty-three."
+    assert _date_year_in_measure_position(text, Decimal("2023")) is True
+
+    class _NoMask:
+        def unmask(self, value: str) -> str:
+            return value
+
+    state = SimpleNamespace(
+        mapped={"masker": _NoMask()},
+        rows=_DATE_ROWS,
+        rows_masked=None,
+        question="",
+        failed="",
+        answer="",
+        explanation="",
+        chart_hint="",
+        caveats="",
+        answer_src="",
+        explanation_src="",
+        chart_src="",
+        caveats_src="",
+    )
+    reply = {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "ans",
+                            "type": "function",
+                            "function": {
+                                "name": "return_answer",
+                                "arguments": json.dumps(
+                                    {
+                                        "direct_answer": text,
+                                        "explanation": "none",
+                                        "chart_hint": "none",
+                                        "caveats": "none",
+                                        "figures": [],
+                                    }
+                                ),
+                            },
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ]
+    }
+
+    def chat(_messages: Any, **_k: Any) -> dict[str, Any]:
+        return {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": "chk",
+                                "type": "function",
+                                "function": {
+                                    "name": "list_quantities",
+                                    "arguments": json.dumps({"quantities": [2023]}),
+                                },
+                            }
+                        ],
+                    },
+                    "finish_reason": "tool_calls",
+                }
+            ]
+        }
+
+    ok, _cost = settle(state, reply, chat)
+    assert ok is False
+    assert state.failed == NOT_IN_ROWS
+
+
 def test_people_map_owner_question_is_not_pii_direct_abstain() -> None:
     env = {
         "abstained": False,
@@ -106,6 +252,43 @@ def test_yyyymm_in_non_date_column_is_not_a_year_filter() -> None:
             "sales in 2023", "SELECT * FROM bronze.orders WHERE yyyymm = 202303"
         )
         is None
+    )
+
+
+def test_compact_yyyymm_on_non_date_idents_is_not_a_year_filter() -> None:
+    """candidate/validate/mandate/runtime are not date columns (no suffix-of-word)."""
+    for ident in ("candidate", "validate", "mandate", "runtime"):
+        sql = f"SELECT * FROM items WHERE {ident} = 202301"
+        assert not _year_in_sql(sql, "2023"), ident
+        assert _all_time_year_pad("sales in 2023", sql) == "2023", ident
+    assert _year_in_sql("SELECT * FROM bronze.orders WHERE yyyymm = 202303", "2023")
+    assert _year_in_sql("SELECT * FROM bronze.orders WHERE order_date = 20230115", "2023")
+    assert _year_in_sql(
+        "WHERE order_date BETWEEN DATE '2023-03-01' AND DATE '2023-03-31'", "2023"
+    )
+
+
+def test_created_by_is_not_a_date_column_datetime_is() -> None:
+    """created/updated need at/on/date/time/ts; datetime is a date token."""
+    assert not _year_in_sql("SELECT * FROM items WHERE createdBy = 202301", "2023")
+    assert not _year_in_sql("SELECT * FROM items WHERE updatedBy = 202301", "2023")
+    assert not _year_in_sql("SELECT * FROM items WHERE created = 202301", "2023")
+    assert _year_in_sql("SELECT * FROM items WHERE created_at = 202301", "2023")
+    assert _year_in_sql("SELECT * FROM items WHERE createdAt = 202301", "2023")
+    assert _year_in_sql("SELECT * FROM items WHERE updated_on = 202301", "2023")
+    assert _year_in_sql("SELECT * FROM items WHERE datetime = 202301", "2023")
+    assert _year_in_sql("SELECT * FROM items WHERE DATETIME = 202301", "2023")
+    assert _year_in_sql("SELECT * FROM items WHERE order_datetime = 20230115", "2023")
+    assert _year_in_sql("SELECT * FROM items WHERE orderDatetime = 20230115", "2023")
+    assert _year_in_sql("SELECT * FROM bronze.orders WHERE yyyymm IN (202301)", "2023")
+    assert _year_in_sql(
+        "SELECT * FROM bronze.orders WHERE order_date IN (20230115)", "2023"
+    )
+    assert _year_in_sql(
+        "SELECT * FROM bronze.orders WHERE [order_date] = 20230115", "2023"
+    )
+    assert _year_in_sql(
+        "SELECT * FROM bronze.orders WHERE `order_date` = 20230115", "2023"
     )
 
 

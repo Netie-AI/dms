@@ -993,33 +993,41 @@ _DATE_PERIOD_IDENTS = frozenset(
         "day",
         "time",
         "timestamp",
-        "created",
-        "updated",
+        "datetime",
     }
 )
-_DATE_PERIOD_SUFFIXES = (
-    "date",
-    "year",
-    "yyyymm",
-    "yyyymmdd",
-    "period",
-    "month",
-    "week",
-    "time",
-    "timestamp",
-    "dt",
-)
+_CREATED_UPDATED = frozenset({"created", "updated"})
+_DATE_FOLLOW_TOKENS = frozenset({"at", "on", "date", "time", "ts", "datetime"})
+_IDENT_CLOSE = re.compile(r"[\[`]?([A-Za-z_][A-Za-z0-9_]*)[\]`]?\s*$")
+
+
+def _ident_tokens(name: str) -> list[str]:
+    """Split an identifier on ``_`` / non-alnum and camelCase into whole tokens."""
+    if not name:
+        return []
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    return [part.casefold() for part in re.split(r"[^A-Za-z0-9]+", spaced) if part]
 
 
 def _is_date_period_ident(name: str) -> bool:
-    folded = (name or "").casefold()
-    compact = re.sub(r"[^a-z0-9]", "", folded)
+    """True for a date/period column. ``created``/``updated`` need at/on/date/time/ts."""
+    if not name:
+        return False
+    compact = re.sub(r"[^a-z0-9]", "", name.casefold())
     if compact in _DATE_PERIOD_IDENTS:
         return True
-    tokens = [t for t in re.split(r"[^a-z0-9]+", folded) if t]
-    if any(t in _DATE_PERIOD_IDENTS for t in tokens):
+    if name.endswith(("At", "On")) and compact[:-2] in _CREATED_UPDATED:
         return True
-    return any(compact.endswith(suf) and compact != suf for suf in _DATE_PERIOD_SUFFIXES)
+    tokens = _ident_tokens(name)
+    for i, tok in enumerate(tokens):
+        if tok in _DATE_PERIOD_IDENTS:
+            return True
+        if tok in _CREATED_UPDATED:
+            nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if nxt in _DATE_FOLLOW_TOKENS:
+                return True
+    return False
 
 
 _COMPARE_OPS = r"(?:=|IN|BETWEEN|LIKE|>=|<=|>|<)"
@@ -1027,18 +1035,18 @@ _COMPARE_OPS = r"(?:=|IN|BETWEEN|LIKE|>=|<=|>|<)"
 
 def _ident_before_compare(prefix: str) -> str | None:
     s = re.sub(
-        rf"{_COMPARE_OPS}\s*(?:DATE\s+)?['\"]?\s*$",
+        rf"{_COMPARE_OPS}\s*(?:DATE\s+)?[\[`'\"]*\s*$",
         "",
-        prefix.rstrip(),
+        prefix.rstrip().rstrip(" \t([`'\""),
         flags=re.I,
-    ).rstrip(" \t('\"")
-    match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", s)
+    )
+    match = _IDENT_CLOSE.search(s)
     return match.group(1) if match else None
 
 
 def _ident_after_compare(suffix: str) -> str | None:
     match = re.match(
-        rf"['\"]?\s*{_COMPARE_OPS}\s*(?:DATE\s+)?([A-Za-z_][A-Za-z0-9_]*)",
+        rf"[\]`'\"]?\s*{_COMPARE_OPS}\s*(?:DATE\s+)?[\[`]?([A-Za-z_][A-Za-z0-9_]*)[\]`]?",
         suffix,
         re.I,
     )
