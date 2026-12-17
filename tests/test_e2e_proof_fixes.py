@@ -262,6 +262,16 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "The total is 12.50 exactly FY 2023.",
     "The total is 2x FY 2023.",
     "The total is exactly 2 in 2023.",
+    "The count is reported in 2023.",
+    "The count is recorded in 2023.",
+    "The count is highest in 2023.",
+    "The total is given in 2023.",
+    "The count is reported in 2023, largest 12.50",
+    "The total is reported in 2023, largest 12.50",
+    "Units are recorded in 2023, largest 12.50",
+    "The count is reported in 2023. The largest line is 12.50.",
+    "The total is exactly ½ FY 2023.",
+    "The total is ½ of FY 2023.",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -320,6 +330,15 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "Revenue is highest in 2023.",
     "Orders are lowest in 2023.",
     "The total is recorded in 2023.",
+    "The total is 20.50 for 2023.",
+    "The total is 12.50 for 2023.",
+    "Revenue is 8.00 for 2023.",
+    "The total is 8.00 for 2023.",
+    "Sales are high in 2023.",
+    "Orders are low in 2023.",
+    "Revenue is strong in 2023.",
+    "Sales are flat in 2023.",
+    "The total is stable in 2023.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (
@@ -374,6 +393,8 @@ _AMOUNT_PERIOD_SENTENCES = (
     "The total is 1000 in 2023.",
     "The total is 1500 in 2023.",
     "The total is 1,000 in 2023.",
+    "The total is 1000 for 2023.",
+    "Revenue is 1000 for 2023.",
 )
 
 _WORD_FORM_UNBACKED = (

@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: count heads, for-locative, fraction tokens
+
+- A count/units subject plus `in YEAR` stays a measure (`The count is reported in 2023`). A total-head predicate plus a follow-on (`..., largest 12.50`) stays a measure; a bare `The total is reported in 2023.` stays a period. A copula complement number plus `for YEAR` is a period. Fractions (`½`) peel as numeric modifiers.
+
 ## 2026-12-17 - E2E-LAND-01 review: numeric modifiers vs locative predicates
 
 - Numbers and number-like tokens (`2`, `2x`, `12.50`) between an amount linker and FY/Q/H/year are modifiers, so the year is the value. `in`/`during`/`within` after a predicate (`highest`, `reported`) stays a locative period; a number that is the copula complement (`is 20.50 in 2023`) stays a period.

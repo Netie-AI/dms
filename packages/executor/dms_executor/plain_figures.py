@@ -544,13 +544,26 @@ _AMOUNT_LINK = re.compile(
     re.I,
 )
 _TRAILING_WORD = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]+\s*$")
-#: 20.50 / 1,000 / 2x. Not a 19xx/20xx year bound (those stay for ranges).
-_TRAILING_NUM = re.compile(r"(?<![A-Za-z0-9])\d+(?:[.,]\d+)*[A-Za-z]*\s*$")
+#: 20.50 / 1,000 / 2x / ½ / $12. Not a 19xx/20xx year bound (those stay for ranges).
+_NUMERIC_CHAR = r"0-9$€£¥₹%½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"
+_TRAILING_NUM = re.compile(rf"(?<![A-Za-z0-9])[^\s]*[{_NUMERIC_CHAR}][^\s]*\s*$")
 _YEARISH_NUM = re.compile(r"(?<![A-Za-z0-9])(?:19|20)\d{2}\s*$")
-#: Superlative / participle: "highest in 2023", not a hedge of an amount.
-_PREDICATE_WORD = re.compile(r"^[A-Za-z]{3,}(?:est|ed|en|ing)$", re.I)
+_LY_ADV = re.compile(r"ly$", re.I)
+_FUNCTION_MOD = re.compile(
+    r"^(?:not|only|just|merely|also|still|even|approx|about|to|roughly|"
+    r"around|nearly|almost|circa)$",
+    re.I,
+)
 _LOCATIVE_MARK = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:in|during|within)[\s\-]*$",
+    re.I,
+)
+_COUNT_SUBJECT = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:counts?|units?|items?|rows?|records?)\b",
+    re.I,
+)
+_TOTAL_SUBJECT = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:totals?|sums?|revenues?)\b",
     re.I,
 )
 _QUANTITY_VERB = re.compile(
@@ -647,12 +660,30 @@ def _some_prefix_is_linker(s: str) -> bool:
     return bool(s) and _has_amount_link(s)
 
 
-def _expose_amount_link(head: str, *, locative: bool = False) -> str:
+def _is_locative_predicate(token: str) -> bool:
+    """True when ``token`` completes a copula as a locative predicate, not a hedge."""
+    if len(token) < 3 or not token.isalpha():
+        return False
+    if _LY_ADV.search(token) or _FUNCTION_MOD.match(token):
+        return False
+    # given/taken/written: the year is the value, not a time adjunct.
+    if token.lower().endswith("en") and not token.lower().endswith("een"):
+        return False
+    return True
+
+
+def _suffix_is_bare(suffix: str) -> bool:
+    return not re.sub(r"[\s.!?]+", "", suffix or "")
+
+
+def _expose_amount_link(
+    head: str, *, keep_predicate: bool = False, keep_number: bool = False
+) -> str:
     """Peel trailing modifiers so a copula/comparison linker at the left is visible.
 
     Locative ``in``/``during``/``within``: leave a predicate (``highest in``)
-    and a number that is the copula complement (``is 20.50 in``). FY/Q/H/year
-    still peels those tokens so the year stays the value.
+    unless the subject is a count. A number that is the copula complement
+    (``is 20.50 in/for``) stays. FY/Q/H/year still peels those tokens.
     """
     s = head
     while True:
@@ -663,7 +694,12 @@ def _expose_amount_link(head: str, *, locative: bool = False) -> str:
         if word:
             before = s[: word.start()]
             if _some_prefix_is_linker(before):
-                if locative and _PREDICATE_WORD.match(word.group(0).strip()):
+                token = word.group(0).strip()
+                if (
+                    keep_predicate
+                    and _is_locative_predicate(token)
+                    and not _COUNT_SUBJECT.search(before)
+                ):
                     return s
                 s = before
                 continue
@@ -671,7 +707,7 @@ def _expose_amount_link(head: str, *, locative: bool = False) -> str:
         if num and not _YEARISH_NUM.search(s):
             before = s[: num.start()]
             if _some_prefix_is_linker(before):
-                if locative and _has_amount_link(before):
+                if keep_number and _has_amount_link(before):
                     return s
                 s = before
                 continue
@@ -828,7 +864,11 @@ def _is_measure_frame(
 ) -> bool:
     """True when the year is the complement/value of an amount expression."""
     if (
-        _has_amount_link(_expose_amount_link(head, locative=locative))
+        _has_amount_link(
+            _expose_amount_link(
+                head, keep_predicate=locative, keep_number=time_prep or locative
+            )
+        )
         or _OUT_OF.search(prefix)
         or _MEASURE_NOUN_OF.search(prefix)
     ):
@@ -869,6 +909,15 @@ def _is_period_year_label(
         if had_time and not had_in:
             return True
         return bool(_VALUE_AFTER.match(suffix) or _YEAR_THEN_AGGREGATE.match(suffix))
+    if had_in and _TOTAL_SUBJECT.search(head):
+        word = _TRAILING_WORD.search(_strip_linker_wrap(head))
+        if word and _is_locative_predicate(word.group(0).strip()):
+            if not (
+                _VALUE_AFTER.match(suffix)
+                or _YEAR_THEN_AGGREGATE.match(suffix)
+                or _suffix_is_bare(suffix)
+            ):
+                return False
     if had_period:
         return True
     if _PERIOD_CODE_AFTER.match(suffix) or _PERIOD_NOUN_THEN_AGGREGATE.match(suffix):
