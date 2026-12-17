@@ -91,6 +91,8 @@ export const REASON_COPY: Record<string, string> = {
   multi_statement: "More than one statement was produced, so no figure was given.",
   no_candidate: "Nothing checked was available to answer, so no figure was given.",
   no_declared_measure: "That measure is not declared for this Space, so no figure was given.",
+  no_parseable_value:
+    "The column this figure reads holds no readable value for those records, so no figure was given.",
   no_path: "No join connects that question to the data, so no figure was given.",
   no_plan: "No plan was produced for that question, so no figure was given.",
   no_space: "No Space was selected, so no figure was given.",
@@ -148,6 +150,8 @@ export const REASON_COPY: Record<string, string> = {
   sql_dialect_unknown: "The database dialect is unknown, so no figure was given.",
   sql_not_analyzable: "The query could not be read, so no figure was given.",
   sql_relation_not_granted: "This Space is not allowed to read that table, so no figure was given.",
+  source_permission_denied:
+    "Your account cannot query that connected source in this Space, so no figure was given.",
   sql_relation_unresolved: "A table in the query could not be resolved, so no figure was given.",
   statement_not_allowed: "That statement is not a read, so it was not run.",
   statement_timeout: "The query took longer than the time limit, so no figure was given.",
@@ -175,6 +179,7 @@ export const REASON_COPY: Record<string, string> = {
   unspecified: "The reason was not named, so no figure was given.",
   unrequested_offset: "The query skipped rows that were not asked for, so no figure was given.",
   untyped_numeric: "A number in this result has no unit, so no figure was given.",
+  unsure: "This result was not checked against a second query, so no figure was given until you choose.",
   unverified_join: "That join is not an approved link in this Space, so no figure was given.",
   vague_question:
     "The question can be read in more than one way, so no figure was given until you choose.",

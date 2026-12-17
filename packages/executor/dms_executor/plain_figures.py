@@ -18,7 +18,9 @@ repair turn in ``_compose``. After that, or when the check cannot run
 (``figure_check_unavailable``) or the model returns a placeholder, DMS builds
 a deterministic row-backed sentence for the result shape (1x1, 1xN, <=5 rows,
 or many rows with count, top items, and totals). ``_TABLE_SENTENCE`` never
-reaches the user while rows exist.
+reaches the user while rows exist. No model text survives a failed check.
+When the check could not run, its cause is logged (class and message) and
+the served text opens with the ``figure_check_unavailable`` sentence (#996).
 """
 
 from __future__ import annotations
@@ -99,25 +101,9 @@ def settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> tu
     """
     ok, cost = _settle(state, reply, chat)
     if not ok:
-        from dms_core.pii import NUMBER_LITERAL
-
-        from dms_executor import plain_path as pp
-
-        text = pp._joined_answer(state).strip()
-        asked = str(getattr(state, "question", "") or "")
-        rows = state.rows or []
-        masked = state.rows_masked if getattr(state, "rows_masked", None) is not None else rows
-        # NOT_IN_ROWS means list_quantities already refused a quantity
-        # (often a word figure). Keep only when the check could not run
-        # and the visible digits are in the rows.
-        if (
-            state.failed == CHECK_UNAVAILABLE
-            and text
-            and not PLACEHOLDER.search(text)
-            and NUMBER_LITERAL.search(_space_currency(text, [*rows, *masked]))
-            and numbers_backed(text, rows, question=asked, masked_rows=masked)
-        ):
-            state.kept_answer = text
+        # No model text survives a failed check. With CHECK_UNAVAILABLE the
+        # check never read the text, so a figure written in words is
+        # unchecked even when every digit is in the rows (#996, fail closed).
         _drop(state)
     return ok, cost
 
@@ -268,6 +254,9 @@ def refusal_text(reason: str) -> str:
         return plain_text(CHECK_UNAVAILABLE, _CHECK_UNAVAILABLE_TEXT)
     if head == "mask_token_leak":
         return plain_text("mask_token_leak", _MASK_LEAK_TEXT)
+    if head == PLACEHOLDER_ANSWER or head.startswith(f"{PLACEHOLDER_ANSWER}:"):
+        # Flag off keeps the sentence it always fell through to, byte for byte (#980).
+        return plain_text(PLACEHOLDER_ANSWER, _NOT_IN_ROWS_TEXT)
     return plain_text(NOT_IN_ROWS, _NOT_IN_ROWS_TEXT)
 
 
@@ -656,22 +645,18 @@ def numbers_backed(
 
 
 def recover(state: Any) -> bool:
-    """Replace the model text with a deterministic row-backed sentence for any shape."""
-    from dms_core.pii import NUMBER_LITERAL
+    """Replace the model text with a deterministic row-backed sentence for any shape.
 
+    When the figure check could not run, the served text opens with the
+    ``figure_check_unavailable`` sentence, so the degradation shows (#996).
+    """
     rows = state.rows or []
     if not rows:
         return False
     masked = state.rows_masked if state.rows_masked is not None else rows
     asked = str(getattr(state, "question", "") or "")
-    text = str(getattr(state, "kept_answer", "") or "").strip()
-    if (
-        not text
-        or PLACEHOLDER.search(text)
-        or not NUMBER_LITERAL.search(_space_currency(text, [*rows, *masked]))
-        or not numbers_backed(text, rows, question=asked, masked_rows=masked)
-    ):
-        text = narrative_from_rows(rows, masked, question=asked)
+    unchecked = str(getattr(state, "failed", "") or "") == CHECK_UNAVAILABLE
+    text = narrative_from_rows(rows, masked, question=asked)
     if (
         not text
         or PLACEHOLDER.search(text)
@@ -687,6 +672,10 @@ def recover(state: Any) -> bool:
         setattr(state, shown, "")
     state.failed = ""
     _polish(state, rows, asked, masked_rows=masked)
+    if unchecked:
+        lead = refusal_text(CHECK_UNAVAILABLE)
+        state.answer_src = f"{lead} {state.answer_src}".strip()
+        state.answer = f"{lead} {state.answer}".strip()
     return True
 
 
@@ -957,7 +946,10 @@ def _stated(text: str, chat: Callable[..., Any]) -> tuple[list[Decimal] | None, 
         ]
         reply = chat(messages, tools=check_tool(), timeout=model_call_s())
     except Exception as exc:  # noqa: BLE001 - a check that cannot run fails closed
-        log.exception("plain figure check could not run (%s)", type(exc).__name__)
+        # #996: the cause is logged by class and message, never swallowed.
+        log.exception(
+            "plain figure check could not run: %s: %s", type(exc).__name__, exc
+        )
         return None, 0.0
     if not isinstance(reply, Mapping):
         return None, 0.0

@@ -59,7 +59,14 @@ _SAVED: dict[tuple[str, str, str, str], _Saved] = {}
 
 
 def enabled(env: Mapping[str, str] | None = None) -> bool:
-    """True only when ``DMS_LEARNED_MEMORY`` is the digit 1."""
+    """True only when ``DMS_LEARNED_MEMORY`` is the digit 1.
+
+    ``DMS_EVAL_MODE=1`` is a miss even when this flag is on.
+    """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory(env):
+        return False
     source = os.environ if env is None else env
     return str(source.get(FLAG) or "").strip() == "1"
 

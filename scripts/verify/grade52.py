@@ -137,6 +137,11 @@ from typing import Any
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
+_SCRIPTS = Path(__file__).resolve().parents[1]
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+from eval_isolation import scoped_arm  # noqa: E402
+
 PACK_PATH = ROOT / "tests" / "fixtures" / "curated_ceo" / "questions.yaml"
 ORACLE_PATH = ROOT / "tests" / "fixtures" / "curated_ceo" / "oracles.yaml"
 PACK_DIR = PACK_PATH.parent
@@ -5039,26 +5044,29 @@ def main(argv: list[str] | None = None) -> int:
     if args.envelopes is not None:
         report = grade_runs(args.envelopes, baseline=baseline)
     elif args.armed and profile:
-        report = grade_armed(
-            args.layout or "copy-only",
-            profile=profile,
-            also=tuple(args.ai_first_also or ()),
-            runs=runs,
-            baseline=baseline,
-        )
+        with scoped_arm():
+            report = grade_armed(
+                args.layout or "copy-only",
+                profile=profile,
+                also=tuple(args.ai_first_also or ()),
+                runs=runs,
+                baseline=baseline,
+            )
     elif args.armed:
-        report = grade_armed(
-            args.layout or "copy-only",
-            all_flags=bool(args.all_flags),
-            keep_ai_first=bool(args.keep_ai_first),
-            baseline=baseline,
-        )
+        with scoped_arm():
+            report = grade_armed(
+                args.layout or "copy-only",
+                all_flags=bool(args.all_flags),
+                keep_ai_first=bool(args.keep_ai_first),
+                baseline=baseline,
+            )
     elif args.main:
-        grade_main(
-            ai_first=bool(args.ai_first),
-            ai_floor=bool(args.ai_floor),
-            sell_profile=bool(args.sell_profile),
-        )
+        with scoped_arm():
+            grade_main(
+                ai_first=bool(args.ai_first),
+                ai_floor=bool(args.ai_floor),
+                sell_profile=bool(args.sell_profile),
+            )
     if args.gate and report is not None and _yes_pass(report):
         return ai_first_gate(report)
     if args.gate and report is not None:

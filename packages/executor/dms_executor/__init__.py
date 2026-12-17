@@ -279,6 +279,33 @@ from dms_executor.promote import (
     run_promote,
     sign_gold_metric,
 )
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported (DMS-JOBS-01)
+    JobRefused as QueryJobRefusedError,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    JobsBusy as QueryJobsBusyError,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    cancel as query_job_cancel,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    enabled as query_jobs_enabled,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    read as query_job_read,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    rows as query_job_rows,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    submit as query_job_submit,
+)
+from dms_executor.query_jobs import (  # noqa: F401 - re-exported
+    wait_events as query_job_wait_events,
+)
+from dms_executor.result_store import ResultNotFound
+from dms_executor.result_store import download as download_stored_result
+from dms_executor.result_store import page as page_stored_result
 from dms_executor.reveal import (
     allowlisted_roots,
     is_filesystem_uri,
@@ -692,6 +719,9 @@ class Executor:
     def _store_turn(
         self, session_id: str | None, space_id: str | None, env: dict[str, Any]
     ) -> None:
+        from dms_executor.confidence import finalize_confidence
+
+        finalize_confidence(env)
         key = turn_key(session_id, space_id)
         if key is None:
             return
@@ -2835,9 +2865,12 @@ class Executor:
 
             # F-TBD-110: a filter value that is not stored names the column and
             # lists its values. Every other refusal keeps the card's sentence.
+            # PARSE-COVERAGE-01: a figure no selected row parsed names its columns.
             text = (
                 customer_abstain_text(reason)
-                if str(reason or "").startswith(("value_not_found:", "value_split:"))
+                if str(reason or "").startswith(
+                    ("value_not_found:", "value_split:", "no_parseable_value:")
+                )
                 else "That reading did not pass the check, so I am not running it."
             )
             env = build_abstain(
@@ -3859,6 +3892,14 @@ __all__ = [
     "MlRunBusy",
     "ml_read_run",
     "ml_start_run",
+    "QueryJobRefusedError",
+    "QueryJobsBusyError",
+    "query_job_cancel",
+    "query_job_read",
+    "query_job_rows",
+    "query_job_submit",
+    "query_job_wait_events",
+    "query_jobs_enabled",
     "create_context_enabled",
     "create_context_list",
     "create_context_save_chat",
@@ -3875,6 +3916,9 @@ __all__ = [
     "match_service_bearer",
     "preview_bronze_table",
     "preview_warehouse_table",
+    "page_stored_result",
+    "download_stored_result",
+    "ResultNotFound",
     "preview_adjusted_sql",
     "register_verified_query",
     "save_steward_adjusted",

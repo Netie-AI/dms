@@ -50,8 +50,13 @@ Post = Callable[[str, dict[str, Any], dict[str, str]], tuple[int, Any]]
 
 
 def memory_on(env: Mapping[str, str] | None = None) -> bool:
-    """True only for the digit 1. ``true`` and ``yes`` stay off."""
+    """True only for the digit 1. ``true`` and ``yes`` stay off.
+
+    ``DMS_EVAL_MODE=1`` is off even when this flag is on.
+    """
     source = os.environ if env is None else env
+    if str(source.get("DMS_EVAL_MODE") or "").strip() == "1":
+        return False
     return str(source.get(FLAG, "")).strip() == "1"
 
 

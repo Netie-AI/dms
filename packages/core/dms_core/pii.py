@@ -185,6 +185,7 @@ _KEEP_KEYS = frozenset(
         "route",
         "plan_source",
         "drillthrough_token",
+        "confidence",
     }
 )
 

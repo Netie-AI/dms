@@ -317,6 +317,12 @@ def _fetch(con: Any, sql: str) -> tuple[list[dict[str, Any]] | None, str | None]
         desc = cur.description or []
         cols = [d[0] for d in desc]
         rows = [dict(zip(cols, row, strict=True)) for row in cur.fetchall()]
+        try:
+            from dms_executor.result_store import store_rows
+
+            store_rows(cols, rows, sql=sql)
+        except Exception:
+            pass
         return rows, None
     except SERVING_ERRORS:
         raise

@@ -53,6 +53,8 @@ _VOLATILE = frozenset(
         "run_id",
         # SERVED-ATTR-02: why a generate leg names no model, added after this capture.
         "served_reason",
+        # DMS-CALIB-01: verified / checked / unsure on every envelope.
+        "confidence",
     }
 )
 # Base pack phrase. The supplier-rank sibling lives in the score fixture,

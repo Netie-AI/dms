@@ -26,6 +26,25 @@ Append-only. Never edited, only added to. Newest first.
 - **What.** `scripts/e2e_api_proof.sh` boots a loopback Cortex stub, the OpenAI-compatible CLI shim, and DMS (`DMS_LLM_DIRECT=1`, `DMS_LEARNED_MEMORY=0`) and runs `scripts/verify/e2e_api_proof.py`. Malaysian pharma fixture + generator (`tests/fixtures/malaysian_pharma.py`, `scripts/demo/gen_malaysian_pharma.py`) with 8 demo questions and ground truth. F32 ignores CTE aliases; ISO date cells back year tokens; people-map lineage is not a PII direct abstain; YYYYMM counts as the asked year; grouped bronze `_src` checks filter by `_source_file`; per-leg model timeout is `model_call_s()`.
 - **Tests.** `tests/test_e2e_proof_fixes.py`, `tests/test_malaysian_pharma_fixture.py`. Live HTTP: Acme 11/11, Straits 10/10 (Farah reconcile 3/3), Pharma 8/8, BIRD Mini-Dev 20 cold 10 correct / 4 wrong / 6 abstained, 0 placeholders. Not PASS.
 
+## 2026-12-14 - merge batch: complete results, plain reasons, parse coverage, off-topic ask-back, calibration
+
+- **#1005** (`1fae0b1b`) Every executed result is stored whole; no LIMIT is injected. The model sees a labelled preview, never a cut result presented as the whole. Open: the whole result is held in memory before it is stored, and stored results have no retention or clean-up yet (founder decision for the 100 MB to 1 TB range).
+- **#983** (`51af940d`) OFFTOPIC-ASKBACK-01. A question that is not about the Space data asks back with grounded suggestions, behind `DMS_ASKBACK_OFFTOPIC` (off by default). Refs #975: the issue stays open until the flag is on by default.
+- **#1018** (`86ba76de`) Tests only. 17 envelope tests on DuckDB and SQLite pin #950 and #940 on the no-LIMIT design: a figure is served only if it is in the complete result. The superseded #946 was closed.
+- **#989** (`cf216a69`) PLAIN-REASONS-01. Each refusal reason code maps to one plain sentence and one next step, behind `DMS_PLAIN_REASONS`. It rewords an outcome already decided and changes no badge, figure or row. Refs #980: naming the filter that matched nothing after a 0-row query is not done.
+- **#1017** (`aeba78fc`) PARSE-COVERAGE-01. An aggregate over a `TRY_CAST` that parsed no selected row is not served as a figure (reason `no_parseable_value`). Refs #947.
+- **#1002** (`24b0cace`) DMS-CALIB-01. Eval isolation (`DMS_EVAL_MODE`), confidence labels and a calibration curve. Open: which graded pack produces the calibration file, and whether `DMS_ANSWER_BAR` turns on.
+
+## 2026-12-14 - merge batch: jobs, streaming ingest, tool wire, lease close, figure check, scale gate
+
+- **#1008** (`487e9a32`) DMS-JOBS-01. Big queries run as async jobs with progress, cancel and spill to disk.
+- **#1006** (`4d7cded6`) DMS-INGEST-01. Folder and zip ingest stream to Parquet with a manifest and per-file receipts. Peak RSS is read from `VmHWM`, not the parent's `ru_maxrss`.
+- **#1014** (`212f2f38`) PLAIN-TOOLS-WIRE-01. The plain path speaks the OpenAI tool wire. Refs #978: the issue stays open until the live run on the cloud VM is recorded.
+- **#1003** (`851201f1`) The plain path closes its Db handle for every dialect. DuckDB was leaking one serving lease per ask.
+- **#1004** (`68542c79`) Closes #996. A figure check that cannot run serves no model text: the answer shows the executed rows behind "I could not check the figures", and the cause is logged.
+- **#1015** (`2f69d96f`) The scale nightly gate runs the smoke in a fresh process and reads its own `VmHWM`. It had scored the pytest shard's peak (1.22 GiB on #1005). The 1 GiB cap is unchanged.
+- Removed the merge-conflict markers #1012 left around its own entry below. Its text is unchanged.
+
 ## 2026-12-12 - bulk row-log spans, streaming uploads, non-blocking staged ingest
 
 - **Why.** NAS ingest ran at ~100 s/MB (29 files / 15 MB took 1,576 s; 3 files / 2.2 MB took 240 s) because `_write_land_row_log` inserted one record per row via DuckDB `executemany`, while Studio routes read whole uploads into memory (blocking 1 GB+ files under the 3 GiB container limit) and `batch_ingest` swallowed mid-batch `IngestWaitTimeout` as per-file `ingest_error`.
