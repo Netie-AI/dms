@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: copula measure years, H1/in-2023 period, date affixes
+
+- A date-cell year in a copula measure slot ("is 2023 months", "is for 2023", "comes in 2023") stays unbacked even when another figure is in the same comma/and/newline span. Sentence-initial "<year> <noun>" is a period only when an aggregate (total/sum) follows the noun, so "2023 orders total 20.50." stays served and "2023 units were sold" does not. "in 2023" / Qn / Hn / FY are period without needing a second figure. Word-form years must spell the full year ("two thousand five"), not a bare small number ("twenty five" for 2005). Date heads may be followed by utc/at/on affixes (`order_date_utc`, `created_at_utc`); `day_count` / `createdBy` stay non-dates.
+
 ## 2026-12-17 - E2E-LAND-01 review: same-sentence period years
 
 - A date-cell year backs a token only in clearly period phrasing in the same sentence, and only when that sentence also states a different row-backed measure. Word-form years stay unbacked even if a digit year elsewhere is a period. Date idents are the whole name or the last token (`order_date`, `last_updated`); prefix tokens (`day_count`, `time_zone`) are not. Double-quoted `"order_date"` counts.

@@ -992,6 +992,7 @@ _DATE_PERIOD_IDENTS = frozenset(
 )
 _CREATED_UPDATED = frozenset({"created", "updated"})
 _DATE_FOLLOW_TOKENS = frozenset({"at", "on", "date", "time", "ts", "datetime"})
+_DATE_AFFIX_TOKENS = frozenset({"utc", "gmt", "tz", "at", "on", "ts", "iso", "local"})
 _IDENT_CLOSE = re.compile(r'["`\[\]]?([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*$')
 
 
@@ -1005,7 +1006,7 @@ def _ident_tokens(name: str) -> list[str]:
 
 
 def _is_date_period_ident(name: str) -> bool:
-    """True for a date/period column. Date tokens must be the whole name or the last token."""
+    """True for a date/period column. Date heads may be followed only by utc/at/on affixes."""
     if not name:
         return False
     compact = re.sub(r"[^a-z0-9]", "", name.casefold())
@@ -1016,13 +1017,22 @@ def _is_date_period_ident(name: str) -> bool:
     tokens = _ident_tokens(name)
     if not tokens:
         return False
-    last = tokens[-1]
-    if last in _DATE_PERIOD_IDENTS:
+    last_head = max(
+        (i for i, tok in enumerate(tokens) if tok in _DATE_PERIOD_IDENTS),
+        default=-1,
+    )
+    if last_head >= 0 and all(tok in _DATE_AFFIX_TOKENS for tok in tokens[last_head + 1 :]):
         return True
-    if last in _DATE_FOLLOW_TOKENS and tokens[0] in _CREATED_UPDATED:
-        return True
-    if last in _CREATED_UPDATED and len(tokens) > 1:
-        return True
+    for i, tok in enumerate(tokens):
+        if tok not in _CREATED_UPDATED:
+            continue
+        rest = tokens[i + 1 :]
+        if not rest:
+            return i > 0
+        if rest[0] in _DATE_FOLLOW_TOKENS and all(
+            t in _DATE_AFFIX_TOKENS | _DATE_FOLLOW_TOKENS for t in rest[1:]
+        ):
+            return True
     return False
 
 

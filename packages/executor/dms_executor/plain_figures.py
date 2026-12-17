@@ -467,17 +467,42 @@ def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 #: Allowlist only. A date-cell year backs a token in these constructs, nothing else.
-#: Every construct also needs a different row-backed figure in the same sentence.
-_PERIOD_YEAR_BEFORE = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:in|during|since|as\s+of|as\s+at|fy|fiscal|year|q[1-4]|for)[\s\-]*$",
+_PERIOD_PREP = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:in|during|since|as\s+of|as\s+at)[\s\-]*$",
     re.I,
 )
+_PERIOD_CODE_BEFORE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:fy|fiscal|q[1-4]|h[12])[\s\-]*$",
+    re.I,
+)
+_FOR_BEFORE = re.compile(r"(?:^|[^A-Za-z0-9])for[\s\-]*$", re.I)
+_YEAR_WORD_BEFORE = re.compile(r"(?:^|[^A-Za-z0-9])year[\s\-]*$", re.I)
 _PERIOD_YEAR_AFTER = re.compile(
-    r"^[\s\-]+(?:years?|quarters?|months?|h[12])(?![A-Za-z0-9])",
+    r"^[\s\-]+(?:years?|quarters?|months?|h[12]|q[1-4])(?![A-Za-z0-9])",
     re.I,
 )
-_YEAR_NOUN_AFTER = re.compile(r"^[\s\-]+[A-Za-z]{2,}(?![A-Za-z0-9])")
-_SENTENCE_BREAK = re.compile(r"(?<=[.!?;])\s+")
+_AGGREGATE_AFTER_NOUN = re.compile(
+    r"^[\s\-]+[A-Za-z]{2,}[\s\-]+(?:totals?|sum|sums)(?![A-Za-z0-9])",
+    re.I,
+)
+_COMES_IN = re.compile(r"(?:^|[^A-Za-z0-9])(?:comes?|came)\s+in[\s\-]*$", re.I)
+_COPULA_END = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+$",
+    re.I,
+)
+_COPULA_THEN_FOR = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+for[\s\-]*$",
+    re.I,
+)
+_COPULA_THEN_YEAR = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)\s+year[\s\-]*$",
+    re.I,
+)
+_MEASURE_IN = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:counts?|totals?|units?|items?|rows?|records?)\s+in[\s\-]*$",
+    re.I,
+)
+_SENTENCE_BREAK = re.compile(r"(?:(?<=[.!?;])\s+)|\n+")
 _ARTICLE_PREFIX = re.compile(r"^(?:the|a|an)$", re.I)
 _XML_TAG = re.compile(r"</?[^>]+>")
 _ONES = (
@@ -559,10 +584,16 @@ def _year_word_forms(year: Decimal) -> tuple[str, ...]:
             for part in _under_100_words(rest):
                 forms.append(f"two thousand {part}")
                 forms.append(f"two thousand and {part}")
-    if rest:
+    if rest >= 10:
         for c in _under_100_words(century):
             for r in _under_100_words(rest):
                 forms.append(f"{c} {r}")
+    elif rest:
+        ones = _ONES[rest]
+        for c in _under_100_words(century):
+            forms.append(f"{c} oh {ones}")
+            forms.append(f"{c}-oh-{ones}")
+            forms.append(f"{c} hundred {ones}")
     return tuple(forms)
 
 
@@ -575,15 +606,31 @@ def _is_period_year_label(
     text: str, start: int, end: int, *, has_other_backed: bool = False
 ) -> bool:
     """True when the year token is an allowlisted period construct in this sentence."""
-    if not has_other_backed:
-        return False
     left, right = _sentence_bounds(text, start, end)
     prefix = text[left:start]
     suffix = text[end:right]
-    if _PERIOD_YEAR_BEFORE.search(prefix) or _PERIOD_YEAR_AFTER.match(suffix):
+    if _COMES_IN.search(prefix) or _COPULA_THEN_FOR.search(prefix) or _COPULA_THEN_YEAR.search(
+        prefix
+    ):
+        return False
+    if _COPULA_END.search(prefix):
+        return False
+    if _PERIOD_CODE_BEFORE.search(prefix):
+        return True
+    if _PERIOD_YEAR_AFTER.match(suffix):
+        return True
+    if _PERIOD_PREP.search(prefix):
+        if _MEASURE_IN.search(prefix) and not has_other_backed:
+            return False
+        return True
+    if _FOR_BEFORE.search(prefix):
+        return has_other_backed
+    if _YEAR_WORD_BEFORE.search(prefix):
         return True
     head = _XML_TAG.sub(" ", prefix).strip()
-    if (not head or _ARTICLE_PREFIX.fullmatch(head)) and _YEAR_NOUN_AFTER.match(suffix):
+    if (not head or _ARTICLE_PREFIX.fullmatch(head)) and _AGGREGATE_AFTER_NOUN.match(
+        suffix
+    ):
         return True
     return False
 
