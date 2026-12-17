@@ -197,7 +197,9 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     for value in stated:
         if figure_supported(value, asked):
             continue
-        if value in date_years and not _date_year_in_measure_position(spaced_text, value):
+        if value in date_years and not _date_year_in_measure_position(
+            spaced_text, value, figures=backed_plus_derived
+        ):
             continue
         if value in embedded_lits:
             continue
@@ -452,38 +454,76 @@ def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return out
 
 
+#: Allowlist only. A date-cell year backs a token in these constructs, nothing else.
 _PERIOD_YEAR_BEFORE = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:in|during|for|of|from|to|through|until|since|over|"
-    r"as\s+of|year|yyyy|fy|q[1-4])[\s\-]*$",
+    r"(?:^|[^A-Za-z0-9])(?:in|during|since|as\s+of|as\s+at|fy|fiscal|year|q[1-4])[\s\-]*$",
     re.I,
 )
 _PERIOD_YEAR_AFTER = re.compile(
-    r"^[\s\-]+(?:orders?|sales|revenues?|rows?|records?|shipments?|transactions?|"
-    r"months?|weeks?|days?|years?|q[1-4]|"
-    r"jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
-    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|"
-    r"dec(?:ember)?)(?![A-Za-z0-9])",
+    r"^[\s\-]+(?:years?|quarters?|months?|h[12])(?![A-Za-z0-9])",
+    re.I,
+)
+_FOR_YEAR_BEFORE = re.compile(r"(?:^|[^A-Za-z0-9])for[\s\-]*$", re.I)
+_YEAR_NOUN_AFTER = re.compile(r"^[\s\-]+[A-Za-z]{2,}(?![A-Za-z0-9])")
+_COPULA_BEFORE_YEAR = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?|comes?|came)\s+$",
     re.I,
 )
 
 
-def _is_period_year_label(text: str, start: int, end: int) -> bool:
-    """True when the year token labels a period (in 2023, 2023 orders), not a measure."""
-    return bool(
-        _PERIOD_YEAR_BEFORE.search(text[:start]) or _PERIOD_YEAR_AFTER.match(text[end:])
-    )
+def _is_period_year_label(
+    text: str, start: int, end: int, *, has_other_backed: bool = False
+) -> bool:
+    """True when the year token is an allowlisted period construct, not a measure."""
+    prefix = text[:start]
+    suffix = text[end:]
+    if _PERIOD_YEAR_BEFORE.search(prefix) or _PERIOD_YEAR_AFTER.match(suffix):
+        return True
+    if has_other_backed and _FOR_YEAR_BEFORE.search(prefix):
+        return True
+    if (
+        has_other_backed
+        and _YEAR_NOUN_AFTER.match(suffix)
+        and not _COPULA_BEFORE_YEAR.search(prefix)
+    ):
+        return True
+    return False
 
 
-def _date_year_in_measure_position(text: str, year: Decimal) -> bool:
-    """True when ``year`` appears in ``text`` outside a date/period label."""
+def _other_row_backed_literal(
+    text: str, year: Decimal, figures: Sequence[Decimal]
+) -> bool:
     from dms_core.pii import NUMBER_LITERAL
 
     for match in NUMBER_LITERAL.finditer(text or ""):
-        if _number(match.group(0)) != year:
+        parsed = _number(match.group(0))
+        if parsed is None or parsed == year:
             continue
-        if not _is_period_year_label(text, match.start(), match.end()):
+        if figure_supported(parsed, figures):
             return True
     return False
+
+
+def _date_year_in_measure_position(
+    text: str, year: Decimal, *, figures: Sequence[Decimal] = ()
+) -> bool:
+    """True when ``year`` is a measure (digit or word-form), not only a period label.
+
+    No digit occurrence means a word-form year: that is a measure position.
+    """
+    from dms_core.pii import NUMBER_LITERAL
+
+    has_other = _other_row_backed_literal(text, year, figures)
+    seen = False
+    for match in NUMBER_LITERAL.finditer(text or ""):
+        if _number(match.group(0)) != year:
+            continue
+        seen = True
+        if not _is_period_year_label(
+            text, match.start(), match.end(), has_other_backed=has_other
+        ):
+            return True
+    return not seen
 
 
 def _date_cell_years(rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
@@ -691,7 +731,13 @@ def first_unbacked_literal(
             continue
         pending.append((raw, parsed, match.start(), match.end()))
     for raw, parsed, start, end in pending:
-        if parsed in date_years and _is_period_year_label(scanned, start, end):
+        has_other = any(
+            other != parsed and figure_supported(other, figures)
+            for _raw, other, _s, _e in pending
+        )
+        if parsed in date_years and _is_period_year_label(
+            scanned, start, end, has_other_backed=has_other
+        ):
             continue
         if not figure_supported(parsed, figures):
             return raw
