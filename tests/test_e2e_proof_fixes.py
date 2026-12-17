@@ -113,6 +113,22 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "Revenue over 2023",
     "The bill is for 2023",
     "Orders (2023) total 20.50.",
+    "Sold 2023 units. The largest line is 12.50.",
+    "Revenue totals 2023 units. The largest line is 12.50.",
+    "Reached 2023 rows. The largest line is 12.50.",
+    "We shipped 2023 orders; the largest line is 12.50.",
+    "Total sold: 2023 items, largest 12.50.",
+    "The bill is for 2023. The largest line is 12.50.",
+    "The total is for 2023. The largest line is 12.50.",
+    "The total is 2023 months.",
+    "The count is 2023 months.",
+    "The total is 2023 years.",
+    "The total is 2023 H1.",
+    "The total is year 2023.",
+    "The count is year 2023.",
+    "The count in 2023.",
+    "The total comes in 2023.",
+    "Units in 2023.",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -128,25 +144,34 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "The 2023 year total is 20.50.",
 )
 
-
-@pytest.mark.parametrize("text", _UNBACKED_DATE_YEAR_SENTENCES)
-def test_date_cell_year_measure_sentences_are_unbacked(text: str) -> None:
-    unbacked = first_unbacked_literal(text, _DATE_ROWS)
-    assert unbacked is not None, text
-    if "2023" in text and text != "2 out of 2023.":
-        assert "2023" in unbacked, text
+_WORD_FORM_UNBACKED = (
+    "The total is two thousand twenty-three.",
+    "The total is two thousand twenty-three. Orders in 2023 total 20.50.",
+)
 
 
-@pytest.mark.parametrize("text", _PERIOD_DATE_YEAR_SENTENCES)
-def test_date_cell_year_period_sentences_are_backed(text: str) -> None:
-    assert first_unbacked_literal(text, _DATE_ROWS) is None, text
+def _tool(name: str, args: dict[str, Any], tool_id: str) -> dict[str, Any]:
+    return {
+        "choices": [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": tool_id,
+                            "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(args)},
+                        }
+                    ],
+                },
+                "finish_reason": "tool_calls",
+            }
+        ]
+    }
 
 
-def test_word_form_year_in_measure_position_is_not_served() -> None:
-    """A spelled-out date-cell year is a measure and must be row-backed."""
-    text = "The total is two thousand twenty-three."
-    assert _date_year_in_measure_position(text, Decimal("2023")) is True
-
+def _settle_text(text: str, quantities: list[float]) -> tuple[bool, str]:
     class _NoMask:
         def unmask(self, value: str) -> str:
             return value
@@ -166,62 +191,61 @@ def test_word_form_year_in_measure_position_is_not_served() -> None:
         chart_src="",
         caveats_src="",
     )
-    reply = {
-        "choices": [
-            {
-                "message": {
-                    "role": "assistant",
-                    "content": None,
-                    "tool_calls": [
-                        {
-                            "id": "ans",
-                            "type": "function",
-                            "function": {
-                                "name": "return_answer",
-                                "arguments": json.dumps(
-                                    {
-                                        "direct_answer": text,
-                                        "explanation": "none",
-                                        "chart_hint": "none",
-                                        "caveats": "none",
-                                        "figures": [],
-                                    }
-                                ),
-                            },
-                        }
-                    ],
-                },
-                "finish_reason": "tool_calls",
-            }
-        ]
-    }
+    reply = _tool(
+        "return_answer",
+        {
+            "direct_answer": text,
+            "explanation": "none",
+            "chart_hint": "none",
+            "caveats": "none",
+            "figures": [],
+        },
+        "ans",
+    )
 
     def chat(_messages: Any, **_k: Any) -> dict[str, Any]:
-        return {
-            "choices": [
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": None,
-                        "tool_calls": [
-                            {
-                                "id": "chk",
-                                "type": "function",
-                                "function": {
-                                    "name": "list_quantities",
-                                    "arguments": json.dumps({"quantities": [2023]}),
-                                },
-                            }
-                        ],
-                    },
-                    "finish_reason": "tool_calls",
-                }
-            ]
-        }
+        return _tool("list_quantities", {"quantities": quantities}, "chk")
 
     ok, _cost = settle(state, reply, chat)
-    assert ok is False
-    assert state.failed == NOT_IN_ROWS
+    return ok, str(state.failed or "")
+
+
+def _stated_quantities(text: str) -> list[float]:
+    values = [2023.0]
+    if "12.50" in text:
+        values.append(12.50)
+    if "8.00" in text:
+        values.append(8.00)
+    if "20.50" in text:
+        values.append(20.50)
+    return values
+
+
+@pytest.mark.parametrize("text", _UNBACKED_DATE_YEAR_SENTENCES)
+def test_date_cell_year_measure_sentences_are_unbacked(text: str) -> None:
+    unbacked = first_unbacked_literal(text, _DATE_ROWS)
+    assert unbacked is not None, text
+    if "2023" in text and text != "2 out of 2023.":
+        assert "2023" in unbacked, text
+    ok, failed = _settle_text(text, _stated_quantities(text))
+    assert ok is False, text
+    assert failed == NOT_IN_ROWS, text
+
+
+@pytest.mark.parametrize("text", _PERIOD_DATE_YEAR_SENTENCES)
+def test_date_cell_year_period_sentences_are_backed(text: str) -> None:
+    assert first_unbacked_literal(text, _DATE_ROWS) is None, text
+    ok, failed = _settle_text(text, _stated_quantities(text))
+    assert ok is True, (text, failed)
+
+
+@pytest.mark.parametrize("text", _WORD_FORM_UNBACKED)
+def test_word_form_year_in_measure_position_is_not_served(text: str) -> None:
+    """A spelled-out date-cell year is a measure and must be row-backed."""
+    assert _date_year_in_measure_position(text, Decimal("2023")) is True
+    ok, failed = _settle_text(text, _stated_quantities(text))
+    assert ok is False, text
+    assert failed == NOT_IN_ROWS, text
 
 
 def test_people_map_owner_question_is_not_pii_direct_abstain() -> None:
@@ -290,6 +314,21 @@ def test_created_by_is_not_a_date_column_datetime_is() -> None:
     assert _year_in_sql(
         "SELECT * FROM bronze.orders WHERE `order_date` = 20230115", "2023"
     )
+    assert _year_in_sql(
+        'SELECT * FROM bronze.orders WHERE "order_date" = 20230115', "2023"
+    )
+    assert _year_in_sql(
+        'SELECT * FROM bronze.orders WHERE o."order_date" = 20230115', "2023"
+    )
+    assert _year_in_sql(
+        'SELECT * FROM bronze.orders WHERE "orders"."order_date" = 20230115', "2023"
+    )
+    assert _year_in_sql("SELECT * FROM items WHERE last_updated = 20230115", "2023")
+    assert _year_in_sql("SELECT * FROM items WHERE lastUpdated = 20230115", "2023")
+    for ident in ("day_count", "month_total", "period_id", "time_zone"):
+        sql = f"SELECT * FROM items WHERE {ident} = 202301"
+        assert not _year_in_sql(sql, "2023"), ident
+        assert _all_time_year_pad("sales in 2023", sql) == "2023", ident
 
 
 def _two_table_catalog() -> dict[str, Any]:
