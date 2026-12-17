@@ -1,10 +1,8 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-17, HARNESS-PRECISION-01 plus land #1029 @ `d7653748`
-**Tip:** Fewer false refusals and exact projections on the NAS BIRD 100 cold miss (33/100), distributor 2/8 then 6/8, pharmacy q03 2x join fan-out. Projection trim, hard-PII whole-answer only, place/org names not personal, list/plural-which multi-row, mask recover, E4 hop, first-hop SQL nudge, no table-name ask-back, `fanout_refused` on non-unique dimension aggregates. Merged land #1029 @ `d7653748` (keep `=`/`:`/`-` linkers while stripping wrap separators; self-join stays unverified_join). Unit tests only. Not PASS.
-**Last updated:** 2026-12-17, E2E-LAND-01 keep symbol linkers under wrap-strip
-**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition, including year ranges. Non-word separators after an amount linker are transparent; the linker symbol itself stays. Self-join stays unverified_join. Default unbacked. Not PASS.
-**Last updated:** 2026-12-17, E2E-LAND-01 non-word wrap / in-year total
-**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition, including year ranges. Any non-letter/non-digit run between an amount linker and a period mark is transparent. Self-join stays unverified_join. Default unbacked. Not PASS.
+**Last updated:** 2026-12-17, HARNESS-PRECISION-01 plus land #1029 @ `438de2c6`
+**Tip:** Fewer false refusals and exact projections on the NAS BIRD 100 cold miss (33/100), distributor 2/8 then 6/8, pharmacy q03 2x join fan-out. Projection trim, hard-PII whole-answer only, place/org names not personal, list/plural-which multi-row, mask recover, E4 hop, first-hop SQL nudge, no table-name ask-back, `fanout_refused` on non-unique dimension aggregates. Merged land #1029 @ `438de2c6` (metric subjects default to measure; entity list is closed; self-join stays unverified_join). Unit tests only. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 metric subjects default to measure
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition on an entity/activity or total. Other copula+predicate+in-year subjects are measures (`The value is reported in YEAR`). Closed list is the entity side. Self-join stays unverified_join. Default unbacked. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 colon-total years / is-in / glued FY2023
 **Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period phrasing (in/Qn/Hn/FY including glued FY2023; year+noun+total/sum). Copula measure slots, "is/was in", "is for year", "comes in", and total/count/sum labels before "<year> months/years" stay unbacked. Word-form years must spell the full year. Date idents allow utc/at/on affixes; `day_count`/`createdBy` are not. Unverified inferred links stay abstain/ask-back. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 copula measure years / H1 period / date affixes

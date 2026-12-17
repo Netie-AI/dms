@@ -8,6 +8,30 @@ Append-only. Never edited, only added to. Newest first.
 - **What.** Prompt/tool pack VERSION 8 asks for exactly the named columns in order, aggregate only, no helper id/name unless asked. One post-SQL projection trim when the question names N items and SQL returns more, or SELECT *, or a single-total ask with extra columns; rows stay full. `question_requests_pii` abstains only on hard kinds (email, NRIC, phone, account, DOB, passport). `_TYPED_DATE_COL` treats `_ending` as a period date. E12 `_PER_GROUP_ASK` includes list, plural which, for every. Recover from executed rows on `mask_token_leak` when unmask is granted. One E4 recover hop from rows. Facility, warehouse, branch, and company names are not personal; a hospital-shaped warehouse label stays visible. A first hop with no SQL gets one `run_sql` nudge instead of giving up. Thin empty/no-SQL refusals do not ask the person to name tables. An aggregate over a join whose dimension keys are not unique is `fanout_refused`: one rewrite to pre-aggregate or DISTINCT the dimension, then abstain; a 2x doubled sum is never served green. Invented figures, unverified joins, and grants stay closed. Year-pad on a 2026 ask is not this change.
 - **Tests.** `tests/test_harness_precision_01.py`. Prompt pack version 8. No BIRD remeasure here.
 
+## 2026-12-17 - E2E-LAND-01 review: metric subjects default to measure
+
+- ``is PRED in YEAR`` is a measure unless the subject head is an entity/activity (store, market, company, business, sales, orders, customers) or total/sum/revenue. ``The value is reported in 2023`` and ``average of totals is`` stay measures. ``X is YEAR`` cannot tell value from store, so the closed list is the entity side.
+
+## 2026-12-17 - E2E-LAND-01 review: quantity head noun vs entity period
+
+- The noun next to the copula is the subject head, so ``this number`` / ``total number`` / ``Numbers are`` are measures and ``the store is busy in YEAR`` is a period. A comma-set-off predicate on a quantity NP (``The count, reported in 2023``) is a measure. Quantity vs entity is a closed head-noun list.
+
+## 2026-12-17 - E2E-LAND-01 review: quantity subjects are measures
+
+- ``the {noun} is PRED in YEAR`` is a measure unless ``{noun}`` is total/sum/revenue. ``Number of orders is reported in 2023`` is a measure. ``The total is reported in 2023`` and ``Sales are high in 2023`` stay periods.
+
+## 2026-12-17 - E2E-LAND-01 review: count heads, for-locative, fraction tokens
+
+- A count/units subject plus `in YEAR` stays a measure (`The count is reported in 2023`). A total-head predicate plus a follow-on (`..., largest 12.50`) stays a measure; a bare `The total is reported in 2023.` stays a period. A copula complement number plus `for YEAR` is a period. Fractions (`½`) peel as numeric modifiers.
+
+## 2026-12-17 - E2E-LAND-01 review: numeric modifiers vs locative predicates
+
+- Numbers and number-like tokens (`2`, `2x`, `12.50`) between an amount linker and FY/Q/H/year are modifiers, so the year is the value. `in`/`during`/`within` after a predicate (`highest`, `reported`) stays a locative period; a number that is the copula complement (`is 20.50 in 2023`) stays a period.
+
+## 2026-12-17 - E2E-LAND-01 review: linker-prefix modifiers, bare total, 4-digit amount
+
+- A copula/comparison linker with only modifiers between it and a period mark is a measure (`exactly FY 2023`). Sentence-initial `2023 total.` is a measure. A 4-digit amount such as 1000 is not a prior year bound.
+
 ## 2026-12-17 - E2E-LAND-01 review: keep symbol linkers while stripping wrap
 
 - A trailing `=` / `:` / hyphen amount linker is not stripped with the separator run after it (`Total =; FY 2023`). A hyphen after a digit stays a range mark (`2022-2023`).

@@ -224,6 +224,88 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "Total =; FY 2023, largest 12.50",
     "Total: ; FY 2023",
     "Total -; FY 2023",
+    "The total is exactly FY 2023.",
+    "The total is approx FY 2023.",
+    "Just under FY 2023.",
+    "The total is exactly Q1 2023.",
+    "More than FY 2023.",
+    "The total is exactly for 2023.",
+    "The total is precisely FY 2023.",
+    "The total is only FY 2023.",
+    "The total is merely FY 2023.",
+    "The total is literally FY 2023.",
+    "The total is not FY 2023.",
+    "The total is exactly year 2023.",
+    "The total is exactly H1 2023.",
+    "The total is exactly fiscal 2023.",
+    "Less than FY 2023.",
+    "Greater than FY 2023.",
+    "Fewer than FY 2023.",
+    "At least FY 2023.",
+    "At most FY 2023.",
+    "No more than FY 2023.",
+    "The total is under FY 2023.",
+    "The total equals exactly FY 2023.",
+    "The total comes to exactly FY 2023.",
+    "The total amounts to exactly FY 2023.",
+    "The total is, exactly FY 2023.",
+    "The total is (exactly FY 2023).",
+    "The total is exactly in 2023.",
+    "The total is exactly FY 2023. The largest line is 12.50.",
+    "Just under FY 2023. The largest line is 12.50.",
+    "2023 total.",
+    "2023 totals.",
+    "The total is exactly 2 FY 2023.",
+    "The total is exactly 1 FY 2023.",
+    "The total is 12.50, exactly FY 2023.",
+    "The total is exactly 12.50 FY 2023.",
+    "The total is 12.50 exactly FY 2023.",
+    "The total is 2x FY 2023.",
+    "The total is exactly 2 in 2023.",
+    "The count is reported in 2023.",
+    "The count is recorded in 2023.",
+    "The count is highest in 2023.",
+    "The total is given in 2023.",
+    "The count is reported in 2023, largest 12.50",
+    "The total is reported in 2023, largest 12.50",
+    "Units are recorded in 2023, largest 12.50",
+    "The count is reported in 2023. The largest line is 12.50.",
+    "The total is exactly ½ FY 2023.",
+    "The total is ½ of FY 2023.",
+    "The number is reported in 2023, largest 12.50",
+    "The amount is reported in 2023, largest 12.50",
+    "The quantity is reported in 2023, largest 12.50",
+    "The figure is reported in 2023, largest 12.50",
+    "The volume is reported in 2023, largest 12.50",
+    "The tally is reported in 2023, largest 12.50",
+    "The number is high in 2023.",
+    "The amount is high in 2023.",
+    "The quantity is highest in 2023.",
+    "The number is reported in 2023. The largest line is 12.50.",
+    "The amount is recorded in 2023.",
+    "Number of orders is reported in 2023.",
+    "This number is reported in 2023.",
+    "The total number is reported in 2023.",
+    "Numbers are reported in 2023.",
+    "Amounts are reported in 2023.",
+    "Quantities are reported in 2023.",
+    "Figures are reported in 2023.",
+    "Tallies are reported in 2023.",
+    "The count, reported in 2023, is high.",
+    "The value is reported in 2023.",
+    "The balance is reported in 2023.",
+    "The average is reported in 2023.",
+    "The score is reported in 2023.",
+    "The rate is reported in 2023.",
+    "The percentage is reported in 2023.",
+    "The level is reported in 2023.",
+    "The size is reported in 2023.",
+    "The price is reported in 2023.",
+    "The cost is reported in 2023.",
+    "Values are reported in 2023.",
+    "The value, reported in 2023, is high.",
+    "The average of totals is reported in 2023.",
+    "The value is high in 2023.",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -275,6 +357,26 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "Revenue in 2023 total 20.50.",
     "The sum in 2023 is 12.50.",
     "Count for 2023 total 20.50.",
+    "The total is 20.50 in 2023.",
+    "Sales are highest in 2023.",
+    "The total is highest in 2023.",
+    "The total is reported in 2023.",
+    "Revenue is highest in 2023.",
+    "Orders are lowest in 2023.",
+    "The total is recorded in 2023.",
+    "The total is 20.50 for 2023.",
+    "The total is 12.50 for 2023.",
+    "Revenue is 8.00 for 2023.",
+    "The total is 8.00 for 2023.",
+    "Sales are high in 2023.",
+    "Orders are low in 2023.",
+    "Revenue is strong in 2023.",
+    "Sales are flat in 2023.",
+    "The total is stable in 2023.",
+    "The store is busy in 2023.",
+    "The market is strong in 2023.",
+    "The business is growing in 2023.",
+    "The company is profitable in 2023.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (
@@ -320,12 +422,26 @@ _RANGE_PERIOD_SENTENCES = (
     "Orders in 2022/2023 total 20.50.",
 )
 
+_AMOUNT_YEAR_ROWS = [
+    {"order_date": datetime.date(2023, 3, 15), "total": Decimal("1000")},
+    {"order_date": datetime.date(2023, 4, 1), "total": Decimal("500")},
+]
+
+_AMOUNT_PERIOD_SENTENCES = (
+    "The total is 1000 in 2023.",
+    "The total is 1500 in 2023.",
+    "The total is 1,000 in 2023.",
+    "The total is 1000 for 2023.",
+    "Revenue is 1000 for 2023.",
+)
+
 _WORD_FORM_UNBACKED = (
     "The total is two thousand twenty-three.",
     "The total is two thousand twenty-three. Orders in 2023 total 20.50.",
     "The total is approximately FY two thousand twenty-three.",
     "The total is (FY two thousand twenty-three).",
     "Total =; FY two thousand twenty-three",
+    "The total is exactly FY two thousand twenty-three.",
 )
 
 
@@ -399,10 +515,22 @@ def _stated_quantities(text: str, year: float = 2023.0) -> list[float]:
         values.append(8.00)
     if "20.50" in text:
         values.append(20.50)
-    if "There are 2" in text or "is 2." in text or ": 2." in text:
+    if (
+        "There are 2" in text
+        or "is 2." in text
+        or ": 2." in text
+        or " 2 " in text
+        or "2x" in text
+    ):
         values.append(2.0)
+    if " 1 " in text:
+        values.append(1.0)
     if "2022" in text:
         values.append(2022.0)
+    if "1500" in text:
+        values.append(1500.0)
+    if "1000" in text or "1,000" in text:
+        values.append(1000.0)
     return values
 
 
@@ -428,6 +556,13 @@ def test_date_cell_year_period_sentences_are_backed(text: str) -> None:
 def test_date_cell_year_range_period_sentences_are_backed(text: str) -> None:
     assert first_unbacked_literal(text, _RANGE_ROWS) is None, text
     ok, failed = _settle_text(text, _stated_quantities(text), rows=_RANGE_ROWS)
+    assert ok is True, (text, failed)
+
+
+@pytest.mark.parametrize("text", _AMOUNT_PERIOD_SENTENCES)
+def test_four_digit_amount_does_not_uncover_period_year(text: str) -> None:
+    assert first_unbacked_literal(text, _AMOUNT_YEAR_ROWS) is None, text
+    ok, failed = _settle_text(text, _stated_quantities(text), rows=_AMOUNT_YEAR_ROWS)
     assert ok is True, (text, failed)
 
 
