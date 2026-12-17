@@ -911,6 +911,14 @@ def _publish(
         for key in ("served_model", "served_provider", "served_local"):
             if isinstance(payload, dict) and key in payload:
                 env[key] = payload[key]
+    output = getattr(result, "output", None)
+    if isinstance(output, dict) and output.get("result_id"):
+        env["result"] = {
+            "id": output.get("result_id"),
+            "row_count": output.get("row_count"),
+            "sha256": output.get("result_sha256"),
+            "preview_rows": output.get("preview_rows"),
+        }
     return env
 
 

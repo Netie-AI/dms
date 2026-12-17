@@ -551,6 +551,13 @@ def execute_sql(
         rel = con.execute(sql, bind) if bind else con.execute(sql)
         cols = [d[0] for d in rel.description]
         rows = [dict(zip(cols, row, strict=True)) for row in rel.fetchall()]
+        if product:
+            try:
+                from dms_executor.result_store import store_rows
+
+                store_rows(cols, rows, sql=sql)
+            except Exception:
+                pass
         after, after_tz = _read_con_clock(con)
         if product or answer_clock:
             _publish_engine_clock(before, before_tz, after, after_tz)

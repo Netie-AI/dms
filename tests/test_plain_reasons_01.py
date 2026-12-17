@@ -181,9 +181,12 @@ def test_flag_is_the_exact_digit_one(monkeypatch: pytest.MonkeyPatch) -> None:
 _STOPS = {"_abstain", "_abstain_env", "_no", "_stop", "path_miss_envelope"}
 
 
-def _lead(node: ast.AST) -> object:
+def _lead(node: ast.AST, consts: dict[str, str] | None = None) -> object:
     if isinstance(node, ast.Constant):
         return node.value
+    if isinstance(node, ast.Name) and consts:
+        # ``state.failed = CHECK_UNAVAILABLE``: a module-level string constant.
+        return consts.get(node.id)
     if isinstance(node, ast.JoinedStr) and node.values:
         first = node.values[0]
         return first.value if isinstance(first, ast.Constant) else None
@@ -205,18 +208,30 @@ def _stop_codes(path: Path) -> set[str]:
 
     ``state.failed = "<code>"`` and ``state.failed or "<code>"`` (the plain
     path), and the literal reason handed to a local stop helper (``_STOPS``),
-    a ``x or "<code>"`` fallback included.
+    a ``x or "<code>"`` fallback included. A module-level string constant
+    (``state.failed = CHECK_UNAVAILABLE`` in ``plain_figures``) counts as its
+    literal, so a code named once and assigned by name is still seen.
     """
     found: set[str] = set()
-    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    consts = {
+        target.id: stmt.value.value
+        for stmt in tree.body
+        if isinstance(stmt, ast.Assign)
+        and isinstance(stmt.value, ast.Constant)
+        and isinstance(stmt.value.value, str)
+        for target in stmt.targets
+        if isinstance(target, ast.Name)
+    }
+    for node in ast.walk(tree):
         if isinstance(node, ast.Assign):
             if any(isinstance(t, ast.Attribute) and t.attr == "failed" for t in node.targets):
                 for part in ast.walk(node.value):
-                    _add_code(found, _lead(part))
+                    _add_code(found, _lead(part, consts))
         elif isinstance(node, ast.BoolOp) and isinstance(node.op, ast.Or):
             if any(isinstance(v, ast.Attribute) and v.attr == "failed" for v in node.values):
                 for value in node.values:
-                    _add_code(found, _lead(value))
+                    _add_code(found, _lead(value, consts))
         elif isinstance(node, ast.Call):
             func = node.func
             name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
@@ -226,7 +241,7 @@ def _stop_codes(path: Path) -> set[str]:
             for arg in args:
                 parts = arg.values if isinstance(arg, ast.BoolOp) else [arg]
                 for part in parts:
-                    _add_code(found, _lead(part))
+                    _add_code(found, _lead(part, consts))
     return found
 
 
@@ -277,6 +292,17 @@ def test_every_reachable_reason_code_has_a_plain_sentence() -> None:
         "model_cannot",
         "keep_gt_empty",
         "submit_failed",
+        # Added on main since this test was written: the figure check (#996, #1004)
+        # and the plain path's own stops (DMS_PLAIN_PATH, on by default).
+        "figure_check_unavailable",
+        "figure_not_in_rows",
+        "placeholder_answer",
+        "mask_token_leak",
+        "no_sql",
+        "tool_cap",
+        "repeated_tool",
+        "execute_failed",
+        "source_permission_denied",
     } <= found
     missing = sorted(found - set(REASON_SENTENCES))
     assert missing == [], f"reason codes with no plain sentence: {missing}"
@@ -758,6 +784,60 @@ def test_bronze_sheet_refusal_is_one_plain_sentence(
     assert any(str(item).startswith(code) for item in body["assumptions"])
     if value != "1":
         assert body["text"].startswith(f"ABSTAIN {code}")
+        return
+    _assert_plain(body["text"], codes={code})
+    from dms_executor.plain_reasons import REASON_SENTENCES
+
+    assert body["text"] == REASON_SENTENCES[code]
+
+
+#: The plain path's figure-check stops, and the sentence each rendered with the flag off.
+_OFF_FIGURE_STOPS: dict[str, str] = {
+    "figure_check_unavailable": (
+        "I could not check the figures in that answer, so I did not give it."
+    ),
+    "placeholder_answer": "I cannot state a figure that is not in the query result.",
+}
+
+
+@pytest.mark.parametrize("value", [None, "1"])
+@pytest.mark.parametrize("code", sorted(_OFF_FIGURE_STOPS))
+def test_plain_path_figure_check_stop_is_one_plain_sentence(
+    code: str, value: str | None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """DMS_PLAIN_PATH=1. The figure check stops the answer and no table is served.
+
+    ``figure_check_unavailable`` (#996, #1004): the check call errored.
+    ``placeholder_answer``: the model returned a stock line instead of an answer.
+    Must fail before this change with the flag on for ``placeholder_answer``: the
+    table had no sentence for it, and the text claimed a figure was not in the rows.
+    """
+    import dms_executor.plain_figures as figures
+    from dms_executor import plain_path
+    from test_plain_figure_words_01 import _ask as _figure_ask
+    from test_plain_figure_words_01 import _model, _reason
+    from test_plain_path_01 import _answer
+
+    _set_flag(monkeypatch, value)
+    plain_path.reset_cache()
+    monkeypatch.setattr(figures, "recover", lambda _state: False)
+    if code == "figure_check_unavailable":
+        script = _model(
+            [_answer("The longest lead time is five days.", (5,))],
+            [RuntimeError("upstream down")],
+        )
+    else:
+        script = _model([_answer("Here are the query results.")], [])
+    try:
+        body = _figure_ask(tmp_path, monkeypatch, script)
+    finally:
+        plain_path.reset_cache()
+    _assert_refusal(body)
+    assert body["rows"] == []
+    assert code in _reason(body)
+    assert "five days" not in body["text"]
+    if value != "1":
+        assert body["text"] == _OFF_FIGURE_STOPS[code]
         return
     _assert_plain(body["text"], codes={code})
     from dms_executor.plain_reasons import REASON_SENTENCES

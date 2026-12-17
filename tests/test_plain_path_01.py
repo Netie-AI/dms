@@ -958,7 +958,10 @@ def test_ranked_summary_invented_figure_is_not_served(tmp_path: Path) -> None:
     assert len(result["rows"]) == 3
 
 
-def test_ranked_summary_is_kept_when_the_check_cannot_run(tmp_path: Path) -> None:
+def test_ranked_summary_is_not_served_unchecked_when_the_check_cannot_run(
+    tmp_path: Path,
+) -> None:
+    """#996: the model text is unchecked, so it is dropped; the rows are shown."""
     db = tmp_path / "t.sqlite"
     _stock_db(db)
     sql = "select warehouse, qty from stock order by qty desc"
@@ -979,10 +982,19 @@ def test_ranked_summary_is_kept_when_the_check_cannot_run(tmp_path: Path) -> Non
         dialect="sqlite",
         chat=script,
     )
-    assert result["abstained"] is False, result["text"]
-    assert "WH-A leads with 110" in str(result["text"])
-    assert "Here are the query results." not in str(result["text"])
-    assert len(result["rows"]) == 3
+    text = str(result["text"])
+    assert result["abstained"] is False, text
+    assert "leads with" not in text
+    assert text.startswith("I could not check the figures in that answer")
+    assert "not in the query result" not in text
+    assert "WH-A (qty: 110)" in text
+    assert "Here are the query results." not in text
+    assert [(r["warehouse"], r["qty"]) for r in result["rows"]] == [
+        ("WH-A", 110),
+        ("WH-B", 80),
+        ("WH-C", 40),
+    ]
+    assert_envelope_valid(result["envelope"])
 
 
 def test_placeholder_first_answer_is_repaired_to_a_summary(tmp_path: Path) -> None:
