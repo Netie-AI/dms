@@ -106,9 +106,9 @@ def test_distributor_ground_truth_row_counts(tmp_path: Path) -> None:
     q02 = truth["q02_expiry_90_by_warehouse"]
     assert len(q02) == 3
     assert {row["warehouse_name"] for row in q02} == {
-        "Shah Alam DC",
-        "Penang DC",
-        "Johor Bahru DC",
+        "Shah Alam Warehouse",
+        "Penang Warehouse",
+        "Johor Bahru Warehouse",
     }
     assert all("sku_code" not in row for row in q02)
     assert len(truth["q04_principals_margin"]) == 6

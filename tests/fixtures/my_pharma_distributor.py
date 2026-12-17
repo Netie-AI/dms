@@ -148,9 +148,11 @@ DIST_PEOPLE: tuple[dict[str, Any], ...] = (
 )
 
 WAREHOUSES_ROWS: tuple[tuple[str, str, str, str], ...] = (
-    ("WH-SA01", "Shah Alam DC", "Shah Alam", "Selangor"),
-    ("WH-PG02", "Penang DC", "George Town", "Penang"),
-    ("WH-JB03", "Johor Bahru DC", "Johor Bahru", "Johor"),
+    # Not "Penang DC": the core masker reads "City XX" as a US place code
+    # (address PII) and masked the name in answers. See test_my_pharma_distributor_fixture.
+    ("WH-SA01", "Shah Alam Warehouse", "Shah Alam", "Selangor"),
+    ("WH-PG02", "Penang Warehouse", "George Town", "Penang"),
+    ("WH-JB03", "Johor Bahru Warehouse", "Johor Bahru", "Johor"),
 )
 
 TERRITORIES_ROWS: tuple[tuple[str, str, str, str], ...] = (
@@ -336,8 +338,8 @@ DIST_DEMO_QUESTIONS: tuple[DistDemoQuestion, ...] = (
         qid="dist_q03_ontime_by_warehouse",
         actor="aina_hq",
         question=(
-            "What was on-time delivery performance at Shah Alam DC, Penang DC, "
-            "and Johor Bahru DC in November 2026? "
+            "What was on-time delivery performance at the Shah Alam, Penang "
+            "and Johor Bahru warehouses in November 2026? "
             "Show warehouse, deliveries, on-time count, and on-time percent."
         ),
         description="On-time delivery last month by warehouse.",
