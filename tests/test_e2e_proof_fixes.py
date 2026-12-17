@@ -180,6 +180,11 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "Sold for 2023.",
     "The bill for 2023, largest 12.50",
     "The total in 2023\nThe largest line is 12.50.",
+    "Just above FY 2023.",
+    "The total is\nFY 2023.",
+    "The total in 2023, the largest line is 12.50.",
+    "The total in 2023, largest 12.50",
+    "The total is approximately FY 2023.",
     "Total = in 2023",
     "The total amounts to in 2023.",
     "The total is roughly FY 2023.",
@@ -225,6 +230,8 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "Orders from 2023 to 2023 total 20.50.",
     "Orders in _2023_ total 20.50.",
     "Orders in '2023' total 20.50.",
+    "Units sold in 2023 total 20.50.",
+    "Total 2023 is 20.50.",
 )
 
 _DATE_IDENTS_YYYYMMDD = (
@@ -254,9 +261,20 @@ _DATE_ROWS_2005 = [
     {"order_date": datetime.date(2005, 4, 1), "total": Decimal("8.00")},
 ]
 
+_RANGE_ROWS = [
+    {"order_date": datetime.date(2022, 3, 15), "total": Decimal("12.50")},
+    {"order_date": datetime.date(2023, 4, 1), "total": Decimal("8.00")},
+]
+
+_RANGE_PERIOD_SENTENCES = (
+    "Orders between 2022 and 2023 total 20.50.",
+    "Units sold in 2023 total 20.50.",
+)
+
 _WORD_FORM_UNBACKED = (
     "The total is two thousand twenty-three.",
     "The total is two thousand twenty-three. Orders in 2023 total 20.50.",
+    "The total is approximately FY two thousand twenty-three.",
 )
 
 
@@ -332,6 +350,8 @@ def _stated_quantities(text: str, year: float = 2023.0) -> list[float]:
         values.append(20.50)
     if "There are 2" in text or "is 2." in text or ": 2." in text:
         values.append(2.0)
+    if "2022" in text:
+        values.append(2022.0)
     return values
 
 
@@ -350,6 +370,13 @@ def test_date_cell_year_measure_sentences_are_unbacked(text: str) -> None:
 def test_date_cell_year_period_sentences_are_backed(text: str) -> None:
     assert first_unbacked_literal(text, _DATE_ROWS) is None, text
     ok, failed = _settle_text(text, _stated_quantities(text))
+    assert ok is True, (text, failed)
+
+
+@pytest.mark.parametrize("text", _RANGE_PERIOD_SENTENCES)
+def test_date_cell_year_range_period_sentences_are_backed(text: str) -> None:
+    assert first_unbacked_literal(text, _RANGE_ROWS) is None, text
+    ok, failed = _settle_text(text, _stated_quantities(text), rows=_RANGE_ROWS)
     assert ok is True, (text, failed)
 
 
@@ -534,24 +561,27 @@ def _two_table_catalog() -> dict[str, Any]:
     }
 
 
-def test_unverified_join_does_not_pass_on_few_physical_tables(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Unverified inferred links must not green when eval returned no error from <2 tables."""
+@pytest.mark.parametrize(
+    "sql",
+    (
+        "SELECT o.amount FROM orders o JOIN customers c ON o.amount = c.name",
+        "SELECT a.amount FROM orders a JOIN orders b ON a.amount = b.customer_id",
+    ),
+)
+def test_unverified_join_does_not_pass_on_few_physical_tables(sql: str) -> None:
+    """Unverified inferred links and self-joins must not green; both check paths refuse."""
     from dms_executor import inplace_query as iq
     from dms_executor import plain_path as pp
 
-    def _few_physical(*_a: Any, **_k: Any) -> tuple[None, list[str], list[dict[str, str]]]:
-        return None, [], []
-
-    monkeypatch.setattr(pp, "_evaluate_join_and_union", _few_physical)
     catalog = _two_table_catalog()
-    sql = (
-        "SELECT o.amount FROM orders o JOIN customers c ON o.amount = c.name"
-    )
     err = iq._check_cross_source_joins(sql, catalog, catalog["tables"])
-    assert err is not None
-    assert str(err).startswith("unverified_join"), err
+    assert err is not None, sql
+    assert str(err).startswith("unverified_join"), (sql, err)
+    join_err, _bases, _choices = pp._evaluate_join_and_union(
+        sql, space_id=str(catalog["space_id"]), mapped=catalog
+    )
+    assert join_err is not None, sql
+    assert str(join_err).startswith("unverified_join"), (sql, join_err)
 
 
 def test_pii_question_on_bronze_still_direct_abstains() -> None:

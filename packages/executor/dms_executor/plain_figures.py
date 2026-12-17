@@ -469,13 +469,23 @@ def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
 #: Date-cell year: amount complement = measure; time-preposition / noun modifier = period.
 _PEEL_MARK = re.compile(
     r"(?:fy|fiscal|q[1-4]|h[12]|year|throughout|during|within|since|from|for|"
-    r"in|as\s+of|as\s+at|early|late|mid)[\s\-]*$",
+    r"in|as\s+of|as\s+at|early|late|mid|between)[\s\-]*$",
+    re.I,
+)
+_TIME_PREP_MARK = re.compile(
+    r"(?:throughout|during|within|since|from|for|in|as\s+of|as\s+at|"
+    r"early|late|mid|between)[\s\-]*$",
     re.I,
 )
 _PEEL_OF = re.compile(r"of[\s\-]*$", re.I)
 _PEEL_TO = re.compile(r"to[\s\-]*$", re.I)
+_PEEL_AND = re.compile(r"and[\s\-]*$", re.I)
 _FROM_YEAR_TO = re.compile(
     r"from[\s\-]+(?:(?:fy|fiscal|q[1-4]|h[12])[\s\-]*)?\d{4}[\s\-]+to[\s\-]*$",
+    re.I,
+)
+_BETWEEN_YEAR_AND = re.compile(
+    r"between[\s\-]+(?:(?:fy|fiscal|q[1-4]|h[12])[\s\-]*)?\d{4}[\s\-]+and[\s\-]*$",
     re.I,
 )
 _CODE_BEFORE_OF = re.compile(
@@ -511,9 +521,12 @@ _AMOUNT_LINK = re.compile(
     r"|(?:^|[^A-Za-z0-9])(?:amounts?\s+to|stands?\s+at|"
     r"(?:comes?|came)(?:\s+(?:to|in))?|"
     r"totalled|totaled|totalling|totaling|"
-    r"just\s+over|up\s+to|(?<![A-Za-z])over|sold|"
-    r"dropped|went|reached|shipped)\s*$"
+    r"just\s+(?:over|above)|up\s+to|(?<![A-Za-z])(?:over|above))\s*$"
     r"|[=\:\-]\s*$",
+    re.I,
+)
+_QUANTITY_VERB = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:sold|dropped|went|reached|shipped)\s*$",
     re.I,
 )
 _OUT_OF = re.compile(r"(?:^|[^A-Za-z0-9])out\s+of[\s\-]*$", re.I)
@@ -578,11 +591,18 @@ _TENS = (
 )
 
 
+def _newline_continues_amount(text: str, left: int, nl_at: int) -> bool:
+    """True when a newline sits after a value-linker (``is\\nFY 2023``)."""
+    return bool(_AMOUNT_LINK.search(text[left:nl_at].rstrip()))
+
+
 def _sentence_bounds(text: str, start: int, end: int) -> tuple[int, int]:
     """Inclusive-exclusive span of the sentence that holds ``text[start:end]``."""
     left = 0
     right = len(text)
     for match in _SENTENCE_BREAK.finditer(text):
+        if "\n" in match.group(0) and _newline_continues_amount(text, left, match.start()):
+            continue
         if match.end() <= start:
             left = match.end()
         elif match.start() >= end:
@@ -667,14 +687,17 @@ def _plain_affix(prefix: str, suffix: str) -> tuple[str, str]:
     return p, s
 
 
-def _peel_period_marks(prefix: str) -> tuple[str, bool]:
+def _peel_period_marks(prefix: str) -> tuple[str, bool, bool]:
     """Strip trailing time-prepositions and period codes so a value-linker stays visible."""
     s = prefix
     peeled = False
+    had_time = False
     while True:
-        s = s.rstrip(" \t-")
+        s = s.rstrip(" \t\r\n-")
         match = _PEEL_MARK.search(s)
         if match and (match.start() == 0 or not s[match.start() - 1].isalnum()):
+            if _TIME_PREP_MARK.search(s):
+                had_time = True
             s = s[: match.start()]
             peeled = True
             continue
@@ -687,36 +710,45 @@ def _peel_period_marks(prefix: str) -> tuple[str, bool]:
         if match and _FROM_YEAR_TO.search(s):
             s = s[: match.start()]
             peeled = True
+            had_time = True
             continue
-        return s, peeled
+        match = _PEEL_AND.search(s)
+        if match and _BETWEEN_YEAR_AND.search(s):
+            s = s[: match.start()]
+            peeled = True
+            had_time = True
+            continue
+        return s, peeled, had_time
 
 
-def _is_measure_frame(head: str, prefix: str) -> bool:
+def _is_measure_frame(head: str, prefix: str, *, time_prep: bool) -> bool:
     """True when the year is the complement/value of an amount expression."""
-    return bool(
-        _AMOUNT_LINK.search(head)
-        or _OUT_OF.search(prefix)
-        or _MEASURE_NOUN_OF.search(prefix)
-    )
+    if _AMOUNT_LINK.search(head) or _OUT_OF.search(prefix) or _MEASURE_NOUN_OF.search(prefix):
+        return True
+    if _QUANTITY_VERB.search(head):
+        # "Units sold in 2023": noun + participle + time prep. "Sold 2023": verb + value.
+        if time_prep and len(_XML_TAG.sub(" ", head).split()) >= 2:
+            return False
+        return True
+    return False
 
 
 def _is_period_year_label(
     text: str, start: int, end: int, *, has_other_backed: bool = False
 ) -> bool:
     """True when the year is a period reference and not a measure value. Default False."""
+    del has_other_backed
     left, right = _sentence_bounds(text, start, end)
     prefix, suffix = _plain_affix(text[left:start], text[end:right])
-    head, had_period = _peel_period_marks(prefix)
-    if _is_measure_frame(head, prefix):
+    head, had_period, had_time = _peel_period_marks(prefix)
+    if _is_measure_frame(head, prefix, time_prep=had_time):
         return False
     if _COUNT_HEAD.search(head) and not _VALUE_AFTER.match(suffix):
         return False
     if _BILL_HEAD.search(head):
         return False
-    if _TOTAL_HEAD.search(head) and not (
-        _VALUE_AFTER.match(suffix) or has_other_backed
-    ):
-        return False
+    if _TOTAL_HEAD.search(head):
+        return bool(_VALUE_AFTER.match(suffix))
     if had_period:
         return True
     if _PERIOD_CODE_AFTER.match(suffix) or _PERIOD_NOUN_THEN_AGGREGATE.match(suffix):

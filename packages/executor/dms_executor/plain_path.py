@@ -1656,7 +1656,8 @@ def _evaluate_join_and_union(
         if ct:
             phys_tables.add(ct)
 
-    if len(phys_tables) < 2:
+    has_join = any(isinstance(j, exp.Join) for j in tree.find_all(exp.Join))
+    if len(phys_tables) < 2 and not has_join:
         return None, bases, []
 
     # Build lookup index of plausible links
