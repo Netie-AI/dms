@@ -999,7 +999,9 @@ _DATE_PERIOD_IDENTS = frozenset(
 _CREATED_UPDATED = frozenset({"created", "updated"})
 _DATE_FOLLOW_TOKENS = frozenset({"at", "on", "date", "time", "ts", "datetime"})
 _DATE_AFFIX_TOKENS = frozenset({"utc", "gmt", "tz", "at", "on", "ts", "iso", "local"})
-_IDENT_CLOSE = re.compile(r'["`\[\](]?([A-Za-z_][A-Za-z0-9_]*)["`\]\)]?\s*$')
+_IDENT_CLOSE = re.compile(
+    r'["`\[\(]?\s*([A-Za-z_][A-Za-z0-9_]*)\s*["`\]\)]?\s*$'
+)
 
 
 def _ident_tokens(name: str) -> list[str]:
