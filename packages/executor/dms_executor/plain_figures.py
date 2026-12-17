@@ -199,7 +199,10 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
             continue
         if value in date_years:
             if not _date_year_in_measure_position(
-                spaced_text, value, figures=backed_plus_derived
+                spaced_text,
+                value,
+                figures=backed_plus_derived,
+                rows=[*rows, *masked_rows],
             ):
                 continue
             if not figure_supported(value, backed_plus_derived):
@@ -562,24 +565,30 @@ _TOTAL_SUBJECT = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:totals?|sums?|revenues?)\b",
     re.I,
 )
-#: Locative ``is PRED in YEAR`` stays a period only for these heads plus total/sum/revenue.
-#: Metric heads (value, average, score, ...) are the open class. ``X is YEAR`` is a
-#: measure for both store and value, so that probe cannot separate them.
-_ENTITY_NOUN = re.compile(
-    r"^(?:stores?|markets?|compan(?:y|ies)|business(?:es)?|"
-    r"sales|orders?|customers?)$",
-    re.I,
-)
+#: Total/sum/revenue heads keep a locative predicate (``The total is reported in YEAR``).
 _TOTAL_NOUN = re.compile(r"^(?:totals?|sums?|revenues?)$", re.I)
 _COPULA_TAIL = re.compile(
     r"(?:^|[^A-Za-z0-9])([A-Za-z]+)\s+of\s+[A-Za-z]+\s+(?:is|are|was|were)\b"
     r"|(?:^|[^A-Za-z0-9])([A-Za-z]+)\s+(?:is|are|was|were)\b",
     re.I,
 )
+_OF_COPULA = re.compile(
+    r"(?:^|[^A-Za-z0-9])([A-Za-z]+)\s+of\s+[A-Za-z]+\s+(?:is|are|was|were)\b",
+    re.I,
+)
 _COMMA_PRED = re.compile(
     r"(?:^|[^A-Za-z0-9])([A-Za-z]+)\s*,\s*[A-Za-z]+\s*$",
     re.I,
 )
+_REPORT_PRED = re.compile(r"^(?:reported|recorded)$", re.I)
+_DEGREE_PRED = re.compile(r"^(?:high|highest|low|lowest)$", re.I)
+_HAS_DET = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:the|a|an|this|that|these|those|its|our|their|"
+    r"my|your|his|her|each|every|any|some|no)\s+\S",
+    re.I,
+)
+_IDENT_SPLIT = re.compile(r"[^A-Za-z0-9]+")
+_CAMEL_CHUNK = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
 _QUANTITY_VERB = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:sold|dropped|went|reached|shipped)\s*$",
     re.I,
@@ -690,8 +699,65 @@ def _suffix_is_bare(suffix: str) -> bool:
     return not re.sub(r"[\s.!?]+", "", suffix or "")
 
 
-def _is_entity_or_total(noun: str) -> bool:
-    return bool(_ENTITY_NOUN.match(noun) or _TOTAL_NOUN.match(noun))
+def _ident_tokens(ident: str) -> set[str]:
+    out: set[str] = set()
+    folded = ident.casefold()
+    if folded:
+        out.add(folded)
+    for part in _IDENT_SPLIT.split(ident):
+        if part:
+            out.add(part.casefold())
+    for chunk in _CAMEL_CHUNK.findall(ident):
+        out.add(chunk.casefold())
+    return out
+
+
+def _head_in(noun: str, bag: set[str]) -> bool:
+    n = noun.casefold()
+    if n in bag:
+        return True
+    if n.endswith("ies") and len(n) > 3 and (n[:-3] + "y") in bag:
+        return True
+    if n.endswith("es") and len(n) > 2 and n[:-2] in bag:
+        return True
+    return bool(n.endswith("s") and len(n) > 1 and n[:-1] in bag)
+
+
+def _schema_heads(
+    rows: Sequence[Mapping[str, Any]],
+) -> tuple[set[str], set[str]]:
+    """Column-name tokens: numeric-only columns are metrics, else entities.
+
+    Cell strings join the entity bag. Table names are not in a row mapping.
+    """
+    flags: dict[str, set[str]] = {}
+    entity_values: set[str] = set()
+    for row in rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        for key, value in row.items():
+            key_s = str(key)
+            if value is None:
+                continue
+            if isinstance(value, bool):
+                flags.setdefault(key_s, set()).add("entity")
+            elif isinstance(value, (int, float, Decimal)):
+                flags.setdefault(key_s, set()).add("metric")
+            else:
+                flags.setdefault(key_s, set()).add("entity")
+                if isinstance(value, str):
+                    cleaned = value.strip()
+                    if len(cleaned) >= 2 and _number(cleaned) is None:
+                        entity_values.add(cleaned.casefold())
+    metric: set[str] = set()
+    entity: set[str] = set(entity_values)
+    for key, kinds in flags.items():
+        toks = _ident_tokens(key)
+        if kinds == {"metric"}:
+            metric |= toks
+        else:
+            entity |= toks
+    return metric, entity
 
 
 def _subject_head(text: str) -> str | None:
@@ -702,33 +768,55 @@ def _subject_head(text: str) -> str | None:
     return match.group(1) or match.group(2)
 
 
-def _is_quantity_subject(text: str) -> bool:
-    """True when the copula head is a metric, not an entity or total.
+def _should_peel_predicate(
+    before: str,
+    token: str,
+    *,
+    metric_heads: set[str] | frozenset[str] = frozenset(),
+    entity_heads: set[str] | frozenset[str] = frozenset(),
+) -> bool:
+    """True when a locative predicate should peel so the year is a measure.
 
-    ``average of totals is`` heads at average. ``total number is`` heads at
-    number. ``the store is busy in YEAR`` and ``the total is reported in YEAR``
-    stay locative periods.
+    Schema: a subject that names a numeric column peels; a dimension/cell
+    value keeps. Fallback (no schema hit): locative period, except reporting
+    verbs, degree adjectives with a determiner, and ``X of Y`` where X is not
+    total/sum/revenue. ``X is YEAR`` is a measure for both store and value, so
+    that probe cannot separate them. No noun list.
     """
-    head = _subject_head(text)
-    if not head:
+    of_match = _OF_COPULA.search(before)
+    if of_match:
+        return not bool(_TOTAL_NOUN.match(of_match.group(1)))
+    head = _subject_head(before)
+    if head and _TOTAL_NOUN.match(head):
         return False
-    return not _is_entity_or_total(head)
+    if head and entity_heads and _head_in(head, set(entity_heads)):
+        return False
+    if head and metric_heads and _head_in(head, set(metric_heads)):
+        return True
+    if _REPORT_PRED.match(token):
+        return True
+    return bool(_DEGREE_PRED.match(token) and _HAS_DET.search(before))
 
 
 def _is_metric_comma_pred(head: str) -> bool:
-    """True for ``The value, reported in YEAR``: metric NP plus a set-off predicate."""
+    """True for ``The value, reported in YEAR``: NP plus a set-off predicate, not total-head."""
     match = _COMMA_PRED.search(head)
-    return bool(match and not _is_entity_or_total(match.group(1)))
+    return bool(match and not _TOTAL_NOUN.match(match.group(1)))
 
 
 def _expose_amount_link(
-    head: str, *, keep_predicate: bool = False, keep_number: bool = False
+    head: str,
+    *,
+    keep_predicate: bool = False,
+    keep_number: bool = False,
+    metric_heads: set[str] | frozenset[str] = frozenset(),
+    entity_heads: set[str] | frozenset[str] = frozenset(),
 ) -> str:
     """Peel trailing modifiers so a copula/comparison linker at the left is visible.
 
-    Locative ``in``/``during``/``within``: leave a predicate (``highest in``)
-    unless the subject is a generic quantity. A number that is the copula
-    complement (``is 20.50 in/for``) stays. FY/Q/H/year still peels those tokens.
+    Locative ``in``/``during``/``within``: leave a predicate unless a measure
+    signal peels it. A number that is the copula complement (``is 20.50 in/for``)
+    stays. FY/Q/H/year still peels those tokens.
     """
     s = head
     while True:
@@ -743,7 +831,12 @@ def _expose_amount_link(
                 if (
                     keep_predicate
                     and _is_locative_predicate(token)
-                    and not _is_quantity_subject(before)
+                    and not _should_peel_predicate(
+                        before,
+                        token,
+                        metric_heads=metric_heads,
+                        entity_heads=entity_heads,
+                    )
                 ):
                     return s
                 s = before
@@ -905,13 +998,24 @@ def _peel_period_marks(prefix: str) -> tuple[str, bool, bool, bool, bool, bool]:
 
 
 def _is_measure_frame(
-    head: str, prefix: str, *, time_prep: bool, sold_time: bool, locative: bool = False
+    head: str,
+    prefix: str,
+    *,
+    time_prep: bool,
+    sold_time: bool,
+    locative: bool = False,
+    metric_heads: set[str] | frozenset[str] = frozenset(),
+    entity_heads: set[str] | frozenset[str] = frozenset(),
 ) -> bool:
     """True when the year is the complement/value of an amount expression."""
     if (
         _has_amount_link(
             _expose_amount_link(
-                head, keep_predicate=locative, keep_number=time_prep or locative
+                head,
+                keep_predicate=locative,
+                keep_number=time_prep or locative,
+                metric_heads=metric_heads,
+                entity_heads=entity_heads,
             )
         )
         or _is_metric_comma_pred(head)
@@ -928,7 +1032,12 @@ def _is_measure_frame(
 
 
 def _is_period_year_label(
-    text: str, start: int, end: int, *, has_other_backed: bool = False
+    text: str,
+    start: int,
+    end: int,
+    *,
+    has_other_backed: bool = False,
+    rows: Sequence[Mapping[str, Any]] = (),
 ) -> bool:
     """True when the year is a period reference and not a measure value. Default False."""
     del has_other_backed
@@ -937,8 +1046,15 @@ def _is_period_year_label(
     head, had_period, had_time, sold_time, had_in, had_locative = _peel_period_marks(
         prefix
     )
+    metric_heads, entity_heads = _schema_heads(rows)
     if _is_measure_frame(
-        head, prefix, time_prep=had_time, sold_time=sold_time, locative=had_locative
+        head,
+        prefix,
+        time_prep=had_time,
+        sold_time=sold_time,
+        locative=had_locative,
+        metric_heads=metric_heads,
+        entity_heads=entity_heads,
     ):
         return False
     if _COUNT_HEAD.search(head):
@@ -955,7 +1071,7 @@ def _is_period_year_label(
         if had_time and not had_in:
             return True
         return bool(_VALUE_AFTER.match(suffix) or _YEAR_THEN_AGGREGATE.match(suffix))
-    if had_in and _TOTAL_SUBJECT.search(head):
+    if had_in and _subject_head(head):
         word = _TRAILING_WORD.search(_strip_linker_wrap(head))
         if word and _is_locative_predicate(word.group(0).strip()):
             if not (
@@ -992,12 +1108,18 @@ def _other_row_backed_literal(
 
 
 def _year_occurrence_is_measure(
-    text: str, start: int, end: int, year: Decimal, figures: Sequence[Decimal]
+    text: str,
+    start: int,
+    end: int,
+    year: Decimal,
+    figures: Sequence[Decimal],
+    *,
+    rows: Sequence[Mapping[str, Any]] = (),
 ) -> bool:
     left, right = _sentence_bounds(text, start, end)
     has_other = _other_row_backed_literal(text[left:right], year, figures)
     return not _is_period_year_label(
-        text, start, end, has_other_backed=has_other
+        text, start, end, has_other_backed=has_other, rows=rows
     )
 
 
@@ -1014,7 +1136,11 @@ def _extra_year_spans(text: str, year: int) -> list[tuple[int, int]]:
 
 
 def _date_year_in_measure_position(
-    text: str, year: Decimal, *, figures: Sequence[Decimal] = ()
+    text: str,
+    year: Decimal,
+    *,
+    figures: Sequence[Decimal] = (),
+    rows: Sequence[Mapping[str, Any]] = (),
 ) -> bool:
     """True when ``year`` is a measure (digit or word-form), not only a period label.
 
@@ -1031,7 +1157,9 @@ def _date_year_in_measure_position(
     for start, end in word_spans:
         seen = True
         seen_at.add(start)
-        if _year_occurrence_is_measure(text, start, end, year, figures):
+        if _year_occurrence_is_measure(
+            text, start, end, year, figures, rows=rows
+        ):
             return True
     for match in NUMBER_LITERAL.finditer(text or ""):
         if _number(match.group(0)) != year:
@@ -1039,7 +1167,7 @@ def _date_year_in_measure_position(
         seen = True
         seen_at.add(match.start())
         if _year_occurrence_is_measure(
-            text, match.start(), match.end(), year, figures
+            text, match.start(), match.end(), year, figures, rows=rows
         ):
             return True
     try:
@@ -1052,7 +1180,9 @@ def _date_year_in_measure_position(
                 continue
             seen = True
             seen_at.add(start)
-            if _year_occurrence_is_measure(text, start, end, year, figures):
+            if _year_occurrence_is_measure(
+                text, start, end, year, figures, rows=rows
+            ):
                 return True
     return not seen
 
@@ -1282,7 +1412,7 @@ def first_unbacked_literal(
             for _raw, other, s, _e in pending
         )
         if parsed in date_years and _is_period_year_label(
-            scanned, start, end, has_other_backed=has_other
+            scanned, start, end, has_other_backed=has_other, rows=string_source
         ):
             continue
         if not figure_supported(parsed, figures):
