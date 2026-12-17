@@ -96,6 +96,24 @@ release, so a later 2026 run is one flag away once the database question is sett
 Published scores must be matched to the release: pre-28-Oct-2026 papers and the
 Legacy table use the older set; the live leaderboard uses 2026.
 
+## Runner changes (scripts/bench/bird)
+
+- `load_questions` reads `.json` and the 2026 `.jsonl`, and renames a repeated
+  `question_id` (`137`, `137#2`) so all 500 are scored and resume cannot merge two rows.
+- `bench.bird.report` builds the JSON and Markdown report: pinned file hash and release
+  label, overall, per difficulty (simple, moderate, challenging), per database.
+  Every id in the question file is in the denominator; a partial run shows `ran` of `n`
+  and is `INCOMPLETE`. EX is the existing official set comparison (`bench.bird.ex`).
+- Commands (flag `DMS_BIRD_HARNESS=1` for `run`):
+
+```
+python scripts/bench/bird/__main__.py run --arm dms --concurrency 2 \
+  --questions $D/mini_dev_sqlite.json --db-root $D/dev_databases --spaces spaces.json \
+  --out run.jsonl --report-json rep.json --report-md rep.md      # resumable: reruns skip done ids
+python scripts/bench/bird/__main__.py report --jsonl run.jsonl --questions $D/mini_dev_sqlite.json \
+  --report-json rep.json --report-md rep.md                      # rebuild from the JSONL
+```
+
 ## Open items
 
 1. Diff the Docker Hub SQLite image against the zip databases to decide whether 2026
