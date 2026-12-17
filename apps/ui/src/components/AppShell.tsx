@@ -7,8 +7,21 @@ import { LeftNav } from "@/components/LeftNav";
 import { SourcePanel } from "@/components/SourcePanel";
 import { TabBar } from "@/components/TabBar";
 import { TopBar } from "@/components/TopBar";
-import { useNavCollapsed, useSourcePanelOpen } from "@/context/AppContext";
+import { useApp, useNavCollapsed, useSourcePanelOpen } from "@/context/AppContext";
 import { useIsLg } from "@/lib/viewport";
+
+function SpaceDeepLinkNotice() {
+  const { spaceLinkNotice } = useApp();
+  if (!spaceLinkNotice) return null;
+  return (
+    <div
+      role="status"
+      className="shrink-0 border-b border-[var(--color-line)] bg-[var(--color-paper-2)] px-4 py-2 text-center text-xs text-[var(--color-ink)]"
+    >
+      {spaceLinkNotice}
+    </div>
+  );
+}
 
 export function AppShell() {
   const { pathname } = useLocation();
@@ -22,6 +35,7 @@ export function AppShell() {
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col overflow-x-hidden">
       <TopBar inert={overlay} />
+      <SpaceDeepLinkNotice />
       <DemoFallbackBanner />
       <ApiOfflineBanner />
       <div className="flex min-h-0 min-w-0 flex-1">

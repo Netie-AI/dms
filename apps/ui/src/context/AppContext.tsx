@@ -18,6 +18,7 @@ import {
   type SpacesListBody,
 } from "@/lib/api";
 import { applyFetchedSpaces, insertCreatedSpace } from "@/lib/spaceList";
+import { parseStudioDeepLink, resolveStudioDeepLink } from "@/lib/studioDeepLink";
 import { publishFeatures } from "@/lib/features";
 import { useAskStages, type AskStageEvent } from "@/components/studio/AskStages";
 import { sourcesForPanel } from "@/lib/sourcePanel";
@@ -73,6 +74,11 @@ type AppState = {
   role: AppRole;
   setRole: (r: AppRole) => void;
   setActiveSpaceId: (id: string | null) => void;
+  /** Demo persona for X-DMS-Act-As. Empty means the signed-in user. */
+  actAsPerson: string;
+  setActAsPerson: (id: string) => void;
+  /** Set when `?space=` is not in the granted list. Never an error page. */
+  spaceLinkNotice: string | null;
   /** Put a just-created Space in the list now, so no reload is needed to see it. */
   addSpace: (space: SpaceSummary, persisted?: boolean, hint?: string) => void;
   /** Replace the session list from the server. The only way a poll-like fetch inserts rows. */
@@ -154,6 +160,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Last settled /library/sources count per Space. Null means the fetch has not landed.
   const [sourceCounts, setSourceCounts] = useState<Record<string, number>>({});
   const [activeSpaceId, setActiveSpaceIdState] = useState<string | null>(FIXTURE_SPACES[0].id);
+  const deepLinkRef = useRef(
+    parseStudioDeepLink(typeof window === "undefined" ? "" : window.location.search),
+  );
+  const deepLinkAppliedRef = useRef(false);
+  const [spaceLinkNotice, setSpaceLinkNotice] = useState<string | null>(null);
+  const [actAsPerson, setActAsPerson] = useState(() => deepLinkRef.current.personaId ?? "");
   const [role, setRole] = useState<AppRole>("steward");
   const [selectedValueId, setSelectedValueId] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState(newSessionId);
@@ -201,8 +213,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const groundedTablesRef = useRef(groundedTables);
   const activeSpaceIdRef = useRef(activeSpaceId);
   const sessionIdRef = useRef(sessionId);
+  const actAsPersonRef = useRef(actAsPerson);
   groundedTablesRef.current = groundedTables;
   sessionIdRef.current = sessionId;
+  actAsPersonRef.current = actAsPerson;
 
   const setGrounded = useCallback((tables: string[], labels: string[] = []) => {
     setGroundedTables(tables);
@@ -320,7 +334,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSpacesPersisted(false);
     }
     if (body.hint) setSpacesStorageHint(body.hint);
+    const grantedIds = list.map((s) => s.id);
+    const applyDeepLink = !deepLinkAppliedRef.current;
+    if (applyDeepLink) {
+      deepLinkAppliedRef.current = true;
+      const resolved = resolveStudioDeepLink(deepLinkRef.current.spaceId, grantedIds);
+      if (resolved.kind === "unknown") {
+        setSpaceLinkNotice(resolved.notice);
+      }
+    }
     setActiveSpaceIdState((prev) => {
+      if (applyDeepLink) {
+        const resolved = resolveStudioDeepLink(deepLinkRef.current.spaceId, grantedIds);
+        if (resolved.kind === "selected") {
+          activeSpaceIdRef.current = resolved.spaceId;
+          return resolved.spaceId;
+        }
+      }
       // null is Company (default ACL), a real choice. Do not treat it as
       // uninitialized or the first Space fetch snaps the switcher back.
       if (prev === null) return prev;
@@ -425,6 +455,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
           space_id: activeSpaceIdRef.current,
           session_id: sessionIdRef.current,
           grounded_tables: groundedTablesRef.current,
+          act_as: actAsPersonRef.current || undefined,
         },
         ctrl.signal,
         askId,
@@ -529,6 +560,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     role,
     setRole,
     setActiveSpaceId,
+    actAsPerson,
+    setActAsPerson,
+    spaceLinkNotice,
     addSpace,
     refreshSpaces,
     selectedValueId,

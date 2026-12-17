@@ -28,13 +28,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from pii_mask_check import check_all  # noqa: E402
 
-# These eight strings are masked on ca34419d. They must stay visible.
+# Ordinary typed-date columns. Must stay visible. week_ending is the 2026-12-17
+# till-sales over-mask (was tagged DOB because *_ending was not a typed date).
 _DATE_COLUMNS = (
     ("ts", "2026-09-30 10:00:00"),
     ("created_at", "2026-10-01"),
     ("shipped_at", "2026-09-30"),
     ("event_time", "2026-09-30"),
     ("audit_due", "2026-09-30"),
+    ("week_ending", "2026-11-22"),
 )
 _PROSE_VISIBLE = (
     "As of 2026-10-01",
@@ -71,7 +73,7 @@ def _served(
 
 
 def test_mask_payload_keeps_ordinary_dates_codes_and_native_dates() -> None:
-    """Fails on ca34419d: each of these eight strings, plus date and datetime."""
+    """Fails on ca34419d: each of these typed-date strings, plus date and datetime."""
     row = {column: value for column, value in _DATE_COLUMNS}
     row["qty"] = 12
     row["amount"] = 12847.5
@@ -546,3 +548,38 @@ def test_crm_accounts_star_is_not_the_demo_warehouse() -> None:
     assert row["last_login_ts"] == "2026-09-30 10:00:00"
     assert is_mask_token(row["birth_date"])
     assert "1990-01-15" not in str(env["rows"])
+
+
+def test_week_ending_till_sales_stay_visible_and_birth_stays_masked() -> None:
+    """Live 2026-12-17: weekly till-sales week_ending was tagged DOB / DMSMASK.
+
+    Period columns (*_ending) are typed dates, not personal data. A real
+    birth_date on the same payload stays masked. SELECT * stays fail-closed.
+    """
+    assert classify_column("week_ending", ["2026-11-22"]) is None
+    assert classify_column("period_ending", ["2026-12-13"]) is None
+    assert classify_column("birth_date", ["1990-01-15"]) == "dob"
+    named = _served(
+        text="Week ending 2026-11-22 sold 12 units.",
+        rows=[{"week_ending": "2026-11-22", "units_sold": 12}],
+        sql_used="SELECT week_ending, units_sold FROM sell_out_weekly",
+    )
+    assert named["rows"][0]["week_ending"] == "2026-11-22"
+    assert named["rows"][0]["units_sold"] == 12
+    assert "2026-11-22" in named["text"]
+    assert "DMSMASK_" not in named["text"]
+    birth = _served(
+        text="Listed.",
+        rows=[{"birth_date": "1990-01-15"}],
+        sql_used="SELECT birth_date FROM patients",
+    )
+    assert is_mask_token(birth["rows"][0]["birth_date"])
+    assert "1990-01-15" not in str(birth["rows"])
+    reset_untraced_date_column_count()
+    star = _served(
+        text="Listed.",
+        rows=[{"week_ending": "2026-11-22"}],
+        sql_used="SELECT * FROM sell_out_weekly",
+    )
+    assert is_mask_token(star["rows"][0]["week_ending"])
+    assert untraced_date_column_count() == 1

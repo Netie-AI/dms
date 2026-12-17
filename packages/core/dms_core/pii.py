@@ -98,7 +98,7 @@ _FREE_TEXT_COL = re.compile(r"(?i)(?:text|body|comment|about_?me|title|notes|not
 # _DOB_COL and are not in this set. Free-text cells are not in this set.
 _TYPED_DATE_COL = re.compile(
     r"(?i)(?:^|_)(?:ts|timestamps?|datetimes?|expiry|expires|as_of|months?|quarters?|weeks?)$"
-    r"|(?:_at|_date|_time|_ts|_due)$"
+    r"|(?:_at|_date|_time|_ts|_due|_ending)$"
 )
 _ADDRESS_COL = re.compile(
     r"(?i)(?:^|_)(?:street|streets|mailstreet|mail_street|streetabr|street_abr|"

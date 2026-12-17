@@ -239,6 +239,7 @@ def _run_after_arm(
     # Verify landed rows, _src provenance, and _land_row_log lineage from a new RO handle.
     con = duckdb.connect(str(wh_path), read_only=True)
     try:
+        landed_sum = 0
         tables_checked: set[str] = set()
         for entry in receipt.files:
             if not entry.ingested or not entry.table:
@@ -256,11 +257,18 @@ def _run_after_arm(
                 ).fetchone()
             )
             if has_source_file and entry.file:
+                src_label = f"{entry.file}#{entry.sheet}" if entry.sheet else entry.file
                 row = con.execute(
                     f"SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {qual} "
-                    f"WHERE _source_file = ?",
-                    [entry.file],
+                    "WHERE _source_file = ?",
+                    [src_label],
                 ).fetchone()
+                if (row is None or int(row[0] or 0) == 0) and src_label != entry.file:
+                    row = con.execute(
+                        f"SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {qual} "
+                        "WHERE _source_file = ?",
+                        [entry.file],
+                    ).fetchone()
             else:
                 if qual in tables_checked:
                     continue
@@ -275,6 +283,9 @@ def _run_after_arm(
                     f"{arm_name}: _src row provenance mismatch on {entry.table} ({detail}): "
                     f"cnt={cnt}, min={min_r}, max={max_r}"
                 )
+            landed_sum += int(cnt)
+        if landed_sum != expected_rows:
+            raise RuntimeError(f"{arm_name}: landed {landed_sum} rows, expected {expected_rows}")
 
         range_sum_row = con.execute(
             """
@@ -290,7 +301,6 @@ def _run_after_arm(
             raise RuntimeError(
                 f"{arm_name}: row log recorded {logged_accepted} accepted, expected {expected_rows}"
             )
-        landed_sum = logged_accepted
         # Spot-check _land_row_log view resolution on first and last row of the first file.
         first_src = csv_paths[0].name
         first_hit = con.execute(

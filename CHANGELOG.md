@@ -2,6 +2,60 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - Merge #1029 e2e-proof-land into sell-demo (#1023)
+
+- **Why.** Draft PR #1029 @0ef50a11 is green on required CI. Sell-demo #1023 needs the three e2e-proof gate holes without dropping E12, hop-path LinkType, or the NAS fixture work.
+- **What.** Normal merge commit (no force-push). Gate C: unverified inferred joins stay abstain/ask-back. Date-cell year does not back a measure. YYYYMM/YYYYMMDD on a non-date column is not a year filter. Keep E12 `for every` / which-at-which (no bare `every`). Hop-path unique parent stays `many_to_one` plus `one_to_one`. Allowlist `envelope.py` line numbers only.
+- **Tests.** `tests/test_e2e_proof_fixes.py`; sell-demo fixture/scorer tests; E12 `_requests_multiple_rows`; `rule_inventory --check`.
+
+## 2026-12-17 - Hop-path LinkType cardinality stays many_to_one
+
+- **Why.** lint-type-test on `4850606a`: mypy rejected `LinkType(..., "one_to_one" if is_1to1 else "many_to_one")`. `Cardinality` is `many_to_one` / `many_to_many` / `unverified`; 1-to-1 is the `one_to_one` bool (A2-03).
+- **What.** Unique parent key still measures `many_to_one` with `one_to_one=is_1to1`. Same shape as `Ontology.verify`.
+- **Tests.** mypy on `packages/executor/dms_executor`.
+
+## 2026-12-17 - E12: for every / which-at-which, not bare every
+
+- **Why.** CI on `fa7cfbd6`: `test_r9_a_clean_named_engine_still_serves_its_own_figure` abstained. `_PER_GROUP_ASK` treated bare "every" as a per-item ask, so "Across every supplier lot, what does the stock cost us in total?" demoted a one-row SUM. Allowlist line numbers in `envelope.py` were also stale after the E12 insert.
+- **What.** Keep `for every` and `which X at which Y`. Drop bare `every`. Replace allowlist line numbers only; no new keys. Wrong figures still fail.
+- **Tests.** `_requests_multiple_rows` is false on the R9 contract-total wording; true on "for every product" and "which products at which branches". `rule_inventory --check` exits 0.
+
+## 2026-12-17 - Sell-demo NAS @28faddb: q05 reporting status, q08 asked columns, q03 fan-out fixture
+
+- **Why.** Live NAS @28faddb (Claude Code shim, learned memory off, 17 Dec 19:20 SGT): distributor 6/8; pharmacy_demo 5/8. q03 served George Town RM 5570 / PJ SS2 RM 4540 = 2x gold (2785 / 2270) after a 2-row join fan-out. q05 returned 4 overdue stock-count requests (`row_count_short 4<8`) because "sent this week's stock count" pointed at the requests table. q08 `value_mismatch` on 256/256 rows because gold required unasked `sale_id`.
+- **What.** Pharmacy sell q05 names branch reporting status ("already reported"), not sent/stock-count/request. Gold till-sales filter uses `reporting_status = 'reported'`. q08 `score_columns` are `branch_id`, `sku_code`, `week_ending`, `units_sold`. Fixture test: HQ stock's two query persons joined before SUM doubles GT/PJ to the NAS figures and the asked-column scorer rejects them. Did not ship the join-cardinality gate (harness-precision). Wrong figures still fail.
+- **Tests.** `test_q03_query_person_fanout_doubles_holding_cost`; `test_q05_four_request_rows_fail_product_reconcile`; `test_q08_asked_columns_drop_unasked_sale_id`; wording pins drop "sent" / "stock count".
+
+## 2026-12-17 - Sell-demo asked-column scorer, pharmacy q05 scope, distributor fixture grain
+
+- **Why.** Live NAS @59f1421 (Claude Code shim, learned memory off): pharmacy_demo 6/8; distributor 2/8, 4 wrong, 2 abstained, 0 placeholders. Pharmacy q03 figures matched gold; the scorer failed on unasked `branch_id`/`state`. Pharmacy q05 sold 808/848 vs gold 564/664 (all eight branches vs six that sent a stock count). Distributor: q01 AR needed a finance-only customer name (cross-source join 0 rows); q02 listed lots not warehouse holding cost; q04 extra gold `principal_id`; q06 `wh_stock_YYYY_MM` month filter; q03 warehouse PII and q07 year pad left to other PRs.
+- **What.** Business-demo scorer projects gold to `score_columns` (keys plus every asked figure, exact). Empty keeps full gold (`--dataset pharma`). Pharmacy q05 wording scopes till sales to branches that sent this week's stock count. Distributor invoices carry `customer_name`; q02 gold and question are warehouse grain; monthly files are `warehouse_stock_<month>_2026.xlsx` grouping to `bronze.warehouse_stock`; central sales file carries November 2026 in the name. Wrong figures still fail. Did not duplicate PII/year-pad product fixes. Did not merge land or harness-precision (no green PRs on GitHub yet).
+- **Tests.** `tests/test_sell_demo_score_01.py` (hidden gold cells, +1 cost, 808 vs 564, q02 lot rows vs 3 warehouses). Distributor grouping stem, invoice `customer_name`, q02 three warehouses.
+
+## 2026-12-17 - Sell-demo NAS RCA: DuckDB CHECKPOINT, E12 list-ask, week_ending, holding cost
+
+- **Why.** Live NAS @93b3daf: `--dataset distributor` crashed on finance inplace probe `source_probe_failed:IOException`. `--dataset pharmacy_demo` was 4/8: q03 worth vs cost, q04 E12 demoted a per-product list, q05 answered four weeks, q08 DMSMASK on non-PII till-sales.
+- **What.** Seeded DuckDB files CHECKPOINT and close (absolute path) so another process can open `read_only`. E12 cardinality: `which X at which Y` and `for every` are multi-row asks; a bare `how many` still demotes a grouped ranking. `*_ending` is a typed date column so `week_ending` stays visible; SELECT * and birth_date stay fail-closed. Pharmacy sell q03 asks holding cost (GT remains unit cost); q05 leads with for every product. No question-specific product rules. Did not merge `cursor/e2e-proof-land-nl93` (no PR on GitHub yet).
+- **Tests.** `test_seeded_distributor_duckdb_opens_read_only_from_another_process`; E12 envelope + `_requests_multiple_rows` / `_requests_single_total`; `test_week_ending_till_sales_stay_visible_and_birth_stays_masked`; sell-question wording pins.
+
+## 2026-12-17 - Pharmacy chain and pharma distributor sell demos, one-command seed (SELL-DEMO-01)
+
+- **Why.** Malaysian pharmacy-chain and pharma-distributor prospects need buyer-ready live Spaces, seeded into a running DMS over HTTP, with eight business questions and ground truth each.
+- **What.** `scripts/demo/seed_sell_demo.py --api-base URL --scenario pharmacy|distributor|both` creates or reuses Spaces named "Pharmacy chain demo" and "Pharma distributor demo", ingests via the same routes as `e2e_api_proof.py`, derives ontology, adds people, prints Studio deep links (`/studio?space=` and optional `&persona=`), and writes `demo_questions.md`. Studio selects that Space on load; an unknown Space keeps the picker and a short notice. Pharmacy reuses Seri Medika (`tests/fixtures/malaysian_pharma.py`); supplier names in that fixture are fictional. New `tests/fixtures/my_pharma_distributor.py`: fictional Sinar Medisupply, three warehouses (Shah Alam, Penang, Johor Bahru), 50k order lines, SQLite ERP + DuckDB finance + monthly `wh_stock_YYYY_MM.xlsx` files. Buyer questions are plain business language. `--dataset pharmacy_demo` and `--dataset distributor` score that set; `--dataset pharma` keeps the technical #1013 questions. Exact-match scoring (wrong/abstain counted honestly, floor 1dp). Stacks on #1013. Not PASS.
+- **Tests.** `tests/test_my_pharma_distributor_fixture.py`, `tests/test_seed_sell_demo.py` (mock HTTP request plan, reuse by name, no DELETE).
+
+## 2026-12-17 - E2E-LAND-01: land #1013 on main with three gate fixes
+
+- **Why.** PR #1013 (HTTP API e2e proof) sat behind main. Reviewers flagged three green-wrong gates: a year taken from a date cell backing a measure figure, YYYYMM/YYYYMMDD in sku/id counting as a year filter, and a strict unverified join passing because `plausible_links` was non-empty and `_evaluate_join_and_union` returned no error from fewer than two physical tables.
+- **What.** Merge origin/main `49243f3a` into a new land branch (keep both sides' intent on the ten conflicts). A date-cell year may label a period next to a backed measure but does not back "The total is 2023." Compact YYYYMM/YYYYMMDD on a non-date column is not a year predicate; a bare YYYY still is. Unverified inferred links stay an abstain / ask-back. No grant check loosened.
+- **Tests.** `tests/test_e2e_proof_fixes.py`: date-cell year vs measure, sku/id YYYYMM pad, unverified join with stubbed few-physical-tables eval.
+
+## 2026-12-13 - HTTP API e2e proof runner, MY pharma demo, hop-path bugfixes
+
+- **Why.** The NAS (Claude Code CLI shim on :8091) was offline. A Cloud Agent VM had to prove DMS through `/v1/chat/ask` only, with a real model hop or a labelled deterministic backend, on four datasets including a Malaysian pharmacy demo.
+- **What.** `scripts/e2e_api_proof.sh` boots a loopback Cortex stub, the OpenAI-compatible CLI shim, and DMS (`DMS_LLM_DIRECT=1`, `DMS_LEARNED_MEMORY=0`) and runs `scripts/verify/e2e_api_proof.py`. Malaysian pharma fixture + generator (`tests/fixtures/malaysian_pharma.py`, `scripts/demo/gen_malaysian_pharma.py`) with 8 demo questions and ground truth. F32 ignores CTE aliases; ISO date cells back year tokens; people-map lineage is not a PII direct abstain; YYYYMM counts as the asked year; grouped bronze `_src` checks filter by `_source_file`; per-leg model timeout is `model_call_s()`.
+- **Tests.** `tests/test_e2e_proof_fixes.py`, `tests/test_malaysian_pharma_fixture.py`. Live HTTP: Acme 11/11, Straits 10/10 (Farah reconcile 3/3), Pharma 8/8, BIRD Mini-Dev 20 cold 10 correct / 4 wrong / 6 abstained, 0 placeholders. Not PASS.
+
 ## 2026-12-14 - merge batch: complete results, plain reasons, parse coverage, off-topic ask-back, calibration
 
 - **#1005** (`1fae0b1b`) Every executed result is stored whole; no LIMIT is injected. The model sees a labelled preview, never a cut result presented as the whole. Open: the whole result is held in memory before it is stored, and stored results have no retention or clean-up yet (founder decision for the 100 MB to 1 TB range).

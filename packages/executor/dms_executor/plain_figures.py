@@ -192,9 +192,17 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
     has_cat_cols = _has_categorical_column(rows)
     has_num_cols = bool(backed)
     embedded_lits = _embedded_literals_in_text(text, [*rows, *masked_rows])
+    date_years = _date_cell_years([*rows, *masked_rows])
     backed_plus_derived = sorted(backed + derived)
+    has_backed_measure = any(
+        figure_supported(v, asked) or figure_supported(v, backed_plus_derived)
+        for v in stated
+        if v not in date_years
+    )
     for value in stated:
         if figure_supported(value, asked):
+            continue
+        if value in date_years and has_backed_measure:
             continue
         if value in embedded_lits:
             continue
@@ -412,24 +420,66 @@ def figure_supported(value: Decimal, figures: Sequence[Decimal]) -> bool:
     return bool(percents) and renders_figure(_literal(value), percents)
 
 
+_ISO_DATE_YEAR = re.compile(
+    r"^((?:19|20)\d{2})-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?:[T\s].*)?$"
+)
+
+
 def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
+
+    def _add(tok: str) -> None:
+        folded = tok.casefold()
+        if folded not in seen:
+            seen.add(folded)
+            out.append(tok)
+
     for row in rows:
         if not isinstance(row, Mapping):
             continue
         for value in row.values():
-            if not isinstance(value, str):
+            if value is None or isinstance(value, (bool, int, float, Decimal)):
                 continue
-            cleaned = value.strip()
+            if isinstance(value, str):
+                cleaned = value.strip()
+            elif hasattr(value, "isoformat"):
+                cleaned = str(value.isoformat()).strip()
+            else:
+                continue
             if len(cleaned) < 2 or _number(cleaned) is not None:
                 continue
-            folded = cleaned.casefold()
-            if folded not in seen:
-                seen.add(folded)
-                out.append(cleaned)
+            _add(cleaned)
+            # Full ISO dates stay as cell strings (stripped from digit scan).
+            # Isolated years from those dates are not cell strings: they may
+            # label a period ("in 2023") but must not back a measure figure.
     out.sort(key=len, reverse=True)
     return out
+
+
+def _date_cell_years(rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
+    """Calendar years taken from date/ISO cells. Not measure figures."""
+    years: set[Decimal] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        for value in row.values():
+            cleaned = ""
+            if isinstance(value, str):
+                cleaned = value.strip()
+            elif hasattr(value, "isoformat") and not isinstance(
+                value, (bool, int, float, Decimal)
+            ):
+                try:
+                    cleaned = str(value.isoformat()).strip()
+                except Exception:
+                    continue
+            if not cleaned:
+                continue
+            ym = _ISO_DATE_YEAR.match(cleaned)
+            if ym:
+                years.add(Decimal(ym.group(1)))
+    return years
 
 
 def _space_currency(text: str, rows: Sequence[Mapping[str, Any]] = ()) -> str:
@@ -594,8 +644,10 @@ def first_unbacked_literal(
     stat_figs = summary_stat_figures(rows)
     pct_figs = derived_percent_figures(rows)
     figures = sorted(row_figures(rows) + derived_row_figures(rows) + question_literals(question))
+    date_years = _date_cell_years(string_source)
     stripped = _strip_cell_strings(text or "", string_source)
     scanned = _space_currency(stripped, string_source)
+    pending: list[tuple[str, Decimal]] = []
     for match in NUMBER_LITERAL.finditer(scanned):
         raw = match.group(0)
         parsed = _number(raw)
@@ -607,6 +659,13 @@ def first_unbacked_literal(
         if "." not in raw and after.startswith("%") and pct_figs and _matches_percent(
             parsed, pct_figs
         ):
+            continue
+        pending.append((raw, parsed))
+    has_backed_measure = any(
+        figure_supported(parsed, figures) for _raw, parsed in pending if parsed not in date_years
+    )
+    for raw, parsed in pending:
+        if parsed in date_years and has_backed_measure:
             continue
         if not figure_supported(parsed, figures):
             return raw
@@ -920,14 +979,14 @@ def _check_text(state: Any) -> str:
 
 def _stated(text: str, chat: Callable[..., Any]) -> tuple[list[Decimal] | None, float]:
     """The quantities the check call reads in ``text``. None when it cannot be read."""
-    from dms_executor.plain_path import STATEMENT_TIMEOUT_S, _cost, _tool_calls
+    from dms_executor.plain_path import _cost, _tool_calls, model_call_s
 
     try:
         messages = [
             {"role": "system", "content": check_prompt()},
             {"role": "user", "content": f"<answer>\n{text}\n</answer>"},
         ]
-        reply = chat(messages, tools=check_tool(), timeout=STATEMENT_TIMEOUT_S)
+        reply = chat(messages, tools=check_tool(), timeout=model_call_s())
     except Exception as exc:  # noqa: BLE001 - a check that cannot run fails closed
         # #996: the cause is logged by class and message, never swallowed.
         log.exception(

@@ -189,6 +189,8 @@ export type AskPayload = {
   /** Set only when the user picked a clarify reading. Omitted otherwise. */
   clarify_id?: string | null;
   reading_id?: string | null;
+  /** Demo persona. Sent as X-DMS-Act-As, never in the JSON body. */
+  act_as?: string | null;
 };
 
 /** Ask JSON. clarify_id and reading_id are omitted unless both were picked,
@@ -216,6 +218,8 @@ export async function postAsk(
 ): Promise<AnswerEnvelope> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (askId) headers["X-Dms-Ask-Id"] = askId;
+  const actAs = payload.act_as?.trim();
+  if (actAs) headers["X-DMS-Act-As"] = actAs;
   const res = await fetch("/api/v1/chat/ask", {
     method: "POST",
     headers,
@@ -259,12 +263,15 @@ export async function postClarifyPick(
     session_id?: string | null;
     clarify_id: string;
     reading_id: string;
+    act_as?: string | null;
   },
   signal?: AbortSignal,
   askId?: string,
 ): Promise<AnswerEnvelope> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (askId) headers["X-Dms-Ask-Id"] = askId;
+  const actAs = body.act_as?.trim();
+  if (actAs) headers["X-DMS-Act-As"] = actAs;
   const res = await fetch("/api/v1/chat/clarify/pick", {
     method: "POST",
     headers,

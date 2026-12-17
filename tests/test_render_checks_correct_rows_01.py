@@ -242,3 +242,31 @@ def test_a_lower_case_by_is_still_a_grouping() -> None:
     assert _requests_multiple_rows("orders shipped by carrier") is True
     assert _requests_multiple_rows("total sales by region") is True
     assert _requests_multiple_rows("transactions at sites managed by Siti Nurhaliza") is False
+
+
+def test_which_x_at_which_y_and_for_every_are_multi_row_asks() -> None:
+    """Live 2026-12-17: E12 treated a per-product list as a one-total ask."""
+    from dms_executor.envelope import _requests_multiple_rows, _requests_single_total
+
+    stockout = (
+        "Which products at which branches are below the reorder level, "
+        "and how many units short are we? Biggest shortfall first."
+    )
+    every_product = (
+        "For every product, do the last four weeks of till sales match the stock "
+        "we counted on the shelves?"
+    )
+    assert _requests_multiple_rows(stockout) is True
+    assert _requests_single_total(stockout) is False
+    assert _requests_multiple_rows(every_product) is True
+    assert _requests_single_total(every_product) is False
+    # Bare "every" is not a per-item ask. CERTIFIED-RECHECK-01 R9 uses this
+    # wording for a one-number total; E12 must not demote it.
+    contract_total = (
+        "Across every supplier lot, what does the stock cost us in total?"
+    )
+    assert _requests_multiple_rows(contract_total) is False
+    assert _requests_single_total(contract_total) is True
+    assert _requests_single_total("How many units short are we?") is True
+    assert _requests_single_total("What is total inventory quantity?") is True
+    assert _requests_multiple_rows("How many units short are we?") is False
