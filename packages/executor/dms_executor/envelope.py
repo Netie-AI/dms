@@ -530,7 +530,7 @@ def _should_demote_ambiguous_ranking(
 #: "how many" also appears (live 2026-12-17: E12 demoted a stockout list).
 _TOP_N_ASK = re.compile(r"\b(?:top|bottom|first|last|highest|lowest)\s+(\d+)\b", re.I)
 _PER_GROUP_ASK = re.compile(
-    r"\b(?:for\s+each|for\s+every|per|each|every)\s+[a-z_]+"
+    r"\b(?:for\s+each|for\s+every|per|each)\s+[a-z_]+"
     r"|\bbreakdown\b"
     r"|\bgroup(?:ed)?\s+by\b"
     r"|\brank\s+[a-z_]+"

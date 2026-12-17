@@ -260,6 +260,13 @@ def test_which_x_at_which_y_and_for_every_are_multi_row_asks() -> None:
     assert _requests_single_total(stockout) is False
     assert _requests_multiple_rows(every_product) is True
     assert _requests_single_total(every_product) is False
+    # Bare "every" is not a per-item ask. CERTIFIED-RECHECK-01 R9 uses this
+    # wording for a one-number total; E12 must not demote it.
+    contract_total = (
+        "Across every supplier lot, what does the stock cost us in total?"
+    )
+    assert _requests_multiple_rows(contract_total) is False
+    assert _requests_single_total(contract_total) is True
     assert _requests_single_total("How many units short are we?") is True
     assert _requests_single_total("What is total inventory quantity?") is True
     assert _requests_multiple_rows("How many units short are we?") is False

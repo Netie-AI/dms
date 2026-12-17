@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E12: for every / which-at-which, not bare every
+
+- **Why.** CI on `fa7cfbd6`: `test_r9_a_clean_named_engine_still_serves_its_own_figure` abstained. `_PER_GROUP_ASK` treated bare "every" as a per-item ask, so "Across every supplier lot, what does the stock cost us in total?" demoted a one-row SUM. Allowlist line numbers in `envelope.py` were also stale after the E12 insert.
+- **What.** Keep `for every` and `which X at which Y`. Drop bare `every`. Replace allowlist line numbers only; no new keys. Wrong figures still fail.
+- **Tests.** `_requests_multiple_rows` is false on the R9 contract-total wording; true on "for every product" and "which products at which branches". `rule_inventory --check` exits 0.
+
 ## 2026-12-17 - Sell-demo NAS @28faddb: q05 reporting status, q08 asked columns, q03 fan-out fixture
 
 - **Why.** Live NAS @28faddb (Claude Code shim, learned memory off, 17 Dec 19:20 SGT): distributor 6/8; pharmacy_demo 5/8. q03 served George Town RM 5570 / PJ SS2 RM 4540 = 2x gold (2785 / 2270) after a 2-row join fan-out. q05 returned 4 overdue stock-count requests (`row_count_short 4<8`) because "sent this week's stock count" pointed at the requests table. q08 `value_mismatch` on 256/256 rows because gold required unasked `sale_id`.
