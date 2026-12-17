@@ -41,6 +41,16 @@ N_ORDERS = 12_500
 LINES_PER_ORDER = 4
 MIN_ORDER_LINES = 50_000
 STOCK_MONTHS = ("2026-10", "2026-11", "2026-12")
+STOCK_MONTH_FILES: dict[str, str] = {
+    "2026-10": "warehouse_stock_october_2026.xlsx",
+    "2026-11": "warehouse_stock_november_2026.xlsx",
+    "2026-12": "warehouse_stock_december_2026.xlsx",
+}
+CENTRAL_SALES_FILENAME = "central_territory_sales_november_2026.xlsx"
+
+
+def stock_filename(month: str) -> str:
+    return STOCK_MONTH_FILES[month]
 
 FORBIDDEN_NAME_FRAGMENTS: tuple[str, ...] = (
     "pharmaniaga",
@@ -292,6 +302,8 @@ class DistDemoQuestion:
     min_rows: int = 0
     must_mention: tuple[str, ...] = ()
     must_not_mention: tuple[str, ...] = ()
+    # Business-demo scorer only: keys plus every asked figure. Empty = full gold.
+    score_columns: tuple[str, ...] = ()
 
 
 DIST_DEMO_QUESTIONS: tuple[DistDemoQuestion, ...] = (
@@ -306,29 +318,33 @@ DIST_DEMO_QUESTIONS: tuple[DistDemoQuestion, ...] = (
         gold_id="q01_ar_over_90",
         min_rows=4,
         must_mention=("Tender KKM Lot 14", "Hospital Seri Iskandar"),
+        score_columns=("customer_name", "overdue_myr"),
     ),
     DistDemoQuestion(
         qid="dist_q02_expiry_90_by_warehouse",
         actor="aina_hq",
         question=(
-            "Which products will expire within 90 days (on or before 13 March 2027) "
-            "in each warehouse, and what is the holding cost in MYR? Highest cost first."
+            "Which warehouses are holding stock that expires on or before 13 March 2027, "
+            "and what is the holding cost of that stock in MYR? Highest cost first."
         ),
         description="FEFO near-expiry exposure by warehouse with cost MYR.",
         gold_id="q02_expiry_90_by_warehouse",
         min_rows=3,
+        score_columns=("warehouse_name", "near_expiry_cost_myr"),
     ),
     DistDemoQuestion(
         qid="dist_q03_ontime_by_warehouse",
         actor="aina_hq",
         question=(
-            "What was on-time delivery performance by warehouse in November 2026? "
+            "What was on-time delivery performance at Shah Alam DC, Penang DC, "
+            "and Johor Bahru DC in November 2026? "
             "Show warehouse, deliveries, on-time count, and on-time percent."
         ),
         description="On-time delivery last month by warehouse.",
         gold_id="q03_ontime_by_warehouse",
         min_rows=3,
         ordered=True,
+        score_columns=("warehouse_name", "deliveries", "on_time_count", "on_time_pct"),
     ),
     DistDemoQuestion(
         qid="dist_q04_principals_margin",
@@ -342,6 +358,7 @@ DIST_DEMO_QUESTIONS: tuple[DistDemoQuestion, ...] = (
         gold_id="q04_principals_margin",
         min_rows=6,
         ordered=True,
+        score_columns=("principal_name", "sales_myr", "cost_myr", "margin_myr"),
     ),
     DistDemoQuestion(
         qid="dist_q05_stockout_risk",
@@ -358,13 +375,14 @@ DIST_DEMO_QUESTIONS: tuple[DistDemoQuestion, ...] = (
         qid="dist_q06_reconcile_erp_vs_files",
         actor="aina_hq",
         question=(
-            "Do November 2026 units sold in the ERP match the November warehouse stock files "
-            "we uploaded, for every product?"
+            "For every product, do November 2026 units sold match the November 2026 "
+            "warehouse stock files we uploaded?"
         ),
         description="Cross-source reconcile of ERP sales vs uploaded warehouse files.",
         gold_id="q06_reconcile_erp_vs_files",
         min_rows=24,
         ordered=True,
+        score_columns=("sku_code", "units_sold", "on_hand_qty"),
     ),
     DistDemoQuestion(
         qid="dist_q07_rep_own_territory",
@@ -378,6 +396,7 @@ DIST_DEMO_QUESTIONS: tuple[DistDemoQuestion, ...] = (
         ordered=True,
         min_rows=3,
         must_not_mention=NORTH_SOUTH_CUSTOMER_NAMES,
+        score_columns=("customer_name", "billed_myr"),
     ),
     DistDemoQuestion(
         qid="dist_q08_rep_refused_finance",
@@ -497,6 +516,8 @@ def generate_operational_bundle() -> OperationalBundle:
                 f"INV-{i + 1:05d}",
                 order_id,
                 cust[0],
+                cust[1],
+                cust[2],
                 billed,
                 billed,
                 day.isoformat(),
@@ -509,11 +530,14 @@ def generate_operational_bundle() -> OperationalBundle:
     assert len(lines) >= MIN_ORDER_LINES
 
     for inv_id, cust_id, _name, amount, due in PLANTED_OVERDUE:
+        crow = _customer_by_id()[cust_id]
         invoices.append(
             (
                 inv_id,
                 f"SO-{inv_id}",
                 cust_id,
+                crow[1],
+                crow[2],
                 amount,
                 0.0,
                 "2026-04-15",
@@ -521,11 +545,14 @@ def generate_operational_bundle() -> OperationalBundle:
                 "UNPAID",
             )
         )
+    cur = _customer_by_id()["CUST-P02"]
     invoices.append(
         (
             "INV-CUR-01",
             "SO-CUR-01",
             "CUST-P02",
+            cur[1],
+            cur[2],
             15400.00,
             0.0,
             "2026-12-01",
@@ -691,11 +718,12 @@ def seed_distributor_finance_duckdb(path: Path) -> None:
         con.execute(
             "CREATE TABLE invoices ("
             "invoice_id VARCHAR PRIMARY KEY, order_id VARCHAR, customer_id VARCHAR, "
+            "customer_name VARCHAR, customer_type VARCHAR, "
             "billed_myr DOUBLE, paid_myr DOUBLE, invoice_date VARCHAR, "
             "due_date VARCHAR, payment_status VARCHAR)"
         )
         con.executemany(
-            "INSERT INTO invoices VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO invoices VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             list(bundle.invoices),
         )
         # NAS 2026-12-17: without CHECKPOINT the WAL stays and the API's
@@ -720,15 +748,14 @@ def build_distributor_workbooks() -> dict[str, bytes]:
     ]
     out: dict[str, bytes] = {}
     for month, rows in bundle.stock_by_month:
-        stamp = month.replace("-", "_")
         grid: list[list[object]] = [stock_headers, *[list(r) for r in rows]]
-        out[f"wh_stock_{stamp}.xlsx"] = xlsx_workbook_bytes([("Sheet1", grid)])
+        out[stock_filename(month)] = xlsx_workbook_bytes([("Sheet1", grid)])
     terr_headers: list[object] = ["customer_id", "customer_name", "billed_myr"]
     terr_grid: list[list[object]] = [
         terr_headers,
         *[list(r) for r in bundle.central_nov_billed],
     ]
-    out["central_territory_sales.xlsx"] = xlsx_workbook_bytes(
+    out[CENTRAL_SALES_FILENAME] = xlsx_workbook_bytes(
         [("November", terr_grid)]
     )
     return out
@@ -789,11 +816,13 @@ def compute_distributor_ground_truth(work_dir: Path) -> dict[str, Any]:
         con.execute(
             "CREATE TABLE invoices ("
             "invoice_id TEXT, order_id TEXT, customer_id TEXT, "
+            "customer_name TEXT, customer_type TEXT, "
             "billed_myr REAL, paid_myr REAL, invoice_date TEXT, "
             "due_date TEXT, payment_status TEXT)"
         )
         con.executemany(
-            "INSERT INTO invoices VALUES (?, ?, ?, ?, ?, ?, ?, ?)", bundle.invoices
+            "INSERT INTO invoices VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            bundle.invoices,
         )
         con.execute(
             "CREATE TABLE wh_stock ("
@@ -832,15 +861,14 @@ def compute_distributor_ground_truth(work_dir: Path) -> dict[str, Any]:
         )
         q02 = _q(
             f"""
-            SELECT w.warehouse_id, wh.warehouse_name, w.sku_code, s.sku_name,
-                   SUM(w.on_hand_qty) AS near_expiry_qty,
+            SELECT wh.warehouse_name,
+                   SUM(w.on_hand_qty) AS near_expiry_units,
                    ROUND(SUM(w.on_hand_qty * w.unit_cost_myr), 2) AS near_expiry_cost_myr
             FROM wh_stock w
             JOIN warehouses wh ON wh.warehouse_id = w.warehouse_id
-            JOIN skus s ON s.sku_code = w.sku_code
             WHERE w.stock_month = '{LATEST_STOCK_MONTH}'
               AND w.expiry_date <= '{NEAR_EXPIRY_CUTOFF}'
-            GROUP BY w.warehouse_id, wh.warehouse_name, w.sku_code, s.sku_name
+            GROUP BY wh.warehouse_name
             ORDER BY near_expiry_cost_myr DESC
             """
         )
@@ -864,9 +892,11 @@ def compute_distributor_ground_truth(work_dir: Path) -> dict[str, Any]:
                    ROUND(SUM(ol.qty * s.unit_cost_myr), 2) AS cost_myr,
                    ROUND(SUM(ol.line_myr - ol.qty * s.unit_cost_myr), 2) AS margin_myr
             FROM order_lines ol
+            JOIN sales_orders o ON o.order_id = ol.order_id
             JOIN skus s ON s.sku_code = ol.sku_code
             JOIN brands b ON b.brand_id = s.brand_id
             JOIN principals p ON p.principal_id = b.principal_id
+            WHERE o.order_date >= '2026-01-01' AND o.order_date <= '2026-12-13'
             GROUP BY p.principal_id, p.principal_name
             ORDER BY margin_myr DESC
             """

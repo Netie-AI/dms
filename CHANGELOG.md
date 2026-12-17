@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - Sell-demo asked-column scorer, pharmacy q05 scope, distributor fixture grain
+
+- **Why.** Live NAS @59f1421 (Claude Code shim, learned memory off): pharmacy_demo 6/8; distributor 2/8, 4 wrong, 2 abstained, 0 placeholders. Pharmacy q03 figures matched gold; the scorer failed on unasked `branch_id`/`state`. Pharmacy q05 sold 808/848 vs gold 564/664 (all eight branches vs six that sent a stock count). Distributor: q01 AR needed a finance-only customer name (cross-source join 0 rows); q02 listed lots not warehouse holding cost; q04 extra gold `principal_id`; q06 `wh_stock_YYYY_MM` month filter; q03 warehouse PII and q07 year pad left to other PRs.
+- **What.** Business-demo scorer projects gold to `score_columns` (keys plus every asked figure, exact). Empty keeps full gold (`--dataset pharma`). Pharmacy q05 wording scopes till sales to branches that sent this week's stock count. Distributor invoices carry `customer_name`; q02 gold and question are warehouse grain; monthly files are `warehouse_stock_<month>_2026.xlsx` grouping to `bronze.warehouse_stock`; central sales file carries November 2026 in the name. Wrong figures still fail. Did not duplicate PII/year-pad product fixes. Did not merge land or harness-precision (no green PRs on GitHub yet).
+- **Tests.** `tests/test_sell_demo_score_01.py` (hidden gold cells, +1 cost, 808 vs 564, q02 lot rows vs 3 warehouses). Distributor grouping stem, invoice `customer_name`, q02 three warehouses.
+
 ## 2026-12-17 - Sell-demo NAS RCA: DuckDB CHECKPOINT, E12 list-ask, week_ending, holding cost
 
 - **Why.** Live NAS @93b3daf: `--dataset distributor` crashed on finance inplace probe `source_probe_failed:IOException`. `--dataset pharmacy_demo` was 4/8: q03 worth vs cost, q04 E12 demoted a per-product list, q05 answered four weeks, q08 DMSMASK on non-PII till-sales.

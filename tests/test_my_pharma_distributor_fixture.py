@@ -6,7 +6,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from dms_executor.bronze import upload_group_stem
 from fixtures.my_pharma_distributor import (
+    CENTRAL_SALES_FILENAME,
     CUSTOMERS_ROWS,
     DIST_DEMO_QUESTIONS,
     DIST_PEOPLE,
@@ -14,10 +16,12 @@ from fixtures.my_pharma_distributor import (
     MIN_ORDER_LINES,
     NORTH_SOUTH_CUSTOMER_NAMES,
     PLANTED_OVERDUE,
+    STOCK_MONTHS,
     WAREHOUSES_ROWS,
     compute_distributor_ground_truth,
     generate_operational_bundle,
     seed_distributor_finance_duckdb,
+    stock_filename,
 )
 
 
@@ -59,6 +63,12 @@ def test_distributor_script_has_eight_questions_and_one_denial() -> None:
     blob = " ".join(q.question for q in DIST_DEMO_QUESTIONS).lower()
     for frag in _SQLISH:
         assert frag not in blob, frag
+    q02q = DIST_DEMO_QUESTIONS[1].question.lower()
+    assert "warehouses are holding" in q02q
+    assert "holding cost" in q02q
+    q06q = DIST_DEMO_QUESTIONS[5].question.lower()
+    assert q06q.startswith("for every product")
+    assert "november 2026 warehouse stock" in q06q
 
 
 def test_distributor_data_uses_only_fictional_names() -> None:
@@ -93,7 +103,14 @@ def test_distributor_ground_truth_row_counts(tmp_path: Path) -> None:
     assert pct["WH-PG02"] == 80.0
     assert pct["WH-JB03"] == 70.0
 
-    assert len(truth["q02_expiry_90_by_warehouse"]) >= 3
+    q02 = truth["q02_expiry_90_by_warehouse"]
+    assert len(q02) == 3
+    assert {row["warehouse_name"] for row in q02} == {
+        "Shah Alam DC",
+        "Penang DC",
+        "Johor Bahru DC",
+    }
+    assert all("sku_code" not in row for row in q02)
     assert len(truth["q04_principals_margin"]) == 6
     assert truth["q04_principals_margin"][0]["margin_myr"] >= truth["q04_principals_margin"][-1][
         "margin_myr"
@@ -112,6 +129,15 @@ def test_distributor_ground_truth_row_counts(tmp_path: Path) -> None:
     assert again["q06_reconcile_erp_vs_files"] == truth["q06_reconcile_erp_vs_files"]
 
 
+def test_distributor_month_files_group_to_one_bronze_stem() -> None:
+    stems = {upload_group_stem(stock_filename(m))[0] for m in STOCK_MONTHS}
+    assert stems == {"warehouse_stock"}
+    assert all(upload_group_stem(stock_filename(m))[1] for m in STOCK_MONTHS)
+    central_stem, central_part = upload_group_stem(CENTRAL_SALES_FILENAME)
+    assert central_stem == "central_territory_sales"
+    assert central_part is True
+
+
 def test_seeded_distributor_duckdb_opens_read_only_from_another_process(
     tmp_path: Path,
 ) -> None:
@@ -128,8 +154,10 @@ def test_seeded_distributor_duckdb_opens_read_only_from_another_process(
         "import duckdb\n"
         f"con = duckdb.connect({str(path)!r}, read_only=True)\n"
         "n = con.execute('SELECT COUNT(*) FROM invoices').fetchone()[0]\n"
+        "cols = [r[0] for r in con.execute('DESCRIBE invoices').fetchall()]\n"
         "con.close()\n"
         "print(n)\n"
+        "print(','.join(cols))\n"
     )
     proc = subprocess.run(
         [sys.executable, "-c", script],
@@ -137,4 +165,6 @@ def test_seeded_distributor_duckdb_opens_read_only_from_another_process(
         capture_output=True,
         text=True,
     )
-    assert int(proc.stdout.strip()) > 0
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    assert int(lines[0]) > 0
+    assert "customer_name" in lines[1].split(",")

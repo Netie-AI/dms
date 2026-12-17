@@ -238,6 +238,21 @@ def _subset_row_match(
     return True
 
 
+def _asked_gold(
+    gold_rows: list[dict[str, Any]],
+    columns: tuple[str, ...],
+) -> list[dict[str, Any]]:
+    """Project gold to asked keys plus asked figures. Empty columns = full gold.
+
+    Used by business-demo datasets so hidden gold cells (ids, unasked labels)
+    do not fail a row whose asked figures match exactly. Never drops an asked
+    figure column.
+    """
+    if not columns:
+        return gold_rows
+    return [{c: row[c] for c in columns} for row in gold_rows]
+
+
 @dataclass
 class AskTask:
     qid: str
@@ -1211,7 +1226,8 @@ def run_pharmacy_demo_dataset(
                 got = env.get("rows") or []
                 if len(got) < spec.min_rows:
                     return "wrong", f"row_count_short:{len(got)}<{spec.min_rows}"
-                if not _subset_row_match(gold_rows, got, ordered=spec.ordered, scale=2):
+                scored = _asked_gold(gold_rows, tuple(spec.score_columns or ()))
+                if not _subset_row_match(scored, got, ordered=spec.ordered, scale=2):
                     return "wrong", f"value_mismatch:got_{len(got)}_expected_{len(gold_rows)}"
                 for tok in spec.must_mention:
                     blob = txt.lower() + json.dumps(got).lower()
@@ -1283,7 +1299,8 @@ def run_distributor_dataset(
                 got = env.get("rows") or []
                 if len(got) < spec.min_rows:
                     return "wrong", f"row_count_short:{len(got)}<{spec.min_rows}"
-                if not _subset_row_match(gold_rows, got, ordered=spec.ordered, scale=2):
+                scored = _asked_gold(gold_rows, tuple(spec.score_columns or ()))
+                if not _subset_row_match(scored, got, ordered=spec.ordered, scale=2):
                     return "wrong", f"value_mismatch:got_{len(got)}_expected_{len(gold_rows)}"
                 for tok in spec.must_mention:
                     blob = txt.lower() + json.dumps(got).lower()

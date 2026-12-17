@@ -93,10 +93,20 @@ class FakeApi:
         act_as: str | None = None,
     ) -> tuple[int, Any]:
         self.calls.append(("POST", path))
-        fname = files[0][1] if files else "file.xlsx"
+        names = [item[1] for item in files]
+        fname = names[0] if names else "file.xlsx"
+        if any("warehouse_stock" in n or "wh_stock" in n for n in names):
+            return 200, {
+                "ingested": len(files),
+                "logical_tables": [{"table": "bronze.warehouse_stock"}],
+                "files": [
+                    {"file": n, "ingested": True, "table": "bronze.warehouse_stock"}
+                    for n in names
+                ],
+            }
         table = "bronze." + Path(fname).stem.replace("-", "_")
-        if "November" in fname or "central" in fname:
-            table = "bronze.central_territory_sales_November"
+        if "central" in fname:
+            table = "bronze.central_territory_sales"
         return 200, {"ingested": len(files), "table": table}
 
 
@@ -145,10 +155,10 @@ def _stub_heavy_io(seed: ModuleType, monkeypatch: Any) -> None:
         seed,
         "build_distributor_workbooks",
         lambda: {
-            "wh_stock_2026_10.xlsx": b"xlsx",
-            "wh_stock_2026_11.xlsx": b"xlsx",
-            "wh_stock_2026_12.xlsx": b"xlsx",
-            "central_territory_sales.xlsx": b"xlsx",
+            "warehouse_stock_october_2026.xlsx": b"xlsx",
+            "warehouse_stock_november_2026.xlsx": b"xlsx",
+            "warehouse_stock_december_2026.xlsx": b"xlsx",
+            "central_territory_sales_november_2026.xlsx": b"xlsx",
         },
     )
     monkeypatch.setattr(seed, "compute_pharma_ground_truth", lambda _p: {})

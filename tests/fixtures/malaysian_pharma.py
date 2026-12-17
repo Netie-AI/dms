@@ -427,6 +427,9 @@ class PharmaDemoQuestion:
     min_rows: int = 0
     must_mention: tuple[str, ...] = ()
     must_not_mention: tuple[str, ...] = ()
+    # Business-demo scorer only: keys plus every asked figure. Empty = full gold
+    # (technical #1013). Never a subset of asked figures.
+    score_columns: tuple[str, ...] = ()
 
 
 PHARMA_DEMO_QUESTIONS: tuple[PharmaDemoQuestion, ...] = (
@@ -567,6 +570,7 @@ PHARMA_SELL_DEMO_QUESTIONS: tuple[PharmaDemoQuestion, ...] = (
         description="FEFO near-expiry stock exposure across Malaysian states by branch.",
         gold_id="q03_near_expiry_by_branch",
         min_rows=6,
+        score_columns=("branch_name", "near_expiry_cost_myr"),
     ),
     PharmaDemoQuestion(
         qid="pharma_sell_q04_stockout_risk",
@@ -583,12 +587,13 @@ PHARMA_SELL_DEMO_QUESTIONS: tuple[PharmaDemoQuestion, ...] = (
         qid="pharma_sell_q05_reconcile_sellout_vs_stock",
         actor="nur_aisyah_hq",
         question=(
-            "For every product, do the last four weeks of till sales match the stock "
-            "we counted on the shelves?"
+            "For every product, at the branches that sent this week's stock count, "
+            "do the last four weeks of till sales match the stock we counted on the shelves?"
         ),
         description="Cross-source reconcile between live ERP POS sell-out and uploaded branch stock.",
         gold_id="q05_reconcile_sellout_vs_stock",
         min_rows=8,
+        score_columns=("sku_code", "total_units_sold", "total_on_hand_qty"),
     ),
     PharmaDemoQuestion(
         qid="pharma_sell_q06_branch_manager_own_branch",

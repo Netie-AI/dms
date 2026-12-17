@@ -50,6 +50,7 @@ from fixtures.malaysian_pharma import (  # noqa: E402
 )
 from fixtures.my_pharma_distributor import (  # noqa: E402
     AS_OF_DATE as DIST_AS_OF,
+    CENTRAL_SALES_FILENAME,
     DIST_DEMO_QUESTIONS,
     DIST_PEOPLE,
     STOCK_MONTHS,
@@ -57,6 +58,7 @@ from fixtures.my_pharma_distributor import (  # noqa: E402
     compute_distributor_ground_truth,
     seed_distributor_erp_sqlite,
     seed_distributor_finance_duckdb,
+    stock_filename,
 )
 
 XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -247,6 +249,29 @@ def _upsert_people(
         st, body = api.request("POST", path, json_body=person)
         calls.append(SeedCall("POST", path, f"person {person['person_id']}"))
         _require(st, body, {200, 201}, f"person {person['person_id']}")
+
+
+def _logical_bronze_table(body: Any, fallback: str) -> str:
+    """Prefer ingest-batch grouped table names over a hardcoded bronze stem."""
+    if not isinstance(body, dict):
+        return fallback
+
+    def _qual(name: object) -> str:
+        text = str(name)
+        return text if text.startswith("bronze.") else f"bronze.{text}"
+
+    logical = body.get("logical_tables") or []
+    if logical and isinstance(logical[0], dict) and logical[0].get("table"):
+        return _qual(logical[0]["table"])
+    for item in body.get("files") or []:
+        if not isinstance(item, dict):
+            continue
+        name = item.get("logical_table") or item.get("table")
+        if name:
+            return _qual(name)
+    if body.get("table"):
+        return _qual(body["table"])
+    return fallback
 
 
 def _register_inplace(
@@ -573,8 +598,8 @@ def seed_distributor_space(
         stock_files = [
             (
                 "files",
-                f"wh_stock_{month.replace('-', '_')}.xlsx",
-                wb_map[f"wh_stock_{month.replace('-', '_')}.xlsx"],
+                stock_filename(month),
+                wb_map[stock_filename(month)],
                 XLSX_MIME,
             )
             for month in STOCK_MONTHS
@@ -587,6 +612,9 @@ def seed_distributor_space(
         )
         calls.append(SeedCall("POST", "/v1/studio/ingest-batch", "warehouse stock"))
         _require(bst, bbody, {200}, "distributor warehouse stock ingest")
+        stock_table = _logical_bronze_table(bbody, "bronze.warehouse_stock")
+    else:
+        stock_table = "bronze.warehouse_stock"
     _map_source(
         api,
         space_id,
@@ -596,9 +624,9 @@ def seed_distributor_space(
             "kind": "xlsx",
             "owner_person_id": "aina_hq",
             "location": "Shah Alam HQ",
-            "tables": ["bronze.wh_stock"],
+            "tables": [stock_table],
             "query_person_ids": hq_query,
-            "origin_uri": "wh_stock_2026_10..12.xlsx#Sheet1",
+            "origin_uri": "warehouse_stock_october..december_2026.xlsx#Sheet1",
             "description": "Date-suffixed monthly warehouse stock across three DCs.",
             "in_place": False,
         },
@@ -612,8 +640,8 @@ def seed_distributor_space(
             files=[
                 (
                     "file",
-                    "central_territory_sales.xlsx",
-                    wb_map["central_territory_sales.xlsx"],
+                    CENTRAL_SALES_FILENAME,
+                    wb_map[CENTRAL_SALES_FILENAME],
                     XLSX_MIME,
                 )
             ],
@@ -621,9 +649,9 @@ def seed_distributor_space(
         )
         calls.append(SeedCall("POST", "/v1/studio/ingest", "central territory"))
         _require(ust, ubody, {200}, "central territory ingest")
-        landed = str(ubody["table"])
+        landed = _logical_bronze_table(ubody, "bronze.central_territory_sales")
     else:
-        landed = "bronze.central_territory_sales_November"
+        landed = "bronze.central_territory_sales"
     _map_source(
         api,
         space_id,
@@ -635,7 +663,7 @@ def seed_distributor_space(
             "location": "Petaling Jaya",
             "tables": [landed],
             "query_person_ids": ["amirul_central", "aina_hq"],
-            "origin_uri": "central_territory_sales.xlsx#November",
+            "origin_uri": "central_territory_sales_november_2026.xlsx#November",
             "description": "Central-only billed MYR for the Central sales rep.",
             "in_place": False,
         },

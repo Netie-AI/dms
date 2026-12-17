@@ -1,7 +1,7 @@
 # SELL-DEMO-01 pharmacy chain and pharma distributor seed
 
-keywords: [SELL-DEMO-01, seed_sell_demo, my_pharma_distributor, malaysian_pharma, e2e_api_proof, distributor, CHECKPOINT, E12, week_ending]
-main_idea: "One-command HTTP seed for two fictional MY sell demos. NAS @93b3daf: DuckDB CHECKPOINT so read_only probe works; E12 list-ask; week_ending typed date; q03 holding cost. Not PASS."
+keywords: [SELL-DEMO-01, seed_sell_demo, my_pharma_distributor, malaysian_pharma, e2e_api_proof, distributor, CHECKPOINT, E12, week_ending, score_columns]
+main_idea: "One-command HTTP seed for two fictional MY sell demos. NAS @59f1421 pharmacy_demo 6/8: asked-column scorer (exact figures); q05 wording to 6 reported branches. Not PASS."
 
 PREFLIGHT: PARTIAL. e2e-api-proof (2026-12-13) and demo-company-01 (Harborline) were on file. No prior sell-demo seeder or distributor fixture.
 
@@ -21,6 +21,13 @@ PREFLIGHT: PARTIAL. e2e-api-proof (2026-12-13) and demo-company-01 (Harborline) 
 - q05: model grouped by four weeks. Question now leads with for every product; `for every` is a multi-row ask.
 - q08: `week_ending` tagged DOB. `*_ending` is a typed date. SELECT * and birth_date stay masked.
 
+## NAS 2026-12-17 @59f1421 (rescore)
+
+- pharmacy_demo 6/8, 0 placeholders, 0 abstains.
+- q03: figures match gold holding cost. Scorer now projects to `branch_name` + `near_expiry_cost_myr`. Wrong cost still fails.
+- q05: 808/848 is all-8-branch till sales; gold 564/664 is 6 reported branches. Question now says "at the branches that sent this week's stock count". Figure match unchanged.
+- distributor 2/8, 4 wrong, 2 abstained. q01: invoices now carry customer_name (finance-only AR). q02: warehouse grain, not lots. q04: asked-column figures. q06: `warehouse_stock_<month>_2026.xlsx` groups to `bronze.warehouse_stock`. q03 PII and q07 year pad: other writers; central file renamed with November 2026 so the existing year-pad filename rule can pass.
+
 ## Not done
 
-Live `/v1/chat/ask` accuracy on a running DMS was not remeasured here. `cursor/e2e-proof-land-nl93` has no GitHub PR yet; merge when that draft is green.
+`cursor/e2e-proof-land-nl93` and `cursor/harness-precision-nl93` have no green GitHub PRs yet; merge when green. Live `/v1/chat/ask` accuracy not remeasured after this scorer/wording/fixture change.
