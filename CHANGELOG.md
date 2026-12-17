@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - E2E-LAND-01 review: keep symbol linkers while stripping wrap
+
+- A trailing `=` / `:` / hyphen amount linker is not stripped with the separator run after it (`Total =; FY 2023`). A hyphen after a digit stays a range mark (`2022-2023`).
+
 ## 2026-12-17 - E2E-LAND-01 review: non-word wrap, in-year total
 
 - Any run of non-letters/non-digits between an amount linker and a period mark is transparent (semicolon, dash, slash, curly quotes). A following `total`/`is` keeps `revenue`/`sum` in YEAR a period. `&` and `/` year ranges stay period.
