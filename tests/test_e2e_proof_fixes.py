@@ -29,6 +29,8 @@ from dms_executor.envelope import (
 from dms_executor.plain_figures import (
     NOT_IN_ROWS,
     _date_year_in_measure_position,
+    _word_form_year_in_text,
+    _year_word_forms,
     first_unbacked_literal,
     settle,
 )
@@ -129,6 +131,21 @@ _UNBACKED_DATE_YEAR_SENTENCES = (
     "The count in 2023.",
     "The total comes in 2023.",
     "Units in 2023.",
+    "The total is 2023 months, largest 12.50",
+    "The count is 2023 months, largest 12.50",
+    "The total is 2023 years, largest 12.50",
+    "The total is 2023 H1, largest 12.50",
+    "The total is year 2023, largest 12.50",
+    "The total is for 2023 and the largest line is 12.50",
+    "The bill is for 2023 and the largest line is 12.50",
+    "The total comes in 2023, largest 12.50",
+    "The total is for 2023\nThe largest line is 12.50.",
+    "2023 units were sold, largest 12.50",
+    "2023 items in stock, largest 12.50",
+    "The 2023 units were sold, largest 12.50",
+    "Sold e.g. 2023 units, largest 12.50.",
+    "No. 2023 units were sold, largest 12.50.",
+    "Sold! 2023 units, largest 12.50.",
 )
 
 _PERIOD_DATE_YEAR_SENTENCES = (
@@ -142,7 +159,38 @@ _PERIOD_DATE_YEAR_SENTENCES = (
     "Orders as at 2023 total 20.50.",
     "2023 orders total 20.50.",
     "The 2023 year total is 20.50.",
+    "Orders in 2023.",
+    "There are 2 orders in 2023.",
+    "2023 Q1 total is 20.50.",
+    "Q1 2023 totals 20.50.",
+    "H1 2023 totals 20.50.",
+    "Orders in H1 2023 total 20.50.",
 )
+
+_DATE_IDENTS_YYYYMMDD = (
+    "order_date_utc",
+    "created_at_utc",
+    "order_created_at",
+    "shipment_date_utc",
+    "event_time_utc",
+    "last_updated_at",
+    "user_created_at",
+    "row_updated_on",
+)
+
+_NON_DATE_IDENTS = (
+    "day_count",
+    "month_total",
+    "period_id",
+    "time_zone",
+    "createdBy",
+    "updatedBy",
+)
+
+_DATE_ROWS_2005 = [
+    {"order_date": datetime.date(2005, 3, 15), "total": Decimal("12.50")},
+    {"order_date": datetime.date(2005, 4, 1), "total": Decimal("8.00")},
+]
 
 _WORD_FORM_UNBACKED = (
     "The total is two thousand twenty-three.",
@@ -171,14 +219,16 @@ def _tool(name: str, args: dict[str, Any], tool_id: str) -> dict[str, Any]:
     }
 
 
-def _settle_text(text: str, quantities: list[float]) -> tuple[bool, str]:
+def _settle_text(
+    text: str, quantities: list[float], *, rows: list[dict[str, Any]] | None = None
+) -> tuple[bool, str]:
     class _NoMask:
         def unmask(self, value: str) -> str:
             return value
 
     state = SimpleNamespace(
         mapped={"masker": _NoMask()},
-        rows=_DATE_ROWS,
+        rows=rows if rows is not None else _DATE_ROWS,
         rows_masked=None,
         question="",
         failed="",
@@ -210,14 +260,16 @@ def _settle_text(text: str, quantities: list[float]) -> tuple[bool, str]:
     return ok, str(state.failed or "")
 
 
-def _stated_quantities(text: str) -> list[float]:
-    values = [2023.0]
+def _stated_quantities(text: str, year: float = 2023.0) -> list[float]:
+    values = [year]
     if "12.50" in text:
         values.append(12.50)
     if "8.00" in text:
         values.append(8.00)
     if "20.50" in text:
         values.append(20.50)
+    if "There are 2" in text:
+        values.append(2.0)
     return values
 
 
@@ -329,6 +381,39 @@ def test_created_by_is_not_a_date_column_datetime_is() -> None:
         sql = f"SELECT * FROM items WHERE {ident} = 202301"
         assert not _year_in_sql(sql, "2023"), ident
         assert _all_time_year_pad("sales in 2023", sql) == "2023", ident
+
+
+@pytest.mark.parametrize("ident", _DATE_IDENTS_YYYYMMDD)
+def test_utc_at_on_date_idents_are_year_filters(ident: str) -> None:
+    """Date heads plus utc/at/on affixes stay year filters (round-2 last-token restore)."""
+    sql = f"SELECT * FROM items WHERE {ident} = 20230115"
+    assert _year_in_sql(sql, "2023"), ident
+    assert _all_time_year_pad("sales in 2023", sql) is None, ident
+
+
+@pytest.mark.parametrize("ident", _NON_DATE_IDENTS)
+def test_measure_and_actor_idents_are_not_year_filters(ident: str) -> None:
+    sql = f"SELECT * FROM items WHERE {ident} = 20230115"
+    assert not _year_in_sql(sql, "2023"), ident
+    assert _all_time_year_pad("sales in 2023", sql) == "2023", ident
+
+
+def test_word_form_year_is_full_year_not_bare_small_number() -> None:
+    """2005 is not spelled as twenty-five; a full-year spelling still is."""
+    forms = " ".join(_year_word_forms(Decimal("2005"))).replace("-", " ")
+    assert "twenty five" not in forms
+    assert "two thousand five" in forms
+    text = "Orders in 2005 total 20.50. Twenty-five were cancelled."
+    assert _word_form_year_in_text(text, Decimal("2005")) is False
+    assert first_unbacked_literal(text, _DATE_ROWS_2005) is None
+    assert _date_year_in_measure_position(text, Decimal("2005")) is False
+    ok, failed = _settle_text(
+        text, _stated_quantities(text, year=2005.0), rows=_DATE_ROWS_2005
+    )
+    assert ok is True, failed
+    assert _date_year_in_measure_position(
+        "The total is two thousand five.", Decimal("2005")
+    ) is True
 
 
 def _two_table_catalog() -> dict[str, Any]:
