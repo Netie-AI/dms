@@ -984,6 +984,44 @@ def _give_back(
         lake.mu.notify_all()
 
 
+def connect_readonly_file(path: Path | str) -> duckdb.DuckDBPyConnection:
+    """Open a DuckDB file read-only outside the warehouse serving pool.
+
+    QUERY-IN-PLACE uses this for a customer-attached ``.duckdb`` source. It is
+    not a lake parent: no serving memory limit, no config lock, no registry lease.
+    """
+    key = _key(path)
+    return duckdb.connect(key, read_only=True)
+
+
+def connect_job_file(
+    path: Path | str,
+    *,
+    memory_limit: str,
+    threads: int,
+    temp_directory: Path | str,
+) -> duckdb.DuckDBPyConnection:
+    """Open the lake read-only inside a query-job child process (DMS-JOBS-01).
+
+    The child is its own process, so it cannot borrow this process's serving
+    parent; the API process holds a serving lease from ``open_lake`` for the
+    job's whole run, which is what keeps ingest waiting. The child needs its
+    own ``memory_limit``, ``threads`` and ``temp_directory`` (the job's spill
+    directory) set at connect, before it turns progress on and locks the
+    config. Read-only: DuckDB rejects every write statement on it.
+    """
+    key = _key(path)
+    return duckdb.connect(
+        key,
+        read_only=True,
+        config={
+            "memory_limit": str(memory_limit),
+            "threads": int(threads),
+            "temp_directory": str(temp_directory),
+        },
+    )
+
+
 def open_lake(path: Path | str, *, write: bool = False) -> _Lease:
     """Cursor for ``path``.
 

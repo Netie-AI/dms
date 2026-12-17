@@ -240,9 +240,12 @@ def _run_after_arm(
     con = duckdb.connect(str(wh_path), read_only=True)
     try:
         landed_sum = 0
+        tables_checked: set[str] = set()
         for entry in receipt.files:
-            assert entry.table
+            if not entry.ingested or not entry.table:
+                continue
             schema, tbl = entry.table.split(".", 1)
+            qual = f'{schema}."{tbl}"'
             cols = {
                 str(r[0])
                 for r in con.execute(
@@ -251,20 +254,32 @@ def _run_after_arm(
                     [schema, tbl],
                 ).fetchall()
             }
-            if "_source_file" in cols:
+            has_source_file = "_source_file" in cols
+            if has_source_file and entry.file:
                 src_label = f"{entry.file}#{entry.sheet}" if entry.sheet else entry.file
-                cnt, min_r, max_r = con.execute(
-                    f'SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {schema}."{tbl}" '
+                row = con.execute(
+                    f"SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {qual} "
                     "WHERE _source_file = ?",
                     [src_label],
-                ).fetchone()  # type: ignore[misc]
+                ).fetchone()
+                if (row is None or int(row[0] or 0) == 0) and src_label != entry.file:
+                    row = con.execute(
+                        f"SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {qual} "
+                        "WHERE _source_file = ?",
+                        [entry.file],
+                    ).fetchone()
             else:
-                cnt, min_r, max_r = con.execute(
-                    f'SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {schema}."{tbl}"'
-                ).fetchone()  # type: ignore[misc]
+                if qual in tables_checked:
+                    continue
+                tables_checked.add(qual)
+                row = con.execute(
+                    f"SELECT COUNT(*), MIN(_src[1].row), MAX(_src[1].row) FROM {qual}"
+                ).fetchone()
+            cnt, min_r, max_r = row  # type: ignore[misc]
             if int(cnt) > 0 and (int(min_r) != 1 or int(max_r) != int(cnt)):
+                detail = f"file={entry.file}" if has_source_file and entry.file else "whole_table"
                 raise RuntimeError(
-                    f"{arm_name}: _src row provenance mismatch on {entry.table}: "
+                    f"{arm_name}: _src row provenance mismatch on {entry.table} ({detail}): "
                     f"cnt={cnt}, min={min_r}, max={max_r}"
                 )
             landed_sum += int(cnt)

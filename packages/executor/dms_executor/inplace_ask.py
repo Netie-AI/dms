@@ -30,6 +30,7 @@ from dms_executor.inplace_query import (
 from dms_executor.plain_path import (
     MAX_TOOL_TURNS,
     PLAIN_BADGE,
+    STATEMENT_TIMEOUT_S,
     Chat,
     _after_first,
     _answer_tool,
@@ -50,6 +51,7 @@ from dms_executor.plain_path import (
     _note_plain_stage,
     _ontology_text,
     _restore,
+    _retry_e4_from_rows,
     _served_rows,
     _served_text,
     _system_message,
@@ -59,7 +61,9 @@ from dms_executor.plain_path import (
     _try_deterministic_compose,
     _unmask_granted,
     _xml,
+    join_fanout_reason,
     model_call_s,
+    projection_trim_reason,
     skip_compose_enabled,
 )
 from dms_executor.plain_path import enabled as plain_enabled
@@ -102,11 +106,13 @@ _SYSTEM_INSTRUCTIONS = "\n\n".join(
             "files owned by people across teams and locations."
         ),
         (
-            "Use only the tables and columns in <schema>. Let the database compute "
-            "every count, sum, average, filter, and grouping via run_sql. When joining "
-            "a connected database table with another source, aggregate the connected "
-            "database table by the join key in a subquery or CTE so whole tables are "
-            "never pulled."
+            "Use only the tables and columns in <schema>. Return exactly the columns "
+            "the question asks for, in that order. Do not add a helper column, an extra "
+            "id, or a name unless the question asks for it. An aggregate question "
+            "returns the aggregate only. Let the database compute every count, sum, "
+            "average, filter, and grouping via run_sql. When joining a connected "
+            "database table with another source, aggregate the connected database "
+            "table by the join key in a subquery or CTE so whole tables are never pulled."
         ),
         (
             "For questions about people, source ownership, which data the caller can "
@@ -319,11 +325,14 @@ def _inplace_tools() -> list[dict[str, Any]]:
         _tool(
             "run_sql",
             (
-                "Run one read-only SELECT query. Connected database queries push aggregations "
-                "and filters directly down to the source engine with no row cut-off. "
-                "When joining a connected database with another source, pre-aggregate the "
-                "connected database table in a subquery or CTE grouped by the join key. "
-                "Refuses writes, ungranted tables, and sources the caller may not query."
+                "Run one read-only SELECT query. Return exactly the columns the question "
+                "asks for, in that order, with no helper id or name unless asked. An "
+                "aggregate question returns the aggregate only. Connected database queries "
+                "push aggregations and filters directly down to the source engine with no "
+                "row cut-off. When joining a connected database with another source, "
+                "pre-aggregate the connected database table in a subquery or CTE grouped "
+                "by the join key. Refuses writes, ungranted tables, and sources the caller "
+                "may not query."
             ),
             {"sql": {"type": "string", "description": "One read-only SELECT statement."}},
             ["sql"],
@@ -421,7 +430,10 @@ def run_inplace_ask(
         elif state.ungranted and state.denied_source is None:
             state.ask_back = True
         elif state.denied_source is None:
-            state.failed = state.failed or "no_sql"
+            if str(state.failed).startswith("projection:"):
+                state.failed = "no_sql"
+            else:
+                state.failed = state.failed or "no_sql"
     except Exception as exc:  # noqa: BLE001
         if _is_model_miss(exc) and not hopped["ok"]:
             _note_plain_stage("find", "failed")
@@ -446,12 +458,27 @@ def _run_loop(state: _InplaceState, chat: Chat) -> float:
     cost = 0.0
     tools = _inplace_tools()
     while state.tool_turns < MAX_TOOL_TURNS:
-        reply = chat(state.messages, tools=tools, timeout=model_call_s())
+        reply = chat(
+            state.messages,
+            tools=tools,
+            timeout=max(STATEMENT_TIMEOUT_S, model_call_s()),
+        )
         cost += _cost(reply)
         _note_model(state, reply)
         calls = _tool_calls(reply)
         explore = [c for c in calls if c["name"] != "return_answer"]
         if not explore:
+            if (
+                not getattr(state, "sql_nudge_asked", False)
+                and state.rows is None
+                and not state.stopped_ungranted
+                and state.denied_source is None
+            ):
+                from dms_executor.plain_path import _nudge_run_sql
+
+                state.sql_nudge_asked = True
+                _nudge_run_sql(state, reply)
+                continue
             break
         state.tool_turns += 1
         state.messages.append(_assistant_message(reply, explore))
@@ -592,6 +619,20 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
 
+    fanout = join_fanout_reason(
+        statement,
+        state.catalog.get("warehouse"),
+        str(state.mapped.get("dialect") or state.catalog.get("dialect") or ""),
+        tables=state.mapped.get("tables") or state.catalog.get("tables"),
+    )
+    if fanout:
+        if not getattr(state, "fanout_asked", False):
+            state.fanout_asked = True
+            state.failed = fanout
+            return json.dumps({"error": fanout}), True, False
+        state.failed = fanout
+        return json.dumps({"error": fanout}), True, True
+
     try:
         res = execute_space_sql(statement, state.catalog)
     except InplaceQueryError as exc:
@@ -640,6 +681,13 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
 
     state.executes += 1
     rows = res.rows
+    columns = list(res.columns or ())
+    if not getattr(state, "projection_trim_asked", False):
+        trim = projection_trim_reason(statement, columns, state.question)
+        if trim:
+            state.projection_trim_asked = True
+            state.failed = trim
+            return json.dumps({"error": trim, "columns": columns}), True, False
     if not rows:
         state.sql_failures += 1
         state.sql = res.sql_used
@@ -724,7 +772,9 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
             ),
         }
     )
-    reply = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
+    reply = chat(
+        state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
+    )
     _note_model(state, reply)
     ok, spent = settle(state, reply, chat)
     if ok or state.failed == CHECK_UNAVAILABLE:
@@ -739,7 +789,9 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
             ),
         }
     )
-    repair = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
+    repair = chat(
+        state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
+    )
     _note_model(state, repair)
     ok, again = settle(state, repair, chat)
     if ok:
@@ -832,9 +884,11 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         res = state.exec_result
         checked = _joined_answer(state).strip()
         fig_fail = (
-            state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, PLACEHOLDER_ANSWER} or not checked
+            state.failed
+            in {NOT_IN_ROWS, CHECK_UNAVAILABLE, PLACEHOLDER_ANSWER, "mask_token_leak"}
+            or not checked
         )
-        if fig_fail and state.failed != "mask_token_leak" and recover(state):
+        if fig_fail and recover(state):
             checked = _joined_answer(state).strip()
         if not checked or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}:
             reason = state.failed or NOT_IN_ROWS
@@ -880,9 +934,21 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         )
         env = _stamp_meta(_restore(env, text=served_text, rows=served_rows, served=True), state)
         if env.get("abstained") is True:
-            env.pop("chart_hint", None)
-            env.pop("chart_spec", None)
-            return env
+            env = _retry_e4_from_rows(
+                state,
+                env,
+                space_id=state.space_id,
+                session_id=session_id,
+                lead="",
+                chart=chart,
+                trace_assumptions=[
+                    f"source:{s['source_id']}:{s['origin_uri']}" for s in res.sources_touched
+                ],
+            )
+            if env.get("abstained") is True:
+                env.pop("chart_hint", None)
+                env.pop("chart_spec", None)
+                return env
         _attach_lineage(env, res)
         if hint and hint.casefold() != "none":
             env["chart_hint"] = hint

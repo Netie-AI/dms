@@ -47,7 +47,7 @@ from dms_core.pii import Masker
 from sqlglot import exp
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
-from dms_executor.lake_registry import open_lake
+from dms_executor.lake_registry import connect_readonly_file, open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
 from dms_executor.space_ontology import load_space_ontology, unverified_join_reason
 from dms_executor.total_guard import repeated_input_reason
@@ -399,7 +399,7 @@ def open_readonly_source(
             path = Path(cfg.database).resolve()
             if not path.is_file():
                 raise InplaceQueryError("source_not_found", f"DuckDB file not found: {path.name}")
-            raw_con = open_lake(path)
+            raw_con = connect_readonly_file(path)
         else:
             raise InplaceQueryError("unsupported_kind", cfg.kind)
         yield _ReadOnlyConnectionGuard(raw_con)
@@ -1210,11 +1210,11 @@ def _resolve_table_entry(
 
 def _inline_nonrecursive_ctes(tree: exp.Expression) -> exp.Expression:
     """Inline non-recursive CTEs into derived subqueries so join safety can inspect them."""
-    with_clause = tree.args.get("with")
+    with_clause = tree.args.get("with") or tree.args.get("with_")
     if not isinstance(with_clause, exp.With) or with_clause.args.get("recursive"):
         return tree
     copied = tree.copy()
-    w = copied.args.get("with")
+    w = copied.args.get("with") or copied.args.get("with_")
     if not isinstance(w, exp.With):
         return copied
     cte_defs: dict[str, exp.Expression] = {}
@@ -1225,7 +1225,10 @@ def _inline_nonrecursive_ctes(tree: exp.Expression) -> exp.Expression:
             for prev_name, prev_body in cte_defs.items():
                 body = _replace_cte_table(body, prev_name, prev_body)
             cte_defs[cte.alias_or_name.casefold()] = body
-    copied.set("with", None)
+    if copied.args.get("with") is not None:
+        copied.set("with", None)
+    if copied.args.get("with_") is not None:
+        copied.set("with_", None)
     for cname, cbody in cte_defs.items():
         copied = _replace_cte_table(copied, cname, cbody)
     return copied
@@ -1553,7 +1556,7 @@ def _check_cross_source_joins(
                 link.from_columns,
                 link.to_object,
                 link.to_columns,
-                "one_to_one" if is_1to1 else "many_to_one",
+                "many_to_one",
                 1,
                 is_1to1,
             )
@@ -1583,24 +1586,10 @@ def _check_cross_source_joins(
         columns_of[low_name] = cols_set
         columns_of[low_name.split(".")[-1]] = cols_set
 
-    strict_err = unverified_join_reason(sql, onto, violations, columns_of=columns_of)
-    if strict_err is None:
-        return None
-    if catalog.get("plausible_links"):
-        from dms_executor.plain_path import _evaluate_join_and_union
-
-        eval_err, _bases, _choices = _evaluate_join_and_union(
-            sql,
-            space_id=str(catalog.get("space_id") or ""),
-            mapped={
-                "dialect": SERVING_DIALECT,
-                "tables": catalog["tables"],
-                "plausible_links": catalog["plausible_links"],
-            },
-        )
-        if eval_err is None:
-            return None
-    return strict_err
+    # Unverified inferred links stay an abstain / ask-back. A no-error from
+    # _evaluate_join_and_union that came from fewer than two physical tables
+    # (or from plausible_links being non-empty) must not green a strict miss.
+    return unverified_join_reason(sql, onto, violations, columns_of=columns_of)
 
 
 # ------------------------------------------------------------------ pushdown execution
@@ -2224,8 +2213,8 @@ def execute_space_sql(
         temp_counter = 0
 
         # 3d. Push single-source CTEs down to their remote database engine
-        if remote_ids and isinstance(work_tree.args.get("with"), exp.With):
-            w_clause = work_tree.args["with"]
+        w_clause = work_tree.args.get("with") or work_tree.args.get("with_")
+        if remote_ids and isinstance(w_clause, exp.With):
             pushed_cte_names: set[str] = set()
             for cte in list(w_clause.expressions):
                 if not isinstance(cte, exp.CTE) or not cte.alias_or_name:
@@ -2264,7 +2253,9 @@ def execute_space_sql(
                     _materialize_rows_in_duckdb(mem, tname, c_cols, c_rows)
                     cte.set(
                         "this",
-                        sqlglot.parse_one(f'SELECT * FROM "{tname}"', read=SERVING_DIALECT),
+                        sqlglot.parse_one(
+                            f'SELECT * FROM "{tname}"', read=SERVING_DIALECT
+                        ),
                     )
                     pushed_cte_names.add(cte.alias_or_name.casefold())
                     owner_meta = (

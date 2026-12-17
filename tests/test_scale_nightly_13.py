@@ -91,3 +91,21 @@ def test_scale_nightly_gate_self_check(
     assert body["wrong"] == 0
     assert body["levels"]["5"]["p95_ms"] < 1000.0
     assert body["peak_rss_bytes"] <= 1024**3
+
+@pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="VmHWM is Linux /proc")
+def test_scale_peak_rss_is_the_smokes_own_not_the_callers() -> None:
+    """A caller holding 768 MiB (a busy pytest shard) must not count as DMS RSS.
+
+    In-process, the report read the caller's lifetime peak, so the gate failed
+    on whatever ran before it in the shard. The smoke now runs in its own
+    interpreter and reads its own VmHWM.
+    """
+    smoke = _load("scripts/verify/scale_smoke.py", "scale_smoke_rss")
+    ballast_bytes = 768 * 1024**2
+    ballast = bytearray(ballast_bytes)
+    ballast[:: 4096] = b"\x01" * len(range(0, ballast_bytes, 4096))  # touch every page
+    report = smoke.run_isolated(200)
+    assert report["wrong"] == 0
+    assert set(report["levels"]) == {1, 5, 20}
+    assert 0 < report["peak_rss_bytes"] < ballast_bytes
+    del ballast

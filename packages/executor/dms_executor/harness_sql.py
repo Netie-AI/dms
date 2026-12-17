@@ -8,7 +8,6 @@ columns). Nothing here matches question wording.
 from __future__ import annotations
 
 import os
-import threading
 from collections.abc import Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
@@ -21,6 +20,7 @@ from sqlglot.errors import SqlglotError
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.grant_struct import _file_reader, serve_gap
+from dms_executor.result_store import execute_and_store
 
 _ROW_CAP = 1000
 _TIMEOUT_S = 5.0
@@ -182,10 +182,6 @@ def cited_tables(sql: str, dialect: str | None = None) -> list[str]:
     return base_tables(trees[0])
 
 
-def _interrupted(exc: BaseException) -> bool:
-    return "interrupt" in type(exc).__name__.lower()
-
-
 def fetch_capped(
     con: Any,
     sql: str,
@@ -193,44 +189,20 @@ def fetch_capped(
     timeout: float | None = None,
     row_cap_n: int | None = None,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """Run one statement with a wall-clock cap and a row cap.
+    """Run one statement with a wall-clock cap. Every row is stored.
 
-    ponytail: DuckDB here has no statement_timeout GUC. A timer calls
-    ``interrupt`` and the rows are dropped if the deadline fired. Upgrade
-    to the engine timeout when the driver exposes one.
+    ``row_cap_n`` is ignored. A LIMIT is never injected. ponytail: DuckDB
+    here has no statement_timeout GUC. A timer calls ``interrupt`` and the
+    rows are dropped if the deadline fired. Upgrade to the engine timeout
+    when the driver exposes one.
     """
-    limit = row_cap() if row_cap_n is None else row_cap_n
+    _ = row_cap_n
     wait = timeout_s() if timeout is None else timeout
-    fired = {"hit": False}
-
-    def _arm() -> None:
-        fired["hit"] = True
-        interrupt = getattr(con, "interrupt", None)
-        if callable(interrupt):
-            try:
-                interrupt()
-            except Exception:
-                return
-
-    timer = threading.Timer(wait, _arm)
-    timer.start()
-    try:
-        cur = con.execute(sql)
-        desc = cur.description or []
-        cols = [item[0] for item in desc]
-        raw = cur.fetchmany(limit + 1)
-    except Exception as exc:
-        if fired["hit"] or _interrupted(exc):
-            return None, "statement_timeout"
-        raise
-    finally:
-        timer.cancel()
-    if fired["hit"]:
-        return None, "statement_timeout"
-    if len(raw) > limit:
-        return None, "row_cap"
-    rows = [dict(zip(cols, row, strict=True)) for row in raw]
-    return mask_sample_rows(rows), None
+    stored, rows, err = execute_and_store(con, sql, timeout_s=wait)
+    if err:
+        return None, err
+    _ = stored
+    return mask_sample_rows(rows or []), None
 
 
 def audit_run(*, prompt: str, tables: list[str], cost: int = 0) -> None:

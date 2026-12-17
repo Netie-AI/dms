@@ -525,9 +525,16 @@ def _should_demote_ambiguous_ranking(
 #: "per country" - E12 must not treat the word "total" as a one-number ask
 #: when a grouping preposition is present (live 2026-08-28: Finance spend
 #: and stock-by-category certified queries were demoted).
+#: "which products at which branches" / "for every product" / "list" are the
+#: same class: two grouping dimensions, an explicit per-item ask, or a list,
+#: even when "how many" also appears (live 2026-12-17: E12 demoted a stockout
+#: list; BIRD list asks were scored as one total).
 _TOP_N_ASK = re.compile(r"\b(?:top|bottom|first|last|highest|lowest)\s+(\d+)\b", re.I)
 _PER_GROUP_ASK = re.compile(
-    r"\b(?:for\s+each|per|each)\s+[a-z_]+"
+    r"\b(?:for\s+each|for\s+every|per|each|every)\s+[a-z_]+"
+    r"|\blist\b"
+    r"|\bwhich\s+[a-z][a-z0-9_]*s\b"
+    r"|\bwhich\s+[a-z][a-z0-9_]*\s+(?:at|and)\s+which\b"
     r"|\bbreakdown\b"
     r"|\bgroup(?:ed)?\s+by\b"
     r"|\brank\s+[a-z_]+"
@@ -551,7 +558,6 @@ def _requests_multiple_rows(question: str | None) -> bool:
         except ValueError:
             pass
     return bool(_PER_GROUP_ASK.search(q))
-
 
 
 #: E10-PIVOT-01: a conditional aggregate, one per asked group, side by side.
@@ -972,14 +978,117 @@ def asked_calendar_years(question: str | None) -> tuple[str, ...]:
     return tuple(_CALENDAR_YEAR.findall(question))
 
 
-def _year_in_sql(sql: str, year: str) -> bool:
-    y = re.escape(year)
-    return bool(
-        re.search(
-            rf"(?<![A-Za-z0-9]){y}(?:(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])?)?(?![A-Za-z0-9])",
-            sql,
-        )
+_DATE_PERIOD_IDENTS = frozenset(
+    {
+        "year",
+        "yyyy",
+        "yyyymm",
+        "yyyymmdd",
+        "date",
+        "dt",
+        "dts",
+        "period",
+        "month",
+        "week",
+        "day",
+        "time",
+        "timestamp",
+        "datetime",
+    }
+)
+_CREATED_UPDATED = frozenset({"created", "updated"})
+_DATE_FOLLOW_TOKENS = frozenset({"at", "on", "date", "time", "ts", "datetime"})
+_DATE_AFFIX_TOKENS = frozenset({"utc", "gmt", "tz", "at", "on", "ts", "iso", "local"})
+_IDENT_CLOSE = re.compile(
+    r'["`\[\(]?\s*([A-Za-z_][A-Za-z0-9_]*)\s*["`\]\)]?\s*$'
+)
+
+
+def _ident_tokens(name: str) -> list[str]:
+    """Split an identifier on ``_`` / non-alnum and camelCase into whole tokens."""
+    if not name:
+        return []
+    spaced = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", name)
+    spaced = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1 \2", spaced)
+    return [part.casefold() for part in re.split(r"[^A-Za-z0-9]+", spaced) if part]
+
+
+def _is_date_period_ident(name: str) -> bool:
+    """True for a date/period column. Date heads may be followed only by utc/at/on affixes."""
+    if not name:
+        return False
+    compact = re.sub(r"[^a-z0-9]", "", name.casefold())
+    if compact in _DATE_PERIOD_IDENTS:
+        return True
+    if name.endswith(("At", "On")) and compact[:-2] in _CREATED_UPDATED:
+        return True
+    tokens = _ident_tokens(name)
+    if not tokens:
+        return False
+    last_head = max(
+        (i for i, tok in enumerate(tokens) if tok in _DATE_PERIOD_IDENTS),
+        default=-1,
     )
+    if last_head >= 0 and all(
+        tok in _DATE_AFFIX_TOKENS | _CREATED_UPDATED for tok in tokens[last_head + 1 :]
+    ):
+        return True
+    for i, tok in enumerate(tokens):
+        if tok not in _CREATED_UPDATED:
+            continue
+        rest = tokens[i + 1 :]
+        if not rest:
+            return i > 0
+        if rest[0] in _DATE_FOLLOW_TOKENS and all(
+            t in _DATE_AFFIX_TOKENS | _DATE_FOLLOW_TOKENS for t in rest[1:]
+        ):
+            return True
+        if all(t in _DATE_AFFIX_TOKENS for t in rest):
+            return True
+    return False
+
+
+_COMPARE_OPS = r"(?:=|IN|BETWEEN|LIKE|>=|<=|>|<)"
+
+
+def _ident_before_compare(prefix: str) -> str | None:
+    s = re.sub(
+        rf"{_COMPARE_OPS}\s*(?:DATE\s+)?[\[`'\"]*\s*$",
+        "",
+        prefix.rstrip().rstrip(" \t()[`'\""),
+        flags=re.I,
+    )
+    match = _IDENT_CLOSE.search(s)
+    return match.group(1) if match else None
+
+
+def _ident_after_compare(suffix: str) -> str | None:
+    match = re.match(
+        rf'["\]`\']?\s*{_COMPARE_OPS}\s*(?:DATE\s+)?["`\[\]]?([A-Za-z_][A-Za-z0-9_]*)["`\]]?',
+        suffix,
+        re.I,
+    )
+    return match.group(1) if match else None
+
+
+def _year_in_sql(sql: str, year: str) -> bool:
+    """True when ``sql`` filters to ``year`` via a date/period column or year predicate.
+
+    A YYYYMM or YYYYMMDD token in a non-date column (sku, id) does not count.
+    A bare YYYY token still counts (LIKE '2099%', DATE '2023-01-01', year = 2023).
+    """
+    y = re.escape(year)
+    if re.search(rf"(?<![A-Za-z0-9]){y}(?![A-Za-z0-9])", sql):
+        return True
+    compact = rf"{y}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])?"
+    for match in re.finditer(rf"(?<![A-Za-z0-9])({compact})(?![A-Za-z0-9])", sql):
+        before = _ident_before_compare(sql[: match.start()])
+        after = _ident_after_compare(sql[match.end() :])
+        if (before and _is_date_period_ident(before)) or (
+            after and _is_date_period_ident(after)
+        ):
+            return True
+    return False
 
 
 def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
@@ -1001,8 +1110,19 @@ def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
     return _executed_query(sql)
 
 
+def _year_token_in_text(text: str, year: str) -> bool:
+    """Year (or YYYYMM / YYYYMMDD) as a token, for filenames not SQL columns."""
+    y = re.escape(year)
+    return bool(
+        re.search(
+            rf"(?<![A-Za-z0-9]){y}(?:(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])?)?(?![A-Za-z0-9])",
+            text,
+        )
+    )
+
+
 def _year_in_filename(filename: str, year: str) -> bool:
-    if _year_in_sql(filename, year):
+    if _year_token_in_text(filename, year):
         return True
     y = re.escape(year)
     # Recognize YYYYMM (e.g. 202303), month+YYYY / YYYY+month (apr2023), and Q1..Q4+YYYY
@@ -2518,8 +2638,9 @@ def build_answer_envelope(
     from cortex_client.runtime_check import attach_runtime_banner
 
     from dms_executor.chart_spec import attach_chart_spec
+    from dms_executor.confidence import stamp_confidence
 
-    return attach_runtime_banner(attach_chart_spec(masked))
+    return stamp_confidence(attach_runtime_banner(attach_chart_spec(masked)))
 
 
 def _infer_source_kind(name: str, raw_kind: str | None) -> str:

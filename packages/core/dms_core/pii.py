@@ -61,6 +61,25 @@ _PERSON_TABLE = re.compile(
     r"patient|member|applicant)s?$",
     re.I,
 )
+#: Facility, warehouse, branch, and company names are not personal. A hospital
+#: or warehouse labelled with a Title-Case phrase is still a place (live
+#: 2026-12-17: a warehouse name was masked as a person, then joined as a
+#: customer). Person tables and hard kinds (email, NRIC, phone, DOB) stay.
+_PLACE_TABLE = re.compile(
+    r"(warehouse|facilit(?:y|ies)|branch(?:es)?|compan(?:y|ies)|location|"
+    r"site|hospital|clinic|store|depot|plant|office|"
+    r"org(?:ani[sz]ation)?)s?$",
+    re.I,
+)
+_PLACE_COL = re.compile(
+    r"(?i)(?:^|_)(?:warehouse|facility|branch|company|location|site|"
+    r"hospital|clinic|store|depot|plant|office|"
+    r"org(?:ani[sz]ation)?)s?(?:_?names?)?$"
+)
+_ORG_VALUE = re.compile(
+    r"(?i)\b(?:hospital|klinik|clinic|warehouse|facility|branch|company|"
+    r"sdn|bhd|berhad|ltd|inc|depot|plant|store|office|school|university)\b"
+)
 _NAME_COL = re.compile(
     r"(?:display_?names?$|forenames?$|surnames?$|"
     r"(?:^|_)(?:(?:customer|person|people|employee|staff|user|contact|client|"
@@ -98,7 +117,7 @@ _FREE_TEXT_COL = re.compile(r"(?i)(?:text|body|comment|about_?me|title|notes|not
 # _DOB_COL and are not in this set. Free-text cells are not in this set.
 _TYPED_DATE_COL = re.compile(
     r"(?i)(?:^|_)(?:ts|timestamps?|datetimes?|expiry|expires|as_of|months?|quarters?|weeks?)$"
-    r"|(?:_at|_date|_time|_ts|_due)$"
+    r"|(?:_at|_date|_time|_ts|_due|_ending)$"
 )
 _ADDRESS_COL = re.compile(
     r"(?i)(?:^|_)(?:street|streets|mailstreet|mail_street|streetabr|street_abr|"
@@ -185,6 +204,7 @@ _KEEP_KEYS = frozenset(
         "route",
         "plan_source",
         "drillthrough_token",
+        "confidence",
     }
 )
 
@@ -467,6 +487,11 @@ def _kind_from_name(table: str | None, column: str) -> Kind | None:
         return "dob"
     if _METRIC_SKIP.search(col):
         return None
+    if _PLACE_COL.search(col):
+        return None
+    if _PLACE_TABLE.search(str(table or "").replace('"', "").replace("`", "").split(".")[-1]):
+        if re.fullmatch(r"names?", col, re.I):
+            return None
     if _EMAIL_COL.search(col):
         return "email"
     if _NRIC_COL.search(col):
@@ -581,11 +606,23 @@ def _values_look_like_dob(values: Sequence[object]) -> bool:
     return seen > 0
 
 
+def _values_are_org(values: Sequence[object]) -> bool:
+    """True when every non-empty value is a place or company, not a person."""
+    texts = [str(raw).strip() for raw in values if raw is not None and str(raw).strip()]
+    if not texts:
+        return False
+    return all(_ORG_VALUE.search(text) is not None for text in texts)
+
+
 def _free_text_has_name(column: str, values: Sequence[object]) -> bool:
     if _FREE_TEXT_COL.fullmatch(str(column or "").strip()) is None:
         return False
     for raw in values:
-        if isinstance(raw, str) and _PERSON_NAME_FIND.search(raw):
+        if not isinstance(raw, str):
+            continue
+        for hit in _PERSON_NAME_FIND.finditer(raw):
+            if _ORG_VALUE.search(hit.group(0)):
+                continue
             return True
     return False
 
@@ -598,6 +635,8 @@ def classify_column(
 ) -> Kind | None:
     """Return a PII kind, or None. Name signal wins; values catch misnamed columns."""
     named = _kind_from_name(table, column)
+    if named == "name" and _values_are_org(values):
+        named = None
     if named:
         return named
     col = str(column or "").strip()
@@ -828,6 +867,8 @@ def _mask_source_names(
     phrases: list[tuple[str, ...]] = []
     seen: set[tuple[str, ...]] = set()
     for raw in name_values:
+        if isinstance(raw, str) and _ORG_VALUE.search(raw):
+            continue
         phrase = _phrase_folds(raw)
         if phrase and phrase not in seen:
             seen.add(phrase)
@@ -854,12 +895,15 @@ def _mask_source_names(
         index += taken
 
     def _title_sub(match: re.Match[str]) -> str:
-        phrase = _phrase_folds(match.group(0))
+        raw = match.group(0)
+        if _ORG_VALUE.search(raw):
+            return raw
+        phrase = _phrase_folds(raw)
         # Cleared metric values and schema labels are not names. A Title-Case
         # span stored nowhere stays as typed.
         if not phrase or phrase in exempt or phrase in terms or phrase not in seen:
-            return match.group(0)
-        return masker.token("name", match.group(0))
+            return raw
+        return masker.token("name", raw)
 
     # Evidence spans first. Person and unclassified values are never exempt.
     # The Title-Case backstop then only replaces a stored name the token
@@ -986,6 +1030,8 @@ def _should_mask_cell(
                 return None
             return "dob"
     kind = kinds.get(column)
+    if kind == "name" and isinstance(value, str) and _ORG_VALUE.search(value):
+        kind = None
     if kind == "passport" and _code_source_skips_passport(column, value, column_sources):
         kind = None
     if kind:

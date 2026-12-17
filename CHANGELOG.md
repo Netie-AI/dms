@@ -2,6 +2,117 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-17 - HARNESS-PRECISION-01 fewer false refusals, exact projections
+
+- **Why.** NAS 17 Dec BIRD Mini-Dev first 100 cold (learned memory off) was 33/100: 26 extra/missing columns, 9 list-vs-total cardinality, 12 name/address PII abstains on public granted data, 7 grouped/ranked demotes, 4 mask_token_leak, 4 first-hop prose, 4 scalar. `week_ending` was tagged DOB.
+- **What.** Prompt/tool pack VERSION 8 asks for exactly the named columns in order, aggregate only, no helper id/name unless asked. One post-SQL projection trim when the question names N items and SQL returns more, or SELECT *, or a single-total ask with extra columns; rows stay full. `question_requests_pii` abstains only on hard kinds (email, NRIC, phone, account, DOB, passport). `_TYPED_DATE_COL` treats `_ending` as a period date. E12 `_PER_GROUP_ASK` includes list, plural which, for every. Recover from executed rows on `mask_token_leak` when unmask is granted. One E4 recover hop from rows. Facility, warehouse, branch, and company names are not personal; a hospital-shaped warehouse label stays visible. A first hop with no SQL gets one `run_sql` nudge instead of giving up. Thin empty/no-SQL refusals do not ask the person to name tables. An aggregate over a join whose dimension keys are not unique is `fanout_refused`: one rewrite to pre-aggregate or DISTINCT the dimension, then abstain; a 2x doubled sum is never served green. Invented figures, unverified joins, and grants stay closed. Year-pad on a 2026 ask is not this change.
+- **Tests.** `tests/test_harness_precision_01.py`. Prompt pack version 8. No BIRD remeasure here.
+
+## 2026-12-17 - E2E-LAND-01 review: schema subject, locative fallback
+
+- A subject that names a numeric column is a metric; a dimension/category column or cell value is an entity. No noun list. Fallback when the subject is not in the row schema: locative ``is PRED in YEAR`` is a period, except reporting verbs, degree adjectives with a determiner, ``X of Y`` where X is not total/sum/revenue, and a non-bare follow-on. ``The warehouse is busy in 2023`` and ``Demand is high in 2023`` stay periods. ``Orders of magnitude are reported in 2023`` and ``Store is reported in 2023, largest 12.50`` stay measures. ``The total of units is reported in 2023`` stays a total-head period.
+
+## 2026-12-17 - E2E-LAND-01 review: metric subjects default to measure
+
+- ``is PRED in YEAR`` is a measure unless the subject head is an entity/activity (store, market, company, business, sales, orders, customers) or total/sum/revenue. ``The value is reported in 2023`` and ``average of totals is`` stay measures. ``X is YEAR`` cannot tell value from store, so the closed list is the entity side.
+
+## 2026-12-17 - E2E-LAND-01 review: quantity head noun vs entity period
+
+- The noun next to the copula is the subject head, so ``this number`` / ``total number`` / ``Numbers are`` are measures and ``the store is busy in YEAR`` is a period. A comma-set-off predicate on a quantity NP (``The count, reported in 2023``) is a measure. Quantity vs entity is a closed head-noun list.
+
+## 2026-12-17 - E2E-LAND-01 review: quantity subjects are measures
+
+- ``the {noun} is PRED in YEAR`` is a measure unless ``{noun}`` is total/sum/revenue. ``Number of orders is reported in 2023`` is a measure. ``The total is reported in 2023`` and ``Sales are high in 2023`` stay periods.
+
+## 2026-12-17 - E2E-LAND-01 review: count heads, for-locative, fraction tokens
+
+- A count/units subject plus `in YEAR` stays a measure (`The count is reported in 2023`). A total-head predicate plus a follow-on (`..., largest 12.50`) stays a measure; a bare `The total is reported in 2023.` stays a period. A copula complement number plus `for YEAR` is a period. Fractions (`½`) peel as numeric modifiers.
+
+## 2026-12-17 - E2E-LAND-01 review: numeric modifiers vs locative predicates
+
+- Numbers and number-like tokens (`2`, `2x`, `12.50`) between an amount linker and FY/Q/H/year are modifiers, so the year is the value. `in`/`during`/`within` after a predicate (`highest`, `reported`) stays a locative period; a number that is the copula complement (`is 20.50 in 2023`) stays a period.
+
+## 2026-12-17 - E2E-LAND-01 review: linker-prefix modifiers, bare total, 4-digit amount
+
+- A copula/comparison linker with only modifiers between it and a period mark is a measure (`exactly FY 2023`). Sentence-initial `2023 total.` is a measure. A 4-digit amount such as 1000 is not a prior year bound.
+
+## 2026-12-17 - E2E-LAND-01 review: keep symbol linkers while stripping wrap
+
+- A trailing `=` / `:` / hyphen amount linker is not stripped with the separator run after it (`Total =; FY 2023`). A hyphen after a digit stays a range mark (`2022-2023`).
+
+## 2026-12-17 - E2E-LAND-01 review: non-word wrap, in-year total
+
+- Any run of non-letters/non-digits between an amount linker and a period mark is transparent (semicolon, dash, slash, curly quotes). A following `total`/`is` keeps `revenue`/`sum` in YEAR a period. `&` and `/` year ranges stay period.
+
+## 2026-12-17 - E2E-LAND-01 review: wrap-transparent linker, year ranges
+
+- Commas, parens and quotes around a period mark do not hide an amount linker. A year range (`2022 and 2023`, `2022-2023`) is a period. `Revenue for YEAR` stays a period; `sum`/`revenue` in YEAR without copula stays unbacked.
+
+## 2026-12-17 - E2E-LAND-01 review: just-below, set-at, through/across
+
+- `just below` and `is set at` are amount complements. `sum`/`revenue` in YEAR is a period only with copula/colon after the year. `through`/`across`/`until`/`by` and `Sold in YEAR` are periods.
+
+## 2026-12-17 - E2E-LAND-01 review: just-above, total-in comma, self-join
+
+- Amount-link continues across a newline (`is\\nFY 2023`). `just above` is a measure comparator. `The total in 2023` is a period only with copula/colon after the year. `Units sold in` and `between YEAR and YEAR` are periods. Self-join of one physical table is still unverified_join.
+
+## 2026-12-17 - E2E-LAND-01 review: amount complement vs time preposition
+
+- A date-cell year is a measure when it is the value of an amount expression (`=`, amounts to, stands at, is roughly, totalled). It is a period after a time preposition (in/throughout/within/early/from-to) or as a noun modifier. Wrapped `_2023_` / `'2023'` stay period. Default unbacked.
+
+## 2026-12-17 - E2E-LAND-01 review: structural period vs measure year
+
+- A date-cell year backs a token only as a period reference that is not a measure frame (copula, colon, just over, up to, over, sold). Newlines are sentence breaks again. Default unbacked. `from`/`Q1 of`/`2023's total`/paren `in (2023)`/word-form `in two thousand twenty-three` stay served. `( order_date )` is a year filter.
+
+## 2026-12-17 - E2E-LAND-01 review: months-after-year, count-in, date_created_utc
+
+- "<year> months/years/quarters" is a period only with total/sum after the noun, or Qn/Hn after the year. Count/units/items "in <year>" stay unbacked even with another figure, unless "is <row-count>". "The 2023 total", "Orders for 2023.", markdown/newline "in 2023", glued FY2023 stay served. `date_created_utc` and `(order_date)` are year filters.
+
+## 2026-12-17 - E2E-LAND-01 review: colon-total years, is-in, glued FY2023
+
+- A date-cell year after a total/count/sum label ("The total: 2023 months", "Sum: 2023 months") stays unbacked even when the suffix is a period noun. Copula "is/was in" and "is for year" are measure slots, same as "is for". Glued `FY2023` is a period construct like `FY 2023`.
+
+## 2026-12-17 - E2E-LAND-01 review: copula measure years, H1/in-2023 period, date affixes
+
+- A date-cell year in a copula measure slot ("is 2023 months", "is for 2023", "comes in 2023") stays unbacked even when another figure is in the same comma/and/newline span. Sentence-initial "<year> <noun>" is a period only when an aggregate (total/sum) follows the noun, so "2023 orders total 20.50." stays served and "2023 units were sold" does not. "in 2023" / Qn / Hn / FY are period without needing a second figure. Word-form years must spell the full year ("two thousand five"), not a bare small number ("twenty five" for 2005). Date heads may be followed by utc/at/on affixes (`order_date_utc`, `created_at_utc`); `day_count` / `createdBy` stay non-dates.
+
+## 2026-12-17 - E2E-LAND-01 review: same-sentence period years
+
+- A date-cell year backs a token only in clearly period phrasing in the same sentence, and only when that sentence also states a different row-backed measure. Word-form years stay unbacked even if a digit year elsewhere is a period. Date idents are the whole name or the last token (`order_date`, `last_updated`); prefix tokens (`day_count`, `time_zone`) are not. Double-quoted `"order_date"` counts.
+
+## 2026-12-17 - E2E-LAND-01 review: period allowlist and date-ident tokens
+
+- A date-cell year backs a token only in an explicit period construct: preceded by in|during|since|as of|as at|FY|fiscal|year|Q1-Q4, or "for <year>" when another figure is row-backed, or "<year> <period noun>" (year/quarter/month/H1/H2). Measure slots stay unbacked, including word-form years. `created`/`updated` are date idents only with a following at/on/date/time/ts or ident ending At/On; `datetime` is a date token. Compact YYYYMM in IN() and quoted `[order_date]` / `` `order_date` `` still count.
+
+## 2026-12-17 - E2E-LAND-01 review: period-label years and ident tokens
+
+- A date-cell year in a measure slot ("The total is 2023. The largest line is 12.50.") stays unbacked even when another figure is row-backed. It may still label a period ("in 2023", "2023 orders"). Compact YYYYMM on candidate/validate/mandate/runtime is not a year filter; whole tokens only (`order_date`, `yyyymm`, DATE literals still count).
+
+## 2026-12-17 - E2E-LAND-01: land #1013 on main with three gate fixes
+
+- **Why.** PR #1013 (HTTP API e2e proof) sat behind main. Reviewers flagged three green-wrong gates: a year taken from a date cell backing a measure figure, YYYYMM/YYYYMMDD in sku/id counting as a year filter, and a strict unverified join passing because `plausible_links` was non-empty and `_evaluate_join_and_union` returned no error from fewer than two physical tables.
+- **What.** Merge origin/main `49243f3a` into a new land branch (keep both sides' intent on the ten conflicts). A date-cell year may label a period next to a backed measure but does not back "The total is 2023." Compact YYYYMM/YYYYMMDD on a non-date column is not a year predicate; a bare YYYY still is. Unverified inferred links stay an abstain / ask-back. No grant check loosened.
+- **Tests.** `tests/test_e2e_proof_fixes.py`: date-cell year vs measure, sku/id YYYYMM pad, unverified join with stubbed few-physical-tables eval.
+
+## 2026-12-14 - merge batch: complete results, plain reasons, parse coverage, off-topic ask-back, calibration
+
+- **#1005** (`1fae0b1b`) Every executed result is stored whole; no LIMIT is injected. The model sees a labelled preview, never a cut result presented as the whole. Open: the whole result is held in memory before it is stored, and stored results have no retention or clean-up yet (founder decision for the 100 MB to 1 TB range).
+- **#983** (`51af940d`) OFFTOPIC-ASKBACK-01. A question that is not about the Space data asks back with grounded suggestions, behind `DMS_ASKBACK_OFFTOPIC` (off by default). Refs #975: the issue stays open until the flag is on by default.
+- **#1018** (`86ba76de`) Tests only. 17 envelope tests on DuckDB and SQLite pin #950 and #940 on the no-LIMIT design: a figure is served only if it is in the complete result. The superseded #946 was closed.
+- **#989** (`cf216a69`) PLAIN-REASONS-01. Each refusal reason code maps to one plain sentence and one next step, behind `DMS_PLAIN_REASONS`. It rewords an outcome already decided and changes no badge, figure or row. Refs #980: naming the filter that matched nothing after a 0-row query is not done.
+- **#1017** (`aeba78fc`) PARSE-COVERAGE-01. An aggregate over a `TRY_CAST` that parsed no selected row is not served as a figure (reason `no_parseable_value`). Refs #947.
+- **#1002** (`24b0cace`) DMS-CALIB-01. Eval isolation (`DMS_EVAL_MODE`), confidence labels and a calibration curve. Open: which graded pack produces the calibration file, and whether `DMS_ANSWER_BAR` turns on.
+
+## 2026-12-14 - merge batch: jobs, streaming ingest, tool wire, lease close, figure check, scale gate
+
+- **#1008** (`487e9a32`) DMS-JOBS-01. Big queries run as async jobs with progress, cancel and spill to disk.
+- **#1006** (`4d7cded6`) DMS-INGEST-01. Folder and zip ingest stream to Parquet with a manifest and per-file receipts. Peak RSS is read from `VmHWM`, not the parent's `ru_maxrss`.
+- **#1014** (`212f2f38`) PLAIN-TOOLS-WIRE-01. The plain path speaks the OpenAI tool wire. Refs #978: the issue stays open until the live run on the cloud VM is recorded.
+- **#1003** (`851201f1`) The plain path closes its Db handle for every dialect. DuckDB was leaking one serving lease per ask.
+- **#1004** (`68542c79`) Closes #996. A figure check that cannot run serves no model text: the answer shows the executed rows behind "I could not check the figures", and the cause is logged.
+- **#1015** (`2f69d96f`) The scale nightly gate runs the smoke in a fresh process and reads its own `VmHWM`. It had scored the pytest shard's peak (1.22 GiB on #1005). The 1 GiB cap is unchanged.
+- Removed the merge-conflict markers #1012 left around its own entry below. Its text is unchanged.
+
 ## 2026-12-13 - HTTP API e2e proof runner, MY pharma demo, hop-path bugfixes
 
 - **Why.** The NAS (Claude Code CLI shim on :8091) was offline. A Cloud Agent VM had to prove DMS through `/v1/chat/ask` only, with a real model hop or a labelled deterministic backend, on four datasets including a Malaysian pharmacy demo.

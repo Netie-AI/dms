@@ -1315,6 +1315,18 @@ def _under_predicate(node: exp.Expression, stop: exp.Expression) -> bool:
     return False
 
 
+def _arg_names(node: exp.Expression) -> set[str]:
+    """Present sqlglot arg keys. 27 uses ``from``/``with``; 30 uses ``from_``/``with_``."""
+    names = {k for k, v in node.args.items() if v}
+    if "from_" in names:
+        names.discard("from_")
+        names.add("from")
+    if "with_" in names:
+        names.discard("with_")
+        names.add("with")
+    return names
+
+
 def _from_items(select: exp.Select) -> list[exp.Expression] | None:
     """What this SELECT's FROM and JOIN clauses name, or None if a JOIN is opaque.
 
@@ -1604,7 +1616,7 @@ def _same_shape_union_tables(
     outputs: set[str] | None = None
 
     for sel in leaves:
-        used = {k for k, v in sel.args.items() if v}
+        used = _arg_names(sel)
         if used - {"expressions", "from", "where"}:
             return None
         if sel.find(*_SET_OPS) or sel.find(exp.Window) or sel.find(exp.AggFunc):
@@ -1840,7 +1852,7 @@ def _derived_shape(
     if len(src.sources) != 1:
         if not allow_filtered_grouped or onto is None:
             raise _Refuse("derived_table_over_join")
-        used_multi = {k for k, v in select.args.items() if v}
+        used_multi = _arg_names(select)
         if not (used_multi <= {"expressions", "from", "joins", "where", "group"}) or (
             "group" not in used_multi
         ):
@@ -1890,7 +1902,7 @@ def _derived_shape(
     if base is None or base not in columns_of:
         raise _Refuse("derived_table_over_join")
     base_cols = columns_of[base]
-    used = {k for k, v in select.args.items() if v}
+    used = _arg_names(select)
     alias = str(table.alias_or_name).lower()
 
     def own_column(c: exp.Column) -> str:

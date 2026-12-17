@@ -111,6 +111,20 @@ def warehouse_preview(table: str, *, limit: int = 100, offset: int = 0):
     return dms_executor.preview_warehouse_table(table, limit=limit, offset=offset)
 
 
+def result_page(result_id: str, *, offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    try:
+        return dms_executor.page_stored_result(result_id, offset=offset, limit=limit)
+    except dms_executor.ResultNotFound as exc:
+        raise LookupError(str(exc)) from exc
+
+
+def result_download(result_id: str, fmt: str) -> tuple[bytes, str, str]:
+    try:
+        return dms_executor.download_stored_result(result_id, fmt)
+    except dms_executor.ResultNotFound as exc:
+        raise LookupError(str(exc)) from exc
+
+
 def bronze_preview(table: str, *, limit: int = 100, offset: int = 0):
     return dms_executor.preview_bronze_table(table, limit=limit, offset=offset)
 
@@ -2728,6 +2742,53 @@ def ml_read(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] 
     import dms_executor
 
     return dms_executor.ml_read_run(run_id, actor=actor, space_id=space_id)
+
+
+class QueryJobsBusy(RuntimeError):
+    """The job queue is full. The route answers 429."""
+
+
+class QueryJobRefused(ValueError):
+    """The SQL did not pass the gate. ``str`` is the code. The route answers 400."""
+
+
+def query_jobs_enabled() -> bool:
+    """DMS-JOBS-01 flag, ``DMS_QUERY_JOBS`` digit 1 only."""
+    return bool(dms_executor.query_jobs_enabled())
+
+
+def query_job_submit(**kwargs: Any) -> dict[str, Any]:
+    """Gate and queue one big read. The run, its child process and the gate live in the executor."""
+    try:
+        return dms_executor.query_job_submit(**kwargs)
+    except dms_executor.QueryJobsBusyError:
+        raise QueryJobsBusy("query_jobs_busy") from None
+    except dms_executor.QueryJobRefusedError as exc:
+        raise QueryJobRefused(str(exc)) from None
+
+
+def query_job_read(job_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
+    return dms_executor.query_job_read(job_id, actor=actor, space_id=space_id)
+
+
+def query_job_cancel(job_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
+    return dms_executor.query_job_cancel(job_id, actor=actor, space_id=space_id)
+
+
+def query_job_wait_events(
+    job_id: str, *, actor: str | None, space_id: str, index: int, timeout: float
+) -> tuple[list[dict[str, Any]], bool] | None:
+    return dms_executor.query_job_wait_events(
+        job_id, actor=actor, space_id=space_id, index=index, timeout=timeout
+    )
+
+
+def query_job_rows(
+    job_id: str, *, actor: str | None, space_id: str, offset: int, limit: int
+) -> dict[str, Any] | None:
+    return dms_executor.query_job_rows(
+        job_id, actor=actor, space_id=space_id, offset=offset, limit=limit
+    )
 
 
 def confirm_learned(
