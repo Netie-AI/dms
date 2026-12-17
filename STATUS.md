@@ -1,6 +1,6 @@
 # STATUS.md - DMS
-**Last updated:** 2026-12-17, E2E-LAND-01 quantity subjects stay measures
-**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition attached to a noun or non-quantity predicate. ``the number/amount is PRED in YEAR`` stays a measure; ``the total is reported in YEAR`` and ``Sales are high in YEAR`` stay periods. Self-join stays unverified_join. Default unbacked. Not PASS.
+**Last updated:** 2026-12-17, E2E-LAND-01 quantity head noun vs entity period
+**Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back as period after a time preposition on an entity or total (`the store is busy in YEAR`, `the total is reported in YEAR`). The noun next to the copula is the head, so `this number` / `total number` / bare `Numbers are` stay measures. Self-join stays unverified_join. Default unbacked. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 colon-total years / is-in / glued FY2023
 **Tip:** Merge of #1013 onto main `49243f3a`. Date-cell years back only allowlisted period phrasing (in/Qn/Hn/FY including glued FY2023; year+noun+total/sum). Copula measure slots, "is/was in", "is for year", "comes in", and total/count/sum labels before "<year> months/years" stay unbacked. Word-form years must spell the full year. Date idents allow utc/at/on affixes; `day_count`/`createdBy` are not. Unverified inferred links stay abstain/ask-back. Not PASS.
 **Last updated:** 2026-12-17, E2E-LAND-01 copula measure years / H1 period / date affixes

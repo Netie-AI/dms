@@ -558,25 +558,29 @@ _LOCATIVE_MARK = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:in|during|within)[\s\-]*$",
     re.I,
 )
-#: Bare plural count heads without a determiner ("Units are recorded in 2023").
-_COUNT_SUBJECT = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:counts?|units?|items?|rows?|records?)\b",
-    re.I,
-)
 _TOTAL_SUBJECT = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:totals?|sums?|revenues?)\b",
     re.I,
 )
-_TOTAL_NOUN = re.compile(r"^(?:totals?|sums?|revenues?)$", re.I)
-#: "The number is high in 2023" / "The amount of X is reported in 2023".
-_DET_NOUN_COPULA = re.compile(
-    r"(?:^|[^A-Za-z0-9])(?:the|a|an)\s+([A-Za-z]+)(?:\s+of\s+[A-Za-z]+)?\s+"
-    r"(?:is|are|was|were)\b",
+#: Head noun of a quantity NP. Store/market/company are not on this list.
+_QUANTITY_NOUN = (
+    r"(?:counts?|numbers?|amounts?|quantity|quantities|figures?|volumes?|"
+    r"tally|tallies|units?|items?|rows?|records?)"
+)
+#: Noun nearest the copula is the head: "this number is", "total number is".
+_QUANTITY_COPULA = re.compile(
+    rf"(?:^|[^A-Za-z0-9]){_QUANTITY_NOUN}\s+(?:is|are|was|were)\b",
     re.I,
 )
 #: "Number of orders is reported in 2023".
-_NOUN_OF_COPULA = re.compile(
-    r"(?:^|[^A-Za-z0-9])([A-Za-z]+)\s+of\s+[A-Za-z]+\s+(?:is|are|was|were)\b",
+_QUANTITY_OF_COPULA = re.compile(
+    rf"(?:^|[^A-Za-z0-9]){_QUANTITY_NOUN}\s+of\s+[A-Za-z]+\s+"
+    r"(?:is|are|was|were)\b",
+    re.I,
+)
+#: "The count, reported in 2023, is high."
+_QUANTITY_COMMA_PRED = re.compile(
+    rf"(?:^|[^A-Za-z0-9]){_QUANTITY_NOUN}\s*,\s*[A-Za-z]+\s*$",
     re.I,
 )
 _QUANTITY_VERB = re.compile(
@@ -690,19 +694,18 @@ def _suffix_is_bare(suffix: str) -> bool:
 
 
 def _is_quantity_subject(text: str) -> bool:
-    """True when the copula subject is a generic quantity, not total/revenue.
+    """True when the copula head noun names a quantity, not an entity or total.
 
-    ``the number/amount/quantity is PRED in YEAR`` states the year as that
-    quantity. ``the total is PRED in YEAR`` and bare ``Sales are high in YEAR``
-    stay locative periods. Determiner-less count plurals stay on the old list.
+    Head noun is the token next to the copula, so ``total number is`` is a
+    number and ``grand total is`` / ``total revenue is`` stay totals. Entity
+    subjects (``the store is busy in YEAR``) are not quantity heads. Quantity
+    vs entity is a closed list: number cannot be told from store by form.
     """
-    match = _DET_NOUN_COPULA.search(text)
-    if match and not _TOTAL_NOUN.match(match.group(1)):
-        return True
-    match = _NOUN_OF_COPULA.search(text)
-    if match and not _TOTAL_NOUN.match(match.group(1)):
-        return True
-    return bool(_COUNT_SUBJECT.search(text))
+    return bool(
+        _QUANTITY_OF_COPULA.search(text)
+        or _QUANTITY_COPULA.search(text)
+        or _QUANTITY_COMMA_PRED.search(text)
+    )
 
 
 def _expose_amount_link(
@@ -898,6 +901,7 @@ def _is_measure_frame(
                 head, keep_predicate=locative, keep_number=time_prep or locative
             )
         )
+        or _QUANTITY_COMMA_PRED.search(head)
         or _OUT_OF.search(prefix)
         or _MEASURE_NOUN_OF.search(prefix)
     ):
