@@ -26,7 +26,11 @@ MINIDEV_DBS = 11
 
 
 def load_questions(path: Path) -> list[dict[str, Any]]:
-    parsed = json.loads(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".jsonl":  # the 2026 release ships one object per line
+        parsed: Any = [json.loads(line) for line in text.splitlines() if line.strip()]
+    else:
+        parsed = json.loads(text)
     if isinstance(parsed, dict):
         rows = parsed.get("questions") or parsed.get("data") or []
     else:
