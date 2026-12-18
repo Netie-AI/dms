@@ -54,6 +54,7 @@ from dms_api.routes import (
     results,
     runs,
     semantic_import,
+    skill_runner,
     skills,
     space_bench,
     space_ops,
@@ -350,6 +351,7 @@ def create_app() -> FastAPI:
         app.include_router(sign_routes.router)
     if skills_enabled():
         app.include_router(skills.router)
+    app.include_router(skill_runner.router)
     if web_insight_enabled():
         app.include_router(web_insight.router)
     if ml_studio.enabled():
