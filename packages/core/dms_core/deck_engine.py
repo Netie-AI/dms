@@ -28,8 +28,9 @@ _TIMEOUT_S = 240.0
 _SKILLS_TTL_S = 300.0
 _KINDS = frozenset({"deck", "doc"})
 _FORMATS = frozenset({"pptx", "docx", "pdf", "png", "html", "zip"})
-# Tests bind an ``httpx.MockTransport`` here. Production leaves it None.
-_TRANSPORT: httpx.BaseTransport | None = None
+# Tests bind an ``httpx.MockTransport`` or ``httpx.ASGITransport`` here.
+# Production leaves it None. ASGI is wrapped for the sync Client below.
+_TRANSPORT: httpx.BaseTransport | httpx.AsyncBaseTransport | None = None
 _CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
 _CACHE_LOCK = threading.Lock()
 
@@ -115,7 +116,7 @@ def _send(method: str, path: str, **kwargs: Any) -> httpx.Response:
     if not base:
         raise DeckEngineError("engine_url_missing")
     try:
-        with httpx.Client(base_url=base, timeout=_TIMEOUT_S, transport=_TRANSPORT) as client:
+        with httpx.Client(base_url=base, timeout=_TIMEOUT_S, transport=_sync_transport()) as client:
             response = client.request(method, path, **kwargs)
     except httpx.HTTPError:
         raise DeckEngineError("engine_unreachable") from None
@@ -124,6 +125,34 @@ def _send(method: str, path: str, **kwargs: Any) -> httpx.Response:
     if response.status_code >= 400:
         raise DeckEngineError(f"engine_http_{response.status_code}")
     return response
+
+
+def _sync_transport() -> httpx.BaseTransport | None:
+    """``MockTransport`` is already sync. ``ASGITransport`` is run on this thread."""
+    transport = _TRANSPORT
+    if transport is None or isinstance(transport, httpx.BaseTransport):
+        return transport
+    return _SyncASGI(transport)
+
+
+class _SyncASGI(httpx.BaseTransport):
+    def __init__(self, inner: httpx.AsyncBaseTransport) -> None:
+        self._inner = inner
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        import asyncio
+
+        async def _call() -> httpx.Response:
+            response = await self._inner.handle_async_request(request)
+            body = await response.aread()
+            return httpx.Response(
+                status_code=response.status_code,
+                headers=response.headers,
+                content=body,
+                request=request,
+            )
+
+        return asyncio.run(_call())
 
 
 def _refusal_code(response: httpx.Response) -> str:
