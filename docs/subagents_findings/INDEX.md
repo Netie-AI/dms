@@ -1,3 +1,4 @@
+PREFLIGHT for deck-engine-variety-nl108: PARTIAL. CREATE-DECK-ENGINE-01 is on file. No prior variety gate.
 PREFLIGHT for GENERALITY-HARNESS-01: PARTIAL. r1-eval-01 and bench-matrix-01 are on file. No prior generality scoreboard.
 PREFLIGHT for this goal: MISS. No prior finding for ident_safe, CJK headers, or source_name.
 PREFLIGHT for ADJUST-SQL-VQ-01: HIT. DEF-VALIDATE-01 was on file. GRADE-AO-01 is on main `6bbc372e`.
@@ -7,6 +8,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-18 | deck-engine-variety-nl108 | deck_engine, layout_variety, spec_issues, DECK_ENGINE_URL, python-pptx | Variety gate on decks of >= 4 slides. In-repo four-route engine copies figures and varies layouts by data shape. Flag off. Not PASS. | `2026-12-18_deck-engine-variety-nl108.md` |
 | 2026-12-12 | dms-calib-01 | DMS-CALIB-01, DMS_EVAL_MODE, DMS_ANSWER_BAR, confidence, verified, checked, unsure, score_calib, BIRD 98 | Eval mode blocks learned/VQ/audit IO even when those flags are on. Every envelope has a confidence label; its score is measured from DMS_CALIBRATION_FILE (counts only), null when uncalibrated. Self-check fixture: t=0.85, 38/40, coverage 40/98. Live BIRD/Spider unmeasured. Not PASS. | `2026-12-12_dms-calib-01.md` |
 | 2026-12-12 | bulk-stream-ingest | _write_land_row_log, _land_row_ranges, UploadFile, streaming, off-lake staging, IngestWaitTimeout, 409, #1007 | Row log stores contiguous spans in `_land_row_ranges` via `read_csv` and keeps `_land_row_log` as a `generate_series` view. Uploads stream 1 MiB chunks to disk, Excel sheets stream via read-only openpyxl, >=1 MiB CSVs stage off-lake with sliced publish so readers stay non-blocking, and `IngestWaitTimeout` propagates to 409. 100 MiB in 20.84s (4.80 MiB/s, 176.5 MiB RSS); 1 GiB in 60.01s (17.07 MiB/s, 1053.1 MiB RSS) vs 0.062 MiB/s legacy. Not PASS. | `2026-12-12_bulk-stream-ingest.md` |
 | 2026-12-12 | uncap-rows-shim-scale | plain_path, 214 rows, xlsx_export, AnswerRowsTable, DMS_SHIM_CONCURRENCY, plan_limit_backoff, least-busy | AI path returns full rows (no 200 cap, no capped prose); UI paginates with CSV/Excel export. Scalar compose skipped on direct shim. Shim default concurrency 6 with AIMD plan-limit backoff and least-busy hop pool. Fake-CLI 10-user p50 32.89s -> 12.74s (3-call) / 2.74s (scalar). Not PASS. | `2026-12-12_uncap-rows-shim-scale.md` |

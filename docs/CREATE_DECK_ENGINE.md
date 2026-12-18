@@ -49,7 +49,15 @@ built-in renderer.
 
 ## Run it
 
-Engine (its own venv):
+In-repo engine (this checkout, no extra keys):
+
+```
+python scripts/run_deck_engine.py --port 8790
+```
+
+Then `DECK_ENGINE_URL=http://127.0.0.1:8790`. The process serves `GET /skills`, `POST /compose`, `POST /check`, `POST /render`. It copies numbers from evidence and does not call a model.
+
+External Windows engine (optional swap):
 
 ```
 cd C:\Deck-Engine
@@ -99,3 +107,6 @@ list that DMS uses.
   for Chinese labels). It is only used when the engine is off or fails.
 - Docs: the design turn works for `doc` too (engine `report-blue` and `memo` packs); the offline
   harness exercises slides only.
+- Decks of four or more slides must vary content layouts (no consecutive repeat, no layout more
+  than twice on a deck of twelve or fewer, four distinct layouts once there are five content
+  slides). 1-3 slide fixtures skip that gate.
