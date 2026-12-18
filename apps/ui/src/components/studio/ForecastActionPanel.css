@@ -1,0 +1,352 @@
+.fap {
+  margin-top: 2rem;
+  border: 1px solid var(--color-line);
+  background: var(--color-surface);
+  padding: 1.25rem 1.2rem 1.35rem;
+  animation: fap-enter 420ms ease both;
+}
+
+.fap-kicker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.fap-kicker-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--color-ink-muted);
+}
+
+.fap-proof {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border: 1px solid var(--color-accent);
+  background: var(--color-accent-soft);
+  color: var(--color-badge-ok);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 0.15rem 0.5rem;
+}
+
+.fap-proof-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 999px;
+  background: var(--color-badge-ok);
+}
+
+.fap-title {
+  margin: 0.45rem 0 0;
+  font-family: var(--font-display);
+  font-size: 1.7rem;
+  font-weight: 560;
+  letter-spacing: -0.03em;
+  line-height: 1.1;
+}
+
+.fap-lede {
+  margin: 0.55rem 0 0;
+  max-width: 38rem;
+  color: var(--color-ink-muted);
+  font-size: 0.95rem;
+  line-height: 1.5;
+}
+
+.fap-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+
+.fap-question {
+  flex: 1 1 16rem;
+  min-height: 2.5rem;
+  border: 1px solid var(--color-line);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  padding: 0.45rem 0.7rem;
+}
+
+.fap-btn {
+  min-height: 2.5rem;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  color: var(--color-ink);
+  padding: 0.4rem 0.85rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease,
+    background 180ms ease;
+}
+
+.fap-btn:hover:not(:disabled) {
+  border-color: var(--color-accent);
+  transform: translateY(-1px);
+}
+
+.fap-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.fap-btn-primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.fap-btn-primary:hover:not(:disabled) {
+  box-shadow: 0 6px 16px color-mix(in srgb, var(--color-accent) 28%, transparent);
+}
+
+.fap-stages {
+  display: flex;
+  gap: 0.45rem;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fap-stage {
+  flex: 1 1 0;
+  min-width: 0;
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  padding: 0.45rem 0.55rem 0.5rem;
+  font-size: 0.75rem;
+  color: var(--color-ink-muted);
+  position: relative;
+  overflow: hidden;
+}
+
+.fap-stage[data-status="running"] {
+  border-color: var(--color-accent);
+  color: var(--color-ink);
+}
+
+.fap-stage[data-status="done"] {
+  border-color: var(--color-badge-ok);
+  color: var(--color-ink);
+}
+
+.fap-stage[data-status="failed"] {
+  border-color: var(--color-danger);
+  color: var(--color-danger);
+}
+
+.fap-stage[data-status="running"]::after {
+  content: "";
+  position: absolute;
+  left: -40%;
+  bottom: 0;
+  height: 2px;
+  width: 40%;
+  background: var(--color-accent);
+  animation: fap-sweep 1.2s ease-in-out infinite;
+}
+
+.fap-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: 0.75rem;
+  margin-top: 1.1rem;
+}
+
+.fap-card {
+  border: 1px solid var(--color-line);
+  background: var(--color-panel);
+  padding: 0.9rem 0.95rem 1rem;
+  animation: fap-card-in 480ms ease both;
+}
+
+.fap-card:nth-child(2) {
+  animation-delay: 80ms;
+}
+
+.fap-card:nth-child(3) {
+  animation-delay: 160ms;
+}
+
+.fap-card:nth-child(4) {
+  animation-delay: 240ms;
+}
+
+.fap-card:nth-child(5) {
+  animation-delay: 320ms;
+}
+
+.fap-card-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.5rem;
+}
+
+.fap-card h3 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 560;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.fap-pill {
+  flex-shrink: 0;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 0.16rem 0.45rem;
+}
+
+.fap-pill-high {
+  background: color-mix(in srgb, var(--color-danger) 14%, var(--color-panel));
+  color: var(--color-danger);
+}
+
+.fap-pill-medium {
+  background: var(--color-warn-soft);
+  color: var(--color-warn);
+}
+
+.fap-pill-low {
+  background: var(--color-paper-2);
+  color: var(--color-ink-muted);
+}
+
+.fap-summary {
+  margin: 0.55rem 0 0;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.fap-metrics,
+.fap-assumptions {
+  margin: 0.7rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fap-metrics li,
+.fap-assumptions li {
+  font-size: 0.8rem;
+  color: var(--color-ink-muted);
+  line-height: 1.4;
+  padding-left: 0.9rem;
+  position: relative;
+}
+
+.fap-metrics li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0.45rem;
+  width: 0.4rem;
+  height: 0.4rem;
+  border-radius: 999px;
+  background: var(--color-accent);
+}
+
+.fap-impact {
+  margin: 0.7rem 0 0;
+  font-size: 0.82rem;
+}
+
+.fap-next {
+  margin: 0.55rem 0 0;
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--color-ink-muted);
+}
+
+.fap-empty,
+.fap-error {
+  margin: 0.9rem 0 0;
+  font-size: 0.9rem;
+  color: var(--color-ink-muted);
+}
+
+.fap-error {
+  color: var(--color-danger);
+}
+
+.fap-artifacts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.85rem;
+}
+
+.fap-artifact {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-accent);
+  text-underline-offset: 3px;
+}
+
+.fap-header-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 0.75rem;
+}
+
+@keyframes fap-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fap-card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes fap-sweep {
+  from {
+    left: -40%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fap,
+  .fap-card,
+  .fap-btn {
+    animation: none !important;
+    transition: none !important;
+    transform: none !important;
+  }
+
+  .fap-stage[data-status="running"]::after {
+    animation: none;
+    width: 100%;
+    left: 0;
+    opacity: 0.5;
+  }
+}
