@@ -231,7 +231,6 @@ value means the model did not beat its baseline on held-out data.
           "error_code",
           "answer_id",
           "audit_id",
-          "badge",
           "answer_text",
           "sql",
           "served_sql",
@@ -267,12 +266,6 @@ value means the model did not beat its baseline on held-out data.
             ]
           },
           "audit_id": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "badge": {
             "type": [
               "string",
               "null"
