@@ -103,6 +103,8 @@ The official overview starts with success criteria and evals, before any prompt 
 
 The live prompt sites and the hand-built mechanisms around them are inventoried in [DR-0012, Appendix A](decisions/0012-dms-is-a-governed-harness.md#appendix-a-inventory-at-d7fcee1). Retiring each hand-built item is its own measured ticket.
 
+Ontology role, steward draft: ``packages/executor/dms_executor/onto_propose.py`` (objects, links, measures) and, behind ``DMS_SEMANTIC_DRAFT``, ``packages/executor/dms_executor/semantic_draft.py`` (column descriptions, synonyms, starter notes). Both use structured output and role ``ontology``. DMS checks every item on the lake; nothing is served until a steward approves. When the model is unreachable the semantic draft falls back to names, types and measured keys, never to sampled PII values.
+
 ## Sources
 
 Anthropic, checked 2026-11-30:

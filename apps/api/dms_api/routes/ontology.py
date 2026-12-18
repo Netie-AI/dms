@@ -200,12 +200,14 @@ def ontology_draft_job(
 ) -> dict[str, Any]:
     """ONTO-AUTODRAFT-01: the draft job a landing queued, by Space or by id.
 
-    ``DMS_AUTO_ONTO`` off is 404. Steward only. Read-only. ``status`` is
-    ``queued``, ``running``, ``proposed``, ``refused`` or ``failed`` (with a
-    named ``reason``); ``served`` is always false. The drafted items are read
-    with ``/data/diff``.
+    ``DMS_AUTO_ONTO`` and ``DMS_SEMANTIC_DRAFT`` both off is 404. Steward
+    only. Read-only. ``status`` is ``queued``, ``running``, ``proposed``,
+    ``refused`` or ``failed`` (with a named ``reason``); ``served`` is always
+    false. The drafted items are read with ``/data/diff``.
     """
-    if os.environ.get("DMS_AUTO_ONTO", "").strip() != "1":
+    auto_on = os.environ.get("DMS_AUTO_ONTO", "").strip() == "1"
+    semantic_on = os.environ.get("DMS_SEMANTIC_DRAFT") == "1"
+    if not auto_on and not semantic_on:
         raise HTTPException(status_code=404, detail="auto_onto_off")
     space = (space_id or "").strip()
     jid = (job_id or "").strip()
