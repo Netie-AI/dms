@@ -1,0 +1,56 @@
+{
+  "seed": 20261218,
+  "start": "2025-01-01",
+  "end": "2026-11-30",
+  "tables": {
+    "warehouses": {
+      "rows": 4,
+      "sha256": "0a0f4076e4d7d21f8e7f9f113d680a640f67aeef62d8f7c0988ed04b1ac48105"
+    },
+    "zones": {
+      "rows": 14,
+      "sha256": "b3f3072b537188387c4fb97a4ca45ac77fc7b0f9a66d9f339c7f6c9a6a8a5aeb"
+    },
+    "locations": {
+      "rows": 432,
+      "sha256": "5b6cb970c51df208e57f412a78654c9591338c8e2df0d925a3bab17756989f20"
+    },
+    "suppliers": {
+      "rows": 14,
+      "sha256": "cc5aaa3591797f8c2cdaba61e509710ea3a289f5c0683ee50efad26a7cd1e680"
+    },
+    "skus": {
+      "rows": 120,
+      "sha256": "f0705d5d84de0c040d6f5e94d0c2601658d4df6cafc778d542a88cd295bf123b"
+    },
+    "customers": {
+      "rows": 90,
+      "sha256": "4273f8786d6b652ae2edaedab28ab7ecb6e79af4a87dd9f6c5824a6b5df41b03"
+    },
+    "inbound_receipts": {
+      "rows": 5344,
+      "sha256": "f818c5e9db8ff5419b3a5ed8d70192966ae3ecc7a57a09b7c95dd69d1efdd6e1"
+    },
+    "outbound_orders": {
+      "rows": 33847,
+      "sha256": "901f7aa80bdda0dd5a8add1eac3d4286009ad09bb5c4e9d6a7edc5e340c90475"
+    },
+    "order_lines": {
+      "rows": 84063,
+      "sha256": "f0688e62b8e74a916869247e2022e6c309396890c5fffbb4bca61344971e6490"
+    },
+    "stock_movements": {
+      "rows": 88371,
+      "sha256": "9df08a98c48d3b36d5f5012a7a7d9b80a53b2fa740ec69534fc40f9dc74c50ad"
+    },
+    "daily_stock_snapshots": {
+      "rows": 243757,
+      "sha256": "020d7b48ce5992dd04061a6483966ade8276967b9bb63e5eb4c715aaf544bdae"
+    },
+    "cycle_counts": {
+      "rows": 5565,
+      "sha256": "a8371a10630b9d47aa0e71f754984e02f76f4358a8affbf984694403a53f63a8"
+    }
+  },
+  "mysql_dump_sha256": "4aa4840df13cf86f52c813982755e45a957c1324c693ad8cacb9394c0139275a"
+}
