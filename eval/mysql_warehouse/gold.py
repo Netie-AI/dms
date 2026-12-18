@@ -362,6 +362,11 @@ def main(argv: list[str] | None = None) -> int:
             questions = load_questions(split)
             got = compute(engine, questions)
             if args.write:
+                empty = sorted(qid for qid, ans in got.items() if not ans["row_count"])
+                if empty:
+                    # An empty gold cannot tell a right answer from an abstention.
+                    print(f"refused: {split} gold has no rows for {', '.join(empty)}")
+                    return 1
                 doc = {
                     "split": split,
                     "seed": wh_seed.DEFAULT_SEED,

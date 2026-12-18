@@ -83,17 +83,17 @@ questions:
     ORDER BY stockout_sku_days DESC
 - id: mwh_22
   category: stockout_risk
-  question: Which active SKU and warehouse pairs were at or below the reorder point on hand on 30 November 2026 with no purchase order open?
+  question: Which SKU and warehouse pairs had fewer units on hand than the reorder point on 30 November 2026 while waiting on an open purchase order that was already past its expected date?
   sql: |
     SELECT k.sku_code, w.warehouse_code, s.on_hand_qty, k.reorder_point
     FROM daily_stock_snapshots s
     JOIN skus k ON k.sku_id = s.sku_id
     JOIN warehouses w ON w.warehouse_id = s.warehouse_id
-    WHERE s.snapshot_date = '2026-11-30' AND k.is_active = 1
-      AND s.on_hand_qty <= k.reorder_point
-      AND NOT EXISTS (SELECT 1 FROM inbound_receipts r
-                      WHERE r.sku_id = s.sku_id AND r.warehouse_id = s.warehouse_id
-                        AND r.received_on IS NULL)
+    WHERE s.snapshot_date = '2026-11-30'
+      AND s.on_hand_qty < k.reorder_point
+      AND EXISTS (SELECT 1 FROM inbound_receipts r
+                  WHERE r.sku_id = s.sku_id AND r.warehouse_id = s.warehouse_id
+                    AND r.received_on IS NULL AND r.expected_on < '2026-11-30')
     ORDER BY k.sku_code, w.warehouse_code
 - id: mwh_24
   category: supplier_lead_time
