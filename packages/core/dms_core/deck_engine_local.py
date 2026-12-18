@@ -1066,8 +1066,10 @@ def _native_chart(
     from pptx.util import Pt
 
     cats = [str(item) for item in block.get("categories") or []]
-    values = block.get("values") if isinstance(block.get("values"), list) else []
-    series_spec = block.get("series") if isinstance(block.get("series"), list) else []
+    raw_values = block.get("values")
+    values = raw_values if isinstance(raw_values, list) else []
+    raw_series = block.get("series")
+    series_spec = raw_series if isinstance(raw_series, list) else []
     if not cats:
         return
     data = CategoryChartData()
