@@ -14,6 +14,7 @@ from typing import Any, NoReturn
 from dms_core.create_app.chain import plan_handoff, research_turn
 from dms_core.create_app.connectors import confirm_action, dry_run_action
 from dms_core.create_app.contract import contract_document
+from dms_core.create_app.flags import inplace_enabled
 from dms_core.create_app.harness import (
     CreateAppProblem,
     load_app,
@@ -110,6 +111,99 @@ def schema_catalog(grants: set[str], warehouse: Path | None = None) -> list[dict
     return tables
 
 
+def _has_inplace_source(space_id: str) -> bool:
+    if not space_id:
+        return False
+    from dms_core.people_map import space_map_store
+
+    return bool(space_map_store().list_inplace_sources(space_id))
+
+
+def _use_inplace(space_id: str) -> bool:
+    """True only when the flag is the digit 1 and the Space has a connected DB."""
+    return inplace_enabled() and _has_inplace_source(space_id)
+
+
+def _table_granted(entry: dict[str, Any], grants: set[str]) -> str | None:
+    """Return the grant name this catalog table matches, or None."""
+    qualified = str(entry.get("name") or "")
+    bare = str(entry.get("bare_name") or qualified.rsplit(".", 1)[-1])
+    if qualified in grants:
+        return qualified
+    if bare in grants:
+        return bare
+    return None
+
+
+def _space_catalog(space_id: str) -> dict[str, Any]:
+    """Schema of connected in-place DBs. No warehouse file required."""
+    from dms_executor.inplace_query import build_space_catalog
+
+    return build_space_catalog(
+        space_id=space_id,
+        warehouse=None,
+        lake_grantable=set(),
+        caller_person_id=None,
+    )
+
+
+def _filter_space_catalog(catalog: dict[str, Any], grants: set[str]) -> dict[str, Any]:
+    tables: dict[str, Any] = {}
+    for key, entry in (catalog.get("tables") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("kind") == "people_map":
+            continue
+        if _table_granted(entry, grants) is None:
+            continue
+        tables[key] = entry
+    return {**catalog, "tables": tables}
+
+
+def schema_catalog_inplace(space_id: str, grants: set[str]) -> list[dict[str, Any]]:
+    """Column names and types from a connected Space. No cell values."""
+    catalog = _space_catalog(space_id)
+    tables: list[dict[str, Any]] = []
+    for entry in (catalog.get("tables") or {}).values():
+        if not isinstance(entry, dict) or entry.get("kind") == "people_map":
+            continue
+        name = _table_granted(entry, grants)
+        if name is None:
+            continue
+        columns: list[dict[str, str]] = []
+        for col in entry.get("columns") or []:
+            if not isinstance(col, dict) or not isinstance(col.get("name"), str):
+                continue
+            typ = col.get("type")
+            columns.append({"name": col["name"], "type": typ if isinstance(typ, str) else ""})
+        tables.append({"name": name, "columns": columns})
+    tables.sort(key=lambda item: str(item["name"]))
+    return tables
+
+
+def governed_query_inplace(
+    sql: str, *, space_id: str, grants: set[str]
+) -> dict[str, Any]:
+    """One granted read against the Space's connected database."""
+    from dms_executor.inplace_query import InplaceQueryError, execute_space_sql
+
+    text = (sql or "").strip()
+    if not text:
+        return {"ok": False, "code": "sql_missing", "rows": []}
+    try:
+        catalog = _filter_space_catalog(_space_catalog(space_id), grants)
+        result = execute_space_sql(text, catalog)
+    except InplaceQueryError as exc:
+        return {"ok": False, "code": exc.code, "rows": []}
+    except Exception:
+        return {"ok": False, "code": "sql_failed", "rows": []}
+    clean = []
+    for row in result.rows:
+        if isinstance(row, dict):
+            clean.append({str(key): _jsonable(val) for key, val in row.items()})
+    return {"ok": True, "code": "ok", "rows": clean}
+
+
 def _links() -> list[dict[str, str]]:
     raw = os.environ.get("DMS_CREATE_ONTOLOGY", "").strip()
     if not raw:
@@ -184,19 +278,31 @@ def generate_app(
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     bound = resolve_grants(grants, ceiling())
-    mapped = catalog if catalog is not None else schema_catalog(bound)
+    space = (space_id or "").strip()
+    if _use_inplace(space):
+        mapped = catalog if catalog is not None else schema_catalog_inplace(space, bound)
+
+        def query_fn(sql: str, granted: set[str]) -> dict[str, Any]:
+            return governed_query_inplace(sql, space_id=space, grants=granted)
+
+    else:
+        mapped = catalog if catalog is not None else schema_catalog(bound)
+
+        def query_fn(sql: str, granted: set[str]) -> dict[str, Any]:
+            return governed_query(sql, grants=granted)
+
     ov = os.environ.get("OPENVAULT_URL", "").strip() or None
     return run_app(
         goal=goal,
         catalog=mapped,
         grants=bound,
-        space_id=space_id,
+        space_id=space,
         actor=actor,
         api_key=api_key,
         links=_links(),
         transport=transport,
         cursor_transport=cursor_transport,
-        query_fn=lambda sql, granted: governed_query(sql, grants=granted),
+        query_fn=query_fn,
         ov_url=ov,
         sources=pack_create_context(actor=actor, kind="app", grants=bound, context=context),
         layout=layout_for("app"),
@@ -226,6 +332,9 @@ def query_app(*, app_id: str, sql: str, presented: str) -> dict[str, Any]:
     if not token_matches(presented, str(record.get("token_hash") or "")):
         raise CreateAppProblem("token_rejected")
     grants = set(record.get("grants") or [])
+    space = str(record.get("space_id") or "")
+    if _use_inplace(space):
+        return governed_query_inplace(sql, space_id=space, grants=grants)
     return governed_query(sql, grants=grants)
 
 
