@@ -322,6 +322,20 @@ def _force_readonly(con: Any, kind: str, cfg: SourceConfig) -> None:
     from dms_core.harness_sec import readonly_session_sql
 
     sql = readonly_session_sql(kind)
+    if kind == "mysql":
+        from dms_executor import mysql_dialect
+
+        if mysql_dialect.enabled():
+            try:
+                # Session read-only even with DMS_HARNESS_SEC off, read back.
+                mysql_dialect.lock_session_read_only(con, start=False)
+            except mysql_dialect.MysqlDialectError:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+                raise SourceConnectionError(f"could not connect to {cfg.describe()}") from None
+            return
     if not sql:
         return
     try:
