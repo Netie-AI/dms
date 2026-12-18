@@ -10,6 +10,7 @@ import { ReadyGuide } from "@/components/studio/ReadyGuide";
 import { ChatTurn } from "@/components/studio/ChatTurn";
 import { CreateSurface } from "@/components/studio/CreateSurface";
 import { CreateAppPanel } from "@/components/studio/CreateAppPanel";
+import { ActionConnectorsPanel } from "@/components/studio/ActionConnectorsPanel";
 import { SkillsGate } from "@/pages/SkillsPanel";
 import { useApp } from "@/context/AppContext";
 import { chatVisibilityLine, isRefused } from "@/lib/receiptLines";
@@ -415,6 +416,7 @@ export function StudioPage() {
       <CreateSurface spaceId={activeSpaceId} />
       <CreateDocsPanel seeds={seedsFromMessages(messages)} spaceId={activeSpaceId} startOpen />
       <CreateAppPanel spaceId={activeSpaceId} />
+      <ActionConnectorsPanel />
       <SkillsGate />
       <GovConsole />
       <CatalogPanel />
