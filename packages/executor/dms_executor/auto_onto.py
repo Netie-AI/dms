@@ -1,13 +1,16 @@
 """ONTO-AUTODRAFT-01: draft a Space's ontology when data lands in it.
 
-``DMS_AUTO_ONTO`` defaults off. Only the digit 1 turns it on. Off,
-:func:`after_landing` returns ``None``, starts nothing and calls no model.
+``DMS_AUTO_ONTO`` defaults off. Only the digit 1 turns it on. Off, and with
+``DMS_SEMANTIC_DRAFT`` also off, :func:`after_landing` returns ``None``,
+starts nothing and calls no model.
 
 On, a landing (a Studio file upload or a SQL-source pull into a Space) queues
 one draft job for that Space. The job reads the Space's granted tables and
 runs :func:`dms_executor.onto_propose.draft_space_ontology`: one OpenVault
 ``ontology`` call drafts objects, links and measures, DMS measures every item
-on the lake, and the survivors are stored as ``proposed``. This module never
+on the lake, and the survivors are stored as ``proposed``. ``DMS_SEMANTIC_DRAFT``
+(digit 1 only) is a richer proposed layer on the same job queue, including
+connect, and does not change the ``DMS_AUTO_ONTO`` default. This module never
 approves anything. Nothing it stores is served until a steward confirms it.
 
 A draft is a write that must outlive the process, so a job refuses with
@@ -33,7 +36,8 @@ from typing import Any
 from uuid import uuid4
 
 FLAG = "DMS_AUTO_ONTO"
-TRIGGERS = ("upload", "sql_source")
+SEMANTIC_FLAG = "DMS_SEMANTIC_DRAFT"
+TRIGGERS = ("upload", "sql_source", "connect")
 _ACTIVE = ("queued", "running")
 _KEEP = 200
 
@@ -46,7 +50,10 @@ _durable_check: Callable[[], bool] | None = None
 
 
 def enabled() -> bool:
-    return os.environ.get(FLAG, "").strip() == "1"
+    """True when ``DMS_AUTO_ONTO`` is digit 1 or ``DMS_SEMANTIC_DRAFT`` is exactly 1."""
+    if os.environ.get(FLAG, "").strip() == "1":
+        return True
+    return os.environ.get(SEMANTIC_FLAG) == "1"
 
 
 def set_runner(fn: Callable[[Callable[[], None]], None] | None) -> None:
@@ -166,20 +173,39 @@ def _run(
         if not durable_store():
             _finish(job_id, "refused", reason="durable_store_required")
             return
-        from dms_executor.onto_propose import draft_space_ontology
+        names = list(tables())
+        if os.environ.get(SEMANTIC_FLAG) == "1":
+            from dms_executor.semantic_draft import draft_semantic_layer
 
-        out = draft_space_ontology(
-            warehouse,
-            list(tables()),
-            space_id=space_id,
-            actor=actor,
-            tenant_id=tenant_id,
-            trigger=trigger,
-        )
+            out = draft_semantic_layer(
+                warehouse,
+                names,
+                space_id=space_id,
+                actor=actor,
+                tenant_id=tenant_id,
+                trigger=trigger,
+            )
+        else:
+            from dms_executor.onto_propose import draft_space_ontology
+
+            out = draft_space_ontology(
+                warehouse,
+                names,
+                space_id=space_id,
+                actor=actor,
+                tenant_id=tenant_id,
+                trigger=trigger,
+            )
     except Exception as exc:  # noqa: BLE001 - a failed draft stores nothing
         _finish(job_id, "failed", reason=type(exc).__name__)
         return
     status = str(out.get("status") or "failed")
+    extra: dict[str, Any] = {}
+    if os.environ.get(SEMANTIC_FLAG) == "1":
+        extra["drafted"] = out.get("drafted") or ""
+        extra["notes"] = list(out.get("notes") or [])
+        extra["columns"] = int(out.get("columns") or 0)
+        extra["layer"] = "semantic"
     _finish(
         job_id,
         status if status in ("proposed", "refused") else "failed",
@@ -187,6 +213,7 @@ def _run(
         version_id=out.get("version_id"),
         proposed=len(out.get("items") or []),
         dropped=len(out.get("dropped") or []),
+        **extra,
     )
 
 
