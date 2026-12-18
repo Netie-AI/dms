@@ -1,0 +1,115 @@
+{
+  "catalog": {
+    "dialect": "duckdb",
+    "datasets": [
+      {
+        "name": "orders",
+        "description": "customer purchase orders and billed amount",
+        "synonyms": ["purchases"],
+        "columns": [
+          {
+            "name": "region",
+            "type": "varchar",
+            "description": "sales region",
+            "synonyms": ["territory"],
+            "values": ["Kuala Lumpur", "Penang", "Johor"]
+          },
+          {
+            "name": "amount",
+            "type": "double",
+            "description": "order billed amount"
+          },
+          {
+            "name": "sku_code",
+            "type": "varchar",
+            "description": "product sku",
+            "values": ["SKU-ALPHA", "SKU-BETA"]
+          },
+          {
+            "name": "customer_name",
+            "type": "varchar",
+            "values": ["Alice Tan", "Sam Lee"]
+          }
+        ]
+      },
+      {
+        "name": "inventory",
+        "description": "warehouse stock lots and quantity on hand",
+        "columns": [
+          {
+            "name": "sku_code",
+            "type": "varchar",
+            "description": "product sku",
+            "values": ["SKU-ALPHA", "SKU-GAMMA"]
+          },
+          {
+            "name": "quantity",
+            "type": "integer",
+            "description": "units on hand"
+          },
+          {
+            "name": "status",
+            "type": "varchar",
+            "values": ["in_stock", "backorder"]
+          }
+        ]
+      },
+      {
+        "name": "hr_employees",
+        "description": "staff roster",
+        "columns": [
+          {
+            "name": "email",
+            "type": "varchar",
+            "values": ["alice@example.com"]
+          },
+          {
+            "name": "region",
+            "type": "varchar",
+            "values": ["Kuala Lumpur"]
+          }
+        ]
+      },
+      {
+        "name": "secret_payroll",
+        "description": "salaries and billed payroll amount",
+        "columns": [
+          {
+            "name": "salary",
+            "type": "double",
+            "description": "annual amount"
+          },
+          {
+            "name": "employee_name",
+            "type": "varchar",
+            "values": ["Alice Tan"]
+          }
+        ]
+      }
+    ]
+  },
+  "grantable": ["orders", "inventory", "hr_employees"],
+  "questions": [
+    {
+      "id": "q-orders-kl",
+      "question": "total order amount in Kuala Lumpur",
+      "gold_tables": ["orders"],
+      "gold_columns": ["orders.amount", "orders.region"],
+      "gold_values": ["Kuala Lumpur"]
+    },
+    {
+      "id": "q-inventory-qty",
+      "question": "how much warehouse stock quantity is on hand for SKU-ALPHA",
+      "gold_tables": ["inventory"],
+      "gold_columns": ["inventory.quantity", "inventory.sku_code"],
+      "gold_values": ["SKU-ALPHA"]
+    },
+    {
+      "id": "q-sku-beta",
+      "question": "which orders billed SKU-BETA",
+      "gold_tables": ["orders"],
+      "gold_columns": ["orders.sku_code"],
+      "gold_values": ["SKU-BETA"]
+    }
+  ]
+}
