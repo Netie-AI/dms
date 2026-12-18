@@ -243,9 +243,19 @@ def _format_prefix(
             )
 
     onto = _ontology_text(str(catalog["space_id"]), list(catalog["tables"]), ontology_items)
+    head = [_SYSTEM_INSTRUCTIONS]
+    plan = catalog.get("mysql_dialect")
+    if isinstance(plan, Mapping):
+        # DMS_MYSQL_DIALECT only. Absent when the flag is off.
+        from dms_executor.mysql_dialect import prompt_block
+
+        dialect_text = prompt_block(str(plan.get("read") or ""))
+        if dialect_text:
+            # DMS text, not data: no escaping, so the SQL examples read as SQL.
+            head.append("<sql_dialect>\n" + dialect_text + "\n</sql_dialect>")
     prefix = "\n\n".join(
         [
-            _SYSTEM_INSTRUCTIONS,
+            *head,
             "<schema>\n" + _xml("\n\n".join(blocks)) + "\n</schema>",
             "<restricted_sources>\n"
             + _xml("\n".join(restricted_lines) or "none")
@@ -915,6 +925,8 @@ def _attach_lineage(env: dict[str, Any], res: InplaceExecutionResult) -> None:
         "sources": source_refs,
         "value_lineage": value_lineage,
     }
+    if res.dialect is not None:
+        env["source_lineage"]["sql_dialect"] = dict(res.dialect)
 
 
 def _stamp_meta(env: dict[str, Any], state: _InplaceState) -> dict[str, Any]:
