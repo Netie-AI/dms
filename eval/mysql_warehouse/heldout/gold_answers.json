@@ -1,0 +1,546 @@
+{
+ "split": "heldout",
+ "seed": 20261218,
+ "engine": "duckdb 1.5.6 via sqlglot 27.29.0 mysql->duckdb",
+ "dialect_of_gold_sql": "mysql",
+ "verified_on_mysql": false,
+ "answers": {
+  "mwh_03": {
+   "columns": [
+    "sku_code",
+    "sku_name",
+    "units_on_hand"
+   ],
+   "row_count": 10,
+   "rows": [
+    [
+     "SKU-10114",
+     "Tissue Box 5s",
+     3647
+    ],
+    [
+     "SKU-10096",
+     "Hand Sanitiser 150g",
+     2999
+    ],
+    [
+     "SKU-10022",
+     "Seaweed Crisps Tin 700g",
+     2844
+    ],
+    [
+     "SKU-10041",
+     "Fragrant Rice 1kg",
+     2256
+    ],
+    [
+     "SKU-10120",
+     "Floor Cleaner 3kg",
+     2176
+    ],
+    [
+     "SKU-10062",
+     "Sesame Oil 1kg",
+     2060
+    ],
+    [
+     "SKU-10044",
+     "Rolled Oats 10kg",
+     2052
+    ],
+    [
+     "SKU-10040",
+     "Seaweed Crisps 100g",
+     2014
+    ],
+    [
+     "SKU-10006",
+     "White Coffee 3-in-1 30s",
+     1921
+    ],
+    [
+     "SKU-10043",
+     "Rolled Oats 5kg",
+     1890
+    ]
+   ]
+  },
+  "mwh_04": {
+   "columns": [
+    "skus_at_zero"
+   ],
+   "row_count": 1,
+   "rows": [
+    [
+     1
+    ]
+   ]
+  },
+  "mwh_07": {
+   "columns": [
+    "inventory_value_myr"
+   ],
+   "row_count": 1,
+   "rows": [
+    [
+     "1413717.77"
+    ]
+   ]
+  },
+  "mwh_09": {
+   "columns": [
+    "month",
+    "inventory_value_myr"
+   ],
+   "row_count": 11,
+   "rows": [
+    [
+     "2026-01",
+     "1391892.10"
+    ],
+    [
+     "2026-02",
+     "1452474.97"
+    ],
+    [
+     "2026-03",
+     "1351179.02"
+    ],
+    [
+     "2026-04",
+     "1429425.55"
+    ],
+    [
+     "2026-05",
+     "1457185.59"
+    ],
+    [
+     "2026-06",
+     "1362814.97"
+    ],
+    [
+     "2026-07",
+     "1389661.55"
+    ],
+    [
+     "2026-08",
+     "1428131.83"
+    ],
+    [
+     "2026-09",
+     "1428302.25"
+    ],
+    [
+     "2026-10",
+     "1379992.85"
+    ],
+    [
+     "2026-11",
+     "1413717.77"
+    ]
+   ]
+  },
+  "mwh_13": {
+   "columns": [
+    "sku_code",
+    "sku_name",
+    "units_shipped"
+   ],
+   "row_count": 10,
+   "rows": [
+    [
+     "SKU-10018",
+     "Chrysanthemum Tea 1L",
+     0
+    ],
+    [
+     "SKU-10096",
+     "Hand Sanitiser 150g",
+     0
+    ],
+    [
+     "SKU-10097",
+     "Baby Powder 250ml",
+     0
+    ],
+    [
+     "SKU-10099",
+     "Body Wash 1L",
+     0
+    ],
+    [
+     "SKU-10039",
+     "Kuih Bangkit 100g",
+     44
+    ],
+    [
+     "SKU-10035",
+     "Rempeyek 200g",
+     50
+    ],
+    [
+     "SKU-10083",
+     "Roti Canai 500g",
+     60
+    ],
+    [
+     "SKU-10085",
+     "Curry Puffs 20pcs",
+     66
+    ],
+    [
+     "SKU-10069",
+     "Fresh Milk 250g",
+     95
+    ],
+    [
+     "SKU-10059",
+     "Palm Cooking Oil 500ml",
+     96
+    ]
+   ]
+  },
+  "mwh_15": {
+   "columns": [
+    "category",
+    "turnover"
+   ],
+   "row_count": 8,
+   "rows": [
+    [
+     "Personal Care",
+     4.23
+    ],
+    [
+     "Household",
+     5.7
+    ],
+    [
+     "Rice & Grains",
+     6.91
+    ],
+    [
+     "Beverages",
+     7.26
+    ],
+    [
+     "Snacks",
+     8.68
+    ],
+    [
+     "Cooking Oil",
+     9.41
+    ],
+    [
+     "Frozen",
+     11.21
+    ],
+    [
+     "Dairy",
+     14.36
+    ]
+   ]
+  },
+  "mwh_20": {
+   "columns": [
+    "warehouse_name",
+    "stockout_sku_days"
+   ],
+   "row_count": 4,
+   "rows": [
+    [
+     "Shah Alam DC",
+     1534
+    ],
+    [
+     "Pasir Gudang DC",
+     504
+    ],
+    [
+     "Prai Hub",
+     502
+    ],
+    [
+     "Kuching Depot",
+     44
+    ]
+   ]
+  },
+  "mwh_22": {
+   "columns": [
+    "sku_code",
+    "warehouse_code",
+    "on_hand_qty",
+    "reorder_point"
+   ],
+   "row_count": 0,
+   "rows": []
+  },
+  "mwh_24": {
+   "columns": [
+    "supplier_code",
+    "contracted_lead_time_days",
+    "avg_lead_time_days"
+   ],
+   "row_count": 3,
+   "rows": [
+    [
+     "SUP-09",
+     35,
+     39.2
+    ],
+    [
+     "SUP-10",
+     25,
+     28.9
+    ],
+    [
+     "SUP-14",
+     14,
+     23.0
+    ]
+   ]
+  },
+  "mwh_27": {
+   "columns": [
+    "supplier_code",
+    "open_pos",
+    "past_expected"
+   ],
+   "row_count": 13,
+   "rows": [
+    [
+     "SUP-09",
+     35,
+     3
+    ],
+    [
+     "SUP-10",
+     22,
+     2
+    ],
+    [
+     "SUP-14",
+     22,
+     13
+    ],
+    [
+     "SUP-06",
+     14,
+     0
+    ],
+    [
+     "SUP-05",
+     10,
+     0
+    ],
+    [
+     "SUP-04",
+     9,
+     1
+    ],
+    [
+     "SUP-03",
+     8,
+     1
+    ],
+    [
+     "SUP-13",
+     5,
+     0
+    ],
+    [
+     "SUP-01",
+     3,
+     0
+    ],
+    [
+     "SUP-07",
+     2,
+     0
+    ],
+    [
+     "SUP-11",
+     2,
+     0
+    ],
+    [
+     "SUP-12",
+     2,
+     0
+    ],
+    [
+     "SUP-02",
+     1,
+     0
+    ]
+   ]
+  },
+  "mwh_29": {
+   "columns": [
+    "unit_fill_pct"
+   ],
+   "row_count": 1,
+   "rows": [
+    [
+     97.24
+    ]
+   ]
+  },
+  "mwh_32": {
+   "columns": [
+    "channel",
+    "unit_fill_pct"
+   ],
+   "row_count": 4,
+   "rows": [
+    [
+     "Traditional Trade",
+     96.78
+    ],
+    [
+     "E-commerce",
+     97.6
+    ],
+    [
+     "HoReCa",
+     97.97
+    ],
+    [
+     "Modern Trade",
+     98.0
+    ]
+   ]
+  },
+  "mwh_37": {
+   "columns": [
+    "week_start",
+    "units_shipped"
+   ],
+   "row_count": 8,
+   "rows": [
+    [
+     "2026-10-05",
+     9504
+    ],
+    [
+     "2026-10-12",
+     10905
+    ],
+    [
+     "2026-10-19",
+     10873
+    ],
+    [
+     "2026-10-26",
+     10477
+    ],
+    [
+     "2026-11-02",
+     10340
+    ],
+    [
+     "2026-11-09",
+     10382
+    ],
+    [
+     "2026-11-16",
+     10793
+    ],
+    [
+     "2026-11-23",
+     9864
+    ]
+   ]
+  },
+  "mwh_38": {
+   "columns": [
+    "category",
+    "units_2025",
+    "units_2026",
+    "growth_pct"
+   ],
+   "row_count": 8,
+   "rows": [
+    [
+     "Snacks",
+     21796,
+     25287,
+     16.0
+    ],
+    [
+     "Dairy",
+     4820,
+     5148,
+     6.8
+    ],
+    [
+     "Household",
+     18047,
+     18747,
+     3.9
+    ],
+    [
+     "Rice & Grains",
+     27229,
+     28102,
+     3.2
+    ],
+    [
+     "Frozen",
+     4525,
+     4669,
+     3.2
+    ],
+    [
+     "Beverages",
+     19217,
+     19639,
+     2.2
+    ],
+    [
+     "Cooking Oil",
+     19138,
+     19260,
+     0.6
+    ],
+    [
+     "Personal Care",
+     11146,
+     8289,
+     -25.6
+    ]
+   ]
+  },
+  "mwh_40": {
+   "columns": [
+    "warehouse_code",
+    "adjustments",
+    "net_adjustment_value_myr"
+   ],
+   "row_count": 4,
+   "rows": [
+    [
+     "WH-KC",
+     138,
+     "-8410.46"
+    ],
+    [
+     "WH-PG",
+     137,
+     "-10012.33"
+    ],
+    [
+     "WH-PR",
+     154,
+     "-7536.79"
+    ],
+    [
+     "WH-SA",
+     135,
+     "-5202.08"
+    ]
+   ]
+  }
+ }
+}

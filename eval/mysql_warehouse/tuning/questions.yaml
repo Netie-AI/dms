@@ -1,0 +1,308 @@
+# Tuning split: may be used to develop prompts, context and examples.
+questions:
+- id: mwh_01
+  category: stock_on_hand
+  question: What is the total number of units on hand in each warehouse at the latest daily stock snapshot?
+  sql: |
+    SELECT w.warehouse_name, SUM(s.on_hand_qty) AS units_on_hand
+    FROM daily_stock_snapshots s
+    JOIN warehouses w ON w.warehouse_id = s.warehouse_id
+    WHERE s.snapshot_date = (SELECT MAX(snapshot_date) FROM daily_stock_snapshots)
+    GROUP BY w.warehouse_name
+    ORDER BY units_on_hand DESC
+- id: mwh_02
+  category: stock_on_hand
+  question: How many units of SKU-10007 were on hand in each warehouse on 30 November 2026?
+  sql: |
+    SELECT w.warehouse_code, s.on_hand_qty
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    JOIN warehouses w ON w.warehouse_id = s.warehouse_id
+    WHERE k.sku_code = 'SKU-10007' AND s.snapshot_date = '2026-11-30'
+    ORDER BY w.warehouse_code
+- id: mwh_05
+  category: stock_on_hand
+  question: Break down the units on hand at Shah Alam DC on 30 November 2026 by product category.
+  sql: |
+    SELECT k.category, SUM(s.on_hand_qty) AS units_on_hand
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    JOIN warehouses w ON w.warehouse_id = s.warehouse_id
+    WHERE w.warehouse_name = 'Shah Alam DC' AND s.snapshot_date = '2026-11-30'
+    GROUP BY k.category
+    ORDER BY units_on_hand DESC
+- id: mwh_06
+  category: stock_on_hand
+  question: How many active storage locations does each warehouse have, by zone type?
+  sql: |
+    SELECT w.warehouse_code, z.zone_type, COUNT(*) AS active_locations
+    FROM locations l
+    JOIN zones z ON z.zone_id = l.zone_id
+    JOIN warehouses w ON w.warehouse_id = z.warehouse_id
+    WHERE l.is_active = 1
+    GROUP BY w.warehouse_code, z.zone_type
+    ORDER BY w.warehouse_code, z.zone_type
+- id: mwh_08
+  category: inventory_value
+  question: What was the inventory value at cost in each warehouse on 30 November 2026, in MYR?
+  sql: |
+    SELECT w.warehouse_name, ROUND(SUM(s.on_hand_qty * k.unit_cost), 2) AS inventory_value_myr
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    JOIN warehouses w ON w.warehouse_id = s.warehouse_id
+    WHERE s.snapshot_date = '2026-11-30'
+    GROUP BY w.warehouse_name
+    ORDER BY inventory_value_myr DESC
+- id: mwh_10
+  category: inventory_value
+  question: Which five product categories held the most inventory value at cost on 30 November 2026, and what share of the total value does each hold?
+  sql: |
+    SELECT k.category,
+           ROUND(SUM(s.on_hand_qty * k.unit_cost), 2) AS inventory_value_myr,
+           ROUND(100 * SUM(s.on_hand_qty * k.unit_cost) /
+                 (SELECT SUM(s2.on_hand_qty * k2.unit_cost)
+                  FROM daily_stock_snapshots s2 JOIN skus k2 ON k2.sku_id = s2.sku_id
+                  WHERE s2.snapshot_date = '2026-11-30'), 2) AS share_pct
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    WHERE s.snapshot_date = '2026-11-30'
+    GROUP BY k.category
+    ORDER BY inventory_value_myr DESC
+    LIMIT 5
+- id: mwh_11
+  category: inventory_value
+  question: Which five suppliers' goods tied up the most inventory value at cost on 30 November 2026?
+  sql: |
+    SELECT p.supplier_name, ROUND(SUM(s.on_hand_qty * k.unit_cost), 2) AS inventory_value_myr
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    JOIN suppliers p ON p.supplier_id = k.supplier_id
+    WHERE s.snapshot_date = '2026-11-30'
+    GROUP BY p.supplier_name
+    ORDER BY inventory_value_myr DESC
+    LIMIT 5
+- id: mwh_12
+  category: slow_movers
+  question: Which SKUs still had stock on hand on 30 November 2026 but shipped nothing in the 180 days up to and including that date?
+  sql: |
+    SELECT k.sku_code, k.sku_name, SUM(s.on_hand_qty) AS units_on_hand
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    WHERE s.snapshot_date = '2026-11-30'
+      AND NOT EXISTS (
+        SELECT 1 FROM stock_movements m
+        WHERE m.sku_id = s.sku_id AND m.movement_type = 'SHIPMENT'
+          AND m.movement_ts >= DATE_SUB('2026-12-01', INTERVAL 180 DAY)
+          AND m.movement_ts < '2026-12-01')
+    GROUP BY k.sku_code, k.sku_name
+    HAVING SUM(s.on_hand_qty) > 0
+    ORDER BY k.sku_code
+- id: mwh_14
+  category: slow_movers
+  question: Which SKUs had more than 180 days of cover on 30 November 2026, using total units on hand across all warehouses divided by average daily units shipped over the 90 days from 2 September to 30 November 2026? Leave out SKUs that shipped nothing.
+  sql: |
+    SELECT k.sku_code, oh.units_on_hand, sh.units_shipped,
+           ROUND(oh.units_on_hand * 90 / sh.units_shipped, 1) AS days_of_cover
+    FROM skus k
+    JOIN (SELECT sku_id, SUM(on_hand_qty) AS units_on_hand FROM daily_stock_snapshots
+          WHERE snapshot_date = '2026-11-30' GROUP BY sku_id) oh ON oh.sku_id = k.sku_id
+    JOIN (SELECT l.sku_id, SUM(l.qty_shipped) AS units_shipped
+          FROM order_lines l JOIN outbound_orders o ON o.order_id = l.order_id
+          WHERE o.order_date BETWEEN '2026-09-02' AND '2026-11-30'
+          GROUP BY l.sku_id) sh ON sh.sku_id = k.sku_id
+    WHERE sh.units_shipped > 0
+      AND oh.units_on_hand * 90 / sh.units_shipped > 180
+    ORDER BY days_of_cover DESC, k.sku_code
+- id: mwh_16
+  category: slow_movers
+  question: How much inventory value at cost on 30 November 2026 sat in SKUs that shipped fewer than 20 units in total over the 90 days from 2 September to 30 November 2026?
+  sql: |
+    SELECT ROUND(SUM(s.on_hand_qty * k.unit_cost), 2) AS slow_stock_value_myr
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    WHERE s.snapshot_date = '2026-11-30'
+      AND s.sku_id NOT IN (
+        SELECT l.sku_id FROM order_lines l JOIN outbound_orders o ON o.order_id = l.order_id
+        WHERE o.order_date BETWEEN '2026-09-02' AND '2026-11-30'
+        GROUP BY l.sku_id HAVING SUM(l.qty_shipped) >= 20)
+- id: mwh_17
+  category: stockout_risk
+  question: In each warehouse, how many SKUs had fewer units on hand than their reorder point on 30 November 2026, and how many of those had nothing on order?
+  sql: |
+    SELECT w.warehouse_code, COUNT(*) AS below_reorder_point,
+           SUM(CASE WHEN s.on_order_qty = 0 THEN 1 ELSE 0 END) AS with_nothing_on_order
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    JOIN warehouses w ON w.warehouse_id = s.warehouse_id
+    WHERE s.snapshot_date = '2026-11-30' AND s.on_hand_qty < k.reorder_point
+    GROUP BY w.warehouse_code
+    ORDER BY w.warehouse_code
+- id: mwh_18
+  category: stockout_risk
+  question: Which SKUs were out of stock (zero on hand) at which warehouse on 30 November 2026?
+  sql: |
+    SELECT k.sku_code, k.sku_name, w.warehouse_code
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    JOIN warehouses w ON w.warehouse_id = s.warehouse_id
+    WHERE s.snapshot_date = '2026-11-30' AND s.on_hand_qty = 0
+    ORDER BY k.sku_code, w.warehouse_code
+- id: mwh_19
+  category: stockout_risk
+  question: On 30 November 2026, which SKU and warehouse pairs had fewer days of cover than the SKU's lead time, where days of cover is units on hand divided by average daily units shipped from that warehouse over the 30 days from 1 to 30 November 2026? Leave out pairs that shipped nothing.
+  sql: |
+    SELECT k.sku_code, w.warehouse_code, s.on_hand_qty,
+           ROUND(s.on_hand_qty * 30 / d.units_shipped, 1) AS days_of_cover,
+           k.lead_time_days
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    JOIN warehouses w ON w.warehouse_id = s.warehouse_id
+    JOIN (SELECT o.warehouse_id, l.sku_id, SUM(l.qty_shipped) AS units_shipped
+          FROM order_lines l JOIN outbound_orders o ON o.order_id = l.order_id
+          WHERE o.order_date BETWEEN '2026-11-01' AND '2026-11-30'
+          GROUP BY o.warehouse_id, l.sku_id) d
+      ON d.warehouse_id = s.warehouse_id AND d.sku_id = s.sku_id
+    WHERE s.snapshot_date = '2026-11-30' AND d.units_shipped > 0
+      AND s.on_hand_qty * 30 / d.units_shipped < k.lead_time_days
+    ORDER BY days_of_cover, k.sku_code, w.warehouse_code
+- id: mwh_21
+  category: stockout_risk
+  question: Which five SKUs had the most units ordered but not shipped on shipped or partially shipped orders placed in 2026?
+  sql: |
+    SELECT k.sku_code, k.sku_name, SUM(l.qty_ordered - l.qty_shipped) AS units_short
+    FROM order_lines l
+    JOIN outbound_orders o ON o.order_id = l.order_id
+    JOIN skus k ON k.sku_id = l.sku_id
+    WHERE o.status IN ('shipped', 'partial') AND YEAR(o.order_date) = 2026
+    GROUP BY k.sku_code, k.sku_name
+    ORDER BY units_short DESC, k.sku_code
+    LIMIT 5
+- id: mwh_23
+  category: supplier_lead_time
+  question: What was the average actual lead time in days, from order to receipt, for each supplier on receipts received in 2026?
+  sql: |
+    SELECT p.supplier_name, COUNT(*) AS receipts,
+           ROUND(AVG(DATEDIFF(r.received_on, r.ordered_on)), 1) AS avg_lead_time_days
+    FROM inbound_receipts r
+    JOIN suppliers p ON p.supplier_id = r.supplier_id
+    WHERE r.received_on BETWEEN '2026-01-01' AND '2026-12-31'
+    GROUP BY p.supplier_name
+    ORDER BY avg_lead_time_days DESC
+- id: mwh_25
+  category: supplier_lead_time
+  question: What percentage of each supplier's 2026 receipts arrived on or before the expected date?
+  sql: |
+    SELECT p.supplier_code,
+           ROUND(100 * SUM(CASE WHEN r.received_on <= r.expected_on THEN 1 ELSE 0 END) / COUNT(*), 1)
+             AS on_time_pct
+    FROM inbound_receipts r
+    JOIN suppliers p ON p.supplier_id = r.supplier_id
+    WHERE r.received_on BETWEEN '2026-01-01' AND '2026-12-31'
+    GROUP BY p.supplier_code
+    ORDER BY on_time_pct, p.supplier_code
+- id: mwh_26
+  category: supplier_lead_time
+  question: What was each supplier's quantity fill rate (units received over units ordered) on receipts received in 2026?
+  sql: |
+    SELECT p.supplier_code,
+           ROUND(100 * SUM(r.qty_received) / SUM(r.qty_ordered), 2) AS qty_fill_pct
+    FROM inbound_receipts r
+    JOIN suppliers p ON p.supplier_id = r.supplier_id
+    WHERE r.received_on BETWEEN '2026-01-01' AND '2026-12-31'
+    GROUP BY p.supplier_code
+    ORDER BY qty_fill_pct, p.supplier_code
+- id: mwh_28
+  category: supplier_lead_time
+  question: How did Pantai Timur Trading's average actual lead time change month by month in 2026, by month received?
+  sql: |
+    SELECT DATE_FORMAT(r.received_on, '%Y-%m') AS month, COUNT(*) AS receipts,
+           ROUND(AVG(DATEDIFF(r.received_on, r.ordered_on)), 1) AS avg_lead_time_days
+    FROM inbound_receipts r
+    JOIN suppliers p ON p.supplier_id = r.supplier_id
+    WHERE p.supplier_name LIKE 'Pantai Timur Trading%'
+      AND r.received_on BETWEEN '2026-01-01' AND '2026-12-31'
+    GROUP BY DATE_FORMAT(r.received_on, '%Y-%m')
+    ORDER BY month
+- id: mwh_30
+  category: fill_rate
+  question: What percentage of each warehouse's 2026 orders (excluding cancelled and still-open orders) shipped complete?
+  sql: |
+    SELECT w.warehouse_code,
+           ROUND(100 * SUM(CASE WHEN o.status = 'shipped' THEN 1 ELSE 0 END) / COUNT(*), 2)
+             AS orders_complete_pct
+    FROM outbound_orders o
+    JOIN warehouses w ON w.warehouse_id = o.warehouse_id
+    WHERE o.status IN ('shipped', 'partial') AND YEAR(o.order_date) = 2026
+    GROUP BY w.warehouse_code
+    ORDER BY w.warehouse_code
+- id: mwh_31
+  category: fill_rate
+  question: What was the monthly unit fill rate at Shah Alam DC from January to November 2026, on shipped and partially shipped orders?
+  sql: |
+    SELECT DATE_FORMAT(o.order_date, '%Y-%m') AS month,
+           ROUND(100 * SUM(l.qty_shipped) / SUM(l.qty_ordered), 2) AS unit_fill_pct
+    FROM order_lines l
+    JOIN outbound_orders o ON o.order_id = l.order_id
+    JOIN warehouses w ON w.warehouse_id = o.warehouse_id
+    WHERE w.warehouse_name = 'Shah Alam DC' AND o.status IN ('shipped', 'partial')
+      AND o.order_date BETWEEN '2026-01-01' AND '2026-11-30'
+    GROUP BY DATE_FORMAT(o.order_date, '%Y-%m')
+    ORDER BY month
+- id: mwh_33
+  category: inventory_accuracy
+  question: In 2026, what percentage of cycle counts in each warehouse found exactly the system quantity?
+  sql: |
+    SELECT w.warehouse_code, COUNT(*) AS counts,
+           ROUND(100 * SUM(CASE WHEN cc.counted_qty = cc.system_qty THEN 1 ELSE 0 END) / COUNT(*), 2)
+             AS accuracy_pct
+    FROM cycle_counts cc
+    JOIN warehouses w ON w.warehouse_id = cc.warehouse_id
+    WHERE cc.count_date BETWEEN '2026-01-01' AND '2026-12-31'
+    GROUP BY w.warehouse_code
+    ORDER BY w.warehouse_code
+- id: mwh_34
+  category: fill_rate
+  question: Which five customers had the most units ordered but not shipped on their shipped or partially shipped orders in 2026?
+  sql: |
+    SELECT c.customer_name, SUM(l.qty_ordered - l.qty_shipped) AS units_short
+    FROM order_lines l
+    JOIN outbound_orders o ON o.order_id = l.order_id
+    JOIN customers c ON c.customer_id = o.customer_id
+    WHERE o.status IN ('shipped', 'partial') AND YEAR(o.order_date) = 2026
+    GROUP BY c.customer_name
+    ORDER BY units_short DESC, c.customer_name
+    LIMIT 5
+- id: mwh_35
+  category: movement_trends
+  question: Compare units shipped each month from January to November in 2025 against the same months in 2026.
+  sql: |
+    SELECT MONTH(o.order_date) AS month_no,
+           SUM(CASE WHEN YEAR(o.order_date) = 2025 THEN l.qty_shipped ELSE 0 END) AS units_2025,
+           SUM(CASE WHEN YEAR(o.order_date) = 2026 THEN l.qty_shipped ELSE 0 END) AS units_2026
+    FROM order_lines l
+    JOIN outbound_orders o ON o.order_id = l.order_id
+    WHERE MONTH(o.order_date) <= 11
+    GROUP BY MONTH(o.order_date)
+    ORDER BY month_no
+- id: mwh_36
+  category: movement_trends
+  question: How many units did each warehouse receive and ship in Q3 2026 (July to September), according to the stock movements?
+  sql: |
+    SELECT w.warehouse_code,
+           SUM(CASE WHEN m.movement_type = 'RECEIPT' THEN m.qty ELSE 0 END) AS units_received,
+           -SUM(CASE WHEN m.movement_type = 'SHIPMENT' THEN m.qty ELSE 0 END) AS units_shipped
+    FROM stock_movements m
+    JOIN warehouses w ON w.warehouse_id = m.warehouse_id
+    WHERE m.movement_ts >= '2026-07-01' AND m.movement_ts < '2026-10-01'
+    GROUP BY w.warehouse_code
+    ORDER BY w.warehouse_code
+- id: mwh_39
+  category: movement_trends
+  question: How many units were shipped on each day of the week across 2026 (1 January to 30 November)?
+  sql: |
+    SELECT DAYNAME(m.movement_ts) AS day_name, -SUM(m.qty) AS units_shipped
+    FROM stock_movements m
+    WHERE m.movement_type = 'SHIPMENT'
+      AND m.movement_ts >= '2026-01-01' AND m.movement_ts < '2026-12-01'
+    GROUP BY DAYNAME(m.movement_ts)
+    ORDER BY units_shipped DESC

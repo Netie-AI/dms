@@ -1,0 +1,11 @@
+{
+  "files": {
+    "seed_fingerprint.json": "ae12347d72306247de6b4fa347910759de199208a85aa6ab28881fa51db8db78",
+    "SPLIT.json": "a862fd4682383eb53dc3b57cf3b81af8b84d95007ab9c130e4c346d1b163b733",
+    "tuning/questions.yaml": "4576cd2cf2d55bda5bbdb43e5230ff22bde0281be85ecb54a6a83c782f5c16d2",
+    "tuning/gold_answers.json": "6e3f28caf044463a861d7cb048e7a555543272c213d573c4fe887d4874242331",
+    "heldout/questions.yaml": "689b3cb168138d4e5834c74ae0c3e0d94c4acee857f2203284b815a3e17e10ab",
+    "heldout/gold_answers.json": "eb104df4c12ee5f2162056f5491d756e5fb0e56de41a874d01ddfc5090f74fbf"
+  },
+  "root_sha256": "6846338e40098657aba6c6c19185fff59bdead4a53f022c6b36f6d91bd073770"
+}

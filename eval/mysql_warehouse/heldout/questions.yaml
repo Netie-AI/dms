@@ -1,0 +1,184 @@
+# HELD OUT. Never use these questions, their SQL or their answers to tune
+# prompts, context, verified examples or code. Score-only. See ../SPLIT.json.
+questions:
+- id: mwh_03
+  category: stock_on_hand
+  question: Which 10 SKUs had the most units on hand across all warehouses on 30 November 2026?
+  sql: |
+    SELECT k.sku_code, k.sku_name, SUM(s.on_hand_qty) AS units_on_hand
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    WHERE s.snapshot_date = '2026-11-30'
+    GROUP BY k.sku_code, k.sku_name
+    ORDER BY units_on_hand DESC, k.sku_code
+    LIMIT 10
+- id: mwh_04
+  category: stock_on_hand
+  question: How many SKUs stocked at Prai Hub had zero units on hand on 30 November 2026?
+  sql: |
+    SELECT COUNT(*) AS skus_at_zero
+    FROM daily_stock_snapshots s
+    JOIN warehouses w ON w.warehouse_id = s.warehouse_id
+    WHERE w.warehouse_name = 'Prai Hub' AND s.snapshot_date = '2026-11-30' AND s.on_hand_qty = 0
+- id: mwh_07
+  category: inventory_value
+  question: What was the total inventory value at cost across all warehouses on 30 November 2026, in MYR?
+  sql: |
+    SELECT ROUND(SUM(s.on_hand_qty * k.unit_cost), 2) AS inventory_value_myr
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    WHERE s.snapshot_date = '2026-11-30'
+- id: mwh_09
+  category: inventory_value
+  question: What was the total inventory value at cost at each month end from January to November 2026?
+  sql: |
+    SELECT DATE_FORMAT(s.snapshot_date, '%Y-%m') AS month,
+           ROUND(SUM(s.on_hand_qty * k.unit_cost), 2) AS inventory_value_myr
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    WHERE s.snapshot_date = LAST_DAY(s.snapshot_date)
+      AND s.snapshot_date BETWEEN '2026-01-01' AND '2026-11-30'
+    GROUP BY DATE_FORMAT(s.snapshot_date, '%Y-%m')
+    ORDER BY month
+- id: mwh_13
+  category: slow_movers
+  question: Which 10 active SKUs shipped the fewest units in the 90 days from 2 September to 30 November 2026? Include SKUs that shipped nothing.
+  sql: |
+    SELECT k.sku_code, k.sku_name, COALESCE(SUM(l.qty_shipped), 0) AS units_shipped
+    FROM skus k
+    LEFT JOIN order_lines l ON l.sku_id = k.sku_id
+      AND l.order_id IN (SELECT o.order_id FROM outbound_orders o
+                         WHERE o.order_date BETWEEN '2026-09-02' AND '2026-11-30')
+    WHERE k.is_active = 1
+    GROUP BY k.sku_code, k.sku_name
+    ORDER BY units_shipped, k.sku_code
+    LIMIT 10
+- id: mwh_15
+  category: slow_movers
+  question: What was the inventory turnover by product category for the 12 months December 2025 to November 2026, as cost of goods shipped divided by the average daily inventory value at cost?
+  sql: |
+    SELECT c.category, ROUND(c.cogs / i.avg_value, 2) AS turnover
+    FROM (SELECT k.category, SUM(l.qty_shipped * k.unit_cost) AS cogs
+          FROM order_lines l
+          JOIN outbound_orders o ON o.order_id = l.order_id
+          JOIN skus k ON k.sku_id = l.sku_id
+          WHERE o.order_date BETWEEN '2025-12-01' AND '2026-11-30'
+          GROUP BY k.category) c
+    JOIN (SELECT d.category, AVG(d.value_at_cost) AS avg_value
+          FROM (SELECT s.snapshot_date, k.category, SUM(s.on_hand_qty * k.unit_cost) AS value_at_cost
+                FROM daily_stock_snapshots s JOIN skus k ON k.sku_id = s.sku_id
+                WHERE s.snapshot_date BETWEEN '2025-12-01' AND '2026-11-30'
+                GROUP BY s.snapshot_date, k.category) d
+          GROUP BY d.category) i ON i.category = c.category
+    ORDER BY turnover
+- id: mwh_20
+  category: stockout_risk
+  question: How many SKU-days of stockout (zero units on hand at end of day) did each warehouse record from 1 January to 30 November 2026?
+  sql: |
+    SELECT w.warehouse_name, COUNT(*) AS stockout_sku_days
+    FROM daily_stock_snapshots s
+    JOIN warehouses w ON w.warehouse_id = s.warehouse_id
+    WHERE s.on_hand_qty = 0 AND s.snapshot_date BETWEEN '2026-01-01' AND '2026-11-30'
+    GROUP BY w.warehouse_name
+    ORDER BY stockout_sku_days DESC
+- id: mwh_22
+  category: stockout_risk
+  question: Which active SKU and warehouse pairs were at or below the reorder point on hand on 30 November 2026 with no purchase order open?
+  sql: |
+    SELECT k.sku_code, w.warehouse_code, s.on_hand_qty, k.reorder_point
+    FROM daily_stock_snapshots s
+    JOIN skus k ON k.sku_id = s.sku_id
+    JOIN warehouses w ON w.warehouse_id = s.warehouse_id
+    WHERE s.snapshot_date = '2026-11-30' AND k.is_active = 1
+      AND s.on_hand_qty <= k.reorder_point
+      AND NOT EXISTS (SELECT 1 FROM inbound_receipts r
+                      WHERE r.sku_id = s.sku_id AND r.warehouse_id = s.warehouse_id
+                        AND r.received_on IS NULL)
+    ORDER BY k.sku_code, w.warehouse_code
+- id: mwh_24
+  category: supplier_lead_time
+  question: Which suppliers' average actual lead time on 2026 receipts exceeded their contracted lead time by more than 3 days?
+  sql: |
+    SELECT p.supplier_code, p.contracted_lead_time_days,
+           ROUND(AVG(DATEDIFF(r.received_on, r.ordered_on)), 1) AS avg_lead_time_days
+    FROM inbound_receipts r
+    JOIN suppliers p ON p.supplier_id = r.supplier_id
+    WHERE r.received_on BETWEEN '2026-01-01' AND '2026-12-31'
+    GROUP BY p.supplier_code, p.contracted_lead_time_days
+    HAVING AVG(DATEDIFF(r.received_on, r.ordered_on)) > p.contracted_lead_time_days + 3
+    ORDER BY avg_lead_time_days DESC
+- id: mwh_27
+  category: supplier_lead_time
+  question: How many purchase orders were still open (not received) on 30 November 2026 for each supplier, and how many of those were already past their expected date?
+  sql: |
+    SELECT p.supplier_code, COUNT(*) AS open_pos,
+           SUM(CASE WHEN r.expected_on < '2026-11-30' THEN 1 ELSE 0 END) AS past_expected
+    FROM inbound_receipts r
+    JOIN suppliers p ON p.supplier_id = r.supplier_id
+    WHERE r.received_on IS NULL
+    GROUP BY p.supplier_code
+    ORDER BY open_pos DESC, p.supplier_code
+- id: mwh_29
+  category: fill_rate
+  question: What was the overall unit fill rate (units shipped over units ordered) for 2026 orders that were shipped or partially shipped?
+  sql: |
+    SELECT ROUND(100 * SUM(l.qty_shipped) / SUM(l.qty_ordered), 2) AS unit_fill_pct
+    FROM order_lines l
+    JOIN outbound_orders o ON o.order_id = l.order_id
+    WHERE o.status IN ('shipped', 'partial')
+      AND o.order_date BETWEEN '2026-01-01' AND '2026-12-31'
+- id: mwh_32
+  category: fill_rate
+  question: What was the unit fill rate by customer channel for shipped and partially shipped orders placed in Q3 2026?
+  sql: |
+    SELECT c.channel, ROUND(100 * SUM(l.qty_shipped) / SUM(l.qty_ordered), 2) AS unit_fill_pct
+    FROM order_lines l
+    JOIN outbound_orders o ON o.order_id = l.order_id
+    JOIN customers c ON c.customer_id = o.customer_id
+    WHERE o.status IN ('shipped', 'partial')
+      AND o.order_date BETWEEN '2026-07-01' AND '2026-09-30'
+    GROUP BY c.channel
+    ORDER BY unit_fill_pct, c.channel
+- id: mwh_37
+  category: movement_trends
+  question: How many units were shipped in each of the eight Monday-to-Sunday weeks from 5 October to 29 November 2026?
+  sql: |
+    SELECT DATE_SUB(DATE(m.movement_ts), INTERVAL (DATEDIFF(DATE(m.movement_ts), '2026-10-05') % 7) DAY)
+             AS week_start,
+           -SUM(m.qty) AS units_shipped
+    FROM stock_movements m
+    WHERE m.movement_type = 'SHIPMENT'
+      AND m.movement_ts >= '2026-10-05' AND m.movement_ts < '2026-11-30'
+    GROUP BY week_start
+    ORDER BY week_start
+- id: mwh_38
+  category: movement_trends
+  question: Which product category grew the most in units shipped from September to November 2026 compared with September to November 2025, and by what percentage? Show every category.
+  sql: |
+    SELECT k.category,
+           SUM(CASE WHEN o.order_date BETWEEN '2025-09-01' AND '2025-11-30' THEN l.qty_shipped ELSE 0 END)
+             AS units_2025,
+           SUM(CASE WHEN o.order_date BETWEEN '2026-09-01' AND '2026-11-30' THEN l.qty_shipped ELSE 0 END)
+             AS units_2026,
+           ROUND(100 * (SUM(CASE WHEN o.order_date BETWEEN '2026-09-01' AND '2026-11-30' THEN l.qty_shipped ELSE 0 END)
+                      - SUM(CASE WHEN o.order_date BETWEEN '2025-09-01' AND '2025-11-30' THEN l.qty_shipped ELSE 0 END))
+                 / SUM(CASE WHEN o.order_date BETWEEN '2025-09-01' AND '2025-11-30' THEN l.qty_shipped ELSE 0 END), 1)
+             AS growth_pct
+    FROM order_lines l
+    JOIN outbound_orders o ON o.order_id = l.order_id
+    JOIN skus k ON k.sku_id = l.sku_id
+    GROUP BY k.category
+    ORDER BY growth_pct DESC
+- id: mwh_40
+  category: inventory_accuracy
+  question: What was the net value at cost of cycle-count stock adjustments in each warehouse in 2026?
+  sql: |
+    SELECT w.warehouse_code, COUNT(*) AS adjustments,
+           ROUND(SUM(m.qty * k.unit_cost), 2) AS net_adjustment_value_myr
+    FROM stock_movements m
+    JOIN skus k ON k.sku_id = m.sku_id
+    JOIN warehouses w ON w.warehouse_id = m.warehouse_id
+    WHERE m.movement_type = 'ADJUSTMENT'
+      AND m.movement_ts >= '2026-01-01' AND m.movement_ts < '2027-01-01'
+    GROUP BY w.warehouse_code
+    ORDER BY w.warehouse_code
