@@ -106,9 +106,9 @@ def test_distributor_ground_truth_row_counts(tmp_path: Path) -> None:
     q02 = truth["q02_expiry_90_by_warehouse"]
     assert len(q02) == 3
     assert {row["warehouse_name"] for row in q02} == {
-        "Shah Alam DC",
-        "Penang DC",
-        "Johor Bahru DC",
+        "Shah Alam Warehouse",
+        "Penang Warehouse",
+        "Johor Bahru Warehouse",
     }
     assert all("sku_code" not in row for row in q02)
     assert len(truth["q04_principals_margin"]) == 6
@@ -134,7 +134,7 @@ def test_distributor_month_files_group_to_one_bronze_stem() -> None:
     assert stems == {"warehouse_stock"}
     assert all(upload_group_stem(stock_filename(m))[1] for m in STOCK_MONTHS)
     central_stem, central_part = upload_group_stem(CENTRAL_SALES_FILENAME)
-    assert central_stem == "central_territory_sales"
+    assert central_stem == "central_sales"
     assert central_part is True
 
 

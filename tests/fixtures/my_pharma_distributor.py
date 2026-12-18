@@ -46,7 +46,12 @@ STOCK_MONTH_FILES: dict[str, str] = {
     "2026-11": "warehouse_stock_november_2026.xlsx",
     "2026-12": "warehouse_stock_december_2026.xlsx",
 }
-CENTRAL_SALES_FILENAME = "central_territory_sales_november_2026.xlsx"
+# Ingest names the table {stem}_{sheet} cut at 40 characters. The old stem
+# central_territory_sales_november_2026 plus _November became
+# bronze.central_territory_sales_november_2026_No: the sheet name was cut in
+# half and the model could not guess the table. This stem keeps the full name.
+CENTRAL_SALES_FILENAME = "central_sales_november_2026.xlsx"
+CENTRAL_SALES_SHEET = "November"
 
 
 def stock_filename(month: str) -> str:
@@ -148,9 +153,11 @@ DIST_PEOPLE: tuple[dict[str, Any], ...] = (
 )
 
 WAREHOUSES_ROWS: tuple[tuple[str, str, str, str], ...] = (
-    ("WH-SA01", "Shah Alam DC", "Shah Alam", "Selangor"),
-    ("WH-PG02", "Penang DC", "George Town", "Penang"),
-    ("WH-JB03", "Johor Bahru DC", "Johor Bahru", "Johor"),
+    # Not "Penang DC": the core masker reads "City XX" as a US place code
+    # (address PII) and masked the name in answers. See test_my_pharma_distributor_fixture.
+    ("WH-SA01", "Shah Alam Warehouse", "Shah Alam", "Selangor"),
+    ("WH-PG02", "Penang Warehouse", "George Town", "Penang"),
+    ("WH-JB03", "Johor Bahru Warehouse", "Johor Bahru", "Johor"),
 )
 
 TERRITORIES_ROWS: tuple[tuple[str, str, str, str], ...] = (
@@ -336,9 +343,9 @@ DIST_DEMO_QUESTIONS: tuple[DistDemoQuestion, ...] = (
         qid="dist_q03_ontime_by_warehouse",
         actor="aina_hq",
         question=(
-            "What was on-time delivery performance at Shah Alam DC, Penang DC, "
-            "and Johor Bahru DC in November 2026? "
-            "Show warehouse, deliveries, on-time count, and on-time percent."
+            "For each warehouse (Shah Alam, Penang and Johor Bahru), what was "
+            "on-time delivery performance in November 2026? "
+            "Show deliveries, on-time deliveries, and on-time percent."
         ),
         description="On-time delivery last month by warehouse.",
         gold_id="q03_ontime_by_warehouse",
@@ -756,7 +763,7 @@ def build_distributor_workbooks() -> dict[str, bytes]:
         *[list(r) for r in bundle.central_nov_billed],
     ]
     out[CENTRAL_SALES_FILENAME] = xlsx_workbook_bytes(
-        [("November", terr_grid)]
+        [(CENTRAL_SALES_SHEET, terr_grid)]
     )
     return out
 
