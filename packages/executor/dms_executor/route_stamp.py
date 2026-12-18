@@ -51,6 +51,7 @@ ABSTAIN_STAGES = frozenset(
         "abstain",
         "bronze",
         "cascade",
+        "cold_ai",
         "connector",
         "cortex_ask",
         "demo",
