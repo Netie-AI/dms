@@ -39,6 +39,7 @@ from dms_api.routes import (
     feedback,
     freeroute,
     health,
+    insight_evidence,
     insight_proof,
     insights,
     learned_memory,
@@ -321,6 +322,8 @@ def create_app() -> FastAPI:
         app.state.mcp_v2_lifespan = mount_mcp(app)
     if insight_proof.enabled():
         app.include_router(insight_proof.router)
+    if insight_evidence.enabled():
+        app.include_router(insight_evidence.router)
     app.include_router(studio_adjust.status_router)
     if studio_adjust.enabled():
         app.include_router(studio_adjust.router)
