@@ -280,8 +280,11 @@ def guard_tree(tree: exp.Expression) -> None:
 def _identifier_like(lit: exp.Literal) -> bool:
     """A text literal where a column belongs: an aggregate argument, a GROUP BY or ORDER BY item."""
     parent = lit.parent
-    if isinstance(parent, exp.AggFunc):
+    if isinstance(parent, exp.Distinct) and isinstance(parent.parent, exp.AggFunc):
         return True
+    if isinstance(parent, exp.AggFunc):
+        # The value argument only: GROUP_CONCAT(x SEPARATOR ", ") keeps its text separator.
+        return lit.arg_key in {"this", "expressions"}
     if isinstance(parent, exp.Group):
         return True
     if isinstance(parent, exp.Ordered):

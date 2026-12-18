@@ -178,6 +178,7 @@ def test_mechanical_forms_are_repaired(sql: str, expect_sql: str, repair: str) -
         ('SELECT "region", COUNT(*) FROM orders GROUP BY "region"', "double_quoted_identifier"),
         ('SELECT x FROM t GROUP BY "anything"', "double_quoted_identifier"),
         ('SELECT x FROM t ORDER BY "anything"', "double_quoted_identifier"),
+        ('SELECT COUNT(DISTINCT "anything") FROM t', "double_quoted_identifier"),
         ("SELECT strftime('%Y', d) FROM t", "strftime_argument_order"),
         ("SELECT strftime(d) FROM t", "strftime_argument_order"),
         ("SELECT a FROM t QUALIFY ROW_NUMBER() OVER (ORDER BY a) = 1", "qualify"),
@@ -207,6 +208,8 @@ def test_double_quoted_text_value_stays_text() -> None:
         "SELECT region, SUM(amount) FROM orders WHERE status = 'Shipped' GROUP BY region"
     )
     assert checked.repairs == []
+    sep = _check('SELECT GROUP_CONCAT(region SEPARATOR ", ") AS names FROM orders')
+    assert md.render(sep.tree) == "SELECT GROUP_CONCAT(region SEPARATOR ', ') AS names FROM orders"
 
 
 @pytest.mark.parametrize(
