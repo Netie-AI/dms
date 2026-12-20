@@ -42,6 +42,7 @@ export type SkillRunView = {
   recommended_actions: string[];
   audit_digest: string;
   created_at: string;
+  proof?: boolean;
 };
 
 export async function fetchSkillRunnerEnabled(signal?: AbortSignal): Promise<boolean> {
@@ -271,7 +272,7 @@ export function SkillRunnerView({
                 ))}
               </ol>
             )}
-            {result?.status === "succeeded" && (
+            {result?.proof === true && (
               <span className="skill-runner-proof" data-testid="skill-runner-proof">
                 Verified proof
               </span>

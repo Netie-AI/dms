@@ -342,30 +342,34 @@ def get_skill(
     raise PackPathError("skill_not_found")
 
 
-def packs_as_dicts(packs: tuple[PackRecord, ...] | None = None) -> list[dict[str, Any]]:
+def packs_as_dicts(
+    packs: tuple[PackRecord, ...] | None = None, *, public: bool = False
+) -> list[dict[str, Any]]:
     registry = packs if packs is not None else load_packs()
     out: list[dict[str, Any]] = []
     for pack in registry:
-        out.append(
-            {
-                "pack_id": pack.pack_id,
-                "name": pack.name,
-                "description": pack.description,
-                "source_path": pack.source_path,
-                "declared_connectors": list(pack.declared_connectors),
-                "skills": [
-                    {
-                        "pack_id": skill.pack_id,
-                        "skill_id": skill.skill_id,
-                        "name": skill.name,
-                        "description": skill.description,
-                        "declared_connectors": list(skill.declared_connectors),
-                        "source_path": skill.source_path,
-                        "inputs": list(skill.inputs),
-                        "steps": list(skill.steps),
-                    }
-                    for skill in pack.skills
-                ],
+        skills = []
+        for skill in pack.skills:
+            row: dict[str, Any] = {
+                "pack_id": skill.pack_id,
+                "skill_id": skill.skill_id,
+                "name": skill.name,
+                "description": skill.description,
+                "declared_connectors": list(skill.declared_connectors),
+                "inputs": list(skill.inputs),
+                "steps": list(skill.steps),
             }
-        )
+            if not public:
+                row["source_path"] = skill.source_path
+            skills.append(row)
+        item: dict[str, Any] = {
+            "pack_id": pack.pack_id,
+            "name": pack.name,
+            "description": pack.description,
+            "declared_connectors": list(pack.declared_connectors),
+            "skills": skills,
+        }
+        if not public:
+            item["source_path"] = pack.source_path
+        out.append(item)
     return out

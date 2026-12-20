@@ -95,6 +95,8 @@ def test_flag_off_returns_404(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
     )
     assert denied.status_code == 404
     assert not (tmp_path / "runs").exists()
+    paths = client.get("/openapi.json").json()["paths"]
+    assert not any(path.startswith("/v1/studio/skill-runner") for path in paths)
 
 
 def test_loads_temp_pack_with_skills_and_connectors(
@@ -118,6 +120,9 @@ def test_loads_temp_pack_with_skills_and_connectors(
     assert listed.inputs
     payload = packs_as_dicts(packs)
     assert payload[0]["skills"][0]["declared_connectors"]
+    public = packs_as_dicts(packs, public=True)
+    assert "source_path" not in public[0]
+    assert "source_path" not in public[0]["skills"][0]
 
 
 def test_path_traversal_is_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -154,6 +159,8 @@ def test_live_run_mocked_llm_returns_steps_and_audit(
     def chat(prompt: str) -> str:
         assert "<skill_instructions>" in prompt
         assert "<schema>" in prompt
+        assert "granted tables:" in prompt
+        assert "items (id, name)" in prompt
         assert "warehouse" not in prompt.lower()
         assert "malaysia" not in prompt.lower()
         return json.dumps(
@@ -164,12 +171,24 @@ def test_live_run_mocked_llm_returns_steps_and_audit(
             }
         )
 
+    def schema(_space_id: str) -> tuple[str, list[str]]:
+        return "granted tables:\nitems (id, name)\nevents (id, item_id)", [
+            "SELECT id FROM items"
+        ]
+
+    def execute(sql: str, space_id: str) -> dict[str, object]:
+        assert space_id
+        assert "delete" not in sql.lower()
+        return {"ok": True, "rows": [{"n": 2}]}
+
     def allow(*, action: str, actor: str | None = None, **_kwargs: object) -> ComplianceDecision:
         del actor
         return ComplianceDecision(allowed=True, reason="test_allow", action=action)
 
     app = _app(monkeypatch, tmp_path, on=True)
     app.state.skill_runner_chat = chat
+    app.state.skill_runner_schema = schema
+    app.state.skill_runner_execute = execute
     monkeypatch.setattr("dms_api.routes.skill_runner.compliance_gate", allow)
     from fastapi.testclient import TestClient
 
@@ -179,7 +198,10 @@ def test_live_run_mocked_llm_returns_steps_and_audit(
     assert status.json() == {"enabled": True, "flag": "DMS_SKILL_RUNNER"}
     packs = client.get("/v1/studio/skill-runner/packs")
     assert packs.status_code == 200
-    assert len(packs.json()["packs"][0]["skills"]) == 2
+    listed = packs.json()["packs"][0]
+    assert len(listed["skills"]) == 2
+    assert "source_path" not in listed
+    assert "source_path" not in listed["skills"][0]
     ran = client.post(
         "/v1/studio/skill-runner/run",
         json={
@@ -187,8 +209,6 @@ def test_live_run_mocked_llm_returns_steps_and_audit(
             "skill_id": "inspect-schema",
             "space_id": "cccccccc-cccc-cccc-cccc-cccccccccccc",
             "prompt": "Summarize the granted schema.",
-            "schema_context": "tables: items(id, name), events(id, item_id)",
-            "verified_sql": ["SELECT id FROM items"],
         },
     )
     assert ran.status_code == 200, ran.text
@@ -199,11 +219,15 @@ def test_live_run_mocked_llm_returns_steps_and_audit(
     assert body["answer_markdown"] == "The Space lists two granted tables."
     assert body["verified_sql"] == ["SELECT COUNT(*) AS n FROM items"]
     assert body["recommended_actions"] == ["Review the remaining grants"]
+    assert body["proof"] is True
     assert body["audit_digest"]
     assert len(body["audit_digest"]) == 64
     names = [step["name"] for step in body["steps"]]
     assert names == ["Load Skill", "Inspect Space", "Pure-AI Execute", "Verify Output"]
     assert all(step["status"] == "done" for step in body["steps"])
+    assert "granted schema loaded" in body["steps"][1]["detail"]
+    paths = client.get("/openapi.json").json()["paths"]
+    assert "/v1/studio/skill-runner/status" in paths
 
 
 def test_run_history_persists_and_lists(
@@ -227,6 +251,8 @@ def test_run_history_persists_and_lists(
 
     app = _app(monkeypatch, tmp_path, on=True)
     app.state.skill_runner_chat = chat
+    app.state.skill_runner_schema = lambda _sid: ("", [])
+    app.state.skill_runner_execute = lambda _sql, _sid: {"ok": True, "rows": []}
     monkeypatch.setattr("dms_api.routes.skill_runner.compliance_gate", allow)
     from fastapi.testclient import TestClient
 
@@ -262,6 +288,74 @@ def test_run_history_persists_and_lists(
     assert log.is_file()
     lines = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
     assert {row["run_id"] for row in lines} == {first.json()["run_id"], second.json()["run_id"]}
+
+
+def test_write_sql_is_not_verified(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from dms_core.skills.runner import run_skill
+
+    _write_pack(tmp_path)
+    monkeypatch.setenv("DMS_SKILL_PACKS_DIR", str(tmp_path / "pack-alpha"))
+    monkeypatch.setenv("DMS_SKILL_RUNNER_LOG_DIR", str(tmp_path / "runs"))
+
+    def chat(_prompt: str) -> str:
+        return json.dumps(
+            {
+                "answer_markdown": "Deleted 9 rows.",
+                "verified_sql": ["WITH x AS (SELECT 1 AS n) DELETE FROM items"],
+                "recommended_actions": [],
+            }
+        )
+
+    executed: list[str] = []
+
+    def execute(sql: str, _space_id: str) -> dict[str, object]:
+        executed.append(sql)
+        return {"ok": True, "rows": [{"n": 1}]}
+
+    result = run_skill(
+        pack_id="pack-alpha",
+        skill_id="inspect-schema",
+        space_id="space-1",
+        question="Run it.",
+        schema_context="granted tables:\nitems (id)",
+        chat=chat,
+        execute=execute,
+    )
+    assert executed == []
+    assert result.verified_sql == []
+    assert result.proof is False
+    assert result.status == "failed"
+    assert "9" not in result.answer_markdown
+    assert result.steps[3].status == "failed"
+
+
+def test_unbacked_figure_is_not_proof(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from dms_core.skills.runner import run_skill
+
+    _write_pack(tmp_path)
+    monkeypatch.setenv("DMS_SKILL_PACKS_DIR", str(tmp_path / "pack-alpha"))
+    monkeypatch.setenv("DMS_SKILL_RUNNER_LOG_DIR", str(tmp_path / "runs"))
+
+    def chat(_prompt: str) -> str:
+        return json.dumps(
+            {
+                "answer_markdown": "There are 99 rows.",
+                "verified_sql": ["SELECT COUNT(*) AS n FROM items"],
+            }
+        )
+
+    result = run_skill(
+        pack_id="pack-alpha",
+        skill_id="inspect-schema",
+        space_id="space-1",
+        question="How many rows?",
+        schema_context="granted tables:\nitems (id)",
+        chat=chat,
+        execute=lambda _sql, _sid: {"ok": True, "rows": [{"n": 2}]},
+    )
+    assert result.verified_sql == ["SELECT COUNT(*) AS n FROM items"]
+    assert result.proof is False
+    assert result.answer_markdown == "I cannot state a figure that is not in the query result."
 
 
 def test_existing_skills_library_is_untouched(monkeypatch: pytest.MonkeyPatch) -> None:

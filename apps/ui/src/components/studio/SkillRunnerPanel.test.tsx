@@ -45,6 +45,7 @@ const RUN: SkillRunView = {
   recommended_actions: ["Review the remaining grants"],
   audit_digest: "abc123",
   created_at: "2026-12-18T00:00:00Z",
+  proof: true,
 };
 
 function view(
@@ -134,5 +135,14 @@ describe("SkillRunnerPanel", () => {
     expect(html).toContain("Audit abc123");
     expect(html).toContain('data-testid="skill-history-run-1"');
     expect(html).toContain("Verified proof");
+  });
+
+  it("hides the proof badge when SQL was not executed", () => {
+    const html = view({
+      selected: SKILL,
+      result: { ...RUN, proof: false, verified_sql: [] },
+    });
+    expect(html).toContain("The Space lists two granted tables.");
+    expect(html).not.toContain("Verified proof");
   });
 });

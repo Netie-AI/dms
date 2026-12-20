@@ -16,6 +16,7 @@ from dms_core.control_plane.ask_audit import (
 from dms_core.governance import enabled as gov_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from dms_core.skills.flag import enabled as skills_enabled
+from dms_core.skills.runner import enabled as skill_runner_enabled
 from dms_core.skills.web_insight import enabled as web_insight_enabled
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -351,7 +352,8 @@ def create_app() -> FastAPI:
         app.include_router(sign_routes.router)
     if skills_enabled():
         app.include_router(skills.router)
-    app.include_router(skill_runner.router)
+    if skill_runner_enabled():
+        app.include_router(skill_runner.router)
     if web_insight_enabled():
         app.include_router(web_insight.router)
     if ml_studio.enabled():

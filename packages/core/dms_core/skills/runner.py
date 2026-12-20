@@ -41,6 +41,13 @@ STEP_EXECUTE = "Pure-AI Execute"
 STEP_VERIFY = "Verify Output"
 
 ChatFn = Callable[[str], str]
+ExecuteFn = Callable[[str, str], Mapping[str, Any]]
+
+_WRITE = re.compile(
+    r"\b(?:insert|update|delete|drop|alter|truncate|copy|grant|attach|create|merge|replace)\b",
+    re.I,
+)
+_NUM = re.compile(r"(?<![A-Za-z_])\d+(?:[.,]\d+)?")
 
 _FENCE = re.compile(r"```(?:sql|json|markdown)?\s*([\s\S]*?)```", re.IGNORECASE)
 _LOCK = threading.Lock()
@@ -84,6 +91,7 @@ class SkillRunResult:
     recommended_actions: list[str] = field(default_factory=list)
     audit_digest: str = ""
     created_at: str = ""
+    proof: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -141,15 +149,37 @@ def default_chat(prompt: str) -> str:
     return json.dumps(reply) if reply is not None else ""
 
 
-def _readonly_sql(sql: str) -> bool:
-    """Limit: one SELECT/WITH statement. Not a domain rule."""
+def _single_statement(sql: str) -> str:
     text = (sql or "").strip().rstrip(";").strip()
-    if not text or ";" in text:
+    if not text or ";" in text or len(text) > 4000:
+        return ""
+    return text
+
+
+def _candidate_sql(sql: str) -> bool:
+    """One SELECT/WITH statement. Write verbs are rejected later at verify."""
+    text = _single_statement(sql)
+    if not text:
         return False
-    if len(text) > 4000:
+    return text.split(None, 1)[0].lower() in {"select", "with"}
+
+
+def _readonly_sql(sql: str) -> bool:
+    """Limit: one SELECT/WITH statement with no write verbs. Not a domain rule."""
+    if not _candidate_sql(sql):
         return False
-    first = text.split(None, 1)[0].lower()
-    return first in {"select", "with"}
+    return _WRITE.search(_single_statement(sql)) is None
+
+
+def figures_backed(text: str, rows: Sequence[Mapping[str, Any]], question: str = "") -> bool:
+    """E9: every digit in the answer must appear in executed rows or the question."""
+    blob = json.dumps(list(rows), default=str) + " " + (question or "")
+    hay = blob.replace(",", "").replace(" ", "")
+    for match in _NUM.finditer(text or ""):
+        token = match.group(0).replace(",", "")
+        if token not in hay and token not in blob:
+            return False
+    return True
 
 
 def _str_list(value: Any, *, cap: int) -> list[str]:
@@ -179,7 +209,7 @@ def _extract_sql_fences(text: str) -> list[str]:
     found: list[str] = []
     for match in _FENCE.finditer(text or ""):
         block = match.group(1).strip()
-        if _readonly_sql(block):
+        if _candidate_sql(block):
             found.append(block.rstrip(";").strip())
         if len(found) >= _SQL_CAP:
             break
@@ -199,7 +229,7 @@ def parse_model_output(text: str) -> tuple[str, list[str], list[str]]:
         sql = [
             item
             for item in _str_list(data.get("verified_sql"), cap=_SQL_CAP)
-            if _readonly_sql(item)
+            if _candidate_sql(item)
         ]
         actions = _str_list(data.get("recommended_actions"), cap=_ACTION_CAP)
         if not answer:
@@ -326,6 +356,7 @@ def _from_dict(row: Mapping[str, Any]) -> SkillRunResult | None:
         recommended_actions=_str_list(row.get("recommended_actions"), cap=_ACTION_CAP),
         audit_digest=str(row.get("audit_digest") or "")[:64],
         created_at=str(row.get("created_at") or "")[:40],
+        proof=row.get("proof") is True,
     )
 
 
@@ -359,6 +390,53 @@ def list_runs(*, space_id: str | None = None, limit: int = 20) -> list[SkillRunR
     return rows[:cap]
 
 
+def _verify_sql(
+    statements: Sequence[str],
+    *,
+    space_id: str,
+    question: str,
+    answer: str,
+    execute: ExecuteFn | None,
+) -> tuple[list[str], list[Mapping[str, Any]], bool, str]:
+    """Execute read-only SQL. Proof is true only when rows back every figure."""
+    if not statements:
+        return [], [], False, "no sql to execute"
+    if execute is None:
+        return [], [], False, "execute_unavailable"
+    ran: list[str] = []
+    rows_all: list[Mapping[str, Any]] = []
+    errors: list[str] = []
+    for sql in statements:
+        if not _readonly_sql(sql):
+            errors.append("not_readonly")
+            continue
+        try:
+            out = execute(sql, space_id)
+        except Exception as exc:
+            errors.append((str(exc) or type(exc).__name__)[:200])
+            continue
+        if not isinstance(out, Mapping) or not out.get("ok"):
+            err = "execute_failed"
+            if isinstance(out, Mapping):
+                err = str(out.get("error") or err)
+            errors.append(err[:200])
+            continue
+        raw_rows = out.get("rows")
+        if isinstance(raw_rows, list):
+            rows_all.extend(item for item in raw_rows if isinstance(item, Mapping))
+        ran.append(sql)
+    if not ran:
+        detail = "no statement executed"
+        if errors:
+            detail = f"{detail}; {errors[0]}"
+        return [], [], False, detail
+    proof = figures_backed(answer, rows_all, question)
+    detail = f"{len(ran)} statement(s) executed"
+    if not proof:
+        detail = f"{detail}; figures unbacked"
+    return ran, rows_all, proof, detail
+
+
 def run_skill(
     *,
     pack_id: str,
@@ -370,6 +448,7 @@ def run_skill(
     verified_sql: Sequence[str] | None = None,
     space_name: str = "",
     chat: ChatFn | None = None,
+    execute: ExecuteFn | None = None,
 ) -> SkillRunResult:
     """Load, inspect, complete, verify. Always returns a structured result."""
     created = _now()
@@ -401,11 +480,11 @@ def run_skill(
     steps[0] = _step(STEP_LOAD, "done", skill.name)
     space_detail = space_name or space_id
     if schema_context.strip():
-        space_detail = f"{space_detail}: schema supplied"
+        space_detail = f"{space_detail}: granted schema loaded"
     elif verified_sql:
-        space_detail = f"{space_detail}: verified SQL supplied"
+        space_detail = f"{space_detail}: verified SQL loaded"
     else:
-        space_detail = f"{space_detail}: schema not supplied"
+        space_detail = f"{space_detail}: no granted tables"
     steps[1] = _step(STEP_INSPECT, "done", space_detail)
     prompt = build_prompt(
         skill,
@@ -431,19 +510,28 @@ def run_skill(
         return result
     steps[2] = _step(STEP_EXECUTE, "done", "completion received")
     answer, sql, actions = parse_model_output(raw if isinstance(raw, str) else str(raw))
-    passed = [item.rstrip(";").strip() for item in sql if _readonly_sql(item)]
-    skipped = len(sql) - len(passed)
-    if passed:
-        detail = f"{len(passed)} read-only statement(s)"
-        if skipped:
-            detail = f"{detail}; {skipped} dropped"
-        steps[3] = _step(STEP_VERIFY, "done", detail)
+    ran, rows, proof, verify_detail = _verify_sql(
+        sql,
+        space_id=space_id,
+        question=question,
+        answer=answer,
+        execute=execute,
+    )
+    if ran and not proof:
+        answer = "I cannot state a figure that is not in the query result."
+    elif not ran and _NUM.search(answer or ""):
+        answer = "No query ran, so this run cannot state a figure."
+        proof = False
+    if sql and not ran:
+        steps[3] = _step(STEP_VERIFY, "failed", verify_detail)
+        result.status = "failed"
     else:
-        steps[3] = _step(STEP_VERIFY, "done", "no sql to verify")
+        steps[3] = _step(STEP_VERIFY, "done", verify_detail)
+        result.status = "succeeded"
     result.answer_markdown = answer
-    result.verified_sql = passed
+    result.verified_sql = ran
     result.recommended_actions = actions
-    result.status = "succeeded"
+    result.proof = proof
     result.audit_digest = _audit_digest(result)
     persist_run(result)
     return result
@@ -458,11 +546,13 @@ __all__ = [
     "STEP_LOAD",
     "STEP_VERIFY",
     "ChatFn",
+    "ExecuteFn",
     "SkillRunResult",
     "SkillStep",
     "build_prompt",
     "default_chat",
     "enabled",
+    "figures_backed",
     "get_skill",
     "list_runs",
     "parse_model_output",
