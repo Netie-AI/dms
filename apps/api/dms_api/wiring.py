@@ -2565,8 +2565,20 @@ def sign_ledger_callback(client: Any) -> Any:
 
 
 def create_caller_key(header: str | None) -> str:
-    """The customer OpenVault key from the request. No install-key fallback."""
-    return (header or "").strip()
+    """The customer OpenVault key from the request. No install-key fallback.
+
+    Direct hops (``DMS_LLM_DIRECT=1`` on a demo tenant) accept a missing
+    header because ``post_chat`` does not call OpenVault. A customer tenant
+    still requires an ``ov_`` key at the route.
+    """
+    raw = (header or "").strip()
+    if raw:
+        return raw
+    from dms_core.ov_chat import direct_enabled
+
+    if direct_enabled():
+        return ""
+    return raw
 
 
 def create_start(**kwargs: Any) -> dict[str, Any]:
@@ -2742,6 +2754,13 @@ def ml_read(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] 
     import dms_executor
 
     return dms_executor.ml_read_run(run_id, actor=actor, space_id=space_id)
+
+
+def forecast_run(**kwargs: Any) -> dict[str, Any]:
+    """DMS_FORECAST_PATH run. The flag, grants, SQL and fit live in the executor."""
+    import dms_executor
+
+    return dms_executor.forecast_run(**kwargs)
 
 
 class QueryJobsBusy(RuntimeError):
