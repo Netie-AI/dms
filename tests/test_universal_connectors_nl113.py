@@ -60,12 +60,15 @@ def _uc_routes() -> Any:
     try:
         return importlib.import_module("dms_api.routes.universal_connectors")
     except ModuleNotFoundError as exc:
-        if exc.name != "cortex_contract" and "cortex_contract" not in str(exc):
+        if exc.name not in {"cortex_contract"} and "cortex_contract" not in str(exc):
             raise
+    repo = Path(__file__).resolve().parents[1]
     for name in list(sys.modules):
         if name == "dms_api" or name.startswith("dms_api."):
             sys.modules.pop(name, None)
-    root = Path(__file__).resolve().parents[1] / "apps" / "api" / "dms_api"
+        if name == "cortex_client" or name.startswith("cortex_client."):
+            sys.modules.pop(name, None)
+    root = repo / "apps" / "api" / "dms_api"
     pkg = types.ModuleType("dms_api")
     pkg.__path__ = [str(root)]
     pkg.__package__ = "dms_api"
@@ -74,6 +77,10 @@ def _uc_routes() -> Any:
     routes.__path__ = [str(root / "routes")]
     routes.__package__ = "dms_api.routes"
     sys.modules["dms_api.routes"] = routes
+    cortex = types.ModuleType("cortex_client")
+    cortex.__path__ = [str(repo / "packages" / "cortex_client" / "cortex_client")]
+    cortex.__package__ = "cortex_client"
+    sys.modules["cortex_client"] = cortex
     return importlib.import_module("dms_api.routes.universal_connectors")
 
 
@@ -144,7 +151,6 @@ def test_flag_is_digit_1_only(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_flag_off_routes_404(monkeypatch: pytest.MonkeyPatch) -> None:
     uc = _uc_routes()
-    uc.set_compliance_gate(lambda **k: None)
 
     monkeypatch.delenv(FLAG, raising=False)
     app = FastAPI()
@@ -159,7 +165,6 @@ def test_flag_off_routes_404(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_flag_on_routes_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     uc = _uc_routes()
-    uc.set_compliance_gate(lambda **k: None)
 
     monkeypatch.setenv(FLAG, "1")
     app = FastAPI()
@@ -565,7 +570,6 @@ def test_mapper_two_unrelated_domains() -> None:
 
 def test_catalog_and_map_routes(monkeypatch: pytest.MonkeyPatch) -> None:
     uc = _uc_routes()
-    uc.set_compliance_gate(lambda **k: None)
 
     monkeypatch.setenv(FLAG, "1")
     cat = DynamoDbConnector().extract(

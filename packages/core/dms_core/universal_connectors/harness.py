@@ -1,33 +1,38 @@
 """Model hop chain: shim -> Claude API -> Cursor shim, with provenance.
 
 Primary is the local NAS Claude Code Sonnet shim that ``dms_core.ov_chat``
-uses when no other hop is configured. Then Anthropic Messages. Then the
-Cursor agent shim. No keyword fallback: every hop failing is a typed error.
+uses when no other hop is configured. Then OpenVault Claude (Sonnet). Then
+the Cursor agent shim. Every hop calls ``post_chat``. No keyword fallback:
+every hop failing is a typed error.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import time
-import urllib.error
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
+
+from dms_core.ov_chat import (
+    DEFAULT_SHIM_BASE,
+    Egress,
+    OvCallError,
+    Sends,
+    post_chat,
+)
 
 HOP_SHIM = "shim"
 HOP_CLAUDE_API = "claude_api"
 HOP_CURSOR_SHIM = "cursor_shim"
 HOP_ORDER: tuple[str, ...] = (HOP_SHIM, HOP_CLAUDE_API, HOP_CURSOR_SHIM)
 
-DEFAULT_SHIM_URL = "http://127.0.0.1:8091/v1/chat/completions"
 DEFAULT_SHIM_MODEL = "claude"
 DEFAULT_CURSOR_MODEL = "cursor-agent"
-DEFAULT_CLAUDE_API_URL = "https://api.anthropic.com/v1/messages"
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-4-20250514"
-DEFAULT_TIMEOUT_S = 20.0
+ROLE = "ontology"
+_SENDS = frozenset({Sends.SCHEMA, Sends.SAMPLES})
 
 HopFn = Callable[[str], str]
 
@@ -113,100 +118,56 @@ def default_hop_fns() -> dict[str, HopFn]:
 
 
 def hop_shim(prompt: str) -> str:
-    url = os.environ.get("DMS_UC_SHIM_URL", DEFAULT_SHIM_URL).strip() or DEFAULT_SHIM_URL
     model = os.environ.get("DMS_UC_SHIM_MODEL", DEFAULT_SHIM_MODEL).strip() or DEFAULT_SHIM_MODEL
-    return _openai_complete(url, model, prompt, hop=HOP_SHIM)
+    return _via_post_chat(prompt, model=model, url=_shim_url(), local=True)
 
 
 def hop_cursor_shim(prompt: str) -> str:
-    url = os.environ.get("DMS_UC_CURSOR_SHIM_URL", "").strip() or (
-        os.environ.get("DMS_UC_SHIM_URL", DEFAULT_SHIM_URL).strip() or DEFAULT_SHIM_URL
-    )
     model = (
         os.environ.get("DMS_UC_CURSOR_MODEL", DEFAULT_CURSOR_MODEL).strip()
         or DEFAULT_CURSOR_MODEL
     )
-    return _openai_complete(url, model, prompt, hop=HOP_CURSOR_SHIM)
+    url = os.environ.get("DMS_UC_CURSOR_SHIM_URL", "").strip() or _shim_url()
+    return _via_post_chat(prompt, model=model, url=url, local=True)
 
 
 def hop_claude_api(prompt: str) -> str:
-    url = (
-        os.environ.get("DMS_UC_CLAUDE_API_URL", DEFAULT_CLAUDE_API_URL).strip()
-        or DEFAULT_CLAUDE_API_URL
-    )
     model = (
         os.environ.get("DMS_UC_CLAUDE_MODEL", DEFAULT_CLAUDE_MODEL).strip()
         or DEFAULT_CLAUDE_MODEL
     )
-    env_name = (
-        os.environ.get("DMS_UC_CLAUDE_API_KEY_ENV", "ANTHROPIC_API_KEY").strip()
-        or "ANTHROPIC_API_KEY"
-    )
-    key = os.environ.get(env_name, "").strip()
-    if not key:
-        raise HarnessHopError("claude_api_key_missing")
-    body = json.dumps(
-        {
-            "model": model,
-            "max_tokens": 4096,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "content-type": "application/json",
-            "x-api-key": key,
-            "anthropic-version": "2023-06-01",
-        },
-    )
-    raw = _http_json(req, hop=HOP_CLAUDE_API)
-    text = _anthropic_text(raw)
-    if not text:
-        raise HarnessHopError("claude_api_empty")
-    return text
+    return _via_post_chat(prompt, model=model, url="", local=False)
 
 
-def _openai_complete(url: str, model: str, prompt: str, *, hop: str) -> str:
-    body = json.dumps(
-        {
-            "model": model,
-            "messages": [{"role": "user", "content": prompt}],
-            "max_tokens": 4096,
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={"content-type": "application/json"},
-    )
-    raw = _http_json(req, hop=hop)
-    text = _openai_text(raw)
-    if not text:
-        raise HarnessHopError(f"{hop}_empty")
-    return text
+def _shim_url() -> str:
+    raw = os.environ.get("DMS_UC_SHIM_URL", "").strip()
+    if raw:
+        return raw
+    return DEFAULT_SHIM_BASE.rstrip("/") + "/chat/completions"
 
 
-def _http_json(req: urllib.request.Request, *, hop: str) -> dict[str, Any]:
+def _via_post_chat(prompt: str, *, model: str, url: str, local: bool) -> str:
+    body: dict[str, Any] = {
+        "role": ROLE,
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": 4096,
+    }
     try:
-        with urllib.request.urlopen(req, timeout=DEFAULT_TIMEOUT_S) as resp:
-            blob = resp.read()
-    except urllib.error.HTTPError as exc:
-        raise HarnessHopError(f"{hop}_http_{exc.code}") from None
-    except urllib.error.URLError:
-        raise HarnessHopError(f"{hop}_unreachable") from None
-    except TimeoutError:
-        raise HarnessHopError(f"{hop}_timeout") from None
-    try:
-        data = json.loads(blob.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise HarnessHopError(f"{hop}_unreadable") from None
-    if not isinstance(data, dict):
-        raise HarnessHopError(f"{hop}_unreadable")
-    return data
+        reply = post_chat(
+            body,
+            egress=Egress(role=ROLE, sends=_SENDS, local=local),
+            url=url or None,
+            auth=not local,
+            default_wait_s=20.0,
+            upstream_s=20.0,
+        )
+    except OvCallError as exc:
+        raise HarnessHopError(exc.code) from exc
+    text = _openai_text(reply) if isinstance(reply, Mapping) else ""
+    if not text:
+        raise HarnessHopError("hop_empty")
+    return text
 
 
 def _openai_text(payload: Mapping[str, Any]) -> str:
@@ -220,21 +181,6 @@ def _openai_text(payload: Mapping[str, Any]) -> str:
         return ""
     content = message.get("content")
     return content.strip() if isinstance(content, str) else ""
-
-
-def _anthropic_text(payload: Mapping[str, Any]) -> str:
-    content = payload.get("content")
-    if isinstance(content, str):
-        return content.strip()
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, Mapping) and item.get("type") in {None, "text"}:
-                text = item.get("text")
-                if isinstance(text, str):
-                    parts.append(text)
-        return "".join(parts).strip()
-    return ""
 
 
 def _identity(hop: str) -> tuple[str, str]:

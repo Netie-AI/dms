@@ -56,8 +56,10 @@ universal_connectors_routes.mount_if_enabled(app)
 Meaning (objects, links, measures) is read by the model. Provider order:
 
 1. NAS Claude Code Sonnet shim (`hop=shim`, the local CLI shim `ov_chat` uses)
-2. Claude API Sonnet (`hop=claude_api`)
+2. OpenVault Claude Sonnet (`hop=claude_api`, keys stay in OpenVault)
 3. Cursor shim (`hop=cursor_shim`)
+
+Every hop calls `dms_core.ov_chat.post_chat`. There is no second HTTP client.
 
 Every result records `provider`, `model`, `hop`, `fallback_used`,
 `prompt_sha256`, `response_sha256`, `latency_ms`. If every hop fails the

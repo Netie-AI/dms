@@ -8,9 +8,9 @@ Documented mount snippet (applied later in one coordinated app.py change):
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from typing import Any, Literal
 
+from cortex_client.gate import compliance_gate
 from dms_core.universal_connectors.base import (
     ConnectorError,
     extract_catalog,
@@ -23,6 +23,8 @@ from dms_core.universal_connectors.mapper import MapperError, map_catalogs
 from dms_core.universal_connectors.models import SOURCE_KINDS
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
+
+from dms_api.gatekeeping import enforce
 
 router = APIRouter(prefix="/v1/universal-connectors", tags=["universal-connectors"])
 
@@ -51,57 +53,43 @@ def mount_if_enabled(app: Any) -> bool:
     return True
 
 
-GateFn = Callable[..., None]
-_gate_override: GateFn | None = None
-
-
-def set_compliance_gate(fn: GateFn | None) -> None:
-    """Test hook. Production leaves this unset and calls Cortex F5."""
-    global _gate_override
-    _gate_override = fn
-
-
-def _cortex(request: Request) -> Any:
+def _client(request: Request) -> Any:
     return getattr(request.app.state, "cortex", None)
 
 
-def _gate(request: Request, action: str, metadata: dict[str, Any]) -> None:
-    if _gate_override is not None:
-        _gate_override(action=action, metadata=metadata, request=request)
-        return
-    from cortex_client.gate import compliance_gate
-
-    from dms_api.gatekeeping import enforce
-
-    decision = compliance_gate(
-        action=action,
-        actor="system",
-        metadata={"task_id": action, **metadata},
-        client=_cortex(request),
-    )
-    enforce(decision, mutation=False)
-
-
 @router.get("/kinds")
-def list_kinds(request: Request) -> dict[str, Any]:
-    _gate(request, "universal_connectors.kinds", {})
+def list_kinds() -> dict[str, Any]:
     return {"kinds": list(SOURCE_KINDS), "supported": supported_kinds()}
 
 
 @router.post("/catalog")
 def post_catalog(body: CatalogIn, request: Request) -> dict[str, Any]:
-    _gate(request, "universal_connectors.catalog", {"kind": body.kind})
+    decision = compliance_gate(
+        action="universal_connectors.catalog",
+        actor="system",
+        metadata={"task_id": "universal_connectors.catalog", "kind": body.kind},
+        client=_client(request),
+    )
+    enforce(decision, mutation=False)
     try:
         catalog = extract_catalog(body.kind, body.connection, body.options)
     except ConnectorError as exc:
         raise HTTPException(status_code=400, detail={"code": exc.code}) from None
-    dumped = catalog.to_dict()
-    return redact(dumped)
+    return redact(catalog.to_dict())
 
 
 @router.post("/map")
 def post_map(body: MapIn, request: Request) -> dict[str, Any]:
-    _gate(request, "universal_connectors.map", {"n_catalogs": len(body.catalogs)})
+    decision = compliance_gate(
+        action="universal_connectors.map",
+        actor="system",
+        metadata={
+            "task_id": "universal_connectors.map",
+            "n_catalogs": len(body.catalogs),
+        },
+        client=_client(request),
+    )
+    enforce(decision, mutation=False)
     try:
         proposal = map_catalogs(body.catalogs)
     except MapperError as exc:
