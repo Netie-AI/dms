@@ -148,9 +148,14 @@ def set_auto_onto_hook(fn: Callable[[str, tuple[str, ...]], None] | None) -> Non
 
 def fire_auto_onto(source_id: str, tables: tuple[str, ...]) -> None:
     hook = _onto_hook
-    if hook is None:
+    if hook is not None:
+        hook(source_id, tables)
+    try:
+        from dms_executor.semantic_draft import after_connect
+
+        after_connect(source_id, tables)
+    except Exception:
         return
-    hook(source_id, tables)
 
 
 def open_cancel() -> tuple[str, threading.Event]:
