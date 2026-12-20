@@ -1,9 +1,10 @@
 """Pure-AI readiness action planner with explicit provider provenance.
 
 Primary: NAS Claude Code Sonnet shim (``DMS_LLM_DIRECT=1`` / ``CLAUDE_SHIM_URL``).
-Fallback: Claude API (``ANTHROPIC_API_KEY``), then Cursor shim
-(``CURSOR_SHIM_URL``). Offline deterministic plan when nothing is configured.
-Sends go through ``post_chat``. Never requires ``OPENVAULT_URL``.
+Fallback: Cursor shim (``CURSOR_SHIM_URL`` / ``CURSOR_SHIM_CMD``). Sends go
+through ``post_chat``. No provider keys. Never requires ``OPENVAULT_URL``.
+When no model hop is configured, the response is the scorecard's own gap
+codes in score order -- not a written plan.
 """
 
 from __future__ import annotations
@@ -31,9 +32,8 @@ SYSTEM_PROMPT = (
 )
 
 PROVIDER_NAS = "nas_claude_code_shim"
-PROVIDER_CLAUDE = "claude_api"
 PROVIDER_CURSOR = "cursor_shim"
-PROVIDER_OFFLINE = "offline_deterministic"
+PROVIDER_OFFLINE = "offline_gaps"
 
 PLAN_EGRESS = Egress(role="reason", sends=frozenset({Sends.SCHEMA}))
 
@@ -55,8 +55,6 @@ def _cursor_configured() -> bool:
 def select_provider() -> tuple[str, str, list[str]]:
     """Return (primary, route, fallbacks). Route names the env that selected it."""
     fallbacks: list[str] = []
-    if _env_set("ANTHROPIC_API_KEY"):
-        fallbacks.append(PROVIDER_CLAUDE)
     if _cursor_configured():
         fallbacks.append(PROVIDER_CURSOR)
     fallbacks.append(PROVIDER_OFFLINE)
@@ -67,9 +65,6 @@ def select_provider() -> tuple[str, str, list[str]]:
         if _env_set("CLAUDE_SHIM_CMD") and not _env_set("CLAUDE_SHIM_URL"):
             route = "CLAUDE_SHIM_CMD"
         return PROVIDER_NAS, route, fallbacks
-    if _env_set("ANTHROPIC_API_KEY"):
-        rest = [item for item in fallbacks if item != PROVIDER_CLAUDE]
-        return PROVIDER_CLAUDE, "ANTHROPIC_API_KEY", rest
     if _cursor_configured():
         rest = [item for item in fallbacks if item != PROVIDER_CURSOR]
         return PROVIDER_CURSOR, "CURSOR_SHIM_URL", rest
@@ -98,7 +93,7 @@ def _extract_text(data: dict[str, Any]) -> str:
 
 
 def default_complete(prompt: str, provider: str) -> str:
-    """One model call through ``post_chat``. Shim URL from env; no OV required."""
+    """One model call through ``post_chat``. Shim URL from env; no provider key."""
     body: dict[str, Any] = {
         "role": "reason",
         "messages": [{"role": "user", "content": prompt}],
@@ -110,11 +105,6 @@ def default_complete(prompt: str, provider: str) -> str:
     elif provider == PROVIDER_CURSOR and _env_set("CURSOR_SHIM_URL"):
         kwargs["url"] = os.environ.get("CURSOR_SHIM_URL", "").strip()
         kwargs["auth"] = False
-    elif provider == PROVIDER_CLAUDE:
-        if _env_set("ANTHROPIC_API_URL"):
-            kwargs["url"] = os.environ.get("ANTHROPIC_API_URL", "").strip()
-        if _env_set("ANTHROPIC_API_KEY"):
-            kwargs["api_key"] = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     data = post_chat(body, egress=PLAN_EGRESS, **kwargs)
     if not isinstance(data, dict):
         raise ValueError("unreadable")
@@ -149,36 +139,28 @@ def _parse_steps(text: str) -> list[ActionStep]:
     return steps
 
 
-def _offline_plan(report: ReadinessReport) -> list[ActionStep]:
+def _gap_sequence(report: ReadinessReport) -> list[ActionStep]:
+    """Echo the scorecard gaps in score order. Does not write action text."""
     ordered = sorted(report.pillars, key=lambda item: (item.score, item.pillar.value))
     steps: list[ActionStep] = []
     prev: str | None = None
-    for index, pillar in enumerate(ordered, start=1):
-        gaps = pillar.gaps or (["raise_score"] if pillar.score < 100 else [])
-        if not gaps:
+    index = 0
+    for pillar in ordered:
+        if not pillar.gaps:
             continue
+        index += 1
         step_id = f"s{index}"
         steps.append(
             ActionStep(
                 id=step_id,
                 priority=index,
                 pillar=pillar.pillar.value,
-                action=f"Close gaps on pillar {pillar.pillar.value}",
-                why=",".join(gaps),
+                action="",
+                why=",".join(pillar.gaps),
                 depends_on=[prev] if prev else [],
             )
         )
         prev = step_id
-    if not steps:
-        steps.append(
-            ActionStep(
-                id="s1",
-                priority=1,
-                pillar="schema_coverage",
-                action="Maintain current ontology readiness",
-                why="no_gaps",
-            )
-        )
     return steps
 
 
@@ -202,7 +184,7 @@ def plan_actions(
     for index, provider in enumerate(chain):
         attempts.append(provider)
         if provider == PROVIDER_OFFLINE:
-            steps = _offline_plan(report)
+            steps = _gap_sequence(report)
             return ReadinessActionPlan(
                 space_id=report.space_id,
                 score=report.score,
@@ -227,7 +209,7 @@ def plan_actions(
         ) as exc:
             last_error = f"{provider}:{type(exc).__name__}"
             continue
-        model = "sonnet" if provider in {PROVIDER_NAS, PROVIDER_CLAUDE} else "cursor"
+        model = "sonnet" if provider == PROVIDER_NAS else "cursor"
         return ReadinessActionPlan(
             space_id=report.space_id,
             score=report.score,
@@ -239,7 +221,7 @@ def plan_actions(
             attempts=attempts,
             provenance=provenance,
         )
-    steps = _offline_plan(report)
+    steps = _gap_sequence(report)
     return ReadinessActionPlan(
         space_id=report.space_id,
         score=report.score,

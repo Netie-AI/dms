@@ -11,7 +11,7 @@ gaps into a sequenced plan.
 
 ## Flag
 
-`DMS_ONTO_READINESS=1` or `true` enables the routes. Any other value is off.
+`DMS_ONTO_READINESS=1` (exact digit) enables the routes. Any other value is off.
 
 ## Routes
 
@@ -20,7 +20,8 @@ Mounted at `/api/onto-readiness`:
 - `POST /assess` -- 7-pillar read-only scorecard (0-100 plus maturity band)
 - `POST /rank` -- OntoRank plus conflict diagnostics
 - `POST /verify-sql` -- sqlglot AST checks against join graph and metric contracts
-- `POST /plan` -- remediation plan (LLM or offline)
+- `POST /plan` -- model-written remediation plan; without a model hop, the
+  scorecard gap codes in score order (no action prose)
 - `POST /export` and `POST /import` -- JSON-LD, Turtle, ODCS JSON/YAML
 
 Assess, rank, verify, export, and plan are reads (`compliance_gate` with
@@ -59,15 +60,16 @@ sqlglot parse (DuckDB, then Postgres, then Spark, then generic). Diagnostics:
 
 ## Planner routing
 
-Never requires `OPENVAULT_URL`. Provenance is always on the plan (`provider`,
+Never requires `OPENVAULT_URL`. Does not read or pass provider keys
+(`ANTHROPIC_API_KEY` included). Provenance is always on the plan (`provider`,
 `route`, `fallback_used`, `attempts`).
 
 1. NAS Claude Code Sonnet shim: `DMS_LLM_DIRECT=1` / `CLAUDE_SHIM_URL` / `CLAUDE_SHIM_CMD`
-2. Claude API: `ANTHROPIC_API_KEY`
-3. Cursor shim: `CURSOR_SHIM_URL` / `CURSOR_SHIM_CMD`
-4. Offline deterministic steps from pillar gaps (CI default)
+2. Cursor shim: `CURSOR_SHIM_URL` / `CURSOR_SHIM_CMD`
+3. No model hop: return the report's gap codes in score order (`action` empty)
 
 A failed primary is recorded and the next hop is tried. The swap is never silent.
+The model writes action text. The no-model path does not.
 
 ## Boundary
 

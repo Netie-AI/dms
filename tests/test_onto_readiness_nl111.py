@@ -29,7 +29,6 @@ from dms_core.onto_readiness.models import (
 )
 from dms_core.onto_readiness.ontorank import rank_entries
 from dms_core.onto_readiness.planner import (
-    PROVIDER_CLAUDE,
     PROVIDER_CURSOR,
     PROVIDER_NAS,
     PROVIDER_OFFLINE,
@@ -277,14 +276,10 @@ def space_files() -> SpaceSnapshot:
 def test_flag_default_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv(FLAG, raising=False)
     assert is_onto_readiness_enabled() is False
-    for value in ("", "0", "false", "FALSE", "no", "01", "1 ", "yes"):
+    for value in ("", "0", "false", "FALSE", "true", "TRUE", "no", "01", "1 ", "yes"):
         monkeypatch.setenv(FLAG, value)
         assert is_onto_readiness_enabled() is False
     monkeypatch.setenv(FLAG, "1")
-    assert is_onto_readiness_enabled() is True
-    monkeypatch.setenv(FLAG, "true")
-    assert is_onto_readiness_enabled() is True
-    monkeypatch.setenv(FLAG, "TRUE")
     assert is_onto_readiness_enabled() is True
 
 
@@ -521,7 +516,11 @@ def test_planner_offline_and_provider_routing(monkeypatch: pytest.MonkeyPatch) -
     assert plan.fallback_used is False
     assert plan.steps
     assert plan.provenance.get("openvault_required") is False
-    assert all("northwind" not in step.action.lower() for step in plan.steps)
+    report_gaps = {gap for pillar in report.pillars for gap in pillar.gaps}
+    for step in plan.steps:
+        assert step.action == ""
+        for code in step.why.split(","):
+            assert code in report_gaps
 
     monkeypatch.setenv("DMS_LLM_DIRECT", "1")
     monkeypatch.setenv("CLAUDE_SHIM_URL", "http://127.0.0.1:9/shim")
@@ -563,8 +562,10 @@ def test_planner_offline_and_provider_routing(monkeypatch: pytest.MonkeyPatch) -
     _clear_llm_env(monkeypatch)
     monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-secret-test-key")
     primary, route, _fb = select_provider()
-    assert primary == PROVIDER_CLAUDE
-    assert route == "ANTHROPIC_API_KEY"
+    assert primary == PROVIDER_OFFLINE
+    planner_src = (PKG / "planner.py").read_text(encoding="utf-8")
+    assert "ANTHROPIC_API_KEY" not in planner_src
+    assert "api_key" not in planner_src
 
     _clear_llm_env(monkeypatch)
     monkeypatch.setenv("CURSOR_SHIM_URL", "http://127.0.0.1:9/cursor")
@@ -642,7 +643,7 @@ def test_planner_falls_back_when_primary_fails(monkeypatch: pytest.MonkeyPatch) 
     _clear_llm_env(monkeypatch)
     monkeypatch.setenv("DMS_LLM_DIRECT", "1")
     monkeypatch.setenv("CLAUDE_SHIM_URL", "http://shim.example/v1")
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "not-a-secret-test-key")
+    monkeypatch.setenv("CURSOR_SHIM_URL", "http://127.0.0.1:9/cursor")
     report = assess_space(space_files())
 
     def complete(prompt: str, provider: str) -> str:
@@ -665,10 +666,10 @@ def test_planner_falls_back_when_primary_fails(monkeypatch: pytest.MonkeyPatch) 
         )
 
     plan = plan_actions(report, complete=complete)
-    assert plan.provider == PROVIDER_CLAUDE
+    assert plan.provider == PROVIDER_CURSOR
     assert plan.fallback_used is True
     assert PROVIDER_NAS in plan.attempts
-    assert PROVIDER_CLAUDE in plan.attempts
+    assert PROVIDER_CURSOR in plan.attempts
 
 
 def test_flag_off_routes_404(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -767,6 +768,6 @@ def test_flag_on_assess_and_rank_routes(monkeypatch: pytest.MonkeyPatch) -> None
     assert imported.json()["space_id"] == "space_star"
     planned = client.post("/api/onto-readiness/plan", json={"report": payload})
     assert planned.status_code == 200, planned.text
-    providers = {PROVIDER_OFFLINE, PROVIDER_NAS, PROVIDER_CLAUDE, PROVIDER_CURSOR}
+    providers = {PROVIDER_OFFLINE, PROVIDER_NAS, PROVIDER_CURSOR}
     assert planned.json()["provider"] in providers
     assert planned.json()["provenance"]["openvault_required"] is False
