@@ -1,6 +1,8 @@
 # STATUS.md - DMS
 **Last updated:** 2026-12-18, generic action connectors behind `DMS_ACTION_CONNECTORS=1` (default off)
 **Tip:** Studio panel probes `/v1/studio/action-connectors/status` and stays hidden while the flag is off. On: JSON manifests from `DMS_ACTION_CONNECTORS_DIR`, pure-AI payload draft via `ov_chat`, standalone policy/spend gate, four-eyes manager confirm, durable JSONL/SQLite audit (`AUD-` + SHA-256). Live HTTP only with `DMS_ACTION_CONNECTORS_LIVE_DISPATCH=1`, OpenVault secret_ref, and HTTPS/loopback. Not PASS.
+**Last updated:** 2026-12-18, deck-engine variety gate + in-repo local engine (NL108)
+**Tip:** `DMS_CREATE_DECK_ENGINE` stays default off. `spec_issues` now refuses repetitive layouts on decks of >= 4 slides. In-repo engine: `python scripts/run_deck_engine.py` (four-route contract, no model, no keys). Not PASS.
 **Last updated:** 2026-12-13, bulk row-log spans + streaming upload ingest on main after #1011/#1012 merge queue
 **Tip:** Row log writes contiguous spans in `bronze._land_row_ranges` via DuckDB `read_csv` and keeps `bronze._land_row_log` as a view; uploads stream 1 MiB chunks to disk, `.xlsx` streams via read-only openpyxl, >=1 MiB CSVs stage off-lake with sliced publish so readers stay non-blocking, and `IngestWaitTimeout` maps to 409 (bench: 100 MiB / 25 files in 20.84s at 176.5 MiB RSS; 1 GiB CSV in 60.01s at 1053.1 MiB RSS vs 0.062 MiB/s legacy). Not PASS.
 **Last updated:** 2026-12-12, query-in-place + people-map (#1011)

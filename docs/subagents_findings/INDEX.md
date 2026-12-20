@@ -1,3 +1,4 @@
+PREFLIGHT for deck-engine-variety-nl108: PARTIAL. CREATE-DECK-ENGINE-01 is on file. No prior variety gate.
 PREFLIGHT for GENERALITY-HARNESS-01: PARTIAL. r1-eval-01 and bench-matrix-01 are on file. No prior generality scoreboard.
 PREFLIGHT for this goal: MISS. No prior finding for ident_safe, CJK headers, or source_name.
 PREFLIGHT for ADJUST-SQL-VQ-01: HIT. DEF-VALIDATE-01 was on file. GRADE-AO-01 is on main `6bbc372e`.
@@ -8,6 +9,7 @@ This index still names them. November rows stay in this directory.
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
 | 2026-12-18 | action-connectors-nl110 | DMS_ACTION_CONNECTORS, policy gate, spend cap, audit receipt, ov_chat | Default-off generic JSON connectors; nested spend fail-closed; four-eyes manager; durable JSONL; live POST needs OpenVault + HTTPS/loopback. Not PASS. | `2026-12-18_action-connectors-nl110.md` |
+| 2026-12-18 | deck-engine-variety-nl108 | deck_engine, layout_variety, spec_issues, DECK_ENGINE_URL, python-pptx | Variety gate on decks of >= 4 slides. In-repo four-route engine copies figures and varies layouts by data shape. Flag off. Not PASS. | `2026-12-18_deck-engine-variety-nl108.md` |
 | 2026-12-18 | semantic-draft-01 | DMS_SEMANTIC_DRAFT, auto_onto, onto_propose, connect, proposed, PII, structural fallback | Flag default off, exact digit 1. On, connect or landing drafts column descriptions, synonyms, unverified links, starter measures and notes as proposed only. No model still drafts from schema. PII samples stay out. AUTO_ONTO default unchanged. Not PASS. | `2026-12-18_semantic-draft-01.md` |
 | 2026-12-18 | create-inplace-direct-nl108 | DMS_CREATE_INPLACE, DMS_LLM_DIRECT, OPENVAULT_URL, create_generator, execute_space_sql, ov_api_key_required | Default-off Create path catalogs and queries a connected in-place SQL Space; direct hops skip OpenVault URL and ov_ key on a demo tenant only. Flag off is warehouse. Not PASS. | `2026-12-18_create-inplace-direct-nl108.md` |
 | 2026-12-12 | dms-calib-01 | DMS-CALIB-01, DMS_EVAL_MODE, DMS_ANSWER_BAR, confidence, verified, checked, unsure, score_calib, BIRD 98 | Eval mode blocks learned/VQ/audit IO even when those flags are on. Every envelope has a confidence label; its score is measured from DMS_CALIBRATION_FILE (counts only), null when uncalibrated. Self-check fixture: t=0.85, 38/40, coverage 40/98. Live BIRD/Spider unmeasured. Not PASS. | `2026-12-12_dms-calib-01.md` |
