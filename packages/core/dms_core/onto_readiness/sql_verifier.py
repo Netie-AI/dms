@@ -26,14 +26,14 @@ def _norm(name: str) -> str:
 
 
 def _parse(sql: str):  # noqa: ANN201
-    import sqlglot
+    from sqlglot import parse_one
     from sqlglot.errors import SqlglotError
 
     last: Exception | None = None
     for dialect in _DIALECTS:
         try:
             kwargs = {"read": dialect} if dialect else {}
-            tree = sqlglot.parse_one(sql, **kwargs)
+            tree = parse_one(sql, **kwargs)
             if tree is not None:
                 return tree
         except (SqlglotError, ValueError) as exc:

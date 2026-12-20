@@ -1,18 +1,15 @@
 """Pure-AI readiness action planner with explicit provider provenance.
 
-Primary: NAS Claude Code Sonnet shim (``DMS_LLM_DIRECT=1`` / ``CLAUDE_SHIM_URL``
-/ CLI ``claude -p``). Fallback: Claude API (``ANTHROPIC_API_KEY``), then Cursor
-shim (``CURSOR_SHIM_URL`` / ``cursor-agent -p``). Offline deterministic plan
-when nothing is configured. Never requires ``OPENVAULT_URL``.
+Primary: NAS Claude Code Sonnet shim (``DMS_LLM_DIRECT=1`` / ``CLAUDE_SHIM_URL``).
+Fallback: Claude API (``ANTHROPIC_API_KEY``), then Cursor shim
+(``CURSOR_SHIM_URL``). Offline deterministic plan when nothing is configured.
+Sends go through ``post_chat``. Never requires ``OPENVAULT_URL``.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import subprocess
-import urllib.error
-import urllib.request
 from collections.abc import Callable
 from typing import Any
 
@@ -21,6 +18,7 @@ from dms_core.onto_readiness.models import (
     ReadinessActionPlan,
     ReadinessReport,
 )
+from dms_core.ov_chat import Egress, OvCallError, Sends, post_chat
 
 SYSTEM_PROMPT = (
     "You sequence ontology-readiness remediation. You receive a JSON readiness "
@@ -36,6 +34,8 @@ PROVIDER_NAS = "nas_claude_code_shim"
 PROVIDER_CLAUDE = "claude_api"
 PROVIDER_CURSOR = "cursor_shim"
 PROVIDER_OFFLINE = "offline_deterministic"
+
+PLAN_EGRESS = Egress(role="reason", sends=frozenset({Sends.SCHEMA}))
 
 CompleteFn = Callable[[str, str], str]
 
@@ -76,24 +76,6 @@ def select_provider() -> tuple[str, str, list[str]]:
     return PROVIDER_OFFLINE, "offline", []
 
 
-def _http_post_json(
-    url: str, body: dict[str, Any], headers: dict[str, str] | None = None
-) -> dict[str, Any]:
-    payload = json.dumps(body).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={"Content-Type": "application/json", **(headers or {})},
-        method="POST",
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:  # noqa: S310
-        raw = resp.read().decode("utf-8")
-    data = json.loads(raw)
-    if not isinstance(data, dict):
-        raise ValueError("provider response is not an object")
-    return data
-
-
 def _extract_text(data: dict[str, Any]) -> str:
     if isinstance(data.get("text"), str):
         return data["text"]
@@ -115,53 +97,28 @@ def _extract_text(data: dict[str, Any]) -> str:
     raise ValueError("provider response has no text")
 
 
-def _cli(cmd: str, prompt: str) -> str:
-    result = subprocess.run(  # noqa: S603
-        cmd.split(),
-        input=prompt,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(result.stderr.strip() or f"cli_exit_{result.returncode}")
-    return result.stdout
-
-
 def default_complete(prompt: str, provider: str) -> str:
-    if provider == PROVIDER_NAS:
-        url = os.environ.get("CLAUDE_SHIM_URL", "").strip()
-        if url:
-            return _extract_text(_http_post_json(url, {"prompt": prompt, "model": "sonnet"}))
-        cmd = os.environ.get("CLAUDE_SHIM_CMD", "").strip() or "claude -p"
-        return _cli(cmd, prompt)
-    if provider == PROVIDER_CLAUDE:
-        key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-        url = (
-            os.environ.get("ANTHROPIC_API_URL", "").strip()
-            or "https://api.anthropic.com/v1/messages"
-        )
-        data = _http_post_json(
-            url,
-            {
-                "model": os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-20250514"),
-                "max_tokens": 1024,
-                "messages": [{"role": "user", "content": prompt}],
-            },
-            headers={
-                "x-api-key": key,
-                "anthropic-version": "2023-06-01",
-            },
-        )
-        return _extract_text(data)
-    if provider == PROVIDER_CURSOR:
-        url = os.environ.get("CURSOR_SHIM_URL", "").strip()
-        if url:
-            return _extract_text(_http_post_json(url, {"prompt": prompt}))
-        cmd = os.environ.get("CURSOR_SHIM_CMD", "").strip() or "cursor-agent -p"
-        return _cli(cmd, prompt)
-    raise RuntimeError("offline")
+    """One model call through ``post_chat``. Shim URL from env; no OV required."""
+    body: dict[str, Any] = {
+        "role": "reason",
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    kwargs: dict[str, Any] = {}
+    if provider == PROVIDER_NAS and _env_set("CLAUDE_SHIM_URL"):
+        kwargs["url"] = os.environ.get("CLAUDE_SHIM_URL", "").strip()
+        kwargs["auth"] = False
+    elif provider == PROVIDER_CURSOR and _env_set("CURSOR_SHIM_URL"):
+        kwargs["url"] = os.environ.get("CURSOR_SHIM_URL", "").strip()
+        kwargs["auth"] = False
+    elif provider == PROVIDER_CLAUDE:
+        if _env_set("ANTHROPIC_API_URL"):
+            kwargs["url"] = os.environ.get("ANTHROPIC_API_URL", "").strip()
+        if _env_set("ANTHROPIC_API_KEY"):
+            kwargs["api_key"] = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+    data = post_chat(body, egress=PLAN_EGRESS, **kwargs)
+    if not isinstance(data, dict):
+        raise ValueError("unreadable")
+    return _extract_text(data)
 
 
 def _parse_steps(text: str) -> list[ActionStep]:
@@ -265,7 +222,7 @@ def plan_actions(
             RuntimeError,
             TimeoutError,
             json.JSONDecodeError,
-            urllib.error.URLError,
+            OvCallError,
             OSError,
         ) as exc:
             last_error = f"{provider}:{type(exc).__name__}"

@@ -579,12 +579,11 @@ def test_planner_http_and_cli_transports(monkeypatch: pytest.MonkeyPatch) -> Non
     report = assess_space(space_files())
     seen: dict[str, Any] = {}
 
-    def fake_http(
-        url: str, body: dict[str, Any], headers: dict[str, str] | None = None
-    ) -> dict[str, Any]:
-        seen["url"] = url
+    def fake_post_chat(body: dict[str, Any], *, egress: object, **kwargs: object) -> dict[str, Any]:
         seen["body"] = body
-        seen["headers"] = headers
+        seen["egress"] = egress
+        seen["url"] = kwargs.get("url")
+        seen["auth"] = kwargs.get("auth")
         return {
             "text": json.dumps(
                 {
@@ -602,34 +601,38 @@ def test_planner_http_and_cli_transports(monkeypatch: pytest.MonkeyPatch) -> Non
             )
         }
 
-    monkeypatch.setattr("dms_core.onto_readiness.planner._http_post_json", fake_http)
+    monkeypatch.setattr("dms_core.onto_readiness.planner.post_chat", fake_post_chat)
     plan = plan_actions(report)
     assert plan.provider == PROVIDER_NAS
     assert seen["url"] == "http://shim.example/v1"
-    assert "prompt" in seen["body"]
+    assert seen["auth"] is False
+    assert seen["body"]["role"] == "reason"
+    assert "<report>" in str(seen["body"])
 
     _clear_llm_env(monkeypatch)
     monkeypatch.setenv("CURSOR_SHIM_CMD", "cursor-agent -p")
+    seen.clear()
 
-    class _Proc:
-        returncode = 0
-        stdout = json.dumps(
-            {
-                "steps": [
-                    {
-                        "id": "s1",
-                        "priority": 1,
-                        "pillar": "schema_coverage",
-                        "action": "Add types",
-                        "why": "columns_untyped",
-                        "depends_on": [],
-                    }
-                ]
-            }
-        )
-        stderr = ""
+    def fake_cli_chat(body: dict[str, Any], *, egress: object, **kwargs: object) -> dict[str, Any]:
+        del body, egress, kwargs
+        return {
+            "text": json.dumps(
+                {
+                    "steps": [
+                        {
+                            "id": "s1",
+                            "priority": 1,
+                            "pillar": "schema_coverage",
+                            "action": "Add types",
+                            "why": "columns_untyped",
+                            "depends_on": [],
+                        }
+                    ]
+                }
+            )
+        }
 
-    monkeypatch.setattr("dms_core.onto_readiness.planner.subprocess.run", lambda *a, **k: _Proc())
+    monkeypatch.setattr("dms_core.onto_readiness.planner.post_chat", fake_cli_chat)
     cli_plan = plan_actions(report)
     assert cli_plan.provider == PROVIDER_CURSOR
     assert cli_plan.steps[0].why == "columns_untyped"

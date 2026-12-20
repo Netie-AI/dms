@@ -68,59 +68,50 @@ def _require_flag() -> None:
         raise HTTPException(status_code=404, detail="onto_readiness_disabled")
 
 
-def _gate(
-    *,
-    action: str,
-    cortex: CortexDep,
-    settings: SettingsDep,
-    mutation: bool,
-    metadata: dict[str, Any],
-) -> None:
-    decision = compliance_gate(
-        action=action,
-        actor=settings.dms_actor_user_id,
-        metadata={"task_id": action, "flag": FLAG, **metadata},
-        client=cortex,
-    )
-    enforce(decision, mutation=mutation)
-
-
 @router.post("/assess")
 def assess(body: AssessIn, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
     _require_flag()
-    _gate(
+    decision = compliance_gate(
         action="onto_readiness.assess",
-        cortex=cortex,
-        settings=settings,
-        mutation=False,
-        metadata={"space_id": body.snapshot.space_id},
+        actor=settings.dms_actor_user_id,
+        metadata={
+            "task_id": "onto_readiness.assess",
+            "flag": FLAG,
+            "space_id": body.snapshot.space_id,
+        },
+        client=cortex,
     )
+    enforce(decision, mutation=False)
     return assess_space(body.snapshot).model_dump(mode="json")
 
 
 @router.post("/rank")
 def rank(body: RankIn, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
     _require_flag()
-    _gate(
+    decision = compliance_gate(
         action="onto_readiness.rank",
-        cortex=cortex,
-        settings=settings,
-        mutation=False,
-        metadata={"entries": len(body.entries)},
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "onto_readiness.rank", "flag": FLAG, "entries": len(body.entries)},
+        client=cortex,
     )
+    enforce(decision, mutation=False)
     return rank_entries(body.entries).model_dump(mode="json")
 
 
 @router.post("/verify-sql")
 def verify(body: VerifySqlIn, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
     _require_flag()
-    _gate(
+    decision = compliance_gate(
         action="onto_readiness.verify_sql",
-        cortex=cortex,
-        settings=settings,
-        mutation=False,
-        metadata={"space_id": body.snapshot.space_id},
+        actor=settings.dms_actor_user_id,
+        metadata={
+            "task_id": "onto_readiness.verify_sql",
+            "flag": FLAG,
+            "space_id": body.snapshot.space_id,
+        },
+        client=cortex,
     )
+    enforce(decision, mutation=False)
     result = verify_sql(body.sql, body.snapshot, metric_names=body.metric_names)
     return result.model_dump(mode="json")
 
@@ -128,26 +119,35 @@ def verify(body: VerifySqlIn, cortex: CortexDep, settings: SettingsDep) -> dict[
 @router.post("/plan")
 def plan(body: PlanIn, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
     _require_flag()
-    _gate(
+    decision = compliance_gate(
         action="onto_readiness.plan",
-        cortex=cortex,
-        settings=settings,
-        mutation=False,
-        metadata={"space_id": body.report.space_id},
+        actor=settings.dms_actor_user_id,
+        metadata={
+            "task_id": "onto_readiness.plan",
+            "flag": FLAG,
+            "space_id": body.report.space_id,
+        },
+        client=cortex,
     )
+    enforce(decision, mutation=False)
     return plan_actions(body.report).model_dump(mode="json")
 
 
 @router.post("/export")
 def export_onto(body: ExportIn, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
     _require_flag()
-    _gate(
+    decision = compliance_gate(
         action="onto_readiness.export",
-        cortex=cortex,
-        settings=settings,
-        mutation=False,
-        metadata={"space_id": body.snapshot.space_id, "format": body.format},
+        actor=settings.dms_actor_user_id,
+        metadata={
+            "task_id": "onto_readiness.export",
+            "flag": FLAG,
+            "space_id": body.snapshot.space_id,
+            "format": body.format,
+        },
+        client=cortex,
     )
+    enforce(decision, mutation=False)
     text = export_snapshot(body.snapshot, InterchangeFormat(body.format))
     return {"format": body.format, "payload": text}
 
@@ -155,12 +155,12 @@ def export_onto(body: ExportIn, cortex: CortexDep, settings: SettingsDep) -> dic
 @router.post("/import")
 def import_onto(body: ImportIn, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
     _require_flag()
-    _gate(
+    decision = compliance_gate(
         action="onto_readiness.import",
-        cortex=cortex,
-        settings=settings,
-        mutation=True,
-        metadata={"format": body.format},
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "onto_readiness.import", "flag": FLAG, "format": body.format},
+        client=cortex,
     )
+    enforce(decision, mutation=True)
     snapshot = import_snapshot(body.payload, InterchangeFormat(body.format))
     return snapshot.model_dump(mode="json")
