@@ -701,8 +701,16 @@ class _Lease:
     way out, including when the body raises, so serving is not left blocked.
     """
 
-    def __init__(self, lake: _Lake, cur: duckdb.DuckDBPyConnection, *, mode: str) -> None:
+    def __init__(
+        self,
+        lake: _Lake,
+        cur: duckdb.DuckDBPyConnection,
+        *,
+        mode: str,
+        key: str | None = None,
+    ) -> None:
         self._lake = lake
+        self._key = key
         self._cur = cur
         self._mode = mode
         self._closed = False
@@ -755,6 +763,8 @@ class _Lease:
             _give_back(self._lake, self._cur, reuse=not self._broken)
         finally:
             if self._mode == "write":
+                if self._key is not None:
+                    _bump_write_generation(self._key)
                 self._lake.rw.release_write()
             elif self._mode == "read":
                 self._lake.rw.release_read(True)
@@ -776,6 +786,25 @@ class _Lease:
 
 _GUARD = threading.Lock()
 _LAKES: dict[str, _Lake] = {}
+#: ONTO-VERIFY-MEMO-01: bumped when an ``open_lake(write=True)`` lease is taken and
+#: when it is given back. Part of the key a kept ontology verdict is replayed under.
+#: A write through a bare ``duckdb.connect`` is caught by the file and WAL state.
+_WRITE_GEN: dict[str, int] = {}
+
+
+def _bump_write_generation(key: str) -> None:
+    with _GUARD:
+        _WRITE_GEN[key] = _WRITE_GEN.get(key, 0) + 1
+
+
+def lake_write_generation(path: Path | str) -> int:
+    """How many write leases on ``path`` this process has taken and given back."""
+    try:
+        key = _key(path)
+    except ValueError:
+        return 0
+    with _GUARD:
+        return _WRITE_GEN.get(key, 0)
 
 
 def _key(path: Path | str) -> str:
@@ -1042,7 +1071,8 @@ def open_lake(path: Path | str, *, write: bool = False) -> _Lease:
             with lake.mu:
                 lake.mu.notify_all()
             raise
-        return _Lease(lake, cur, mode="write")
+        _bump_write_generation(key)
+        return _Lease(lake, cur, mode="write", key=key)
     cur = _acquire_serving(lake, key)
     note_serving_lease_granted()
     return _Lease(lake, cur, mode="read")
