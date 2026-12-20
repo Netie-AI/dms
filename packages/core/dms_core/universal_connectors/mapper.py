@@ -96,7 +96,8 @@ def _as_catalog(item: UniversalSourceCatalog | Mapping[str, Any]) -> UniversalSo
         TransportCall,
     )
 
-    src = item.get("source") if isinstance(item.get("source"), Mapping) else {}
+    source_raw = item.get("source")
+    src: Mapping[str, Any] = source_raw if isinstance(source_raw, Mapping) else {}
     source = SourceInfo(
         kind=str(src.get("kind") or ""),
         name=str(src.get("name") or src.get("kind") or ""),
@@ -108,7 +109,8 @@ def _as_catalog(item: UniversalSourceCatalog | Mapping[str, Any]) -> UniversalSo
     for raw in item.get("entities") or []:
         if not isinstance(raw, Mapping):
             continue
-        key_raw = raw.get("key") if isinstance(raw.get("key"), Mapping) else {}
+        key_blob = raw.get("key")
+        key_raw: Mapping[str, Any] = key_blob if isinstance(key_blob, Mapping) else {}
         fields = [
             FieldSpec(
                 name=str(f.get("name") or ""),
@@ -161,7 +163,8 @@ def _as_catalog(item: UniversalSourceCatalog | Mapping[str, Any]) -> UniversalSo
         for r in (item.get("relationships") or [])
         if isinstance(r, Mapping)
     ]
-    ext = item.get("extraction") if isinstance(item.get("extraction"), Mapping) else {}
+    ext_blob = item.get("extraction")
+    ext: Mapping[str, Any] = ext_blob if isinstance(ext_blob, Mapping) else {}
     calls = [
         TransportCall(
             operation=str(c.get("operation") or ""),

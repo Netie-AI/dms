@@ -8,7 +8,7 @@ import os
 import re
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
@@ -339,7 +339,9 @@ def json_type(value: Any) -> str:
     return "string"
 
 
-def field_stats_from(rows: list[Mapping[str, Any]], field_names: list[str]) -> dict[str, Any]:
+def field_stats_from(
+    rows: Sequence[Mapping[str, Any]], field_names: Sequence[str]
+) -> dict[str, Any]:
     from dms_core.universal_connectors.models import FieldStat
 
     n = len(rows)

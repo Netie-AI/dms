@@ -182,7 +182,7 @@ class MssqlConnector:
         prov = ExtractionProvenance()
         raw: list[Any] = []
 
-        def fetch(op: str) -> list[dict[str, Any]]:
+        def fetch(op: str) -> list[Mapping[str, Any]]:
             result = bus.call(op)
             note_call(prov, op, result)
             if not result.ok:
@@ -264,13 +264,13 @@ class MssqlConnector:
             ent = _qname(schema, name)
             if not ent:
                 continue
-            keys = pk_map.get(ent, [])
+            pk_cols = pk_map.get(ent, [])
             entities.append(
                 Entity(
                     name=ent,
                     native_kind="table",
                     fields=col_map.get(ent, []),
-                    key=EntityKey(primary=keys),
+                    key=EntityKey(primary=pk_cols),
                     estimated_count=count_map.get(ent),
                     indexes=idx_map.get(ent, []),
                 )
