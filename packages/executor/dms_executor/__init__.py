@@ -358,6 +358,9 @@ from dms_executor.stated_values import (
     normalise_filter_values,
     reset_ask_values,
 )
+from dms_executor.stock_forecast import (
+    run_forecast as forecast_run,  # noqa: F401 - re-exported
+)
 from dms_executor.tag_check import TagCheck
 from dms_executor.tag_check import refusal_text as tag_refusal_text
 from dms_executor.total_guard import repeated_input_reason
@@ -3890,6 +3893,7 @@ __all__ = [
     "MlRunBusy",
     "ml_read_run",
     "ml_start_run",
+    "forecast_run",
     "QueryJobRefusedError",
     "QueryJobsBusyError",
     "query_job_cancel",

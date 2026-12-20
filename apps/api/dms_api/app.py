@@ -38,6 +38,7 @@ from dms_api.routes import (
     connect,
     features,
     feedback,
+    forecast,
     freeroute,
     health,
     insight_proof,
@@ -357,6 +358,8 @@ def create_app() -> FastAPI:
         app.include_router(ml_studio.router)
     if action_connectors.enabled():
         app.include_router(action_connectors.router)
+    if forecast.enabled():
+        app.include_router(forecast.router)
     if query_jobs.enabled():
         app.include_router(query_jobs.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when

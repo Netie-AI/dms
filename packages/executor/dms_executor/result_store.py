@@ -348,7 +348,7 @@ def _write_parquet(
         kinds = _duck_types(columns, rows, dtypes) if columns else ("VARCHAR",)
         specs = ", ".join(f'"{name}" {kind}' for name, kind in zip(names, kinds, strict=True))
         con.execute(f"CREATE TABLE r ({specs})")
-        if columns and rows:
+        if columns and rows and not _bulk_insert(con, columns, rows, kinds):
             marks = ",".join("?" for _ in columns)
             payload = [[_cell(row.get(col)) for col in columns] for row in rows]
             con.executemany(f"INSERT INTO r VALUES ({marks})", payload)
@@ -359,6 +359,52 @@ def _write_parquet(
         )
     finally:
         con.close()
+
+
+def _bulk_insert(
+    con: Any,
+    columns: Sequence[str],
+    rows: Sequence[Mapping[str, Any]],
+    kinds: Sequence[str],
+) -> bool:
+    """Insert every row as one Arrow table. False when a column does not fit its type.
+
+    ``executemany`` costs one statement per row (minutes for ten thousand
+    rows). This is the same cells and the same table types in one insert.
+    On False nothing was inserted and the caller uses ``executemany``, so a
+    mixed column keeps the cast it had before.
+    """
+    try:
+        import pyarrow as pa
+    except ImportError:
+        return False
+    arrow = {"BOOLEAN": pa.bool_(), "BIGINT": pa.int64(), "DOUBLE": pa.float64()}
+    arrays = []
+    try:
+        for col, kind in zip(columns, kinds, strict=True):
+            cells = [_cell(row.get(col)) for row in rows]
+            want = arrow.get(kind, pa.string())
+            if kind == "DOUBLE":
+                if any(isinstance(cell, (bool, str)) for cell in cells):
+                    return False
+            elif kind == "BIGINT":
+                if any(isinstance(cell, (bool, float, str)) for cell in cells):
+                    return False
+            elif kind == "BOOLEAN":
+                if any(cell is not None and not isinstance(cell, bool) for cell in cells):
+                    return False
+            elif any(cell is not None and not isinstance(cell, str) for cell in cells):
+                return False
+            arrays.append(pa.array(cells, type=want))
+        table = pa.Table.from_arrays(arrays, names=[f"c{i}" for i in range(len(arrays))])
+    except (pa.ArrowException, OverflowError, TypeError, ValueError):
+        return False
+    con.register("_dms_rows_src", table)
+    try:
+        con.execute("INSERT INTO r SELECT * FROM _dms_rows_src")
+    finally:
+        con.unregister("_dms_rows_src")
+    return True
 
 
 def _duck_types(
