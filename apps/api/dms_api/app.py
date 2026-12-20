@@ -373,6 +373,9 @@ def create_app() -> FastAPI:
         app.include_router(webhooks.router)
     if feedback.enabled():
         app.include_router(feedback.router)
+    from dms_api.routes.ml_insights import router as ml_insights_router
+
+    app.include_router(ml_insights_router)
     return app
 
 
