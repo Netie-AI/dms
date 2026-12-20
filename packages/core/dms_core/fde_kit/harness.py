@@ -219,81 +219,69 @@ def _extract_text(reply: Any) -> str:
     raise HarnessHopError("harness_unparseable")
 
 
-def _hop_shim(prompt: str) -> str:
-    from dms_core.ov_chat import CHAT_PATH, DEFAULT_SHIM_BASE, Egress, Sends, post_chat
+def _shim_chat_url() -> str:
+    from dms_core.ov_chat import CHAT_PATH, DEFAULT_SHIM_BASE
+
+    url = DEFAULT_SHIM_BASE.rstrip("/")
+    if url.endswith("/chat/completions"):
+        return url
+    return url + CHAT_PATH if url.endswith("/v1") else url + CHAT_PATH
+
+
+def _hop_post_chat(
+    prompt: str,
+    *,
+    model: str,
+    url: str,
+    local: bool,
+    extra_headers: dict[str, str] | None = None,
+) -> str:
+    from dms_core.ov_chat import Egress, OvCallError, Sends, post_chat
 
     body = {
-        "model": "claude",
+        "model": model,
         "messages": [{"role": "user", "content": prompt}],
         "role": "reason",
     }
-    url = DEFAULT_SHIM_BASE.rstrip("/")
-    if not url.endswith("/chat/completions"):
-        url = url + CHAT_PATH if url.endswith("/v1") else url + CHAT_PATH
-    reply = post_chat(
-        body,
-        egress=Egress(role="reason", sends=frozenset({Sends.SCHEMA}), local=True),
-        url=url,
-        auth=False,
-        default_wait_s=8.0,
-        upstream_s=8.0,
-    )
+    try:
+        reply = post_chat(
+            body,
+            egress=Egress(role="reason", sends=frozenset({Sends.SCHEMA}), local=local),
+            url=url,
+            auth=False,
+            extra_headers=extra_headers,
+            default_wait_s=8.0,
+            upstream_s=8.0,
+        )
+    except OvCallError as exc:
+        raise HarnessHopError("harness_hop_failed") from exc
     return _extract_text(reply)
+
+
+def _hop_shim(prompt: str) -> str:
+    return _hop_post_chat(prompt, model="claude", url=_shim_chat_url(), local=True)
 
 
 def _hop_claude_api(prompt: str) -> str:
     import os
 
-    import httpx
-
     key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not key:
         raise HarnessHopError("harness_hop_failed")
-    try:
-        response = httpx.post(
-            "https://api.anthropic.com/v1/messages",
-            headers={
-                "x-api-key": key,
-                "anthropic-version": "2023-06-01",
-                "content-type": "application/json",
-            },
-            json={
-                "model": "claude-sonnet-4-5",
-                "max_tokens": 1024,
-                "messages": [{"role": "user", "content": prompt}],
-            },
-            timeout=8.0,
-        )
-    except httpx.HTTPError as exc:
-        raise HarnessHopError("harness_hop_failed") from exc
-    if response.status_code >= 400:
-        raise HarnessHopError("harness_hop_failed")
-    try:
-        return _extract_text(response.json())
-    except ValueError as exc:
-        raise HarnessHopError("harness_unparseable") from exc
+    return _hop_post_chat(
+        prompt,
+        model="claude-sonnet-4-5",
+        url="https://api.anthropic.com/v1/chat/completions",
+        local=False,
+        extra_headers={
+            "x-api-key": key,
+            "anthropic-version": "2023-06-01",
+        },
+    )
 
 
 def _hop_cursor_shim(prompt: str) -> str:
-    from dms_core.ov_chat import CHAT_PATH, DEFAULT_SHIM_BASE, Egress, Sends, post_chat
-
-    body = {
-        "model": "cursor-agent",
-        "messages": [{"role": "user", "content": prompt}],
-        "role": "reason",
-    }
-    url = DEFAULT_SHIM_BASE.rstrip("/")
-    if not url.endswith("/chat/completions"):
-        url = url + CHAT_PATH if url.endswith("/v1") else url + CHAT_PATH
-    reply = post_chat(
-        body,
-        egress=Egress(role="reason", sends=frozenset({Sends.SCHEMA}), local=True),
-        url=url,
-        auth=False,
-        default_wait_s=8.0,
-        upstream_s=8.0,
-    )
-    return _extract_text(reply)
+    return _hop_post_chat(prompt, model="cursor-agent", url=_shim_chat_url(), local=True)
 
 
 def live_hops() -> list[Hop]:
