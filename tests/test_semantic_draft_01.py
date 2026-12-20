@@ -273,7 +273,12 @@ def test_structural_fallback_with_no_model_drafts_columns_and_synonyms(
     assert orders["synonyms"]
     assert orders["instructions"]
     assert any("order_date" in note or "Date column" in note for note in orders["instructions"])
-    assert any(i["kind"] == "measure" for i in out["items"])
+    assert not any("Amount column" in note for note in orders["instructions"])
+    measures = [i["payload"] for i in out["items"] if i["kind"] == "measure"]
+    assert measures
+    assert all("COUNT(" in i["expression"] for i in measures)
+    assert not any("SUM(" in i["expression"] for i in measures)
+    assert not any(i.get("unit") == "amount" for i in measures)
     assert any(i["kind"] == "link" for i in out["items"])
     assert ontology_data_store().approved_items("s-struct") == []
 
@@ -324,6 +329,73 @@ def test_drafted_items_are_proposed_and_approval_still_serves(
     onto = Ontology.from_store()
     assert onto.objects
     assert store.approved_items("s-gov")
+
+
+class _CountOnly:
+    def complete_structured(self, _messages: Any, schema: Any) -> Any:
+        return schema.model_validate(
+            {
+                "objects": [
+                    {
+                        "table": "orders",
+                        "key": ["order_id"],
+                        "label": "Order",
+                        "description": "one row per order",
+                        "synonyms": [],
+                        "columns": [],
+                        "instructions": [],
+                    }
+                ],
+                "links": [],
+                "measures": [
+                    {
+                        "name": "order_count",
+                        "table": "orders",
+                        "expression": "COUNT(*)",
+                        "description": "number of orders",
+                    }
+                ],
+            }
+        )
+
+
+def test_model_measures_are_not_padded_with_structural_sums(tmp_path: Path) -> None:
+    path = tmp_path / "sums.duckdb"
+    con = duckdb.connect(str(path))
+    con.execute(
+        "CREATE TABLE orders AS SELECT * FROM (VALUES "
+        "(1, 10, 2, 12, 8, 9), "
+        "(2, 20, 1, 21, 7, 6) "
+        ") v(order_id, amount, qty, total, betrag, montant)"
+    )
+    con.close()
+    out = draft_semantic_layer(
+        path,
+        ["orders"],
+        space_id="s-model-measures",
+        actor="system:semantic-draft",
+        client=_CountOnly(),
+        trigger="upload",
+    )
+    measures = [i["payload"] for i in out["items"] if i["kind"] == "measure"]
+    names = {m["name"] for m in measures}
+    exprs = {m["expression"] for m in measures}
+    assert names == {"order_count"}
+    assert all("COUNT(" in e for e in exprs)
+    assert not any("SUM(" in e for e in exprs)
+    blob = _blob(out["items"])
+    assert "amount_total" not in blob
+    assert "qty_total" not in blob
+    assert "total_total" not in blob
+    assert "betrag_total" not in blob
+    assert "montant_total" not in blob
+    notes = [
+        text
+        for item in out["items"]
+        if item["kind"] == "object"
+        for text in (item["payload"].get("instructions") or [])
+    ]
+    assert not any("Amount column" in text for text in notes)
 
 
 def test_jobs_route_lists_the_semantic_draft(

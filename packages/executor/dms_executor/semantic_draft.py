@@ -49,36 +49,8 @@ SCHEMA_NAME = "SemanticDraft"
 PROMPT_VERSION = "semantic-draft-01/v1"
 MAX_NOTES = 12
 _SPLIT = re.compile(r"[_\-\s]+|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
-_AMOUNT_TOKENS = frozenset(
-    {"amount", "amt", "price", "cost", "revenue", "total", "qty", "quantity", "fee", "spend"}
-)
 _DATE_NAME_TOKENS = frozenset({"date", "time", "timestamp", "datetime"})
 _DATE_TYPES = frozenset({"date", "time", "timestamp", "datetime", "timestamptz", "timetz"})
-_NUM_TYPES = frozenset(
-    {
-        "int",
-        "integer",
-        "bigint",
-        "smallint",
-        "tinyint",
-        "int2",
-        "int4",
-        "int8",
-        "decimal",
-        "numeric",
-        "float",
-        "double",
-        "real",
-        "number",
-        "money",
-        "hugeint",
-        "ubigint",
-        "uinteger",
-        "uhugeint",
-        "utinyint",
-        "usmallint",
-    }
-)
 SYSTEM_PROMPT = (
     "You draft a business-context layer for a steward to review. You get each "
     "table's name, columns with types, row count, and null and distinct counts. "
@@ -360,7 +332,7 @@ def _structural(
             )
         )
     links = _structural_links(con, list(schema))
-    measures = _structural_measures(schema, objects)
+    measures = _structural_measures(objects)
     return SemanticDraft(objects=objects, links=links, measures=measures)
 
 
@@ -388,12 +360,9 @@ def _merge(structural: SemanticDraft, model: SemanticDraft | None) -> SemanticDr
             key = (lk.from_table, lk.from_column, lk.to_table, lk.to_column)
             if key not in have:
                 links.append(lk)
-    measures = list(model.measures) or list(structural.measures)
-    if model.measures:
-        have_m = {m.name for m in model.measures}
-        for measure in structural.measures:
-            if measure.name not in have_m:
-                measures.append(measure)
+    # A model draft owns its measures. Structural COUNT(*) is only the
+    # no-model fallback; do not append name-heuristic SUM onto it.
+    measures = list(model.measures) if model.measures else list(structural.measures)
     return SemanticDraft(objects=objects, links=links, measures=measures)
 
 
@@ -599,9 +568,8 @@ def _structural_links(con: Any, tables: list[str]) -> list[DraftLink]:
     return out
 
 
-def _structural_measures(
-    schema: Mapping[str, Mapping[str, str]], objects: Sequence[RichObject]
-) -> list[DraftMeasure]:
+def _structural_measures(objects: Sequence[RichObject]) -> list[DraftMeasure]:
+    """Row counts only. SUM and units come from the model, then ``_check_measure``."""
     out: list[DraftMeasure] = []
     for obj in objects:
         stem = _bare_stem(obj.table)
@@ -613,22 +581,6 @@ def _structural_measures(
                     table=obj.table,
                     expression="COUNT(*)",
                     description=f"number of {_words(obj.table)} rows",
-                )
-            )
-        cols = schema.get(obj.table) or {}
-        for col, ctype in cols.items():
-            if _pii(obj.table, col) or not _is_amount(col, ctype):
-                continue
-            mname = re.sub(r"[^a-z0-9_]", "", f"{col}_total".lower())
-            if not mname or not mname[0].isalpha():
-                continue
-            out.append(
-                DraftMeasure(
-                    name=mname[:64],
-                    table=obj.table,
-                    expression=f"SUM({col})",
-                    description=f"sum of {_words(col)}",
-                    unit="amount",
                 )
             )
     return out
@@ -663,15 +615,13 @@ def _pick_key(con: Any, table: str, cols: Mapping[str, str]) -> list[str]:
     return []
 
 
-def _instructions(table: str, cols: Mapping[str, str], key: Sequence[str]) -> list[str]:
+def _instructions(_table: str, cols: Mapping[str, str], key: Sequence[str]) -> list[str]:
     notes: list[str] = []
     if key:
         notes.append(f"Grain is {', '.join(key)}.")
     for col, ctype in cols.items():
         if _is_date(col, ctype):
             notes.append(f"Date column: {col} ({ctype}).")
-        if _is_amount(col, ctype) and not _pii(table, col):
-            notes.append(f"Amount column: {col} ({ctype}).")
     return notes[:MAX_NOTES]
 
 
@@ -725,14 +675,6 @@ def _is_date(column: str, ctype: str) -> bool:
         return True
     parts = set(_words(column).split())
     return bool(parts & _DATE_NAME_TOKENS) or column.lower().endswith("_at")
-
-
-def _is_amount(column: str, ctype: str) -> bool:
-    token = _type_token(ctype)
-    if token not in _NUM_TYPES and not token.startswith("uint"):
-        return False
-    parts = set(_words(column).split())
-    return bool(parts & _AMOUNT_TOKENS)
 
 
 def _pii(table: str, column: str, values: Sequence[object] = ()) -> bool:
