@@ -210,7 +210,7 @@ def test_harness_provenance_and_fallback_order() -> None:
     result = harness.complete(prompt, task="pii_candidates")
     assert result.provenance.hop == HOP_CLAUDE_API
     assert result.provenance.fallback_used is True
-    assert result.provenance.provider == "anthropic"
+    assert result.provenance.provider == "openvault"
     assert isinstance(result.data, dict)
     assert result.data["candidates"][0]["column"] == "email"
     last = FakeHarness(REPLIES, fail_hops=(HOP_SHIM, HOP_CLAUDE_API))
@@ -224,6 +224,74 @@ def test_harness_all_hops_fail_typed_error() -> None:
     with pytest.raises(HarnessExhausted) as caught:
         harness.complete(prompt_for("go_no_go", {}), task="go_no_go")
     assert caught.value.code == "harness_exhausted"
+
+
+def test_harness_source_holds_no_provider_key() -> None:
+    from dms_core.fde_kit import harness as harness_mod
+
+    text = Path(harness_mod.__file__).read_text(encoding="utf-8")
+    for needle in (
+        "ANTHROPIC_API_KEY",
+        "api.anthropic.com",
+        "x-api-key",
+        "CURSOR_API_KEY",
+        "OPENAI_API_KEY",
+    ):
+        assert needle not in text
+
+
+def test_claude_api_hop_uses_openvault(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dms_core.fde_kit.harness import live_hops
+
+    captured: dict = {}
+
+    def fake_post_chat(body: dict, **kwargs: object) -> dict:
+        captured["body"] = body
+        captured["kwargs"] = kwargs
+        return {"choices": [{"message": {"content": '{"ok":true}'}}]}
+
+    monkeypatch.setattr("dms_core.ov_chat.post_chat", fake_post_chat)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "planted-must-not-be-sent")
+    hop = next(item for item in live_hops() if item.name == HOP_CLAUDE_API)
+    assert hop.call("prompt") == '{"ok":true}'
+    kwargs = captured["kwargs"]
+    assert kwargs.get("auth", True) is True
+    assert not (kwargs.get("url") or "")
+    extra = kwargs.get("extra_headers") or {}
+    assert extra == {} or extra is None
+    body = captured["body"]
+    assert "model" not in body
+    assert body["role"] == "reason"
+    assert kwargs["egress"].local is False
+    blob = json.dumps({"body": body, "kwargs": {k: str(v) for k, v in kwargs.items()}})
+    assert "planted-must-not-be-sent" not in blob
+
+
+def test_shim_hops_are_loopback_and_unkeyed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dms_core.fde_kit.harness import live_hops
+
+    captured: list[dict] = []
+
+    def fake_post_chat(body: dict, **kwargs: object) -> dict:
+        captured.append({"body": body, "kwargs": kwargs})
+        return {"choices": [{"message": {"content": "{}"}}]}
+
+    monkeypatch.setattr("dms_core.ov_chat.post_chat", fake_post_chat)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "planted-must-not-be-sent")
+    hops = {item.name: item for item in live_hops()}
+    hops[HOP_SHIM].call("p")
+    hops[HOP_CURSOR].call("p")
+    assert len(captured) == 2
+    for row in captured:
+        kwargs = row["kwargs"]
+        url = str(kwargs.get("url") or "")
+        assert "127.0.0.1" in url
+        assert "anthropic.com" not in url
+        assert not (kwargs.get("extra_headers") or {})
+        assert kwargs["egress"].local is True
+        assert kwargs.get("auth") is False
+        blob = json.dumps({"body": row["body"], "url": url})
+        assert "planted-must-not-be-sent" not in blob
 
 
 def test_cli_all_hops_fail_exit_4(

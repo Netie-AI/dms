@@ -1,7 +1,7 @@
-"""Pure-AI hops: NAS Claude Code shim, then Claude API, then Cursor shim.
+"""Pure-AI hops: NAS Claude Code shim, then OpenVault, then Cursor shim.
 
 Every result records provider provenance. If every hop fails, a typed error
-is raised. There is no keyword fallback.
+is raised. There is no keyword fallback. Live hops never read a provider key.
 """
 
 from __future__ import annotations
@@ -149,9 +149,9 @@ class FakeHarness(Harness):
         self.fail_hops = frozenset(fail_hops)
         self._latency_ms = latency_ms
         hops = [
-            Hop(HOP_SHIM, "claude-code", "sonnet", self._call_for(HOP_SHIM)),
-            Hop(HOP_CLAUDE_API, "anthropic", "claude-sonnet", self._call_for(HOP_CLAUDE_API)),
-            Hop(HOP_CURSOR, "cursor-agent", "cursor-shim", self._call_for(HOP_CURSOR)),
+            Hop(HOP_SHIM, "claude-code", "local", self._call_for(HOP_SHIM)),
+            Hop(HOP_CLAUDE_API, "openvault", "routed", self._call_for(HOP_CLAUDE_API)),
+            Hop(HOP_CURSOR, "cursor-agent", "local", self._call_for(HOP_CURSOR)),
         ]
         super().__init__(hops, clock=lambda: 0.0)
 
@@ -231,25 +231,25 @@ def _shim_chat_url() -> str:
 def _hop_post_chat(
     prompt: str,
     *,
-    model: str,
-    url: str,
     local: bool,
-    extra_headers: dict[str, str] | None = None,
+    url: str | None = None,
+    model: str | None = None,
+    auth: bool = True,
 ) -> str:
     from dms_core.ov_chat import Egress, OvCallError, Sends, post_chat
 
-    body = {
-        "model": model,
+    body: dict[str, Any] = {
         "messages": [{"role": "user", "content": prompt}],
         "role": "reason",
     }
+    if model:
+        body["model"] = model
     try:
         reply = post_chat(
             body,
             egress=Egress(role="reason", sends=frozenset({Sends.SCHEMA}), local=local),
             url=url,
-            auth=False,
-            extra_headers=extra_headers,
+            auth=auth,
             default_wait_s=8.0,
             upstream_s=8.0,
         )
@@ -259,36 +259,27 @@ def _hop_post_chat(
 
 
 def _hop_shim(prompt: str) -> str:
-    return _hop_post_chat(prompt, model="claude", url=_shim_chat_url(), local=True)
+    # Loopback CLI shim: no credential (ov_chat loopback hops send no key).
+    # ``claude`` is the shim backend name, not a cloud model pin.
+    return _hop_post_chat(prompt, local=True, url=_shim_chat_url(), model="claude", auth=False)
 
 
 def _hop_claude_api(prompt: str) -> str:
-    import os
-
-    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not key:
-        raise HarnessHopError("harness_hop_failed")
-    return _hop_post_chat(
-        prompt,
-        model="claude-sonnet-4-5",
-        url="https://api.anthropic.com/v1/chat/completions",
-        local=False,
-        extra_headers={
-            "x-api-key": key,
-            "anthropic-version": "2023-06-01",
-        },
-    )
+    # OpenVault routes this role. DMS does not hold or send a provider key.
+    return _hop_post_chat(prompt, local=False, auth=True)
 
 
 def _hop_cursor_shim(prompt: str) -> str:
-    return _hop_post_chat(prompt, model="cursor-agent", url=_shim_chat_url(), local=True)
+    return _hop_post_chat(
+        prompt, local=True, url=_shim_chat_url(), model="cursor-agent", auth=False
+    )
 
 
 def live_hops() -> list[Hop]:
     return [
-        Hop(HOP_SHIM, "claude-code", "sonnet", _hop_shim),
-        Hop(HOP_CLAUDE_API, "anthropic", "claude-sonnet", _hop_claude_api),
-        Hop(HOP_CURSOR, "cursor-agent", "cursor-shim", _hop_cursor_shim),
+        Hop(HOP_SHIM, "claude-code", "local", _hop_shim),
+        Hop(HOP_CLAUDE_API, "openvault", "routed", _hop_claude_api),
+        Hop(HOP_CURSOR, "cursor-agent", "local", _hop_cursor_shim),
     ]
 
 

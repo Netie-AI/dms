@@ -90,9 +90,11 @@ Override per engagement with a `calendar` list in `engagement.yaml`.
 
 Meaning (PII, readiness prose, go/no-go reasons) is a model call. Hop order:
 
-1. NAS Claude Code Sonnet shim (`dms_core.ov_chat` local CLI shim)
-2. Claude API (Sonnet) direct
-3. Cursor shim
+1. NAS Claude Code shim (`dms_core.ov_chat` local CLI shim, loopback, no key)
+2. OpenVault (`post_chat` default `ov_` path; OpenVault owns the key and the model pin)
+3. Cursor shim (loopback, no key)
+
+DMS never reads `ANTHROPIC_API_KEY` or any other provider key.
 
 Every result records `provider`, `model`, `hop` (`shim` | `claude_api` |
 `cursor_shim`), `fallback_used`, `prompt_sha256`, `response_sha256`,
