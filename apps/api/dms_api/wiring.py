@@ -311,6 +311,17 @@ def preview_adjusted_sql(*, space_id: str, sql: str) -> dict[str, Any]:
     )
 
 
+def run_gated_sql(*, space_id: str, sql: str) -> dict[str, Any]:
+    """Grant-checked read-only run. No feature flag of its own.
+
+    Same gates as steward Adjust preview (``validate_compiled_sql`` then
+    ``run_readonly``). Does not require ``DMS_STUDIO_ADJUST``.
+    """
+    from dms_executor.verified_queries import run_gated_sql as gated
+
+    return gated(sql=sql, space_id=space_id, dialect=dms_executor.SERVING_DIALECT)
+
+
 def import_semantic_file(
     raw: bytes,
     *,
