@@ -6,6 +6,7 @@ import os
 
 FLAG = "DMS_CREATE_APP"
 SALESFORCE_FLAG = "DMS_CREATE_APP_SALESFORCE"
+INPLACE_FLAG = "DMS_CREATE_INPLACE"
 
 
 def _digit(name: str) -> bool:
@@ -20,3 +21,8 @@ def enabled() -> bool:
 def salesforce_enabled() -> bool:
     """``DMS_CREATE_APP_SALESFORCE=1`` exactly. Unset stays off."""
     return _digit(SALESFORCE_FLAG)
+
+
+def inplace_enabled() -> bool:
+    """``DMS_CREATE_INPLACE=1`` exactly. Unset leaves the warehouse path."""
+    return _digit(INPLACE_FLAG)
