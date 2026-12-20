@@ -510,15 +510,45 @@ def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[OntologyDraft |
 
     from ao_vendor.llm.messages import HumanMessage, SystemMessage
     from ao_vendor.llm.ov_client import AoLlmError, get_llm_client
-    from dms_core.ov_chat import output_budget
+    from dms_core.ov_chat import Egress, Sends, direct_enabled, output_budget, post_chat
 
-    llm = client or get_llm_client()
     system = (
         SYSTEM_PROMPT
         + (ALIASES_PROMPT if model_aliases_enabled() else "")
         + (HINTS_PROMPT if "link_candidates" in context else "")
         + (PART_PROMPT if "other_tables" in context else "")
     )
+    if (
+        client is None
+        and os.environ.get("DMS_ONTO_DIRECT_HOPS", "").strip() == "1"
+        and direct_enabled()
+    ):
+        model_cls = _draft_model()
+        schema_json = json.dumps(model_cls.model_json_schema(), sort_keys=True)
+        direct_msgs = [
+            {"role": "system", "content": system + "\nReturn ONLY valid JSON matching this schema: " + schema_json},
+            {"role": "user", "content": json.dumps(context, sort_keys=True, default=str)},
+        ]
+        try:
+            with output_budget(DRAFT_MAX_TOKENS):
+                reply = post_chat(
+                    {"messages": direct_msgs},
+                    egress=Egress(role="ontology", sends=frozenset({Sends.SCHEMA})),
+                    upstream_s=90.0,
+                )
+            raw = str((reply.get("choices") or [{}])[0].get("message", {}).get("content") or "").strip()
+            if raw.startswith("```"):
+                raw = raw.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+            start, end = raw.find("{"), raw.rfind("}")
+            if start >= 0 and end > start:
+                raw = raw[start : end + 1]
+            return model_cls.model_validate_json(raw), ""
+        except ValueError:
+            return None, "output_invalid"
+        except Exception as exc:  # noqa: BLE001
+            return None, type(exc).__name__
+
+    llm = client or get_llm_client()
     messages = [
         SystemMessage(system),
         HumanMessage(json.dumps(context, sort_keys=True, default=str)),

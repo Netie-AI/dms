@@ -311,7 +311,7 @@ def run_plain(
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
-    env = _envelope(state, space_id=space_id, session_id=session_id)
+    env = _envelope(state, space_id=space_id, session_id=session_id, warehouse=warehouse)
     if ledger_append is not None and state.sql and state.rows:
         try:
             ledger_append({"sql": state.sql, "run_id": str(env.get("answer_id") or "")})
@@ -2733,7 +2733,7 @@ def _user_block(question: str, examples: str) -> str:
 
 
 # ---------------------------------------------------------------- answer
-def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> dict[str, Any]:
+def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None, warehouse: Path | None = None) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
@@ -2891,6 +2891,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             rows=rows,
             chart=chart,
             assumptions=trace_assumptions,
+            warehouse=warehouse,
             space_id=space_id,
             session_id=session_id,
             question=state.question,
