@@ -102,7 +102,7 @@ def _through_confirm(engine: WritebackEngine, op: dict[str, Any] | None = None) 
     )
     engine.dry_run(spec.action_id, actor="ada")
     engine.sandbox(spec.action_id, actor="ada")
-    engine.policy_check(spec.action_id, actor="ada")
+    engine.blast_check(spec.action_id, actor="ada")
     token, _expires, spec = engine.confirm(spec.action_id, actor="ada")
     return spec, token
 
@@ -181,7 +181,7 @@ def test_policy_breaches_block(tmp_path: Path) -> None:
         engine.dry_run(spec.action_id)
         engine.sandbox(spec.action_id)
         with pytest.raises(WritebackError) as caught:
-            engine.policy_check(spec.action_id)
+            engine.blast_check(spec.action_id)
         assert caught.value.code == code
         with pytest.raises(WritebackError):
             engine.confirm(spec.action_id)
@@ -372,7 +372,7 @@ def _client(
 ) -> tuple[TestClient, WritebackEngine]:
     monkeypatch.setenv(FLAG, flag)
     monkeypatch.setenv("DMS_WRITEBACK_DIR", str(tmp_path))
-    monkeypatch.setattr(writeback_routes, "_call_gate", _allow)
+    monkeypatch.setattr(writeback_routes, "compliance_gate", _allow)
     app = FastAPI()
     engine = _engine(tmp_path, target or _target())
     app.state.writeback_engine = engine
@@ -387,7 +387,7 @@ def test_flag_off_routes_404(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
             monkeypatch.setenv(FLAG, value)
         else:
             monkeypatch.delenv(FLAG, raising=False)
-        monkeypatch.setattr(writeback_routes, "_call_gate", _allow)
+        monkeypatch.setattr(writeback_routes, "compliance_gate", _allow)
         app = FastAPI()
         writeback_routes.mount_if_enabled(app)
         client = TestClient(app)

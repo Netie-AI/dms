@@ -175,7 +175,7 @@ class WritebackEngine:
                 raise WritebackError(str(result.get("reason") or "sandbox_failed"), 409)
             return spec
 
-    def policy_check(self, action_id: str, *, actor: str = "") -> ActionSpec:
+    def blast_check(self, action_id: str, *, actor: str = "") -> ActionSpec:
         with self._lock:
             spec = self._load(action_id)
             self._require(spec, {ActionState.SANDBOX_TESTED, ActionState.POLICY_CHECKED})

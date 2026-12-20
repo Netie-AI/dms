@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from cortex_client.gate import compliance_gate
 from dms_core.writeback.engine import WritebackEngine
 from dms_core.writeback.flag import FLAG, enabled
 from dms_core.writeback.models import WritebackError
@@ -75,10 +76,13 @@ def _engine(request: Request) -> WritebackEngine:
     return eng
 
 
-def _call_gate(**kwargs: Any) -> Any:
-    from cortex_client.gate import compliance_gate
-
-    return compliance_gate(**kwargs)
+def _f5_kwargs(request: Request, action: str, actor: str) -> dict[str, Any]:
+    return {
+        "action": action,
+        "actor": actor,
+        "metadata": {"task_id": action},
+        "client": getattr(request.app.state, "cortex", None),
+    }
 
 
 def _enforce(decision: Any, *, mutation: bool = True) -> None:
@@ -88,16 +92,6 @@ def _enforce(decision: Any, *, mutation: bool = True) -> None:
     if reason in _NO_DECISION and not mutation:
         return
     raise HTTPException(status_code=403, detail=reason)
-
-
-def _gate(request: Request, action: str, actor: str, *, mutation: bool) -> None:
-    decision = _call_gate(
-        action=action,
-        actor=actor,
-        metadata={"task_id": action},
-        client=getattr(request.app.state, "cortex", None),
-    )
-    _enforce(decision, mutation=mutation)
 
 
 def _err(exc: WritebackError) -> JSONResponse:
@@ -115,7 +109,7 @@ def draft_action(
     x_dms_actor: str | None = Header(default=None, alias="X-DMS-Actor"),
 ) -> Any:
     actor = _actor(request, body.requested_by, x_dms_actor)
-    _gate(request, "writeback.draft", actor, mutation=True)
+    _enforce(compliance_gate(**_f5_kwargs(request, "writeback.draft", actor)))
     try:
         spec = _engine(request).draft(
             target=body.target,
@@ -138,7 +132,7 @@ def dry_run_action(
     x_dms_actor: str | None = Header(default=None, alias="X-DMS-Actor"),
 ) -> Any:
     actor = _actor(request, header_actor=x_dms_actor)
-    _gate(request, "writeback.dry_run", actor, mutation=True)
+    _enforce(compliance_gate(**_f5_kwargs(request, "writeback.dry_run", actor)))
     try:
         spec = _engine(request).dry_run(action_id, actor=actor)
     except WritebackError as exc:
@@ -153,7 +147,7 @@ def sandbox_action(
     x_dms_actor: str | None = Header(default=None, alias="X-DMS-Actor"),
 ) -> Any:
     actor = _actor(request, header_actor=x_dms_actor)
-    _gate(request, "writeback.sandbox", actor, mutation=True)
+    _enforce(compliance_gate(**_f5_kwargs(request, "writeback.sandbox", actor)))
     try:
         spec = _engine(request).sandbox(action_id, actor=actor)
     except WritebackError as exc:
@@ -162,15 +156,15 @@ def sandbox_action(
 
 
 @router.post("/actions/{action_id}/policy-check")
-def policy_check_action(
+def blast_radius(
     action_id: str,
     request: Request,
     x_dms_actor: str | None = Header(default=None, alias="X-DMS-Actor"),
 ) -> Any:
     actor = _actor(request, header_actor=x_dms_actor)
-    _gate(request, "writeback.policy_check", actor, mutation=True)
+    _enforce(compliance_gate(**_f5_kwargs(request, "writeback.blast_radius", actor)))
     try:
-        spec = _engine(request).policy_check(action_id, actor=actor)
+        spec = _engine(request).blast_check(action_id, actor=actor)
     except WritebackError as exc:
         return _err(exc)
     return _action_body(spec)
@@ -183,7 +177,7 @@ def confirm_action(
     x_dms_actor: str | None = Header(default=None, alias="X-DMS-Actor"),
 ) -> Any:
     actor = _actor(request, header_actor=x_dms_actor)
-    _gate(request, "writeback.confirm", actor, mutation=True)
+    _enforce(compliance_gate(**_f5_kwargs(request, "writeback.confirm", actor)))
     try:
         token, expires_at, spec = _engine(request).confirm(action_id, actor=actor)
     except WritebackError as exc:
@@ -204,7 +198,7 @@ def apply_action(
     x_dms_actor: str | None = Header(default=None, alias="X-DMS-Actor"),
 ) -> Any:
     actor = _actor(request, header_actor=x_dms_actor)
-    _gate(request, "writeback.apply", actor, mutation=True)
+    _enforce(compliance_gate(**_f5_kwargs(request, "writeback.apply", actor)))
     try:
         spec = _engine(request).apply(action_id, token=body.token, actor=actor)
     except WritebackError as exc:
@@ -220,7 +214,7 @@ def rollback_action(
     x_dms_actor: str | None = Header(default=None, alias="X-DMS-Actor"),
 ) -> Any:
     actor = _actor(request, header_actor=x_dms_actor)
-    _gate(request, "writeback.rollback", actor, mutation=True)
+    _enforce(compliance_gate(**_f5_kwargs(request, "writeback.rollback", actor)))
     force = bool(body.force) if body is not None else False
     try:
         spec = _engine(request).rollback(action_id, force=force, actor=actor)
@@ -236,7 +230,10 @@ def get_action(
     x_dms_actor: str | None = Header(default=None, alias="X-DMS-Actor"),
 ) -> Any:
     actor = _actor(request, header_actor=x_dms_actor)
-    _gate(request, "writeback.read", actor, mutation=False)
+    _enforce(
+        compliance_gate(**_f5_kwargs(request, "writeback.read", actor)),
+        mutation=False,
+    )
     try:
         spec = _engine(request).get(action_id)
     except WritebackError as exc:
@@ -250,7 +247,10 @@ def verify_ledger(
     x_dms_actor: str | None = Header(default=None, alias="X-DMS-Actor"),
 ) -> Any:
     actor = _actor(request, header_actor=x_dms_actor)
-    _gate(request, "writeback.ledger_verify", actor, mutation=False)
+    _enforce(
+        compliance_gate(**_f5_kwargs(request, "writeback.ledger_verify", actor)),
+        mutation=False,
+    )
     try:
         result = _engine(request).verify_ledger()
     except WritebackError as exc:
