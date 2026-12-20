@@ -58,10 +58,11 @@ writeback_routes.mount_if_enabled(app)
 
 Meaning is the model's job. Provider order:
 
-1. NAS Claude Code Sonnet shim (`dms_core.ov_chat` local CLI shim) — `hop=shim`
-2. Claude API (Sonnet) direct — `hop=claude_api` (credential ref `ANTHROPIC_API_KEY`,
-   resolved at call time, never logged)
-3. Cursor shim — `hop=cursor_shim`
+1. NAS Claude Code Sonnet shim (`dms_core.ov_chat.post_chat`, local CLI shim) —
+   `hop=shim`
+2. Claude API (Sonnet) via `post_chat` / OpenVault routing — `hop=claude_api`
+   (keys stay in OpenVault; never logged)
+3. Cursor shim (`post_chat`, local) — `hop=cursor_shim`
 
 Each result records `provider`, `model`, `hop`, `fallback_used`,
 `prompt_sha256`, `response_sha256`, `latency_ms`. If every hop fails: typed

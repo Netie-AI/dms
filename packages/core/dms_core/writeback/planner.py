@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -198,30 +197,42 @@ def _parse_json_object(raw: str | Mapping[str, Any]) -> dict[str, Any]:
     raise WritebackError("planner_output_invalid", 422)
 
 
-def _chat_url(base: str) -> str:
-    return base.rstrip("/") + "/chat/completions"
+def _sends_for(prompt: str) -> frozenset:
+    from dms_core.ov_chat import Sends
+
+    found = {Sends.SCHEMA}
+    if "<samples>" in prompt:
+        found.add(Sends.SAMPLES)
+    return frozenset(found)
 
 
-def _openai_content(model: str, prompt: str, url: str) -> str:
-    import httpx
+def _via_post_chat(
+    prompt: str,
+    *,
+    model: str,
+    local: bool,
+    url: str | None,
+    auth: bool,
+) -> str:
+    from dms_core.ov_chat import Egress, OvCallError, post_chat, reply_content
 
-    payload = {
-        "model": model,
+    body = {
+        "role": "reason",
         "messages": [{"role": "user", "content": prompt}],
         "max_tokens": 4096,
+        "model": model,
     }
     try:
-        response = httpx.post(url, json=payload, timeout=30.0)
-    except httpx.HTTPError:
+        data = post_chat(
+            body,
+            egress=Egress(role="reason", sends=_sends_for(prompt), local=local),
+            url=url,
+            auth=auth,
+            default_wait_s=30.0,
+            upstream_s=30.0,
+        )
+    except OvCallError:
         raise WritebackError("harness_hop_failed", 503) from None
-    if response.status_code >= 400:
-        raise WritebackError("harness_hop_failed", 503)
-    try:
-        data = response.json()
-    except ValueError:
-        raise WritebackError("harness_hop_failed", 503) from None
-    from dms_core.ov_chat import reply_content
-
     content = reply_content(data)
     if isinstance(content, dict):
         return canonical_dumps(content)
@@ -231,55 +242,21 @@ def _openai_content(model: str, prompt: str, url: str) -> str:
     return text
 
 
-def _call_shim(prompt: str) -> str:
+def _shim_url() -> str:
     from dms_core.ov_chat import DEFAULT_SHIM_BASE
 
-    return _openai_content("claude", prompt, _chat_url(DEFAULT_SHIM_BASE))
+    return DEFAULT_SHIM_BASE.rstrip("/") + "/chat/completions"
+
+
+def _call_shim(prompt: str) -> str:
+    return _via_post_chat(prompt, model="claude", local=True, url=_shim_url(), auth=False)
 
 
 def _call_cursor_shim(prompt: str) -> str:
-    from dms_core.ov_chat import DEFAULT_SHIM_BASE
-
-    return _openai_content("cursor-agent", prompt, _chat_url(DEFAULT_SHIM_BASE))
+    return _via_post_chat(
+        prompt, model="cursor-agent", local=True, url=_shim_url(), auth=False
+    )
 
 
 def _call_claude_api(prompt: str) -> str:
-    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if not key:
-        raise WritebackError("harness_hop_failed", 503)
-    import httpx
-
-    model = os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-5").strip() or "claude-sonnet-4-5"
-    headers = {
-        "x-api-key": key,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-    }
-    payload = {
-        "model": model,
-        "max_tokens": 4096,
-        "messages": [{"role": "user", "content": prompt}],
-    }
-    try:
-        response = httpx.post(
-            "https://api.anthropic.com/v1/messages",
-            headers=headers,
-            json=payload,
-            timeout=30.0,
-        )
-    except httpx.HTTPError:
-        raise WritebackError("harness_hop_failed", 503) from None
-    if response.status_code >= 400:
-        raise WritebackError("harness_hop_failed", 503)
-    try:
-        data = response.json()
-    except ValueError:
-        raise WritebackError("harness_hop_failed", 503) from None
-    blocks = data.get("content") if isinstance(data, dict) else None
-    if not isinstance(blocks, list) or not blocks:
-        raise WritebackError("harness_hop_failed", 503)
-    first = blocks[0] if isinstance(blocks[0], dict) else {}
-    text = str(first.get("text") or "").strip()
-    if not text:
-        raise WritebackError("harness_hop_failed", 503)
-    return text
+    return _via_post_chat(prompt, model="claude-sonnet", local=False, url=None, auth=True)
