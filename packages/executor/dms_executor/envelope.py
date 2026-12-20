@@ -80,6 +80,7 @@ _DOC_ROUTE_KINDS = frozenset({"doc_rag", "document", "rag", "document_retrieval"
 
 _SQL_COMMENT = re.compile(r"--[^\n]*")
 _SQL_RELATION = re.compile(r"\b(?:from|join)\s+([a-zA-Z_][\w.]*)", re.I)
+_SQL_CTE_DEF = re.compile(r"(?:\bwith(?:\s+recursive)?|,)\s*([a-zA-Z_]\w*)\s+as\s*\(", re.I)
 
 # Sheet-class scopes that disagree on category totals in the hostile pack
 # (Sales vs Wide_Fill ~2x). Used only for F32 demote — not intent/typo fix.
@@ -428,13 +429,22 @@ def _sql_cited_labels(sql: str | None) -> list[str]:
     Strip quoting without inserting spaces. Replacing ``"`` with a space turned
     ``FROM "warehouse"."inventory"`` into ``FROM warehouse . inventory``, so
     F32 saw a schema token, missed the lake join, and demoted spend_by_country.
+    CTE aliases defined in ``WITH <alias> AS (...)`` are excluded so a CTE
+    named ``johor_sales`` is never mistaken for a workbook sheet.
     """
     raw = (sql or "").strip()
     if not raw or raw.startswith("--"):
         return []
     stripped = _SQL_COMMENT.sub(" ", raw)
     stripped = stripped.replace('"', "").replace("`", "").replace("[", "").replace("]", "")
-    return list(dict.fromkeys(m.group(1) for m in _SQL_RELATION.finditer(stripped)))
+    cte_aliases = {m.group(1).lower() for m in _SQL_CTE_DEF.finditer(stripped)}
+    return list(
+        dict.fromkeys(
+            m.group(1)
+            for m in _SQL_RELATION.finditer(stripped)
+            if m.group(1).lower() not in cte_aliases
+        )
+    )
 
 
 def _paired_sheet_sibling(label: str) -> str | None:
@@ -515,12 +525,16 @@ def _should_demote_ambiguous_ranking(
 #: "per country" - E12 must not treat the word "total" as a one-number ask
 #: when a grouping preposition is present (live 2026-08-28: Finance spend
 #: and stock-by-category certified queries were demoted).
+#: "which products at which branches" / "for every product" are the same
+#: class: two grouping dimensions or an explicit per-item ask, even when
+#: "how many" also appears (live 2026-12-17: E12 demoted a stockout list).
 _TOP_N_ASK = re.compile(r"\b(?:top|bottom|first|last|highest|lowest)\s+(\d+)\b", re.I)
 _PER_GROUP_ASK = re.compile(
-    r"\b(?:for\s+each|per|each)\s+[a-z_]+"
+    r"\b(?:for\s+each|for\s+every|per|each)\s+[a-z_]+"
     r"|\bbreakdown\b"
     r"|\bgroup(?:ed)?\s+by\b"
     r"|\brank\s+[a-z_]+"
+    r"|\bwhich\s+[a-z][a-z0-9_]*\s+(?:at|and)\s+which\b"
     # E10-NAMED-AGENT-01: "sites managed by Siti Nurhaliza" names who, not a
     # grouping. A ``by`` after an -ed / -en verb and before a capitalised name is
     # skipped; "shipped by carrier" stays a group.
@@ -962,8 +976,91 @@ def asked_calendar_years(question: str | None) -> tuple[str, ...]:
     return tuple(_CALENDAR_YEAR.findall(question))
 
 
+_DATE_PERIOD_IDENTS = frozenset(
+    {
+        "year",
+        "yyyy",
+        "yyyymm",
+        "yyyymmdd",
+        "date",
+        "dt",
+        "dts",
+        "period",
+        "month",
+        "week",
+        "day",
+        "time",
+        "timestamp",
+        "created",
+        "updated",
+    }
+)
+_DATE_PERIOD_SUFFIXES = (
+    "date",
+    "year",
+    "yyyymm",
+    "yyyymmdd",
+    "period",
+    "month",
+    "week",
+    "time",
+    "timestamp",
+    "dt",
+)
+
+
+def _is_date_period_ident(name: str) -> bool:
+    folded = (name or "").casefold()
+    compact = re.sub(r"[^a-z0-9]", "", folded)
+    if compact in _DATE_PERIOD_IDENTS:
+        return True
+    tokens = [t for t in re.split(r"[^a-z0-9]+", folded) if t]
+    if any(t in _DATE_PERIOD_IDENTS for t in tokens):
+        return True
+    return any(compact.endswith(suf) and compact != suf for suf in _DATE_PERIOD_SUFFIXES)
+
+
+_COMPARE_OPS = r"(?:=|IN|BETWEEN|LIKE|>=|<=|>|<)"
+
+
+def _ident_before_compare(prefix: str) -> str | None:
+    s = re.sub(
+        rf"{_COMPARE_OPS}\s*(?:DATE\s+)?['\"]?\s*$",
+        "",
+        prefix.rstrip(),
+        flags=re.I,
+    ).rstrip(" \t('\"")
+    match = re.search(r"([A-Za-z_][A-Za-z0-9_]*)\s*$", s)
+    return match.group(1) if match else None
+
+
+def _ident_after_compare(suffix: str) -> str | None:
+    match = re.match(
+        rf"['\"]?\s*{_COMPARE_OPS}\s*(?:DATE\s+)?([A-Za-z_][A-Za-z0-9_]*)",
+        suffix,
+        re.I,
+    )
+    return match.group(1) if match else None
+
+
 def _year_in_sql(sql: str, year: str) -> bool:
-    return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(year)}(?![A-Za-z0-9])", sql))
+    """True when ``sql`` filters to ``year`` via a date/period column or year predicate.
+
+    A YYYYMM or YYYYMMDD token in a non-date column (sku, id) does not count.
+    A bare YYYY token still counts (LIKE '2099%', DATE '2023-01-01', year = 2023).
+    """
+    y = re.escape(year)
+    if re.search(rf"(?<![A-Za-z0-9]){y}(?![A-Za-z0-9])", sql):
+        return True
+    compact = rf"{y}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])?"
+    for match in re.finditer(rf"(?<![A-Za-z0-9])({compact})(?![A-Za-z0-9])", sql):
+        before = _ident_before_compare(sql[: match.start()])
+        after = _ident_after_compare(sql[match.end() :])
+        if (before and _is_date_period_ident(before)) or (
+            after and _is_date_period_ident(after)
+        ):
+            return True
+    return False
 
 
 def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
@@ -983,6 +1080,36 @@ def _forecast_history_pad(question: str | None, sql: str | None) -> bool:
     if not (_FORECAST_ASK.search(question or "") if forward is None else forward):
         return False
     return _executed_query(sql)
+
+
+def _year_token_in_text(text: str, year: str) -> bool:
+    """Year (or YYYYMM / YYYYMMDD) as a token, for filenames not SQL columns."""
+    y = re.escape(year)
+    return bool(
+        re.search(
+            rf"(?<![A-Za-z0-9]){y}(?:(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])?)?(?![A-Za-z0-9])",
+            text,
+        )
+    )
+
+
+def _year_in_filename(filename: str, year: str) -> bool:
+    if _year_token_in_text(filename, year):
+        return True
+    y = re.escape(year)
+    # Recognize YYYYMM (e.g. 202303), month+YYYY / YYYY+month (apr2023), and Q1..Q4+YYYY
+    month_tok = (
+        r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+        r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    )
+    patterns = (
+        rf"(?<![0-9]){y}(?:0[1-9]|1[0-2])(?![0-9])",
+        rf"(?<![A-Za-z]){month_tok}[_-]?{y}(?![0-9])",
+        rf"(?<![0-9]){y}[_-]?{month_tok}(?![A-Za-z])",
+        rf"(?<![A-Za-z])q[1-4][_-]?{y}(?![0-9])",
+        rf"(?<![0-9]){y}[_-]?q[1-4](?![A-Za-z0-9])",
+    )
+    return any(re.search(pat, filename, re.I) for pat in patterns)
 
 
 def _year_in_bronze(sql: str, year: str) -> bool:
@@ -1008,11 +1135,11 @@ def _year_in_bronze(sql: str, year: str) -> bool:
     marks = lookup_ingest_watermarks()
     for bname in bronze_names:
         files = groups.get(bname)
-        if files and all(_year_in_sql(f, year) for f in files):
+        if files and all(_year_in_filename(f, year) for f in files):
             return True
         rec = marks.get(bname)
         src = str((rec or {}).get("source") or "")
-        if src and not src.startswith("group://") and _year_in_sql(src, year):
+        if src and not src.startswith("group://") and _year_in_filename(src, year):
             return True
     return False
 

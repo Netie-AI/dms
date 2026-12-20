@@ -98,6 +98,11 @@ def first_call_s() -> float:
     return value
 
 
+def model_call_s() -> float:
+    """Per-leg model timeout. Matches ``STATEMENT_TIMEOUT_S`` unless ``first_call_s`` is higher."""
+    return max(STATEMENT_TIMEOUT_S, first_call_s())
+
+
 def skip_compose_enabled(value: bool | None = None) -> bool:
     """True when complete deterministic summaries skip the compose model call."""
     if value is not None:
@@ -752,7 +757,7 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
     tools = _tool_defs()
     while state.tool_turns < MAX_TOOL_TURNS:
-        reply = chat(state.messages, tools=tools, timeout=STATEMENT_TIMEOUT_S)
+        reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
         _note_model(state, reply)
         calls = _tool_calls(reply)
@@ -1013,7 +1018,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
             ),
         }
     )
-    reply = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
+    reply = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
     _note_model(state, reply)
     ok, spent = settle(state, reply, chat)
     if ok or state.failed == CHECK_UNAVAILABLE:
@@ -1036,7 +1041,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
         }
     )
     try:
-        repair = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
+        repair = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
     except Exception:  # noqa: BLE001 - keep first_fail so recover sees what failed
         state.failed = first_fail
         return _cost(reply) + spent

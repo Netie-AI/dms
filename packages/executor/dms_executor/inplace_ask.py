@@ -37,6 +37,7 @@ from dms_executor.plain_path import (
     _assistant_message,
     _cell,
     _column_grant,
+    _compose_rows_preview,
     _cost,
     _fall_through,
     _guarded_ov,
@@ -56,8 +57,11 @@ from dms_executor.plain_path import (
     _tool,
     _tool_calls,
     _tool_result,
+    _try_deterministic_compose,
     _unmask_granted,
     _xml,
+    model_call_s,
+    skip_compose_enabled,
 )
 from dms_executor.plain_path import enabled as plain_enabled
 
@@ -408,7 +412,13 @@ def run_inplace_ask(
     try:
         cost = _run_loop(state, caller)
         if state.rows and state.denied_source is None:
-            cost += _compose_answer(state, caller)
+            can_skip = (
+                skip_compose_enabled()
+                and state.tool_turns > 0
+                and _try_deterministic_compose(state)
+            )
+            if not can_skip:
+                cost += _compose_answer(state, caller)
         elif state.ungranted and state.denied_source is None:
             state.ask_back = True
         elif state.denied_source is None:
@@ -437,7 +447,11 @@ def _run_loop(state: _InplaceState, chat: Chat) -> float:
     cost = 0.0
     tools = _inplace_tools()
     while state.tool_turns < MAX_TOOL_TURNS:
-        reply = chat(state.messages, tools=tools, timeout=STATEMENT_TIMEOUT_S)
+        reply = chat(
+            state.messages,
+            tools=tools,
+            timeout=max(STATEMENT_TIMEOUT_S, model_call_s()),
+        )
         cost += _cost(reply)
         _note_model(state, reply)
         calls = _tool_calls(reply)
@@ -603,9 +617,24 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
             )
         if exc.code == "ungranted":
             missing_tbl = exc.detail.split(":", 1)[-1].strip()
-            if missing_tbl and missing_tbl not in state.ungranted:
-                state.ungranted.append(missing_tbl)
-            return json.dumps({"error": "ungranted", "table": missing_tbl}), True, True
+            if _lake_has_ungranted_table(state.catalog.get("warehouse"), missing_tbl):
+                if missing_tbl and missing_tbl not in state.ungranted:
+                    state.ungranted.append(missing_tbl)
+                return json.dumps({"error": "ungranted", "table": missing_tbl}), True, True
+            state.sql_failures += 1
+            state.failed = f"table_not_found:{missing_tbl}"
+            granted_names = sorted(str(t["name"]) for t in state.catalog["tables"].values())
+            return (
+                json.dumps(
+                    {
+                        "error": "table_not_found",
+                        "table": missing_tbl,
+                        "granted_tables": granted_names,
+                    }
+                ),
+                True,
+                state.sql_failures > 1,
+            )
         state.sql_failures += 1
         state.failed = f"{exc.code}: {exc.detail}" if exc.detail != exc.code else exc.code
         return json.dumps({"error": state.failed}), True, state.sql_failures > 1
@@ -655,27 +684,54 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
     return json.dumps(payload, default=str), False, True
 
 
+def _lake_has_ungranted_table(warehouse: Any, missing_tbl: str) -> bool:
+    if not missing_tbl or warehouse is None or not Path(warehouse).is_file():
+        return False
+    low = missing_tbl.casefold()
+    bare = low.split(".")[-1]
+    try:
+        from dms_executor.ai_floor_direct import Db
+
+        with Db(Path(warehouse), SERVING_DIALECT) as db:
+            for tname in db.tables():
+                tlow = tname.casefold()
+                if tlow == low or tlow.split(".")[-1] == bare:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
 def _compose_answer(state: _InplaceState, chat: Chat) -> float:
-    from dms_executor.plain_figures import CHECK_UNAVAILABLE, settle
+    from dms_executor.plain_figures import CHECK_UNAVAILABLE, build_summary_stats, settle
 
     masked = state.rows_masked if state.rows_masked is not None else []
-    shown_rows = masked[:PROMPT_ROWS_WINDOW]
+    shown_rows = _compose_rows_preview(masked)
+    stats = build_summary_stats(masked)
     state.messages.append(
         {
             "role": "user",
             "content": (
+                "<summary_stats>\n"
+                + _xml(json.dumps(stats, default=str))
+                + "\n</summary_stats>\n"
                 f"<row_count>{len(masked)}</row_count>\n<rows>\n"
                 + _xml(json.dumps(shown_rows, default=str))
                 + "\n</rows>\n<sql>\n"
                 + _xml(state.sql or "")
                 + "\n</sql>\n"
-                "Call return_answer. Every measured number must appear in these rows. "
-                "List each measured figure in figures and cite it as {f1}, {f2} in direct_answer. "
-                "Do not write 'Here are the query results'. Copy DMSMASK tokens exactly."
+                "Call return_answer. Write a real 1-3 sentence answer in direct_answer "
+                "from <summary_stats> and <rows> that answers the question directly. "
+                "Every measured number must appear in <rows> or <summary_stats> (or repeat "
+                "a number from the question). List each measured figure in figures and cite "
+                "it as {f1}, {f2} in direct_answer. Never write 'Here are the query results'. "
+                "Copy DMSMASK tokens exactly."
             ),
         }
     )
-    reply = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
+    reply = chat(
+        state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
+    )
     _note_model(state, reply)
     ok, spent = settle(state, reply, chat)
     if ok or state.failed == CHECK_UNAVAILABLE:
@@ -690,7 +746,9 @@ def _compose_answer(state: _InplaceState, chat: Chat) -> float:
             ),
         }
     )
-    repair = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
+    repair = chat(
+        state.messages, tools=_answer_tool(), timeout=max(STATEMENT_TIMEOUT_S, model_call_s())
+    )
     _note_model(state, repair)
     ok, again = settle(state, repair, chat)
     if ok:
