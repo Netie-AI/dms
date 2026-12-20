@@ -12,16 +12,18 @@ from typing import Any, Literal
 
 from cortex_client import compliance_gate
 from dms_core.ov_chat import direct_enabled, direct_requested
+from dms_core.studio_workflows.bind import bind_executed_rows
 from dms_core.studio_workflows.deck import read_file, start_board_deck
 from dms_core.studio_workflows.flag import enabled
 from dms_core.studio_workflows.recommend import recommend
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature
+from dms_api.wiring import create_caller_key, ml_read, run_gated_sql
 
 router = APIRouter(prefix="/v1/studio/workflows", tags=["studio"])
 status_router = APIRouter(prefix="/v1/studio/workflows", tags=["studio"])
@@ -41,6 +43,7 @@ class RecommendIn(BaseModel):
     columns: list[str] = Field(default_factory=list, max_length=48)
     rows: list[dict[str, Any]] = Field(default_factory=list, max_length=50)
     as_of: str = Field(default="", max_length=40)
+    ml_run_id: str = Field(default="", max_length=64)
 
 
 class ActionCardIn(BaseModel):
@@ -73,6 +76,7 @@ class AnswerIn(BaseModel):
 class DeckIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    space_id: str = Field(default="", max_length=200)
     answers: list[AnswerIn] = Field(default_factory=list, max_length=12)
     action_cards: list[ActionCardIn] = Field(default_factory=list, max_length=8)
     forecast_summary: Any = None
@@ -92,6 +96,22 @@ def _status_body() -> dict[str, bool]:
         "create_docs": os.environ.get("DMS_CREATE_DOCS", "0").strip() == "1",
         "llm_direct": direct_enabled() or direct_requested(),
     }
+
+
+def execute_space_sql(*, space_id: str, sql: str) -> dict[str, Any]:
+    """Composition-root execute. Tests patch this name."""
+    return run_gated_sql(space_id=space_id, sql=sql)
+
+
+def _deck_key(request: Request, *, generate: bool) -> str:
+    raw = create_caller_key(request.headers.get("x-openvault-key"))
+    if not generate:
+        return raw
+    if direct_enabled():
+        return raw
+    if not raw.startswith("ov_") or " " in raw or len(raw) <= 3:
+        raise HTTPException(status_code=401, detail="ov_api_key_required")
+    return raw
 
 
 @status_router.get("/status")
@@ -114,18 +134,47 @@ def recommend_actions(
         )
     )
     guard_feature(settings, "create")
-    return recommend(
-        question=body.question,
-        forecast_summary=body.forecast_summary,
-        verified_sql=body.verified_sql,
-        columns=body.columns,
-        rows=body.rows,
-        as_of=body.as_of,
+    sql = body.verified_sql.strip()
+    if not sql and body.ml_run_id.strip():
+        sql = _sql_from_ml(
+            ml_read(
+                body.ml_run_id.strip(),
+                actor=str(settings.dms_actor_user_id or ""),
+                space_id=body.space_id,
+            )
+        )
+    bound = bind_executed_rows(
+        space_id=body.space_id,
+        sql=sql,
+        run_sql=execute_space_sql,
     )
+    if not bound["ok"]:
+        return {
+            "status": "insufficient_evidence",
+            "reason": bound["reason"],
+            "cards": [],
+            "evidence": {"rows": [], "columns": [], "sql": ""},
+        }
+    out = recommend(
+        question=body.question,
+        forecast_summary=None,
+        verified_sql=bound["sql"],
+        columns=bound["columns"],
+        rows=bound["rows"],
+        as_of="",
+    )
+    out["evidence"] = {
+        "rows": bound["rows"],
+        "columns": bound["columns"],
+        "sql": bound["sql"],
+    }
+    return out
 
 
 @deck_router.post("/runs")
-def create_docs_runs(body: DeckIn, cortex: CortexDep, settings: SettingsDep) -> dict[str, Any]:
+def create_docs_runs(
+    body: DeckIn, request: Request, cortex: CortexDep, settings: SettingsDep
+) -> dict[str, Any]:
     """One-click board deck. Compatible with ``DMS_CREATE_DECK_ENGINE=1`` via Create docs."""
     _require()
     enforce(
@@ -142,8 +191,11 @@ def create_docs_runs(body: DeckIn, cortex: CortexDep, settings: SettingsDep) -> 
             [item.model_dump() for item in body.answers],
             style=body.style,
             action_cards=[item.model_dump() for item in body.action_cards],
-            forecast_summary=body.forecast_summary,
+            forecast_summary=None,
             generate=body.generate,
+            api_key=_deck_key(request, generate=body.generate),
+            run_sql=execute_space_sql,
+            space_id=body.space_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -175,3 +227,14 @@ def download_deck(
         media_type=media,
         headers={"Content-Disposition": f'{disposition}; filename="{filename}"'},
     )
+
+
+def _sql_from_ml(doc: dict[str, Any] | None) -> str:
+    if not isinstance(doc, dict):
+        return ""
+    card = doc.get("card") if isinstance(doc.get("card"), dict) else {}
+    for blob in (doc, card):
+        sql = blob.get("sql") if isinstance(blob, dict) else None
+        if isinstance(sql, str) and sql.strip():
+            return sql.strip()
+    return ""

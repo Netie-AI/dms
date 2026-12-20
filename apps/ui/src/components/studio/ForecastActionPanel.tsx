@@ -30,6 +30,7 @@ export type RecommendOut = {
   status: "ok" | "insufficient_evidence" | string;
   reason?: string;
   cards: ActionCard[];
+  evidence?: { rows?: Record<string, unknown>[]; columns?: string[]; sql?: string };
 };
 
 export type DeckStage = { id: string; label: string; status: string };
@@ -42,7 +43,7 @@ export type DeckOut = {
   stopped?: string | null;
 };
 
-type ForecastState = {
+export type ForecastState = {
   question: string;
   text: string;
   sql: string;
@@ -115,10 +116,14 @@ export async function pollMlRun(spaceId: string, runId: string): Promise<Record<
   return (await res.json()) as Record<string, unknown>;
 }
 
+export function hasExecutedRows(forecast: ForecastState | null): boolean {
+  return Boolean(forecast && forecast.rows.length);
+}
+
 function latestSeed(seeds: CreateDocsSeed[]): CreateDocsSeed | null {
   for (let i = seeds.length - 1; i >= 0; i -= 1) {
     const seed = seeds[i];
-    if (seed.sql || seed.rows.length) return seed;
+    if (seed.sql) return seed;
   }
   return null;
 }
@@ -136,15 +141,29 @@ function forecastFromSeed(seed: CreateDocsSeed): ForecastState {
   };
 }
 
+function nestedRecord(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
 function forecastFromMl(doc: Record<string, unknown>, question: string): ForecastState {
-  const rows = Array.isArray(doc.rows) ? (doc.rows as Record<string, unknown>[]) : [];
+  const card = nestedRecord(doc.card);
+  const rows = Array.isArray(doc.rows)
+    ? (doc.rows as Record<string, unknown>[])
+    : Array.isArray(card.rows)
+      ? (card.rows as Record<string, unknown>[])
+      : [];
   const columns = Array.isArray(doc.columns)
     ? (doc.columns as unknown[]).map((item) => String(item))
-    : rows[0]
-      ? Object.keys(rows[0])
-      : [];
-  const insight = typeof doc.insight === "string" ? doc.insight : "";
-  const sql = typeof doc.sql === "string" ? doc.sql : "";
+    : Array.isArray(card.columns)
+      ? (card.columns as unknown[]).map((item) => String(item))
+      : rows[0]
+        ? Object.keys(rows[0])
+        : [];
+  const insight =
+    (typeof doc.insight === "string" && doc.insight) ||
+    (typeof card.insights === "string" && card.insights) ||
+    "";
+  const sql = (typeof doc.sql === "string" && doc.sql) || (typeof card.sql === "string" && card.sql) || "";
   return {
     question,
     text: insight,
@@ -152,7 +171,7 @@ function forecastFromMl(doc: Record<string, unknown>, question: string): Forecas
     columns,
     rows,
     as_of: typeof doc.as_of === "string" ? doc.as_of : "",
-    summary: insight || JSON.stringify({ task: doc.task, winner: doc.winner, metric: doc.result_metric }),
+    summary: insight || JSON.stringify({ task: card.task || doc.task, winner: card.winner || doc.winner }),
   };
 }
 
@@ -196,7 +215,7 @@ function ForecastActionStudio({
   const [error, setError] = useState<string | null>(null);
   const [forecastStages, setForecastStages] = useState<DeckStage[]>([]);
 
-  const verified = Boolean(forecast && (forecast.rows.length || forecast.sql));
+  const verified = hasExecutedRows(forecast);
 
   async function loadRecommend(next: ForecastState) {
     setBusy("recommend");
@@ -212,6 +231,15 @@ function ForecastActionStudio({
         as_of: next.as_of,
       });
       setRecommend(body);
+      const executed = body.evidence?.rows;
+      if (Array.isArray(executed) && executed.length) {
+        setForecast({
+          ...next,
+          rows: executed,
+          columns: body.evidence?.columns?.length ? body.evidence.columns : next.columns,
+          sql: body.evidence?.sql || next.sql,
+        });
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "recommend_failed");
     } finally {
@@ -291,6 +319,7 @@ function ForecastActionStudio({
     setDeck({ run_id: "", stages: DECK_STAGES.map((s, i) => ({ ...s, status: i === 0 ? "running" : "pending" })), artifacts: [] });
     try {
       const body = await postBoardDeck({
+        space_id: spaceId || "",
         answers: [
           {
             question: forecast.question,
@@ -303,7 +332,6 @@ function ForecastActionStudio({
           },
         ],
         action_cards: recommend?.cards || [],
-        forecast_summary: forecast.summary,
         style: { kind: "slides", template: "plain" },
         generate: true,
       });

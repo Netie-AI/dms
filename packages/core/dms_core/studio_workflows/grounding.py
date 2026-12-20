@@ -81,12 +81,14 @@ def evidence_numbers(
     columns: list[str] | None = None,
     as_of: str = "",
 ) -> set[str]:
+    """Allowed figures come from executed rows only.
+
+    ``forecast_summary``, SQL text, column names, and ``as_of`` are caller
+    or query text. Walking them would let a client mint a figure.
+    """
+    del forecast_summary, verified_sql, columns, as_of
     found: set[str] = set()
     _walk(rows or [], found)
-    _walk(forecast_summary, found)
-    _walk(verified_sql, found)
-    _walk(columns or [], found)
-    _walk(as_of, found)
     return found
 
 
@@ -95,10 +97,9 @@ def evidence_is_sufficient(
     rows: list[dict[str, Any]] | None,
     forecast_summary: Any,
 ) -> bool:
-    """Need at least one row or a figure in the forecast summary. SQL alone is not enough."""
-    if rows:
-        return True
-    return bool(evidence_numbers(forecast_summary=forecast_summary))
+    """Need at least one executed row. SQL or a summary alone is not enough."""
+    del forecast_summary
+    return bool(rows)
 
 
 def card_invented_numbers(card: dict[str, Any], allowed: set[str]) -> list[str]:

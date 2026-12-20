@@ -5,6 +5,7 @@ import {
   DECK_RUNS_PATH,
   ForecastActionPanelView,
   fetchWorkflowsEnabled,
+  hasExecutedRows,
   postBoardDeck,
   type ActionCard,
   type WorkflowsStatus,
@@ -143,5 +144,22 @@ describe("ForecastActionPanel", () => {
     );
     const flags = await fetchWorkflowsEnabled();
     expect(flags.enabled).toBe(false);
+  });
+
+  it("verified badge needs executed rows, not SQL alone", () => {
+    const sqlOnly = {
+      question: "totals",
+      text: "",
+      sql: "SELECT 1",
+      columns: [],
+      rows: [] as Record<string, unknown>[],
+      as_of: "",
+    };
+    expect(hasExecutedRows(sqlOnly)).toBe(false);
+    const html = renderToStaticMarkup(
+      createElement(() => view({ verified: false, forecast: sqlOnly, recommend: { status: "ok", cards: [] } })),
+    );
+    expect(html).not.toContain("Verified evidence");
+    expect(hasExecutedRows({ ...sqlOnly, rows: [{ n: 12 }] })).toBe(true);
   });
 });

@@ -64,37 +64,63 @@ def start_board_deck(
     *,
     style: dict[str, Any] | None = None,
     action_cards: list[dict[str, Any]] | None = None,
-    forecast_summary: Any = None,
+    forecast_summary: Any = None,  # noqa: ARG001 — client summary is not evidence
     transport: Transport | None = None,
     generate: bool = True,
+    api_key: str = "",
+    run_sql: Callable[..., dict[str, Any]] | None = None,
+    space_id: str = "",
 ) -> dict[str, Any]:
-    """Plan, optionally generate, then store PPTX / PDF / Web bytes."""
+    """Plan, verify executed rows, optionally generate, then store PPTX / PDF / Web."""
     from create_docs.harness import new_run, produce, public_view
 
+    from dms_core.ov_chat import direct_enabled
+    from dms_core.studio_workflows.bind import verify_deck_payload
+
+    del forecast_summary
+    stages = [{"id": key, "label": label, "status": "pending"} for key, label in STAGES]
+    stages[0]["status"] = "running"
+    if not answers:
+        stages[0]["status"] = "failed"
+        raise ValueError("no_answers")
+    stages[0]["status"] = "done"
+    stages[1]["status"] = "running"
+    checked = verify_deck_payload(
+        answers,
+        action_cards or [],
+        run_sql=run_sql,
+        space_id=space_id,
+    )
+    if not checked["ok"]:
+        stages[1]["status"] = "failed"
+        raise ValueError(str(checked["reason"] or "data_verify_failed"))
+    stages[1]["status"] = "done"
     packed = pack_answers(
-        answers, action_cards=action_cards, forecast_summary=forecast_summary
+        checked["answers"],
+        action_cards=checked["cards"],
+        forecast_summary=None,
     )
     if not packed:
         raise ValueError("no_answers")
     sent_style = {"kind": "slides", "template": "plain", **(style or {})}
     sent_style["kind"] = "slides"
-    stages = [{"id": key, "label": label, "status": "pending"} for key, label in STAGES]
-    stages[0]["status"] = "done"
     run = new_run(packed, sent_style)
-    stages[1]["status"] = "done"
     view: dict[str, Any]
+    key = (api_key or "").strip()
     if generate:
+        if not key and not direct_enabled():
+            raise ValueError("ov_api_key_required")
         stages[2]["status"] = "running"
         view = produce(
             run,
-            api_key="ov_direct",
+            api_key=key,
             transport=transport or default_transport,
         )
         stages[2]["status"] = "done" if not view.get("stopped") else "failed"
     else:
         view = public_view(run)
         stages[2]["status"] = "pending"
-    files = _render_files(view, action_cards or [])
+    files = _render_files(view, checked["cards"])
     stored = {
         "run_id": str(view.get("run_id") or run["run_id"] or uuid.uuid4().hex),
         "view": view,

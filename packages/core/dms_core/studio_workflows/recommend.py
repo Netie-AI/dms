@@ -28,9 +28,9 @@ _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S | re.I)
 
 SYSTEM = (
     "You recommend what a data analyst should do next from verified evidence only. "
-    "The evidence is tabular results the caller already ran. You never invent a "
-    "figure that is not in <evidence>. If the evidence is empty or has no figures "
-    "you can cite, abstain. "
+    "The evidence is tabular results already executed in the caller's Space. "
+    "You never invent a figure that is not in <evidence>. If the evidence is "
+    "empty or has no figures you can cite, abstain. "
     "Do not assume an industry, geography, product catalogue, or dataset. "
     "Write plain English that would still make sense on an unseen database. "
     "Return one JSON object and nothing else, with keys status and cards. "
@@ -41,7 +41,7 @@ SYSTEM = (
     "estimated_impact, assumptions (strings), suggested_next_step "
     "(deck, action_connector, or follow_up_sql), and optional action_hint "
     "(an object). rationale_numbers may only repeat figures that appear in "
-    "<evidence>."
+    "the executed rows inside <evidence>."
 )
 
 
@@ -61,13 +61,7 @@ def recommend(
         return _abstain("question_required")
     if not evidence_is_sufficient(rows=rows, forecast_summary=forecast_summary):
         return _abstain("insufficient_evidence")
-    allowed = evidence_numbers(
-        rows=rows,
-        forecast_summary=forecast_summary,
-        verified_sql=verified_sql,
-        columns=columns,
-        as_of=as_of,
-    )
+    allowed = evidence_numbers(rows=rows)
     if not allowed:
         return _abstain("insufficient_evidence")
     messages = [
