@@ -171,9 +171,9 @@ def _readonly_sql(sql: str) -> bool:
     return _WRITE.search(_single_statement(sql)) is None
 
 
-def figures_backed(text: str, rows: Sequence[Mapping[str, Any]], question: str = "") -> bool:
-    """E9: every digit in the answer must appear in executed rows or the question."""
-    blob = json.dumps(list(rows), default=str) + " " + (question or "")
+def figures_backed(text: str, rows: Sequence[Mapping[str, Any]]) -> bool:
+    """E9: every digit in the answer must appear in executed rows."""
+    blob = json.dumps(list(rows), default=str)
     hay = blob.replace(",", "").replace(" ", "")
     for match in _NUM.finditer(text or ""):
         token = match.group(0).replace(",", "")
@@ -394,7 +394,6 @@ def _verify_sql(
     statements: Sequence[str],
     *,
     space_id: str,
-    question: str,
     answer: str,
     execute: ExecuteFn | None,
 ) -> tuple[list[str], list[Mapping[str, Any]], bool, str]:
@@ -430,7 +429,7 @@ def _verify_sql(
         if errors:
             detail = f"{detail}; {errors[0]}"
         return [], [], False, detail
-    proof = figures_backed(answer, rows_all, question)
+    proof = figures_backed(answer, rows_all)
     detail = f"{len(ran)} statement(s) executed"
     if not proof:
         detail = f"{detail}; figures unbacked"
@@ -513,7 +512,6 @@ def run_skill(
     ran, rows, proof, verify_detail = _verify_sql(
         sql,
         space_id=space_id,
-        question=question,
         answer=answer,
         execute=execute,
     )
