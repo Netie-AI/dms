@@ -1,6 +1,6 @@
 # handoff/CLAUDE_CONTINUE.md
 
-How Claude Code resumes the work when Netie Lead is down, and how Netie Lead takes it back. Read RULES.md and LESSONS.md first.
+How Claude Code resumes the work when Netie Lead is down, and how Netie Lead takes it back. Read [NORTHSTAR.md](NORTHSTAR.md) and [CONTRACT.md](CONTRACT.md) first (goal, takeover protocol, skills and tools map), then RULES.md and LESSONS.md. CONTRACT.md wins where it differs from the trigger table below.
 
 ## Resume, in order
 

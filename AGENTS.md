@@ -12,6 +12,8 @@ Cursor and Claude Code start here. This file is an index only. The law is [CLAUD
 | [tests/](tests/) | Tests |
 | [scripts/verify/](scripts/verify/) | The 52 pack: `capture_layout.py --layout copy-only` captures it, `grade52.py` grades it (the number of record) |
 | [CHANGELOG.md](CHANGELOG.md) / [PARKING_LOT.md](PARKING_LOT.md) | What shipped / deferred work |
+| [handoff/NORTHSTAR.md](handoff/NORTHSTAR.md) | The goal and rules that do not move. Every plan and handoff restates the GOAL |
+| [handoff/CONTRACT.md](handoff/CONTRACT.md) | Grok Bot and Claude: who does what, takeover protocol, task hygiene, skills and tools map |
 | [handoff/](handoff/) | Netie Lead and Claude Code handoff: RULES, STATE, CLAUDE_CONTINUE, LOG, LESSONS |
 | [docs/ACTIVE.md](docs/ACTIVE.md) | Pointer to STATUS.md and GitHub issues |
 | [.cursorrules](.cursorrules) | Cursor boundary summary |
