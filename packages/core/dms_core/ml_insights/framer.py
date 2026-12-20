@@ -10,8 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
-import subprocess
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
@@ -43,7 +41,6 @@ MIN_ANOMALY_ROWS = 8
 MIN_DRIVER_GROUPS = 1
 MIN_CLASSIFY_ROWS = 20
 MIN_SEGMENT_ROWS = 20
-_CLI_TIMEOUT_S = 45.0
 _PRIMARY_PROVIDERS = frozenset({"ov-chat", "claude-code-shim", "claude-cli", "claude-code"})
 
 _FRAME_SYSTEM = (
@@ -165,10 +162,12 @@ def _ask_model(
 
 
 def complete_via_hops(prompt: str) -> tuple[str | None, ProviderProvenance]:
-    """HTTP hops go through ``ov_chat.post_chat``. CLI shims are a local fallback.
+    """HTTP hops go through ``ov_chat.post_chat``. No CLI argv.
 
     Direct / shim mode does not need the vault URL. The hop that answered is
     stamped on provenance; ``primary`` is true only for the Claude Code family.
+    Routing of keys and binaries stays in OpenVault / the local shim HTTP
+    service, not in this module.
     """
     attempted: list[str] = []
     for provider, route, fn in _hop_plan():
@@ -190,13 +189,6 @@ def complete_via_hops(prompt: str) -> tuple[str | None, ProviderProvenance]:
         primary=False,
         attempted=attempted,
     )
-
-
-def _bind_cli(argv: list[str]) -> CompleteFn:
-    def inner(prompt: str) -> str:
-        return _cli([*argv, prompt])
-
-    return inner
 
 
 def _via_post_chat(prompt: str) -> str:
@@ -235,14 +227,7 @@ def _content_from_reply(reply: Any) -> str:
 
 
 def _hop_plan() -> list[tuple[str, str, CompleteFn]]:
-    hops: list[tuple[str, str, CompleteFn]] = [
-        ("ov-chat", "post_chat", _via_post_chat),
-    ]
-    if shutil.which("claude"):
-        hops.append(("claude-cli", "cli:claude", _bind_cli(["claude", "-p"])))
-    if shutil.which("cursor-agent"):
-        hops.append(("cursor-shim", "cli:cursor-agent", _bind_cli(["cursor-agent", "-p"])))
-    return hops
+    return [("ov-chat", "post_chat", _via_post_chat)]
 
 
 def _build_prompt(goal: str, schema: SchemaSummary, horizon: int) -> str:
@@ -484,17 +469,3 @@ def _parse_json_object(raw: str | None) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         return None
     return obj if isinstance(obj, dict) else None
-
-
-def _cli(argv: list[str]) -> str:
-    # Prompt is stdin-equivalent via -p. Keys never appear on argv.
-    proc = subprocess.run(
-        argv,
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=_CLI_TIMEOUT_S,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError("cli_nonzero")
-    return proc.stdout or ""

@@ -36,9 +36,12 @@ unchanged. This package is a separate engine from `insight_evidence`,
 
 HTTP hops go through `dms_core.ov_chat.post_chat` (egress declared: role
 `reason`, schema + question). Direct / shim mode (`DMS_LLM_DIRECT=1` or
-`CLAUDE_SHIM_URL`) does not need the vault URL. CLI `claude -p` then
-`cursor-agent -p` are local fallbacks. The hop that answered is stamped on
-`provider`. A fallback is never silent (`primary: false`).
+`CLAUDE_SHIM_URL`) does not need the vault URL and does not put the prompt
+on argv. The hop that answered is stamped on `provider`. A fallback is
+never silent (`primary: false`).
+
+Findings prose is supplied by the caller or the model. DMS verifies figures
+against rows; it does not write the executive narrative.
 
 Tests inject `complete=` and never open a network hop.
 

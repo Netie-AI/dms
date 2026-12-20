@@ -18,6 +18,7 @@ from dms_core.ml_insights.models import (
     FrameResult,
     VerifiedFinding,
     VerifiedInsightBundle,
+    VerifierResult,
     canonical_sha256,
 )
 from dms_core.ml_insights.verifier import verify_narrative
@@ -98,7 +99,6 @@ def assemble_bundle(
 
     contribs = list(drivers.contributions) if drivers and not drivers.abstained else []
     anomalies = list(drivers.anomalies) if drivers and not drivers.abstained else []
-    findings_src = narrative or _row_backed_narrative(frame, backtest, contribs, anomalies)
     extra = list(extra_values or [])
     if schema.row_count:
         extra.append(float(schema.row_count))
@@ -108,33 +108,33 @@ def assemble_bundle(
         backtest_for_check = None
     else:
         backtest_for_check = backtest
-    verifier = verify_narrative(
-        findings_src,
-        records,
-        backtest=backtest_for_check,
-        contributions=contribs,
-        anomalies=anomalies,
-        extra_values=extra,
-    )
-    if verifier.abstained:
-        return VerifiedInsightBundle(
-            abstained=True,
-            reason=verifier.reason,
-            sql=sql,
-            row_hash=data_hash,
-            data_sha256=data_hash,
-            sql_sha256=sql_hash,
-            frame=frame,
-            backtest=backtest,
-            drivers=contribs,
+    verifier: VerifierResult | None = None
+    findings: list[VerifiedFinding] = []
+    if narrative:
+        verifier = verify_narrative(
+            narrative,
+            records,
+            backtest=backtest_for_check,
+            contributions=contribs,
             anomalies=anomalies,
-            provider=frame.provider,
-            verifier=verifier,
+            extra_values=extra,
         )
-
-    findings = [
-        VerifiedFinding(text=verifier.verified_narrative, checks=list(verifier.checks))
-    ]
+        if verifier.abstained:
+            return VerifiedInsightBundle(
+                abstained=True,
+                reason=verifier.reason,
+                sql=sql,
+                row_hash=data_hash,
+                data_sha256=data_hash,
+                sql_sha256=sql_hash,
+                frame=frame,
+                backtest=backtest,
+                drivers=contribs,
+                anomalies=anomalies,
+                provider=frame.provider,
+                verifier=verifier,
+            )
+        findings = [VerifiedFinding(text=verifier.verified_narrative, checks=list(verifier.checks))]
     return VerifiedInsightBundle(
         findings=findings,
         sql=sql,
@@ -170,38 +170,6 @@ def validate_bundle(payload: Mapping[str, Any] | VerifiedInsightBundle) -> Verif
 
 def bundle_json_schema() -> dict[str, Any]:
     return VerifiedInsightBundle.model_json_schema()
-
-
-def _row_backed_narrative(
-    frame: FrameResult,
-    backtest: BacktestResult | None,
-    contribs: Sequence[Any],
-    anomalies: Sequence[Any],
-) -> str:
-    parts: list[str] = []
-    if backtest and not backtest.abstained and backtest.selected_model:
-        mape = None
-        for score in backtest.scores:
-            if score.selected:
-                mape = score.mape
-                break
-        if backtest.point_forecast:
-            p50 = backtest.intervals[0].p50 if backtest.intervals else backtest.point_forecast[0]
-            parts.append(
-                f"Selected {backtest.selected_model} with holdout MAPE {mape}. "
-                f"Next point {p50}."
-            )
-    if contribs:
-        total = sum(item.contribution for item in contribs)
-        parts.append(f"Period change {total}.")
-        for item in contribs[:8]:
-            parts.append(f"{item.group_key} contributed {item.contribution}.")
-    if anomalies:
-        parts.append(f"{len(anomalies)} anomal" + ("y" if len(anomalies) == 1 else "ies") + ".")
-        parts.append(f"First flagged value {anomalies[0].value}.")
-    if not parts and frame.target_column:
-        parts.append(f"Framed {frame.task_type} on {frame.target_column}.")
-    return " ".join(parts).strip()
 
 
 def _chart_intents(

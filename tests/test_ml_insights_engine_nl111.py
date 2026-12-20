@@ -110,6 +110,12 @@ def test_library_has_no_domain_strings() -> None:
     assert "in goal" not in src
     assert "goal.lower" not in src
     assert "OPENVAULT_URL" not in src
+    assert "subprocess" not in src
+    assert "shutil" not in src
+    assert "claude -p" not in src
+    assert "cursor-agent -p" not in src
+    bundle_src = (LIB / "bundle.py").read_text(encoding="utf-8")
+    assert "_row_backed_narrative" not in bundle_src
 
 
 def test_flag_off_routes_404(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -248,6 +254,7 @@ def test_three_unrelated_tables_end_to_end(monkeypatch: pytest.MonkeyPatch) -> N
         assert again == dumps_bundle(validate_bundle(json.loads(again)))
         assert bundle.provider is not None
         assert bundle.provider.provider == "injected"
+        assert bundle.findings == []
 
 
 def test_rolling_origin_picks_lowest_oos_and_orders_intervals(
@@ -382,13 +389,40 @@ def test_bundle_contract_deterministic(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "properties" in schema
     assert bundle.chart_intents
     assert bundle.chart_intents[0].kind in {"line", "bar", "table", "scatter"}
+    assert bundle.findings == []
+    assert bundle.verifier is None
+
+    lied = assemble_bundle(
+        goal="forecast next 6 periods",
+        columns=["ds", "y", "ent"],
+        rows=rows,
+        sql=sql,
+        complete=_complete("forecast", "y", "ds"),
+        horizon=3,
+        narrative="Revenue will be 99999.5 next period.",
+    )
+    assert lied.abstained is True
+    assert lied.reason == "unverified_figures"
+
+    backed = assemble_bundle(
+        goal="forecast next 6 periods",
+        columns=["ds", "y", "ent"],
+        rows=rows,
+        sql=sql,
+        complete=_complete("forecast", "y", "ds"),
+        horizon=3,
+        narrative="There are 28 rows.",
+    )
+    assert backed.abstained is False
+    assert backed.findings
+    assert "28" in backed.findings[0].text
 
 
 def test_framer_abstains_when_too_short_or_flat(monkeypatch: pytest.MonkeyPatch) -> None:
     _on(monkeypatch)
     from dms_core.ml_insights.framer import frame_task
 
-    short = [{"ds": f"2020-01-{i+1:02d}", "y": float(i)} for i in range(4)]
+    short = [{"ds": f"2020-01-{i + 1:02d}", "y": float(i)} for i in range(4)]
     framed = frame_task(
         goal="forecast",
         columns=["ds", "y"],
@@ -475,6 +509,24 @@ def test_provider_fallback_is_not_silent(monkeypatch: pytest.MonkeyPatch) -> Non
     assert result.provider.provider == "anthropic-api"
     assert result.provider.primary is False
     assert calls == ["primary", "fallback"]
+
+
+def test_hop_plan_is_post_chat_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    from dms_core.ml_insights.framer import _hop_plan
+
+    hops = _hop_plan()
+    assert hops == [("ov-chat", "post_chat", hops[0][2])]
+    assert len(hops) == 1
+
+
+def test_table_in_caps_rows() -> None:
+    from dms_api.routes.ml_insights import TableIn
+    from pydantic import ValidationError
+
+    TableIn(columns=["y"], rows=[{"y": 1}])
+    with pytest.raises(ValidationError):
+        TableIn(columns=["y"], rows=[{"y": 1}] * 10_001)
 
 
 def test_route_module_stays_in_core() -> None:

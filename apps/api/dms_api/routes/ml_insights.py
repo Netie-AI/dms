@@ -29,7 +29,7 @@ class TableIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     columns: list[str] = Field(min_length=1)
-    rows: list[dict[str, Any] | list[Any]] = Field(default_factory=list)
+    rows: list[dict[str, Any] | list[Any]] = Field(default_factory=list, max_length=10_000)
     dtypes: dict[str, str] = Field(default_factory=dict)
     sql: str = ""
     goal: str = Field(default="frame this table", min_length=1, max_length=4000)
