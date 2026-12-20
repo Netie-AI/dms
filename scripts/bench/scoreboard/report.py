@@ -151,7 +151,7 @@ def summarize_records(
     *,
     expected: int | None = None,
 ) -> dict[str, Any]:
-    """Per-dataset and per-database EX plus counts. Partial is INCOMPLETE."""
+    """Per dataset+arm and per-database EX plus counts. Partial is INCOMPLETE."""
     latest: dict[tuple[str, str, str], dict[str, Any]] = {}
     order: list[tuple[str, str, str]] = []
     for raw in records:
@@ -168,14 +168,13 @@ def summarize_records(
     infra = sum(1 for row in rows if row.get("contaminated"))
     incomplete = infra > 0 or (expected is not None and n_total != expected)
 
-    by_dataset: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    by_dataset_arm: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
-        by_dataset[str(row.get("dataset") or "")].append(row)
+        by_dataset_arm[(str(row.get("dataset") or ""), str(row.get("arm") or ""))].append(row)
 
     datasets: list[dict[str, Any]] = []
-    for name in sorted(by_dataset):
-        group = by_dataset[name]
-        datasets.append(_group_summary(name, group))
+    for name, arm in sorted(by_dataset_arm):
+        datasets.append(_group_summary(name, by_dataset_arm[(name, arm)], arm=arm))
 
     times = [
         float(row["t_ms"])
@@ -196,7 +195,9 @@ def summarize_records(
     }
 
 
-def _group_summary(name: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def _group_summary(
+    name: str, rows: Sequence[Mapping[str, Any]], *, arm: str = ""
+) -> dict[str, Any]:
     counts: Counter[str] = Counter()
     official = 0
     by_db: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
@@ -227,6 +228,7 @@ def _group_summary(name: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, An
         )
     return {
         "id": name,
+        "arm": arm,
         "ex": ex_pair(official, len(rows)),
         "correct": counts["correct"],
         "wrong": counts["wrong"],
@@ -240,24 +242,41 @@ def _group_summary(name: str, rows: Sequence[Mapping[str, Any]]) -> dict[str, An
     }
 
 
+def _delta_key(row: Mapping[str, Any]) -> str:
+    name = str(row.get("id") or "")
+    arm = str(row.get("arm") or "")
+    return f"{name}:{arm}" if arm else name
+
+
 def delta_and_regression(
     current: Sequence[Mapping[str, Any]],
     baseline: Sequence[Mapping[str, Any]] | None,
     tolerance: float,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Per-dataset EX delta. ``regressed`` is true when any dataset drops too far."""
-    old = {str(row.get("id")): row for row in (baseline or []) if row.get("id")}
+    """Per dataset+arm EX delta. ``regressed`` is true when any row drops too far."""
+    old_by_key: dict[str, Mapping[str, Any]] = {}
+    old_by_id: dict[str, Mapping[str, Any]] = {}
+    for row in baseline or []:
+        name = str(row.get("id") or "")
+        if not name:
+            continue
+        old_by_id.setdefault(name, row)
+        old_by_key[_delta_key(row)] = row
     deltas: list[dict[str, Any]] = []
     regressed = False
     for row in current:
         name = str(row.get("id") or "")
-        prev = old.get(name)
+        arm = str(row.get("arm") or "")
+        prev = old_by_key.get(_delta_key(row))
+        if prev is None and arm in {"", "stub"}:
+            prev = old_by_id.get(name)
         drop = drop_exceeds(prev.get("ex") if prev else None, row.get("ex"), tolerance)
         if drop:
             regressed = True
         deltas.append(
             {
                 "id": name,
+                "arm": arm,
                 "ex": row.get("ex"),
                 "baseline_ex": prev.get("ex") if prev else None,
                 "drop": drop,
@@ -360,15 +379,16 @@ def render_md(board: Mapping[str, Any]) -> str:
     lines.append(f"regressed: {str(bool(board.get('regressed'))).lower()}")
     lines.append("")
     lines.append(
-        "| dataset | EX | correct | wrong | abstain | rule-served | error | p50 ms | p95 ms |"
+        "| dataset | arm | EX | correct | wrong | abstain | rule-served | error | p50 ms | p95 ms |"
     )
-    lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+    lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for row in board.get("datasets") or []:
         p50_cell = "n/a" if row.get("p50_ms") is None else f"{row['p50_ms']:.3f}"
         p95_cell = "n/a" if row.get("p95_ms") is None else f"{row['p95_ms']:.3f}"
         lines.append(
-            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
                 row.get("id"),
+                row.get("arm") or "",
                 format_ex(row.get("ex")),
                 row.get("correct"),
                 row.get("wrong"),
@@ -382,13 +402,14 @@ def render_md(board: Mapping[str, Any]) -> str:
     lines.append("")
     lines.append("Per database")
     lines.append("")
-    lines.append("| dataset | db | EX | correct | wrong | abstain | rule-served | error |")
-    lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    lines.append("| dataset | arm | db | EX | correct | wrong | abstain | rule-served | error |")
+    lines.append("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
     for row in board.get("datasets") or []:
         for db in row.get("databases") or []:
             lines.append(
-                "| {} | {} | {} | {} | {} | {} | {} | {} |".format(
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |".format(
                     row.get("id"),
+                    row.get("arm") or "",
                     db.get("db_id"),
                     format_ex(db.get("ex")),
                     db.get("correct"),
@@ -402,11 +423,11 @@ def render_md(board: Mapping[str, Any]) -> str:
         lines.append("")
         lines.append("Delta vs baseline")
         lines.append("")
-        lines.append("| dataset | EX | baseline EX | drop |")
-        lines.append("| --- | --- | --- | --- |")
+        lines.append("| dataset | arm | EX | baseline EX | drop |")
+        lines.append("| --- | --- | --- | --- | --- |")
         for row in board["delta"]:
             lines.append(
-                f"| {row.get('id')} | {format_ex(row.get('ex'))} | "
+                f"| {row.get('id')} | {row.get('arm') or ''} | {format_ex(row.get('ex'))} | "
                 f"{format_ex(row.get('baseline_ex'))} | {str(bool(row.get('drop'))).lower()} |"
             )
     absent = board.get("not_run") or []

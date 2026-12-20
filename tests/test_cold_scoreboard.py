@@ -72,6 +72,7 @@ def test_aggregation_ex_is_correct_over_total_never_rounded(tmp_path: Path) -> N
     assert summary["n_total"] == 6
     synth = summary["datasets"][0]
     assert synth["id"] == "synthetic"
+    assert synth["arm"] == "stub"
     assert synth["ex"] == {"correct": 3, "total": 6}
     assert format_ex(synth["ex"]) == "3/6"
     assert synth["correct"] == 2
@@ -84,6 +85,50 @@ def test_aggregation_ex_is_correct_over_total_never_rounded(tmp_path: Path) -> N
     assert by_db["yard"]["ex"] == {"correct": 1, "total": 2}
     assert summary["p50_ms"] == 30
     assert summary["p95_ms"] == 100
+
+
+def test_live_arms_are_not_mixed_into_one_ex(tmp_path: Path) -> None:
+    pack = _pack(tmp_path)
+    stub, expected = grade_offline(pack["questions"])
+    assert expected == 6
+    mixed: list[dict] = []
+    for arm in ("dms", "plain"):
+        for row in stub:
+            copy = dict(row)
+            copy["arm"] = arm
+            mixed.append(copy)
+    summary = summarize_records(mixed, expected=12)
+    assert summary["status"] == "COMPLETE"
+    assert summary["n_total"] == 12
+    by_arm = {(row["id"], row["arm"]): row for row in summary["datasets"]}
+    assert set(by_arm) == {("synthetic", "dms"), ("synthetic", "plain")}
+    for row in by_arm.values():
+        assert row["ex"] == {"correct": 3, "total": 6}
+        by_db = {db["db_id"]: db for db in row["databases"]}
+        assert by_db["shop"]["ex"] == {"correct": 2, "total": 4}
+        assert by_db["yard"]["ex"] == {"correct": 1, "total": 2}
+    md = render_md(
+        {
+            "mode": "live",
+            "label": "live",
+            "commit": "abc",
+            "timestamp": "2026-12-18T00:00:00Z",
+            "dms_version": "0.1.0",
+            "pin": "0.1.0",
+            "status": "COMPLETE",
+            "reason": "",
+            "n_total": 12,
+            "infra_unscored": 0,
+            "p50_ms": 30,
+            "p95_ms": 100,
+            "regressed": False,
+            "datasets": summary["datasets"],
+            "delta": [],
+            "not_run": [],
+        }
+    )
+    assert "6/12" not in md
+    assert md.count("3/6") == 2
 
 
 def test_delta_and_regression_detection(tmp_path: Path) -> None:
@@ -330,6 +375,7 @@ def test_ex_pair_never_rounds() -> None:
             "datasets": [
                 {
                     "id": "synthetic",
+                    "arm": "stub",
                     "ex": {"correct": 1, "total": 3},
                     "correct": 1,
                     "wrong": 1,

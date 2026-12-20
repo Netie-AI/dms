@@ -4,6 +4,7 @@
   "datasets": [
     {
       "id": "synthetic",
+      "arm": "stub",
       "ex": {"correct": 3, "total": 6},
       "correct": 2,
       "wrong": 1,
