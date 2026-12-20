@@ -18,3 +18,8 @@ Verified queries: `list_verified_queries` on the serving file. Learned SQL:
 `DMS_PLAIN_PATH` already runs first. `take_plain` returns None on no model /
 dead first hop, then `DMS_RULES_LEGACY` (default on) serves. Generality counts
 that as `rule_served`.
+
+The hold runs only inside `if allow_gen and granted` after take_plain /
+floor miss. An empty grant on the product lane still reaches Cortex
+(GRANT-READ-02). Putting it after that block abstained document-only
+Spaces as `ai_path_unavailable` and skipped the Cortex ask.

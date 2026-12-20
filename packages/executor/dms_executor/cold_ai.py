@@ -4,6 +4,8 @@ On, a cold Space cannot fall through to a legacy rule lane. The AI path
 (plain path, then AI floor / sell when those flags are on) still runs.
 If that path returns nothing (flag off, no model, or a dead first hop),
 this module returns a named abstain instead of L1 / compile / word lanes.
+The caller runs this only after ``take_plain`` was entered. An empty grant
+skips it so a document-only Space still reaches the Cortex ask.
 
 A Space is cold when it has no steward-approved structural ontology
 (object, link, measure, grain), no verified queries, and no learned SQL

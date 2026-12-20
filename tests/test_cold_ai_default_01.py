@@ -334,6 +334,47 @@ def test_flag_on_curated_matches_flag_off(tmp_path: Path, monkeypatch: pytest.Mo
     assert _stable(on) == _stable(off)
 
 
+def test_empty_grant_still_reaches_cortex_when_flag_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A readable empty grant is document-only (GRANT-READ-02).
+
+    The cold hold must not fire: product lane still asks Cortex, flag on or off.
+    """
+    db = tmp_path / "cold.duckdb"
+    ensure_demo_warehouse(db)
+
+    def _empty(self: Any, *, space_id: str | None = None) -> list[str]:
+        return []
+
+    monkeypatch.setattr(Executor, "grantable_tables", _empty)
+
+    def _run() -> tuple[dict[str, Any], int]:
+        cortex = _Spoof()
+        exe = Executor(cortex=cortex, minter=_minter(), warehouse_path=db)  # type: ignore[arg-type]
+        try:
+            env = exe.live_ask(
+                "What does the filed policy say?",
+                space_id=FINANCE,
+                session_id="ses_empty_grant",
+            )
+        finally:
+            exe.close()
+        return env, len(cortex.asks)
+
+    monkeypatch.delenv(FLAG, raising=False)
+    off, off_asks = _run()
+    monkeypatch.setenv(FLAG, "1")
+    on, on_asks = _run()
+    assert_envelope_valid(off)
+    assert_envelope_valid(on)
+    assert off_asks == 1
+    assert on_asks == 1
+    assert off.get("abstain_reason") != REASON
+    assert on.get("abstain_reason") != REASON
+    assert on.get("served_route") != f"abstain:{STAGE}"
+
+
 def test_take_cold_ai_is_none_when_off_or_curated(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

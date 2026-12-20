@@ -35,7 +35,7 @@ Ask order in `Executor._live_ask` (`packages/executor/dms_executor/__init__.py`)
 | In-place ask (Space ops) | `inplace_ask.take_inplace_ask` via `__init__.py:1582-1611` | Yes, if Space ops | Unchanged (not a rule lane) |
 | Plain AI path | `plain_path.take_plain` `__init__.py:1613-1633`; fall-through `plain_path.py:203-204,307-309,483-486` | Yes if model hop works; `None` if off, no model, or first hop fails | Still runs first |
 | AI floor / sell | `__init__.py:1635-1703` | Yes when those flags are on | Still runs (AI) |
-| **Cold AI hold** | `cold_ai.take_cold_ai` `__init__.py:1705-1715` | Named abstain `ai_path_unavailable` | **New** |
+| **Cold AI hold** | `cold_ai.take_cold_ai` inside `if allow_gen and granted` `__init__.py:1705-1719` | Named abstain `ai_path_unavailable` | **New** (not run when grants are empty) |
 | Follow-up | `session_followup.maybe_followup` `__init__.py:1725` | Can serve | Held (never reached) |
 | Verified queries | `maybe_verified_ask` `__init__.py:1741` | Yes (L0) | Cold has none; curated still hits |
 | L1 phrase pack | `maybe_pack_ask` `__init__.py:1796`; held by `hold_rule_serve` `__init__.py:1774` | Yes (`rule_served`) | Held |
@@ -43,7 +43,7 @@ Ask order in `Executor._live_ask` (`packages/executor/dms_executor/__init__.py`)
 | Cascade | `__init__.py:1860` | Can abstain/serve | Held |
 | Bronze sheet lane | `maybe_bronze_sheet_ask` `__init__.py:1918` | Yes (word lane) | Held |
 | Ontology compile / Insights generate | `maybe_generative_ask` `__init__.py:2001`; compile hold `generative_ask.py:1793-1795` | Yes (compile or model SQL) | Held |
-| Contract Cortex ask | `__init__.py:2073` | Yes | Held |
+| Contract Cortex ask | `__init__.py:2073` | Yes | Held after a granted AI miss; empty grant still reaches it (GRANT-READ-02) |
 | Demo router (not live_ask) | `Executor.demo_ask` `__init__.py:798-816`; `chat.py:685` when `dms_ask_mode=demo` | Yes (word / pack) | **Not this flag** |
 | Demo fallback after live error | `chat.py:627-638,705-708` | Yes when `DMS_DEMO_FALLBACK` | **Not this flag** |
 | Question-word locker | `keyword_routes.locked_measure` | Compile input | Held on live_ask |
@@ -75,6 +75,8 @@ This PR does not change `DMS_PLAIN_PATH` or `DMS_RULES_LEGACY`.
 
 ## Safety
 
-The hold sits after grant checks and after the AI path. It does not bypass
-read-only SELECT, Space-scoped grants, verified joins (rule 16), local PII
-masking, route stamps, or envelope checks.
+The hold sits after grant checks and after the AI path, and only when
+``allow_gen and granted`` was true (``take_plain`` was entered). An empty
+grant on the product lane still reaches the Cortex ask (GRANT-READ-02).
+It does not bypass read-only SELECT, Space-scoped grants, verified joins
+(rule 16), local PII masking, route stamps, or envelope checks.
