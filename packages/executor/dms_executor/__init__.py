@@ -369,6 +369,7 @@ from dms_executor.verified_queries import (
     openvault_embedder,
     preview_adjusted_sql,
     register_verified_query,
+    run_gated_sql,
     save_steward_adjusted,
 )
 from dms_executor.warehouse_browse import (
@@ -3919,6 +3920,7 @@ __all__ = [
     "ResultNotFound",
     "preview_adjusted_sql",
     "register_verified_query",
+    "run_gated_sql",
     "save_steward_adjusted",
     "allowlisted_roots",
     "is_filesystem_uri",

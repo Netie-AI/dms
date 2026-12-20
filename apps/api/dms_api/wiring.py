@@ -317,9 +317,9 @@ def run_gated_sql(*, space_id: str, sql: str) -> dict[str, Any]:
     Same gates as steward Adjust preview (``validate_compiled_sql`` then
     ``run_readonly``). Does not require ``DMS_STUDIO_ADJUST``.
     """
-    from dms_executor.verified_queries import run_gated_sql as gated
-
-    return gated(sql=sql, space_id=space_id, dialect=dms_executor.SERVING_DIALECT)
+    return dms_executor.run_gated_sql(
+        sql=sql, space_id=space_id, dialect=dms_executor.SERVING_DIALECT
+    )
 
 
 def import_semantic_file(
