@@ -1,0 +1,7 @@
+{
+  "sobjects": [
+    {"name": "Ticket__c", "queryable": true},
+    {"name": "Project__c", "queryable": true},
+    {"name": "ApexLog", "queryable": false}
+  ]
+}
