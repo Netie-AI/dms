@@ -34,11 +34,11 @@ unchanged. This package is a separate engine from `insight_evidence`,
 
 ## Model hops
 
-Primary: NAS Claude Code Sonnet shim (`CLAUDE_SHIM_URL`, or `DMS_LLM_DIRECT=1`
-loopback, or `claude -p`). Fallback: Anthropic API (`ANTHROPIC_API_KEY`), then
-Cursor shim (`CURSOR_SHIM_URL` or `cursor-agent -p`). The hop that answered is
-stamped on `provider`. A fallback is never silent (`primary: false`). Direct /
-shim mode does not read or require `OPENVAULT_URL`.
+HTTP hops go through `dms_core.ov_chat.post_chat` (egress declared: role
+`reason`, schema + question). Direct / shim mode (`DMS_LLM_DIRECT=1` or
+`CLAUDE_SHIM_URL`) does not need the vault URL. CLI `claude -p` then
+`cursor-agent -p` are local fallbacks. The hop that answered is stamped on
+`provider`. A fallback is never silent (`primary: false`).
 
 Tests inject `complete=` and never open a network hop.
 

@@ -12,11 +12,9 @@ import json
 import os
 import shutil
 import subprocess
-import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlsplit
 
 from dms_core.ml_insights.flag import is_ml_insights_enabled
 from dms_core.ml_insights.models import (
@@ -27,6 +25,7 @@ from dms_core.ml_insights.models import (
     SchemaSummary,
     TaskType,
 )
+from dms_core.ov_chat import CHAT_PATH, Egress, OvCallError, Sends, direct_enabled, post_chat
 
 CompleteFn = Callable[[str], str]
 
@@ -44,9 +43,8 @@ MIN_ANOMALY_ROWS = 8
 MIN_DRIVER_GROUPS = 1
 MIN_CLASSIFY_ROWS = 20
 MIN_SEGMENT_ROWS = 20
-_HTTP_TIMEOUT_S = 20.0
 _CLI_TIMEOUT_S = 45.0
-_PRIMARY_PROVIDERS = frozenset({"claude-code-shim", "claude-cli"})
+_PRIMARY_PROVIDERS = frozenset({"ov-chat", "claude-code-shim", "claude-cli", "claude-code"})
 
 _FRAME_SYSTEM = (
     "You frame an analytical or ML task from a schema profile. "
@@ -167,11 +165,10 @@ def _ask_model(
 
 
 def complete_via_hops(prompt: str) -> tuple[str | None, ProviderProvenance]:
-    """Primary: Claude Code shim / CLI. Fallback: Anthropic API, then Cursor shim.
+    """HTTP hops go through ``ov_chat.post_chat``. CLI shims are a local fallback.
 
-    Direct/shim hops do not use the vault URL. Each hop is recorded. The hop
-    that answered is the provenance provider; ``primary`` is true only for the
-    Claude Code family.
+    Direct / shim mode does not need the vault URL. The hop that answered is
+    stamped on provenance; ``primary`` is true only for the Claude Code family.
     """
     attempted: list[str] = []
     for provider, route, fn in _hop_plan():
@@ -195,20 +192,6 @@ def complete_via_hops(prompt: str) -> tuple[str | None, ProviderProvenance]:
     )
 
 
-def _bind_openai(url: str, model: str) -> CompleteFn:
-    def inner(prompt: str) -> str:
-        return _openai_chat(url, model, prompt)
-
-    return inner
-
-
-def _bind_anthropic(key: str) -> CompleteFn:
-    def inner(prompt: str) -> str:
-        return _anthropic_chat(prompt, key)
-
-    return inner
-
-
 def _bind_cli(argv: list[str]) -> CompleteFn:
     def inner(prompt: str) -> str:
         return _cli([*argv, prompt])
@@ -216,34 +199,47 @@ def _bind_cli(argv: list[str]) -> CompleteFn:
     return inner
 
 
+def _via_post_chat(prompt: str) -> str:
+    shim = os.environ.get("CLAUDE_SHIM_URL", "").strip()
+    local = direct_enabled() or bool(shim)
+    url = None
+    if shim and not direct_enabled():
+        url = shim.rstrip("/") + CHAT_PATH
+    reply = post_chat(
+        {"role": "reason", "messages": [{"role": "user", "content": prompt}]},
+        egress=Egress(
+            role="reason",
+            sends=frozenset({Sends.QUESTION, Sends.SCHEMA}),
+            local=local,
+        ),
+        url=url,
+        auth=not local,
+        upstream_s=20.0,
+    )
+    text = _content_from_reply(reply)
+    if not text:
+        raise OvCallError("ov_reply_unreadable")
+    return text
+
+
+def _content_from_reply(reply: Any) -> str:
+    if isinstance(reply, str):
+        return reply
+    if not isinstance(reply, Mapping):
+        return ""
+    choices = reply.get("choices") or []
+    if choices:
+        message = choices[0].get("message") or {}
+        return str(message.get("content") or "")
+    return str(reply.get("content") or reply.get("text") or "")
+
+
 def _hop_plan() -> list[tuple[str, str, CompleteFn]]:
-    hops: list[tuple[str, str, CompleteFn]] = []
-    shim_url = os.environ.get("CLAUDE_SHIM_URL", "").strip()
-    shim_model = os.environ.get("CLAUDE_SHIM_MODEL", "claude").strip() or "claude"
-    if shim_url:
-        hops.append(("claude-code-shim", shim_url, _bind_openai(shim_url, shim_model)))
-    if os.environ.get("DMS_LLM_DIRECT", "").strip() == "1" and not shim_url:
-        hops.append(
-            (
-                "claude-code-shim",
-                "http://127.0.0.1:8091/v1",
-                _bind_openai("http://127.0.0.1:8091/v1", "claude"),
-            )
-        )
+    hops: list[tuple[str, str, CompleteFn]] = [
+        ("ov-chat", "post_chat", _via_post_chat),
+    ]
     if shutil.which("claude"):
         hops.append(("claude-cli", "cli:claude", _bind_cli(["claude", "-p"])))
-    key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
-    if key:
-        hops.append(
-            (
-                "anthropic-api",
-                "https://api.anthropic.com/v1/messages",
-                _bind_anthropic(key),
-            )
-        )
-    cursor_url = os.environ.get("CURSOR_SHIM_URL", "").strip()
-    if cursor_url:
-        hops.append(("cursor-shim", cursor_url, _bind_openai(cursor_url, "cursor-agent")))
     if shutil.which("cursor-agent"):
         hops.append(("cursor-shim", "cli:cursor-agent", _bind_cli(["cursor-agent", "-p"])))
     return hops
@@ -490,49 +486,6 @@ def _parse_json_object(raw: str | None) -> dict[str, Any] | None:
     return obj if isinstance(obj, dict) else None
 
 
-def _openai_chat(base: str, model: str, prompt: str) -> str:
-    url = _chat_url(base)
-    body = json.dumps(
-        {"model": model, "messages": [{"role": "user", "content": prompt}]}
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        url, data=body, method="POST", headers={"Content-Type": "application/json"}
-    )
-    with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    choices = payload.get("choices") or []
-    if not choices:
-        return ""
-    message = choices[0].get("message") or {}
-    return str(message.get("content") or "")
-
-
-def _anthropic_chat(prompt: str, key: str) -> str:
-    body = json.dumps(
-        {
-            "model": os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-4-5").strip()
-            or "claude-sonnet-4-5",
-            "max_tokens": 1024,
-            "messages": [{"role": "user", "content": prompt}],
-        }
-    ).encode("utf-8")
-    req = urllib.request.Request(
-        "https://api.anthropic.com/v1/messages",
-        data=body,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "x-api-key": key,
-            "anthropic-version": "2023-06-01",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=_HTTP_TIMEOUT_S) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
-    blocks = payload.get("content") or []
-    parts = [str(b.get("text") or "") for b in blocks if isinstance(b, dict)]
-    return "".join(parts)
-
-
 def _cli(argv: list[str]) -> str:
     # Prompt is stdin-equivalent via -p. Keys never appear on argv.
     proc = subprocess.run(
@@ -545,13 +498,3 @@ def _cli(argv: list[str]) -> str:
     if proc.returncode != 0:
         raise RuntimeError("cli_nonzero")
     return proc.stdout or ""
-
-
-def _chat_url(base: str) -> str:
-    url = base.strip().rstrip("/")
-    path = urlsplit(url).path
-    if path.endswith("/chat/completions"):
-        return url
-    if path.endswith("/v1") or path.endswith("/openai"):
-        return url + "/chat/completions"
-    return url + "/v1/chat/completions"
