@@ -161,6 +161,12 @@ def _actor(request: Request, settings: Any) -> str:
 
 def _key(request: Request) -> str:
     raw = create_caller_key(request.headers.get("x-openvault-key"))
+    if not raw:
+        from dms_core.ov_chat import direct_enabled
+
+        if direct_enabled():
+            return ""
+        raise HTTPException(status_code=401, detail="ov_api_key_required")
     if not raw.startswith("ov_") or " " in raw or len(raw) <= 3:
         raise HTTPException(status_code=401, detail="ov_api_key_required")
     return raw
