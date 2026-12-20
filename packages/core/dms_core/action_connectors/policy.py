@@ -24,6 +24,7 @@ from dms_core.action_connectors.schema import (
 DECISION_AUTO = "auto_approved"
 DECISION_MANAGER = "awaiting_manager_approval"
 DECISION_BLOCKED = "blocked_by_policy"
+DEFAULT_MANAGER_ROLES = frozenset({"admin", "manager"})
 
 
 class PolicyAdapterUnwired(RuntimeError):
@@ -93,6 +94,17 @@ class StandalonePolicyEvaluator:
         trace.append({"step": "duplicate", "status": "passed", "detail": "no open duplicate"})
 
         cap = first_stem_number(gov, DAILY_CAP_STEM)
+        auto_max = first_stem_number(gov, AUTO_APPROVE_STEM)
+        manager_above = first_stem_number(gov, MANAGER_STEM)
+        spend_policy = cap is not None or auto_max is not None or manager_above is not None
+        if spend_policy and request.amount is None:
+            return _blocked(
+                "Spend amount could not be determined from the payload.",
+                trace,
+                request.amount,
+                step="daily_cap",
+                detail="no amount, quantity, or unit_cost fields",
+            )
         amount = request.amount if request.amount is not None else 0.0
         if cap is not None and (request.today_approved_total + amount) > cap:
             return _blocked(
@@ -106,8 +118,6 @@ class StandalonePolicyEvaluator:
             )
         trace.append({"step": "daily_cap", "status": "passed", "detail": "under daily cap"})
 
-        auto_max = first_stem_number(gov, AUTO_APPROVE_STEM)
-        manager_above = first_stem_number(gov, MANAGER_STEM)
         threshold = manager_above if manager_above is not None else auto_max
         if threshold is not None and request.amount is not None and request.amount > threshold:
             reason = (
@@ -155,6 +165,20 @@ def _allowed_roles(gov: Mapping[str, Any]) -> set[str]:
     if not isinstance(raw, list):
         return set()
     return {str(item).strip().lower() for item in raw if str(item).strip()}
+
+
+def manager_roles(gov: Mapping[str, Any]) -> set[str]:
+    """Roles that may four-eyes a manager-approval proposal. Steward is not one."""
+    raw = gov.get("manager_roles")
+    if isinstance(raw, list) and raw:
+        found = {str(item).strip().lower() for item in raw if str(item).strip()}
+        if found:
+            return found
+    return set(DEFAULT_MANAGER_ROLES)
+
+
+def is_manager_role(role: str, gov: Mapping[str, Any]) -> bool:
+    return (role or "").strip().lower() in manager_roles(gov)
 
 
 def _blocked(

@@ -7,7 +7,7 @@ import secrets
 import threading
 import urllib.error
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -32,6 +32,7 @@ from dms_core.action_connectors.policy import (
     PolicyEvaluator,
     PolicyRequest,
     StandalonePolicyEvaluator,
+    is_manager_role,
 )
 from dms_core.action_connectors.schema import (
     ConnectorManifest,
@@ -79,6 +80,7 @@ class Runtime:
     evaluator: PolicyEvaluator
     complete: CompleteFn | None = None
     http_post: Any | None = None
+    secret_loader: Callable[[str], str] | None = None
     proposals: dict[str, Proposal] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -170,7 +172,7 @@ def propose(
     governed = _governed_trace(
         evidence_ok=evidence_ok,
         evidence_detail=(
-            f"{len(rows)} verified evidence row(s)"
+            f"{len(rows)} supplied evidence row(s); caller-provided, not independently verified"
             if evidence_ok
             else "No evidence rows were supplied"
         ),
@@ -246,6 +248,7 @@ def confirm(
     actor: str,
     actor_role: str,
     runtime: Runtime | None = None,
+    secret_loader: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     rt = runtime or get_runtime()
     with rt.lock:
@@ -258,13 +261,17 @@ def confirm(
         raise ConnectorError("proposal_already_confirmed")
     if proposal.decision == DECISION_BLOCKED:
         raise ConnectorError("blocked_by_policy")
-    if proposal.decision == DECISION_MANAGER and not manager_approved:
-        raise ConnectorError("manager_approval_required")
-    if proposal.decision == DECISION_MANAGER and not _manager_role(actor_role):
-        raise ConnectorError("manager_role_required")
     manifest = get_connector(proposal.connector_id)
     if manifest is None:
         raise ConnectorError("connector_not_found")
+    if proposal.decision == DECISION_MANAGER:
+        _require_distinct_manager(
+            manifest,
+            proposer=proposal.actor,
+            actor=actor,
+            actor_role=actor_role,
+            manager_approved=manager_approved,
+        )
     working = dict(payload) if payload is not None else dict(proposal.payload)
     try:
         validate_instance(working, manifest.input_schema)
@@ -304,16 +311,32 @@ def confirm(
             event="blocked",
         )
         raise ConnectorError("blocked_by_policy")
-    if decision.decision == DECISION_MANAGER and not manager_approved:
-        raise ConnectorError("manager_approval_required")
+    if decision.decision == DECISION_MANAGER:
+        _require_distinct_manager(
+            manifest,
+            proposer=proposal.actor,
+            actor=actor,
+            actor_role=actor_role,
+            manager_approved=manager_approved,
+        )
     want_live = bool(live_dispatch) and live_dispatch_enabled()
-    dispatch = _dispatch(manifest, working, live=want_live, http_post=rt.http_post)
+    dispatch = _dispatch(
+        manifest,
+        working,
+        live=want_live,
+        http_post=rt.http_post,
+        secret_loader=secret_loader if secret_loader is not None else rt.secret_loader,
+    )
     digest = payload_decision_digest(working, decision.decision)
     audit_id = mint_audit_id(digest + proposal.proposal_id)
     secret = secret_ref_check(manifest.governance)
     governed = _governed_trace(
         evidence_ok=proposal.evidence_present,
-        evidence_detail="Evidence accepted at propose.",
+        evidence_detail=(
+            "Caller-supplied evidence rows were accepted at propose."
+            if proposal.evidence_present
+            else "No evidence rows were supplied at propose."
+        ),
         policy_status="passed",
         policy_detail=decision.policy_decision_reason,
         confirm_status="passed",
@@ -417,8 +440,38 @@ def _without_proposal(
     return [row for row in rows if str(row.get("proposal_id") or "") != proposal_id]
 
 
-def _manager_role(role: str) -> bool:
-    return (role or "").strip().lower() in {"admin", "steward", "manager"}
+def _require_distinct_manager(
+    manifest: ConnectorManifest,
+    *,
+    proposer: str,
+    actor: str,
+    actor_role: str,
+    manager_approved: bool,
+) -> None:
+    if not manager_approved:
+        raise ConnectorError("manager_approval_required")
+    if not is_manager_role(actor_role, manifest.governance):
+        raise ConnectorError("manager_role_required")
+    if (actor or "").strip() == (proposer or "").strip():
+        raise ConnectorError("manager_must_be_distinct_actor")
+
+
+def live_url_allowed(url: str) -> bool:
+    """Live POST targets: HTTPS (non-link-local) or HTTP loopback only."""
+    parts = urlsplit(url)
+    scheme = (parts.scheme or "").lower()
+    host = (parts.hostname or "").lower()
+    if not host:
+        return False
+    if host in {"169.254.169.254", "metadata.google.internal", "metadata"}:
+        return False
+    if host.startswith("169.254."):
+        return False
+    if scheme == "https":
+        return True
+    if scheme == "http":
+        return host in {"127.0.0.1", "localhost", "::1"}
+    return False
 
 
 def _iso(now: datetime) -> str:
@@ -472,18 +525,31 @@ def _dispatch(
     *,
     live: bool,
     http_post: Any | None,
+    secret_loader: Callable[[str], str] | None = None,
 ) -> dict[str, Any]:
     endpoints = manifest.delivery_endpoints
     if live:
         url = endpoints.get("live") or ""
         if not url:
             return {"mode": "live", "attempted": False, "reason": "live_endpoint_missing"}
-        status = _post(url, payload, http_post)
+        if not live_url_allowed(url):
+            raise ConnectorError("live_url_not_allowed")
+        ref = _secret_ref(manifest.governance)
+        if not ref:
+            raise ConnectorError("live_secret_ref_required")
+        token = _load_live_token(ref, secret_loader)
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": "Bearer " + token,
+        }
+        status = _post(url, payload, http_post, headers=headers)
         return {
             "mode": "live",
             "attempted": True,
             "host": _host(url),
             "http_status": status,
+            "authorized": True,
         }
     sandbox = endpoints.get("sandbox") or ""
     if sandbox:
@@ -491,24 +557,59 @@ def _dispatch(
             "mode": "sandbox",
             "attempted": False,
             "host": _host(sandbox),
-            "reason": "verified_dry_run",
+            "reason": "dry_run",
         }
-    return {"mode": "dry_run", "attempted": False, "reason": "verified_dry_run"}
+    return {"mode": "dry_run", "attempted": False, "reason": "dry_run"}
+
+
+def _secret_ref(gov: Mapping[str, Any]) -> str:
+    for key in ("openvault_secret_ref", "secret_ref"):
+        raw = gov.get(key)
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return ""
+
+
+def _load_live_token(ref: str, loader: Callable[[str], str] | None) -> str:
+    if loader is None:
+        raise ConnectorError("live_vault_required")
+    try:
+        token = loader(ref)
+    except Exception as exc:
+        raise ConnectorError("live_vault_required") from exc
+    text = str(token or "").strip()
+    if not text:
+        raise ConnectorError("live_vault_required")
+    return text
 
 
 def _host(url: str) -> str:
     return urlsplit(url).hostname or ""
 
 
-def _post(url: str, payload: Mapping[str, Any], http_post: Any | None) -> int | None:
+def _post(
+    url: str,
+    payload: Mapping[str, Any],
+    http_post: Any | None,
+    *,
+    headers: Mapping[str, str] | None = None,
+) -> int | None:
+    hdrs = dict(headers or {})
+    if "Content-Type" not in hdrs:
+        hdrs["Content-Type"] = "application/json"
+    if "Accept" not in hdrs:
+        hdrs["Accept"] = "application/json"
     if http_post is not None:
-        return int(http_post(url, dict(payload)))
+        try:
+            return int(http_post(url, dict(payload), hdrs))
+        except TypeError:
+            return int(http_post(url, dict(payload)))
     data = json.dumps(dict(payload), default=str).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=data,
         method="POST",
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers=dict(hdrs),
     )
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:

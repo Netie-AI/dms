@@ -54,6 +54,7 @@ describe("ActionConnectorsPanel", () => {
       connectorId: "generic.notify.v1",
       request: "Notify the on-call channel for this row.",
       payloadText: JSON.stringify(PROPOSAL.payload, null, 2),
+      evidenceText: '[{"id":1}]',
       proposal: PROPOSAL,
       audit: [
         {
@@ -76,9 +77,34 @@ describe("ActionConnectorsPanel", () => {
     expect(html).toContain("4. Audit Receipt Logged");
     expect(html).toContain('data-testid="action-connectors-confirm"');
     expect(html).toContain("Approve &amp; Execute");
+    expect(html).toContain('data-testid="action-connectors-evidence"');
     expect(html).toContain('data-testid="action-connectors-audit"');
     expect(html).toContain("AUD-DEADBEEF");
     expect(html).toContain("a".repeat(64));
     expect(html).toContain("Verified auto-approve");
+    expect(html).toContain('data-testid="action-connectors-confirm"');
+  });
+
+  it("keeps manager approval on a distinct button and does not self-approve", () => {
+    const state: PanelState = {
+      ...idleState(),
+      connectors: CONNECTORS,
+      connectorId: "generic.notify.v1",
+      request: "Notify the on-call channel for this row.",
+      payloadText: JSON.stringify(PROPOSAL.payload, null, 2),
+      proposal: {
+        ...PROPOSAL,
+        decision: "awaiting_manager_approval",
+        policy_decision_reason: "Amount is above the manager-approval threshold.",
+      },
+    };
+    const html = view(state);
+    expect(html).toContain("Manager approval required");
+    expect(html).toContain("Manager approve &amp; execute");
+    expect(html).toContain('data-testid="action-connectors-manager-confirm"');
+    expect(html).toContain("A distinct manager or admin actor must confirm");
+    expect(html).toMatch(
+      /data-testid="action-connectors-confirm"[^>]*disabled/,
+    );
   });
 });

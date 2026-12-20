@@ -39,6 +39,14 @@ def _role(settings: Any) -> str:
     return str(getattr(settings, "dms_actor_role", "") or "")
 
 
+def _vault_secret(ref: str) -> str:
+    """Reveal an OpenVault secret by ref. The value is never logged here."""
+    from dms_api.wiring import load_vault_secret
+
+    value = load_vault_secret(ref)
+    return value if isinstance(value, str) else ""
+
+
 def _http(exc: ConnectorError) -> HTTPException:
     code = str(exc) if exc.args else "connector_error"
     if code in {"connector_not_found", "proposal_not_found"}:
@@ -47,8 +55,12 @@ def _http(exc: ConnectorError) -> HTTPException:
         "blocked_by_policy",
         "manager_approval_required",
         "manager_role_required",
+        "manager_must_be_distinct_actor",
         "human_confirmation_required",
         "proposal_already_confirmed",
+        "live_url_not_allowed",
+        "live_vault_required",
+        "live_secret_ref_required",
     }:
         return HTTPException(status_code=403, detail=code)
     return HTTPException(status_code=400, detail=code)
@@ -135,6 +147,7 @@ def connectors_confirm(
             payload=body.payload,
             actor=_actor(settings),
             actor_role=_role(settings),
+            secret_loader=_vault_secret if body.live_dispatch else None,
         )
     except ConnectorError as exc:
         raise _http(exc) from None

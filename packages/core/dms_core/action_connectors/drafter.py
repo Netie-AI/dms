@@ -1,8 +1,8 @@
 """Pure-AI payload drafter. Reuses ``dms_core.ov_chat.post_chat``.
 
 The model writes the payload. DMS supplies the connector input schema, the
-natural-language request, and verified evidence rows, then validates the
-object against that schema. No per-connector templates.
+natural-language request, and caller-supplied evidence rows, then validates
+the object against that schema. No per-connector templates.
 """
 
 from __future__ import annotations

@@ -138,12 +138,17 @@ class SqliteAuditStore:
         return rows
 
 
+def default_audit_path() -> Path:
+    """Durable JSONL path. ``DMS_DATA_DIR`` or ``<cwd>/.dms``."""
+    root = os.environ.get("DMS_DATA_DIR", "").strip()
+    base = Path(root).expanduser() if root else Path.cwd() / ".dms"
+    return base / "action_connectors_audit.jsonl"
+
+
 def open_audit_store(path: str | None = None) -> AuditStore:
     raw = os.environ.get(AUDIT_ENV, "") if path is None else path
     text = (raw or "").strip()
-    if not text:
-        return MemoryAuditStore()
-    target = Path(text).expanduser()
+    target = Path(text).expanduser() if text else default_audit_path()
     suffix = target.suffix.lower()
     if suffix in {".sqlite", ".db", ".sqlite3"}:
         return SqliteAuditStore(target)

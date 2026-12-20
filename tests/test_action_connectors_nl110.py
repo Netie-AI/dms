@@ -226,7 +226,14 @@ def test_over_limit_requires_manager_approval(
     )
     assert denied.status_code == 403
     assert denied.json()["detail"] == "manager_approval_required"
-    approved = client.post(
+    self_approve = client.post(
+        f"/v1/studio/action-connectors/proposals/{body['proposal_id']}/confirm",
+        json={"confirmed": True, "manager_approved": True},
+    )
+    assert self_approve.status_code == 403
+    assert self_approve.json()["detail"] == "manager_role_required"
+    manager = _manager_client(monkeypatch)
+    approved = manager.post(
         f"/v1/studio/action-connectors/proposals/{body['proposal_id']}/confirm",
         json={"confirmed": True, "manager_approved": True},
     )
@@ -240,7 +247,8 @@ def test_daily_spend_cap_blocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     first = _propose(client, _payload("REF-CAP-1", 4, 50))
     assert first.status_code == 200, first.text
     assert first.json()["amount"] == 200
-    ok = client.post(
+    manager = _manager_client(monkeypatch)
+    ok = manager.post(
         f"/v1/studio/action-connectors/proposals/{first.json()['proposal_id']}/confirm",
         json={"confirmed": True, "manager_approved": True},
     )
@@ -341,3 +349,148 @@ def test_status_on_lists_connectors(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert listed.status_code == 200
     ids = [item["connector_id"] for item in listed.json()["connectors"]]
     assert ids == ["generic.notify.v1"]
+
+
+def _manager_client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setenv("DMS_ACTOR_USER_ID", "cccccccc-cccc-cccc-cccc-cccccccccccc")
+    monkeypatch.setenv("DMS_ACTOR_ROLE", "admin")
+    return _client(monkeypatch)
+
+
+def test_nested_amount_uses_child_max() -> None:
+    from dms_core.action_connectors.schema import compute_total_amount
+
+    assert compute_total_amount({"amount": 1, "items": [{"amount": 9999}]}) == 9999
+    assert compute_total_amount({"quantity": 2, "unit_cost": 10}) == 20
+    assert compute_total_amount({"note": "none"}) is None
+
+
+def test_unknown_amount_blocks_when_spend_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    loose = dict(GENERIC_MANIFEST)
+    loose["input_schema"] = {
+        "type": "object",
+        "required": ["reference_id"],
+        "properties": {
+            "reference_id": {"type": "string", "minLength": 1},
+            "note": {"type": "string"},
+        },
+    }
+    folder = _write_manifest(tmp_path, loose)
+    monkeypatch.setenv(FLAG, "1")
+    monkeypatch.setenv("DMS_ACTION_CONNECTORS_DIR", str(folder))
+    monkeypatch.setenv("DMS_ACTION_CONNECTORS_AUDIT_PATH", str(tmp_path / "audit.jsonl"))
+    monkeypatch.setenv("DMS_ACTOR_ROLE", "steward")
+    reset_runtime()
+    _allow(monkeypatch)
+    client = _client(monkeypatch)
+    proposed = _propose(client, {"reference_id": "REF-NA", "note": "no numbers"})
+    assert proposed.status_code == 200, proposed.text
+    assert proposed.json()["decision"] == "blocked_by_policy"
+    assert "amount" in proposed.json()["policy_decision_reason"].lower()
+
+
+def test_default_audit_store_is_durable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dms_core.action_connectors.audit import (
+        JsonlAuditStore,
+        MemoryAuditStore,
+        open_audit_store,
+    )
+
+    monkeypatch.setenv("DMS_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("DMS_ACTION_CONNECTORS_AUDIT_PATH", raising=False)
+    store = open_audit_store()
+    assert isinstance(store, JsonlAuditStore)
+    assert not isinstance(store, MemoryAuditStore)
+    store.append(
+        {
+            "audit_record_id": "AUD-DURABLE",
+            "event": "proposed",
+            "digest": "a" * 64,
+            "decision": "auto_approved",
+        }
+    )
+    again = open_audit_store()
+    ids = [row["audit_record_id"] for row in again.list()]
+    assert "AUD-DURABLE" in ids
+
+
+def test_same_actor_cannot_manager_approve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _arm(monkeypatch, tmp_path, role="admin")
+    client = _client(monkeypatch)
+    proposed = _propose(client, _payload("REF-SELF", 3, 50))
+    assert proposed.json()["decision"] == "awaiting_manager_approval"
+    denied = client.post(
+        f"/v1/studio/action-connectors/proposals/{proposed.json()['proposal_id']}/confirm",
+        json={"confirmed": True, "manager_approved": True},
+    )
+    assert denied.status_code == 403
+    assert denied.json()["detail"] == "manager_must_be_distinct_actor"
+
+
+def test_live_dispatch_requires_vault_and_allowlist() -> None:
+    from dms_core.action_connectors.runner import ConnectorError, _dispatch, live_url_allowed
+    from dms_core.action_connectors.schema import parse_manifest
+
+    assert live_url_allowed("https://example.com/hook") is True
+    assert live_url_allowed("http://127.0.0.1:9/live") is True
+    assert live_url_allowed("http://evil.example/x") is False
+    assert live_url_allowed("http://169.254.169.254/") is False
+    assert live_url_allowed("file:///etc/passwd") is False
+    manifest = parse_manifest(GENERIC_MANIFEST, source_path="mem")
+    payload = _payload("REF-LIVE", 1, 10)
+    with pytest.raises(ConnectorError, match="live_vault_required"):
+        _dispatch(manifest, payload, live=True, http_post=lambda *_a: 200, secret_loader=None)
+    with pytest.raises(ConnectorError, match="live_vault_required"):
+        _dispatch(
+            manifest,
+            payload,
+            live=True,
+            http_post=lambda *_a: 200,
+            secret_loader=lambda _ref: "",
+        )
+    bad = dict(GENERIC_MANIFEST)
+    bad["delivery_endpoints"] = {"live": "http://evil.example/x"}
+    with pytest.raises(ConnectorError, match="live_url_not_allowed"):
+        _dispatch(
+            parse_manifest(bad, source_path="mem"),
+            payload,
+            live=True,
+            http_post=lambda *_a: 200,
+            secret_loader=lambda _ref: "tok",
+        )
+    seen: dict[str, object] = {}
+
+    def post(url: str, body: dict[str, Any], headers: dict[str, str] | None = None) -> int:
+        seen["url"] = url
+        seen["headers"] = headers
+        return 204
+
+    result = _dispatch(
+        manifest, payload, live=True, http_post=post, secret_loader=lambda _ref: "tok-value"
+    )
+    assert result["mode"] == "live"
+    assert result["authorized"] is True
+    headers = seen["headers"]
+    assert isinstance(headers, dict)
+    assert headers.get("Authorization") == "Bearer tok-value"
+    blob = json.dumps(result)
+    assert "tok-value" not in blob
+    assert "Bearer " not in blob
+
+
+def test_evidence_not_labeled_verified(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _arm(monkeypatch, tmp_path)
+    client = _client(monkeypatch)
+    proposed = _propose(client, _payload("REF-EV", 1, 10))
+    assert proposed.status_code == 200, proposed.text
+    text = json.dumps(proposed.json()).lower()
+    assert "verified evidence" not in text
+    assert "not independently verified" in text

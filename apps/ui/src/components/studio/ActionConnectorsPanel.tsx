@@ -52,6 +52,7 @@ export type PanelState = {
   connectorId: string;
   request: string;
   payloadText: string;
+  evidenceText: string;
   proposal: ProposalView | null;
   audit: AuditRow[];
   busy: boolean;
@@ -72,6 +73,7 @@ export function idleState(): PanelState {
     connectorId: "",
     request: "",
     payloadText: "",
+    evidenceText: "[]",
     proposal: null,
     audit: [],
     busy: false,
@@ -132,7 +134,10 @@ export function ActionConnectorsPanelView({
 }) {
   const trace = state.proposal?.governed_trace?.length ? state.proposal.governed_trace : IDLE_TRACE;
   const decision = state.proposal?.decision || "";
-  const canConfirm = Boolean(state.proposal) && decision !== "blocked_by_policy" && !state.busy;
+  const canConfirm =
+    Boolean(state.proposal) && decision === "auto_approved" && !state.busy;
+  const canManagerConfirm =
+    Boolean(state.proposal) && decision === "awaiting_manager_approval" && !state.busy;
 
   async function runPropose() {
     if (!setState) return;
@@ -146,6 +151,24 @@ export function ActionConnectorsPanelView({
         return;
       }
     }
+    let evidenceRows: unknown[] = [];
+    if (state.evidenceText.trim()) {
+      try {
+        const parsed: unknown = JSON.parse(state.evidenceText);
+        if (!Array.isArray(parsed)) {
+          setState((prev) => ({
+            ...prev,
+            busy: false,
+            error: "Evidence JSON must be an array of row objects.",
+          }));
+          return;
+        }
+        evidenceRows = parsed;
+      } catch {
+        setState((prev) => ({ ...prev, busy: false, error: "Evidence JSON is not valid." }));
+        return;
+      }
+    }
     try {
       const res = await fetch(PROPOSE_PATH, {
         method: "POST",
@@ -153,7 +176,7 @@ export function ActionConnectorsPanelView({
         body: JSON.stringify({
           connector_id: state.connectorId,
           request: state.request,
-          evidence_rows: [],
+          evidence_rows: evidenceRows,
           payload,
         }),
       });
@@ -177,7 +200,7 @@ export function ActionConnectorsPanelView({
     }
   }
 
-  async function runConfirm() {
+  async function runConfirm(managerApproved: boolean) {
     if (!setState || !state.proposal) return;
     setState((prev) => ({ ...prev, busy: true, error: "" }));
     let payload: Record<string, unknown> | undefined;
@@ -197,7 +220,7 @@ export function ActionConnectorsPanelView({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             confirmed: true,
-            manager_approved: state.proposal.decision === "awaiting_manager_approval",
+            manager_approved: managerApproved,
             live_dispatch: false,
             payload,
           }),
@@ -286,6 +309,18 @@ export function ActionConnectorsPanelView({
             }}
           />
         </label>
+        <label className="ac-field">
+          Evidence rows (JSON array)
+          <textarea
+            data-testid="action-connectors-evidence"
+            value={state.evidenceText}
+            placeholder="[]"
+            onChange={(event) => {
+              const value = event.target.value;
+              setState?.((prev) => ({ ...prev, evidenceText: value }));
+            }}
+          />
+        </label>
       </div>
 
       <div className="ac-actions">
@@ -302,11 +337,25 @@ export function ActionConnectorsPanelView({
           className="ac-btn ac-btn-primary"
           data-testid="action-connectors-confirm"
           disabled={!canConfirm}
-          onClick={() => void runConfirm()}
+          onClick={() => void runConfirm(false)}
         >
           Approve & Execute
         </button>
+        <button
+          type="button"
+          className="ac-btn ac-btn-warn"
+          data-testid="action-connectors-manager-confirm"
+          disabled={!canManagerConfirm}
+          onClick={() => void runConfirm(true)}
+        >
+          Manager approve & execute
+        </button>
       </div>
+      {decision === "awaiting_manager_approval" ? (
+        <p className="ac-note" data-testid="action-connectors-manager-note">
+          A distinct manager or admin actor must confirm. The proposer cannot self-approve.
+        </p>
+      ) : null}
 
       {decision ? (
         <span

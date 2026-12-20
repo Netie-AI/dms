@@ -100,17 +100,47 @@ def walk_numbers(payload: Any, names: tuple[str, ...]) -> list[float]:
 
 
 def compute_total_amount(payload: Mapping[str, Any] | None) -> float | None:
-    """Generic total: an amount field, else quantity * unit_cost, nested ok."""
+    """Conservative spend total: max(own amount, own qty*cost, sum of children).
+
+    ``{"amount": 1, "items": [{"amount": 9999}]}`` is 9999, not 1. A payload
+    with no amount or quantity/cost fields returns None.
+    """
     if not isinstance(payload, dict):
         return None
-    amounts = walk_numbers(payload, _AMOUNT_KEYS)
-    if amounts:
-        return amounts[0]
-    qtys = walk_numbers(payload, _QTY_KEYS)
-    costs = walk_numbers(payload, _COST_KEYS)
-    if qtys and costs:
-        return qtys[0] * costs[0]
-    return None
+    return _node_amount(payload)
+
+
+def _node_amount(node: Any) -> float | None:
+    if isinstance(node, list):
+        parts = [_node_amount(item) for item in node]
+        found = [item for item in parts if item is not None]
+        return sum(found) if found else None
+    if not isinstance(node, dict):
+        return None
+    own_amount = None
+    qty = None
+    cost = None
+    child_parts: list[float] = []
+    for key, value in node.items():
+        low = str(key).lower()
+        if low in _AMOUNT_KEYS:
+            number = as_number(value)
+            if number is not None:
+                own_amount = number if own_amount is None else max(own_amount, number)
+            continue
+        if low in _QTY_KEYS:
+            qty = as_number(value)
+            continue
+        if low in _COST_KEYS:
+            cost = as_number(value)
+            continue
+        nested = _node_amount(value)
+        if nested is not None:
+            child_parts.append(nested)
+    own_line = qty * cost if qty is not None and cost is not None else None
+    child_sum = sum(child_parts) if child_parts else None
+    candidates = [item for item in (own_amount, own_line, child_sum) if item is not None]
+    return max(candidates) if candidates else None
 
 
 def reference_id_of(payload: Mapping[str, Any] | None) -> str | None:

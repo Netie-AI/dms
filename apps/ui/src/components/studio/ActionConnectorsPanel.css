@@ -113,6 +113,18 @@
   color: var(--color-on-accent);
 }
 
+.ac-btn-warn {
+  background: transparent;
+  border-color: var(--color-ink-muted);
+}
+
+.ac-note {
+  margin: 0.55rem 0 0;
+  font-size: 0.82rem;
+  color: var(--color-ink-muted);
+  line-height: 1.45;
+}
+
 .ac-trace {
   margin-top: 1.25rem;
   padding: 0;
