@@ -32,7 +32,7 @@ User → DMS UI → DMS API
 
 ## DMS does not own
 
-- Model weights or API key custody → OpenVault
+- Model weights or API key custody → OpenVault (demo-tenant keyed hop exception: DR-0013)
 - Hash-chained ledger → Cortex (DMS appends via HTTP only)
 - Generic multi-agent engine / DAG compiler → Cortex
 - Desktop click automation → Pointer

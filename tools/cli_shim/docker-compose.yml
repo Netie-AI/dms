@@ -6,13 +6,14 @@
 # Bind is 127.0.0.1:8091 (the process refuses any other host).
 # Point the DMS API at it:
 #   DMS_LLM_DIRECT=1
-#   DMS_LLM_DIRECT_HOPS=http://127.0.0.1:8091/v1|claude,http://127.0.0.1:8091/v1|cursor-agent
+#   DMS_LLM_DIRECT_HOPS=http://127.0.0.1:8091/v1|claude,https://api.anthropic.com/v1|claude-sonnet-5-5|ANTHROPIC_API_KEY
 #   DMS_PLAIN_FIRST_CALL_S=30
 #   DMS_SHIM_CONCURRENCY=6
 #
 # Host network so the API on 127.0.0.1:8090 reaches the shim. The Claude
 # Code CLI login lives on the host; this container does not hold API keys
-# and must not see ANTHROPIC_API_KEY.
+# and must not see ANTHROPIC_API_KEY (set that only on the DMS API process
+# for the keyed Sonnet hop).
 
 services:
   cli_shim:

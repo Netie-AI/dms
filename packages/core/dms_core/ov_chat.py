@@ -32,10 +32,27 @@ carries the key, the body or the reply. Nothing is read at import time.
 ``DMS_LLM_DIRECT=1`` (digit 1 only, default off) is demo/test hops without
 OpenVault. A customer tenant (``DMS_TENANT_ID`` not the demo id) refuses it
 and keeps the OpenVault path. Hops are ``DMS_LLM_DIRECT_HOPS``
-(``url|model`` list). Unset, the list is the local CLI shim only
-(claude, then cursor-agent). No provider keys are added. Loopback hops
-send no key. The ``ov_`` key check is skipped only in this mode. Swap: a
-customer install leaves the flag off and uses OpenVault.
+(``url|model`` or ``url|model|KEY_ENV_NAME``). Unset, the list is the local
+CLI shim only (claude, then cursor-agent). Loopback hops send no key. A
+third field names an env var read at call time only and sent as
+``Authorization: Bearer``; the value is never logged and never placed in an
+error code, body or reply. The env name is allowlisted to
+``ANTHROPIC_API_KEY`` (``llm_direct_key_env_refused`` otherwise, including
+``OPENVAULT_API_KEY``). An ``ov_`` value is never sent off-box. Keyed hops
+may only target an allowlist of hosts (default ``api.anthropic.com``; extend
+with ``DMS_LLM_DIRECT_KEYED_HOSTS``). A keyed hop to any other host refuses
+``llm_direct_keyed_host_refused``.
+Anthropic's OpenAI-compatible endpoint: base ``https://api.anthropic.com/v1``,
+``POST /chat/completions``, model ``claude-sonnet-5-5``. Example::
+
+    DMS_LLM_DIRECT_HOPS=http://127.0.0.1:8091/v1|claude,https://api.anthropic.com/v1|claude-sonnet-5-5|ANTHROPIC_API_KEY
+
+Hops are tried in order. Walk to the next hop on connection refused, timeout,
+5xx, busy/queue full, or an empty reply, not on a 4xx that means the request
+itself is bad. The reply stamps ``served_provider`` / ``served_model``
+(``claude-code`` vs ``anthropic-api``). The ``ov_`` key check is skipped
+only in this mode. Swap: a customer install leaves the flag off and uses
+OpenVault.
 
 EGRESS-GATE-01 (F-TBD-69 under dms#272): every call carries a typed
 :class:`Egress` declaration, the role and the content classes it sends
@@ -64,6 +81,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
+from copy import deepcopy
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
@@ -117,8 +135,17 @@ DIRECT_FLAG = "DMS_LLM_DIRECT"
 DIRECT_HOPS_ENV = "DMS_LLM_DIRECT_HOPS"
 SHIM_POOL_ENV = "DMS_SHIM_POOL"
 DIRECT_KEYS_FILE_ENV = "DMS_LLM_DIRECT_KEYS_FILE"
+KEYED_HOSTS_ENV = "DMS_LLM_DIRECT_KEYED_HOSTS"
 CODE_DIRECT_KEYS_PERMS = "llm_direct_keys_perms"
 CODE_DIRECT_HOPS_INVALID = "llm_direct_hops_invalid"
+CODE_DIRECT_KEYED_HOST = "llm_direct_keyed_host_refused"
+CODE_DIRECT_KEY_ENV = "llm_direct_key_env_refused"
+#: Env-var-keyed hops (``url|model|KEY_ENV_NAME``) may only target these hosts.
+DEFAULT_KEYED_HOSTS = frozenset({"api.anthropic.com"})
+#: The only env names a keyed hop may read. Not OpenVault or Cortex keys.
+KEYED_ENV_ALLOW = frozenset({"ANTHROPIC_API_KEY"})
+_KEY_ALIASES = frozenset({"nvidia", "gemini"})
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 DEFAULT_HOP_COOLDOWN_S = 2.0
 #: Seeded demo tenant (control_plane.seed) and the in-memory demo id.
 DEMO_TENANT_IDS = frozenset(
@@ -133,6 +160,8 @@ NVIDIA_BASE = "https://integrate.api.nvidia.com/v1"
 NVIDIA_MODEL = "nvidia/nemotron-3-ultra-550b-a55b"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/openai"
 GEMINI_MODEL = "gemini-3.1-flash-lite"
+ANTHROPIC_BASE = "https://api.anthropic.com/v1"
+ANTHROPIC_MODEL = "claude-sonnet-5-5"
 WALK_STATUSES = frozenset({429, 402, 404, 410})
 
 _LOG = logging.getLogger(__name__)
@@ -440,7 +469,12 @@ def require_leave(
 # ------------------------------------------------------------------ demo hops
 @dataclass(frozen=True)
 class DirectHop:
-    """One OpenAI-compatible hop. ``key_name`` is nvidia, gemini, or empty."""
+    """One OpenAI-compatible hop.
+
+    ``key_name`` is ``nvidia`` / ``gemini`` (keys file),
+    ``ANTHROPIC_API_KEY`` (read at call time), or empty. Loopback hops
+    send no key.
+    """
 
     url: str
     model: str
@@ -510,6 +544,49 @@ def _infer_key_name(url: str, model: str) -> str:
     return ""
 
 
+def _normalize_key_name(raw: str) -> str:
+    """Alias (nvidia/gemini) or an allowlisted env var name. Empty stays empty."""
+    name = raw.strip()
+    if not name:
+        return ""
+    if name in _KEY_ALIASES:
+        return name
+    if not _ENV_KEY_RE.fullmatch(name):
+        raise OvCallError(CODE_DIRECT_HOPS_INVALID)
+    if name not in KEYED_ENV_ALLOW:
+        raise OvCallError(CODE_DIRECT_KEY_ENV)
+    return name
+
+
+def _is_env_keyed(hop: DirectHop) -> bool:
+    """True when this hop names an env var and is not loopback."""
+    return bool(hop.key_name) and hop.key_name not in _KEY_ALIASES and not _is_loopback(hop.url)
+
+
+def keyed_hosts() -> frozenset[str]:
+    """Hosts that may receive a Bearer from ``KEY_ENV_NAME``. Never logs values."""
+    hosts = set(DEFAULT_KEYED_HOSTS)
+    raw = os.environ.get(KEYED_HOSTS_ENV, "").strip()
+    if not raw:
+        return frozenset(hosts)
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "://" in token:
+            host = (urlsplit(token).hostname or "").lower()
+        else:
+            host = token.split("/", 1)[0].split(":", 1)[0].lower()
+        if host:
+            hosts.add(host)
+    return frozenset(hosts)
+
+
+def _keyed_host_allowed(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").lower()
+    return bool(host) and host in keyed_hosts()
+
+
 def load_direct_keys() -> dict[str, str]:
     """Keys from ``DMS_LLM_DIRECT_KEYS_FILE``. Empty when unset or absent.
 
@@ -566,7 +643,8 @@ def _parse_hops(raw: str) -> list[DirectHop]:
             model = str(item.get("model") or "").strip()
             if not url or not model:
                 raise OvCallError(CODE_DIRECT_HOPS_INVALID)
-            key_name = str(item.get("key") or "").strip() or _infer_key_name(url, model)
+            key_raw = str(item.get("key") or "").strip()
+            key_name = _normalize_key_name(key_raw) if key_raw else _infer_key_name(url, model)
             hops.append(DirectHop(url, model, key_name))
         return hops
     hops = []
@@ -575,13 +653,18 @@ def _parse_hops(raw: str) -> list[DirectHop]:
         if not part:
             continue
         bits = [bit.strip() for bit in part.split("|")]
+        if len(bits) > 3:
+            raise OvCallError(CODE_DIRECT_HOPS_INVALID)
         url = bits[0]
         model = bits[1] if len(bits) > 1 else ""
         if url and not model and _is_loopback(url):
             model = "claude"
         if not url or not model:
             raise OvCallError(CODE_DIRECT_HOPS_INVALID)
-        key_name = bits[2] if len(bits) > 2 else _infer_key_name(url, model)
+        if len(bits) > 2:
+            key_name = _normalize_key_name(bits[2])
+        else:
+            key_name = _infer_key_name(url, model)
         hops.append(DirectHop(url, model, key_name))
     if not hops:
         raise OvCallError(CODE_DIRECT_HOPS_INVALID)
@@ -729,13 +812,45 @@ def _hop_key(hop: DirectHop, keys: Mapping[str, str]) -> str:
         return str(keys.get("NVIDIA_API_KEY") or "")
     if hop.key_name == "gemini":
         return str(keys.get("GEMINI_API_KEY") or keys.get("GOOGLE_API_KEY") or "")
-    return str(keys.get(hop.key_name) or "")
+    # KEY_ENV_NAME: read at call time only. Never log the value.
+    value = os.environ.get(hop.key_name, "").strip()
+    if value:
+        from dms_core.harness_sec import note_secret
+
+        note_secret(value)
+        if value.startswith(API_KEY_PREFIX):
+            raise OvCallError(CODE_DIRECT_KEY_ENV)
+    return value
 
 
-def _openai_body(body: Mapping[str, Any], model: str) -> dict[str, Any]:
-    sent = dict(body)
+def _is_anthropic_hop(hop: DirectHop) -> bool:
+    host = (urlsplit(hop.url).hostname or "").lower()
+    return host == "api.anthropic.com" or host.endswith(".anthropic.com")
+
+
+def _adapt_anthropic_body(sent: dict[str, Any]) -> None:
+    """OpenAI-compat limits: json_schema needs strict; temp < 1 400s on 4.7+.
+
+    Docs: https://platform.claude.com/docs/en/api/openai-sdk
+    Loopback hops do not use this adapter.
+    """
+    fmt = sent.get("response_format")
+    if isinstance(fmt, dict) and fmt.get("type") == "json_schema":
+        schema = fmt.get("json_schema")
+        if isinstance(schema, dict):
+            schema["strict"] = True
+    temp = sent.get("temperature")
+    if isinstance(temp, (int, float)) and float(temp) < 1:
+        sent.pop("temperature", None)
+    sent.pop("top_p", None)
+
+
+def _openai_body(body: Mapping[str, Any], hop: DirectHop) -> dict[str, Any]:
+    sent = deepcopy(dict(body))
     sent.pop("role", None)
-    sent["model"] = model
+    sent["model"] = hop.model
+    if _is_anthropic_hop(hop):
+        _adapt_anthropic_body(sent)
     return sent
 
 
@@ -756,18 +871,27 @@ def _openai_empty(reply: Any) -> bool:
     return not (isinstance(content, str) and content.strip())
 
 
+def _served_provider(hop: DirectHop) -> str:
+    """Stable hop label for the envelope. Never an env var name or a key."""
+    host = (urlsplit(hop.url).hostname or "").lower()
+    if host == "api.anthropic.com" or host.endswith(".anthropic.com"):
+        return "anthropic-api"
+    if hop.key_name in _KEY_ALIASES:
+        return hop.key_name
+    if _is_env_keyed(hop):
+        return "llm_direct"
+    if "cursor" in hop.model.lower():
+        return "cursor-agent"
+    if _is_loopback(hop.url):
+        return "claude-code"
+    return "llm_direct"
+
+
 def _stamp_direct(reply: Any, hop: DirectHop) -> Any:
     """Fill served_provider / served_model on a hop reply. Never logs keys."""
     if not isinstance(reply, dict):
         return reply
-    if hop.key_name:
-        provider = hop.key_name
-    elif "cursor" in hop.model.lower():
-        provider = "cursor-agent"
-    elif _is_loopback(hop.url):
-        provider = "claude-code"
-    else:
-        provider = "llm_direct"
+    provider = _served_provider(hop)
     raw_model = str(reply.get("served_model") or reply.get("model") or hop.model).strip()
     if "/" in raw_model:
         head, _, tail = raw_model.partition("/")
@@ -784,7 +908,13 @@ def _stamp_direct(reply: Any, hop: DirectHop) -> Any:
 
 
 def _walkable(exc: OvCallError) -> bool:
-    if exc.timed_out or exc.code in {CODE_UNREACHABLE, CODE_UNREADABLE}:
+    if isinstance(exc, EgressDenied):
+        return False
+    if exc.timed_out or exc.code in {
+        CODE_UNREACHABLE,
+        CODE_UNREADABLE,
+        CODE_DIRECT_KEYED_HOST,
+    }:
         return True
     status = exc.status
     if status is None:
@@ -797,10 +927,13 @@ def _walkable(exc: OvCallError) -> bool:
 def _post_direct(
     body: Mapping[str, Any],
     *,
+    egress: Egress,
     upstream_s: float,
     deadline: float | None,
     default_wait_s: float,
     post: Post | None,
+    api_key: str | None = None,
+    default_base: str = "",
 ) -> Any:
     hops = direct_hops()
     keys = load_direct_keys()
@@ -826,18 +959,26 @@ def _post_direct(
         if left <= 0:
             _release_direct_hop(hop, ok=False, pool_size=pool_size)
             raise OvCallError(CODE_DEADLINE, attempts=attempts - 1)
-        headers = {"Content-Type": "application/json"}
-        key = _hop_key(hop, keys)
-        if key:
-            headers["Authorization"] = f"Bearer {key}"
-        target = _chat_url(hop.url)
-        payload = _openai_body(sent_base, hop.model)
         _note_direct_stage("find", "started")
         hop_started = time.monotonic()
         _LOG.info("llm_direct hop=%s model=%s", index, hop.model)
         ok_hop = False
         retry_hint: float | None = None
         try:
+            if _is_env_keyed(hop) and not _keyed_host_allowed(hop.url):
+                raise OvCallError(CODE_DIRECT_KEYED_HOST)
+            if not _is_loopback(hop.url):
+                require_leave(
+                    Egress(role=egress.role, sends=egress.sends, local=False),
+                    api_key=api_key,
+                    default_base=default_base,
+                )
+            headers = {"Content-Type": "application/json"}
+            key = _hop_key(hop, keys)
+            if key:
+                headers["Authorization"] = f"Bearer {key}"
+            target = _chat_url(hop.url)
+            payload = _openai_body(sent_base, hop)
             reply = _send(target, headers, payload, min(upstream, left + upstream), post)
         except OvCallError as exc:
             last = exc
@@ -918,8 +1059,10 @@ def post_chat(
     and before the first byte goes out.
 
     With ``DMS_LLM_DIRECT=1`` on a demo tenant, the OpenVault URL and ``ov_``
-    key are not required and the leave gate is not asked. Hops walk on
-    429/402/404/410/5xx/timeout.
+    key are not required. Loopback hops skip the leave gate. Off-box hops
+    still ask it when ``DMS_EGRESS_GATE=1``. Hops walk on connection
+    refused, timeout, 5xx, busy/queue full, empty reply, 429/402/404/410;
+    not on a 4xx that means the request itself is bad.
     """
     if not isinstance(egress, Egress):
         raise TypeError("egress_declaration_required")
@@ -929,10 +1072,13 @@ def post_chat(
     if direct_enabled():
         return _post_direct(
             body,
+            egress=egress,
             upstream_s=upstream_s,
             deadline=deadline,
             default_wait_s=default_wait_s,
             post=post,
+            api_key=api_key,
+            default_base=default_base,
         )
     fixed: dict[str, str] = {"Content-Type": "application/json"}
     if auth:
@@ -1103,11 +1249,19 @@ __all__ = [
     "CHAT_PATH",
     "CODE_BUDGET",
     "CODE_BUSY",
+    "ANTHROPIC_BASE",
+    "ANTHROPIC_MODEL",
+    "CODE_DIRECT_HOPS_INVALID",
+    "CODE_DIRECT_KEY_ENV",
+    "CODE_DIRECT_KEYED_HOST",
     "CODE_DIRECT_KEYS_PERMS",
     "CODE_EGRESS_DENIED",
+    "DEFAULT_KEYED_HOSTS",
     "DIRECT_FLAG",
+    "KEYED_ENV_ALLOW",
     "DIRECT_HOPS_ENV",
     "DIRECT_KEYS_FILE_ENV",
+    "KEYED_HOSTS_ENV",
     "DirectHop",
     "EGRESS_FLAG",
     "ESCALATE_HEADER",
@@ -1134,6 +1288,7 @@ __all__ = [
     "direct_hops",
     "direct_requested",
     "is_production_tenant",
+    "keyed_hosts",
     "output_budget",
     "is_busy_reason",
     "load_api_key",
