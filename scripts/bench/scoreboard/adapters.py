@@ -108,6 +108,14 @@ def load_fixture(path: Path, dest: Path) -> dict[str, Any]:
     }
 
 
+def _db_or_missing(db_root: Path, db_id: str) -> tuple[Path | None, str | None]:
+    """Keep a loaded question even when its sqlite is absent."""
+    try:
+        return locate_db(db_root, db_id), None
+    except (ValueError, FileNotFoundError):
+        return None, "db_missing"
+
+
 def load_bird(root: Path) -> dict[str, Any]:
     """BIRD Mini-Dev questions. Uses ``bench.bird.corpus``. Never downloads."""
     questions_path, db_root = locate_release(root)
@@ -120,11 +128,9 @@ def load_bird(root: Path) -> dict[str, Any]:
         gold = gold_sql_of(raw)
         if not qid or not db_id or not gold:
             continue
-        try:
-            db_path = locate_db(db_root, db_id)
-        except (ValueError, FileNotFoundError):
-            continue
-        dbs[db_id] = db_path
+        db_path, load_error = _db_or_missing(db_root, db_id)
+        if db_path is not None:
+            dbs[db_id] = db_path
         rows.append(
             {
                 "id": qid,
@@ -133,6 +139,7 @@ def load_bird(root: Path) -> dict[str, Any]:
                 "question": asked_text(raw, evidence=False),
                 "gold_sql": gold,
                 "db_path": db_path,
+                "load_error": load_error,
                 "stub": {},
             }
         )
@@ -197,11 +204,9 @@ def load_spider(root: Path) -> dict[str, Any]:
         question = raw.get("question")
         if not db_id or not gold or not isinstance(question, str) or not question.strip():
             continue
-        try:
-            db_path = locate_db(db_root, db_id)
-        except (ValueError, FileNotFoundError):
-            continue
-        dbs[db_id] = db_path
+        db_path, load_error = _db_or_missing(db_root, db_id)
+        if db_path is not None:
+            dbs[db_id] = db_path
         qid = question_id(raw) or f"{db_id}-{index}"
         rows.append(
             {
@@ -211,6 +216,7 @@ def load_spider(root: Path) -> dict[str, Any]:
                 "question": question.strip(),
                 "gold_sql": gold,
                 "db_path": db_path,
+                "load_error": load_error,
                 "stub": {},
             }
         )

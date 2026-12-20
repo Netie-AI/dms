@@ -142,6 +142,35 @@ def optional_ts_ex(
     }
 
 
+def db_missing(question: Mapping[str, Any]) -> bool:
+    return question.get("load_error") == "db_missing" or not question.get("db_path")
+
+
+def grade_db_missing(question: Mapping[str, Any], *, arm: str, t_ms: float = 0.0) -> dict[str, Any]:
+    """Keep the id in the EX denominator. Same code bird.run uses."""
+    graded = classify(
+        http_status=200,
+        error=None,
+        envelope=None,
+        predicted=None,
+        gold_rows=None,
+        pred_error="db_missing",
+        gold_error=None,
+    )
+    return {
+        "id": question["id"],
+        "dataset": question["dataset"],
+        "db_id": question["db_id"],
+        "arm": arm,
+        "t_ms": t_ms,
+        "pack_bucket": None,
+        "ts_ex": None,
+        "ts_ex_status": "not_run",
+        "ts_ex_reason": "db_missing",
+        **graded,
+    }
+
+
 def grade_predicted(
     question: Mapping[str, Any],
     *,
@@ -156,6 +185,8 @@ def grade_predicted(
     ts_eval_root: Path | None = None,
 ) -> dict[str, Any]:
     """One record. Official EX is calculate_ex via score.classify."""
+    if db_missing(question):
+        return grade_db_missing(question, arm=arm, t_ms=t_ms)
     db_path = Path(str(question["db_path"]))
     gold_sql = str(question["gold_sql"])
     gold_rows, gold_error = execute_readonly(db_path, gold_sql)
@@ -259,6 +290,8 @@ def grade_live_dms(
     space_id: str,
     ts_eval_root: Path | None = None,
 ) -> dict[str, Any]:
+    if db_missing(question):
+        return grade_db_missing(question, arm="dms")
     started = time.perf_counter()
     body = {"question": question["question"], "space_id": space_id}
     status, payload = post(api_base.rstrip("/") + "/v1/chat/ask", body, {})
@@ -289,6 +322,8 @@ def grade_live_plain(
     ov_headers: dict[str, str],
     ts_eval_root: Path | None = None,
 ) -> dict[str, Any]:
+    if db_missing(question):
+        return grade_db_missing(question, arm="plain")
     started = time.perf_counter()
     db_path = Path(str(question["db_path"]))
     body = baseline_body(str(question["question"]), schema_block(db_path))
@@ -324,6 +359,8 @@ def live_reachable(api_base: str, ov_url: str) -> tuple[bool, str]:
 
 
 __all__ = [
+    "db_missing",
+    "grade_db_missing",
     "grade_offline",
     "grade_stub",
     "grade_live_dms",

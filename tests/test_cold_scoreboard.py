@@ -24,7 +24,12 @@ from bench.scoreboard.report import (  # noqa: E402
     render_md,
     summarize_records,
 )
-from bench.scoreboard.run import grade_offline, optional_ts_ex  # noqa: E402
+from bench.scoreboard.run import (  # noqa: E402
+    grade_db_missing,
+    grade_live_dms,
+    grade_offline,
+    optional_ts_ex,
+)
 
 FIXTURE = ROOT / "tests" / "fixtures" / "cold_scoreboard" / "fixture.json"
 BASELINE = ROOT / "tests" / "fixtures" / "cold_scoreboard" / "baseline.json"
@@ -333,6 +338,99 @@ def test_bird_and_spider_adapters(tmp_path: Path) -> None:
         work=tmp_path / "w", bird=tmp_path / "missing-bird", spider=tmp_path / "missing-spider"
     )
     assert {row["dataset"] for row in absent} == {"bird", "spider"}
+
+
+def test_missing_sqlite_stays_in_denominator(tmp_path: Path) -> None:
+    bird = tmp_path / "minidev" / "MINIDEV"
+    db = bird / "dev_databases" / "shop"
+    db.mkdir(parents=True)
+    con = sqlite3.connect(db / "shop.sqlite")
+    con.executescript("CREATE TABLE items (n INTEGER); INSERT INTO items VALUES (1), (2);")
+    con.commit()
+    con.close()
+    (bird / "mini_dev_sqlite.json").write_text(
+        json.dumps(
+            [
+                {
+                    "question_id": 1,
+                    "db_id": "shop",
+                    "question": "How many items?",
+                    "SQL": "SELECT COUNT(*) FROM items",
+                },
+                {
+                    "question_id": 2,
+                    "db_id": "shop",
+                    "question": "How many items again?",
+                    "SQL": "SELECT COUNT(*) FROM items",
+                },
+                {
+                    "question_id": 3,
+                    "db_id": "gone",
+                    "question": "How many missing?",
+                    "SQL": "SELECT 1",
+                },
+            ]
+        ),
+        encoding="utf-8",
+    )
+    loaded = ad.load_bird(tmp_path / "minidev")
+    assert [q["id"] for q in loaded["questions"]] == ["1", "2", "3"]
+    assert loaded["questions"][2]["load_error"] == "db_missing"
+    assert loaded["questions"][2]["db_path"] is None
+
+    posts: list[str] = []
+
+    def boom(url: str, body: dict, headers: dict) -> tuple[int, dict]:
+        posts.append(url)
+        raise AssertionError("missing db must not post")
+
+    mixed: list[dict] = []
+    for arm in ("dms", "plain"):
+        for question in loaded["questions"]:
+            if question.get("load_error") == "db_missing":
+                if arm == "dms":
+                    mixed.append(
+                        grade_live_dms(
+                            question,
+                            post=boom,
+                            api_base="http://127.0.0.1:9",
+                            space_id="space-shop",
+                        )
+                    )
+                else:
+                    mixed.append(grade_db_missing(question, arm=arm))
+                continue
+            mixed.append(
+                {
+                    "id": question["id"],
+                    "dataset": "bird",
+                    "db_id": question["db_id"],
+                    "arm": arm,
+                    "outcome": "CORRECT",
+                    "ex": 1,
+                    "path": "ai",
+                    "t_ms": 1,
+                    "contaminated": False,
+                }
+            )
+    assert posts == []
+    summary = summarize_records(mixed, expected=6)
+    assert summary["status"] == "INCOMPLETE"
+    assert summary["n_total"] == 6
+    by_arm = {(row["id"], row["arm"]): row for row in summary["datasets"]}
+    for arm in ("dms", "plain"):
+        row = by_arm[("bird", arm)]
+        assert row["ex"] == {"correct": 2, "total": 3}
+        assert row["error"] == 1
+    ids = {(case["arm"], case["id"]) for case in summary["cases"]}
+    assert ids == {
+        ("dms", "1"),
+        ("dms", "2"),
+        ("dms", "3"),
+        ("plain", "1"),
+        ("plain", "2"),
+        ("plain", "3"),
+    }
 
 
 def test_optional_ts_eval_column_when_supplied(tmp_path: Path) -> None:

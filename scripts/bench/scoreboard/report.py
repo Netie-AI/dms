@@ -166,7 +166,8 @@ def summarize_records(
     rows = [latest[key] for key in order]
     n_total = len(rows)
     infra = sum(1 for row in rows if row.get("contaminated"))
-    incomplete = infra > 0 or (expected is not None and n_total != expected)
+    missing_db = any(row.get("reason") == "db_missing" for row in rows)
+    incomplete = infra > 0 or missing_db or (expected is not None and n_total != expected)
 
     by_dataset_arm: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
