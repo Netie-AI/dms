@@ -10,7 +10,9 @@ include / exclude / unsure on every envelope; missing or COMPLETE is illegal.
 from __future__ import annotations
 
 import math
+import os
 import re
+from pathlib import Path
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -212,6 +214,8 @@ def _workbook_stem(label: str) -> str:
 
 def competing_category_scopes(
     labels: list[str] | None,
+    *,
+    warehouse: Path | None = None,
 ) -> list[str]:
     """Labels that form alternate category-total scopes (Sales vs Wide_Fill class).
 
@@ -230,7 +234,7 @@ def competing_category_scopes(
     if len(classed) < 2:
         # No label carries a *named* sheet class. Fall back to name shape, which
         # is what a real customer workbook looks like.
-        return _sheet_siblings(items)
+        return _sheet_siblings(items, warehouse=warehouse)
     # Same stem, different sheet class → classic Sales vs Wide_Fill trap.
     by_stem: dict[str, set[str]] = {}
     for _, stem, sheet in classed:
@@ -252,7 +256,11 @@ def competing_category_scopes(
 _SQL_LANDING = "<sql source>"
 
 
-def _landing_files(labels: Any) -> dict[str, str]:
+def _sql_guards_v2_enabled() -> bool:
+    return os.environ.get("DMS_ENVELOPE_SQL_GUARDS_V2", "").strip() == "1"
+
+
+def _landing_files(labels: Any, *, warehouse: Path | None = None) -> dict[str, str]:
     """Label -> the uploaded file it was landed from, or ``_SQL_LANDING``.
 
     Read from the ingest registry. A label the registry does not know is left
@@ -263,7 +271,10 @@ def _landing_files(labels: Any) -> dict[str, str]:
     try:
         from dms_executor.bronze import lookup_ingest_watermarks
 
-        marks = lookup_ingest_watermarks()
+        if _sql_guards_v2_enabled() and warehouse is not None:
+            marks = lookup_ingest_watermarks(path=warehouse)
+        else:
+            marks = lookup_ingest_watermarks()
     except (ServingDeadlineExceeded, ServingWaitCancelled):
         raise
     except Exception:  # noqa: BLE001 - no registry: name shape decides
@@ -281,7 +292,7 @@ def _landing_files(labels: Any) -> dict[str, str]:
     return out
 
 
-def _sheet_siblings(labels: list[str]) -> list[str]:
+def _sheet_siblings(labels: list[str], *, warehouse: Path | None = None) -> list[str]:
     """Labels that are different sheets of the same workbook, by name shape alone.
 
     The named-class path above only recognises sheets called ``Sales`` or
@@ -321,7 +332,7 @@ def _sheet_siblings(labels: list[str]) -> list[str]:
             parts.append((lab, toks))
     if len(parts) < 2:
         return []
-    landed = _landing_files(lab for lab, _ in parts)
+    landed = _landing_files((lab for lab, _ in parts), warehouse=warehouse)
     parts = [(lab, toks) for lab, toks in parts if landed.get(lab) != _SQL_LANDING]
     out: list[str] = []
     for i in range(len(parts)):
@@ -464,6 +475,7 @@ def _should_demote_ambiguous_ranking(
     values: list[dict[str, Any]],
     rows: list[dict[str, Any]],
     sql_used: str | None = None,
+    warehouse: Path | None = None,
 ) -> list[str]:
     """Return competing labels when F32 demote applies; else empty.
 
@@ -493,7 +505,7 @@ def _should_demote_ambiguous_ranking(
             sib = _paired_sheet_sibling(lab)
             if sib:
                 labels.append(sib)
-        competing = competing_category_scopes(labels)
+        competing = competing_category_scopes(labels, warehouse=warehouse)
     if len(competing) < 2:
         return []
     # Live leftover: "Scope conflict ... warehouse_inventory / warehouse_locations
@@ -962,8 +974,31 @@ def asked_calendar_years(question: str | None) -> tuple[str, ...]:
     return tuple(_CALENDAR_YEAR.findall(question))
 
 
+_HALFOPEN_DATE_RANGE_RE = re.compile(
+    r"(?:>=|>|BETWEEN)\s*(?:DATE\s*)?'(\d{4})-\d{2}-\d{2}'.*?(<|<=|AND)\s*(?:DATE\s*)?'(\d{4})-(\d{2})-(\d{2})'",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
 def _year_in_sql(sql: str, year: str) -> bool:
-    return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(year)}(?![A-Za-z0-9])", sql))
+    if re.search(rf"(?<![A-Za-z0-9]){re.escape(year)}(?![A-Za-z0-9])", sql):
+        return True
+    if not _sql_guards_v2_enabled():
+        return False
+    try:
+        target = int(year)
+    except ValueError:
+        return False
+    for m in _HALFOPEN_DATE_RANGE_RE.finditer(sql):
+        start_y = int(m.group(1))
+        op = m.group(2).strip().upper()
+        end_y = int(m.group(3))
+        end_m = int(m.group(4))
+        end_d = int(m.group(5))
+        upper_inclusive = end_y - 1 if (op == "<" and end_m == 1 and end_d == 1) else end_y
+        if start_y <= target <= upper_inclusive:
+            return True
+    return False
 
 
 def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
@@ -1962,6 +1997,7 @@ def build_answer_envelope(
     question: str | None = None,
     competing_scopes: list[str] | None = None,
     constraint_trace: list[dict[str, Any]] | None = None,
+    warehouse: Path | None = None,
     cascade_path: bool = False,
     exclude_reasons: list[Any] | None = None,
     column_schema: dict[str, Any] | None = None,
@@ -2145,6 +2181,7 @@ def build_answer_envelope(
             text=text or "",
             values=values_out,
             rows=rows_out,
+            warehouse=warehouse,
         )
         if conflict:
             named = ", ".join(dict.fromkeys(_bare_label(c) for c in conflict))
