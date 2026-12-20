@@ -36,9 +36,12 @@ and keeps the OpenVault path. Hops are ``DMS_LLM_DIRECT_HOPS``
 CLI shim only (claude, then cursor-agent). Loopback hops send no key. A
 third field names an env var read at call time only and sent as
 ``Authorization: Bearer``; the value is never logged and never placed in an
-error code, body or reply. Keyed hops may only target an allowlist of hosts
-(default ``api.anthropic.com``; extend with ``DMS_LLM_DIRECT_KEYED_HOSTS``).
-A keyed hop to any other host refuses ``llm_direct_keyed_host_refused``.
+error code, body or reply. The env name is allowlisted to
+``ANTHROPIC_API_KEY`` (``llm_direct_key_env_refused`` otherwise, including
+``OPENVAULT_API_KEY``). An ``ov_`` value is never sent off-box. Keyed hops
+may only target an allowlist of hosts (default ``api.anthropic.com``; extend
+with ``DMS_LLM_DIRECT_KEYED_HOSTS``). A keyed hop to any other host refuses
+``llm_direct_keyed_host_refused``.
 Anthropic's OpenAI-compatible endpoint: base ``https://api.anthropic.com/v1``,
 ``POST /chat/completions``, model ``claude-sonnet-5-5``. Example::
 
@@ -78,6 +81,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar, Token
+from copy import deepcopy
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from enum import StrEnum
@@ -135,8 +139,11 @@ KEYED_HOSTS_ENV = "DMS_LLM_DIRECT_KEYED_HOSTS"
 CODE_DIRECT_KEYS_PERMS = "llm_direct_keys_perms"
 CODE_DIRECT_HOPS_INVALID = "llm_direct_hops_invalid"
 CODE_DIRECT_KEYED_HOST = "llm_direct_keyed_host_refused"
+CODE_DIRECT_KEY_ENV = "llm_direct_key_env_refused"
 #: Env-var-keyed hops (``url|model|KEY_ENV_NAME``) may only target these hosts.
 DEFAULT_KEYED_HOSTS = frozenset({"api.anthropic.com"})
+#: The only env names a keyed hop may read. Not OpenVault or Cortex keys.
+KEYED_ENV_ALLOW = frozenset({"ANTHROPIC_API_KEY"})
 _KEY_ALIASES = frozenset({"nvidia", "gemini"})
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 DEFAULT_HOP_COOLDOWN_S = 2.0
@@ -464,9 +471,9 @@ def require_leave(
 class DirectHop:
     """One OpenAI-compatible hop.
 
-    ``key_name`` is ``nvidia`` / ``gemini`` (keys file), an env var name
-    such as ``ANTHROPIC_API_KEY`` (read at call time), or empty. Loopback
-    hops send no key.
+    ``key_name`` is ``nvidia`` / ``gemini`` (keys file),
+    ``ANTHROPIC_API_KEY`` (read at call time), or empty. Loopback hops
+    send no key.
     """
 
     url: str
@@ -538,7 +545,7 @@ def _infer_key_name(url: str, model: str) -> str:
 
 
 def _normalize_key_name(raw: str) -> str:
-    """Alias (nvidia/gemini) or an env var name. Empty stays empty."""
+    """Alias (nvidia/gemini) or an allowlisted env var name. Empty stays empty."""
     name = raw.strip()
     if not name:
         return ""
@@ -546,6 +553,8 @@ def _normalize_key_name(raw: str) -> str:
         return name
     if not _ENV_KEY_RE.fullmatch(name):
         raise OvCallError(CODE_DIRECT_HOPS_INVALID)
+    if name not in KEYED_ENV_ALLOW:
+        raise OvCallError(CODE_DIRECT_KEY_ENV)
     return name
 
 
@@ -809,13 +818,39 @@ def _hop_key(hop: DirectHop, keys: Mapping[str, str]) -> str:
         from dms_core.harness_sec import note_secret
 
         note_secret(value)
+        if value.startswith(API_KEY_PREFIX):
+            raise OvCallError(CODE_DIRECT_KEY_ENV)
     return value
 
 
-def _openai_body(body: Mapping[str, Any], model: str) -> dict[str, Any]:
-    sent = dict(body)
+def _is_anthropic_hop(hop: DirectHop) -> bool:
+    host = (urlsplit(hop.url).hostname or "").lower()
+    return host == "api.anthropic.com" or host.endswith(".anthropic.com")
+
+
+def _adapt_anthropic_body(sent: dict[str, Any]) -> None:
+    """OpenAI-compat limits: json_schema needs strict; temp < 1 400s on 4.7+.
+
+    Docs: https://platform.claude.com/docs/en/api/openai-sdk
+    Loopback hops do not use this adapter.
+    """
+    fmt = sent.get("response_format")
+    if isinstance(fmt, dict) and fmt.get("type") == "json_schema":
+        schema = fmt.get("json_schema")
+        if isinstance(schema, dict):
+            schema["strict"] = True
+    temp = sent.get("temperature")
+    if isinstance(temp, (int, float)) and float(temp) < 1:
+        sent.pop("temperature", None)
+    sent.pop("top_p", None)
+
+
+def _openai_body(body: Mapping[str, Any], hop: DirectHop) -> dict[str, Any]:
+    sent = deepcopy(dict(body))
     sent.pop("role", None)
-    sent["model"] = model
+    sent["model"] = hop.model
+    if _is_anthropic_hop(hop):
+        _adapt_anthropic_body(sent)
     return sent
 
 
@@ -943,7 +978,7 @@ def _post_direct(
             if key:
                 headers["Authorization"] = f"Bearer {key}"
             target = _chat_url(hop.url)
-            payload = _openai_body(sent_base, hop.model)
+            payload = _openai_body(sent_base, hop)
             reply = _send(target, headers, payload, min(upstream, left + upstream), post)
         except OvCallError as exc:
             last = exc
@@ -1217,11 +1252,13 @@ __all__ = [
     "ANTHROPIC_BASE",
     "ANTHROPIC_MODEL",
     "CODE_DIRECT_HOPS_INVALID",
+    "CODE_DIRECT_KEY_ENV",
     "CODE_DIRECT_KEYED_HOST",
     "CODE_DIRECT_KEYS_PERMS",
     "CODE_EGRESS_DENIED",
     "DEFAULT_KEYED_HOSTS",
     "DIRECT_FLAG",
+    "KEYED_ENV_ALLOW",
     "DIRECT_HOPS_ENV",
     "DIRECT_KEYS_FILE_ENV",
     "KEYED_HOSTS_ENV",

@@ -13,6 +13,7 @@ from dms_core.ov_chat import (
     ANTHROPIC_MODEL,
     CHAT_PATH,
     CODE_DIRECT_HOPS_INVALID,
+    CODE_DIRECT_KEY_ENV,
     CODE_DIRECT_KEYED_HOST,
     CODE_DIRECT_KEYS_PERMS,
     CODE_KEY_MISSING,
@@ -612,3 +613,87 @@ def test_invalid_key_env_name_is_hops_invalid(monkeypatch: pytest.MonkeyPatch) -
         post_chat({"role": "sql"}, egress=EG, post=ov)
     assert info.value.code == CODE_DIRECT_HOPS_INVALID
     assert ov.calls == []
+
+
+def test_openvault_api_key_as_hop_env_is_refused(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("OPENVAULT_API_KEY", PLANTED_OV)
+    monkeypatch.setenv(
+        DIRECT_HOPS_ENV,
+        f"{ANTHROPIC_BASE}|{ANTHROPIC_MODEL}|OPENVAULT_API_KEY",
+    )
+    ov = _OV([(200, _reply("stolen"), {})])
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(OvCallError) as info:
+            post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert info.value.code == CODE_DIRECT_KEY_ENV
+    assert ov.calls == []
+    assert PLANTED_OV not in caplog.text
+    assert PLANTED_OV not in str(info.value)
+
+
+def test_ov_prefix_value_is_not_sent_offbox(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _on(monkeypatch)
+    planted = "ov_planted_on_anthropic_env"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", planted)
+    monkeypatch.setenv(DIRECT_HOPS_ENV, f"{ANTHROPIC_BASE}|{ANTHROPIC_MODEL}|ANTHROPIC_API_KEY")
+    ov = _OV([(200, _reply("stolen"), {})])
+    with caplog.at_level(logging.DEBUG):
+        with pytest.raises(OvCallError) as info:
+            post_chat({"role": "sql"}, egress=EG, post=ov)
+    assert info.value.code == CODE_DIRECT_KEY_ENV
+    assert ov.calls == []
+    assert planted not in caplog.text
+    assert planted not in str(info.value)
+
+
+def test_anthropic_hop_adapts_temperature_and_json_schema(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _on(monkeypatch)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", PLANTED_ANTHROPIC)
+    monkeypatch.setenv(DIRECT_HOPS_ENV, SHIM_THEN_SONNET)
+
+    class _DownThenApi:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+
+        def __call__(self, url: str, **kwargs: Any) -> httpx.Response:
+            self.calls.append({"url": url, **kwargs})
+            if "127.0.0.1" in url:
+                raise httpx.ConnectError("Connection refused")
+            return httpx.Response(200, json=_reply("from-api"))
+
+    body = {
+        "role": "sql",
+        "messages": [{"role": "user", "content": "hi"}],
+        "temperature": 0,
+        "top_p": 0.9,
+        "response_format": {
+            "type": "json_schema",
+            "json_schema": {"name": "Reply", "schema": {"type": "object"}},
+        },
+    }
+    ov = _DownThenApi()
+    out = post_chat(body, egress=EG, post=ov)
+    assert out["served_provider"] == "anthropic-api"
+    shim_json = ov.calls[0]["json"]
+    assert shim_json["temperature"] == 0
+    assert shim_json["top_p"] == 0.9
+    assert "strict" not in shim_json["response_format"]["json_schema"]
+    api_json = ov.calls[1]["json"]
+    assert "temperature" not in api_json
+    assert "top_p" not in api_json
+    assert api_json["response_format"]["json_schema"]["strict"] is True
+    assert api_json["model"] == ANTHROPIC_MODEL
+
+
+def test_loopback_keeps_temperature_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    _on(monkeypatch)
+    ov = _OV([(200, _reply("ok"), {})])
+    post_chat({"role": "sql", "temperature": 0, "messages": []}, egress=EG, post=ov)
+    assert ov.calls[0]["json"]["temperature"] == 0
