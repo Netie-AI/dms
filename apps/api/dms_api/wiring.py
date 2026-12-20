@@ -2756,6 +2756,13 @@ def ml_read(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] 
     return dms_executor.ml_read_run(run_id, actor=actor, space_id=space_id)
 
 
+def forecast_run(**kwargs: Any) -> dict[str, Any]:
+    """DMS_FORECAST_PATH run. The flag, grants, SQL and fit live in the executor."""
+    import dms_executor
+
+    return dms_executor.forecast_run(**kwargs)
+
+
 class QueryJobsBusy(RuntimeError):
     """The job queue is full. The route answers 429."""
 
