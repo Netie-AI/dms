@@ -1,0 +1,14 @@
+{
+  "schema": "netie.fde.drill/1",
+  "drills": [
+    {
+      "id": "wb-sandbox-status",
+      "action": "update_status",
+      "target": "sandbox",
+      "snapshot_hash_before": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "snapshot_hash_after": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "rollback_hash": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+      "rollback_restored": false
+    }
+  ]
+}
