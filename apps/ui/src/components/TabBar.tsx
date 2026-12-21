@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { NAV_GROUPS } from "@/components/LeftNav";
 import { useApp, useNavCollapsed } from "@/context/AppContext";
+import { featureForPath, useFeatures } from "@/lib/features";
 import { navIdsForMode } from "@/lib/productMode";
 import type { NavId } from "@/lib/types";
 import { useIsLg } from "@/lib/viewport";
@@ -16,6 +17,8 @@ const TABS: Record<"cream" | "graphite", NavId[]> = {
   cream: ["chat", "library", "spaces", "trust"],
   graphite: ["chat", "library", "studio", "ontology"],
 };
+/** With the business page on, it leads; the last two tabs move behind More. */
+const WITH_BUSINESS: NavId[] = ["business", "chat", "context", "library"];
 
 const ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 
@@ -28,6 +31,10 @@ const stroke = {
 } as const;
 
 const ICONS: Partial<Record<NavId | "more", ReactNode>> = {
+  business: <path d="M4 20h16M6 20V11M11 20V5M16 20v-7M20 20V9" {...stroke} />,
+  context: (
+    <path d="M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6M12 9V4M14.6 13.5l4.4 2.5M9.4 13.5L5 16" {...stroke} />
+  ),
   chat: <path d="M4 5h16v11H9l-5 4z" {...stroke} />,
   library: <path d="M4 6h16M4 12h16M4 18h16M8 3v6M14 9v6M10 15v6" {...stroke} />,
   spaces: <path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" {...stroke} />,
@@ -60,15 +67,21 @@ function Icon({ id }: { id: NavId | "more" }) {
 
 export function TabBar({ inert }: { inert: boolean }) {
   const isLg = useIsLg();
+  const features = useFeatures();
   const { pathname } = useLocation();
   const { productMode, toggleNav } = useApp();
   const navCollapsed = useNavCollapsed();
   if (isLg) return null;
 
   const allowed = navIdsForMode(productMode);
-  const tabs = TABS[productMode].map((id) => ITEMS.find((i) => i.id === id)!);
+  const on = (to: string) => {
+    const feature = featureForPath(to);
+    return feature === null || features?.[feature] === true;
+  };
+  const ids = features?.business_view ? WITH_BUSINESS : TABS[productMode];
+  const tabs = ids.map((id) => ITEMS.find((i) => i.id === id)!).filter((i) => on(i.to));
   const tabIds = new Set<string>(tabs.map((t) => t.id));
-  const hasMore = ITEMS.some((i) => !tabIds.has(i.id) && (allowed == null || allowed.has(i.id)));
+  const hasMore = ITEMS.some((i) => !tabIds.has(i.id) && on(i.to) && (allowed == null || allowed.has(i.id)));
 
   return (
     <nav
