@@ -6,7 +6,11 @@ search with lexical — upgrade to pgvector + model_provider when wired).
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
+import re
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -122,3 +126,73 @@ def index_unstructured_upload(
         blob_key=blob_key,
     )
     return {"source_id": source_id, "chunk_count": count, "document_index": "indexed"}
+
+
+# ------------------------------------------------------------ hybrid doc + SQL
+#: Default off. On: the plain path retrieves space-scoped document chunks for
+#: the ask, hands them to the model as untrusted context beside the granted
+#: schema, and a year the documents state is not demanded in the SQL.
+HYBRID_FLAG = "DMS_HYBRID_DOC_SQL"
+HYBRID_TOP_K = 4
+HYBRID_CHUNK_CHARS = 700
+
+_YEAR = re.compile(r"(?<![A-Za-z0-9-])((?:19|20)\d{2})(?![A-Za-z0-9_])")
+_DOC_YEARS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "dms_hybrid_doc_years", default=frozenset()
+)
+
+
+def hybrid_enabled(env: Mapping[str, str] | None = None) -> bool:
+    bag = os.environ if env is None else env
+    return str(bag.get(HYBRID_FLAG, "")).strip() == "1"
+
+
+def years_in(texts: Iterable[str]) -> frozenset[str]:
+    """Calendar years (four digits) stated in ``texts``."""
+    return frozenset(y for text in texts for y in _YEAR.findall(text or ""))
+
+
+def doc_context_years() -> frozenset[str]:
+    """Years stated by the document context bound to the running ask."""
+    return _DOC_YEARS.get()
+
+
+@contextlib.contextmanager
+def bind_doc_context(chunks: Sequence[str]) -> Iterator[None]:
+    """Bind the years the retrieved chunks state for the envelope year guard."""
+    token = _DOC_YEARS.set(years_in(chunks))
+    try:
+        yield
+    finally:
+        _DOC_YEARS.reset(token)
+
+
+def retrieve_doc_context(
+    question: str,
+    *,
+    space_id: str | None,
+    database_url: str | None = None,
+    tenant_id: str | None = None,
+    top_k: int = HYBRID_TOP_K,
+) -> list[str]:
+    """Top space-scoped chunk texts for ``question``. Never raises: ``[]`` on any miss.
+
+    Retrieval is lexical + dense over ``dms.document_chunks`` with the Space
+    filter in SQL. No keyword, year or intent rule picks the chunks.
+    """
+    conninfo = database_url or os.environ.get("DATABASE_URL")
+    if not (conninfo and space_id and (question or "").strip()):
+        return []
+    tid = tenant_id or os.environ.get("DMS_TENANT_ID", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    try:
+        from dms_core.control_plane.document_chunks import search_chunks
+
+        hits = search_chunks(conninfo, tenant_id=tid, space_id=space_id, q=question, top_k=top_k)
+    except Exception:  # noqa: BLE001 - documents are optional context, never a blocker
+        return []
+    out: list[str] = []
+    for hit in hits:
+        content = str(hit.get("content") or "").strip()
+        if content:
+            out.append(content[:HYBRID_CHUNK_CHARS])
+    return out

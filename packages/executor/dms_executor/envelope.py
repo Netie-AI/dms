@@ -9,10 +9,14 @@ include / exclude / unsure on every envelope; missing or COMPLETE is illegal.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
 import re
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 from dms_core.pii import fail_closed_mask_payload, mask_unknown_keys
@@ -252,6 +256,26 @@ def competing_category_scopes(
 _SQL_LANDING = "<sql source>"
 
 
+_ASK_WAREHOUSE: contextvars.ContextVar[Path | None] = contextvars.ContextVar(
+    "dms_envelope_ask_warehouse", default=None
+)
+
+
+def ask_warehouse() -> Path | None:
+    """Warehouse the running ask reads, or None (registry lookups use the default)."""
+    return _ASK_WAREHOUSE.get()
+
+
+@contextlib.contextmanager
+def bind_ask_warehouse(path: Path | str | None) -> Iterator[None]:
+    """Bind the ask's warehouse so registry lookups pass ``path=`` explicitly."""
+    token = _ASK_WAREHOUSE.set(Path(path) if path else None)
+    try:
+        yield
+    finally:
+        _ASK_WAREHOUSE.reset(token)
+
+
 def _landing_files(labels: Any) -> dict[str, str]:
     """Label -> the uploaded file it was landed from, or ``_SQL_LANDING``.
 
@@ -263,7 +287,7 @@ def _landing_files(labels: Any) -> dict[str, str]:
     try:
         from dms_executor.bronze import lookup_ingest_watermarks
 
-        marks = lookup_ingest_watermarks()
+        marks = lookup_ingest_watermarks(path=ask_warehouse())
     except (ServingDeadlineExceeded, ServingWaitCancelled):
         raise
     except Exception:  # noqa: BLE001 - no registry: name shape decides
@@ -966,12 +990,27 @@ def _year_in_sql(sql: str, year: str) -> bool:
     return bool(re.search(rf"(?<![A-Za-z0-9]){re.escape(year)}(?![A-Za-z0-9])", sql))
 
 
+def _archival_years() -> frozenset[str]:
+    """Years the ask's retrieved document context states (DMS_HYBRID_DOC_SQL=1).
+
+    Empty when the flag is off or no document context is bound to this ask, so
+    the guard is unchanged. A year the asker names that the indexed documents
+    also state is archival context, not a request to filter a date column.
+    """
+    from dms_executor.document_chunks import doc_context_years, hybrid_enabled
+
+    return doc_context_years() if hybrid_enabled() else frozenset()
+
+
 def _all_time_year_pad(question: str | None, sql: str | None) -> str | None:
     """Year named in the ask but missing from executed SQL (all-time pad)."""
     if not _executed_query(sql):
         return None
     stripped = _SQL_COMMENT.sub("", str(sql))
+    archival = _archival_years()
     for year in asked_calendar_years(question):
+        if year in archival:
+            continue
         if not _year_in_sql(stripped, year) and not _year_in_bronze(stripped, year):
             return year
     return None
@@ -1005,7 +1044,7 @@ def _year_in_bronze(sql: str, year: str) -> bool:
     if not bronze_names:
         return False
     _members, groups = grouped_member_map()
-    marks = lookup_ingest_watermarks()
+    marks = lookup_ingest_watermarks(path=ask_warehouse())
     for bname in bronze_names:
         files = groups.get(bname)
         if files and all(_year_in_sql(f, year) for f in files):
@@ -1856,7 +1895,7 @@ def _landings_read(sql: str | None) -> list[dict[str, Any]]:
         return []
     from dms_executor.bronze import lookup_ingest_watermarks
 
-    marks = lookup_ingest_watermarks()
+    marks = lookup_ingest_watermarks(path=ask_warehouse())
     out: list[dict[str, Any]] = []
     for name in names:
         rec = marks.get(f"bronze.{name}")

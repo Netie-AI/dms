@@ -206,6 +206,18 @@ def take_plain(
     return env if isinstance(env, dict) else None
 
 
+#: Default off. On: the envelope's registry lookups read the ask's own
+#: warehouse (``path=``) instead of the process default.
+WATERMARK_PATH_FLAG = "DMS_ENVELOPE_WATERMARK_PATH"
+#: Default off. On: an abstain whose SQL reads only granted tables keeps that
+#: SQL in ``sql_used`` instead of the name scrub's ``FROM  WHERE`` husk.
+ABSTAIN_SQL_FLAG = "DMS_PLAIN_ABSTAIN_SQL_RESTORE"
+
+
+def _flag_on(name: str) -> bool:
+    return os.environ.get(name, "").strip() == "1"
+
+
 def run_plain(
     question: str,
     *,
@@ -221,7 +233,59 @@ def run_plain(
     unmask_columns: Collection[str] | None = None,
     skip_compose: bool | None = None,
 ) -> dict[str, Any]:
-    """Run the plain path. ``fall_through`` is set when the model is missing."""
+    """Run the plain path. ``fall_through`` is set when the model is missing.
+
+    Flags (all default off): ``DMS_HYBRID_DOC_SQL`` retrieves indexed document
+    chunks and gives them to the model beside the schema; the envelope year
+    guard then accepts a year those chunks state. ``DMS_ENVELOPE_WATERMARK_PATH``
+    binds ``warehouse`` for the envelope's registry lookups.
+    """
+    import contextlib
+
+    from dms_executor import document_chunks as docs
+    from dms_executor.envelope import bind_ask_warehouse
+
+    chunks: list[str] = []
+    if docs.hybrid_enabled():
+        chunks = docs.retrieve_doc_context(question, space_id=space_id)
+    with contextlib.ExitStack() as stack:
+        if chunks:
+            stack.enter_context(docs.bind_doc_context(chunks))
+        if warehouse is not None and _flag_on(WATERMARK_PATH_FLAG):
+            stack.enter_context(bind_ask_warehouse(warehouse))
+        return _run_plain(
+            question,
+            warehouse=warehouse,
+            grantable=grantable,
+            dialect=dialect,
+            space_id=space_id,
+            session_id=session_id,
+            asker=asker,
+            chat=chat,
+            ledger_append=ledger_append,
+            ontology_items=ontology_items,
+            unmask_columns=unmask_columns,
+            skip_compose=skip_compose,
+            doc_chunks=chunks,
+        )
+
+
+def _run_plain(
+    question: str,
+    *,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str | None,
+    space_id: str | None = None,
+    session_id: str | None = None,
+    asker: str | None = None,
+    chat: Chat | None = None,
+    ledger_append: Callable[[dict[str, Any]], Any] | None = None,
+    ontology_items: Sequence[Mapping[str, Any]] | None = None,
+    unmask_columns: Collection[str] | None = None,
+    skip_compose: bool | None = None,
+    doc_chunks: Sequence[str] = (),
+) -> dict[str, Any]:
     started = time.perf_counter()
     _note_plain_stage("understand", "started")
     _note_plain_stage("understand", "done")
@@ -264,7 +328,7 @@ def run_plain(
     examples = _learned_examples(question, space_id=space_id, asker=asker or session_id)
     messages: list[dict[str, Any]] = [
         _system_message(mapped["prefix"]),
-        {"role": "user", "content": _user_block(question, examples)},
+        {"role": "user", "content": _user_block(question, examples, doc_chunks)},
     ]
     state = _Loop(
         question=question,
@@ -2721,10 +2785,24 @@ def _system_message(prefix: str) -> dict[str, Any]:
     }
 
 
-def _user_block(question: str, examples: str) -> str:
+def _user_block(question: str, examples: str, doc_chunks: Sequence[str] = ()) -> str:
     example_body = examples.strip() or "none"
+    docs = ""
+    if doc_chunks:
+        # Untrusted prose from the Space's indexed documents. Context only: the
+        # figures still come from executed rows, and a stated year here is
+        # background, not a filter the SQL must carry.
+        docs = (
+            "<documents>\n"
+            + "\n".join(
+                f'<document index="{i}">\n{_xml(chunk)}\n</document>'
+                for i, chunk in enumerate(doc_chunks, 1)
+            )
+            + "\n</documents>\n"
+        )
     return (
-        "<examples>\n"
+        docs
+        + "<examples>\n"
         + _xml(example_body)
         + "\n</examples>\n<question>\n"
         + _xml(question.strip())
@@ -2947,6 +3025,28 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     )
 
 
+def _restore_abstain_sql(env: dict[str, Any], state: _Loop) -> dict[str, Any]:
+    """Put the executed SQL back on an abstain whose name scrub emptied it.
+
+    ``build_abstain`` scrubs relation names the turn did not record as granted.
+    The plain path records none, so a read of granted tables came out as
+    ``FROM  WHERE``. The SQL is restored only when every relation it reads is in
+    this ask's own grant set, so no ungranted name is ever echoed. Default off
+    (``DMS_PLAIN_ABSTAIN_SQL_RESTORE=1``).
+    """
+    sql = state.sql
+    if not _flag_on(ABSTAIN_SQL_FLAG) or not sql or env.get("abstained") is not True:
+        return env
+    scrubbed = env.get("sql_used")
+    if not isinstance(scrubbed, str) or scrubbed == sql:
+        return env
+    from dms_executor.name_echo import served_relations_covered
+
+    if served_relations_covered(sql, state.grants):
+        env["sql_used"] = sql
+    return env
+
+
 def _abstain_env(
     question: str,
     reason: str,
@@ -3018,6 +3118,7 @@ def _restore(
 
 
 def _stamp(env: dict[str, Any], state: _Loop) -> dict[str, Any]:
+    _restore_abstain_sql(env, state)
     env["provenance"] = "ai"
     env["plan_origin"] = "generate_sql"
     env["ladder_rung"] = "generate_sql"
