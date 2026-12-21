@@ -183,7 +183,7 @@ export function BusinessPage() {
                 <li key={p.headline} className={`${TONE[p.tone]} px-4 py-3`}>
                   <p className="font-semibold">{p.headline}</p>
                   <p className="mt-1 text-[15px] leading-snug">{p.do_next}</p>
-                  <p className="mt-1 flex flex-wrap gap-x-5 text-sm">
+                  <p className="mt-1 flex flex-wrap items-center gap-x-5 text-sm">
                     {take(p.headline, "biz-link")}
                     <button className="biz-link" onClick={() => go(p.tile)}>See the figures</button>
                   </p>
