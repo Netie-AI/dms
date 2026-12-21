@@ -86,6 +86,12 @@ Chat = Callable[..., dict[str, Any]]
 
 def first_call_s() -> float:
     """Seconds for the first model hop. Default ``FIRST_CALL_S``."""
+    from dms_executor import shim_timeout
+
+    return shim_timeout.first_call_s(_legacy_first_call_s())
+
+
+def _legacy_first_call_s() -> float:
     raw = os.environ.get(FIRST_CALL_S_ENV, "").strip()
     if not raw:
         return FIRST_CALL_S
@@ -460,12 +466,16 @@ def _guarded_ov() -> Chat:
             first["n"] = 1
             wait = first_call_s()
             try:
-                return ov_chat(
-                    messages,
-                    tools=tools,
-                    timeout=wait,
-                    deadline=time.monotonic() + wait,
-                    default_wait_s=wait,
+                from dms_executor import shim_timeout
+
+                return shim_timeout.call_with_pipe_retry(
+                    lambda: ov_chat(
+                        messages,
+                        tools=tools,
+                        timeout=wait,
+                        deadline=time.monotonic() + wait,
+                        default_wait_s=wait,
+                    )
                 )
             except TypeError:
                 return ov_chat(messages, tools=tools, timeout=wait)

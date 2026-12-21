@@ -117,7 +117,11 @@ class SourceConfig:
     connect_timeout: int = 30
 
     def __post_init__(self) -> None:
-        if self.kind not in _DEFAULT_PORTS or not _accept_kind(self.kind):
+        if (
+            not isinstance(self.kind, str)
+            or self.kind not in _DEFAULT_PORTS
+            or not _accept_kind(self.kind)
+        ):
             raise ValueError(f"unsupported source kind: {self.kind!r}")
         if self.kind == "sqlite":
             # database is the file path; host is not used. "#" would split the
@@ -137,6 +141,89 @@ class SourceConfig:
         if self.kind == "sqlite":
             return f"sqlite:///{self.database.lstrip('/')}"
         return f"{self.kind}://{self.host}:{self.resolved_port}/{self.database}"
+
+
+#: Universal connector dispatch (FM-04). Off unless this is the digit 1. Off,
+#: ``source_config_from_mapping`` is the only addition and ``connect`` is
+#: byte-identical. Swap: a customer on MongoDB, D1, DynamoDB or Salesforce.
+UNIVERSAL_V2_ENV = "DMS_UNIVERSAL_CONNECTORS_V2"
+UNIVERSAL_KINDS = frozenset({"mongodb", "d1", "dynamodb", "salesforce"})
+
+_KIND_ALIASES = {
+    "postgres": "postgresql",
+    "pg": "postgresql",
+    "mariadb": "mysql",
+    "mssql": "sqlserver",
+    "tsql": "sqlserver",
+    "sqlite3": "sqlite",
+}
+_FIELD_ALIASES = {
+    "username": "user",
+    "login": "user",
+    "hostname": "host",
+    "dbname": "database",
+    "db": "database",
+    "pwd": "password",
+    "pass": "password",
+}
+_STR_FIELDS = ("host", "database", "user", "password", "odbc_driver")
+
+
+def universal_v2_enabled() -> bool:
+    """On only for the digit 1."""
+    import os
+
+    return os.environ.get(UNIVERSAL_V2_ENV, "").strip() == "1"
+
+
+def source_config_from_mapping(raw: Any) -> SourceConfig:
+    """Build a ``SourceConfig`` from loose caller kwargs, or raise ``ValueError``.
+
+    Accepts common aliases (``username`` for ``user``, ``dbname`` for
+    ``database``) and kind spellings (``postgres``). Unknown keys and
+    non-string or callable values raise ``ValueError`` naming the key, never
+    ``TypeError`` or ``'str' object is not callable``. Values are never echoed.
+    """
+    import inspect
+
+    if not isinstance(raw, dict):
+        raise ValueError("source config must be a mapping")
+    allowed = {f.name for f in SourceConfig.__dataclass_fields__.values()}
+    out: dict[str, Any] = {}
+    for key, value in raw.items():
+        name = _FIELD_ALIASES.get(key, key) if isinstance(key, str) else key
+        if not isinstance(name, str) or name not in allowed:
+            raise ValueError(f"unknown source config field: {str(key)!r}")
+        if name in out:
+            raise ValueError(f"duplicate source config field: {name!r}")
+        if callable(value) or inspect.isclass(value):
+            raise ValueError(f"source config field {name!r} must be a plain value")
+        out[name] = value
+    kind = out.get("kind")
+    if not isinstance(kind, str):
+        raise ValueError("source config field 'kind' must be a string")
+    kind = kind.strip().lower()
+    out["kind"] = _KIND_ALIASES.get(kind, kind)
+    for name in _STR_FIELDS:
+        if name in out and not isinstance(out[name], str):
+            raise ValueError(f"source config field {name!r} must be a string")
+    if "port" in out and out["port"] is not None:
+        port = out["port"]
+        if isinstance(port, bool) or not isinstance(port, (int, str)):
+            raise ValueError("source config field 'port' must be an integer")
+        try:
+            out["port"] = int(port)
+        except ValueError:
+            raise ValueError("source config field 'port' must be an integer") from None
+    out.setdefault("host", "")
+    out.setdefault("database", "")
+    out.setdefault("user", "")
+    if out["kind"] in UNIVERSAL_KINDS and universal_v2_enabled():
+        raise SourceConnectionError(
+            f"{out['kind']} sources connect through the universal connector "
+            "registry, not the SQL extract path"
+        )
+    return SourceConfig(**out)
 
 
 @dataclass(frozen=True)

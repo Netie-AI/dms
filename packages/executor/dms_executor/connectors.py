@@ -72,6 +72,7 @@ _PROBE_CODES = frozenset(
         "product_not_gauss",
         "product_not_oracle",
         "thick_mode_refused",
+        "connector_unavailable",
     }
 )
 
@@ -468,6 +469,65 @@ def _blocked(estimate: float | None, confirm: bool) -> bool:
     return estimate >= RUNAWAY_COST
 
 
+#: Universal connector adapters (FM-04), keyed by kind. Empty by default: a
+#: kind with no adapter fails with the typed ``connector_unavailable`` code.
+_UNIVERSAL_ADAPTERS: dict[str, Callable[..., dict[str, Any]]] = {}
+
+
+def register_universal_adapter(kind: str, adapter: Callable[..., dict[str, Any]]) -> None:
+    """Register a probe adapter for mongodb, d1, dynamodb or salesforce.
+
+    The adapter takes the ``probe_source`` keyword arguments and returns the
+    same dict (``server_version``, ``tables``). A non-callable raises
+    ``ValueError`` here, not ``TypeError`` at probe time.
+    """
+    from dms_executor.db_connector import UNIVERSAL_KINDS
+
+    key = (kind or "").strip().lower() if isinstance(kind, str) else ""
+    if key not in UNIVERSAL_KINDS:
+        raise ValueError("connector_kind_unsupported")
+    if not callable(adapter):
+        raise ValueError("connector_adapter_not_callable")
+    with _lock:
+        _UNIVERSAL_ADAPTERS[key] = adapter
+
+
+def clear_universal_adapters() -> None:
+    with _lock:
+        _UNIVERSAL_ADAPTERS.clear()
+
+
+def _universal_probe(key: str, **kwargs: Any) -> dict[str, Any] | None:
+    """Dispatch a universal kind. None means: not ours, use the normal path."""
+    from dms_executor.db_connector import UNIVERSAL_KINDS, universal_v2_enabled
+
+    if not universal_v2_enabled() or key not in UNIVERSAL_KINDS:
+        return None
+    if _extra(key) is not None:  # Salesforce with its own driver flag on
+        return None
+    with _lock:
+        adapter = _UNIVERSAL_ADAPTERS.get(key)
+    if adapter is None:
+        raise ConnectProbeError("connector_unavailable")
+    started = time.perf_counter()
+    try:
+        result = adapter(**kwargs)
+    except ConnectProbeError:
+        raise
+    except Exception as exc:
+        raise ConnectProbeError(classify_driver_error(exc)) from None
+    if not isinstance(result, dict):
+        raise ConnectProbeError("connector_unavailable")
+    tables = [str(t) for t in result.get("tables", [])]
+    return {
+        "ok": True,
+        "latency_ms": int((time.perf_counter() - started) * 1000),
+        "server_version": str(result.get("server_version", ""))[:200],
+        "tables_visible": len(tables),
+        "tables": tables,
+    }
+
+
 def probe_source(
     *,
     kind: str,
@@ -503,6 +563,21 @@ def probe_source(
             raise
         except Exception as exc:
             raise ConnectProbeError(classify_driver_error(exc)) from None
+    universal = _universal_probe(
+        (kind or "").strip().lower(),
+        kind=kind,
+        host=host,
+        port=port,
+        database=database,
+        user=user,
+        password=password,
+        tls=tls,
+        client_id=client_id,
+        client_secret=client_secret,
+        token=token,
+    )
+    if universal is not None:
+        return universal
     started = time.perf_counter()
     try:
         with _session(
