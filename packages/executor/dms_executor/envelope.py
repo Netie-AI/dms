@@ -464,6 +464,25 @@ def _paired_sheet_sibling(label: str) -> str | None:
     return f"{prefix}{stem}_{other}"
 
 
+def _sheets_read_together(
+    competing: list[str], labels: list[str], cited: list[str], sql: str | None
+) -> bool:
+    """F32-JOINED-SHEETS-01: the SQL joins the sheets, so they are parts and not rivals.
+
+    An ``orders`` sheet joined to the ``customers`` sheet of the same workbook is the
+    ordinary shape of an uploaded workbook. Only the name-shape fallback is read this way:
+    a named Sales / Wide_Fill pair holds the same totals twice and still conflicts, and so
+    do sheets stacked by a set operation or a sheet the SQL never reads.
+    """
+    if len(competing) < 2 or sum(1 for lab in labels if _sheet_class_of(lab)) >= 2:
+        return False
+    read = {str(c).lower() for c in cited}
+    if any(str(c).lower() not in read for c in competing):
+        return False
+    bare = _SQL_STRING.sub(" ", _SQL_COMMENT.sub(" ", sql or ""))
+    return not re.search(r"\b(?:union|intersect|except)\b", bare, re.I)
+
+
 def _should_demote_ambiguous_ranking(
     *,
     question: str | None,
@@ -504,6 +523,8 @@ def _should_demote_ambiguous_ranking(
             if sib:
                 labels.append(sib)
         competing = competing_category_scopes(labels)
+        if _sheets_read_together(competing, labels, cited, sql_used):
+            return []
     if len(competing) < 2:
         return []
     # Live leftover: "Scope conflict ... warehouse_inventory / warehouse_locations
@@ -617,9 +638,34 @@ def _should_demote_shape_mismatch(
         return False
     if _GROUP_BY.search(stripped):
         return False
+    if not _requests_multiple_rows(_without_filtered_by(question or "", stripped)):
+        return False
     if _place_in_ranking(stripped, rows):
         return False
     return not _conditional_pivot(stripped, rows)
+
+
+_BY_PHRASE = re.compile(r"\bby\s+(?:the\s+)?(?=(\S+(?:\s+\S+){0,4}))", re.I)
+_SQL_STRING = re.compile(r"'((?:[^']|'')+)'")
+
+
+def _without_filtered_by(question: str, sql: str) -> str:
+    """E10-BY-VALUE-01: the question with each ``by X`` that the SQL filters on removed.
+
+    "How much was paid by cash" answered ``WHERE method = 'Cash'`` names a value, not a
+    grouping. The SQL is the evidence: ``by`` goes only when the words after it start
+    with a string literal of the statement, so "sales by state" beside
+    ``WHERE status = 'POSTED'`` still asks for a breakdown.
+    """
+    values = {m.replace("''", "'").strip("% ").lower() for m in _SQL_STRING.findall(sql)}
+    values = {v for v in values if len(v) >= 2}
+
+    def drop(match: re.Match[str]) -> str:
+        after = match.group(1).lower()
+        named = any(re.match(re.escape(v) + r"(?!\w)", after) for v in values)
+        return "" if named else match.group(0)
+
+    return _BY_PHRASE.sub(drop, question)
 
 
 def _place_in_ranking(sql: str, rows: list[dict[str, Any]]) -> bool:
