@@ -33,17 +33,6 @@ def _space(store: Any, space_id: str) -> None:
         raise HTTPException(status_code=404, detail="space_not_found")
 
 
-def _gate(cortex: Any, settings: Any, question: str, space_id: str) -> None:
-    """The gate an ask passes: these calls send the same data to the same model."""
-    decision = compliance_gate(
-        action="chat.ask",
-        metadata={"question": question, "space_id": space_id, "task_id": "chat.ask"},
-        client=cortex,
-    )
-    enforce(decision)
-    guard_feature(settings, "ask")
-
-
 @router.get("/{space_id}")
 def read_view(space_id: str, store: SpaceStoreDep, ask: AskServiceDep) -> dict[str, Any]:
     _space(store, space_id)
@@ -63,7 +52,14 @@ def fit_one_tile(
     question = business_tile_question(tile_id)
     if question is None:
         raise HTTPException(status_code=404, detail="tile_not_found")
-    _gate(cortex, settings, question, space_id)
+    # The gate an ask passes: this sends the same data to the same model, or keeps its words.
+    decision = compliance_gate(
+        action="chat.ask",
+        metadata={"question": question, "space_id": space_id, "task_id": "chat.ask"},
+        client=cortex,
+    )
+    enforce(decision)
+    guard_feature(settings, "ask")
     return business_fit(ask, space_id=space_id, tile_id=tile_id)
 
 
@@ -76,7 +72,18 @@ def make_insights(
     ask: AskServiceDep,
 ) -> dict[str, Any]:
     _space(store, space_id)
-    _gate(cortex, settings, "What needs attention in this business?", space_id)
+    # The gate an ask passes: this sends the same data to the same model, or keeps its words.
+    decision = compliance_gate(
+        action="chat.ask",
+        metadata={
+            "question": "What needs attention in this business?",
+            "space_id": space_id,
+            "task_id": "chat.ask",
+        },
+        client=cortex,
+    )
+    enforce(decision)
+    guard_feature(settings, "ask")
     return business_insights(ask, space_id=space_id)
 
 
@@ -90,7 +97,14 @@ def follow_point(
     ask: AskServiceDep,
 ) -> dict[str, Any]:
     _space(store, space_id)
-    _gate(cortex, settings, body.headline, space_id)
+    # The gate an ask passes: this sends the same data to the same model, or keeps its words.
+    decision = compliance_gate(
+        action="chat.ask",
+        metadata={"question": body.headline, "space_id": space_id, "task_id": "chat.ask"},
+        client=cortex,
+    )
+    enforce(decision)
+    guard_feature(settings, "ask")
     try:
         action = business_follow(ask, space_id=space_id, headline=body.headline)
     except ValueError as exc:
@@ -110,6 +124,13 @@ def stop_following(
     ask: AskServiceDep,
 ) -> None:
     _space(store, space_id)
-    _gate(cortex, settings, "Stop following an action.", space_id)
+    # The gate an ask passes: this sends the same data to the same model, or keeps its words.
+    decision = compliance_gate(
+        action="chat.ask",
+        metadata={"question": "Stop following.", "space_id": space_id, "task_id": "chat.ask"},
+        client=cortex,
+    )
+    enforce(decision)
+    guard_feature(settings, "ask")
     if not business_unfollow(ask, space_id=space_id, action_id=action_id):
         raise HTTPException(status_code=404, detail="action_not_found")

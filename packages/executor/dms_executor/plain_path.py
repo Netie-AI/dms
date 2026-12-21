@@ -988,8 +988,10 @@ def _no_data_total(sql: str, dialect: str | None, rows: Sequence[Mapping[str, An
     import sqlglot
     from sqlglot import exp
 
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
     try:
-        root = sqlglot.parse_one(sql, read=dialect or "duckdb")
+        root = sqlglot.parse_one(sql, read=dialect or SERVING_DIALECT)
     except Exception:  # noqa: BLE001 - a shape we cannot read keeps the ordinary path
         return False
     if not isinstance(root, exp.Select) or root.args.get("group"):
