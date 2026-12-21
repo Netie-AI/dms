@@ -31,7 +31,15 @@ from dms_executor.demo_warehouse import connect_file, ensure_demo_warehouse, war
 from dms_executor.document_chunks import index_unstructured_upload
 from dms_executor.lake_registry import IngestWaitTimeout
 from dms_executor.lake_schema import ensure_lake_schemas
-from dms_executor.triage import classify_path, parse_csv_grid
+from dms_executor.silver_cleaner import clean_csv_file, silver_clean_enabled
+from dms_executor.triage import (
+    classify_path,
+    is_document_file,
+    is_json_file,
+    json_pdf_enabled,
+    json_to_csv_file,
+    parse_csv_grid,
+)
 from dms_executor.warehouse_identity import maybe_sync_bronze_to_serving, sync_receipt_state
 
 logger = logging.getLogger(__name__)
@@ -254,6 +262,35 @@ def _fail_accepted(fates: list[_Fate], reason: str) -> list[_Fate]:
             out.append((row_id, "failed", why, None))
         else:
             out.append((row_id, status, prev, None))
+    return out
+
+
+def _maybe_silver_clean(csv_path: Path, scratch: Path, tag: str, tr: FileTriageResult) -> Path:
+    """FM-07: clean the CSV about to land (default off, DMS_AUTO_SILVER_CLEAN=1).
+
+    Returns the cleaned copy, or ``csv_path`` when the flag is off or the clean
+    pass fails (landing the raw rows is safer than dropping the file). What the
+    pass changed rides on the receipt reason, since row-log spans are positional.
+    """
+    if not silver_clean_enabled():
+        return csv_path
+    out = scratch / f"silver_{tag}.csv"
+    try:
+        rep = clean_csv_file(csv_path, out)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("silver clean skipped for %s: %s", tr.file, exc)
+        return csv_path
+    notes = []
+    if rep.duplicates_removed:
+        notes.append(f"dups_removed={rep.duplicates_removed}")
+    if rep.currency_columns:
+        notes.append(f"currency_cols={len(rep.currency_columns)}")
+    if rep.date_columns:
+        notes.append(f"date_cols={len(rep.date_columns)}")
+    if rep.unwrapped_cells:
+        notes.append(f"dynamo_cells={rep.unwrapped_cells}")
+    if notes:
+        tr.reason = f"{tr.reason}+silver_clean:{','.join(notes)}"[:180]
     return out
 
 
@@ -635,6 +672,25 @@ def ingest_batch(
                 src_path.write_bytes(bytes(payload))
 
             triages = classify_path(filename=filename, path=src_path)
+            # FM-05: a tabular JSON/NDJSON file is converted to a header-first CSV
+            # and lands through the normal CSV path (flag off: never reached).
+            data_path = src_path
+            data_name = filename
+            if (
+                json_pdf_enabled()
+                and is_json_file(filename)
+                and triages
+                and triages[0].classification
+                in (SheetClass.TABULAR_CLEAN, SheetClass.TABULAR_DIRTY)
+            ):
+                json_csv = scratch / f"json_{file_idx}.csv"
+                try:
+                    json_to_csv_file(src_path, json_csv)
+                    data_path = json_csv
+                    data_name = f"{Path(filename).stem}.csv"
+                except Exception as exc:  # noqa: BLE001
+                    triages[0].classification = SheetClass.UNSTRUCTURED
+                    triages[0].reason = f"json_convert_failed:{exc}"[:180]
             is_xlsx = filename.lower().endswith((".xlsx", ".xlsm"))
             wb = None
             wb_fh = None
@@ -687,7 +743,10 @@ def ingest_batch(
                             elif not conninfo:
                                 tr.reason = f"{tr.reason}+awaiting_database_url"
                             need_attention += 1
-                        n_rows = _count_source_rows(filename, src_path, tr.sheet, wb=wb)
+                        if json_pdf_enabled() and is_document_file(filename):
+                            n_rows = 1  # binary document: one row-log entry, no csv sniff
+                        else:
+                            n_rows = _count_source_rows(filename, src_path, tr.sheet, wb=wb)
                         for s_start, s_end, s_src, s_st, s_rsn in _refused_spans(
                             n_rows, source=source, status="dropped", reason=tr.reason
                         ):
@@ -744,7 +803,9 @@ def ingest_batch(
                             stem = f"{Path(filename).stem}_{sheet}"
                             receipt = ingest_csv_bytes(
                                 filename=f"{stem}.csv",
-                                file_path=trimmed_csv,
+                                file_path=_maybe_silver_clean(
+                                    trimmed_csv, scratch, f"x{file_idx}_{sheet_idx}", tr
+                                ),
                                 path=db_path,
                                 claim_name=bronze_table_for_sheet(filename, sheet).split(".", 1)[
                                     -1
@@ -754,7 +815,7 @@ def ingest_batch(
                             )
                         elif _trim_before_land(tr.classification, tr.header_row):
                             trimmed_csv = scratch / f"trim_{file_idx}_{sheet_idx}.csv"
-                            with src_path.open(
+                            with data_path.open(
                                 "r", encoding="utf-8-sig", errors="replace", newline=""
                             ) as reader_fh:
                                 file_spans = _stream_trim_to_csv(
@@ -764,16 +825,20 @@ def ingest_batch(
                                     source=source,
                                 )
                             receipt = ingest_csv_bytes(
-                                filename=filename,
-                                file_path=trimmed_csv,
+                                filename=data_name,
+                                file_path=_maybe_silver_clean(
+                                    trimmed_csv, scratch, f"t{file_idx}_{sheet_idx}", tr
+                                ),
                                 path=db_path,
                                 space_id=space_id,
                             )
                         else:
                             whole_csv_mode = True
                             receipt = ingest_csv_bytes(
-                                filename=filename,
-                                file_path=src_path,
+                                filename=data_name,
+                                file_path=_maybe_silver_clean(
+                                    data_path, scratch, f"w{file_idx}_{sheet_idx}", tr
+                                ),
                                 path=db_path,
                                 space_id=space_id,
                             )
@@ -787,7 +852,7 @@ def ingest_batch(
                             )
                             need_attention += 1
                             if whole_csv_mode:
-                                total_rows = _count_csv_rows(src_path)
+                                total_rows = _count_csv_rows(data_path)
                                 file_spans = (
                                     [(2, total_rows, source, "failed", tr.reason)]
                                     if total_rows >= 2

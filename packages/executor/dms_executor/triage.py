@@ -13,6 +13,8 @@ import csv
 import hashlib
 import io
 import itertools
+import json
+import os
 import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
@@ -20,6 +22,8 @@ from pathlib import Path
 from typing import Any
 
 from dms_core.triage import FileTriageResult, ShapeFingerprint, SheetClass
+
+from dms_executor.silver_cleaner import is_dynamo_typed
 
 _NUM_RE = re.compile(r"^[+-]?(?:\d{1,3}(?:,\d{3})*|\d+)(?:\.\d+)?%?$")
 _THOUSANDS_RE = re.compile(r"^\d{1,3}(,\d{3})+(\.\d+)?$")
@@ -393,6 +397,15 @@ def classify_bytes(
     data: bytes,
 ) -> list[FileTriageResult]:
     lower = filename.lower()
+    if json_pdf_enabled() and (is_document_file(filename) or is_json_file(filename)):
+        if is_document_file(filename):
+            return classify_document_path(filename)
+        import tempfile
+
+        with tempfile.TemporaryDirectory(prefix="dms-triage-") as td:
+            tmp = Path(td) / "in.json"
+            tmp.write_bytes(data)
+            return classify_json_path(filename, tmp)
     if lower.endswith(".csv") or lower.endswith(".tsv"):
         grid = parse_csv_grid(data)
         return [classify_grid(grid, file=filename, sheet=None)]
@@ -439,6 +452,8 @@ def classify_bytes(
         if "\t" in text or "," in text.splitlines()[0] if text.splitlines() else False:
             grid = parse_csv_grid(data)
             return [classify_grid(grid, file=filename)]
+        if json_pdf_enabled() and lower.endswith((".txt", ".md")):
+            return classify_document_path(filename)
         lines = [[ln] for ln in text.splitlines()]
         return [classify_grid(lines, file=filename)]
     except Exception:  # noqa: BLE001
@@ -734,9 +749,163 @@ def _iter_csv_triage_rows(path: Path) -> Iterator[list[str]]:
         return
 
 
+# ---------------------------------------------------------------------------
+# JSON / documents (FM-05, FM-06). Default off: DMS_INGEST_JSON_PDF=1 turns on
+# JSON/NDJSON tabular loading and clean document routing for PDF / image files.
+
+_JSON_EXTS = (".json", ".ndjson", ".jsonl")
+_DOC_EXTS = (".pdf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".gif", ".webp")
+_JSON_MAX_BYTES = 256 * 1024 * 1024
+
+
+def json_pdf_enabled() -> bool:
+    return os.environ.get("DMS_INGEST_JSON_PDF", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def is_json_file(filename: str) -> bool:
+    return filename.lower().endswith(_JSON_EXTS)
+
+
+def is_document_file(filename: str) -> bool:
+    return filename.lower().endswith(_DOC_EXTS)
+
+
+def _flatten_record(rec: dict[str, Any], prefix: str = "") -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, val in rec.items():
+        name = f"{prefix}{key}"
+        if isinstance(val, dict) and val and not is_dynamo_typed(val):
+            out.update(_flatten_record(val, f"{name}."))
+        elif isinstance(val, (dict, list)):
+            # Typed attributes and arrays stay as JSON text; the silver cleaner
+            # (DMS_AUTO_SILVER_CLEAN) decides whether to unwrap them.
+            out[name] = json.dumps(val, sort_keys=True, ensure_ascii=False)
+        else:
+            out[name] = val
+    return out
+
+
+def _records_from_json_value(doc: Any) -> list[dict[str, Any]]:
+    if isinstance(doc, list):
+        return [r for r in doc if isinstance(r, dict)]
+    if isinstance(doc, dict):
+        best: list[dict[str, Any]] = []
+        for val in doc.values():
+            if isinstance(val, list):
+                recs = [r for r in val if isinstance(r, dict)]
+                if len(recs) > len(best):
+                    best = recs
+        return best or [doc]
+    return []
+
+
+def load_json_records(path: Path) -> list[dict[str, Any]]:
+    """Flat records from a JSON array / wrapper object / NDJSON file.
+
+    DynamoDB export lines (``{"Item": {...}}``) are opened one level. Raises
+    ``ValueError`` when nothing tabular is found.
+    """
+    if path.stat().st_size > _JSON_MAX_BYTES:
+        raise ValueError("json_too_large")
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    records: list[dict[str, Any]]
+    try:
+        records = _records_from_json_value(json.loads(text))
+    except ValueError:
+        records = []
+        for ln in text.splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
+            try:
+                obj = json.loads(ln)
+            except ValueError as exc:
+                raise ValueError("json_parse_error") from exc
+            if isinstance(obj, dict):
+                records.append(obj)
+    opened: list[dict[str, Any]] = []
+    for rec in records:
+        if len(rec) == 1 and isinstance(rec.get("Item"), dict):
+            rec = rec["Item"]
+        opened.append(_flatten_record(rec))
+    if not opened:
+        raise ValueError("json_no_records")
+    return opened
+
+
+def _json_cell(v: Any) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v)
+
+
+def json_records_to_grid(records: list[dict[str, Any]]) -> list[list[Any]]:
+    cols: list[str] = []
+    seen: set[str] = set()
+    for rec in records:
+        for k in rec:
+            if k not in seen:
+                seen.add(k)
+                cols.append(k)
+    return [list(cols), *([_json_cell(r.get(c)) for c in cols] for r in records)]
+
+
+def json_to_csv_file(src: Path, dst: Path) -> int:
+    """Write ``src`` JSON/NDJSON as a header-first CSV; returns the data-row count."""
+    grid = json_records_to_grid(load_json_records(src))
+    with dst.open("w", encoding="utf-8", newline="") as fh:
+        csv.writer(fh).writerows(grid)
+    return len(grid) - 1
+
+
+def classify_json_path(filename: str, path: Path) -> list[FileTriageResult]:
+    try:
+        grid = json_records_to_grid(load_json_records(path))
+    except Exception as exc:  # noqa: BLE001
+        return [
+            FileTriageResult(
+                file=filename,
+                sheet=None,
+                classification=SheetClass.UNSTRUCTURED,
+                reason=f"json_not_tabular:{exc}"[:180],
+                fix=_FIXES["UNSTRUCTURED"],
+                confidence=0.7,
+            )
+        ]
+    res = classify_grid(grid, file=filename, sheet=None)
+    if res.classification in (SheetClass.TABULAR_CLEAN, SheetClass.HEADERLESS):
+        # A JSON key set is an explicit header row by construction.
+        res.classification = SheetClass.TABULAR_CLEAN
+        res.reason = "json_records_tabular"
+        res.fix = _FIXES["TABULAR_CLEAN"]
+        res.header_row = 0
+    return [res]
+
+
+def classify_document_path(filename: str) -> list[FileTriageResult]:
+    kind = Path(filename).suffix.lower().lstrip(".") or "document"
+    return [
+        FileTriageResult(
+            file=filename,
+            sheet=None,
+            classification=SheetClass.UNSTRUCTURED,
+            reason=f"document_{kind}_routed_to_chunking",
+            fix=_FIXES["UNSTRUCTURED"],
+            confidence=1.0,
+        )
+    ]
+
+
 def classify_path(*, filename: str, path: Path) -> list[FileTriageResult]:
     """Stream-classify a file on disk without holding the whole file in memory."""
     lower = filename.lower()
+    if json_pdf_enabled():
+        if is_document_file(filename):
+            return classify_document_path(filename)
+        if is_json_file(filename):
+            return classify_json_path(filename, path)
     if lower.endswith((".csv", ".tsv")):
         try:
             return [classify_row_stream(_iter_csv_triage_rows(path), file=filename, sheet=None)]
@@ -822,6 +991,8 @@ def classify_path(*, filename: str, path: Path) -> list[FileTriageResult]:
         first_line = text.splitlines()[0] if text.splitlines() else ""
         if "\t" in text or "," in first_line:
             return [classify_row_stream(_iter_csv_triage_rows(path), file=filename)]
+        if json_pdf_enabled() and lower.endswith((".txt", ".md")):
+            return classify_document_path(filename)
         lines = ([ln] for ln in text.splitlines())
         return [classify_row_stream(lines, file=filename)]
     except Exception:  # noqa: BLE001
