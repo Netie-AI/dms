@@ -31,6 +31,8 @@ import time
 from typing import Any
 
 FLAG = "DMS_ML_STUDIO"
+HELDOUT_SELECT_FLAG = "DMS_ML_HELDOUT_SELECT"
+ROLLING_FOLDS = 4
 MAX_ROWS = 8000
 MAX_SECONDS = 25.0
 MAX_FEATURES = 32
@@ -54,6 +56,11 @@ _EXTENSIONS: dict[str, str] = {}
 def enabled() -> bool:
     """True only when DMS_ML_STUDIO is the digit 1. Unset is off."""
     return os.environ.get(FLAG) == "1"
+
+
+def heldout_select_enabled() -> bool:
+    """True only when DMS_ML_HELDOUT_SELECT is the digit 1. Unset is off."""
+    return os.environ.get(HELDOUT_SELECT_FLAG) == "1"
 
 
 def register_task(name: str, note: str = "") -> None:
@@ -278,6 +285,18 @@ def _forecast(
         holdout[name] = _rmse(np, pred_test, y[hold_start:])
         val_pred[name] = pred_val
         test_pred[name] = pred_test
+    if heldout_select_enabled():
+        selection = _rolling_selection(
+            np,
+            y,
+            hold_start,
+            horizon,
+            season,
+            [name for name, _fn in specs],
+            selection,
+            started,
+            card,
+        )
     winner = _pick_lower(selection, "seasonal_naive")
     base_raw = holdout.get("seasonal_naive")
     if winner is None or base_raw is None:
@@ -1221,6 +1240,52 @@ def _metric(name: str, value: float | None, higher: bool) -> dict[str, Any]:
         "split": "held_out",
         "higher_is_better": higher,
     }
+
+
+def _rolling_selection(
+    np: Any,
+    y: Any,
+    hold_start: int,
+    horizon: int,
+    season: int,
+    names: list[str],
+    single: dict[str, float | None],
+    started: float,
+    card: dict[str, Any],
+) -> dict[str, float | None]:
+    """Mean RMSE over rolling origins that all end before the held-out window.
+
+    Each fold fits on ``y[:origin]`` and scores the next ``horizon`` points.
+    One short validation window can favour whichever model suits those few
+    points; averaging several origins ranks on what repeats. The held-out
+    window is never read. A model that fails any fold is not ranked. When the
+    history is too short for more than one fold, the single-window scores
+    stand.
+    """
+    min_hist = max(3 * season, season + 8)
+    folds = min(ROLLING_FOLDS, (hold_start - min_hist) // horizon)
+    if folds < 2:
+        return single
+    origins = [hold_start - k * horizon for k in range(1, folds + 1)]
+    scores: dict[str, float | None] = {}
+    for name in names:
+        if name != "seasonal_naive" and not _within_budget(started, card):
+            scores[name] = None
+            continue
+        errs: list[float] = []
+        for origin in origins:
+            hist = y[:origin]
+            try:
+                params = _ets_params(np, hist, season) if name == "ets" else None
+                pred = _forecast_named(np, name, hist, season, horizon, params)
+            except Exception:  # noqa: BLE001
+                pred = None
+            if pred is None or not np.all(np.isfinite(pred)):
+                errs = []
+                break
+            errs.append(_rmse(np, pred, y[origin : origin + horizon]))
+        scores[name] = float(np.mean(errs)) if len(errs) == len(origins) else None
+    return scores
 
 
 def _pick_lower(scores: dict[str, float | None], baseline: str) -> str | None:

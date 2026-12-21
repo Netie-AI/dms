@@ -213,6 +213,35 @@ def _load(run_id: str) -> dict[str, Any] | None:
     return doc if isinstance(doc, dict) else None
 
 
+AUTO_GRANT_FLAG = "DMS_ML_STUDIO_AUTO_GRANT"
+
+
+def auto_grant_enabled() -> bool:
+    """True only when DMS_ML_STUDIO_AUTO_GRANT is the digit 1. Unset is off."""
+    return os.environ.get(AUTO_GRANT_FLAG) == "1"
+
+
+def warehouse_tables(warehouse: Path) -> set[str]:
+    """Qualified ``bronze.*`` and ``silver.*`` tables in a local warehouse. Lowercased.
+
+    Local or demo runs only: ingest lands tables here without a Space grant row.
+    """
+    from dms_executor.sql_loop import run_readonly
+
+    rows, err = run_readonly(
+        "SELECT table_schema, table_name FROM information_schema.tables "
+        "WHERE lower(table_schema) IN ('bronze', 'silver')",
+        warehouse,
+    )
+    if err:
+        return set()
+    return {
+        f"{r.get('table_schema')}.{r.get('table_name')}".lower()
+        for r in rows or []
+        if r.get("table_schema") and r.get("table_name")
+    }
+
+
 def granted_tables(space_id: str, warehouse: Path) -> set[str]:
     """The Space's grant set, from the ask path's own resolver. Lowercased."""
     from dms_executor import Executor
@@ -243,6 +272,10 @@ def execute_run(
         granted = granted_tables(space_id, path)
     except Exception:  # noqa: BLE001 - an unread grant grants nothing
         return _refused("grant_unread")
+    if not granted and auto_grant_enabled():
+        # Explicit grants are absent: resolve ingested bronze/silver tables.
+        # PII columns and the read-only/aggregate checks below still apply.
+        granted = warehouse_tables(path)
     if not granted:
         return _refused("no_granted_table")
     schema, known, pii, err = describe_schema(path, granted)
