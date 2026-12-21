@@ -238,3 +238,101 @@ def test_routes_refuse_unknown_space_tile_and_gate(monkeypatch: pytest.MonkeyPat
     assert client.post(f"/v1/business/{space}/tiles/pipeline/fit").status_code == 503
     assert client.post(f"/v1/business/{space}/insights").status_code == 503
     assert ran == []
+
+
+BY_FIRM = (
+    "select f.firm, sum(b.amount) as owed from bronze.bills b "
+    "join bronze.firms f on f.firm_id = b.firm_id where b.amount > 0 group by f.firm order by 2"
+)
+
+
+def _take_up(db: Path, subject: str = "Beta") -> dict[str, Any]:
+    _keep(db, "overdue_customers", BY_FIRM)
+    point = _point("Beta owes 250.", tile="overdue_customers") | {"subject": subject}
+
+    def chat(messages: Any, *, tools: Any, timeout: float) -> dict[str, Any]:
+        return _reply("give_insights", {"insights": [point]})
+
+    bv.insights(chat=chat, **_scope(db))
+    out = bv.follow("Sales are up", **_scope(db))
+    assert out is not None
+    return out
+
+
+def _sql(db: Path, statement: str) -> None:
+    con = duckdb.connect(str(db))
+    con.execute(statement)
+    con.close()
+
+
+def _action(db: Path) -> dict[str, Any]:
+    return bv.view(**_scope(db))["actions"][0]
+
+
+def test_an_action_shows_its_figure_then_and_now(db: Path) -> None:
+    took = _take_up(db)
+    assert (took["column"], took["before"], took["now"]) == ("owed", 250, 250)
+    _sql(db, "update bronze.bills set amount = 90 where firm_id = 2")
+    assert (_action(db)["before"], _action(db)["now"], _action(db)["gone"]) == (250, 90, False)
+    _sql(db, "update bronze.bills set amount = 0 where firm_id = 2")
+    assert (_action(db)["now"], _action(db)["gone"]) == (None, True)
+
+
+def test_a_subject_the_rows_do_not_hold_follows_no_figure(db: Path) -> None:
+    took = _take_up(db, subject="Gamma")
+    assert (took["subject"], took["before"], took["gone"]) == ("", None, False)
+    assert _action(db)["gone"] is False
+
+
+def test_only_a_point_on_the_page_can_be_taken_up_and_only_once(db: Path) -> None:
+    took = _take_up(db)
+    assert bv.follow("Something the page never said", **_scope(db)) is None
+    again = bv.follow("Sales are up", **_scope(db))
+    assert again is not None and again["id"] == took["id"]
+    where = {"space_id": _scope(db)["space_id"], "warehouse": db}
+    assert bv.unfollow("nope", **where) is False
+    assert bv.unfollow(took["id"], **where) is True
+    assert bv.view(**_scope(db))["actions"] == []
+
+
+def test_the_next_advice_is_told_what_was_tried(db: Path) -> None:
+    _take_up(db)
+    _sql(db, "update bronze.bills set amount = 90 where firm_id = 2")
+    heard: list[str] = []
+
+    def chat(messages: Any, *, tools: Any, timeout: float) -> dict[str, Any]:
+        heard.append(messages[1]["content"])
+        return _reply("give_insights", {"insights": []})
+
+    bv.insights(chat=chat, **_scope(db))
+    tried = heard[0].split("<tried>")[1]
+    assert '"before": 250' in tried.replace("&quot;", '"') and "90" in tried and "Beta" in tried
+
+
+def test_advice_and_actions_go_when_the_tile_is_no_longer_granted(db: Path) -> None:
+    _take_up(db)
+    seen = bv.view(**(_scope(db) | {"grantable": {"bronze.bills"}}))
+    assert seen["actions"] == [] and seen["insights"]["points"] == []
+
+
+def test_a_refused_query_is_not_reported_as_missing_data(db: Path) -> None:
+    bad = Writer("select sum((select sum(amount) from bronze.bills)) as t from bronze.firms")
+    assert bv.fit_tile("owed", chat=bad, **_scope(db))["status"] == "misfit"
+
+
+def test_no_matching_rows_is_an_empty_tile_not_missing_data(db: Path) -> None:
+    none = Writer("select month, amount from bronze.bills where amount > 9000")
+    assert bv.fit_tile("overdue_customers", chat=none, **_scope(db))["status"] == "ok"
+    tile = next(t for t in bv.view(**_scope(db))["tiles"] if t["id"] == "overdue_customers")
+    assert tile["status"] == "empty"
+
+
+def test_the_latest_date_form_the_prompt_teaches_passes_the_guard() -> None:
+    from dms_executor.plain_path import system_prompt
+    from dms_executor.total_guard import repeated_input_reason
+
+    good = "select sum(a) filter (where m < (select max(m) from t)) as late from t"
+    bad = "select sum(case when m < (select max(m) from t) then a end) as late from t"
+    assert repeated_input_reason(good) is None
+    why = repeated_input_reason(bad) or ""
+    assert "FILTER (WHERE" in why and "FILTER (WHERE" in system_prompt()
