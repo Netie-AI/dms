@@ -25,17 +25,34 @@ export type Point = {
   tone: "risk" | "chance" | "steady";
 };
 export type Insights = { points: Point[]; dropped: number; failed: string; made_at?: number };
+/** A point the owner took up, with the figure it rests on then and now. */
+export type Action = {
+  id: string;
+  headline: string;
+  do_next: string;
+  tile: string;
+  subject: string;
+  column: string;
+  before: number | null;
+  now: number | null;
+  gone: boolean;
+  started_at: number;
+};
 export type BusinessView = {
   space_id: string;
   tiles: Tile[];
   insights: Insights | null;
+  actions?: Action[];
   tables: number;
 };
 
-async function call<T>(path: string, method: "GET" | "POST", signal?: AbortSignal): Promise<T> {
-  const res = await fetch(`/api/v1/business/${path}`, { method, signal });
+async function call<T>(path: string, method: "GET" | "POST" | "DELETE", signal?: AbortSignal, body?: unknown): Promise<T> {
+  const res = await fetch(`/api/v1/business/${path}`, {
+    method, signal,
+    ...(body ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) } : {}),
+  });
   if (!res.ok) throw new Error(describeApiError(await res.text()));
-  return (await res.json()) as T;
+  return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
 export const fetchBusiness = (space: string, signal?: AbortSignal) =>
@@ -44,6 +61,11 @@ export const fitTile = (space: string, tile: string) =>
   call<{ id: string; status: string }>(`${encodeURIComponent(space)}/tiles/${tile}/fit`, "POST");
 export const makeInsights = (space: string) =>
   call<Insights>(`${encodeURIComponent(space)}/insights`, "POST");
+
+export const followPoint = (space: string, headline: string) =>
+  call<Action>(`${encodeURIComponent(space)}/actions`, "POST", undefined, { headline });
+export const stopFollowing = (space: string, id: string) =>
+  call<void>(`${encodeURIComponent(space)}/actions/${id}`, "DELETE");
 
 export const needsFit = (t: Tile): boolean => t.status === "unfitted" || t.status === "refit";
 
@@ -172,4 +194,13 @@ export async function pool<T>(items: T[], width: number, job: (item: T) => Promi
     for (let item = queue.shift(); item !== undefined; item = queue.shift()) await job(item);
   };
   await Promise.all(Array.from({ length: Math.min(width, items.length) }, next));
+}
+
+/** What happened to an action's figure, in words. It never says the action caused it. */
+export function outcome(a: Action, tile: Tile | undefined, currency: string): string {
+  if (a.before === null) return "No single figure to follow for this one.";
+  const show = (n: number) => cell(a.column, n, currency);
+  if (a.gone) return `Was ${show(a.before)}. ${a.subject || "It"} is no longer in "${tile?.title ?? "the list"}".`;
+  if (a.now === null || a.now === a.before) return `${show(a.before)} when you started. No change yet.`;
+  return `${show(a.before)} when you started, ${show(a.now)} now.`;
 }

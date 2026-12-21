@@ -5,7 +5,7 @@ import { SeriesChart } from "@/components/business/SeriesChart";
 import { RankBars, RowsTable } from "@/components/business/TileBody";
 import { useApp } from "@/context/AppContext";
 import {
-  currencyOf, fetchBusiness, fitTile, kpis, makeInsights, needsFit, pool,
+  currencyOf, fetchBusiness, fitTile, followPoint, kpis, makeInsights, needsFit, outcome, pool, stopFollowing,
   type BusinessView, type Point, type Tile,
 } from "@/lib/business";
 import { useIsLg } from "@/lib/viewport";
@@ -85,6 +85,18 @@ export function BusinessPage() {
     else setBusy(null);
   };
 
+  /** Take up a point, or stop following an action. Both re-read the page. */
+  const change = async (job: (id: string) => Promise<unknown>) => {
+    const id = activeSpaceId;
+    if (!id) return;
+    try {
+      await job(id);
+      await load(id);
+    } catch (e) {
+      if (space.current === id) setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const ask = async (e: FormEvent) => {
     e.preventDefault();
     const [id, q] = [activeSpaceId, question.trim()];
@@ -107,7 +119,13 @@ export function BusinessPage() {
   const by = new Map(view.tiles.map((t) => [t.id, t]));
   const todo = view.tiles.filter(needsFit);
   const fresh = todo.length === view.tiles.length;
-  const missing = view.tiles.filter((t) => t.status === "missing" || t.status === "misfit");
+  const missing = view.tiles.filter((t) => t.status === "missing");
+  const unwritten = view.tiles.filter((t) => t.status === "misfit" || needsFit(t));
+  const actions = view.actions ?? [];
+  const taken = new Set(actions.map((a) => a.headline));
+  const take = (headline: string, className: string) => taken.has(headline)
+    ? <span className="font-semibold">You are on this</span>
+    : <button className={className} onClick={() => void change((id) => followPoint(id, headline))}>I'm doing this</button>;
   const cur = currencyOf(view.tiles);
   const figures = kpis(view.tiles);
   const [lead, ...rest] = view.insights?.points ?? [];
@@ -154,7 +172,8 @@ export function BusinessPage() {
               <h1 className="max-w-[20ch] text-[2rem] leading-[1.08] font-bold tracking-[-0.02em] text-balance lg:text-[3.1rem]">{lead.headline}</h1>
               <p className="mt-4 max-w-prose text-[17px] leading-relaxed">{lead.because}</p>
               <p className="mt-3 max-w-prose text-[17px] leading-relaxed"><span className="font-semibold">Do this week: </span>{lead.do_next}</p>
-              <p className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-sm">
+              <p className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
+                {take(lead.headline, "biz-main")}
                 <button className="biz-link" onClick={() => go(lead.tile)}>See the figures</button>
                 <button className="biz-link" disabled={!!busy} onClick={() => void advise(activeSpaceId)}>{busy === "insights" ? "Reading your figures" : "Look again"}</button>
               </p>
@@ -164,7 +183,10 @@ export function BusinessPage() {
                 <li key={p.headline} className={`${TONE[p.tone]} px-4 py-3`}>
                   <p className="font-semibold">{p.headline}</p>
                   <p className="mt-1 text-[15px] leading-snug">{p.do_next}</p>
-                  <button className="biz-link mt-1 text-sm" onClick={() => go(p.tile)}>See the figures</button>
+                  <p className="mt-1 flex flex-wrap gap-x-5 text-sm">
+                    {take(p.headline, "biz-link")}
+                    <button className="biz-link" onClick={() => go(p.tile)}>See the figures</button>
+                  </p>
                 </li>
               ))}
             </ul>
@@ -176,6 +198,21 @@ export function BusinessPage() {
           </div>
         )}
       </section>
+
+      {actions.length ? (
+        <section className="biz-sheet mt-8">
+          <h2 className="text-lg font-bold">What you are working on</h2>
+          <ul className="mt-2 divide-y divide-[var(--biz-rule)]">
+            {actions.map((a) => (
+              <li key={a.id} data-testid="biz-action" className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1 py-3">
+                <span className="min-w-0 max-w-prose"><span className="font-semibold">{a.do_next}</span> <span className="text-[var(--biz-soft)]">{outcome(a, by.get(a.tile), cur)}</span></span>
+                <button className="biz-link shrink-0 text-sm" onClick={() => void change((id) => stopFollowing(id, a.id))}>Stop following</button>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-sm text-[var(--biz-soft)]">Figures update when your data does. A change after you acted is a sign, not proof that the step caused it.</p>
+        </section>
+      ) : null}
 
       {progress ? <p className="mt-6 font-semibold" role="status">{progress}</p> : null}
       {error ? <p className="mt-6 text-[var(--biz-bad)]" role="alert">{error}</p> : null}
@@ -218,18 +255,25 @@ export function BusinessPage() {
         ) : null}
         {shown.map((t) => (
           <TileCard key={t.id} tile={t} title={t.title} className={span(t)}>
-            {t.status === "empty" ? <p className="text-[var(--biz-soft)]">Nothing here right now.</p>
+            {t.status === "empty" ? <p className="text-[var(--biz-soft)]">The query ran and found no rows.</p>
               : t.kind === "rank" ? <RankBars tile={t} currency={cur} />
               : <RowsTable tile={t} currency={cur} phone={!isLg} />}
           </TileCard>
         ))}
       </div>
 
-      {(missing.length || todo.length) && !busy ? (
+      {unwritten.length && !busy ? (
+        <section className="mt-10">
+          <h2 className="text-xl font-bold">Not ready yet</h2>
+          <p className="mt-2 max-w-prose text-[var(--biz-soft)]">The AI did not get a checked query for {unwritten.map((t) => t.title.toLowerCase()).join(", ")}. Your data may well hold this.</p>
+          <button className="biz-main mt-4" onClick={() => void fit(unwritten)}>Try again</button>
+        </section>
+      ) : null}
+      {missing.length && !busy ? (
         <section className="mt-10">
           <h2 className="text-xl font-bold">Connect these to see more</h2>
           <ul className="mt-3 grid gap-x-8 gap-y-2 lg:grid-cols-2">
-            {[...missing, ...todo].map((t) => (
+            {missing.map((t) => (
               <li key={t.id} className="border-t border-[var(--biz-rule)] pt-2">
                 <span className="font-semibold">{t.title}</span>
                 <span className="text-[var(--biz-soft)]"> needs {t.needs}. </span>

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { cell, currencyOf, figure, isMoney, kpis, labelColumn, pool, short, valueColumns, type Tile } from "./business";
+import {
+  cell, currencyOf, figure, isMoney, kpis, labelColumn, outcome, pool, short, valueColumns, type Action, type Tile,
+} from "./business";
 
 const tile = (over: Partial<Tile>): Tile => ({
   id: "t", group: "sales", kind: "rank", title: "T", question: "q", needs: "n",
@@ -49,5 +51,15 @@ describe("business figures", () => {
       live--; done.push(n);
     });
     expect([done.sort(), most]).toEqual([[1, 2, 3, 4, 5], 2]);
+  });
+});
+
+describe("outcome", () => {
+  const base: Action = { id: "a", headline: "h", do_next: "d", tile: "overdue_customers", subject: "Beta", column: "overdue_rm", before: 250, now: 250, gone: false, started_at: 1 };
+  it("shows the figure then and now and claims no cause", () => {
+    expect(outcome(base, undefined, "RM ")).toBe("RM 250 when you started. No change yet.");
+    expect(outcome({ ...base, now: 90 }, undefined, "RM ")).toBe("RM 250 when you started, RM 90 now.");
+    expect(outcome({ ...base, now: null, gone: true }, undefined, "RM ")).toBe('Was RM 250. Beta is no longer in "the list".');
+    expect(outcome({ ...base, before: null, now: null }, undefined, "RM ")).toMatch(/^No single figure/);
   });
 });

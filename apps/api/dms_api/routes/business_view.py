@@ -6,18 +6,26 @@ from typing import Any
 
 from cortex_client import compliance_gate
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from dms_api.deps import AskServiceDep, CortexDep, SettingsDep, SpaceStoreDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature
 from dms_api.wiring import (
     business_fit,
+    business_follow,
     business_insights,
     business_tile_question,
+    business_unfollow,
     business_view,
 )
 
 router = APIRouter(prefix="/v1/business", tags=["business"])
+
+
+class FollowBody(BaseModel):
+    #: Only names a point the server already holds. The text kept is the server's own.
+    headline: str = Field(min_length=1, max_length=400)
 
 
 def _space(store: Any, space_id: str) -> None:
@@ -70,3 +78,38 @@ def make_insights(
     _space(store, space_id)
     _gate(cortex, settings, "What needs attention in this business?", space_id)
     return business_insights(ask, space_id=space_id)
+
+
+@router.post("/{space_id}/actions", status_code=201)
+def follow_point(
+    space_id: str,
+    body: FollowBody,
+    settings: SettingsDep,
+    store: SpaceStoreDep,
+    cortex: CortexDep,
+    ask: AskServiceDep,
+) -> dict[str, Any]:
+    _space(store, space_id)
+    _gate(cortex, settings, body.headline, space_id)
+    try:
+        action = business_follow(ask, space_id=space_id, headline=body.headline)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if action is None:
+        raise HTTPException(status_code=404, detail="point_not_found")
+    return action
+
+
+@router.delete("/{space_id}/actions/{action_id}", status_code=204)
+def stop_following(
+    space_id: str,
+    action_id: str,
+    settings: SettingsDep,
+    store: SpaceStoreDep,
+    cortex: CortexDep,
+    ask: AskServiceDep,
+) -> None:
+    _space(store, space_id)
+    _gate(cortex, settings, "Stop following an action.", space_id)
+    if not business_unfollow(ask, space_id=space_id, action_id=action_id):
+        raise HTTPException(status_code=404, detail="action_not_found")

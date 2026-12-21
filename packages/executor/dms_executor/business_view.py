@@ -9,6 +9,11 @@ answer says what to connect; it never shows a sample figure.
 
 **Insights** is one model call over the tiles' own rows. A sentence with a number that is
 not in its tile's rows is dropped and counted, never shown.
+
+**Actions** close the loop. When the owner takes up a point, the figure it rests on is kept
+as it stands that day. Later views read the same figure again and show both. The next
+insights call is told what was tried and what the figure did. Before and after is not proof
+that the action caused the change, and nothing here says it is.
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
@@ -30,6 +36,9 @@ FLAG = "DMS_BUSINESS_VIEW"
 TILE_ROWS = 60
 INSIGHT_ROWS = 12
 MAX_INSIGHTS = 5
+MAX_ACTIONS = 20
+#: Refusals that say something about the data. Any other refusal is the writer's.
+_NO_DATA = ("no_sql", "model_cannot", "model_asks", "not_in_data", "no_database", "ungranted")
 _LOCK = threading.Lock()
 _SPACE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
@@ -48,6 +57,8 @@ class Tile:
     question: str
     #: What a Space without the data has to connect.
     needs: str
+    #: Which figure column (counting only figure columns) an action on this tile follows.
+    follow: int = 0
 
 
 _LATEST = "Count back from the latest date in the data, not from today."
@@ -152,8 +163,10 @@ TEMPLATE: tuple[Tile, ...] = (
         "table",
         "Late suppliers",
         "Which suppliers deliver late? Return supplier, number of orders received, number "
-        "received after the promised date, and average days late for those, the most late first.",
+        "received after the promised date, and average days late for those, the most late orders "
+        "first.",
         "purchase orders with promised and received dates",
+        follow=1,
     ),
 )
 BY_ID = {tile.id: tile for tile in TEMPLATE}
@@ -225,13 +238,17 @@ def fit_tile(
         return {"id": tile_id, "status": "missing", "needs": tile.needs}
     model = chat if chat is not None else pp._guarded_ov()
     broke: list[str] = []
+    wrote: list[str] = []
 
     def call(*args: Any, **kwargs: Any) -> dict[str, Any]:
         try:
-            return model(*args, **kwargs)
+            reply = model(*args, **kwargs)
         except Exception as exc:
             broke.append(type(exc).__name__)
             raise
+        calls = pp._tool_calls(reply)
+        wrote.extend(str(c["args"].get("sql") or "") for c in calls if c["name"] == "run_sql")
+        return reply
 
     out = pp.run_plain(
         tile.question,
@@ -248,8 +265,16 @@ def fit_tile(
         return {"id": tile_id, "status": "model_unavailable"}
     sql = str(out.get("sql") or "").strip()
     rows = out.get("rows") or []
-    if out.get("abstained") or not sql:
-        kept.update(status="missing", sql="", why=str(out.get("text") or ""))
+    said = out.get("envelope") if isinstance(out.get("envelope"), Mapping) else {}
+    reason = str(next(iter(said.get("assumptions") or []), ""))
+    if out.get("abstained") and reason == "empty_result" and tile.kind == "table" and wrote:
+        # The query passed every check and matched nothing, for example nobody is overdue.
+        # A list may be empty. The refusal's own SQL has its table names taken out, so the
+        # writer's last statement is kept, and view checks it again on every read.
+        kept.update(status="ok", sql=wrote[-1].strip(), why="")
+    elif out.get("abstained") or not sql:
+        absent = not out.get("abstained") or reason.startswith(_NO_DATA)
+        kept.update(status="missing" if absent else "misfit", sql="", why=reason[:300])
     else:
         problem = shape_problem(tile.kind, rows)
         kept.update(status="misfit" if problem else "ok", sql=sql, why=problem or "")
@@ -313,12 +338,97 @@ def view(
         _tile_body(t, fits.get(t.id), Path(warehouse), grants, dialect or SERVING_DIALECT)
         for t in TEMPLATE
     ]
+    # Advice and actions name what a tile showed: they go when the caller loses the tile.
+    readable = {t["id"]: t for t in tiles if t["status"] in {"ok", "empty"}}
+    advice = kept.get("insights")
+    if isinstance(advice, dict):
+        points = [p for p in advice.get("points") or [] if p.get("tile") in readable]
+        advice = {**advice, "points": points}
     return {
         "space_id": space_id,
         "tiles": tiles,
-        "insights": kept.get("insights"),
+        "insights": advice,
+        "actions": [
+            {**a, **_figure_now(readable[a["tile"]], a)}
+            for a in _actions(kept)
+            if a["tile"] in readable
+        ],
         "tables": len(grants),
     }
+
+
+# ---------------------------------------------------------------- actions
+def _actions(kept: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The actions being followed, newest first."""
+    held = kept.get("actions")
+    found = [a for a in held.values() if a] if isinstance(held, dict) else []
+    return sorted(found, key=lambda a: int(a.get("started_at") or 0), reverse=True)
+
+
+def _followed(tile: Mapping[str, Any], subject: str) -> tuple[str, Any] | None:
+    """The column and value an action on ``subject`` in this tile follows."""
+    rows = tile["rows"]
+    if tile["kind"] != "totals":
+        rows = [r for r in rows if subject and subject in {str(v) for v in r.values()}]
+    if not rows:
+        return None
+    figures = [c for c in tile["columns"] if any(_is_number(r.get(c)) for r in tile["rows"])]
+    if not figures:
+        return None
+    column = figures[min(BY_ID[tile["id"]].follow, len(figures) - 1)]
+    return column, _plain(rows[0].get(column))
+
+
+def _figure_now(tile: Mapping[str, Any], action: Mapping[str, Any]) -> dict[str, Any]:
+    if action.get("before") is None:
+        return {"now": None, "gone": False}
+    got = _followed(tile, str(action.get("subject") or ""))
+    return {"now": got[1] if got else None, "gone": got is None}
+
+
+def follow(
+    headline: str,
+    *,
+    space_id: str,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str | None,
+) -> dict[str, Any] | None:
+    """Take up one kept point. None when no such point is on the page now."""
+    seen = view(space_id=space_id, warehouse=warehouse, grantable=grantable, dialect=dialect)
+    points = (seen["insights"] or {}).get("points") or []
+    point = next((p for p in points if p["headline"] == headline), None)
+    if point is None or warehouse is None:
+        return None
+    held = next((a for a in seen["actions"] if a["headline"] == headline), None)
+    if held is not None:
+        return dict(held)
+    if len(seen["actions"]) >= MAX_ACTIONS:
+        raise ValueError("too_many_actions")
+    tile = next(t for t in seen["tiles"] if t["id"] == point["tile"])
+    got = _followed(tile, str(point.get("subject") or ""))
+    action = {
+        "id": uuid.uuid4().hex,
+        "headline": point["headline"],
+        "do_next": point["do_next"],
+        "tile": point["tile"],
+        "subject": str(point.get("subject") or ""),
+        "column": got[0] if got else "",
+        "before": got[1] if got else None,
+        "started_at": int(time.time()),
+    }
+    _save(_store(Path(warehouse), space_id), {"actions": {action["id"]: action}})
+    return {**action, "now": action["before"], "gone": False}
+
+
+def unfollow(action_id: str, *, space_id: str, warehouse: Path | None) -> bool:
+    if warehouse is None:
+        return False
+    store = _store(Path(warehouse), space_id)
+    if action_id not in {a["id"] for a in _actions(_load(store))}:
+        return False
+    _save(store, {"actions": {action_id: None}})
+    return True
 
 
 # ---------------------------------------------------------------- insights
@@ -333,7 +443,12 @@ _INSIGHT_PROMPT = (
     "is still running is lower because it is not finished; do not call that a fall. Compare "
     "things only when both figures are in the rows. Say \"most\" or \"half\" only when the rows "
     "themselves show it for the whole, not for the top ten alone. Copy DMSMASK tokens exactly. "
-    "Say nothing you cannot see in the rows."
+    "Say nothing you cannot see in the rows. Set subject to the one customer, product, "
+    "supplier or deal the point is about, copied exactly from the rows, or leave it empty. "
+    "A tried block lists steps the owner has started, with the figure then and now. Do not "
+    "repeat a step that is under way unless its figure got worse. When a figure moved the "
+    "right way, you may suggest the same step for another name in the rows. Never quote a "
+    "figure from the tried block and never say a step caused a change."
 )
 
 
@@ -347,6 +462,7 @@ def _insight_tool() -> list[dict[str, Any]]:
             "do_next": text,
             "tile": text,
             "tone": {"type": "string", "enum": ["risk", "chance", "steady"]},
+            "subject": text,
         },
         "required": ["headline", "because", "do_next", "tile", "tone"],
         "additionalProperties": False,
@@ -395,6 +511,16 @@ def insights(
         shown[tile["id"]] = (rows, masked)
         body = json.dumps(masked, default=str, ensure_ascii=False)
         parts.append(f'<tile id="{tile["id"]}" title="{tile["title"]}">\n{pp._xml(body)}\n</tile>')
+    tried = []
+    for a in seen["actions"]:
+        # The step's own wording stays here: it may hold a personal value in free text.
+        item = {k: a[k] for k in ("tile", "before", "now")}
+        name = pp._mask_row(masker, {"subject": a["subject"]})["subject"]
+        days = max(0, int(time.time()) - int(a["started_at"])) // 86400
+        tried.append({**item, "subject": name, "left_the_list": a["gone"], "days_ago": days})
+    if tried:
+        body = json.dumps(tried, default=str, ensure_ascii=False)
+        parts.append(f"<tried>\n{pp._xml(body)}\n</tried>")
     messages = [
         {"role": "system", "content": _INSIGHT_PROMPT.format(n=MAX_INSIGHTS)},
         {"role": "user", "content": "\n".join(parts)},
@@ -424,7 +550,10 @@ def insights(
             dropped += 1
             continue
         tone = item.get("tone") if item.get("tone") in {"risk", "chance", "steady"} else "steady"
-        points.append({**text, "tile": item["tile"], "tone": tone})
+        subject = str(masker.unmask(str(item.get("subject") or "").strip()))
+        if subject not in {str(v) for r in rows for v in r.values()}:
+            subject = ""
+        points.append({**text, "tile": item["tile"], "tone": tone, "subject": subject})
     body = {
         "points": points[:MAX_INSIGHTS],
         "dropped": dropped,

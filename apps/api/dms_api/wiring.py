@@ -2993,6 +2993,20 @@ def business_insights(ask: Any, *, space_id: str) -> dict[str, Any]:
     return dms_executor.business_view.insights(space_id=space_id, **_view_scope(ask, space_id))
 
 
+def business_follow(ask: Any, *, space_id: str, headline: str) -> dict[str, Any] | None:
+    return dms_executor.business_view.follow(
+        headline, space_id=space_id, **_view_scope(ask, space_id)
+    )
+
+
+def business_unfollow(ask: Any, *, space_id: str, action_id: str) -> bool:
+    return bool(
+        dms_executor.business_view.unfollow(
+            action_id, space_id=space_id, warehouse=_view_scope(ask, space_id)["warehouse"]
+        )
+    )
+
+
 def _view_scope(ask: Any, space_id: str) -> dict[str, Any]:
     scope = _lens_scope(ask, space_id)
     return {
