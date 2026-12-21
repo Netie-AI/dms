@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import zipfile
 from collections.abc import Mapping, Sequence
@@ -339,7 +340,18 @@ def _compose_deck(evidence: Mapping[str, Any]) -> dict[str, Any]:
     ]
     kpis = _kpis_from(evidence)
     previous: str | None = None
-    if len(kpis) >= 2:
+    if rich_content_enabled():
+        declared = [
+            {
+                "label": str(k.get("label") or ""),
+                "value": k["value"],
+                "unit": str(k.get("unit") or ""),
+            }
+            for k in evidence.get("kpis") or []
+            if isinstance(k, dict) and _copy_number(k.get("value")) is not None
+        ]
+        kpis = declared[:4] or kpis
+    if len(kpis) >= (1 if rich_content_enabled() else 2):
         slides.append(
             {
                 "layout": "kpi_strip",
@@ -446,9 +458,26 @@ def _section_blocks(
         bullets = _bullets(body)
         if bullets:
             blocks.append({"type": "bullets", "items": bullets[:4]})
+    if rich_content_enabled() and rows:
+        _enrich_blocks(blocks, rows, title)
     if not blocks:
         blocks.append({"type": "bullets", "items": [title or " "]})
     return layout, blocks
+
+
+def _enrich_blocks(blocks: list[dict[str, Any]], rows: list[dict[str, Any]], title: str) -> None:
+    """Guarantee a data slide shows its data: a KPI, a table or a chart, copied from rows."""
+    kinds = {str(block.get("type")) for block in blocks}
+    if "table" not in kinds and "chart" not in kinds:
+        blocks.insert(0, _table_block(rows))
+    elif "table" not in kinds and len(blocks) < 3:
+        blocks.append(_table_block(rows[:6]))
+    if "kpis" not in kinds and "chart" in kinds:
+        return
+    if "kpis" not in kinds and len(blocks) < 3:
+        items = _kpis_from_rows(rows, title)
+        if items:
+            blocks.insert(0, {"type": "kpis", "items": items})
 
 
 def _chart_block(
@@ -561,7 +590,36 @@ def _next_layout(preferred: Sequence[str], previous: str | None) -> str:
     return preferred[0]
 
 
+def rich_content_enabled() -> bool:
+    """DMS_DECK_RICH_CONTENT=1 binds KPIs, tables and charts to every data slide. Default off."""
+    return os.environ.get("DMS_DECK_RICH_CONTENT", "").strip() == "1"
+
+
+def _tabular(raw: Any) -> list[dict[str, Any]]:
+    """Rows as dicts from list[dict], or {columns, rows: list[list]}. Values are copied."""
+    if isinstance(raw, Mapping):
+        columns = raw.get("columns")
+        data = raw.get("rows", raw.get("data"))
+        if isinstance(columns, list) and isinstance(data, list):
+            names = [str(c.get("key") or c.get("label")) if isinstance(c, Mapping) else str(c)
+                     for c in columns]
+            return [
+                dict(zip(names, row, strict=False))
+                for row in data
+                if isinstance(row, (list, tuple))
+            ][:40]
+        return _tabular(data) if data is not None else []
+    if isinstance(raw, list):
+        return [row for row in raw if isinstance(row, dict)][:40]
+    return []
+
+
 def _rows_of(section: Mapping[str, Any]) -> list[dict[str, Any]]:
+    if rich_content_enabled():
+        for name in ("rows", "table", "data", "result"):
+            found = _tabular(section.get(name))
+            if found:
+                return found
     raw = section.get("rows")
     if isinstance(raw, list) and raw:
         return [row for row in raw if isinstance(row, dict)][:40]

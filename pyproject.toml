@@ -40,6 +40,9 @@ dependencies = [
   "pillow>=10,<12",
   # pandas.DataFrame.to_parquet in scripts/load_adventureworks.py --extract
   "pyarrow>=14",
+  # DMS_DECK_RICH_CONTENT. deck_engine_local and create_files write the pptx with it;
+  # it was dev-only, so a deployed install could not render a deck at all.
+  "python-pptx>=0.6.23",
 ]
 
 [project.optional-dependencies]

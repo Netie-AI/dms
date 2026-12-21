@@ -10,6 +10,7 @@ import base64
 import io
 import json
 import math
+import os
 import re
 import struct
 import subprocess
@@ -428,6 +429,101 @@ def _trunc_line(note: Any) -> str:
     if not isinstance(shown, int) or not isinstance(total, int):
         return ""
     return f"Showing {shown} of {total}."
+
+
+def rich_content_enabled() -> bool:
+    """DMS_DECK_RICH_CONTENT=1 binds KPIs and data tables to body slides. Default off."""
+    return os.environ.get("DMS_DECK_RICH_CONTENT", "").strip() == "1"
+
+
+def _part_rows(part: Mapping[str, Any]) -> list[dict[str, Any]]:
+    raw = part.get("rows")
+    return [row for row in raw if isinstance(row, dict) and row] if isinstance(raw, list) else []
+
+
+def _part_kpis(part: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """Declared KPIs first, else the last row's numeric columns. Copied, never computed."""
+    out: list[tuple[str, str]] = []
+    declared = part.get("kpis")
+    if isinstance(declared, list):
+        for item in declared:
+            if isinstance(item, Mapping) and item.get("value") is not None:
+                out.append((str(item.get("label") or ""), _fmt(item.get("value"))))
+    if out:
+        return out[:4]
+    rows = _part_rows(part)
+    if not rows:
+        return []
+    last = rows[-1]
+    for key in _keys(rows):
+        if _is_number(last.get(key)):
+            out.append((_human(key), _fmt(last.get(key))))
+    return out[:4]
+
+
+def _has_data(part: Mapping[str, Any]) -> bool:
+    return bool(_part_rows(part) or _part_kpis(part))
+
+
+def _rich_blocks(
+    slide: Any,
+    part: Mapping[str, Any],
+    left: int,
+    top: int,
+    width: int,
+    bottom: int,
+    font: str,
+    colour: Any,
+    *,
+    has_charts: bool,
+) -> int:
+    """Draw KPI cards and a data table. Returns the cursor below them."""
+    from pptx.util import Emu, Inches, Pt
+
+    cursor = top
+    kpis = _part_kpis(part)
+    if kpis:
+        gap = int(Inches(0.15))
+        card_w = (width - gap * (len(kpis) - 1)) // len(kpis)
+        card_h = int(Inches(0.95))
+        for index, (label, value) in enumerate(kpis):
+            box = slide.shapes.add_textbox(
+                Emu(left + index * (card_w + gap)), Emu(cursor), Emu(card_w), Emu(card_h)
+            )
+            frame = box.text_frame
+            frame.word_wrap = True
+            frame.text = value
+            _face(frame, font, 26, bold=True, colour=colour)
+            note = frame.add_paragraph()
+            note.text = label
+            note.font.size = Pt(11)
+            note.font.name = font
+        cursor += card_h + int(Inches(0.1))
+    rows = _part_rows(part)
+    if rows:
+        keys = _keys(rows)[:8]
+        avail = max(int(Inches(0.6)), bottom - cursor)
+        if has_charts:
+            avail = int(avail * 0.4)
+        row_h = int(Inches(0.3))
+        shown = rows[: max(1, min(len(rows), avail // row_h - 1, 12))]
+        table_h = row_h * (len(shown) + 1)
+        graphic = slide.shapes.add_table(
+            len(shown) + 1, len(keys), Emu(left), Emu(cursor), Emu(width), Emu(table_h)
+        )
+        grid = graphic.table
+        for col, key in enumerate(keys):
+            grid.cell(0, col).text = _human(key)
+        for r, row in enumerate(shown, start=1):
+            for col, key in enumerate(keys):
+                grid.cell(r, col).text = _fmt(row.get(key))
+        for r in range(len(shown) + 1):
+            for col in range(len(keys)):
+                for para in grid.cell(r, col).text_frame.paragraphs:
+                    para.font.size = Pt(11)
+                    para.font.name = font
+        cursor += table_h + int(Inches(0.1))
+    return cursor
 
 
 def _parts(artifact: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -891,9 +987,14 @@ def _slide_plan(artifact: Mapping[str, Any], ask: str = "") -> list[dict[str, An
                 if split:
                     shown["body"] = _body_for_slide(shown["body"], len(group), len(charts))
             slides.append({"part": shown, "role": ""})
-    if slides and not _charts(slides[0]["part"]):
+    rich = rich_content_enabled()
+    if slides and not _charts(slides[0]["part"]) and not (rich and _has_data(slides[0]["part"])):
         slides[0]["role"] = "cover"
-    if len(slides) > 1 and not _charts(slides[-1]["part"]):
+    if (
+        len(slides) > 1
+        and not _charts(slides[-1]["part"])
+        and not (rich and _has_data(slides[-1]["part"]))
+    ):
         slides[-1]["role"] = "close"
     return slides
 
@@ -1786,6 +1887,18 @@ def _pptx(artifact: Mapping[str, Any], kit: Mapping[str, str], ask: str = "") ->
                 _face(flag.text_frame, font, 12, bold=False, colour=None)
                 cursor += note_h
             charts = _charts(part)
+            if rich_content_enabled() and _has_data(part):
+                cursor = _rich_blocks(
+                    slide,
+                    part,
+                    margin,
+                    cursor,
+                    box_w,
+                    chart_bottom,
+                    font,
+                    colour,
+                    has_charts=bool(charts),
+                )
             if charts:
                 _place_charts(slide, charts, margin, cursor, box_w, chart_bottom, palette, font)
         foot = slide.shapes.add_textbox(Emu(margin), Emu(foot_top), Emu(box_w), Emu(foot_h))
