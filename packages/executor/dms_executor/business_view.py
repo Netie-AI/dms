@@ -265,7 +265,8 @@ def fit_tile(
         return {"id": tile_id, "status": "model_unavailable"}
     sql = str(out.get("sql") or "").strip()
     rows = out.get("rows") or []
-    said = out.get("envelope") if isinstance(out.get("envelope"), Mapping) else {}
+    envelope = out.get("envelope")
+    said: Mapping[str, Any] = envelope if isinstance(envelope, Mapping) else {}
     reason = str(next(iter(said.get("assumptions") or []), ""))
     if out.get("abstained") and reason == "empty_result" and tile.kind == "table" and wrote:
         # The query passed every check and matched nothing, for example nobody is overdue.
@@ -333,7 +334,8 @@ def view(
     if warehouse is None or not Path(warehouse).exists():
         return {"space_id": space_id, "tiles": [], "insights": None, "tables": 0}
     kept = _load(_store(Path(warehouse), space_id))
-    fits = kept.get("tiles") if isinstance(kept.get("tiles"), dict) else {}
+    held = kept.get("tiles")
+    fits: dict[str, Any] = held if isinstance(held, dict) else {}
     tiles = [
         _tile_body(t, fits.get(t.id), Path(warehouse), grants, dialect or SERVING_DIALECT)
         for t in TEMPLATE
@@ -554,14 +556,14 @@ def insights(
         if subject not in {str(v) for r in rows for v in r.values()}:
             subject = ""
         points.append({**text, "tile": item["tile"], "tone": tone, "subject": subject})
-    body = {
+    made: dict[str, Any] = {
         "points": points[:MAX_INSIGHTS],
         "dropped": dropped,
         "failed": "",
         "made_at": int(time.time()),
     }
-    _save(_store(Path(warehouse), space_id), {"insights": body})
-    return body
+    _save(_store(Path(warehouse), space_id), {"insights": made})
+    return made
 
 
 #: Counts of days or people an action may name ("call the top 3 this week").

@@ -136,8 +136,9 @@ def context_map(
                 }
             )
             for fk in info["fks"]:
-                ends = tuple(sorted((table.lower(), str(fk["ref"]).lower())))
-                if ends in seen or ends[0] == ends[1]:
+                one, two = sorted((table.lower(), str(fk["ref"]).lower()))
+                ends = (one, two)
+                if ends in seen or one == two:
                     continue
                 seen.add(ends)
                 out["links"].append(
@@ -212,7 +213,8 @@ def bare_ask(
     call = chat if chat is not None else pp._guarded_ov()
     tools = [tool for tool in pp._tool_defs() if tool["function"]["name"] == "run_sql"]
     masker = pp._clone_masker(mapped["masker"])
-    queries, sql, rows = 0, None, []
+    queries, sql = 0, None
+    rows: list[dict[str, Any]] = []
     for turn in range(BARE_TURNS + 1):
         last = turn == BARE_TURNS
         try:
