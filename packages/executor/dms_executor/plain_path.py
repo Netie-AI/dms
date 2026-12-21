@@ -1003,7 +1003,7 @@ def _peek_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
     payload, is_error, _done = _run_sql(state, sql, peek=True)
     if state.stopped_ungranted:
         return payload, is_error, True
-    state.rows = state.rows_masked = state.result = state.sql = None
+    state.rows = state.rows_masked = state.sql = None
     state.reads = ()
     state.join_basis, state._pending_basis = [], []
     state.join_choices, state._pending_choices = [], []
