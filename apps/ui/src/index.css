@@ -253,3 +253,90 @@ html {
     animation: none;
   }
 }
+
+/* BUSINESS-VIEW-01. The colours of a carbon-copy invoice book: white, pink and yellow slips, blue
+   carbon ink. Its own set, so no other page moves. */
+.biz {
+  --biz-ground: #edf1f1;
+  --biz-sheet: #ffffff;
+  --biz-ink: #14211f;
+  --biz-soft: #56635f;
+  --biz-rule: #dfe5e3;
+  --biz-hover: #eef2fb;
+  --biz-blue: #2f55b0;
+  --biz-bar: #7691dc;
+  --biz-bar-in: #2f55b0;
+  --biz-pink: #fbe0e6;
+  --biz-yellow: #fdf0b8;
+  --biz-bad: #a3203f;
+  --biz-good: #17674f;
+  background: var(--biz-ground);
+  color: var(--biz-ink);
+  font-family: "Figtree", ui-sans-serif, system-ui, sans-serif;
+}
+:root[data-theme="graphite"] .biz {
+  --biz-ground: #0c1110;
+  --biz-sheet: #151c1b;
+  --biz-ink: #e8eeec;
+  --biz-soft: #9daaa6;
+  --biz-rule: #29322f;
+  --biz-hover: #1d2738;
+  --biz-blue: #94aef0;
+  --biz-bar: #4a68b8;
+  --biz-bar-in: #8aa8f0;
+  --biz-pink: #3d1f28;
+  --biz-yellow: #3a3212;
+  --biz-bad: #ff9db2;
+  --biz-good: #7fd6b8;
+}
+.biz-sheet {
+  background: var(--biz-sheet);
+  padding: 1.25rem;
+}
+.biz-link {
+  color: var(--biz-blue);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.biz-main {
+  background: var(--biz-blue);
+  color: var(--biz-sheet);
+  font-weight: 600;
+  padding: 0.6rem 1.1rem;
+  border-radius: 3px;
+}
+.biz-main:disabled {
+  opacity: 0.55;
+}
+.biz :focus-visible {
+  outline: 2px solid var(--biz-blue);
+  outline-offset: 2px;
+}
+.biz-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
+}
+.biz-table th {
+  color: var(--biz-soft);
+  font-weight: 500;
+  text-align: left;
+  vertical-align: bottom;
+  padding: 0 0.75rem 0.5rem 0;
+}
+.biz-table td {
+  border-top: 1px solid var(--biz-rule);
+  padding: 0.55rem 0.75rem 0.55rem 0;
+}
+.biz-table .num {
+  text-align: right;
+}
+.biz-table td.num {
+  white-space: nowrap;
+}
+.biz-table tr > :last-child {
+  padding-right: 0;
+}

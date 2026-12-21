@@ -1,0 +1,439 @@
+"""BUSINESS-VIEW-01: one business template, fitted to a Space's own data.
+
+The template is a fixed list of tiles a trading company looks at (sales, money owed,
+customers, pipeline, stock, suppliers). Nothing here knows a customer's tables. **Fit**
+asks each tile's question through the plain path, the same checked route an ask takes,
+and keeps the SQL that answered it. **View** re-runs the kept SQL, so opening the page
+costs no model call and always shows today's rows. A tile whose question the data cannot
+answer says what to connect; it never shows a sample figure.
+
+**Insights** is one model call over the tiles' own rows. A sentence with a number that is
+not in its tile's rows is dropped and counted, never shown.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import threading
+import time
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from dms_executor import plain_path as pp
+
+FLAG = "DMS_BUSINESS_VIEW"
+TILE_ROWS = 60
+INSIGHT_ROWS = 12
+MAX_INSIGHTS = 5
+_LOCK = threading.Lock()
+_SPACE_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+
+
+def enabled() -> bool:
+    return os.environ.get(FLAG, "0") == "1"
+
+
+@dataclass(frozen=True)
+class Tile:
+    id: str
+    group: str
+    #: series (time, figure), rank (name, figure), totals (one row), table (rows)
+    kind: str
+    title: str
+    question: str
+    #: What a Space without the data has to connect.
+    needs: str
+
+
+_LATEST = "Count back from the latest date in the data, not from today."
+
+TEMPLATE: tuple[Tile, ...] = (
+    Tile(
+        "sales_by_month",
+        "sales",
+        "series",
+        "Sales by month",
+        "What were total sales in each calendar month? Return the month as YYYY-MM and the "
+        "sales amount, oldest month first, for every month in the data.",
+        "invoices or orders with a date and an amount",
+    ),
+    Tile(
+        "profit_by_month",
+        "sales",
+        "series",
+        "Gross profit by month",
+        "What was gross profit in each calendar month? Return the month as YYYY-MM and the "
+        "gross profit amount, oldest month first, for every month in the data.",
+        "sales lines with a cost for each product",
+    ),
+    Tile(
+        "owed",
+        "money",
+        "totals",
+        "Money owed to you",
+        "How much do customers owe us in total, and how much of that is past its due date as "
+        "at the latest invoice or payment date in the data? Return one row: outstanding amount, "
+        "overdue amount.",
+        "invoices with due dates, and payments",
+    ),
+    Tile(
+        "overdue_customers",
+        "money",
+        "table",
+        "Who to chase",
+        "Which 10 customers owe the most past the due date, as at the latest invoice or payment "
+        "date in the data? Return customer, overdue amount, number of overdue invoices, and the "
+        "earliest due date still unpaid.",
+        "invoices with due dates, and payments",
+    ),
+    Tile(
+        "top_customers",
+        "customers",
+        "rank",
+        "Best customers, last 12 months",
+        f"Who are our top 10 customers by sales over the last 12 months? {_LATEST} Return "
+        "customer and sales amount.",
+        "sales linked to customers",
+    ),
+    Tile(
+        "quiet_customers",
+        "customers",
+        "table",
+        "Gone quiet",
+        "Which customers have bought from us before but bought nothing in the last 90 days? "
+        f"{_LATEST} Return customer, date of last purchase, and total sales ever, the largest "
+        "first, up to 10.",
+        "sales linked to customers",
+    ),
+    Tile(
+        "sales_by_category",
+        "sales",
+        "rank",
+        "What sells, last 12 months",
+        f"What are sales by product category over the last 12 months? {_LATEST} Return category "
+        "and sales amount, the largest first.",
+        "products with a category, linked to sales",
+    ),
+    Tile(
+        "pipeline",
+        "customers",
+        "rank",
+        "Open deals by stage",
+        "What is the value of open sales deals or quotations in each stage? Return stage, "
+        "total value, and number of deals. Leave out deals already won or lost.",
+        "a deals, quotations or CRM table",
+    ),
+    Tile(
+        "deals_to_close",
+        "customers",
+        "table",
+        "Deals to close next",
+        "Which 10 open sales deals or quotations have the nearest expected close date? Leave out "
+        "deals already won or lost. Return deal, customer, stage, value, and expected close date.",
+        "a deals, quotations or CRM table",
+    ),
+    Tile(
+        "low_stock",
+        "operations",
+        "table",
+        "Reorder now",
+        "Which products are at or below their reorder level? Return product, location or branch "
+        "if there is one, quantity on hand, and reorder level, the shortest first, up to 10.",
+        "stock on hand with reorder levels",
+    ),
+    Tile(
+        "late_suppliers",
+        "operations",
+        "table",
+        "Late suppliers",
+        "Which suppliers deliver late? Return supplier, number of orders received, number "
+        "received after the promised date, and average days late for those, the most late first.",
+        "purchase orders with promised and received dates",
+    ),
+)
+BY_ID = {tile.id: tile for tile in TEMPLATE}
+
+
+# ---------------------------------------------------------------- kept fits
+def _store(warehouse: Path, space_id: str) -> Path:
+    if not _SPACE_ID.fullmatch(space_id):
+        raise ValueError("space_id")
+    root = os.environ.get("DMS_BUSINESS_VIEW_DIR", "").strip()
+    return (Path(root) if root else Path(warehouse).parent / "business_view") / f"{space_id}.json"
+
+
+def _load(path: Path) -> dict[str, Any]:
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+def _save(path: Path, change: Mapping[str, Any]) -> None:
+    with _LOCK:
+        body = _load(path)
+        for key, value in change.items():
+            if isinstance(value, dict) and isinstance(body.get(key), dict):
+                body[key] = {**body[key], **value}
+            else:
+                body[key] = value
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
+        part.write_text(json.dumps(body, ensure_ascii=False, default=str), encoding="utf-8")
+        part.replace(path)
+
+
+# ---------------------------------------------------------------- shape
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
+
+
+def shape_problem(kind: str, rows: Sequence[Mapping[str, Any]]) -> str | None:
+    """Why ``rows`` cannot draw this kind of tile, or None."""
+    if not rows:
+        return "no_rows"
+    names = list(rows[0])
+    numeric = [n for n in names if any(_is_number(r.get(n)) for r in rows)]
+    if kind == "totals":
+        return None if len(rows) == 1 and numeric else "not_one_row_of_figures"
+    if kind in {"series", "rank"}:
+        if len(names) < 2 or not numeric:
+            return "needs_a_name_and_a_figure"
+        return None if any(n not in numeric for n in names) else "needs_a_name_and_a_figure"
+    return None if len(names) >= 2 else "needs_two_columns"
+
+
+# ---------------------------------------------------------------- fit
+def fit_tile(
+    tile_id: str,
+    *,
+    space_id: str,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str | None,
+    chat: pp.Chat | None = None,
+) -> dict[str, Any]:
+    """Ask one tile's question on this Space and keep the SQL that answered it."""
+    tile = BY_ID[tile_id]
+    if warehouse is None or not Path(warehouse).exists():
+        return {"id": tile_id, "status": "missing", "needs": tile.needs}
+    model = chat if chat is not None else pp._guarded_ov()
+    broke: list[str] = []
+
+    def call(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            return model(*args, **kwargs)
+        except Exception as exc:
+            broke.append(type(exc).__name__)
+            raise
+
+    out = pp.run_plain(
+        tile.question,
+        warehouse=Path(warehouse),
+        grantable=grantable,
+        dialect=dialect,
+        space_id=space_id,
+        session_id=None,
+        chat=call,
+    )
+    kept: dict[str, Any] = {"fitted_at": int(time.time())}
+    if out.get("fall_through") or (broke and out.get("abstained")):
+        # The model did not answer. That says nothing about the data: keep no fit.
+        return {"id": tile_id, "status": "model_unavailable"}
+    sql = str(out.get("sql") or "").strip()
+    rows = out.get("rows") or []
+    if out.get("abstained") or not sql:
+        kept.update(status="missing", sql="", why=str(out.get("text") or ""))
+    else:
+        problem = shape_problem(tile.kind, rows)
+        kept.update(status="misfit" if problem else "ok", sql=sql, why=problem or "")
+    _save(_store(Path(warehouse), space_id), {"tiles": {tile_id: kept}})
+    return {"id": tile_id, "status": kept["status"], "needs": tile.needs}
+
+
+# ---------------------------------------------------------------- view
+def _tile_body(
+    tile: Tile, kept: Mapping[str, Any] | None, warehouse: Path, grants: set[str], dialect: str
+) -> dict[str, Any]:
+    from dms_executor.ai_floor_direct import check_sql
+
+    body: dict[str, Any] = {
+        "id": tile.id,
+        "group": tile.group,
+        "kind": tile.kind,
+        "title": tile.title,
+        "question": tile.question,
+        "needs": tile.needs,
+        "status": "unfitted" if kept is None else str(kept.get("status") or "missing"),
+        "columns": [],
+        "rows": [],
+        "sql": "",
+    }
+    if kept is None or body["status"] != "ok":
+        return body
+    sql = str(kept.get("sql") or "")
+    # The kept SQL is checked against the grants of now, on every read.
+    why = check_sql(sql, dialect, grants)
+    result, err = (None, why) if why else pp._execute(warehouse, dialect, sql)
+    if err or result is None:
+        body["status"] = "refit"
+        return body
+    rows = result["rows"]
+    body.update(
+        sql=sql,
+        columns=result["columns"],
+        rows=[dict(r) for r in rows[-TILE_ROWS:]]
+        if tile.kind == "series"
+        else [dict(r) for r in rows[:TILE_ROWS]],
+        row_count=len(rows),
+    )
+    problem = shape_problem(tile.kind, rows)
+    if problem:
+        body["status"] = "empty" if problem == "no_rows" else "refit"
+    return body
+
+
+def view(
+    *, space_id: str, warehouse: Path | None, grantable: set[str], dialect: str | None
+) -> dict[str, Any]:
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    grants = {str(g).lower() for g in grantable if str(g).strip()}
+    if warehouse is None or not Path(warehouse).exists():
+        return {"space_id": space_id, "tiles": [], "insights": None, "tables": 0}
+    kept = _load(_store(Path(warehouse), space_id))
+    fits = kept.get("tiles") if isinstance(kept.get("tiles"), dict) else {}
+    tiles = [
+        _tile_body(t, fits.get(t.id), Path(warehouse), grants, dialect or SERVING_DIALECT)
+        for t in TEMPLATE
+    ]
+    return {
+        "space_id": space_id,
+        "tiles": tiles,
+        "insights": kept.get("insights"),
+        "tables": len(grants),
+    }
+
+
+# ---------------------------------------------------------------- insights
+_INSIGHT_PROMPT = (
+    "You advise the owner of this business. Below are tiles from their dashboard, each with "
+    "its rows. Call give_insights with up to {n} points, the one that matters most first. Each "
+    "point: headline (under 12 words, plain words, says what is happening), because (one "
+    "sentence with the figures that show it), do_next (one concrete action for this week), "
+    "tile (the id of the tile the figures come from), tone (risk, chance or steady). Use only "
+    "figures that appear in that tile's rows, written with the digits as they are in the rows "
+    "or rounded to whole numbers. Do not add, subtract or work out a percentage. A month that "
+    "is still running is lower because it is not finished; do not call that a fall. Compare "
+    "things only when both figures are in the rows. Say \"most\" or \"half\" only when the rows "
+    "themselves show it for the whole, not for the top ten alone. Copy DMSMASK tokens exactly. "
+    "Say nothing you cannot see in the rows."
+)
+
+
+def _insight_tool() -> list[dict[str, Any]]:
+    text = {"type": "string"}
+    point = {
+        "type": "object",
+        "properties": {
+            "headline": text,
+            "because": text,
+            "do_next": text,
+            "tile": text,
+            "tone": {"type": "string", "enum": ["risk", "chance", "steady"]},
+        },
+        "required": ["headline", "because", "do_next", "tile", "tone"],
+        "additionalProperties": False,
+    }
+    return [
+        pp._tool(
+            "give_insights",
+            "Return the points for the owner, the most important first.",
+            {"insights": {"type": "array", "items": point}},
+            ["insights"],
+        )
+    ]
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, float):
+        return round(value, 2)
+    return value
+
+
+def insights(
+    *,
+    space_id: str,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str | None,
+    chat: pp.Chat | None = None,
+) -> dict[str, Any]:
+    from dms_core.pii import Masker
+
+    from dms_executor.plain_figures import first_unbacked_literal
+
+    seen = view(space_id=space_id, warehouse=warehouse, grantable=grantable, dialect=dialect)
+    tiles = {t["id"]: t for t in seen["tiles"] if t["status"] == "ok"}
+    if warehouse is None or not tiles:
+        return {"points": [], "dropped": 0, "failed": "no_tiles"}
+    masker = Masker()
+    masker.token_columns = {}  # type: ignore[attr-defined]
+    parts, shown = [], {}
+    for tile in tiles.values():
+        rows = tile["rows"][-INSIGHT_ROWS:] if tile["kind"] == "series" else tile["rows"]
+        rows = [{k: _plain(v) for k, v in r.items()} for r in rows[:INSIGHT_ROWS]]
+        masked = [pp._mask_row(masker, r) for r in rows]
+        shown[tile["id"]] = (rows, masked)
+        body = json.dumps(masked, default=str, ensure_ascii=False)
+        parts.append(f'<tile id="{tile["id"]}" title="{tile["title"]}">\n{pp._xml(body)}\n</tile>')
+    messages = [
+        {"role": "system", "content": _INSIGHT_PROMPT.format(n=MAX_INSIGHTS)},
+        {"role": "user", "content": "\n".join(parts)},
+    ]
+    call = chat if chat is not None else pp._guarded_ov()
+    try:
+        reply = call(messages, tools=_insight_tool(), timeout=pp.STATEMENT_TIMEOUT_S)
+    except Exception as exc:  # noqa: BLE001 - said on the page; the tiles still stand
+        return {"points": [], "dropped": 0, "failed": type(exc).__name__}
+    found = [c["args"].get("insights") for c in pp._tool_calls(reply)]
+    raw = next((f for f in found if isinstance(f, list)), [])
+    points, dropped = [], 0
+    for item in raw[: MAX_INSIGHTS * 2]:
+        if not isinstance(item, Mapping) or item.get("tile") not in shown:
+            dropped += 1
+            continue
+        rows, masked = shown[str(item["tile"])]
+        said = {k: str(item.get(k) or "").strip() for k in ("headline", "because", "do_next")}
+        text = {k: str(masker.unmask(v)) for k, v in said.items()}
+        whole = " ".join((text["headline"], text["because"]))
+        if (
+            not all(said.values())
+            or "DMSMASK_" in json.dumps(text)
+            or first_unbacked_literal(whole, rows, masked_rows=masked) is not None
+            or first_unbacked_literal(text["do_next"], rows, _DAYS, masked_rows=masked) is not None
+        ):
+            dropped += 1
+            continue
+        tone = item.get("tone") if item.get("tone") in {"risk", "chance", "steady"} else "steady"
+        points.append({**text, "tile": item["tile"], "tone": tone})
+    body = {
+        "points": points[:MAX_INSIGHTS],
+        "dropped": dropped,
+        "failed": "",
+        "made_at": int(time.time()),
+    }
+    _save(_store(Path(warehouse), space_id), {"insights": body})
+    return body
+
+
+#: Counts of days or people an action may name ("call the top 3 this week").
+_DAYS = "1 2 3 5 7 10 14 30"

@@ -32,9 +32,11 @@ from dms_api.routes import (
     amend,
     audit,
     auth_sso,
+    business_view,
     catalog,
     chat,
     connect,
+    context_lens,
     features,
     feedback,
     freeroute,
@@ -71,7 +73,7 @@ from dms_api.settings import get_settings
 from dms_api.store.binding import StoreBinding
 from dms_api.store.memory import DemoSpaceStore
 from dms_api.tenant_http import install as install_tenant_errors
-from dms_api.wiring import build_ask_service
+from dms_api.wiring import build_ask_service, business_view_enabled, context_lens_enabled
 
 logger = logging.getLogger(__name__)
 
@@ -294,6 +296,10 @@ def create_app() -> FastAPI:
     app.include_router(library.router)
     app.include_router(ontology.router)
     app.include_router(insights.router)
+    if context_lens_enabled():
+        app.include_router(context_lens.router)
+    if business_view_enabled():
+        app.include_router(business_view.router)
     app.include_router(freeroute.router)
     app.include_router(trust.router)
     app.include_router(runs.router)
