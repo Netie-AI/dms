@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dms-core"
+version = "0.1.0"
+description = "DMS shared ports and domain types (no policy logic)"
+requires-python = ">=3.11"
+dependencies = ["pydantic>=2.6", "psycopg[binary]>=3.1"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["dms_core*"]
+
+[tool.setuptools.package-data]
+dms_core = ["create_style/themes/*.json"]

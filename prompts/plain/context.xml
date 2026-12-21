@@ -1,0 +1,12 @@
+<!--
+  Plain-path context. The harness fills these tags.
+  The system prefix (schema, ontology, ungranted_tables) is cached.
+  examples and question change per ask and sit after the cache break.
+  examples come from the learned SQL cache only. This file holds no example
+  and no eval-pack question. Raw table rows are not part of the prefix.
+-->
+<schema></schema>
+<ontology></ontology>
+<ungranted_tables></ungranted_tables>
+<examples></examples>
+<question></question>

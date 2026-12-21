@@ -1,0 +1,22 @@
+# deploy/systemd/netie-dms.service
+# Template. Render with deploy/systemd/render.sh; @NETIE_PREFIX@ and @NETIE_USER@ are the only placeholders.
+[Unit]
+Description=Netie DMS API
+After=network.target postgresql.service netie-cortex.service
+Wants=postgresql.service netie-cortex.service
+
+[Service]
+User=@NETIE_USER@
+Group=@NETIE_USER@
+ExecStart=@NETIE_PREFIX@/bin/start-dms.sh
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+# Write to /etc/netie only for the OpenVault service bearer DMS mints (DMS_OV_SERVICE_TOKEN_FILE).
+ReadWritePaths=/etc/netie /var/lib/netie /var/log/netie
+
+[Install]
+WantedBy=multi-user.target
