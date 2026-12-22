@@ -55,6 +55,9 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from dms_executor import onto_struct
+from dms_executor.onto_struct import STRUCT_KINDS
+
 FLAG = "DMS_PLAIN_PATH"
 SKIP_COMPOSE_ENV = "DMS_PLAIN_SKIP_COMPOSE"
 PROMPT_VERSION_FILE = "VERSION"
@@ -367,6 +370,7 @@ def schema_map(
         space_id or "",
         _onto_key(ontology_items),
         _stored_links_key(space_id),
+        _onto_struct_on(),
     )
     with _LOCK:
         hit = _CACHE.get(key)
@@ -624,6 +628,9 @@ def _build_map(
             active_members=active_members,
             member_to_group=member_to_group,
         )
+        struct_block = _struct_block(
+            db, masker, token_columns, space_id, list(tables), ontology_items
+        )
         blocks: list[str] = []
         for tkey, info in tables.items():
             if tkey in active_members:
@@ -653,7 +660,11 @@ def _build_map(
             blocks.append("\n".join(lines))
     finally:
         db.close()
-    onto = _ontology_text(space_id, list(tables), ontology_items)
+    onto = _ontology_text(
+        space_id, list(tables), ontology_items, skip_kinds=STRUCT_KINDS if struct_block else ()
+    )
+    if struct_block:
+        onto = (struct_block + "\n" + onto) if onto else struct_block
     version = prompt_version()
     prefix = "\n\n".join(
         [
@@ -691,25 +702,73 @@ def _column_values(db: Any, table: str, column: str, kind: str) -> tuple[list[st
     return found[:SAMPLE_VALUES], "samples"
 
 
-def _ontology_text(
+def _onto_rows(
+    space_id: str | None, items: Sequence[Mapping[str, Any]] | None
+) -> Sequence[Mapping[str, Any]]:
+    if items is not None:
+        return items
+    try:
+        from dms_core.control_plane.onto_data import approved_items
+
+        return approved_items(space_id)
+    except Exception:
+        return []
+
+
+def _onto_struct_on() -> bool:
+    return onto_struct.enabled()
+
+
+def _struct_block(
+    db: Any,
+    masker: Any,
+    token_columns: dict[str, set[str]],
     space_id: str | None,
     tables: Sequence[str],
     items: Sequence[Mapping[str, Any]] | None,
 ) -> str:
-    rows: Sequence[Mapping[str, Any]]
-    if items is not None:
-        rows = items
-    else:
-        try:
-            from dms_core.control_plane.onto_data import approved_items
+    """DMS_ONTO_STRUCT: structured ontology block. Empty when off."""
+    if not onto_struct.enabled():
+        return ""
+    from dms_core.pii import classify_column
 
-            rows = approved_items(space_id)
+    def values(table: str, column: str) -> list[str]:
+        try:
+            ref = db._ref(table)
+            got = db.con.execute(
+                f'select cast("{column}" as text) v from {ref} where "{column}" is not null '
+                f'group by 1 order by count(*) desc, 1 limit {onto_struct.VALUE_CAP}'
+            ).fetchall()
+            return [str(r[0]) for r in got]
         except Exception:
-            return ""
+            return []
+
+    def personal(table: str, column: str, sample: Sequence[str]) -> bool:
+        try:
+            return bool(classify_column(column, list(sample), table=table))
+        except Exception:
+            return True
+
+    del masker, token_columns
+    return onto_struct.render_onto_struct(
+        _onto_rows(space_id, items), tables, values=values, is_personal=personal
+    )
+
+
+def _ontology_text(
+    space_id: str | None,
+    tables: Sequence[str],
+    items: Sequence[Mapping[str, Any]] | None,
+    *,
+    skip_kinds: Collection[str] = (),
+) -> str:
+    rows = _onto_rows(space_id, items)
     names = {table.lower() for table in tables}
     lines: list[str] = []
     for item in rows:
         if not isinstance(item, Mapping):
+            continue
+        if item.get("kind") in skip_kinds:
             continue
         payload = item.get("payload")
         if not isinstance(payload, Mapping):
