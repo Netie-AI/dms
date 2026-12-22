@@ -221,7 +221,8 @@ SERVICE: tuple[Tile, ...] = (
         "Stuck reviews",
         "Which pull requests have been open for more than 7 days? Leave out drafts, and any "
         f"already merged or closed. {_AS_AT} Return title, repository, author, days open, and "
-        "review state, the longest open first, up to 10.",
+        "review state, the longest open first, up to 10, and on every row how many there are in "
+        "all, counted before keeping 10.",
         "pull requests with the date each was opened",
         unit="count",
     ),
@@ -244,8 +245,8 @@ SERVICE: tuple[Tile, ...] = (
         "Work finished by person, last 12 weeks",
         "Who finished the most work over the last 12 weeks? Count merged pull requests by "
         "author or, if the data has none, finished tasks or tickets by the person they were "
-        f"given to. {_LATEST} Return person, number finished, and whether it is a person or a "
-        "bot if a column says so, the most first.",
+        f"given to. {_LATEST} Leave out bots if a column says who is one. Return person and "
+        "number finished, the most first.",
         "pull requests, tasks or tickets with who did each",
         unit="count",
     ),
@@ -454,7 +455,7 @@ def fit_tile(
         session_id=None,
         chat=call,
     )
-    kept: dict[str, Any] = {"fitted_at": int(time.time())}
+    kept: dict[str, Any] = {"fitted_at": int(time.time()), "asked": tile.question}
     shown = _template(_load(_store(Path(warehouse), space_id)), scope)
     if out.get("fall_through") or (broke and out.get("abstained")):
         # The model did not answer. That says nothing about the data: keep no fit.
@@ -704,6 +705,18 @@ def _nothing_to_show(tile: Tile, sql: str, reason: str, scope: _Scope) -> bool:
     return result is not None and not result["rows"]
 
 
+def _status(tile: Tile, kept: Mapping[str, Any] | None) -> str:
+    """A fit made for an older wording of the question is done again, not shown as the answer.
+
+    A fit from before the wording was kept says nothing about it, so it stays.
+    """
+    if kept is None:
+        return "unfitted"
+    if kept.get("asked", tile.question) != tile.question:
+        return "refit"
+    return str(kept.get("status") or "missing")
+
+
 def _tile_body(tile: Tile, kept: Mapping[str, Any] | None, scope: _Scope) -> dict[str, Any]:
     body: dict[str, Any] = {
         "id": tile.id,
@@ -712,7 +725,7 @@ def _tile_body(tile: Tile, kept: Mapping[str, Any] | None, scope: _Scope) -> dic
         "title": tile.title,
         "question": tile.question,
         "needs": tile.needs,
-        "status": "unfitted" if kept is None else str(kept.get("status") or "missing"),
+        "status": _status(tile, kept),
         "columns": [],
         "rows": [],
         "sql": "",
