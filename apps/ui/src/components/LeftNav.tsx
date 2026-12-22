@@ -19,7 +19,23 @@ export type NavItem = { id: NavId; label: string; to: string; short: string; hin
 export const NAV_GROUPS: { title: string; items: NavItem[] }[] = [
   {
     title: "Ask",
-    items: [{ id: "chat", label: "Chat", to: "/", short: "C", hint: "Ask about your data" }],
+    items: [
+      {
+        id: "business",
+        label: "Business",
+        to: "/business",
+        short: "B",
+        hint: "What needs you this week",
+      },
+      { id: "chat", label: "Chat", to: "/", short: "C", hint: "Ask about your data" },
+      {
+        id: "context",
+        label: "Context",
+        to: "/context",
+        short: "Cx",
+        hint: "What the AI knows about your business",
+      },
+    ],
   },
   {
     title: "Data",

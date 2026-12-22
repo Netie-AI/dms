@@ -3020,6 +3020,86 @@ def inplace_drillthrough(token: str) -> dict[str, Any] | None:
     return dms_executor.inplace_query.resolve_inplace_drillthrough(token)
 
 
+def context_lens_enabled() -> bool:
+    return bool(dms_executor.context_lens.enabled())
+
+
+def _lens_scope(ask: Any, space_id: str) -> dict[str, Any]:
+    """The file and grants the ask path itself would use for this Space."""
+    return {
+        "warehouse": dms_executor.ask_lake(getattr(ask, "_warehouse", None)),
+        "granted": set(ask.grantable_tables(space_id=space_id)),
+        "dialect": getattr(ask, "dialect", None) or dms_executor.SERVING_DIALECT,
+    }
+
+
+def context_map(ask: Any, *, space_id: str) -> dict[str, Any]:
+    scope = _lens_scope(ask, space_id)
+    return dms_executor.context_lens.context_map(
+        scope["warehouse"], scope["granted"], dialect=scope["dialect"], space_id=space_id
+    )
+
+
+def context_bare_ask(ask: Any, *, space_id: str, question: str) -> dict[str, Any]:
+    scope = _lens_scope(ask, space_id)
+    return dms_executor.context_lens.bare_ask(
+        question,
+        warehouse=scope["warehouse"],
+        grantable=scope["granted"],
+        dialect=scope["dialect"],
+    )
+
+
+def business_view_enabled() -> bool:
+    return bool(dms_executor.business_view.enabled())
+
+
+#: Every point the page shows fits the route that takes it up.
+BUSINESS_HEADLINE_MAX: int = dms_executor.business_view.MAX_HEADLINE
+
+
+def business_tile_question(tile_id: str) -> str | None:
+    tile = dms_executor.business_view.BY_ID.get(tile_id)
+    return tile.question if tile is not None else None
+
+
+def business_view(ask: Any, *, space_id: str) -> dict[str, Any]:
+    return dms_executor.business_view.view(space_id=space_id, **_view_scope(ask, space_id))
+
+
+def business_fit(ask: Any, *, space_id: str, tile_id: str) -> dict[str, Any]:
+    return dms_executor.business_view.fit_tile(
+        tile_id, space_id=space_id, **_view_scope(ask, space_id)
+    )
+
+
+def business_insights(ask: Any, *, space_id: str) -> dict[str, Any]:
+    return dms_executor.business_view.insights(space_id=space_id, **_view_scope(ask, space_id))
+
+
+def business_follow(ask: Any, *, space_id: str, headline: str) -> dict[str, Any] | None:
+    return dms_executor.business_view.follow(
+        headline, space_id=space_id, **_view_scope(ask, space_id)
+    )
+
+
+def business_unfollow(ask: Any, *, space_id: str, action_id: str) -> bool:
+    return bool(
+        dms_executor.business_view.unfollow(
+            action_id, space_id=space_id, warehouse=_view_scope(ask, space_id)["warehouse"]
+        )
+    )
+
+
+def _view_scope(ask: Any, space_id: str) -> dict[str, Any]:
+    scope = _lens_scope(ask, space_id)
+    return {
+        "warehouse": scope["warehouse"],
+        "grantable": scope["granted"],
+        "dialect": scope["dialect"],
+    }
+
+
 def inplace_direct_query(
     ask: Any,
     *,

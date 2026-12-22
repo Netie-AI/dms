@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { AppShell } from "@/components/AppShell";
 import { SignInGate } from "@/components/SignInGate";
 import { AppProvider } from "@/context/AppContext";
@@ -7,7 +7,9 @@ import { useFeatures } from "@/lib/features";
 import { AdminPage } from "@/pages/AdminPage";
 import { AmendPage } from "@/pages/AmendPage";
 import { AuditPage } from "@/pages/AuditPage";
+import { BusinessPage } from "@/pages/BusinessPage";
 import { ChatPage } from "@/pages/ChatPage";
+import { ContextPage } from "@/pages/ContextPage";
 import { InsightsPage } from "@/pages/InsightsPage";
 import { LibraryPage } from "@/pages/LibraryPage";
 import { OntologyPage } from "@/pages/OntologyPage";
@@ -23,6 +25,18 @@ function FeatureRoute({ feature, children }: { feature: string; children: ReactN
   return children;
 }
 
+let opened = false;
+/** The app opens on the business page when it is on. Chat keeps "/" after that. */
+function Home() {
+  const features = useFeatures();
+  const { key, state } = useLocation();
+  const first = !opened && key === "default" && !state;
+  if (first && features === null) return null;
+  opened = true;
+  if (first && features?.business_view) return <Navigate to="/business" replace />;
+  return <ChatPage />;
+}
+
 export default function App() {
   return (
     // STUDIO-SIGNIN-01: with sign-in on, nothing below loads until a person signs in.
@@ -31,7 +45,23 @@ export default function App() {
         <BrowserRouter>
           <Routes>
             <Route element={<AppShell />}>
-              <Route index element={<ChatPage />} />
+              <Route index element={<Home />} />
+              <Route
+                path="business"
+                element={
+                  <FeatureRoute feature="business_view">
+                    <BusinessPage />
+                  </FeatureRoute>
+                }
+              />
+              <Route
+                path="context"
+                element={
+                  <FeatureRoute feature="context_lens">
+                    <ContextPage />
+                  </FeatureRoute>
+                }
+              />
               <Route path="spaces" element={<SpacesPage />} />
               <Route path="library" element={<LibraryPage />} />
               <Route path="studio" element={<StudioPage />} />
