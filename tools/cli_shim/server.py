@@ -941,6 +941,7 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
     done: dict[str, Any] | None = None
     replied = False
     began, marks = time.monotonic(), []
+    heard, gap = began, 0.0
     native: list[dict[str, str]] = []  # calls written in the CLI's own form, not ours
 
     def only_this_reply() -> tuple[int, str, str]:
@@ -978,6 +979,7 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
                 )
                 if x
             )
+            gap, heard = max(gap, time.monotonic() - heard), time.monotonic()
             if not marks or marks[-1][1] != kind:
                 marks.append((round(time.monotonic() - began, 1), kind))
             if row.get("type") == "result":
@@ -1011,7 +1013,12 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
         clock.cancel()
         if time.monotonic() - began > SLOW_S:
             # Kinds and times only. Never what was said.
-            LOG.warning("cli_shim slow call: %s", " ".join(f"{t}:{k}" for t, k in marks[:60]))
+            LOG.warning(
+                "slow call: %d letters, longest silence %.1f s, %s",
+                len(text),
+                gap,
+                " ".join(f"{t}:{k}" for t, k in marks[:60]),
+            )
         if child.poll() is None:
             child.kill()
             child.wait()
