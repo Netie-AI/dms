@@ -593,6 +593,7 @@ def _first_object(text: str) -> dict[str, Any] | None:
     return None
 
 
+SLOW_S = 20.0
 _INVOKE = re.compile(r"<(?:\w+:)?invoke name=\"([^\"]+)\">(.*?)</(?:\w+:)?invoke>", re.DOTALL)
 _PARAM = re.compile(
     r"<(?:\w+:)?parameter name=\"([^\"]+)\"[^>]*>(.*?)</(?:\w+:)?parameter>", re.DOTALL
@@ -939,6 +940,7 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
     text, used, other = "", {}, []
     done: dict[str, Any] | None = None
     replied = False
+    began, marks = time.monotonic(), []
     native: list[dict[str, str]] = []  # calls written in the CLI's own form, not ours
 
     def only_this_reply() -> tuple[int, str, str]:
@@ -965,6 +967,19 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
             except json.JSONDecodeError:
                 other.append(line)
                 continue
+            kind = ":".join(
+                str(x)
+                for x in (
+                    row.get("type"),
+                    row.get("subtype"),
+                    (row.get("event") or {}).get("type"),
+                    ((row.get("event") or {}).get("content_block") or {}).get("type"),
+                    ((row.get("event") or {}).get("delta") or {}).get("type"),
+                )
+                if x
+            )
+            if not marks or marks[-1][1] != kind:
+                marks.append((round(time.monotonic() - began, 1), kind))
             if row.get("type") == "result":
                 done = row
                 break
@@ -994,6 +1009,9 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
         drain.join(2)
     finally:
         clock.cancel()
+        if time.monotonic() - began > SLOW_S:
+            # Kinds and times only. Never what was said.
+            LOG.warning("cli_shim slow call: %s", " ".join(f"{t}:{k}" for t, k in marks[:60]))
         if child.poll() is None:
             child.kill()
             child.wait()
