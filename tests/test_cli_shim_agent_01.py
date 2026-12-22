@@ -217,3 +217,36 @@ def test_the_same_call_twice_in_one_reply_is_one_call(tmp_path: Path) -> None:
     calls = payload["choices"][0]["message"]["tool_calls"]
     assert [json.loads(c["function"]["arguments"])["path"] for c in calls] == ["a", "b"]
     assert len({c["id"] for c in calls}) == 2
+
+
+ONE = '<invoke name="ws_read"><parameter name="path">a</parameter></invoke>'
+GROUP = f"<function_calls>\n{ONE}\n</function_calls>"
+
+
+@pytest.mark.parametrize(
+    ("reply", "calls", "said"),
+    [
+        (f"{GROUP}\n\n{GROUP}\n\nRAMBLE", 1, None),
+        (f"{ONE}\n{ONE}\n{ONE}\nRAMBLE", 1, None),
+        ("The total is 5.\n\nUser:\nAnd now the next RAMBLE", 0, "The total is 5."),
+        ("Done.\n\nTool result id=call_1:\nRAMBLE 7", 0, "Done."),
+    ],
+)
+def test_invented_next_turns_are_cut_at_once(
+    tmp_path: Path, reply: str, calls: int, said: str | None
+) -> None:
+    """One reply once ran to 31,347 letters of made-up turns and took 90 seconds."""
+    began = time.monotonic()
+    _status, payload, _ = _ask(tmp_path, [reply + " and on it goes for a long while" * 3])
+    message = payload["choices"][0]["message"]
+    assert time.monotonic() - began < 10
+    assert len(message.get("tool_calls") or []) == calls and message.get("content") == said
+
+
+def test_a_file_that_talks_about_users_is_not_cut(tmp_path: Path) -> None:
+    text = "# Guide\n\nUser: the person who signs in.\n\nAssistant: helps them."
+    write = {"id": "1", "name": "ws_write", "arguments": {"content": text}}
+    call = json.dumps({"tool_calls": [write]})
+    _status, payload, _ = _ask(tmp_path, [call])
+    got = payload["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(got)["content"] == text

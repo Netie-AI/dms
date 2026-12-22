@@ -888,10 +888,22 @@ def _compute_backoff(raw: str, *, base_s: float, max_s: float, attempt: int) -> 
     return max(base_s, min(max_s, exp))
 
 
+# How ``build_prompt`` labels turns. In a reply they mean it is inventing the next ones.
+_NEXT_TURN = re.compile(
+    r"\n\n(?:User|System|Assistant|Assistant tool_calls|Tool result id=[^\n]{0,80}):\n"
+)
+MAX_CALLS = 12
+
+
 def _call_is_complete(text: str) -> bool:
     """True once a whole tool call is in, so anything more would be made up."""
     tag = re.search(r"<(?:\w+:)?invoke name=", text)
     if tag is not None:
+        if re.search(r"</(?:\w+:)?function_calls>", text[tag.start():]):
+            return True
+        calls = [m.group(0) for m in _INVOKE.finditer(text, tag.start())]
+        if len(calls) >= MAX_CALLS or len(set(calls)) < len(calls):
+            return True
         last = None
         for last in _INVOKE.finditer(text, tag.start()):
             pass
@@ -1005,6 +1017,10 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
                 return only_this_reply()
             if delta.get("type") == "text_delta":
                 text += str(delta.get("text") or "")
+                invented = _NEXT_TURN.search(text)
+                if invented and text[: invented.start()].strip():
+                    text = text[: invented.start()]
+                    return only_this_reply()
                 if _call_is_complete(text):
                     return only_this_reply()
         code = child.wait()
