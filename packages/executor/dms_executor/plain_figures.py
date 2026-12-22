@@ -198,15 +198,45 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         log.warning("plain_figure_rejected stage=check_unavailable row_count=%d", len(rows))
         state.failed = CHECK_UNAVAILABLE
         return False, cost
+    value = unbacked_quantity(
+        stated, text, rows, masked_rows=masked_rows, question=question, declared=figures
+    )
+    if value is not None:
+        log.warning(
+            "plain_figure_rejected stage=stated_quantity "
+            "failed_figure=%s stated=%s row_count=%d",
+            _literal(value),
+            [_literal(s) for s in stated],
+            len(rows),
+        )
+        state.failed = NOT_IN_ROWS
+        return False, cost
+    _polish(state, rows, question, masked_rows=masked_rows)
+    return True, cost
+
+
+def unbacked_quantity(
+    stated: Sequence[Decimal],
+    text: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    masked_rows: Sequence[Mapping[str, Any]],
+    question: str = "",
+    declared: Sequence[Decimal] = (),
+) -> Decimal | None:
+    """First quantity ``list_quantities`` read in ``text`` that the rows do not back."""
+    backed = row_figures(rows)
+    stat_figs = summary_stat_figures(rows)
+    pct_figs = derived_percent_figures(rows)
     asked = sorted(question_literals(question))
     spaced_text = _space_currency(text, [*rows, *masked_rows])
     shown = _text_literals(spaced_text)
     shown_set = {lit for lit, _tok in shown}
-    declared_set = set(figures)
+    declared_set = set(declared)
     has_cat_cols = _has_categorical_column(rows)
     has_num_cols = bool(backed)
     embedded_lits = _embedded_literals_in_text(text, [*rows, *masked_rows])
-    backed_plus_derived = sorted(backed + derived)
+    backed_plus_derived = sorted(backed + derived_row_figures(rows))
     for value in stated:
         if figure_supported(value, asked):
             continue
@@ -223,17 +253,21 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         if not figure_supported(value, backed_plus_derived) and not _grouping_part(
             value, shown
         ):
-            log.warning(
-                "plain_figure_rejected stage=stated_quantity "
-                "failed_figure=%s stated=%s row_count=%d",
-                _literal(value),
-                [_literal(s) for s in stated],
-                len(rows),
-            )
-            state.failed = NOT_IN_ROWS
-            return False, cost
-    _polish(state, rows, question, masked_rows=masked_rows)
-    return True, cost
+            return value
+    return None
+
+
+def unread_digit(text: str, rows: Sequence[Mapping[str, Any]]) -> str | None:
+    """First digit in ``text`` that the literal scan cannot read as a number, or None.
+
+    ``first_unbacked_literal`` skips digits with a letter against them (``500k``, ``3x``),
+    so a figure written that way was never checked. A digit inside a value the rows hold
+    (``SKU-12``) is a name.
+    """
+    from dms_core.pii import NUMBER_LITERAL
+
+    left = NUMBER_LITERAL.sub(" ", _space_currency(_strip_cell_strings(text, rows), rows))
+    return next((ch for ch in left if ch.isdigit()), None)
 
 
 def _drop(state: Any) -> None:

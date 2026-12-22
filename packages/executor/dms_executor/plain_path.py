@@ -350,6 +350,7 @@ def schema_map(
         tuple(sorted(grantable)),
         space_id or "",
         _onto_key(ontology_items),
+        _stored_links_key(space_id),
     )
     with _LOCK:
         hit = _CACHE.get(key)
@@ -867,23 +868,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
-    statement, lj_bases = _normalize_left_join_sql(statement, state.mapped)
-    why, cited = _check(state, statement)
-    if not why:
-        from dms_executor.plain_guards import vet
-
-        # The checks every other model-SQL door runs (plain_guards).
-        vetted = vet(
-            statement,
-            state.mapped["path"],
-            state.grants,
-            state.mapped["dialect"],
-            recheck=lambda sql: _check(state, sql)[0],
-        )
-        statement, why, state.reads = vetted.sql, vetted.refusal, vetted.reads
-        for b in lj_bases:
-            if b not in state._pending_basis:
-                state._pending_basis.append(b)
+    statement, why, cited = _clear(state, statement)
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
         actual_ungranted = _known_ungranted(state, table)
@@ -925,7 +910,10 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             hint = " ".join(item.hint() for item in state.lookalikes)
             return json.dumps({"error": hint}), True, False
     try:
-        result, err = _execute(state.mapped["path"], state.mapped["dialect"], statement)
+        # A peek's rows are never served, so nothing could ever fetch a stored copy.
+        result, err = _execute(
+            state.mapped["path"], state.mapped["dialect"], statement, store=not peek
+        )
     except Exception as exc:  # noqa: BLE001
         err = f"{type(exc).__name__}: {str(exc)[:400]}"
         result = None
@@ -1175,6 +1163,52 @@ def _answer_ok(state: _Loop) -> bool:
 
 
 # ---------------------------------------------------------------- execute
+def _clear(state: _Loop, sql: str) -> tuple[str, str | None, list[str]]:
+    """Every check a statement passes before it runs: (statement to run, refusal, cited)."""
+    statement, lj_bases = _normalize_left_join_sql(sql, state.mapped)
+    why, cited = _check(state, statement)
+    if why:
+        return statement, why, cited
+    from dms_executor.plain_guards import vet
+
+    # The checks every other model-SQL door runs (plain_guards).
+    vetted = vet(
+        statement,
+        state.mapped["path"],
+        state.grants,
+        state.mapped["dialect"],
+        recheck=lambda sql: _check(state, sql)[0],
+    )
+    state.reads = vetted.reads
+    for b in lj_bases:
+        if b not in state._pending_basis:
+            state._pending_basis.append(b)
+    return vetted.sql, vetted.refusal, cited
+
+
+def clear_kept_sql(
+    sql: str, *, warehouse: Path, grantable: set[str], dialect: str | None, space_id: str | None
+) -> tuple[str, str | None]:
+    """(statement to run, refusal) for SQL kept from an earlier run.
+
+    The same ``_clear`` a freshly written statement passes, on the grants, links and data
+    of now. Kept SQL is a file on disk: that it was checked once proves nothing today.
+    """
+    mapped = schema_map(
+        warehouse, grantable, dialect=dialect, space_id=space_id, ontology_items=None
+    )
+    state = _Loop(
+        question="",
+        mapped=mapped,
+        grants=grantable,
+        messages=[],
+        space_id=space_id,
+        unmask_columns=set(),
+    )
+    statement, why, _cited = _clear(state, sql.strip())
+    return statement, why
+
+
 def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
     from dms_executor.ai_floor_direct import check_sql
 
@@ -1271,6 +1305,26 @@ def _resolve_table_name(tables: Mapping[str, Any], raw: str) -> str | None:
         if key == bare or _bare(key) == bare:
             return str(info["name"])
     return None
+
+
+def _stored_links_key(space_id: str | None) -> str:
+    """The Space's verified links as they are now, so a revoked link drops the cached map."""
+    if not space_id:
+        return ""
+    try:
+        from dms_executor.space_ontology import load_space_ontology
+
+        stored = load_space_ontology(space_id)
+    except Exception as exc:  # noqa: BLE001 - _build_draft_links reads it again and copes
+        return type(exc).__name__
+    if stored is None:
+        return ""
+    return repr(
+        sorted(
+            (name, k.from_object, list(k.from_columns), k.to_object, list(k.to_columns))
+            for name, k in stored.links.items()
+        )
+    )
 
 
 def _build_draft_links(
@@ -2554,7 +2608,12 @@ def _lookup_name_reason(sql: str, mapped: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None, str | None]:
+def _execute(
+    path: Path, dialect: str, sql: str, *, store: bool = True
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Run ``sql``. This variant has no result store, so ``store`` changes nothing. It is
+    here so the callers are the same code as on PR 1054."""
+    del store
     from dms_executor.ai_floor_direct import Db
 
     db = Db(path, dialect)

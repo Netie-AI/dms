@@ -39,7 +39,9 @@ from dms_executor.stated_values import (
 
 #: A column with more stored values than this is names or free text, not a category.
 MAX_VALUES = 200
-_WORD = re.compile(r"[^\W_]+\.?")
+#: An apostrophe inside a word belongs to it: ``S'gor`` is one word, cut in the middle.
+_WORD = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*\.?")
+_CUT = re.compile(r"['\u2019]")
 
 
 @dataclass(frozen=True)
@@ -76,6 +78,13 @@ def _word_pair(a: str, b: str) -> bool:
     a, b = a.rstrip("."), b.rstrip(".")
     if a == b:
         return True
+    for cut, whole in ((a, b), (b, a)):
+        head, *rest = _CUT.split(cut)
+        # The apostrophe stands for letters left out: same start, same end, nothing missing.
+        if len(rest) == 1 and len(rest[0]) >= 3 and whole.isalpha():
+            tail = rest[0]
+            if len(whole) >= len(head + tail) and whole.startswith(head) and whole.endswith(tail):
+                return True
     if not (a.isalpha() and b.isalpha()):
         return False
     short, long = sorted((a, b), key=len)
