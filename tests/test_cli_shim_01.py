@@ -954,8 +954,8 @@ print(json.dumps({{"session_id": "sess-sql", "result": json.dumps(out)}}))
 MODEL_CLI = """
 import json, sys
 picked = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else "the-default"
-print(json.dumps({"type": "result", "session_id": "s", "result": json.dumps({"content": "ok"}), "modelUsage": {
-    "helper": {"outputTokens": 3}, picked: {"outputTokens": 40}}}))
+used = {"helper": {"outputTokens": 3}, picked: {"outputTokens": 40}}
+print(json.dumps({"session_id": "s", "result": '{"content": "ok"}', "modelUsage": used}))
 """
 
 
