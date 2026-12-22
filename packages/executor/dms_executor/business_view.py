@@ -386,6 +386,84 @@ def _tables_read(sql: str, scope: _Scope) -> list[str]:
     return sorted(names)
 
 
+_CURRENCY = {"rm": "MYR", "myr": "MYR", "sgd": "SGD", "usd": "USD"}
+
+
+def _currency(sql: str, dialect: str) -> str:
+    """The one currency the columns behind ``sql`` name (``amount_rm``), or ''."""
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        columns = sqlglot.parse_one(sql, read=dialect).find_all(exp.Column)
+    except Exception:  # noqa: BLE001 - a statement we cannot read names no currency
+        return ""
+    seen = {_CURRENCY[w] for c in columns for w in c.name.lower().split("_") if w in _CURRENCY}
+    return seen.pop() if len(seen) == 1 else ""
+
+
+def _left_out(sql: str, scope: _Scope) -> list[str]:
+    """Rows an inner join drops because the other table has no match for them.
+
+    A sale with a blank customer code disappears from "best customers" and nothing in the
+    result shows it. For each plain join between two stored tables this counts such rows in
+    the table the select adds up, or in its first table when it adds nothing up.
+    """
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        tree = sqlglot.parse_one(sql, read=scope.dialect)
+    except Exception:  # noqa: BLE001 - a statement we cannot read is not described
+        return []
+    ctes = {c.alias_or_name for c in tree.find_all(exp.CTE)}
+    said: list[str] = []
+    for select in tree.find_all(exp.Select):
+        first = select.args.get("from_") or select.args.get("from")
+        joins = select.args.get("joins") or []
+        if first is None or not joins:
+            continue
+        tables = {
+            t.alias_or_name: t
+            for t in [first.this, *(j.this for j in joins)]
+            if isinstance(t, exp.Table) and t.name not in ctes
+        }
+        added = {c.table for f in select.find_all(exp.Sum) for c in f.find_all(exp.Column)}
+        for join in joins:
+            on = join.args.get("on")
+            if on is None or join.side or join.kind not in ("", "INNER"):
+                continue
+            pair = {c.table for c in on.find_all(exp.Column)}
+            other = join.this.alias_or_name if isinstance(join.this, exp.Table) else ""
+            if len(pair) != 2 or not pair <= tables.keys() or other not in pair:
+                continue
+            for name in sorted(pair & (added or {first.this.alias_or_name})):
+                match = next(iter(pair - {name}))
+                kept_t, match_t = tables[name], tables[match]
+                probe = (
+                    f"SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE NOT EXISTS ("
+                    f"SELECT 1 FROM {match_t.sql(dialect=scope.dialect)} "
+                    f"WHERE {on.sql(dialect=scope.dialect)})) AS lost "
+                    f"FROM {kept_t.sql(dialect=scope.dialect)}"
+                )
+                got, err = pp._execute(scope.warehouse, scope.dialect, probe, store=False)
+                if err or got is None or not got["rows"]:
+                    continue
+                row = got["rows"][0]
+                lost, n = int(row["lost"]), int(row["n"])
+                if lost:
+                    said.append(
+                        f"{lost} of {n} rows in {_table_word(kept_t.name)} have no match in "
+                        f"{_table_word(match_t.name)}, so this figure leaves them out."
+                    )
+    return list(dict.fromkeys(said))
+
+
+def _table_word(table: str) -> str:
+    """``customers_c321e68e`` is ``customers`` to a person."""
+    return re.sub(r"_[0-9a-f]{8}$", "", table).replace("_", " ")
+
+
 def _nothing_to_show(tile: Tile, sql: str, reason: str, scope: _Scope) -> bool:
     """True when ``sql`` is sound and the refusal is only that the data has no rows for it.
 
@@ -433,6 +511,9 @@ def _tile_body(tile: Tile, kept: Mapping[str, Any] | None, scope: _Scope) -> dic
         else [dict(r) for r in rows[:TILE_ROWS]],
         row_count=len(rows),
     )
+    if rows:
+        body["currency"] = _currency(sql, scope.dialect)
+        body["left_out"] = _left_out(sql, scope)
     problem = shape_problem(tile.kind, rows)
     if problem:
         body["status"] = "empty" if problem == "no_rows" else "refit"
