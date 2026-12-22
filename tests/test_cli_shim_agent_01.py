@@ -44,6 +44,21 @@ replies = json.loads((here / "replies.json").read_text())
 used = {"input_tokens": 5, "cache_read_input_tokens": 100, "output_tokens": 7}
 reply = replies[len(calls) - 1]
 def say(row): print(json.dumps(row), flush=True)
+def ev(**event): say({"type": "stream_event", "event": event})
+if reply.startswith("NATIVE"):
+    for n in range(40):
+        ev(type="message_start", message={"usage": used})
+        ev(type="content_block_start", content_block={"type": "tool_use", "name": "ws_read"})
+        for part in ('{"path"', ': "a.csv"}'):
+            ev(type="content_block_delta", delta={"type": "input_json_delta", "partial_json": part})
+        ev(type="message_stop")
+        open(here / "rounds", "a").write("x"); time.sleep(0.2)
+if reply.startswith("AGAIN"):
+    for n in range(40):
+        ev(type="message_start", message={"usage": used})
+        ev(type="content_block_delta", delta={"type": "text_delta", "text": f"Answer {n}."})
+        ev(type="message_stop")
+        open(here / "rounds", "a").write("x"); time.sleep(0.2)
 say({"type": "stream_event", "event": {"type": "message_start", "message": {"usage": used}}})
 for i in range(0, len(reply), 7):
     delta = {"type": "text_delta", "text": reply[i:i + 7]}
@@ -178,3 +193,26 @@ def test_off_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     status, _payload, seen = _ask(tmp_path, ["plain words"] * 3)
     assert status == 502  # the DMS contract: tools offered, JSON expected
     assert "--tools" not in seen[0]["argv"]
+
+
+def test_a_call_in_the_clis_own_form_is_a_call_and_ends_the_request(tmp_path: Path) -> None:
+    status, payload, seen = _ask(tmp_path, ["NATIVE"])
+    call = payload["choices"][0]["message"]["tool_calls"][0]["function"]
+    assert (status, call["name"]) == (200, "ws_read")
+    assert json.loads(call["arguments"]) == {"path": "a.csv"}
+    assert len(seen) == 1 and len((tmp_path / "rounds").read_text()) <= 3
+
+
+def test_the_cli_never_gets_a_second_round_to_talk_to_itself(tmp_path: Path) -> None:
+    """One request once ran for 90 seconds and a million tokens."""
+    _status, payload, _ = _ask(tmp_path, ["AGAIN"])
+    assert payload["choices"][0]["message"]["content"] == "Answer 0."
+    assert len((tmp_path / "rounds").read_text()) <= 3
+
+
+def test_the_same_call_twice_in_one_reply_is_one_call(tmp_path: Path) -> None:
+    one = '<invoke name="ws_read"><parameter name="path">{}</parameter></invoke>\n'
+    _status, payload, _ = _ask(tmp_path, [one.format("a") + one.format("b") + one.format("a")])
+    calls = payload["choices"][0]["message"]["tool_calls"]
+    assert [json.loads(c["function"]["arguments"])["path"] for c in calls] == ["a", "b"]
+    assert len({c["id"] for c in calls}) == 2

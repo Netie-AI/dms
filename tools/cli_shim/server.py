@@ -632,8 +632,22 @@ def _tagged_calls(text: str, tools: list[Any] | None) -> list[dict[str, Any]] | 
     return calls
 
 
+def _once(message: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The same call written twice in one reply is one call."""
+    if message and message.get("tool_calls"):
+        kept = {
+            (c["function"]["name"], c["function"]["arguments"]): c for c in message["tool_calls"]
+        }
+        message["tool_calls"] = [{**c, "id": f"call_{i}"} for i, c in enumerate(kept.values(), 1)]
+    return message
+
+
 def parse_agent_output(raw: str, tools: list[Any] | None) -> dict[str, Any] | None:
     """A tool call, or the answer in plain text. None only for a broken tool call."""
+    return _once(_parse_agent_output(raw, tools))
+
+
+def _parse_agent_output(raw: str, tools: list[Any] | None) -> dict[str, Any] | None:
     text = raw.strip()
     known = set(_tool_names(tools))
     tagged = _tagged_calls(text, tools) if known else None
@@ -924,6 +938,21 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
     drain.start()
     text, used, other = "", {}, []
     done: dict[str, Any] | None = None
+    replied = False
+    native: list[dict[str, str]] = []  # calls written in the CLI's own form, not ours
+
+    def only_this_reply() -> tuple[int, str, str]:
+        """One request is one model reply. Kill the CLI and hand back what it said."""
+        said = text
+        if native:
+            calls = [{"name": c["name"], "arguments": c["json"] or "{}"} for c in native]
+            said = json.dumps({"tool_calls": calls})
+        child.kill()
+        child.wait()
+        # Output is estimated: the real count comes only at the end.
+        spent = {**used, "output_tokens": len(said) // 4}
+        return 0, json.dumps({"session_id": "stopped", "result": said, "usage": spent}), ""
+
     try:
         try:
             child.stdin.write(prompt)
@@ -943,17 +972,24 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
             if not isinstance(event, dict):
                 continue
             if event.get("type") == "message_start":
+                if replied:
+                    # The CLI is answering itself: it sends the whole chat again for each
+                    # round. One request once cost a million tokens this way (2026-12-22).
+                    return only_this_reply()
+                replied = True
                 used = (event.get("message") or {}).get("usage") or {}
+            block = event.get("content_block") or {}
+            if event.get("type") == "content_block_start" and block.get("type") == "tool_use":
+                native.append({"name": str(block.get("name") or ""), "json": ""})
             delta = event.get("delta") or {}
+            if delta.get("type") == "input_json_delta" and native:
+                native[-1]["json"] += str(delta.get("partial_json") or "")
+            if event.get("type") == "message_stop" and native:
+                return only_this_reply()
             if delta.get("type") == "text_delta":
                 text += str(delta.get("text") or "")
                 if _call_is_complete(text):
-                    # Output is estimated: the real count comes only at the end.
-                    used = {**used, "output_tokens": len(text) // 4}
-                    done = {"session_id": "stopped", "result": text, "usage": used}
-                    child.kill()
-                    child.wait()
-                    return 0, json.dumps(done), ""
+                    return only_this_reply()
         code = child.wait()
         drain.join(2)
     finally:
