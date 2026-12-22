@@ -230,3 +230,21 @@ def test_the_route_keeps_a_choice_only_past_the_gate(
     assert client.post(path, json={"template": "nope"}).json()["detail"] == "template_not_found"
     gone = client.post("/v1/business/nope/template", json={"template": "service"})
     assert gone.json()["detail"] == "space_not_found"
+
+
+def test_a_changed_question_is_worked_out_again(db: Path) -> None:
+    sql = f"select stage, count(*) as leads from {LEADS} group by stage"
+    bv.fit_tile("leads_by_stage", chat=Writer(sql), **_scope(db))
+    store = bv._store(db, "s1")
+    kept = json.loads(store.read_text(encoding="utf-8"))
+
+    def status() -> str:
+        store.write_text(json.dumps(kept), encoding="utf-8")
+        tiles = {t["id"]: t["status"] for t in bv.view(**_scope(db))["tiles"]}
+        return tiles["leads_by_stage"]
+
+    assert status() == "ok"
+    kept["tiles"]["leads_by_stage"]["asked"] = "An older wording?"
+    assert status() == "refit"
+    del kept["tiles"]["leads_by_stage"]["asked"]  # made before the wording was kept
+    assert status() == "ok"
