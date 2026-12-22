@@ -2987,6 +2987,12 @@ def business_view(ask: Any, *, space_id: str) -> dict[str, Any]:
     return dms_executor.business_view.view(space_id=space_id, **_view_scope(ask, space_id))
 
 
+def business_template(ask: Any, *, space_id: str, template: str) -> dict[str, Any] | None:
+    return dms_executor.business_view.choose_template(
+        template, space_id=space_id, warehouse=_view_scope(ask, space_id)["warehouse"]
+    )
+
+
 def business_fit(ask: Any, *, space_id: str, tile_id: str) -> dict[str, Any]:
     return dms_executor.business_view.fit_tile(
         tile_id, space_id=space_id, **_view_scope(ask, space_id)

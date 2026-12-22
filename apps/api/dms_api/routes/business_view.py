@@ -16,6 +16,7 @@ from dms_api.wiring import (
     business_fit,
     business_follow,
     business_insights,
+    business_template,
     business_tile_question,
     business_unfollow,
     business_view,
@@ -29,6 +30,10 @@ class FollowBody(BaseModel):
     headline: str = Field(min_length=1, max_length=BUSINESS_HEADLINE_MAX)
 
 
+class TemplateBody(BaseModel):
+    template: str = Field(min_length=1, max_length=40)
+
+
 def _space(store: Any, space_id: str) -> None:
     if store.get(space_id) is None:
         raise HTTPException(status_code=404, detail="space_not_found")
@@ -38,6 +43,30 @@ def _space(store: Any, space_id: str) -> None:
 def read_view(space_id: str, store: SpaceStoreDep, ask: AskServiceDep) -> dict[str, Any]:
     _space(store, space_id)
     return business_view(ask, space_id=space_id)
+
+
+@router.post("/{space_id}/template")
+def choose_template(
+    space_id: str,
+    body: TemplateBody,
+    settings: SettingsDep,
+    store: SpaceStoreDep,
+    cortex: CortexDep,
+    ask: AskServiceDep,
+) -> dict[str, Any]:
+    _space(store, space_id)
+    # The gate an ask passes. Nothing is sent to a model: this only keeps which page is shown.
+    decision = compliance_gate(
+        action="chat.ask",
+        metadata={"question": "Change the page.", "space_id": space_id, "task_id": "chat.ask"},
+        client=cortex,
+    )
+    enforce(decision)
+    guard_feature(settings, "ask")
+    chosen = business_template(ask, space_id=space_id, template=body.template)
+    if chosen is None:
+        raise HTTPException(status_code=404, detail="template_not_found")
+    return chosen
 
 
 @router.post("/{space_id}/tiles/{tile_id}/fit")

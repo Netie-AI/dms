@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  cell, currencyOf, figure, isMoney, kpis, labelColumn, outcome, pool, short, valueColumns, type Action, type Tile,
+  cell, currencyOf, figure, isMoney, kpis, labelColumn, moneyIn, outcome, periodName, runningPeriod, pool, short, valueColumns, type Action, type Tile,
 } from "./business";
 
 const tile = (over: Partial<Tile>): Tile => ({
@@ -65,5 +65,35 @@ describe("outcome", () => {
     expect(lost).toContain("cannot be found in your data now");
     expect(lost).not.toMatch(/no longer in|No change/);
     expect(outcome({ ...base, before: null, now: null }, undefined, "RM ")).toMatch(/^No single figure/);
+  });
+});
+
+describe("the service page", () => {
+  const weeks = tile({
+    id: "work_by_week", kind: "series", unit: "count", every: "week", columns: ["week_start", "total_finished"],
+    rows: [["2026-12-07", 4], ["2026-12-14", 5], ["2026-12-21", 1]].map(([week_start, total_finished]) => ({ week_start, total_finished })),
+  });
+  it("compares the last finished week, and a count takes no money sign", () => {
+    const paid = tile({ id: "money_in_by_month", kind: "series", unit: "money", sql: "sum(amount_myr)", columns: ["month", "received"], rows: [{ month: "2026-11", received: 900 }] });
+    const [work, money] = kpis([weeks, paid], new Date(2026, 11, 22));
+    expect([work.label, work.value, work.note]).toEqual(["Finished, the week of 14 Dec 2026", "5", "up 25% on the week of 7 Dec 2026"]);
+    expect(money.value).toBe("RM 900");
+  });
+  it("knows which week is running, also on a Sunday", () => {
+    expect([runningPeriod(weeks, new Date(2026, 11, 21)), runningPeriod(weeks, new Date(2026, 11, 27))]).toEqual(["2026-12-21", "2026-12-21"]);
+    // Read on a Friday: that week was not finished, however late the page is opened.
+    expect(runningPeriod({ ...weeks, as_of: "2026-12-18" }, new Date(2027, 0, 9))).toBe("2026-12-14");
+    expect([periodName("2026-12-14"), periodName("2026-12")]).toEqual(["14 Dec", "Dec"]);
+  });
+  it("reads money by what the tile says, not only by the column name", () => {
+    expect([isMoney("total_finished"), moneyIn(weeks, "total_finished")]).toEqual([true, false]);
+    const leads = tile({ unit: "count", columns: ["stage", "leads", "total_value_myr"], rows: [{ stage: "new", leads: 2, total_value_myr: 9 }] });
+    expect([moneyIn(leads, "leads"), moneyIn(leads, "total_value_myr")]).toEqual([false, true]);
+    const spent = tile({ unit: "money", columns: ["supplier", "spent"], rows: [{ supplier: "A", spent: 9 }] });
+    expect([isMoney("spent"), moneyIn(spent, "spent")]).toEqual([false, true]);
+  });
+  it("shows more spending as the bad direction", () => {
+    const spent = tile({ id: "spending_by_month", kind: "series", unit: "money", columns: ["month", "spent"], rows: [{ month: "2026-10", spent: 100 }, { month: "2026-11", spent: 150 }] });
+    expect(kpis([spent], new Date(2026, 11, 22))[0].bad).toBe(true);
   });
 });

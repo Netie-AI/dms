@@ -5,7 +5,7 @@ import { SeriesChart } from "@/components/business/SeriesChart";
 import { RankBars, RowsTable } from "@/components/business/TileBody";
 import { useApp } from "@/context/AppContext";
 import {
-  currencyOf, fetchBusiness, fitTile, followPoint, kpis, makeInsights, needsFit, outcome, pool, stopFollowing,
+  chooseTemplate, currencyOf, fetchBusiness, fitTile, followPoint, kpis, makeInsights, needsFit, outcome, pool, stopFollowing,
   type BusinessView, type Point, type Tile,
 } from "@/lib/business";
 import { useIsLg } from "@/lib/viewport";
@@ -13,14 +13,23 @@ import { useIsLg } from "@/lib/viewport";
 const GROUPS = [
   ["all", "Everything"], ["sales", "Sales"], ["money", "Money"],
   ["customers", "Customers"], ["operations", "Stock and suppliers"],
+  ["work", "Work"], ["leads", "Leads"],
 ] as const;
+/** What each page is about, in the words of its reader. Trading is the page an older API means. */
+const ABOUT: Record<string, { holds: string; ask: string }> = {
+  trading: { holds: "Sales, money owed, customers, open deals, stock and suppliers.", ask: "Which customers in Penang owe us the most?" },
+  service: { holds: "Work finished, open work, reviews, checks, leads, money in and spending.", ask: "Which work has been open the longest?" },
+};
+/** These have their own place above the grid, but only when they have figures to show. */
+const PLACED = ["sales_by_month", "profit_by_month", "owed", "open_work"];
+const NOUN: Record<string, string> = { work_by_week: "Finished", money_in_by_month: "Money in", spending_by_month: "Spending" };
 const TONE: Record<Point["tone"], string> = {
   risk: "bg-[var(--biz-pink)]",
   chance: "bg-[var(--biz-yellow)]",
   steady: "bg-[var(--biz-sheet)]",
 };
-const HALF = new Set(["late_suppliers", "low_stock"]);
-const span = (t: Tile) => (HALF.has(t.id) ? "lg:col-span-3" : t.kind === "rank" ? "lg:col-span-2" : "lg:col-span-4");
+const HALF = new Set(["late_suppliers", "low_stock", "checks_now", "leads_by_stage", "leads_no_next_step", "spending_by_supplier"]);
+const span = (t: Tile) => (t.kind === "series" ? "lg:col-span-6" : HALF.has(t.id) ? "lg:col-span-3" : t.kind === "rank" ? "lg:col-span-2" : "lg:col-span-4");
 
 export function BusinessPage() {
   const { activeSpaceId, activeSpace, setProductMode } = useApp();
@@ -116,6 +125,18 @@ export function BusinessPage() {
     return <Shell>{error ? <Notice title="This page did not load" body={error}><button className="biz-main mt-4" onClick={() => void load(activeSpaceId)}>Try again</button></Notice> : <p className="text-[var(--biz-soft)]" role="status">Reading {activeSpace?.name ?? "your data"}</p>}</Shell>;
   }
 
+  const template = view.template;
+  const about = ABOUT[template?.id ?? "trading"] ?? ABOUT.trading;
+  const groups = GROUPS.filter(([id]) => id === "all" || view.tiles.some((t) => t.group === id));
+  const other = template?.options.filter((o) => o.id !== template.id) ?? [];
+  const swap = other.length && template ? (
+    <p className="mt-4 max-w-prose text-sm text-[var(--biz-soft)]">
+      This page is for a {template.title.toLowerCase()}{template.chosen_by === "data" ? ", chosen from what your tables hold" : ""}.{" "}
+      {other.map((o) => (
+        <button key={o.id} className="biz-link" disabled={!!busy} onClick={() => { setGroup("all"); void change((id) => chooseTemplate(id, o.id)); }}>Show the page for a {o.title.toLowerCase()}</button>
+      ))}
+    </p>
+  ) : null;
   const by = new Map(view.tiles.map((t) => [t.id, t]));
   const todo = view.tiles.filter(needsFit);
   const fresh = todo.length === view.tiles.length;
@@ -141,7 +162,7 @@ export function BusinessPage() {
           title={view.tables ? `See ${activeSpace?.name ?? "this business"} on one page` : "This Space has no data yet"}
           body={
             view.tables
-              ? `Sales, money owed, customers, open deals, stock and suppliers. The AI reads your ${view.tables} tables once, finds what each part needs and keeps it. After that the page opens at once and uses no AI. This takes a few minutes.`
+              ? `${about.holds} The AI reads your ${view.tables} tables once, finds what each part needs and keeps it. After that the page opens at once and uses no AI. This takes a few minutes.`
               : "Upload a spreadsheet or connect a database, then come back here."
           }
         >
@@ -149,6 +170,7 @@ export function BusinessPage() {
           <button className="biz-main mt-5" onClick={() => (view.tables ? void fit(view.tiles) : connect())}>
             {view.tables ? "Fit to my data" : "Connect data"}
           </button>
+          {view.tables ? swap : null}
         </Notice>
       </Shell>
     );
@@ -156,8 +178,7 @@ export function BusinessPage() {
 
   const shown = view.tiles.filter(
     (t) => (group === "all" || t.group === group) && (t.status === "ok" || t.status === "empty")
-      // These three have their own place above, but only when they have figures to show.
-      && (t.status === "empty" || !["sales_by_month", "profit_by_month", "owed"].includes(t.id)),
+      && (t.status === "empty" || !PLACED.includes(t.id)),
   );
   const sales = by.get("sales_by_month");
   const profit = by.get("profit_by_month");
@@ -232,14 +253,14 @@ export function BusinessPage() {
       <form onSubmit={ask} className="biz-sheet mt-4">
         <label htmlFor="biz-ask" className="font-semibold">Ask anything about this business</label>
         <div className="mt-2 flex gap-2">
-          <input id="biz-ask" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder="Which customers in Penang owe us the most?" className="min-w-0 flex-1 border border-[var(--biz-soft)] bg-transparent px-3 py-2" autoComplete="off" />
+          <input id="biz-ask" value={question} onChange={(e) => setQuestion(e.target.value)} placeholder={about.ask} className="min-w-0 flex-1 border border-[var(--biz-soft)] bg-transparent px-3 py-2" autoComplete="off" />
           <button className="biz-main shrink-0" disabled={!question.trim() || answer?.state === "waiting"}>Ask</button>
         </div>
         {answer ? <div className="mt-4"><AnswerBlock side={answer} waiting="Looking through your data" /></div> : null}
       </form>
 
       <div className="-mx-4 mt-8 flex gap-1 overflow-x-auto px-4 lg:mx-0 lg:px-0" role="group" aria-label="Part of the business">
-        {GROUPS.map(([id, name]) => (
+        {groups.map(([id, name]) => (
           <button key={id} aria-pressed={group === id} onClick={() => setGroup(id)}
             className={`shrink-0 rounded-full px-4 py-2 text-sm font-semibold ${group === id ? "bg-[var(--biz-ink)] text-[var(--biz-sheet)]" : "text-[var(--biz-soft)] hover:text-[var(--biz-ink)]"}`}>
             {name}
@@ -256,6 +277,7 @@ export function BusinessPage() {
         {shown.map((t) => (
           <TileCard key={t.id} tile={t} title={t.title} className={span(t)}>
             {t.status === "empty" ? <p className="text-[var(--biz-soft)]">The query ran and found no rows.</p>
+              : t.kind === "series" ? <SeriesChart sales={t} currency={cur} noun={NOUN[t.id] ?? t.title} />
               : t.kind === "rank" ? <RankBars tile={t} currency={cur} />
               : <RowsTable tile={t} currency={cur} phone={!isLg} />}
           </TileCard>
@@ -287,6 +309,7 @@ export function BusinessPage() {
       <p className="mt-10 max-w-prose text-sm text-[var(--biz-soft)]">
         Every figure is read from your own tables each time this page opens. <Link className="biz-link" to="/context">See what the AI knows about them</Link>
       </p>
+      {swap}
     </Shell>
   );
 }
