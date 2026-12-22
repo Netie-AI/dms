@@ -1,7 +1,9 @@
-"""BUSINESS-VIEW-01: one business template, fitted to a Space's own data.
+"""BUSINESS-VIEW-01: a business template, fitted to a Space's own data.
 
-The template is a fixed list of tiles a trading company looks at (sales, money owed,
-customers, pipeline, stock, suppliers). Nothing here knows a customer's tables. **Fit**
+A template is a fixed list of tiles: ``trading`` (sales, money owed, customers, pipeline,
+stock, suppliers) or ``service`` (work finished, open work, reviews, checks, leads, money in
+and out). ``_picked`` says which one a Space shows: the person's choice, else what the Space
+was fitted with, else a fixed rule on column names. Nothing here knows a customer's tables. **Fit**
 asks each tile's question through the plain path, the same checked route an ask takes,
 and keeps the SQL that answered it. **View** re-runs the kept SQL, so opening the page
 costs no model call and always shows today's rows. Kept SQL passes every check a new
@@ -66,6 +68,10 @@ class Tile:
     needs: str
     #: Which figure column (counting only figure columns) an action on this tile follows.
     follow: int = 0
+    #: What the first figure is, when its column name may not say: "count" or "money".
+    unit: str = ""
+    #: The step of a series that is not by month.
+    every: str = ""
 
 
 _LATEST = "Count back from the latest date in the data, not from today."
@@ -176,7 +182,154 @@ TEMPLATE: tuple[Tile, ...] = (
         follow=1,
     ),
 )
-BY_ID = {tile.id: tile for tile in TEMPLATE}
+
+_AS_AT = (
+    "Measure age up to the day the data was read, if a column such as read_on gives it, or "
+    "else up to the latest date in that table, never up to today."
+)
+_OPEN_LEADS = "Leave out leads already won or lost."
+
+SERVICE: tuple[Tile, ...] = (
+    Tile(
+        "work_by_week",
+        "work",
+        "series",
+        "Work finished by week",
+        "How many pieces of work were finished in each week? Count merged pull requests or, if "
+        "the data has none, tasks or tickets that were finished. Return the Monday the week "
+        "starts on as YYYY-MM-DD and the number finished, oldest week first, for every week in "
+        "the data.",
+        "pull requests, tasks or tickets with the date each was finished",
+        unit="count",
+        every="week",
+    ),
+    Tile(
+        "open_work",
+        "work",
+        "totals",
+        "Open work and its age",
+        "How many issues, tasks or tickets are open now, and how old are they? Do not count "
+        f"pull requests. {_AS_AT} Return one row: number open, average age in days, age in days "
+        "of the oldest.",
+        "issues, tasks or tickets with the date each was opened",
+        unit="count",
+    ),
+    Tile(
+        "stuck_reviews",
+        "work",
+        "table",
+        "Stuck reviews",
+        "Which pull requests have been open for more than 7 days? Leave out drafts, and any "
+        f"already merged or closed. {_AS_AT} Return title, repository, author, days open, and "
+        "review state, the longest open first, up to 10.",
+        "pull requests with the date each was opened",
+        unit="count",
+    ),
+    Tile(
+        "checks_now",
+        "work",
+        "table",
+        "Checks passing now",
+        "Are the automatic checks on the main branch of each repository passing now? Return "
+        "repository, state, number of checks passed, and number of checks failed, the most "
+        "failed first, for every repository that has checks.",
+        "the check results of each repository",
+        follow=1,
+        unit="count",
+    ),
+    Tile(
+        "work_by_person",
+        "work",
+        "rank",
+        "Work finished by person, last 12 weeks",
+        "Who finished the most work over the last 12 weeks? Count merged pull requests by "
+        "author or, if the data has none, finished tasks or tickets by the person they were "
+        f"given to. {_LATEST} Return person, number finished, and whether it is a person or a "
+        "bot if a column says so, the most first.",
+        "pull requests, tasks or tickets with who did each",
+        unit="count",
+    ),
+    Tile(
+        "leads_by_stage",
+        "leads",
+        "rank",
+        "Leads by stage",
+        f"How many open leads are in each stage? {_OPEN_LEADS} Return stage, number of leads, "
+        "and their total value if the data has one, the most leads first.",
+        "a list of leads with a stage",
+        unit="count",
+    ),
+    Tile(
+        "leads_no_next_step",
+        "leads",
+        "table",
+        "Leads with no next step",
+        f"Which open leads have no next step written down? {_OPEN_LEADS} Return lead, stage, "
+        "owner, and date of the last contact, the longest without contact first, up to 10.",
+        "a list of leads with a next step",
+    ),
+    Tile(
+        "money_in_by_month",
+        "money",
+        "series",
+        "Money in by month",
+        "How much money was received in each calendar month? Count payments received, not "
+        "invoices that are still unpaid. Return the month as YYYY-MM and the amount received, "
+        "oldest month first, for every month in the data.",
+        "payments received, or paid invoices, with a date and an amount",
+        unit="money",
+    ),
+    Tile(
+        "spending_by_month",
+        "money",
+        "series",
+        "Spending by month",
+        "How much was spent in each calendar month? Return the month as YYYY-MM and the amount "
+        "spent, oldest month first, for every month in the data.",
+        "spending with a date and an amount",
+        unit="money",
+    ),
+    Tile(
+        "spending_by_supplier",
+        "money",
+        "rank",
+        "Spending by supplier, last 12 months",
+        f"Which suppliers did we spend the most with over the last 12 months? {_LATEST} Return "
+        "supplier and amount spent, the largest first, up to 10.",
+        "spending with a supplier",
+        unit="money",
+    ),
+)
+
+#: What to call each template, and its tiles. The first one is used when nothing says otherwise.
+TRADING_ID, SERVICE_ID = "trading", "service"
+TEMPLATES: dict[str, tuple[str, tuple[Tile, ...]]] = {
+    TRADING_ID: ("Trading company", TEMPLATE),
+    SERVICE_ID: ("Service or software company", SERVICE),
+}
+BY_ID = {tile.id: tile for _name, tiles in TEMPLATES.values() for tile in tiles}
+
+#: The rule on column names, in ``template_for``.
+_FINISHED = {"merged", "closed", "completed", "finished", "resolved"}
+_WORK = {"repository", "repo", "issue", "ticket", "task", "sprint", "assignee", "assignees"}
+_GOODS = {"sku", "barcode", "stock", "inventory", "reorder"}
+
+
+def template_for(columns: Mapping[str, Sequence[str]]) -> str:
+    """Which template fits tables with these columns. A fixed rule, no model:
+
+    ``service`` when one table says when work was finished (a column such as ``merged_at`` or
+    ``completed_on``, beside one such as ``repository``, ``task_id`` or ``assignee``) and no
+    table keeps goods (a column such as ``sku`` or ``reorder_level``). Otherwise ``trading``.
+    """
+    words = [
+        {w for name in names for w in re.findall(r"[a-z]+", str(name).lower())}
+        for names in columns.values()
+    ]
+    if any(found & _GOODS for found in words):
+        return TRADING_ID
+    works = any(found & _FINISHED and found & _WORK for found in words)
+    return SERVICE_ID if works else TRADING_ID
 
 
 # ---------------------------------------------------------------- kept fits
@@ -302,6 +455,7 @@ def fit_tile(
         chat=call,
     )
     kept: dict[str, Any] = {"fitted_at": int(time.time())}
+    shown = _template(_load(_store(Path(warehouse), space_id)), scope)
     if out.get("fall_through") or (broke and out.get("abstained")):
         # The model did not answer. That says nothing about the data: keep no fit.
         return {"id": tile_id, "status": "model_unavailable"}
@@ -321,8 +475,61 @@ def fit_tile(
     else:
         problem = shape_problem(tile.kind, rows)
         kept.update(status="misfit" if problem else "ok", sql=sql, why=problem or "")
-    _save(_store(Path(warehouse), space_id), {"tiles": {tile_id: kept}})
+
+    def keep(body: dict[str, Any]) -> None:
+        if not body.get("tiles") and not body.get("template"):
+            # The first fit settles it: a table added later does not swap the page.
+            body["template"] = {"id": shown["id"], "by": "data"}
+        body["tiles"] = {**(body.get("tiles") or {}), tile_id: kept}
+
+    _edit(_store(Path(warehouse), space_id), keep)
     return {"id": tile_id, "status": kept["status"], "needs": tile.needs}
+
+
+# ---------------------------------------------------------------- which template
+def _columns(scope: _Scope) -> dict[str, list[str]]:
+    """The column names of each granted table. Empty when the file cannot be read."""
+    from dms_executor.ai_floor_direct import Db
+
+    try:
+        with Db(scope.warehouse, scope.dialect) as db:
+            grants = {g.removeprefix("main.") for g in scope.grants}
+            held = [t for t in db.tables() if t.lower() in grants]
+            return {t: [str(c[0]) for c in db.columns(t)] for t in held}
+    except Exception:  # noqa: BLE001 - nothing is known, so the first template is shown
+        return {}
+
+
+def _template(kept: Mapping[str, Any], scope: _Scope) -> dict[str, str]:
+    """``{id, by}``: the person's choice, else the one fitted, else ``template_for``."""
+    said = kept.get("template")
+    if isinstance(said, Mapping) and said.get("id") in TEMPLATES:
+        return {"id": str(said["id"]), "by": "person" if said.get("by") == "person" else "data"}
+    if kept.get("tiles"):
+        # Fitted before there was a second template, so it is the first one.
+        return {"id": TRADING_ID, "by": "data"}
+    return {"id": template_for(_columns(scope)), "by": "data"}
+
+
+def _said_template(chosen: Mapping[str, str]) -> dict[str, Any]:
+    return {
+        "id": chosen["id"],
+        "title": TEMPLATES[chosen["id"]][0],
+        "chosen_by": chosen["by"],
+        "options": [{"id": i, "title": title} for i, (title, _tiles) in TEMPLATES.items()],
+    }
+
+
+def choose_template(
+    template_id: str, *, space_id: str, warehouse: Path | None
+) -> dict[str, Any] | None:
+    """Keep the person's choice. None when there is no such template or no data yet. What was
+    fitted for the other template stays, so choosing it again brings it back as it was."""
+    if template_id not in TEMPLATES or warehouse is None or not Path(warehouse).exists():
+        return None
+    chosen = {"id": template_id, "by": "person"}
+    _save(_store(Path(warehouse), space_id), {"template": chosen})
+    return _said_template(chosen)
 
 
 # ---------------------------------------------------------------- view
@@ -400,6 +607,20 @@ def _currency(sql: str, dialect: str) -> str:
         return ""
     seen = {_CURRENCY[w] for c in columns for w in c.name.lower().split("_") if w in _CURRENCY}
     return seen.pop() if len(seen) == 1 else ""
+
+
+def _as_of(sql: str, scope: _Scope) -> str:
+    """The day the rows behind ``sql`` were read, when each table with a ``read_on`` date gives
+    one, else ''. A week or month that this day falls in is not finished."""
+    said: list[str] = []
+    for table in _tables_read(sql, scope):
+        probe = f"SELECT CAST(MAX(read_on) AS VARCHAR) AS d FROM {table}"
+        got, err = pp._execute(scope.warehouse, scope.dialect, probe, store=False)
+        if err or got is None or not got["rows"]:
+            continue  # no such column: this table does not say
+        said.append(str(got["rows"][0]["d"] or "")[:10])
+    days = [d for d in said if re.fullmatch(r"\d{4}-\d\d-\d\d", d)]
+    return min(days) if days and len(days) == len(said) else ""
 
 
 def _left_out(sql: str, scope: _Scope) -> list[str]:
@@ -496,6 +717,7 @@ def _tile_body(tile: Tile, kept: Mapping[str, Any] | None, scope: _Scope) -> dic
         "rows": [],
         "sql": "",
     }
+    body.update({k: v for k, v in (("unit", tile.unit), ("every", tile.every)) if v})
     if kept is None or body["status"] != "ok":
         return body
     sql, result = _read(str(kept.get("sql") or ""), scope)
@@ -514,6 +736,9 @@ def _tile_body(tile: Tile, kept: Mapping[str, Any] | None, scope: _Scope) -> dic
     if rows:
         body["currency"] = _currency(sql, scope.dialect)
         body["left_out"] = _left_out(sql, scope)
+        read_on = _as_of(sql, scope)
+        if read_on:
+            body["as_of"] = read_on
     problem = shape_problem(tile.kind, rows)
     if problem:
         body["status"] = "empty" if problem == "no_rows" else "refit"
@@ -529,7 +754,8 @@ def view(
     kept = _load(_store(Path(warehouse), space_id))
     held = kept.get("tiles")
     fits: dict[str, Any] = held if isinstance(held, dict) else {}
-    tiles = [_tile_body(t, fits.get(t.id), scope) for t in TEMPLATE]
+    chosen = _template(kept, scope)
+    tiles = [_tile_body(t, fits.get(t.id), scope) for t in TEMPLATES[chosen["id"]][1]]
     # Advice and actions name what a tile showed: they go when the caller loses the tile.
     readable = {t["id"]: t for t in tiles if t["status"] in {"ok", "empty"}}
     actions = [a for a in _actions(kept) if a["tile"] in readable]
@@ -543,6 +769,7 @@ def view(
         "insights": advice,
         "actions": [{**a, **_figure_now(readable[a["tile"]], a, scope)} for a in actions],
         "tables": len(scope.grants),
+        "template": _said_template(chosen),
     }
 
 
@@ -691,7 +918,7 @@ _INSIGHT_PROMPT = (
     "figures that appear in that tile's rows, written with the digits as they are in the rows "
     "or rounded to whole numbers. Write every number in digits with nothing joined to it: no "
     "number words, no k or m, no x for times, no 1st. Do not add, subtract or work out a "
-    "percentage. A month that "
+    "percentage. A month or week that "
     "is still running is lower because it is not finished; do not call that a fall. Compare "
     "things only when both figures are in the rows. Say \"most\" or \"half\" only when the rows "
     "themselves show it for the whole, not for the top ten alone. Copy DMSMASK tokens exactly. "
