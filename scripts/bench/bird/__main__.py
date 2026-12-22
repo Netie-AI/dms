@@ -172,9 +172,39 @@ def cmd_run(args: argparse.Namespace) -> int:
         )
     summary = report(load_jsonl(out))
     print(format_report(summary))
+    if args.report_json or args.report_md:
+        _write_full_report(args, questions_path, load_questions(questions_path), out)
     if args.limit is not None:
         print("smoke, not a Mini-Dev score")
     print("pass=false target=null")
+    return EXIT_PASS
+
+
+def _write_full_report(
+    args: argparse.Namespace, questions_path: Path, questions: list, jsonl: Path
+) -> None:
+    """JSON + Markdown report over the whole question file, pinned to its hash."""
+    from bench.bird.report import build_report, release_pin, write_reports
+
+    pin = release_pin(questions_path, questions)
+    rep = build_report(
+        load_jsonl(jsonl),
+        questions,
+        pin,
+        arm=getattr(args, "arm", "") or "",
+        evidence=(getattr(args, "evidence", "off") == "on"),
+    )
+    json_path = Path(args.report_json or Path(args.report_md).with_suffix(".json"))
+    md_path = Path(args.report_md or json_path.with_suffix(".md"))
+    write_reports(rep, json_path, md_path)
+    print(f"report json={json_path} md={md_path}")
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    questions_path = Path(args.questions)
+    if not questions_path.is_file():
+        return _config("questions file is missing")
+    _write_full_report(args, questions_path, load_questions(questions_path), Path(args.jsonl))
     return EXIT_PASS
 
 
@@ -490,9 +520,19 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--evidence", choices=("off", "on"), default="off")
     run.add_argument("--limit", type=int, default=None)
     run.add_argument("--no-yes", action="store_true")
+    run.add_argument("--report-json", default=None)
+    run.add_argument("--report-md", default=None)
 
     score = sub.add_parser("score")
     score.add_argument("--jsonl", required=True)
+
+    rep = sub.add_parser("report")
+    rep.add_argument("--jsonl", required=True)
+    rep.add_argument("--questions", required=True)
+    rep.add_argument("--arm", default="dms")
+    rep.add_argument("--evidence", choices=("off", "on"), default="off")
+    rep.add_argument("--report-json", default=None)
+    rep.add_argument("--report-md", default=None)
 
     sub.add_parser("heldout-check")
     sub.add_parser("compare-check")
@@ -536,6 +576,7 @@ def main(argv: list[str] | None = None) -> int:
         "ingest": lambda: cmd_ingest(args),
         "run": lambda: cmd_run(args),
         "score": lambda: cmd_score(args),
+        "report": lambda: cmd_report(args),
         "nightly": lambda: cmd_nightly(args),
         "heldout-check": lambda: cmd_heldout_check(),
         "heldout": lambda: cmd_heldout(args),
