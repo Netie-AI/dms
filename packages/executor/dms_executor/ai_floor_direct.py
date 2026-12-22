@@ -456,7 +456,7 @@ def _engine_only_source(tree: Any, sql: str) -> str | None:
             if _fold(called) not in _ROW_SOURCES:
                 return called or "unnamed source"
         elif kind == "SHOW_REF":
-            return "show"
+            return "unreadable source"  # SHOW, DESCRIBE or SUMMARIZE
     return None
 
 
