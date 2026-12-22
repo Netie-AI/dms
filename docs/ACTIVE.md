@@ -8,7 +8,7 @@ Law: [CLAUDE.md](../CLAUDE.md). Product frame: [DR-0012](decisions/0012-dms-is-a
 
 Lane rule: PRs do not edit CHANGELOG.md. Lane D appends batched entries for merged PRs in one docs PR, every few hours or about 10 merges, and records the ids on [dms#679](https://github.com/Netie-AI/dms/issues/679).
 
-FDE guide (land a customer with Claude Code and the `/fde-deploy` and `/fde-ontologise` skills): [fde/README.md](fde/README.md). Step reference: [fde/RUNBOOK.md](fde/RUNBOOK.md).
+FDE guide (land a customer with Claude Code and the `/fde-deploy` and `/fde-ontologise` skills): [fde/README.md](fde/README.md). Step reference: [fde/RUNBOOK.md](fde/RUNBOOK.md). Pilot scorecard (the customer's own questions to one Excel file): [fde/SCORECARD.md](fde/SCORECARD.md).
 
 FDE landing playbook (land one customer SQL warehouse, with receipts):
 [NEXT_COMPANY_ONTOLOGY_SCALE.md](NEXT_COMPANY_ONTOLOGY_SCALE.md).

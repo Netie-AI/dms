@@ -72,6 +72,8 @@ Then type `/fde-deploy <customer>/` or `/fde-ontologise <customer>/`. Keep Claud
 | 2 | Definitions and verified examples, measure, fix context | `/fde-ontologise` | 4, 5 | held-out run with WRONG = 0, cases saved |
 | 3 | Handover and monitoring | `/fde-ontologise` writes the pack | 6 | tenant sheet, run artifact, named owner |
 
+The customer keeps the **pilot scorecard**: their own questions asked through the normal ask route, written to one Excel file with right / wrong / refused / needs a person. One command, and it can stop and carry on. See [SCORECARD.md](SCORECARD.md).
+
 ## When something goes wrong
 
 - **A WRONG answer.** Stop the handover. Read the case: the SQL, the rows, the answer text. Find which context was missing or misleading (a description, a definition, a link, a value encoding). Fix that, re-run the whole pack. Never change the gold to match, never add a rule.
