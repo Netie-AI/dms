@@ -474,3 +474,9 @@ def test_long_answers_are_kept_whole_across_parts() -> None:
     rest = [r[3] for r in sheets["Long text"][1:] if r[1] == "Answer"]
     assert first.endswith("[continues on sheet Long text]")
     assert first.split(" [continues")[0] + "".join(rest) == text
+
+
+def test_the_shipped_template_parses() -> None:
+    qs = scorecard.load_questions(FDE / "templates" / "scorecard_questions.csv")
+    assert [q.key for q in qs] == ["q1", "q2", "q3", "q4"]
+    assert qs[1].gold == [[1200]] and qs[3].should_refuse and qs[3].gold is None
