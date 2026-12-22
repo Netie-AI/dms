@@ -455,7 +455,7 @@ def fit_tile(
         session_id=None,
         chat=call,
     )
-    kept: dict[str, Any] = {"fitted_at": int(time.time())}
+    kept: dict[str, Any] = {"fitted_at": int(time.time()), "asked": tile.question}
     shown = _template(_load(_store(Path(warehouse), space_id)), scope)
     if out.get("fall_through") or (broke and out.get("abstained")):
         # The model did not answer. That says nothing about the data: keep no fit.
@@ -705,6 +705,18 @@ def _nothing_to_show(tile: Tile, sql: str, reason: str, scope: _Scope) -> bool:
     return result is not None and not result["rows"]
 
 
+def _status(tile: Tile, kept: Mapping[str, Any] | None) -> str:
+    """A fit made for an older wording of the question is done again, not shown as the answer.
+
+    A fit from before the wording was kept says nothing about it, so it stays.
+    """
+    if kept is None:
+        return "unfitted"
+    if kept.get("asked", tile.question) != tile.question:
+        return "refit"
+    return str(kept.get("status") or "missing")
+
+
 def _tile_body(tile: Tile, kept: Mapping[str, Any] | None, scope: _Scope) -> dict[str, Any]:
     body: dict[str, Any] = {
         "id": tile.id,
@@ -713,7 +725,7 @@ def _tile_body(tile: Tile, kept: Mapping[str, Any] | None, scope: _Scope) -> dic
         "title": tile.title,
         "question": tile.question,
         "needs": tile.needs,
-        "status": "unfitted" if kept is None else str(kept.get("status") or "missing"),
+        "status": _status(tile, kept),
         "columns": [],
         "rows": [],
         "sql": "",
