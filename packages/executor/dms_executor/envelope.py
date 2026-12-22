@@ -547,13 +547,12 @@ def _should_demote_ambiguous_ranking(
 #: when a grouping preposition is present (live 2026-08-28: Finance spend
 #: and stock-by-category certified queries were demoted).
 #: "which products at which branches" / "for every product" / "list" are the
-#: same class: two grouping dimensions, an explicit per-item ask, or a list,
+#: same class: two grouping dimensions or an explicit per-item ask,
 #: even when "how many" also appears (live 2026-12-17: E12 demoted a stockout
 #: list; BIRD list asks were scored as one total).
 _TOP_N_ASK = re.compile(r"\b(?:top|bottom|first|last|highest|lowest)\s+(\d+)\b", re.I)
 _PER_GROUP_ASK = re.compile(
     r"\b(?:for\s+each|for\s+every|per|each|every)\s+[a-z_]+"
-    r"|\blist\b"
     r"|\bwhich\s+[a-z][a-z0-9_]*s\b"
     r"|\bwhich\s+[a-z][a-z0-9_]*\s+(?:at|and)\s+which\b"
     r"|\bbreakdown\b"

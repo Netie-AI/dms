@@ -6,6 +6,7 @@ Append-only. Never edited, only added to. Newest first.
 
 - **What.** main plus #1030 (with #1013/#1029), #1032, #1031, #1027, #1026 and #1028. A result whose shape would be refused goes back to the model once. One filtered record is not "a total instead of a breakdown". A 5xx or empty model reply is tried once more.
 - **Measured** (NAS, cold, learned memory off, one run, concurrency 3, `DMS_PLAIN_VALUE_LINK=1`, other new flags off, code `af21aae`): 57 correct, 8 wrong, 35 abstained of 100, p50 20.3 s, served `claude-sonnet-5-6` (97; 3 had no model reply). The 17 Dec run was 33 / 35 / 32, p50 36.0 s.
+- **After the measure.** `list` alone no longer counts as a several-rows ask (CI: a right QUALIFY answer was refused). This changes the ask path; the numbers above were measured before it.
 - **Not attributable to code alone.** The shim changed too (dms#1060, model pinned); the 17 Dec model was not recorded. n=100, one run. Not PASS.
 
 ## 2026-12-22 - pilot scorecard (crew #4)

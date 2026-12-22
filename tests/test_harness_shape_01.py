@@ -57,7 +57,7 @@ def _run(tmp_path: Path, question: str, sqls: list[str], final: str, figures: tu
         ("List every record", "select name from stock", True),
         ("top 3 items by qty", "select name from stock order by qty desc limit 1", True),
         ("top 3 items over 9", "select name from stock where qty > 9 limit 3", False),
-        ("List the items", "select name from stock order by qty desc limit 1", True),
+        ("List every item", "select name from stock order by qty desc limit 1", True),
         (
             "List qty per sku",
             "select t.q from (select sum(qty) as q from stock) t",

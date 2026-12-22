@@ -46,6 +46,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from dms_executor.demo_warehouse import SERVING_DIALECT
+
 VQ_FLAG = "DMS_PLAIN_VQ"
 VALUE_LINK_FLAG = "DMS_PLAIN_VALUE_LINK"
 # ponytail: verified_queries' own k (3). Upgrade: a caller token budget.
@@ -181,7 +183,7 @@ def example_safe(
     sql = str(row.get("sql") or "").strip()
     if not question.strip() or not sql:
         return False
-    dialect = str(mapped.get("dialect") or "duckdb")
+    dialect = str(mapped.get("dialect") or SERVING_DIALECT)
     try:
         if check_sql(sql, dialect, set(grants)) is not None:
             return False
@@ -196,8 +198,6 @@ def example_safe(
 def _pii_free(question: str, sql: str, dialect: str) -> bool:
     from dms_core.pii import column_is_pii, mask_payload
     from sqlglot import exp, parse_one
-
-    from dms_executor.demo_warehouse import SERVING_DIALECT
 
     for text in (question, sql):
         if mask_payload(text=text)["text"] != text:
@@ -247,7 +247,7 @@ def value_hints(
 
     if warehouse is None or not (question or "").strip():
         return ""
-    dialect = str(mapped.get("dialect") or "duckdb")
+    dialect = str(mapped.get("dialect") or SERVING_DIALECT)
     try:
         lines = hint_lines(
             question, warehouse=Path(warehouse), grantable=set(grants), dialect=dialect
