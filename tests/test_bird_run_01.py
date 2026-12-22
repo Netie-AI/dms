@@ -1,0 +1,95 @@
+"""The BIRD runner: a fixed split, saved answers, a scored ask-back dialog."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "verify"))
+
+import bird_run  # noqa: E402
+
+ITEM = {"question_id": 7, "db_id": "shop", "question": "how many?", "evidence": "e", "SQL": "x"}
+
+
+def _asks(text: str) -> dict[str, Any]:
+    return {
+        "abstained": True,
+        "text": "which one?",
+        "assumptions": ["unverified_join:x"],
+        "clarify": {"clarify_id": "clr1", "readings": [{"id": "k1", "text": text}]},
+    }
+
+
+def test_split_is_fixed_and_sized() -> None:
+    ids = [str(n) for n in range(500)]
+    dev = bird_run.split_ids(ids)
+    assert len(dev) == 200
+    assert dev == bird_run.split_ids(list(reversed(ids)))
+    assert dev != set(ids[:200])
+
+
+def test_pick_runs_the_option_and_scores_both_answers(tmp_path: Path) -> None:
+    sent: list[tuple[str, dict[str, Any]]] = []
+    prompts: list[str] = []
+
+    def post(path: str, body: dict[str, Any]) -> tuple[int, Any]:
+        sent.append((path, body))
+        if path == "/v1/chat/ask":
+            return 200, _asks("count by order id")
+        return 200, {"abstained": False, "rows": [{"n": 3}], "served_model": "m"}
+
+    def client(prompt: str) -> str:
+        prompts.append(prompt)
+        return 'sure {"action": "pick", "option": 1}'
+
+    record = bird_run.run_one(
+        ITEM,
+        qid="7",
+        split="heldout",
+        post=post,
+        client=client,
+        space_id="sp",
+        gold_rows=[(3,)],
+        out=tmp_path,
+    )
+    assert record is not None
+    assert (record["first"], record["final"]) == ("asked_back", "correct")
+    assert sent[1] == (
+        "/v1/chat/ask/clarify",
+        {"clarify_id": "clr1", "space_id": "sp", "session_id": "ses_bird_7", "reading_id": "k1"},
+    )
+    assert "count by order id" in prompts[0]
+    saved = (tmp_path / "answers" / "7.json").read_text(encoding="utf-8")
+    assert "how many" not in saved and "count by order id" not in saved
+    assert not (tmp_path / "debug").exists(), "held-out detail is never written"
+    assert bird_run.tally([json.loads(saved)])["options_ran"] == 1
+
+
+def test_no_answer_is_not_saved_so_a_rerun_asks_again(tmp_path: Path) -> None:
+    for status, body in ((502, "down"), (200, {"abstained": True, "assumptions": ["OvCallError"]})):
+        record = bird_run.run_one(
+            ITEM,
+            qid="7",
+            split="dev",
+            post=lambda p, b, s=status, x=body: (s, x),
+            client=None,
+            space_id="sp",
+            gold_rows=[(3,)],
+            out=tmp_path,
+        )
+        assert record is None
+    assert not (tmp_path / "answers").exists()
+
+
+def test_stop_file_and_usage_limit(tmp_path: Path) -> None:
+    usage = tmp_path / "usage.txt"
+    usage.write_text("0.90\n", encoding="utf-8")
+    stop = tmp_path / "STOP"
+    assert not bird_run.stopped(stop, usage, 0.91)
+    usage.write_text("0.91\n", encoding="utf-8")
+    assert bird_run.stopped(stop, usage, 0.91)
+    stop.write_text("", encoding="utf-8")
+    assert bird_run.stopped(stop, None, 0.91)
