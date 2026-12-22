@@ -150,7 +150,9 @@ def test_week_ending_is_a_typed_date_birth_date_stays_pii() -> None:
 
 def test_list_which_every_top_n_each_are_multi_row() -> None:
     assert _requests_multiple_rows("List every weekly till-sales record") is True
-    assert _requests_multiple_rows("Which products are below reorder") is True
+    # "which <plural>" alone is not a several-rows ask: one SKU below reorder is a
+    # right answer (tests/test_c_loop_b_flag_off.py).
+    assert _requests_multiple_rows("Which products are below reorder") is False
     assert _requests_multiple_rows(
         "Which products at which branches are below reorder, and how many units short"
     ) is True

@@ -61,24 +61,22 @@ _PERSON_TABLE = re.compile(
     r"patient|member|applicant)s?$",
     re.I,
 )
-#: Facility, warehouse, branch, and company names are not personal. A hospital
-#: or warehouse labelled with a Title-Case phrase is still a place (live
-#: 2026-12-17: a warehouse name was masked as a person, then joined as a
-#: customer). Person tables and hard kinds (email, NRIC, phone, DOB) stay.
+#: Organisation and institution names are not personal (live 2026-12-17: a warehouse
+#: name was masked as a person, then joined as a customer). Places (location, site,
+#: store, depot, plant, office) are not exempt here: whether a place column may be
+#: listed is the steward's "places" tag, and a name rule must not open it for them.
 _PLACE_TABLE = re.compile(
-    r"(warehouse|facilit(?:y|ies)|branch(?:es)?|compan(?:y|ies)|location|"
-    r"site|hospital|clinic|store|depot|plant|office|"
+    r"(warehouse|facilit(?:y|ies)|branch(?:es)?|compan(?:y|ies)|hospital|clinic|"
     r"org(?:ani[sz]ation)?)s?$",
     re.I,
 )
 _PLACE_COL = re.compile(
-    r"(?i)(?:^|_)(?:warehouse|facility|branch|company|location|site|"
-    r"hospital|clinic|store|depot|plant|office|"
+    r"(?i)(?:^|_)(?:warehouse|facility|branch|company|hospital|clinic|"
     r"org(?:ani[sz]ation)?)s?(?:_?names?)?$"
 )
 _ORG_VALUE = re.compile(
     r"(?i)\b(?:hospital|klinik|clinic|warehouse|facility|branch|company|"
-    r"sdn|bhd|berhad|ltd|inc|depot|plant|store|office|school|university)\b"
+    r"sdn|bhd|berhad|ltd|inc|school|university)\b"
 )
 _NAME_COL = re.compile(
     r"(?:display_?names?$|forenames?$|surnames?$|"

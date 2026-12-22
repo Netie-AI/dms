@@ -552,8 +552,7 @@ def _should_demote_ambiguous_ranking(
 #: list; BIRD list asks were scored as one total).
 _TOP_N_ASK = re.compile(r"\b(?:top|bottom|first|last|highest|lowest)\s+(\d+)\b", re.I)
 _PER_GROUP_ASK = re.compile(
-    r"\b(?:for\s+each|for\s+every|per|each|every)\s+[a-z_]+"
-    r"|\bwhich\s+[a-z][a-z0-9_]*s\b"
+    r"\b(?:for\s+each|for\s+every|list\s+every|per|each)\s+[a-z_]+"
     r"|\bwhich\s+[a-z][a-z0-9_]*\s+(?:at|and)\s+which\b"
     r"|\bbreakdown\b"
     r"|\bgroup(?:ed)?\s+by\b"
@@ -647,44 +646,7 @@ def _should_demote_shape_mismatch(
         return False
     if _place_in_ranking(stripped, rows):
         return False
-    if _reads_one_record(stripped):
-        return False
     return not _conditional_pivot(stripped, rows)
-
-
-def _reads_one_record(sql: str) -> bool:
-    """True when the one returned row is the one record that matched, not a collapse.
-
-    Read off the SQL only: a filter chose the records (``WHERE`` or ``HAVING``), no
-    total in any select list, no ``LIMIT 1`` and no window or ``QUALIFY`` pick. A
-    statement that does not parse is not this shape.
-    """
-    try:
-        import sqlglot
-        from sqlglot import exp
-
-        from dms_executor.demo_warehouse import SERVING_DIALECT
-
-        trees = [t for t in sqlglot.parse(sql, read=SERVING_DIALECT) if t is not None]
-    except Exception:  # noqa: BLE001 - unparsed keeps the refusal
-        return False
-    if len(trees) != 1 or not isinstance(trees[0], exp.Query):
-        return False
-    tree = trees[0]
-    if tree.find(exp.Window, exp.Qualify) is not None:
-        return False
-    if tree.find(exp.Where, exp.Having) is None:
-        return False
-    for lim in tree.find_all(exp.Limit, exp.Fetch):
-        n = lim.args.get("expression") or lim.args.get("count")
-        if not isinstance(n, exp.Literal) or n.is_string or str(n.this) in {"0", "1"}:
-            return False
-    for select in tree.find_all(exp.Select):
-        if select.find_ancestor(exp.Where, exp.Having) is not None:
-            continue
-        if any(item.find(exp.AggFunc) for item in select.expressions):
-            return False
-    return True
 
 
 _BY_PHRASE = re.compile(r"\bby\s+(?:the\s+)?(?=(\S+(?:\s+\S+){0,4}))", re.I)

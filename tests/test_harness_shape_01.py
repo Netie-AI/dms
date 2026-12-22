@@ -1,7 +1,6 @@
 """HARNESS-SHAPE-01: a shape mismatch goes back to the model before it is refused.
 
-E10 and E12 still judge the served rows. Two changes around them: one matching
-record is not "a total instead of a breakdown", and the model is told once when
+E10 and E12 still judge the served rows, unchanged. The model is told once when
 its result would be refused, so it can write the rows the question asks for.
 """
 
@@ -13,7 +12,7 @@ from typing import Any
 
 import pytest
 from dms_core.ov_chat import OvCallError
-from dms_executor.envelope import _should_demote_shape_mismatch, assert_envelope_valid
+from dms_executor.envelope import assert_envelope_valid
 from dms_executor.plain_path import run_plain
 from test_plain_path_01 import Script, _answer, _quantities, _use
 
@@ -46,42 +45,6 @@ def _run(tmp_path: Path, question: str, sqls: list[str], final: str, figures: tu
     result = run_plain(question, warehouse=db, grantable={"stock"}, dialect="sqlite", chat=script)
     assert_envelope_valid(result["envelope"])
     return result, told
-
-
-@pytest.mark.parametrize(
-    ("question", "sql", "demote"),
-    [
-        ("List the items over 5", "select name from stock where qty > 5", False),
-        ("Which items are low?", "select name from stock where qty < 5", False),
-        ("List every record", "select sum(qty) as qty from stock", True),
-        ("List every record", "select name from stock", True),
-        ("top 3 items by qty", "select name from stock order by qty desc limit 1", True),
-        ("top 3 items over 9", "select name from stock where qty > 9 limit 3", False),
-        ("List every item", "select name from stock order by qty desc limit 1", True),
-        (
-            "List qty per sku",
-            "select t.q from (select sum(qty) as q from stock) t",
-            True,
-        ),
-    ],
-)
-def test_one_matching_record_is_not_a_collapsed_total(
-    question: str, sql: str, demote: bool
-) -> None:
-    rows = [{"name": "Alpha"}]
-    assert _should_demote_shape_mismatch(question=question, sql=sql, rows=rows) is demote
-
-
-def test_a_list_that_has_one_match_is_served(tmp_path: Path) -> None:
-    result, _ = _run(
-        tmp_path,
-        "List the items with more than 5 units",
-        ["select name from stock where qty > 5"],
-        "Alpha",
-    )
-    assert result["abstained"] is False, result.get("text")
-    assert result["rows"] == [{"name": "Alpha"}]
-    assert "Alpha" in result["text"]
 
 
 def test_a_collapsed_breakdown_is_sent_back_once(tmp_path: Path) -> None:
