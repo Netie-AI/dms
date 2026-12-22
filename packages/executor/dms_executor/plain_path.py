@@ -105,6 +105,11 @@ def first_call_s() -> float:
     return value
 
 
+def model_call_s() -> float:
+    """Per-leg model timeout. Matches ``STATEMENT_TIMEOUT_S`` unless ``first_call_s`` is higher."""
+    return max(STATEMENT_TIMEOUT_S, first_call_s())
+
+
 def skip_compose_enabled(value: bool | None = None) -> bool:
     """True when complete deterministic summaries skip the compose model call."""
     if value is not None:
@@ -321,7 +326,10 @@ def run_plain(
         elif state.ungranted:
             state.ask_back = True
         else:
-            state.failed = state.failed or "no_sql"
+            if str(state.failed).startswith("projection:"):
+                state.failed = "no_sql"
+            else:
+                state.failed = state.failed or "no_sql"
     except Exception as exc:  # noqa: BLE001 - miss falls through; a later hop stays an envelope
         if _is_model_miss(exc) and not hopped["ok"]:
             _note_plain_stage("find", "failed")
@@ -783,18 +791,51 @@ class _Loop:
         self.join_choices: list[dict[str, str]] = []
         self._pending_basis: list[str] = []
         self._pending_choices: list[dict[str, str]] = []
+        self.projection_trim_asked = False
+        self.sql_nudge_asked = False
+        self.fanout_asked = False
+
+
+def _nudge_run_sql(state: _Loop, reply: Mapping[str, Any]) -> None:
+    """One hop: the model must write SQL from the schema, not ask the person."""
+    content = None
+    choices = reply.get("choices") if isinstance(reply, Mapping) else None
+    if isinstance(choices, list) and choices:
+        message = choices[0].get("message") if isinstance(choices[0], Mapping) else None
+        if isinstance(message, Mapping):
+            raw = message.get("content")
+            if isinstance(raw, str) and raw.strip():
+                content = raw
+    state.messages.append({"role": "assistant", "content": content})
+    state.messages.append(
+        {
+            "role": "user",
+            "content": (
+                "Call run_sql with one read-only SELECT from the schema block. "
+                "Do not ask the person to name tables, filters or grain."
+            ),
+        }
+    )
 
 
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
     tools = _tool_defs()
     while state.tool_turns < MAX_TOOL_TURNS:
-        reply = chat(state.messages, tools=tools, timeout=STATEMENT_TIMEOUT_S)
+        reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
         _note_model(state, reply)
         calls = _tool_calls(reply)
         explore = [call for call in calls if call["name"] != "return_answer"]
         if not explore:
+            if (
+                not getattr(state, "sql_nudge_asked", False)
+                and state.rows is None
+                and not state.stopped_ungranted
+            ):
+                state.sql_nudge_asked = True
+                _nudge_run_sql(state, reply)
+                continue
             break
         state.tool_turns += 1
         state.messages.append(_assistant_message(reply, explore))
@@ -867,6 +908,278 @@ def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
     )
 
 
+def _sql_has_projection_star(sql: str) -> bool:
+    """True when the SELECT list is a star. COUNT(*) is not a projection star."""
+    head = " ".join(str(sql or "").split()).casefold().split(" from ", 1)[0]
+    if "select *" in head or "select distinct *" in head:
+        return True
+    return ".*" in head
+
+
+def _named_output_width(asked: str) -> int | None:
+    """Count a short comma-separated output list. Clause commas are not a count."""
+    parts = [p.strip() for p in str(asked or "").split(",") if p.strip()]
+    if len(parts) < 2:
+        return None
+    if any(len(p.split()) > 4 for p in parts):
+        return None
+    return len(parts)
+
+
+def projection_trim_reason(
+    sql: str, columns: Sequence[str], asked: str
+) -> str | None:
+    """Ask the model once to drop helper columns. Never a row cut."""
+    n_cols = len([str(c) for c in columns])
+    if n_cols == 0:
+        return None
+    named = _named_output_width(asked)
+    star = _sql_has_projection_star(sql)
+    if star and (named is None or n_cols > named):
+        return (
+            f"projection: SELECT * returned {n_cols} columns; "
+            "select only the asked output, no helper columns"
+        )
+    if named is not None and n_cols > named:
+        return (
+            f"projection: question names {named} output items, SQL returned "
+            f"{n_cols} columns; trim helper columns, keep all rows"
+        )
+    from dms_executor.envelope import _requests_single_total
+
+    compact = " ".join(str(sql or "").split()).casefold()
+    if _requests_single_total(asked) and n_cols > 1 and "group by" in compact:
+        return (
+            f"projection: aggregate question returned {n_cols} columns; "
+            "return the aggregate only, no helper columns"
+        )
+    return None
+
+
+def _quote_ident(name: str) -> str:
+    return '"' + str(name).replace('"', '""') + '"'
+
+
+def _quote_table(name: str) -> str:
+    return ".".join(_quote_ident(part) for part in str(name).split(".") if part)
+
+
+def _select_has_aggregate(select: Any) -> bool:
+    from sqlglot import exp
+
+    return select.find(exp.AggFunc) is not None
+
+
+def _join_keys_unique_in_subquery(source: Any, keys: set[str]) -> bool:
+    """True when a subquery/CTE is unique on ``keys`` (GROUP BY or DISTINCT)."""
+    from sqlglot import exp
+
+    from dms_executor.total_guard import one_row_select
+
+    cur = source
+    if isinstance(cur, exp.Alias):
+        cur = cur.this
+    while isinstance(cur, (exp.Paren, exp.Subquery)):
+        cur = cur.this
+    if isinstance(cur, exp.Select):
+        if one_row_select(cur):
+            return True
+        group = cur.args.get("group")
+        if group is not None:
+            grouped = {
+                str(item.name if hasattr(item, "name") else item).lower()
+                for item in group.expressions
+            }
+            # GROUP BY G is unique on K only when K contains G (G is a superkey).
+            return bool(keys) and keys >= {g for g in grouped if g}
+        if cur.args.get("distinct"):
+            distinct_cols = {
+                str(item.alias_or_name or "").lower()
+                for item in cur.expressions
+                if not isinstance(item, exp.Star)
+            }
+            if any(isinstance(item, exp.Star) for item in cur.expressions):
+                return False
+            return bool(keys) and keys >= {c for c in distinct_cols if c}
+    return False
+
+
+def _dim_keys_unique_in_catalog(info: Mapping[str, Any] | None, keys: set[str]) -> bool:
+    if not isinstance(info, Mapping) or not keys:
+        return False
+    pks = {
+        str(col["name"]).lower()
+        for col in (info.get("columns") or [])
+        if isinstance(col, Mapping) and col.get("pk") and col.get("name")
+    }
+    return bool(pks) and keys >= pks
+
+
+def _probe_key_duplicates(
+    warehouse: Path, dialect: str, table: str, keys: Sequence[str]
+) -> bool | None:
+    """True when ``table`` has two rows for one key. None if the probe cannot run."""
+    if not table or not keys:
+        return None
+    cols = ", ".join(_quote_ident(k) for k in keys)
+    probe = (
+        f"SELECT 1 AS n FROM {_quote_table(table)} "
+        f"GROUP BY {cols} HAVING COUNT(*) > 1 LIMIT 1"
+    )
+    try:
+        result, err = _execute(warehouse, dialect, probe)
+    except Exception:  # noqa: BLE001
+        return None
+    if err or result is None:
+        return None
+    return bool(result.get("rows"))
+
+
+def join_fanout_reason(
+    sql: str,
+    warehouse: Path | None,
+    dialect: str,
+    tables: Mapping[str, Any] | None = None,
+) -> str | None:
+    """Why an aggregate over a join can count the same fact row twice, or None.
+
+    The measure table may have many rows per key. Every other joined source
+    must be unique on the join keys (PK, DISTINCT/GROUP BY those keys, or a
+    lake probe). One non-unique dimension is the 2x class: live 2026-12-17
+    pharmacy q03 summed stock after joining a two-row-per-branch map.
+    """
+    from sqlglot import exp, parse_one
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.total_guard import one_row_select
+
+    if warehouse is None or not Path(warehouse).is_file():
+        return None
+    if "join" not in str(sql or "").casefold():
+        return None
+    read_dialect = "sqlite" if str(dialect) == "sqlite" else SERVING_DIALECT
+    try:
+        tree = parse_one(sql, read=read_dialect)
+    except Exception:  # noqa: BLE001
+        return None
+    catalog = tables if isinstance(tables, Mapping) else {}
+
+    def _canon(tbl: exp.Table) -> str:
+        parts = [p for p in (tbl.db, tbl.name) if p]
+        joined = ".".join(parts).lower() if parts else str(tbl.name or "").lower()
+        if joined in catalog:
+            return joined
+        bare = str(tbl.name or "").lower()
+        for key in catalog:
+            if key == bare or _bare(key) == bare:
+                return str(key)
+        return joined or bare
+
+    for sel in tree.find_all(exp.Select):
+        joins = list(sel.args.get("joins") or [])
+        if not joins or not _select_has_aggregate(sel):
+            continue
+        frm = sel.args.get("from") or sel.args.get("from_")
+        sources: list[tuple[str, Any, str | None]] = []
+        if isinstance(frm, exp.From) and frm.this is not None:
+            for item in [frm.this, *frm.expressions]:
+                alias = str(item.alias_or_name or "").lower()
+                base = _canon(item) if isinstance(item, exp.Table) else None
+                if isinstance(item, exp.Alias) and isinstance(item.this, exp.Table):
+                    base = _canon(item.this)
+                sources.append((alias, item, base))
+        for join in joins:
+            if not isinstance(join, exp.Join) or join.this is None:
+                continue
+            item = join.this
+            alias = str(item.alias_or_name or "").lower()
+            base = _canon(item) if isinstance(item, exp.Table) else None
+            if isinstance(item, exp.Alias) and isinstance(item.this, exp.Table):
+                base = _canon(item.this)
+            sources.append((alias, item, base))
+        if len(sources) < 2:
+            continue
+        fact_aliases: set[str] = set()
+        for agg in sel.find_all(exp.AggFunc):
+            if isinstance(agg, exp.Count) and (
+                agg.this is None or isinstance(agg.this, exp.Star)
+            ):
+                if sources:
+                    fact_aliases.add(sources[0][0])
+                continue
+            for col in agg.find_all(exp.Column):
+                qual = str(col.table or "").lower()
+                if qual:
+                    fact_aliases.add(qual)
+        if not fact_aliases and sources:
+            fact_aliases.add(sources[0][0])
+        eq_keys: dict[str, set[str]] = {alias: set() for alias, _item, _base in sources if alias}
+        conds: list[Any] = [
+            join.args["on"]
+            for join in joins
+            if isinstance(join, exp.Join) and isinstance(join.args.get("on"), exp.Expression)
+        ]
+        for join in joins:
+            if not isinstance(join, exp.Join):
+                continue
+            for uexpr in join.args.get("using") or []:
+                uname = str(getattr(uexpr, "name", uexpr) or "").strip('"').lower()
+                if uname:
+                    for alias in eq_keys:
+                        eq_keys[alias].add(uname)
+        for cond in conds:
+            for eq in cond.find_all(exp.EQ):
+                lhs, rhs = eq.this, eq.expression
+                if not isinstance(lhs, exp.Column) or not isinstance(rhs, exp.Column):
+                    continue
+                lq, rq = str(lhs.table or "").lower(), str(rhs.table or "").lower()
+                ln, rn = str(lhs.name or "").lower(), str(rhs.name or "").lower()
+                if lq in eq_keys and ln:
+                    eq_keys[lq].add(ln)
+                if rq in eq_keys and rn:
+                    eq_keys[rq].add(rn)
+        for alias, item, base in sources:
+            if not alias or alias in fact_aliases:
+                continue
+            keys = eq_keys.get(alias) or set()
+            if not keys:
+                continue
+            if _join_keys_unique_in_subquery(item, keys):
+                continue
+            if isinstance(item, exp.Alias) and _join_keys_unique_in_subquery(item.this, keys):
+                continue
+            info = catalog.get(base or "") if base else None
+            if info is None and base:
+                info = next(
+                    (
+                        catalog[k]
+                        for k in catalog
+                        if k == base or _bare(k) == _bare(base)
+                    ),
+                    None,
+                )
+            if _dim_keys_unique_in_catalog(info, keys):
+                continue
+            label = base or alias
+            key_list = ", ".join(sorted(keys))
+            refuse = (
+                f"fanout_refused: {label}.{key_list} is not unique, so an "
+                "aggregate after this join counts fact rows more than once. "
+                "Pre-aggregate the measure by the join key, or DISTINCT/"
+                "GROUP the dimension to one row per key, then join."
+            )
+            if base:
+                dup = _probe_key_duplicates(Path(warehouse), dialect, base, sorted(keys))
+                if dup is True:
+                    return refuse
+                if dup is False:
+                    continue
+            if one_row_select(item if isinstance(item, exp.Select) else sel) is True:
+                continue
+            return refuse
+    return None
+
+
 def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, bool]:
     statement = sql.strip()
     key = " ".join(statement.split()).casefold()
@@ -892,6 +1205,20 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             if key not in active_members
         ) or sorted(info["name"] for info in state.mapped["tables"].values())
         why = f"table_not_found: {table}; granted tables: {', '.join(visible)}"
+    if not why:
+        fanout = join_fanout_reason(
+            statement,
+            state.mapped.get("path"),
+            str(state.mapped.get("dialect") or ""),
+            tables=state.mapped.get("tables"),
+        )
+        if fanout:
+            if not getattr(state, "fanout_asked", False):
+                state.fanout_asked = True
+                state.failed = fanout
+                return json.dumps({"error": fanout}), True, False
+            state.failed = fanout
+            return json.dumps({"error": fanout}), True, True
     if why:
         if state._pending_choices:
             state.join_choices = list(state._pending_choices)
@@ -939,6 +1266,13 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         state.failed = "empty_result"
         empty = {"columns": result["columns"], "rows": [], "row_count": 0}
         return json.dumps(empty), True, True
+    columns = list(result.get("columns") or ())
+    if not peek and not state.projection_trim_asked:
+        trim = projection_trim_reason(statement, columns, state.question)
+        if trim:
+            state.projection_trim_asked = True
+            state.failed = trim
+            return json.dumps({"error": trim, "columns": columns}), True, False
     masked = [_mask_row(state.mapped["masker"], row) for row in rows]
     if not rows:
         state.sql_failures += 1
@@ -1117,7 +1451,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
             ),
         }
     )
-    reply = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
+    reply = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
     _note_model(state, reply)
     ok, spent = settle(state, reply, chat)
     if ok or state.failed == CHECK_UNAVAILABLE:
@@ -1140,7 +1474,7 @@ def _compose(state: _Loop, chat: Chat) -> float:
         }
     )
     try:
-        repair = chat(state.messages, tools=_answer_tool(), timeout=STATEMENT_TIMEOUT_S)
+        repair = chat(state.messages, tools=_answer_tool(), timeout=model_call_s())
     except Exception:  # noqa: BLE001 - keep first_fail so recover sees what failed
         state.failed = first_fail
         return _cost(reply) + spent
@@ -1821,7 +2155,8 @@ def _evaluate_join_and_union(
         if ct:
             phys_tables.add(ct)
 
-    if len(phys_tables) < 2:
+    has_join = any(isinstance(j, exp.Join) for j in tree.find_all(exp.Join))
+    if len(phys_tables) < 2 and not has_join:
         return None, bases, []
 
     # Build lookup index of plausible links
@@ -2710,11 +3045,13 @@ def _tool_defs() -> list[dict[str, Any]]:
             "run_sql",
             (
                 "Run one read-only SELECT on granted tables. "
-                "Select only the columns the question asks for. "
+                "Return exactly the columns the question asks for, in that "
+                "order. Do not add a helper column, an extra id, or a name "
+                "unless the question asks for it. An aggregate question "
+                "returns the aggregate only. "
                 "Let the database do every count, sum, average and grouping. "
-                "When grouping by an id, join the lookup table that holds that "
-                "id's name (locations.name for location_id) so the answer can "
-                "name the rows. "
+                "When the question asks for a name and you group by an id, "
+                "join the lookup table that holds that id's name. "
                 "The harness stores every row and returns the exact row_count, "
                 "the schema and the rows (a preview of the first 400 and last "
                 "100 when there are more than 500), or the database error. "
@@ -2924,6 +3261,61 @@ def _user_block(question: str, examples: str) -> str:
 
 
 # ---------------------------------------------------------------- answer
+_E4_HARD = ("unverified_join", "ungranted", "ONTOLOGY-AUDIT", "invented", "grant")
+
+
+def _retry_e4_from_rows(
+    state: _Loop,
+    env: dict[str, Any],
+    *,
+    space_id: str | None,
+    session_id: str | None,
+    lead: str,
+    chart: Any,
+    trace_assumptions: list[str],
+) -> dict[str, Any]:
+    """One recover-from-rows hop when E4 withheld a prose figure. WRONG gates stay."""
+    from dms_core.ids import mint_id
+
+    from dms_executor.envelope import build_answer_envelope
+    from dms_executor.plain_figures import recover
+
+    notes = " ".join(str(a) for a in (env.get("assumptions") or []))
+    if "prose figure" not in notes:
+        return env
+    if any(tag in notes for tag in _E4_HARD):
+        return env
+    if not recover(state):
+        return env
+    text = f"{lead}\n{_served_text(state).strip()}".strip()
+    rows = _served_rows(state)
+    rebuilt = build_answer_envelope(
+        answer_id=mint_id("ans"),
+        text=text,
+        badge=PLAIN_BADGE,
+        abstained=False,
+        sql_used=state.sql,
+        rows=rows,
+        chart=chart,
+        assumptions=trace_assumptions,
+        space_id=space_id,
+        session_id=session_id,
+        question=state.question,
+        ask_mode="live",
+        route="sql",
+    )
+    return _stamp(
+        _restore(
+            rebuilt,
+            text=text,
+            rows=rows,
+            served=True,
+            sql_used=state.sql if UNMASK_ALL in state.unmask_columns else None,
+        ),
+        state,
+    )
+
+
 def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
@@ -2963,11 +3355,14 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     if thin:
         from dms_executor.plain_reasons import plain_text
 
-        text = plain_text(
-            state.failed or "no_sql",
-            "I do not have enough to answer this yet. "
-            "Name the tables, filters or grain you mean.",
+        # The schema is already in the prompt. Do not ask the person to name
+        # tables (live 2026-12-17: Straits Farah reconcile over-abstained).
+        fallback = (
+            "The query ran, but no records matched what you asked for."
+            if state.failed in {"empty_result", "identical_sql"}
+            else "I could not complete a query for this question."
         )
+        text = plain_text(state.failed or "no_sql", fallback)
         env = build_abstain(
             reason=state.failed or "no_sql",
             question=state.question,
@@ -2981,13 +3376,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             space_id=space_id,
             session_id=session_id,
             ask_mode="live",
-            route="needs_clarification",
-        )
-        attach_clarify_block(
-            env,
-            question=state.question,
-            readings=[{"id": "r1", "text": text, "sql_preview": ""}],
-            clarify_id=mint_id("clr"),
+            route="abstain",
         )
         return _stamp(env, state)
     if (not state.rows) and state.join_choices:
@@ -3037,10 +3426,11 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
 
         checked = _joined_answer(state).strip()
         figure_fail = (
-            state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, PLACEHOLDER_ANSWER}
+            state.failed
+            in {NOT_IN_ROWS, CHECK_UNAVAILABLE, PLACEHOLDER_ANSWER, "mask_token_leak"}
             or not checked
         )
-        if figure_fail and state.failed != "mask_token_leak" and recover(state):
+        if figure_fail and recover(state):
             checked = _joined_answer(state).strip()
         if not checked or state.failed in {NOT_IN_ROWS, CHECK_UNAVAILABLE, "mask_token_leak"}:
             reason = state.failed or NOT_IN_ROWS
@@ -3101,10 +3491,20 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             state,
         )
         if env.get("abstained") is True:
-            env.pop("chart_hint", None)
-            env.pop("chart_spec", None)
-            env.pop("join_basis", None)
-            return env
+            env = _retry_e4_from_rows(
+                state,
+                env,
+                space_id=space_id,
+                session_id=session_id,
+                lead=lead,
+                chart=chart,
+                trace_assumptions=trace_assumptions,
+            )
+            if env.get("abstained") is True:
+                env.pop("chart_hint", None)
+                env.pop("chart_spec", None)
+                env.pop("join_basis", None)
+                return env
         if state.join_basis:
             env["join_basis"] = list(state.join_basis)
         if hint and hint.casefold() != "none":
@@ -3158,6 +3558,8 @@ def _abstain_env(
     text = "I could not complete a query for this question."
     if reason.startswith("ungranted") or reason == "no_database":
         text = "I could not read a granted table for this question."
+    elif str(reason).startswith("fanout_refused"):
+        text = "That join would count the same records more than once."
     return build_abstain(
         reason=reason,
         question=question,
@@ -3442,7 +3844,14 @@ def _served_rows(state: _Loop) -> list[dict[str, Any]]:
 
 
 def _mask_row(masker: Any, row: Mapping[str, Any]) -> dict[str, Any]:
-    return {str(key): _mask_cell(masker, "", str(key), value) for key, value in row.items()}
+    out: dict[str, Any] = {}
+    for key, value in row.items():
+        raw = str(key)
+        table, col = "", raw
+        if "." in raw:
+            table, col = raw.rsplit(".", 1)
+        out[raw] = _mask_cell(masker, table, col, value)
+    return out
 
 
 def _cell(value: Any) -> str:

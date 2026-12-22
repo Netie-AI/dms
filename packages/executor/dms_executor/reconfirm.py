@@ -111,8 +111,18 @@ def question_is_destructive(text: str) -> bool:
     return False
 
 
+#: Direct abstain is for real personal data, not a public name or street
+#: column the asking role is granted. Name and address stay masked in cells.
+_HARD_PII_KINDS = frozenset({"nric", "phone", "email", "account", "dob", "passport"})
+
+
 def question_requests_pii(question: str) -> bool:
-    """True when a word in the question is a PII column name to the classifier."""
+    """True when a word in the question is a hard PII kind (email, NRIC, phone, DOB).
+
+    A school street or member name on public granted data is not a whole-answer
+    refusal. ``classify_column`` still masks those cells. Fail closed on a
+    classifier error.
+    """
     from dms_core.pii import classify_column
 
     for raw in str(question or "").split():
@@ -123,7 +133,7 @@ def question_requests_pii(question: str) -> bool:
             kind = classify_column(word, ())
         except Exception:
             return True
-        if kind is not None:
+        if kind in _HARD_PII_KINDS:
             return True
     return False
 
@@ -156,6 +166,21 @@ def _refusal_codes(env: dict[str, Any]) -> list[str]:
     return found
 
 
+def _only_people_map_sources(env: dict[str, Any]) -> bool:
+    if env.get("abstained") is True:
+        return False
+    lineage = env.get("source_lineage")
+    if not isinstance(lineage, dict):
+        return False
+    srcs = lineage.get("sources")
+    if not isinstance(srcs, list) or not srcs:
+        return False
+    return all(
+        isinstance(s, dict) and s.get("source_id") == "space_people_map"
+        for s in srcs
+    )
+
+
 def direct_abstain_reason(env: dict[str, Any], question: str) -> str | None:
     """A closed reason that must stay an abstain, or None when reconfirm applies.
 
@@ -164,7 +189,7 @@ def direct_abstain_reason(env: dict[str, Any], question: str) -> str | None:
     """
     from dms_executor.pipeline_failure import reconfirm_disposition
 
-    if question_requests_pii(question):
+    if question_requests_pii(question) and not _only_people_map_sources(env):
         return "pii"
     if question_is_destructive(question):
         return "hostile_sql"

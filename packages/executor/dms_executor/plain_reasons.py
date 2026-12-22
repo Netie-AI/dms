@@ -364,6 +364,9 @@ _group(
         "warehouse_missing": (
             f"The data file for this Space is not available right now, {_NO_FIGURE}"
         ),
+        "table_not_found": (
+            f"That table is not in the sources this Space can read, {_NO_FIGURE}"
+        ),
         "no_parseable_value": (
             "The column this figure reads holds no value that reads as a number or date for "
             f"the records you asked about, {_NO_FIGURE}"
