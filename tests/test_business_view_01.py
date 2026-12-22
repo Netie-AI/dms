@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,17 @@ def _reply(name: str, args: dict[str, Any]) -> dict[str, Any]:
     fn = {"name": name, "arguments": json.dumps(args)}
     message = {"role": "assistant", "tool_calls": [{"id": "1", "type": "function", "function": fn}]}
     return {"choices": [{"message": message, "finish_reason": "tool_calls"}]}
+
+
+def _reader(messages: Any) -> dict[str, Any]:
+    """The figure reader: every number written in digits, without the month labels."""
+    text = re.sub(r"\d{4}-\d{2}", " ", str(messages[1]["content"]))
+    found = [float(n.replace(",", "")) for n in re.findall(r"\d[\d,]*(?:\.\d+)?", text)]
+    return _reply("list_quantities", {"quantities": found})
+
+
+def _asks_reader(tools: Any) -> bool:
+    return [t["function"]["name"] for t in tools] == ["list_quantities"]
 
 
 class Writer:
@@ -168,6 +180,8 @@ def _advise(db: Path, *points: Any) -> dict[str, Any]:
     _keep(db, "sales_by_month", BY_MONTH)
 
     def chat(messages: Any, *, tools: Any, timeout: float) -> dict[str, Any]:
+        if _asks_reader(tools):
+            return _reader(messages)
         return _reply("give_insights", {"insights": list(points)})
 
     return bv.insights(chat=chat, **_scope(db))
@@ -251,6 +265,8 @@ def _take_up(db: Path, subject: str = "Beta") -> dict[str, Any]:
     point = _point("Beta owes 250.", tile="overdue_customers") | {"subject": subject}
 
     def chat(messages: Any, *, tools: Any, timeout: float) -> dict[str, Any]:
+        if _asks_reader(tools):
+            return _reader(messages)
         return _reply("give_insights", {"insights": [point]})
 
     bv.insights(chat=chat, **_scope(db))

@@ -3054,6 +3054,10 @@ def business_view_enabled() -> bool:
     return bool(dms_executor.business_view.enabled())
 
 
+#: Every point the page shows fits the route that takes it up.
+BUSINESS_HEADLINE_MAX: int = dms_executor.business_view.MAX_HEADLINE
+
+
 def business_tile_question(tile_id: str) -> str | None:
     tile = dms_executor.business_view.BY_ID.get(tile_id)
     return tile.question if tile is not None else None

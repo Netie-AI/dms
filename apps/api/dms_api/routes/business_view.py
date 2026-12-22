@@ -12,6 +12,7 @@ from dms_api.deps import AskServiceDep, CortexDep, SettingsDep, SpaceStoreDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature
 from dms_api.wiring import (
+    BUSINESS_HEADLINE_MAX,
     business_fit,
     business_follow,
     business_insights,
@@ -25,7 +26,7 @@ router = APIRouter(prefix="/v1/business", tags=["business"])
 
 class FollowBody(BaseModel):
     #: Only names a point the server already holds. The text kept is the server's own.
-    headline: str = Field(min_length=1, max_length=400)
+    headline: str = Field(min_length=1, max_length=BUSINESS_HEADLINE_MAX)
 
 
 def _space(store: Any, space_id: str) -> None:

@@ -231,7 +231,9 @@ def bare_ask(
             why = check_sql(statement, mapped["dialect"], grants) if statement else "empty_sql"
             result, err = (None, why)
             if not why:
-                result, err = pp._execute(mapped["path"], mapped["dialect"], statement)
+                result, err = pp._execute(
+                    mapped["path"], mapped["dialect"], statement, store=False
+                )
             queries += 1
             if err or result is None:
                 payload: dict[str, Any] = {"error": err or "failed"}

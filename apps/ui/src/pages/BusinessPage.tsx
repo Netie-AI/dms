@@ -55,7 +55,7 @@ export function BusinessPage() {
     setBusy("insights");
     try {
       const got = await makeInsights(id);
-      if (got.failed && space.current === id) setError("The AI did not answer, so there is no advice yet. Your figures are not affected.");
+      if (got.failed && space.current === id) setError(got.failed === "figure_check_unavailable" ? "The figures in the advice could not be checked, so it is not shown. Your own figures are not affected." : "The AI did not answer, so there is no advice yet. Your figures are not affected.");
     } catch (e) {
       if (space.current === id) setError(e instanceof Error ? e.message : String(e));
     }
@@ -122,8 +122,7 @@ export function BusinessPage() {
   const missing = view.tiles.filter((t) => t.status === "missing");
   const unwritten = view.tiles.filter((t) => t.status === "misfit" || needsFit(t));
   const actions = view.actions ?? [];
-  const taken = new Set(actions.map((a) => a.headline));
-  const take = (headline: string, className: string) => taken.has(headline)
+  const take = ({ headline, taken }: Point, className: string) => taken
     ? <span className="font-semibold">You are on this</span>
     : <button className={className} onClick={() => void change((id) => followPoint(id, headline))}>I'm doing this</button>;
   const cur = currencyOf(view.tiles);
@@ -157,7 +156,8 @@ export function BusinessPage() {
 
   const shown = view.tiles.filter(
     (t) => (group === "all" || t.group === group) && (t.status === "ok" || t.status === "empty")
-      && !["sales_by_month", "profit_by_month", "owed"].includes(t.id),
+      // These three have their own place above, but only when they have figures to show.
+      && (t.status === "empty" || !["sales_by_month", "profit_by_month", "owed"].includes(t.id)),
   );
   const sales = by.get("sales_by_month");
   const profit = by.get("profit_by_month");
@@ -173,7 +173,7 @@ export function BusinessPage() {
               <p className="mt-4 max-w-prose text-[17px] leading-relaxed">{lead.because}</p>
               <p className="mt-3 max-w-prose text-[17px] leading-relaxed"><span className="font-semibold">Do this week: </span>{lead.do_next}</p>
               <p className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-                {take(lead.headline, "biz-main")}
+                {take(lead, "biz-main")}
                 <button className="biz-link" onClick={() => go(lead.tile)}>See the figures</button>
                 <button className="biz-link" disabled={!!busy} onClick={() => void advise(activeSpaceId)}>{busy === "insights" ? "Reading your figures" : "Look again"}</button>
               </p>
@@ -184,7 +184,7 @@ export function BusinessPage() {
                   <p className="font-semibold">{p.headline}</p>
                   <p className="mt-1 text-[15px] leading-snug">{p.do_next}</p>
                   <p className="mt-1 flex flex-wrap items-center gap-x-5 text-sm">
-                    {take(p.headline, "biz-link")}
+                    {take(p, "biz-link")}
                     <button className="biz-link" onClick={() => go(p.tile)}>See the figures</button>
                   </p>
                 </li>

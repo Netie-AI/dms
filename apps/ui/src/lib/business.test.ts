@@ -60,6 +60,10 @@ describe("outcome", () => {
     expect(outcome(base, undefined, "RM ")).toBe("RM 250 when you started. No change yet.");
     expect(outcome({ ...base, now: 90 }, undefined, "RM ")).toBe("RM 250 when you started, RM 90 now.");
     expect(outcome({ ...base, now: null, gone: true }, undefined, "RM ")).toBe('Was RM 250. Beta is no longer in "the list".');
+    // A renamed customer: the figure is unknown, so it is neither gone nor unchanged.
+    const lost = outcome({ ...base, now: null, lost: true }, undefined, "RM ");
+    expect(lost).toContain("cannot be found in your data now");
+    expect(lost).not.toMatch(/no longer in|No change/);
     expect(outcome({ ...base, before: null, now: null }, undefined, "RM ")).toMatch(/^No single figure/);
   });
 });

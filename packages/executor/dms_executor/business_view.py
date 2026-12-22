@@ -4,11 +4,13 @@ The template is a fixed list of tiles a trading company looks at (sales, money o
 customers, pipeline, stock, suppliers). Nothing here knows a customer's tables. **Fit**
 asks each tile's question through the plain path, the same checked route an ask takes,
 and keeps the SQL that answered it. **View** re-runs the kept SQL, so opening the page
-costs no model call and always shows today's rows. A tile whose question the data cannot
-answer says what to connect; it never shows a sample figure.
+costs no model call and always shows today's rows. Kept SQL passes every check a new
+statement passes, on every read (``plain_path.clear_kept_sql``). A tile whose question the
+data cannot answer says what to connect; it never shows a sample figure.
 
-**Insights** is one model call over the tiles' own rows. A sentence with a number that is
-not in its tile's rows is dropped and counted, never shown.
+**Insights** is one model call over the tiles' own rows, then one ``list_quantities`` call
+for each point, the reader an answer passes, so a figure in words is checked too. A sentence
+with a number that is not in its tile's rows is dropped and counted, never shown.
 
 **Actions** close the loop. When the owner takes up a point, the figure it rests on is kept
 as it stands that day. Later views read the same figure again and show both. The next
@@ -21,10 +23,12 @@ from __future__ import annotations
 import json
 import os
 import re
+import sys
 import threading
 import time
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
@@ -37,6 +41,9 @@ TILE_ROWS = 60
 INSIGHT_ROWS = 12
 MAX_INSIGHTS = 5
 MAX_ACTIONS = 20
+#: The longest headline a point keeps. The route takes the same length, so every point
+#: on the page can be taken up.
+MAX_HEADLINE = 400
 #: Refusals that say something about the data. Any other refusal is the writer's.
 _NO_DATA = ("no_sql", "model_cannot", "model_asks", "not_in_data", "no_database", "ungranted")
 _LOCK = threading.Lock()
@@ -188,18 +195,52 @@ def _load(path: Path) -> dict[str, Any]:
     return body if isinstance(body, dict) else {}
 
 
-def _save(path: Path, change: Mapping[str, Any]) -> None:
-    with _LOCK:
+def _lock_file(handle: Any) -> None:
+    """Hold ``handle`` against other processes until it is closed."""
+    if sys.platform == "win32":
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX)
+
+
+@contextmanager
+def _held(path: Path) -> Iterator[None]:
+    """One writer of ``path`` at a time, over threads and over processes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _LOCK, path.with_suffix(".lock").open("a+b") as handle:
+        _lock_file(handle)
+        yield
+
+
+def _edit(path: Path, change: Callable[[dict[str, Any]], Any]) -> Any:
+    """Read, ``change`` and write the kept file as one step. Returns what ``change`` does.
+
+    Anything decided from the file (is it already there, is it full) is decided inside
+    ``change``: a decision made on an earlier read is about a file that may have moved.
+    """
+    with _held(path):
         body = _load(path)
+        out = change(body)
+        part = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
+        part.write_text(json.dumps(body, ensure_ascii=False, default=str), encoding="utf-8")
+        part.replace(path)
+        return out
+
+
+def _save(path: Path, change: Mapping[str, Any]) -> None:
+    def merge(body: dict[str, Any]) -> None:
         for key, value in change.items():
             if isinstance(value, dict) and isinstance(body.get(key), dict):
                 body[key] = {**body[key], **value}
             else:
                 body[key] = value
-        path.parent.mkdir(parents=True, exist_ok=True)
-        part = path.with_suffix(f".{os.getpid()}.{threading.get_ident()}.part")
-        part.write_text(json.dumps(body, ensure_ascii=False, default=str), encoding="utf-8")
-        part.replace(path)
+
+    _edit(path, merge)
 
 
 # ---------------------------------------------------------------- shape
@@ -236,6 +277,7 @@ def fit_tile(
     tile = BY_ID[tile_id]
     if warehouse is None or not Path(warehouse).exists():
         return {"id": tile_id, "status": "missing", "needs": tile.needs}
+    scope = _Scope.of(space_id, Path(warehouse), grantable, dialect)
     model = chat if chat is not None else pp._guarded_ov()
     broke: list[str] = []
     wrote: list[str] = []
@@ -268,11 +310,11 @@ def fit_tile(
     envelope = out.get("envelope")
     said: Mapping[str, Any] = envelope if isinstance(envelope, Mapping) else {}
     reason = str(next(iter(said.get("assumptions") or []), ""))
-    if out.get("abstained") and reason == "empty_result" and tile.kind == "table" and wrote:
-        # The query passed every check and matched nothing, for example nobody is overdue.
-        # A list may be empty. The refusal's own SQL has its table names taken out, so the
-        # writer's last statement is kept, and view checks it again on every read.
-        kept.update(status="ok", sql=wrote[-1].strip(), why="")
+    last = wrote[-1].strip() if wrote else ""
+    if out.get("abstained") and last and _nothing_to_show(tile, last, reason, scope):
+        # The refusal's own SQL has its table names taken out, so the writer's last
+        # statement is kept, and view checks it again on every read.
+        kept.update(status="ok", sql=last, why="")
     elif out.get("abstained") or not sql:
         absent = not out.get("abstained") or reason.startswith(_NO_DATA)
         kept.update(status="missing" if absent else "misfit", sql="", why=reason[:300])
@@ -284,11 +326,86 @@ def fit_tile(
 
 
 # ---------------------------------------------------------------- view
-def _tile_body(
-    tile: Tile, kept: Mapping[str, Any] | None, warehouse: Path, grants: set[str], dialect: str
-) -> dict[str, Any]:
-    from dms_executor.ai_floor_direct import check_sql
+@dataclass(frozen=True)
+class _Scope:
+    """The file and grants a statement is checked and run on."""
 
+    space_id: str
+    warehouse: Path
+    grants: frozenset[str]
+    dialect: str
+
+    @classmethod
+    def of(
+        cls, space_id: str, warehouse: Path, grantable: set[str], dialect: str | None
+    ) -> _Scope:
+        from dms_executor.demo_warehouse import SERVING_DIALECT
+
+        grants = frozenset(str(g).lower() for g in grantable if str(g).strip())
+        return cls(space_id, warehouse, grants, dialect or SERVING_DIALECT)
+
+
+def _read(sql: str, scope: _Scope) -> tuple[str, dict[str, Any] | None]:
+    """(statement that ran, its result), or None for a statement that may not be shown."""
+    statement, why = pp.clear_kept_sql(
+        sql,
+        warehouse=scope.warehouse,
+        grantable=set(scope.grants),
+        dialect=scope.dialect,
+        space_id=scope.space_id,
+    )
+    # A filter value the data does not hold (now) is the last check. No rows is then the
+    # true reading, and any row that still comes back rests on a filter that missed.
+    absent = bool(why) and str(why).startswith("value_not_found")
+    if why and not absent:
+        return sql, None
+    result, err = pp._execute(scope.warehouse, scope.dialect, statement, store=False)
+    if err or result is None:
+        return sql, None
+    if pp._no_data_total(statement, scope.dialect, result["rows"]):
+        result = {**result, "rows": []}
+    return statement, None if absent and result["rows"] else result
+
+
+def _tables_read(sql: str, scope: _Scope) -> list[str]:
+    """The stored tables ``sql`` reads, quoted."""
+    import sqlglot
+    from sqlglot import exp
+
+    from dms_executor.ai_floor_direct import _reads_cte
+
+    try:
+        tree = sqlglot.parse_one(sql, read=scope.dialect)
+    except Exception:  # noqa: BLE001 - a statement we cannot read names no table
+        return []
+    names = {
+        ".".join('"' + part.replace('"', '""') + '"' for part in (t.db, t.name) if part)
+        for t in tree.find_all(exp.Table)
+        if isinstance(t.this, exp.Identifier) and not _reads_cte(t, scope.dialect)
+    }
+    return sorted(names)
+
+
+def _nothing_to_show(tile: Tile, sql: str, reason: str, scope: _Scope) -> bool:
+    """True when ``sql`` is sound and the refusal is only that the data has no rows for it.
+
+    A list may be empty: nobody is overdue. A figure or a chart that comes back empty is
+    the writer's miss, unless a table it reads holds no rows at all.
+    """
+    if not reason.startswith(("empty_result", "value_not_found")):
+        return False
+    if tile.kind != "table" or reason != "empty_result":
+        some = [
+            pp._execute(scope.warehouse, scope.dialect, f"SELECT 1 FROM {t} LIMIT 1", store=False)
+            for t in _tables_read(sql, scope)
+        ]
+        if not any(got is not None and not got["rows"] for got, _err in some):
+            return False
+    _statement, result = _read(sql, scope)
+    return result is not None and not result["rows"]
+
+
+def _tile_body(tile: Tile, kept: Mapping[str, Any] | None, scope: _Scope) -> dict[str, Any]:
     body: dict[str, Any] = {
         "id": tile.id,
         "group": tile.group,
@@ -303,11 +420,8 @@ def _tile_body(
     }
     if kept is None or body["status"] != "ok":
         return body
-    sql = str(kept.get("sql") or "")
-    # The kept SQL is checked against the grants of now, on every read.
-    why = check_sql(sql, dialect, grants)
-    result, err = (None, why) if why else pp._execute(warehouse, dialect, sql)
-    if err or result is None:
+    sql, result = _read(str(kept.get("sql") or ""), scope)
+    if result is None:
         body["status"] = "refit"
         return body
     rows = result["rows"]
@@ -328,34 +442,26 @@ def _tile_body(
 def view(
     *, space_id: str, warehouse: Path | None, grantable: set[str], dialect: str | None
 ) -> dict[str, Any]:
-    from dms_executor.demo_warehouse import SERVING_DIALECT
-
-    grants = {str(g).lower() for g in grantable if str(g).strip()}
     if warehouse is None or not Path(warehouse).exists():
         return {"space_id": space_id, "tiles": [], "insights": None, "tables": 0}
+    scope = _Scope.of(space_id, Path(warehouse), grantable, dialect)
     kept = _load(_store(Path(warehouse), space_id))
     held = kept.get("tiles")
     fits: dict[str, Any] = held if isinstance(held, dict) else {}
-    tiles = [
-        _tile_body(t, fits.get(t.id), Path(warehouse), grants, dialect or SERVING_DIALECT)
-        for t in TEMPLATE
-    ]
+    tiles = [_tile_body(t, fits.get(t.id), scope) for t in TEMPLATE]
     # Advice and actions name what a tile showed: they go when the caller loses the tile.
     readable = {t["id"]: t for t in tiles if t["status"] in {"ok", "empty"}}
+    actions = [a for a in _actions(kept) if a["tile"] in readable]
     advice = kept.get("insights")
     if isinstance(advice, dict):
         points = [p for p in advice.get("points") or [] if p.get("tile") in readable]
-        advice = {**advice, "points": points}
+        advice = {**advice, "points": _marked(points, actions)}
     return {
         "space_id": space_id,
         "tiles": tiles,
         "insights": advice,
-        "actions": [
-            {**a, **_figure_now(readable[a["tile"]], a)}
-            for a in _actions(kept)
-            if a["tile"] in readable
-        ],
-        "tables": len(grants),
+        "actions": [{**a, **_figure_now(readable[a["tile"]], a, scope)} for a in actions],
+        "tables": len(scope.grants),
     }
 
 
@@ -365,6 +471,51 @@ def _actions(kept: Mapping[str, Any]) -> list[dict[str, Any]]:
     held = kept.get("actions")
     found = [a for a in held.values() if a] if isinstance(held, dict) else []
     return sorted(found, key=lambda a: int(a.get("started_at") or 0), reverse=True)
+
+
+def _is_for(action: Mapping[str, Any], point: Mapping[str, Any]) -> bool:
+    """An action is for a point when both say the same thing about the same subject."""
+    return all(str(action.get(k) or "") == str(point.get(k) or "") for k in _POINT_KEY)
+
+
+#: What makes two points one. The headline alone is wording: "Chase them" fits anyone.
+_POINT_KEY = ("headline", "tile", "subject")
+
+
+def _marked(
+    points: Sequence[Mapping[str, Any]], actions: Sequence[Mapping[str, Any]]
+) -> list[dict[str, Any]]:
+    """The points, each saying whether the owner is already on it."""
+    return [{**p, "taken": any(_is_for(a, p) for a in actions)} for p in points]
+
+
+def _name_held(tile: Mapping[str, Any], subject: str, scope: _Scope) -> bool:
+    """True when a table this tile reads still holds ``subject`` as a text value.
+
+    A tile shows a customer by name and nothing else, so a name that is not on the list
+    reads the same whether the customer paid or was renamed. The stored tables tell them
+    apart: a customer who paid is still in them.
+    """
+    from dms_executor.ai_floor_direct import Db
+
+    if not subject or tile["kind"] == "totals":
+        return False
+    db = Db(scope.warehouse, scope.dialect)
+    try:
+        for table in _tables_read(tile["sql"], scope):
+            cur = db.con.execute(f"SELECT * FROM {table} LIMIT 0")
+            names = [str(c[0]).replace('"', '""') for c in cur.description or []]
+            match = " OR ".join(f'CAST("{n}" AS VARCHAR) = ?' for n in names)
+            found = db.con.execute(
+                f"SELECT 1 FROM {table} WHERE {match} LIMIT 1", [subject] * len(names)
+            )
+            if found.fetchone():
+                return True
+    except Exception:  # noqa: BLE001 - not shown to be there, so nothing is claimed
+        return False
+    finally:
+        db.close()
+    return False
 
 
 def _followed(tile: Mapping[str, Any], subject: str) -> tuple[str, Any] | None:
@@ -381,11 +532,20 @@ def _followed(tile: Mapping[str, Any], subject: str) -> tuple[str, Any] | None:
     return column, _plain(rows[0].get(column))
 
 
-def _figure_now(tile: Mapping[str, Any], action: Mapping[str, Any]) -> dict[str, Any]:
+def _figure_now(
+    tile: Mapping[str, Any], action: Mapping[str, Any], scope: _Scope
+) -> dict[str, Any]:
+    """The action's figure now. ``gone``: the subject left the list and is still a name in
+    the data. ``lost``: the figure cannot be read, for example after a rename, so nothing
+    is known about it."""
     if action.get("before") is None:
-        return {"now": None, "gone": False}
-    got = _followed(tile, str(action.get("subject") or ""))
-    return {"now": got[1] if got else None, "gone": got is None}
+        return {"now": None, "gone": False, "lost": False}
+    subject = str(action.get("subject") or "")
+    got = _followed(tile, subject)
+    if got:
+        return {"now": got[1], "gone": False, "lost": False}
+    gone = _name_held(tile, subject, scope)
+    return {"now": None, "gone": gone, "lost": not gone}
 
 
 def follow(
@@ -402,12 +562,8 @@ def follow(
     point = next((p for p in points if p["headline"] == headline), None)
     if point is None or warehouse is None:
         return None
-    held = next((a for a in seen["actions"] if a["headline"] == headline), None)
-    if held is not None:
-        return dict(held)
-    if len(seen["actions"]) >= MAX_ACTIONS:
-        raise ValueError("too_many_actions")
     tile = next(t for t in seen["tiles"] if t["id"] == point["tile"])
+    readable = {t["id"] for t in seen["tiles"] if t["status"] in {"ok", "empty"}}
     got = _followed(tile, str(point.get("subject") or ""))
     action = {
         "id": uuid.uuid4().hex,
@@ -419,18 +575,29 @@ def follow(
         "before": got[1] if got else None,
         "started_at": int(time.time()),
     }
-    _save(_store(Path(warehouse), space_id), {"actions": {action["id"]: action}})
-    return {**action, "now": action["before"], "gone": False}
+
+    def take(body: dict[str, Any]) -> dict[str, Any]:
+        now = [a for a in _actions(body) if a["tile"] in readable]
+        held = next((a for a in now if _is_for(a, action)), None)
+        if held is not None:
+            return held
+        if len(now) >= MAX_ACTIONS:
+            raise ValueError("too_many_actions")
+        body["actions"] = {**(body.get("actions") or {}), str(action["id"]): action}
+        return action
+
+    kept = _edit(_store(Path(warehouse), space_id), take)
+    scope = _Scope.of(space_id, Path(warehouse), grantable, dialect)
+    return {**kept, **_figure_now(tile, kept, scope)}
 
 
 def unfollow(action_id: str, *, space_id: str, warehouse: Path | None) -> bool:
     if warehouse is None:
         return False
     store = _store(Path(warehouse), space_id)
-    if action_id not in {a["id"] for a in _actions(_load(store))}:
+    if not store.exists():
         return False
-    _save(store, {"actions": {action_id: None}})
-    return True
+    return bool(_edit(store, lambda body: (body.get("actions") or {}).pop(action_id, None)))
 
 
 # ---------------------------------------------------------------- insights
@@ -441,7 +608,9 @@ _INSIGHT_PROMPT = (
     "sentence with the figures that show it), do_next (one concrete action for this week), "
     "tile (the id of the tile the figures come from), tone (risk, chance or steady). Use only "
     "figures that appear in that tile's rows, written with the digits as they are in the rows "
-    "or rounded to whole numbers. Do not add, subtract or work out a percentage. A month that "
+    "or rounded to whole numbers. Write every number in digits with nothing joined to it: no "
+    "number words, no k or m, no x for times, no 1st. Do not add, subtract or work out a "
+    "percentage. A month that "
     "is still running is lower because it is not finished; do not call that a fall. Compare "
     "things only when both figures are in the rows. Say \"most\" or \"half\" only when the rows "
     "themselves show it for the whole, not for the top ten alone. Copy DMSMASK tokens exactly. "
@@ -449,7 +618,9 @@ _INSIGHT_PROMPT = (
     "supplier or deal the point is about, copied exactly from the rows, or leave it empty. "
     "A tried block lists steps the owner has started, with the figure then and now. Do not "
     "repeat a step that is under way unless its figure got worse. When a figure moved the "
-    "right way, you may suggest the same step for another name in the rows. Never quote a "
+    "right way, you may suggest the same step for another name in the rows. When "
+    "name_not_found is true the name is no longer in the data, often a rename, so nothing is "
+    "known about its figure. Never quote a "
     "figure from the tried block and never say a step caused a change."
 )
 
@@ -497,7 +668,7 @@ def insights(
 ) -> dict[str, Any]:
     from dms_core.pii import Masker
 
-    from dms_executor.plain_figures import first_unbacked_literal
+    from dms_executor import plain_figures as pf
 
     seen = view(space_id=space_id, warehouse=warehouse, grantable=grantable, dialect=dialect)
     tiles = {t["id"]: t for t in seen["tiles"] if t["status"] == "ok"}
@@ -519,7 +690,8 @@ def insights(
         item = {k: a[k] for k in ("tile", "before", "now")}
         name = pp._mask_row(masker, {"subject": a["subject"]})["subject"]
         days = max(0, int(time.time()) - int(a["started_at"])) // 86400
-        tried.append({**item, "subject": name, "left_the_list": a["gone"], "days_ago": days})
+        item |= {"left_the_list": a["gone"], "name_not_found": a["lost"]}
+        tried.append({**item, "subject": name, "days_ago": days})
     if tried:
         body = json.dumps(tried, default=str, ensure_ascii=False)
         parts.append(f"<tried>\n{pp._xml(body)}\n</tried>")
@@ -534,8 +706,11 @@ def insights(
         return {"points": [], "dropped": 0, "failed": type(exc).__name__}
     found = [c["args"].get("insights") for c in pp._tool_calls(reply)]
     raw = next((f for f in found if isinstance(f, list)), [])
-    points, dropped = [], 0
+    points: list[dict[str, Any]] = []
+    dropped = unread = 0
     for item in raw[: MAX_INSIGHTS * 2]:
+        if len(points) == MAX_INSIGHTS:
+            break
         if not isinstance(item, Mapping) or item.get("tile") not in shown:
             dropped += 1
             continue
@@ -546,8 +721,10 @@ def insights(
         if (
             not all(said.values())
             or "DMSMASK_" in json.dumps(text)
-            or first_unbacked_literal(whole, rows, masked_rows=masked) is not None
-            or first_unbacked_literal(text["do_next"], rows, _DAYS, masked_rows=masked) is not None
+            or pf.first_unbacked_literal(whole, rows, masked_rows=masked) is not None
+            or pf.first_unbacked_literal(text["do_next"], rows, _DAYS, masked_rows=masked)
+            is not None
+            or pf.unread_digit(f"{whole} {text['do_next']}", rows) is not None
         ):
             dropped += 1
             continue
@@ -555,15 +732,54 @@ def insights(
         subject = str(masker.unmask(str(item.get("subject") or "").strip()))
         if subject not in {str(v) for r in rows for v in r.values()}:
             subject = ""
+        heads = {p["headline"] for p in points}
+        if text["headline"] in heads:
+            # A point is taken up by its headline, so each one on the page is its own.
+            text["headline"] += f": {subject or tiles[str(item['tile'])]['title']}"
+        if text["headline"] in heads or len(text["headline"]) > MAX_HEADLINE:
+            dropped += 1
+            continue
+        backed = _quantities_backed(said, rows, masked, call)
+        if not backed:
+            # As on the ask path, a point the check could not read is not served.
+            unread += backed is None
+            dropped += 1
+            continue
         points.append({**text, "tile": item["tile"], "tone": tone, "subject": subject})
+    if unread and not points:
+        # Nothing was checked, so nothing was learned: the advice kept before stands.
+        return {"points": [], "dropped": dropped, "failed": pf.CHECK_UNAVAILABLE}
     made: dict[str, Any] = {
-        "points": points[:MAX_INSIGHTS],
+        "points": points,
         "dropped": dropped,
         "failed": "",
         "made_at": int(time.time()),
     }
     _save(_store(Path(warehouse), space_id), {"insights": made})
-    return made
+    return {**made, "points": _marked(points, seen["actions"])}
+
+
+def _quantities_backed(
+    said: Mapping[str, str],
+    rows: Sequence[Mapping[str, Any]],
+    masked: Sequence[Mapping[str, Any]],
+    call: pp.Chat,
+) -> bool | None:
+    """Whether the rows back every quantity a model reads in this point, in digits or in
+    words. None when the reader gave no list. It sees the masked text only."""
+    from dms_executor import plain_figures as pf
+
+    block = "\n".join(f"<{k}>\n{pp._xml(v)}\n</{k}>" for k, v in said.items())
+    stated, _cost = pf._stated(block, call)
+    if stated is None:
+        return None
+    # A step may name a few days or people, in digits, once for each time it does.
+    small = pf.question_literals(_DAYS)
+    for value in pf.question_literals(said["do_next"]):
+        if value in small and value in stated:
+            stated.remove(value)
+    claims = f"{said['headline']} {said['because']}"
+    return pf.unbacked_quantity(stated, claims, rows, masked_rows=masked) is None
 
 
 #: Counts of days or people an action may name ("call the top 3 this week").

@@ -23,6 +23,8 @@ export type Point = {
   do_next: string;
   tile: string;
   tone: "risk" | "chance" | "steady";
+  /** The owner is already on this point. Decided by the API: a headline alone is not a point. */
+  taken?: boolean;
 };
 export type Insights = { points: Point[]; dropped: number; failed: string; made_at?: number };
 /** A point the owner took up, with the figure it rests on then and now. */
@@ -36,6 +38,8 @@ export type Action = {
   before: number | null;
   now: number | null;
   gone: boolean;
+  /** The figure cannot be read any more, for example after a rename. */
+  lost?: boolean;
   started_at: number;
 };
 export type BusinessView = {
@@ -201,6 +205,7 @@ export function outcome(a: Action, tile: Tile | undefined, currency: string): st
   if (a.before === null) return "No single figure to follow for this one.";
   const show = (n: number) => cell(a.column, n, currency);
   if (a.gone) return `Was ${show(a.before)}. ${a.subject || "It"} is no longer in "${tile?.title ?? "the list"}".`;
-  if (a.now === null || a.now === a.before) return `${show(a.before)} when you started. No change yet.`;
+  if (a.lost || a.now === null) return `Was ${show(a.before)}. ${a.subject || "This figure"} cannot be found in your data now, so there is nothing to compare. A changed name does this.`;
+  if (a.now === a.before) return `${show(a.before)} when you started. No change yet.`;
   return `${show(a.before)} when you started, ${show(a.now)} now.`;
 }
