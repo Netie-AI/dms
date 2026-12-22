@@ -949,3 +949,33 @@ print(json.dumps({{"session_id": "sess-sql", "result": json.dumps(out)}}))
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+MODEL_CLI = """
+import json, sys
+picked = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else "the-default"
+print(json.dumps({"type": "result", "session_id": "s", "result": json.dumps({"content": "ok"}), "modelUsage": {
+    "helper": {"outputTokens": 3}, picked: {"outputTokens": 40}}}))
+"""
+
+
+@pytest.mark.parametrize(
+    ("asked", "env", "answered"),
+    [
+        ("claude", "", "the-default"),
+        ("claude", "claude-sonnet-5-6", "claude-sonnet-5-6"),
+        ("sonnet", "", "sonnet"),
+        ("opus", "claude-sonnet-5-6", "opus"),
+    ],
+)
+def test_model_is_pinned_and_the_reply_names_who_answered(
+    asked: str, env: str, answered: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DMS_SHIM_MODEL", env)
+    cfg = _cfg(_fake_cli(tmp_path, MODEL_CLI))
+    job = shim.Job("hi", asked, False)
+    shim._run_job(job, cfg, {})
+    assert job.status == 200
+    assert job.payload["choices"][0]["message"]["content"] == "ok"
+    assert job.payload["served_model"] == answered
+    assert job.payload["model"] == f"claude-code/{answered}"
