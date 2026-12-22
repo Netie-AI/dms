@@ -1007,6 +1007,7 @@ class _Loop:
         self._pending_basis: list[str] = []
         self._pending_choices: list[dict[str, str]] = []
         self.projection_trim_asked = False
+        self.shape_asked = False
         self.sql_nudge_asked = False
         self.fanout_asked = False
 
@@ -1167,6 +1168,32 @@ def projection_trim_reason(
         return (
             f"projection: aggregate question returned {n_cols} columns; "
             "return the aggregate only, no helper columns"
+        )
+    return None
+
+
+def shape_reason(sql: str, rows: list[dict[str, Any]], asked: str) -> str | None:
+    """Why the envelope would refuse these rows for their shape, said to the model once.
+
+    The same E10 and E12 checks still judge what is served; this only lets the
+    writer see the mismatch before the refusal does.
+    """
+    from dms_executor.envelope import (
+        _should_demote_scalar_ask_got_ranking,
+        _should_demote_shape_mismatch,
+    )
+
+    if _should_demote_shape_mismatch(question=asked, sql=sql, rows=rows):
+        return (
+            "result_shape: the question asks for several rows and this returned one "
+            "total or one pick, so it would be refused. Return one row per asked "
+            "item or group, ties included."
+        )
+    if _should_demote_scalar_ask_got_ranking(question=asked, sql=sql, rows=rows):
+        return (
+            f"result_shape: the question asks for one figure and this returned "
+            f"{len(rows)} grouped rows, so it would be refused. Return the single "
+            "figure the question asks for."
         )
     return None
 
@@ -1488,6 +1515,12 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             state.projection_trim_asked = True
             state.failed = trim
             return json.dumps({"error": trim, "columns": columns}), True, False
+    if not peek and rows and not state.shape_asked:
+        shape = shape_reason(statement, rows, state.question)
+        if shape:
+            state.shape_asked = True
+            state.failed = shape
+            return json.dumps({"error": shape, "columns": columns}), True, False
     masked = [_mask_row(state.mapped["masker"], row) for row in rows]
     if not rows:
         state.sql_failures += 1
