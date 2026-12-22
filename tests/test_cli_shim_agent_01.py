@@ -1,0 +1,121 @@
+"""CLI shim agent mode: fake binary only. A chat agent with its own tools."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+_SPEC = importlib.util.spec_from_file_location(
+    "cli_shim_agent", ROOT / "tools" / "cli_shim" / "server.py"
+)
+assert _SPEC is not None and _SPEC.loader is not None
+shim = importlib.util.module_from_spec(_SPEC)
+_SPEC.loader.exec_module(shim)
+
+TOOLS = [
+    {"type": "function", "function": {"name": "ws_write", "parameters": {"type": "object"}}},
+    {"type": "function", "function": {"name": "ws_read", "parameters": {"type": "object"}}},
+]
+ASK = [
+    {"role": "system", "content": "RULES"},
+    {"role": "user", "content": "save it"},
+]
+
+# Replies come one line of JSON per call; what it was given is kept.
+FAKE = """#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+here = Path(__file__).parent
+argv = sys.argv[1:]
+seen = here / "seen.json"
+calls = json.loads(seen.read_text()) if seen.exists() else []
+rules = argv[argv.index("--system-prompt-file") + 1] if "--system-prompt-file" in argv else ""
+text = Path(rules).read_text() if rules else None
+calls.append({"argv": argv, "stdin": sys.stdin.read(), "rules": text})
+seen.write_text(json.dumps(calls))
+replies = json.loads((here / "replies.json").read_text())
+used = {"input_tokens": 5, "cache_read_input_tokens": 100, "output_tokens": 7}
+print(json.dumps({"session_id": "s", "result": replies[len(calls) - 1], "usage": used}))
+"""
+
+
+def _ask(tmp_path: Path, replies: list[str], model: str = "claude") -> tuple[int, Any, list[dict]]:
+    (tmp_path / "replies.json").write_text(json.dumps(replies))
+    fake = tmp_path / "claude"
+    fake.write_text(FAKE)
+    fake.chmod(0o755)
+    config = shim.ShimConfig(claude_bin=str(fake), cursor_bin="/nope", timeout_s=20)
+    config.pool.start()
+    body = {"model": model, "messages": ASK, "tools": TOOLS}
+    status, payload, _backend = shim.handle_chat(body, config)
+    return status, payload, json.loads((tmp_path / "seen.json").read_text())
+
+
+@pytest.fixture(autouse=True)
+def _agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CLI_SHIM_AGENT", "1")
+
+
+def test_plain_words_are_an_answer(tmp_path: Path) -> None:
+    status, payload, _ = _ask(tmp_path, ["You sold RM 1,200 in {February}."])
+    assert status == 200
+    assert payload["choices"][0]["message"]["content"] == "You sold RM 1,200 in {February}."
+    assert payload["usage"]["prompt_tokens"] == 105
+
+
+def test_file_content_with_real_line_breaks_and_words_around_it(tmp_path: Path) -> None:
+    args = '{"path":"a.csv","content":"a,b\n1,{2}\n"}'
+    call = '{"tool_calls":[{"id":"1","name":"ws_write","arguments":' + args + "}]}"
+    reply = f"Saving.\n{call}\nDone."
+    status, payload, seen = _ask(tmp_path, [reply])
+    call = payload["choices"][0]["message"]["tool_calls"][0]["function"]
+    assert (status, call["name"]) == (200, "ws_write")
+    assert json.loads(call["arguments"])["content"] == "a,b\n1,{2}\n"
+    assert len(seen) == 1
+
+
+def test_broken_call_is_asked_again_once_and_never_shown(tmp_path: Path) -> None:
+    broken = '{"tool_calls":[{"id":"1","name":"ws_write","arguments":{"path":"a"'
+    good = '{"tool_calls":[{"id":"1","name":"ws_read","arguments":{"path":"a"}}]}'
+    status, payload, seen = _ask(tmp_path, [broken, good])
+    assert payload["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "ws_read"
+    assert "not valid JSON" in seen[1]["stdin"]
+    (tmp_path / "seen.json").unlink()
+    status, payload, seen = _ask(tmp_path, [broken, broken])
+    assert status == 502 and len(seen) == 2
+
+
+def test_a_tool_nobody_offered_is_not_passed_on(tmp_path: Path) -> None:
+    bad = '{"tool_calls":[{"id":"1","name":"Bash","arguments":{"command":"ls"}}]}'
+    status, _payload, _ = _ask(tmp_path, [bad, bad])
+    assert status == 502
+
+
+def test_the_cli_has_no_tools_settings_or_saved_chats_of_its_own(tmp_path: Path) -> None:
+    _status, _payload, seen = _ask(tmp_path, ["hi"], model="sonnet")
+    argv = seen[0]["argv"]
+    assert argv[argv.index("--tools") + 1] == ""
+    assert argv[argv.index("--setting-sources") + 1] == ""
+    assert {"--strict-mcp-config", "--no-session-persistence"} <= set(argv)
+    assert "--resume" not in argv
+    assert argv[argv.index("--model") + 1] == "sonnet"
+    assert seen[0]["rules"].startswith("RULES") and "ws_write" in seen[0]["rules"]
+    assert seen[0]["stdin"] == "User:\nsave it"
+
+
+def test_two_calls_stay_two_calls_in_a_stream() -> None:
+    calls = [{"id": str(i), "type": "function", "function": {"name": "x"}} for i in range(2)]
+    chunk = shim.openai_chunks({"tool_calls": calls})[0]
+    assert [c["index"] for c in chunk["choices"][0]["delta"]["tool_calls"]] == [0, 1]
+
+
+def test_off_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("CLI_SHIM_AGENT")
+    status, _payload, seen = _ask(tmp_path, ["plain words"] * 3)
+    assert status == 502  # the DMS contract: tools offered, JSON expected
+    assert "--tools" not in seen[0]["argv"]

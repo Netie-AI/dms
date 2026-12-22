@@ -27,6 +27,7 @@ import queue
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -82,6 +83,27 @@ _TOOLS_INSTRUCTION = (
     'To call tools: {"tool_calls":[{"id":"call_1","name":"NAME","arguments":{}}]}. '
     'To answer: {"content":"..."}.'
 )
+
+
+#: Agent mode, for a chat agent with its own tools (Netie Crew). Off by default.
+AGENT_ENV = "CLI_SHIM_AGENT"
+AGENT_MODELS = frozenset({"opus", "sonnet", "haiku", "fable"})
+_AGENT_INSTRUCTION = (
+    "You are the model behind an assistant. The tools listed here are the only tools that "
+    "exist. You cannot run them yourself: name them, and their results come back to you.\n"
+    "When you need a tool, reply with one JSON object and nothing else: "
+    '{"tool_calls":[{"id":"call_1","name":"NAME","arguments":{}}]}. '
+    "Several independent calls may go in one list. Escape line breaks inside strings as \\n.\n"
+    "When you are finished, reply to the person in plain text. Do not wrap it in JSON."
+)
+_AGENT_REPAIR = (
+    "\n\nYour last reply was a tool call that is not valid JSON, so it did not run. "
+    "Send it again as one valid JSON object."
+)
+
+
+def agent_mode() -> bool:
+    return os.environ.get(AGENT_ENV, "").strip() == "1"
 
 
 def _env_int(names: tuple[str, ...] | str, default: int) -> int:
@@ -387,6 +409,12 @@ class Job:
         self.failover = 0
         self.retry_after_s: float | None = None
         self.progress = "queued"
+        self.agent_system: str | None = None
+        if agent_mode() and raw_body is not None:
+            self.agent_system, self.prompt = split_agent_prompt(
+                raw_body.get("messages") or [], tools
+            )
+            self.session_scope = ""
 
 
 class WorkerPool:
@@ -533,6 +561,65 @@ def build_prompt(messages: list[Any], tools: list[Any] | None) -> str:
         else:
             parts.append(f"{role}:\n" + _text(item.get("content")))
     return "\n\n".join(parts)
+
+
+def split_agent_prompt(messages: list[Any], tools: list[Any] | None) -> tuple[str, str]:
+    """``(system, conversation)``: the rules go where the CLI keeps rules."""
+    rules = [
+        _text(m.get("content"))
+        for m in messages
+        if isinstance(m, dict) and m.get("role") == "system"
+    ]
+    if tools:
+        rules.append(_AGENT_INSTRUCTION + "\n\nTools:\n" + json.dumps(tools, ensure_ascii=False))
+    rest = [m for m in messages if not (isinstance(m, dict) and m.get("role") == "system")]
+    return "\n\n".join(r for r in rules if r), build_prompt(rest, None)
+
+
+def _first_object(text: str) -> dict[str, Any] | None:
+    """The first JSON object in ``text``. Real line breaks inside strings are fine."""
+    decoder = json.JSONDecoder(strict=False)
+    at = text.find("{")
+    while at >= 0:
+        try:
+            data, _end = decoder.raw_decode(text, at)
+        except json.JSONDecodeError:
+            at = text.find("{", at + 1)
+            continue
+        if isinstance(data, dict):
+            return data
+        at = text.find("{", at + 1)
+    return None
+
+
+def parse_agent_output(raw: str, tools: list[Any] | None) -> dict[str, Any] | None:
+    """A tool call, or the answer in plain text. None only for a broken tool call."""
+    text = raw.strip()
+    known = set(_tool_names(tools))
+    if known and ('"tool_calls"' in text or text.startswith(("{", "```json"))):
+        data = _first_object(text)
+        if data is not None:
+            message = parse_cli_output(json.dumps(data), had_tools=True, tools=tools)
+            calls = (message or {}).get("tool_calls") or []
+            if calls and all(c["function"]["name"] in known for c in calls):
+                return message
+            if message and not calls and isinstance(message.get("content"), str):
+                return message
+        if '"tool_calls"' in text:
+            return None
+    return {"role": "assistant", "content": text}
+
+
+def _usage(raw: str) -> dict[str, int]:
+    used = (_extract_json(raw) or {}).get("usage")
+    if not isinstance(used, dict):
+        return {}
+    read = sum(
+        int(used.get(k) or 0)
+        for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    )
+    wrote = int(used.get("output_tokens") or 0)
+    return {"prompt_tokens": read, "completion_tokens": wrote, "total_tokens": read + wrote}
 
 
 def _extract_json(raw: str) -> dict[str, Any] | None:
@@ -698,7 +785,10 @@ def openai_chunks(message: dict[str, Any]) -> list[dict[str, Any]]:
     reason = "tool_calls" if message.get("tool_calls") else "stop"
     delta: dict[str, Any] = {"role": "assistant"}
     if message.get("tool_calls"):
-        delta["tool_calls"] = message["tool_calls"]
+        # A reader joins fragments by index: without one, two calls become one.
+        delta["tool_calls"] = [
+            {"index": i, **call} for i, call in enumerate(message["tool_calls"])
+        ]
     else:
         delta["content"] = message.get("content") or ""
     return [
@@ -745,6 +835,8 @@ def run_cli(
     *,
     resume_id: str | None = None,
     binary: str | None = None,
+    system: str | None = None,
+    model: str = "",
 ) -> tuple[int, str]:
     chosen = binary or (config.claude_bin if backend == "claude" else config.cursor_bin)
     argv = [chosen, "-p"]
@@ -752,7 +844,20 @@ def run_cli(
         argv.extend(["--output-format", "json"])
     if resume_id:
         argv.extend(["--resume", resume_id])
-    use_stdin = len(prompt.encode("utf-8")) > MAX_ARGV_PROMPT_BYTES
+    rules_dir = None
+    if system is not None and backend == "claude":
+        # None of the CLI's own tools, settings, servers or saved sessions: the
+        # caller's tools are the only ones, and no chat can read another.
+        argv.extend(["--tools", "", "--strict-mcp-config", "--setting-sources", ""])
+        argv.append("--no-session-persistence")
+        if model.strip().lower() in AGENT_MODELS:
+            argv.extend(["--model", model.strip().lower()])
+        rules_dir = tempfile.TemporaryDirectory(prefix="cli-shim-")
+        rules = os.path.join(rules_dir.name, "system.txt")
+        with open(rules, "w", encoding="utf-8") as out:
+            out.write(system or "You are a helpful assistant.")
+        argv.extend(["--system-prompt-file", rules])
+    use_stdin = system is not None or len(prompt.encode("utf-8")) > MAX_ARGV_PROMPT_BYTES
     if not use_stdin:
         argv.append(prompt)
     try:
@@ -769,6 +874,9 @@ def run_cli(
         return 504, ""
     except OSError:
         return 502, ""
+    finally:
+        if rules_dir is not None:
+            rules_dir.cleanup()
     raw = (completed.stdout or "") + (completed.stderr or "")
     if completed.returncode != 0:
         if _looks_rate_limited(raw):
@@ -891,6 +999,8 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                         config,
                         resume_id=resume,
                         binary=slot.target,
+                        system=job.agent_system,
+                        model=job.model,
                     )
                     if status != 200 and resume:
                         if session_key:
@@ -902,7 +1012,31 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             resume_id=None,
                             binary=slot.target,
                         )
-                    if status == 200:
+                    if status == 200 and job.agent_system is not None:
+                        inner, _sid = unwrap_cli_envelope(raw)
+                        message = parse_agent_output(inner, job.tools)
+                        if message is None:
+                            LOG.info("broken_tool_call retry backend=%s", slot.label)
+                            status, raw = run_cli(
+                                slot.backend,
+                                job.prompt + "\n\nAssistant:\n" + inner + _AGENT_REPAIR,
+                                config,
+                                binary=slot.target,
+                                system=job.agent_system,
+                                model=job.model,
+                            )
+                            if status == 200:
+                                inner, _sid = unwrap_cli_envelope(raw)
+                                message = parse_agent_output(inner, job.tools)
+                        if status == 200 and (message is None or _message_empty(message)):
+                            LOG.info("empty_reply backend=%s", slot.label)
+                            status = 502
+                        elif status == 200 and message is not None:
+                            completed_payload = openai_completion(
+                                message, model=job.model, backend=slot.backend
+                            )
+                            completed_payload["usage"] = _usage(raw)
+                    elif status == 200:
                         inner, sid = unwrap_cli_envelope(raw)
                         if sid and session_key:
                             sessions[session_key] = sid
