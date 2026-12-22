@@ -221,7 +221,8 @@ SERVICE: tuple[Tile, ...] = (
         "Stuck reviews",
         "Which pull requests have been open for more than 7 days? Leave out drafts, and any "
         f"already merged or closed. {_AS_AT} Return title, repository, author, days open, and "
-        "review state, the longest open first, up to 10.",
+        "review state, the longest open first, up to 10, and on every row how many there are in "
+        "all, counted before keeping 10.",
         "pull requests with the date each was opened",
         unit="count",
     ),
@@ -244,8 +245,8 @@ SERVICE: tuple[Tile, ...] = (
         "Work finished by person, last 12 weeks",
         "Who finished the most work over the last 12 weeks? Count merged pull requests by "
         "author or, if the data has none, finished tasks or tickets by the person they were "
-        f"given to. {_LATEST} Return person, number finished, and whether it is a person or a "
-        "bot if a column says so, the most first.",
+        f"given to. {_LATEST} Leave out bots if a column says who is one. Return person and "
+        "number finished, the most first.",
         "pull requests, tasks or tickets with who did each",
         unit="count",
     ),
