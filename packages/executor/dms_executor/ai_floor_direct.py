@@ -336,6 +336,127 @@ def describe(
 _SELECT_HEAD = re.compile(r"(?is)^\s*(with|select)\b")
 
 
+#: Row sources besides a table. An allowlist: each one makes rows from its own arguments
+#: only. Any other function in FROM can read the catalog (``duckdb_tables()``), a table
+#: named in a string (``query('select ...')``) or a file, so it needs a grant it cannot have.
+_ROW_SOURCES = frozenset({"generate_series", "range", "unnest", "json_each", "json_tree"})
+
+
+def _fold(name: object) -> str:
+    """ASCII case only, the way both engines match a name."""
+    return re.sub(r"[A-Z]+", lambda m: m.group(0).lower(), str(name or ""))
+
+
+def _reads_cte(table: Any, dialect: str) -> bool:
+    """True when a WITH around ``table`` binds its name. Scope, not spelling.
+
+    A qualified name is never a CTE. In DuckDB a CTE body sees the CTEs before it, and
+    itself only in the step of a WITH RECURSIVE; any other use reads the stored table.
+    SQLite binds every CTE of the WITH.
+    """
+    from sqlglot import exp
+
+    if table.args.get("db") or table.args.get("catalog"):
+        return False
+    name = _fold(table.name)
+    trail: list[Any] = [table]
+    node = table.parent
+    while node is not None:
+        child = trail[-1]
+        if isinstance(node, exp.With):
+            ctes = list(node.expressions)
+            at = next((i for i, cte in enumerate(ctes) if cte is child), 0)
+            seen = ctes if dialect == "sqlite" else ctes[:at]
+            if any(_fold(cte.alias) == name for cte in seen):
+                return True
+            body = child.this if isinstance(child, exp.CTE) else None
+            if (
+                node.args.get("recursive")
+                and _fold(child.alias) == name
+                and isinstance(body, exp.Union)
+                and any(step is body.expression for step in trail)
+            ):
+                return True
+        else:
+            # sqlglot 28 renamed this arg to ``with_``.
+            with_ = node.args.get("with") or node.args.get("with_")
+            if isinstance(with_, exp.With) and with_ is not child:
+                if any(_fold(cte.alias) == name for cte in with_.expressions):
+                    return True
+        trail.append(node)
+        node = node.parent
+    return False
+
+
+def _ungranted_source(tree: Any, sql: str, dialect: str, grantable: set[str]) -> str | None:
+    """The first thing ``sql`` reads rows from that no grant covers, or None."""
+    from sqlglot import exp
+
+    for node in tree.find_all(exp.Table, exp.From, exp.Join, exp.Lateral):
+        source = node.this
+        if isinstance(node, exp.Table) and isinstance(source, exp.Identifier):
+            name = node.name.lower()
+            qual = f"{node.db}.{node.name}".lower() if node.db else name
+            if name in grantable or qual in grantable or _reads_cte(node, dialect):
+                continue
+            return str(node.name)
+        if isinstance(source, (exp.Unnest, exp.GenerateSeries)):
+            continue
+        if isinstance(source, exp.Func):
+            called = source.name if isinstance(source, exp.Anonymous) else source.sql_name()
+            if _fold(called) not in _ROW_SOURCES:
+                return str(called)
+        elif isinstance(node, exp.Table):
+            return str(node.name or "unnamed source")
+    return _engine_only_source(tree, sql) if dialect == SERVING_DIALECT else None
+
+
+def _engine_only_source(tree: Any, sql: str) -> str | None:
+    """A source DuckDB's own parse reads and sqlglot's does not name, or None.
+
+    sqlglot reads DuckDB's ``(TABLE t)`` as a column called ``table``, so the walk above
+    never sees ``t``. The engine that runs the text has the last word (parse only).
+    """
+    from sqlglot import exp
+
+    from dms_executor.grant_struct import _duckdb_statements
+
+    parsed = _duckdb_statements(sql)
+    if isinstance(parsed, str):
+        if parsed.startswith("explain:"):
+            return None  # a syntax error: the engine tells the writer what is wrong
+        if parsed != "statement_not_allowed":
+            return "unreadable source"
+        # DuckDB does not serialise a PIVOT. TABLE is reserved, so a bare column of that
+        # name can only be the statement above.
+        bare = (c.this for c in tree.find_all(exp.Column) if isinstance(c.this, exp.Identifier))
+        hidden = any(_fold(c.name) == "table" and not c.args.get("quoted") for c in bare)
+        return "unreadable source" if hidden else None
+    named = {(_fold(t.db), _fold(t.name)) for t in tree.find_all(exp.Table)}
+    todo: list[Any] = [parsed]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, list):
+            todo.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        todo.extend(node.values())
+        if "class" in node:
+            continue
+        kind = node.get("type")
+        if kind == "BASE_TABLE":
+            if (_fold(node.get("schema_name")), _fold(node.get("table_name"))) not in named:
+                return str(node.get("table_name"))
+        elif kind == "TABLE_FUNCTION":
+            called = str((node.get("function") or {}).get("function_name") or "")
+            if _fold(called) not in _ROW_SOURCES:
+                return called or "unnamed source"
+        elif kind == "SHOW_REF":
+            return "show"
+    return None
+
+
 def check_sql(sql: str, dialect: str, grantable: set[str] | None) -> str | None:
     """None when the SQL is one read-only SELECT over granted tables."""
     import sqlglot
@@ -356,12 +477,9 @@ def check_sql(sql: str, dialect: str, grantable: set[str] | None) -> str | None:
         if tree.find(bad) is not None:
             return "statement_not_allowed"
     if grantable is not None:
-        ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
-        for table in tree.find_all(exp.Table):
-            name = table.name.lower()
-            qual = f"{table.db}.{table.name}".lower() if table.db else name
-            if name and name not in ctes and name not in grantable and qual not in grantable:
-                return f"ungranted: {table.name}"
+        source = _ungranted_source(tree, sql, dialect, grantable)
+        if source is not None:
+            return f"ungranted: {source}"
     return None
 
 
