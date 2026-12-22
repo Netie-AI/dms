@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ ASK = [
 
 # Replies come one line of JSON per call; what it was given is kept.
 FAKE = """#!/usr/bin/env python3
-import json, sys
+import json, sys, time
 from pathlib import Path
 here = Path(__file__).parent
 argv = sys.argv[1:]
@@ -41,16 +42,26 @@ calls.append({"argv": argv, "stdin": sys.stdin.read(), "rules": text})
 seen.write_text(json.dumps(calls))
 replies = json.loads((here / "replies.json").read_text())
 used = {"input_tokens": 5, "cache_read_input_tokens": 100, "output_tokens": 7}
-print(json.dumps({"session_id": "s", "result": replies[len(calls) - 1], "usage": used}))
+reply = replies[len(calls) - 1]
+def say(row): print(json.dumps(row), flush=True)
+say({"type": "stream_event", "event": {"type": "message_start", "message": {"usage": used}}})
+for i in range(0, len(reply), 7):
+    delta = {"type": "text_delta", "text": reply[i:i + 7]}
+    say({"type": "stream_event", "event": {"type": "content_block_delta", "delta": delta}})
+    if "RAMBLE" in reply[:i]:
+        time.sleep(30)
+say({"type": "result", "session_id": "s", "result": reply, "usage": used})
 """
 
 
-def _ask(tmp_path: Path, replies: list[str], model: str = "claude") -> tuple[int, Any, list[dict]]:
+def _ask(
+    tmp_path: Path, replies: list[str], model: str = "claude", timeout: float = 20
+) -> tuple[int, Any, list[dict]]:
     (tmp_path / "replies.json").write_text(json.dumps(replies))
     fake = tmp_path / "claude"
     fake.write_text(FAKE)
     fake.chmod(0o755)
-    config = shim.ShimConfig(claude_bin=str(fake), cursor_bin="/nope", timeout_s=20)
+    config = shim.ShimConfig(claude_bin=str(fake), cursor_bin="/nope", timeout_s=timeout)
     config.pool.start()
     body = {"model": model, "messages": ASK, "tools": TOOLS}
     status, payload, _backend = shim.handle_chat(body, config)
@@ -93,6 +104,32 @@ def test_a_call_in_tags_is_a_call_and_a_made_up_result_is_dropped(tmp_path: Path
         {"path": 'a "b".csv', "limit": 5},
         {"path": "c", "content": "1 < 2\n"},
     ]
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        '{"tool_calls":[{"id":"1","name":"ws_read","arguments":{"path":"a"}}]}',
+        '<invoke name="ws_read"><parameter name="path">a</parameter></invoke>',
+        '<invoke name="ws_read"><parameter name="path">a</parameter></invoke>\n<function_results>x',
+    ],
+)
+def test_it_stops_reading_when_the_call_is_complete(tmp_path: Path, call: str) -> None:
+    began = time.monotonic()
+    _status, payload, _ = _ask(tmp_path, [call + "\n\nTool result: RAMBLE made up result " * 3])
+    assert time.monotonic() - began < 10
+    assert len(payload["choices"][0]["message"]["tool_calls"]) == 1
+
+
+def test_two_tagged_calls_with_a_gap_are_both_kept(tmp_path: Path) -> None:
+    one = '<invoke name="ws_read">\n<parameter name="path">{}</parameter>\n</invoke>\n\n'
+    _status, payload, _ = _ask(tmp_path, [one.format("a") + one.format("b")])
+    assert len(payload["choices"][0]["message"]["tool_calls"]) == 2
+
+
+def test_a_slow_model_times_out(tmp_path: Path) -> None:
+    status, _payload, _ = _ask(tmp_path, ["RAMBLE and more words than that"], timeout=3)
+    assert status == 504
 
 
 def test_an_unfinished_tag_is_never_shown_to_the_person(tmp_path: Path) -> None:

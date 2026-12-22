@@ -873,6 +873,100 @@ def _compute_backoff(raw: str, *, base_s: float, max_s: float, attempt: int) -> 
     return max(base_s, min(max_s, exp))
 
 
+def _call_is_complete(text: str) -> bool:
+    """True once a whole tool call is in, so anything more would be made up."""
+    tag = re.search(r"<(?:\w+:)?invoke name=", text)
+    if tag is not None:
+        last = None
+        for last in _INVOKE.finditer(text, tag.start()):
+            pass
+        if last is None:
+            return False
+        rest = re.sub(r"</(?:\w+:)?function_calls>", "", text[last.end():]).lstrip()
+        # Another call may follow, perhaps half written. Anything else ends the turn.
+        if re.match(r"</?(?:\w+:)?(?:invoke|function_calls)\b", rest):
+            return False
+        return len(rest) >= 24 or bool(rest) and not rest.startswith("<")
+    at = text.find('{"tool_calls"')
+    if at < 0:
+        return False
+    try:
+        json.JSONDecoder(strict=False).raw_decode(text, at)
+    except json.JSONDecodeError:
+        return False
+    return True
+
+
+def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str, str]:
+    """``(exit code, envelope or raw text, errors)``. Stops the CLI once a call is complete."""
+    child = subprocess.Popen(
+        argv,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=_child_env(),
+    )
+    assert child.stdin is not None and child.stdout is not None and child.stderr is not None
+    late = threading.Event()
+
+    def stop() -> None:
+        late.set()
+        child.kill()
+
+    clock = threading.Timer(timeout_s, stop)
+    clock.daemon = True
+    clock.start()
+    errors: list[str] = []
+    drain = threading.Thread(target=lambda: errors.append(child.stderr.read()), daemon=True)
+    drain.start()
+    text, used, other = "", {}, []
+    done: dict[str, Any] | None = None
+    try:
+        try:
+            child.stdin.write(prompt)
+            child.stdin.close()
+        except BrokenPipeError:
+            pass  # it ended early; its own message says why
+        for line in child.stdout:
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                other.append(line)
+                continue
+            if row.get("type") == "result":
+                done = row
+                break
+            event = row.get("event") if row.get("type") == "stream_event" else None
+            if not isinstance(event, dict):
+                continue
+            if event.get("type") == "message_start":
+                used = (event.get("message") or {}).get("usage") or {}
+            delta = event.get("delta") or {}
+            if delta.get("type") == "text_delta":
+                text += str(delta.get("text") or "")
+                if _call_is_complete(text):
+                    # Output is estimated: the real count comes only at the end.
+                    used = {**used, "output_tokens": len(text) // 4}
+                    done = {"session_id": "stopped", "result": text, "usage": used}
+                    child.kill()
+                    child.wait()
+                    return 0, json.dumps(done), ""
+        code = child.wait()
+        drain.join(2)
+    finally:
+        clock.cancel()
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        child.stdout.close()
+    if late.is_set():
+        raise subprocess.TimeoutExpired(argv, timeout_s)
+    return code, json.dumps(done) if done else "".join(other), "".join(errors)
+
+
 def run_cli(
     backend: str,
     prompt: str,
@@ -902,19 +996,27 @@ def run_cli(
         with open(rules, "w", encoding="utf-8") as out:
             out.write(system or "You are a helpful assistant.")
         argv.extend(["--system-prompt-file", rules])
+        at = argv.index("--output-format")
+        argv[at : at + 2] = [
+            "--output-format", "stream-json", "--include-partial-messages", "--verbose",
+        ]
     use_stdin = system is not None or len(prompt.encode("utf-8")) > MAX_ARGV_PROMPT_BYTES
     if not use_stdin:
         argv.append(prompt)
     try:
-        completed = subprocess.run(
-            argv,
-            input=prompt if use_stdin else None,
-            capture_output=True,
-            text=True,
-            timeout=config.timeout_s,
-            env=_child_env(),
-            check=False,
-        )
+        if system is not None and backend == "claude":
+            code, out, err = _run_agent(argv, prompt, config.timeout_s)
+            completed = subprocess.CompletedProcess(argv, code, out, err)
+        else:
+            completed = subprocess.run(
+                argv,
+                input=prompt if use_stdin else None,
+                capture_output=True,
+                text=True,
+                timeout=config.timeout_s,
+                env=_child_env(),
+                check=False,
+            )
     except subprocess.TimeoutExpired:
         return 504, ""
     except OSError:
@@ -999,7 +1101,8 @@ def _completion_empty(payload: dict[str, Any] | None) -> bool:
 def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
     started = time.monotonic()
     deadline = started + config.timeout_s
-    chain = backend_chain(job.model)
+    # Agent mode has rules the other CLI cannot be given, so it never falls over to it.
+    chain = ["claude"] if job.agent_system is not None else backend_chain(job.model)
     last_status = 502
     last_raw = ""
     last_retry: float | None = None
