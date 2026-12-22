@@ -93,6 +93,7 @@ _AGENT_INSTRUCTION = (
     "exist. You cannot run them yourself: name them, and their results come back to you.\n"
     "When you need a tool, reply with one JSON object and nothing else: "
     '{"tool_calls":[{"id":"call_1","name":"NAME","arguments":{}}]}. '
+    "Never write tags such as <invoke>, and never write a tool result yourself. "
     "Several independent calls may go in one list. Escape line breaks inside strings as \\n.\n"
     "When you are finished, reply to the person in plain text. Do not wrap it in JSON."
 )
@@ -592,10 +593,54 @@ def _first_object(text: str) -> dict[str, Any] | None:
     return None
 
 
+_INVOKE = re.compile(r"<(?:\w+:)?invoke name=\"([^\"]+)\">(.*?)</(?:\w+:)?invoke>", re.DOTALL)
+_PARAM = re.compile(
+    r"<(?:\w+:)?parameter name=\"([^\"]+)\"[^>]*>(.*?)</(?:\w+:)?parameter>", re.DOTALL
+)
+
+
+def _tagged_calls(text: str, tools: list[Any] | None) -> list[dict[str, Any]] | None:
+    """Calls written as ``<invoke>`` tags, the model's own style. None: there are none.
+
+    Only the first run of tags counts. What follows it would be a result the model
+    made up, since nothing has run yet.
+    """
+    first = re.search(r"<(?:\w+:)?invoke name=", text)
+    if first is None:
+        return None
+    kinds: dict[str, dict[str, Any]] = {}
+    for item in tools or []:
+        fn = item.get("function") if isinstance(item, dict) else None
+        if isinstance(fn, dict):
+            kinds[str(fn.get("name"))] = (fn.get("parameters") or {}).get("properties") or {}
+    calls: list[dict[str, Any]] = []
+    at = first.start()
+    while found := _INVOKE.match(text, at):
+        name, body = found.groups()
+        args: dict[str, Any] = {}
+        for key, value in _PARAM.findall(body):
+            if (kinds.get(name, {}).get(key) or {}).get("type", "string") != "string":
+                try:
+                    value = json.loads(value, strict=False)
+                except json.JSONDecodeError:
+                    return []
+            args[key] = value
+        calls.append({"id": f"call_{len(calls) + 1}", "name": name, "arguments": args})
+        at = found.end()
+        while at < len(text) and text[at].isspace():
+            at += 1
+    return calls
+
+
 def parse_agent_output(raw: str, tools: list[Any] | None) -> dict[str, Any] | None:
     """A tool call, or the answer in plain text. None only for a broken tool call."""
     text = raw.strip()
     known = set(_tool_names(tools))
+    tagged = _tagged_calls(text, tools) if known else None
+    if tagged is not None:
+        if not tagged or any(c["name"] not in known for c in tagged):
+            return None
+        return parse_cli_output(json.dumps({"tool_calls": tagged}), had_tools=True, tools=tools)
     if known and ('"tool_calls"' in text or text.startswith(("{", "```json"))):
         data = _first_object(text)
         if data is not None:

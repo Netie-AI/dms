@@ -17,9 +17,10 @@ assert _SPEC is not None and _SPEC.loader is not None
 shim = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(shim)
 
+READ_ARGS = {"type": "object", "properties": {"limit": {"type": "integer"}}}
 TOOLS = [
     {"type": "function", "function": {"name": "ws_write", "parameters": {"type": "object"}}},
-    {"type": "function", "function": {"name": "ws_read", "parameters": {"type": "object"}}},
+    {"type": "function", "function": {"name": "ws_read", "parameters": READ_ARGS}},
 ]
 ASK = [
     {"role": "system", "content": "RULES"},
@@ -77,6 +78,27 @@ def test_file_content_with_real_line_breaks_and_words_around_it(tmp_path: Path) 
     assert (status, call["name"]) == (200, "ws_write")
     assert json.loads(call["arguments"])["content"] == "a,b\n1,{2}\n"
     assert len(seen) == 1
+
+
+def test_a_call_in_tags_is_a_call_and_a_made_up_result_is_dropped(tmp_path: Path) -> None:
+    reply = (
+        'Let me look.\n<invoke name="ws_read">\n<parameter name="path">a "b".csv</parameter>\n'
+        '<parameter name="limit">5</parameter>\n</invoke>\n<invoke name="ws_write">'
+        '<parameter name="path">c</parameter><parameter name="content">1 < 2\n</parameter></invoke>'
+        '\nTool result: 15\n<invoke name="ws_read"><parameter name="path">z</parameter></invoke>'
+    )
+    _status, payload, _ = _ask(tmp_path, [reply])
+    calls = payload["choices"][0]["message"]["tool_calls"]
+    assert [json.loads(c["function"]["arguments"]) for c in calls] == [
+        {"path": 'a "b".csv', "limit": 5},
+        {"path": "c", "content": "1 < 2\n"},
+    ]
+
+
+def test_an_unfinished_tag_is_never_shown_to_the_person(tmp_path: Path) -> None:
+    cut = '<invoke name="ws_read"><parameter name="path">a'
+    status, _payload, seen = _ask(tmp_path, [cut, cut])
+    assert status == 502 and len(seen) == 2
 
 
 def test_broken_call_is_asked_again_once_and_never_shown(tmp_path: Path) -> None:
