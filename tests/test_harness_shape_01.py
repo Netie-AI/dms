@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from dms_core.ov_chat import OvCallError
 from dms_executor.envelope import _should_demote_shape_mismatch, assert_envelope_valid
 from dms_executor.plain_path import run_plain
 from test_plain_path_01 import Script, _answer, _quantities, _use
@@ -132,3 +133,43 @@ def test_the_same_shape_again_is_still_refused(tmp_path: Path) -> None:
     assert result["abstained"] is True
     assert result["rows"] == []
     assert "single total" in result["text"]
+
+
+@pytest.mark.parametrize(("failures", "served"), [(1, True), (2, False)])
+def test_one_empty_reply_from_the_model_is_tried_again(
+    tmp_path: Path, failures: int, served: bool
+) -> None:
+    """A transient 5xx is retried once. A second one is the answer: abstain."""
+    db = tmp_path / "t.sqlite"
+    _db(db)
+    calls = {"n": 0}
+
+    def _chat(messages: list[dict[str, Any]], *, tools: Any = None, timeout: float = 0) -> Any:
+        calls["n"] += 1
+        if calls["n"] <= failures:
+            raise OvCallError("ov_unreachable_502", status=502)
+        return inner(messages, tools=tools, timeout=timeout)
+
+    def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
+        if inner.calls[-1]["tools"] == ["list_quantities"]:
+            return _quantities([])
+        if len(inner.calls) == 1:
+            return _use("run_sql", {"sql": "select name from stock where qty > 5"}, "1")
+        return _answer("Alpha", ())
+
+    inner = Script([_step])
+    result = run_plain(
+        "List the items with more than 5 units",
+        warehouse=db,
+        grantable={"stock"},
+        dialect="sqlite",
+        chat=_chat,
+    )
+    if served:
+        assert result["abstained"] is False, result.get("text")
+        assert result["rows"] == [{"name": "Alpha"}]
+        assert "Alpha" in result["text"]
+    else:
+        assert calls["n"] == 2
+        assert result.get("fall_through") or result["abstained"] is True
+        assert not result.get("rows")

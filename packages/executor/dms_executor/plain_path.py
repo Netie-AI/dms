@@ -248,7 +248,7 @@ def run_plain(
     _note_plain_stage("understand", "done")
     _note_plain_stage("find", "started")
     hopped = {"ok": False}
-    caller = _after_first(_guarded_ov() if chat is None else chat, hopped)
+    caller = _after_first(_once_more(_guarded_ov() if chat is None else chat), hopped)
     grants = {str(name).lower() for name in grantable if str(name).strip()}
     if warehouse is None or not Path(warehouse).exists():
         return _finish(
@@ -479,6 +479,32 @@ def _is_model_miss(exc: BaseException) -> bool:
     if not isinstance(exc, OvCallError):
         return False
     return exc.timed_out or exc.code in _miss_codes()
+
+
+def _once_more(inner: Chat) -> Chat:
+    """Send a model call again, once, when the hop failed with a server error.
+
+    An empty or 5xx reply is transient and costs the person their answer. A
+    timeout is not retried: it has already used the time.
+    """
+    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError
+
+    def call(
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None = None,
+        timeout: float = STATEMENT_TIMEOUT_S,
+    ) -> dict[str, Any]:
+        try:
+            return inner(messages, tools=tools, timeout=timeout)
+        except OvCallError as exc:
+            server = exc.status is not None and exc.status >= 500
+            if exc.timed_out or not (server or exc.code == CODE_UNREADABLE):
+                raise
+            logger.info("plain_model_retry status=%s", exc.status)
+            return inner(messages, tools=tools, timeout=timeout)
+
+    return call
 
 
 def _after_first(inner: Chat, hopped: dict[str, bool]) -> Chat:
