@@ -16,7 +16,14 @@ export type Tile = {
   rows: Row[];
   row_count?: number;
   sql: string;
+  /** What the first figure is, when its column name may not say. */
+  unit?: "count" | "money";
+  /** The step of a series that is not by month. */
+  every?: "week";
+  /** The day the rows were read, when the data says so. */
+  as_of?: string;
 };
+export type Template = { id: string; title: string; chosen_by: "person" | "data"; options: { id: string; title: string }[] };
 export type Point = {
   headline: string;
   because: string;
@@ -48,6 +55,8 @@ export type BusinessView = {
   insights: Insights | null;
   actions?: Action[];
   tables: number;
+  /** Absent from an API that knows only the trading page. */
+  template?: Template;
 };
 
 async function call<T>(path: string, method: "GET" | "POST" | "DELETE", signal?: AbortSignal, body?: unknown): Promise<T> {
@@ -63,6 +72,8 @@ export const fetchBusiness = (space: string, signal?: AbortSignal) =>
   call<BusinessView>(encodeURIComponent(space), "GET", signal);
 export const fitTile = (space: string, tile: string) =>
   call<{ id: string; status: string }>(`${encodeURIComponent(space)}/tiles/${tile}/fit`, "POST");
+export const chooseTemplate = (space: string, template: string) =>
+  call<Template>(`${encodeURIComponent(space)}/template`, "POST", undefined, { template });
 export const makeInsights = (space: string) =>
   call<Insights>(`${encodeURIComponent(space)}/insights`, "POST");
 
@@ -93,6 +104,13 @@ const MONEY = /(_rm|myr|amount|sales|value|profit|revenue|outstanding|overdue|ow
 const COUNT = /(count|number|num_|_num|orders|invoices|deals|qty|quantity|days|level|hand)/i;
 export const isMoney = (column: string): boolean => MONEY.test(column) && !COUNT.test(column);
 
+/** The tile says what its first figure is. A count never takes a money sign, whatever its column is called. */
+export function moneyIn(t: Tile, column: string): boolean {
+  if (t.unit === "count") return /(_rm\b|myr|amount|value|worth)/i.test(column) && !COUNT.test(column);
+  if (t.unit === "money" && column === valueColumns(t)[0]) return !COUNT.test(column);
+  return isMoney(column);
+}
+
 /** RM only when the customer's own column names say so. */
 export function currencyOf(tiles: Tile[]): string {
   return tiles.some((t) => /_rm\b|myr/i.test(t.sql)) ? "RM " : "";
@@ -106,10 +124,10 @@ export function short(n: number): string {
 }
 export const full = (n: number): string => n.toLocaleString("en-MY", { maximumFractionDigits: 2 });
 
-export function cell(column: string, v: unknown, currency: string): string {
+export function cell(column: string, v: unknown, currency: string, money = isMoney(column)): string {
   if (v === null || v === undefined || v === "") return "none";
   const n = figure(v);
-  if (n !== null) return isMoney(column) ? currency + Math.round(n).toLocaleString("en-MY") : full(n);
+  if (n !== null) return money ? currency + Math.round(n).toLocaleString("en-MY") : full(n);
   const s = String(v);
   return /^\d{4}-\d{2}-\d{2}/.test(s) ? dayName(s) : s;
 }
@@ -123,6 +141,21 @@ export function monthName(ym: string, long = false): string {
   if (Number.isNaN(d.getTime())) return ym;
   return d.toLocaleDateString("en-GB", { month: long ? "long" : "short", ...(long && { year: "numeric" }) });
 }
+/** The key of one bar: a month, or the Monday a week starts on. */
+export const periodKey = (t: Tile, v: unknown): string => String(v).slice(0, t.every === "week" ? 10 : 7);
+export function periodName(key: string, long = false): string {
+  if (key.length < 10) return monthName(key, long);
+  return long ? `the week of ${dayName(key)}` : dayName(key).replace(/ \d{4}$/, "");
+}
+/** The period that was still running when the data was read, or today when it does not say. */
+export function runningPeriod(t: Tile, today = new Date()): string {
+  const read = t.as_of ? new Date(`${t.as_of}T00:00:00`) : today;
+  const last = read < today ? read : today;
+  const d = new Date(last.getFullYear(), last.getMonth(), last.getDate());
+  if (t.every === "week") d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return periodKey(t, iso);
+}
 export const heading = (column: string): string => {
   const s = column.replace(/_(rm|myr)$/i, "").replace(/_/g, " ");
   return s.charAt(0).toUpperCase() + s.slice(1);
@@ -135,12 +168,15 @@ export function kpis(tiles: Tile[], today = new Date()): Kpi[] {
   const by = new Map(tiles.filter((t) => t.status === "ok").map((t) => [t.id, t]));
   const cur = currencyOf(tiles);
   const out: Kpi[] = [];
-  const now = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
-  for (const [id, label] of [["sales_by_month", "Sales"], ["profit_by_month", "Gross profit"]]) {
+  for (const [id, label] of [
+    ["sales_by_month", "Sales"], ["profit_by_month", "Gross profit"],
+    ["work_by_week", "Finished"], ["money_in_by_month", "Money in"], ["spending_by_month", "Spending"],
+  ]) {
     const t = by.get(id);
     if (!t) continue;
     const [name, value] = [labelColumn(t), valueColumns(t)[0]];
-    const rows = t.rows.filter((r) => String(r[name]).slice(0, 7) < now);
+    const rows = t.rows.filter((r) => periodKey(t, r[name]) < runningPeriod(t, today));
+    const called = (r: Row) => periodName(periodKey(t, r[name]), true);
     const last = rows[rows.length - 1];
     const before = rows[rows.length - 2];
     const n = last ? figure(last[value]) : null;
@@ -151,16 +187,22 @@ export function kpis(tiles: Tile[], today = new Date()): Kpi[] {
       change === null
         ? ""
         : change === 0
-          ? `level with ${monthName(String(before[name]), true)}`
-          : `${change > 0 ? "up" : "down"} ${Math.abs(change)}% on ${monthName(String(before[name]), true)}`;
+          ? `level with ${called(before)}`
+          : `${change > 0 ? "up" : "down"} ${Math.abs(change)}% on ${called(before)}`;
     out.push({
       id,
-      label: `${label}, ${monthName(String(last[name]), true)}`,
-      value: cur + short(n),
+      label: `${label}, ${called(last)}`,
+      value: (t.unit === "count" ? "" : cur) + short(n),
       note,
       tile: id,
-      bad: change !== null && change < 0,
+      bad: change !== null && (id === "spending_by_month" ? change > 0 : change < 0),
     });
+  }
+  const open = by.get("open_work");
+  if (open) {
+    const nums = valueColumns(open).map((c) => figure(open.rows[0][c]) ?? 0);
+    const note = nums.length > 2 ? `${full(Math.round(nums[1]))} days old on average, the oldest is ${full(Math.round(nums[2]))} days` : "";
+    out.push({ id: "open_work", label: "Open work", value: short(nums[0]), note, tile: "stuck_reviews" });
   }
   const owed = by.get("owed");
   if (owed) {
@@ -203,7 +245,7 @@ export async function pool<T>(items: T[], width: number, job: (item: T) => Promi
 /** What happened to an action's figure, in words. It never says the action caused it. */
 export function outcome(a: Action, tile: Tile | undefined, currency: string): string {
   if (a.before === null) return "No single figure to follow for this one.";
-  const show = (n: number) => cell(a.column, n, currency);
+  const show = (n: number) => cell(a.column, n, currency, tile ? moneyIn(tile, a.column) : undefined);
   if (a.gone) return `Was ${show(a.before)}. ${a.subject || "It"} is no longer in "${tile?.title ?? "the list"}".`;
   if (a.lost || a.now === null) return `Was ${show(a.before)}. ${a.subject || "This figure"} cannot be found in your data now, so there is nothing to compare. A changed name does this.`;
   if (a.now === a.before) return `${show(a.before)} when you started. No change yet.`;

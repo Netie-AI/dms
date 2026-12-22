@@ -1,12 +1,12 @@
 import { useState } from "react";
-import { cell, figure, full, heading, isMoney, labelColumn, valueColumns, type Tile } from "@/lib/business";
+import { cell, figure, full, heading, labelColumn, moneyIn, valueColumns, type Tile } from "@/lib/business";
 
 /** Names with one figure each, longest bar first as the query returned them. */
 export function RankBars({ tile, currency }: { tile: Tile; currency: string }) {
   const name = labelColumn(tile);
   const [value, second] = valueColumns(tile);
   const top = Math.max(...tile.rows.map((r) => Math.abs(figure(r[value]) ?? 0)), 1);
-  const money = isMoney(value) ? currency : "";
+  const money = moneyIn(tile, value) ? currency : "";
   return (
     <ul className="space-y-3">
       {tile.rows.slice(0, 10).map((r, i) => {
@@ -18,7 +18,7 @@ export function RankBars({ tile, currency }: { tile: Tile; currency: string }) {
               <span className="min-w-0 truncate">{String(r[name] ?? "none")}</span>
               <span className="shrink-0 font-semibold tabular-nums">
                 {money}{full(Math.round(n))}
-                {more !== null ? <span className="ml-2 font-normal text-[var(--biz-soft)]">{full(more)} {/deal/i.test(second) ? "deals" : heading(second).toLowerCase()}</span> : null}
+                {more !== null ? <span className="ml-2 font-normal text-[var(--biz-soft)]">{tile.unit && moneyIn(tile, second) ? currency : ""}{full(more)} {/deal/i.test(second) ? "deals" : heading(second).toLowerCase()}</span> : null}
               </span>
             </div>
             <div className="mt-1 h-1.5 bg-[var(--biz-rule)]">
@@ -44,12 +44,12 @@ export function RowsTable({ tile, currency, phone }: { tile: Tile; currency: str
       <ul className="divide-y divide-[var(--biz-rule)]">
         {tile.rows.slice(0, all ? 10 : 4).map((r, i) => (
           <li key={i} className="py-3 first:pt-0">
-            <p className="font-semibold">{cell(first, r[first], currency)}</p>
+            <p className="font-semibold">{cell(first, r[first], currency, moneyIn(tile, first))}</p>
             <dl className="mt-1 grid grid-cols-2 gap-x-4 gap-y-1 text-sm">
               {rest.map((c) => (
                 <div key={c} className="min-w-0">
                   <dt className="truncate text-[13px] text-[var(--biz-soft)]">{heading(c)}</dt>
-                  <dd className="truncate tabular-nums">{cell(c, r[c], currency)}</dd>
+                  <dd className="truncate tabular-nums">{cell(c, r[c], currency, moneyIn(tile, c))}</dd>
                 </div>
               ))}
             </dl>
@@ -71,7 +71,7 @@ export function RowsTable({ tile, currency, phone }: { tile: Tile; currency: str
         <tbody>
           {tile.rows.slice(0, 10).map((r, i) => (
             <tr key={i}>
-              {[first, ...rest].map((c) => <td key={c} className={numeric.has(c) ? "num" : /^\d{4}-\d{2}-\d{2}/.test(String(r[c])) ? "whitespace-nowrap" : ""}>{cell(c, r[c], currency)}</td>)}
+              {[first, ...rest].map((c) => <td key={c} className={numeric.has(c) ? "num" : /^\d{4}-\d{2}-\d{2}/.test(String(r[c])) ? "whitespace-nowrap" : ""}>{cell(c, r[c], currency, moneyIn(tile, c))}</td>)}
             </tr>
           ))}
         </tbody>
