@@ -33,6 +33,7 @@ FAKE = """#!/usr/bin/env python3
 import json, sys, time
 from pathlib import Path
 here = Path(__file__).parent
+(here / "rounds").touch()
 argv = sys.argv[1:]
 seen = here / "seen.json"
 calls = json.loads(seen.read_text()) if seen.exists() else []
