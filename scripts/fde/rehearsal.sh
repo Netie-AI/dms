@@ -113,7 +113,7 @@ up() {
   log_time databases_up "$t"
   t=$(now)
   docker run -d --name client-sim-api --cpus 3 $LIMITS --network "$NET" --env-file "$DATA/secrets.env" \
-    -e REHEARSAL_SHIM="$SHIM" -e REHEARSAL_USAGE_STOP="${REHEARSAL_USAGE_STOP:-0.97}" -v "$SRC:/src:ro" --user 0:0 -v "$DATA/work:/work" -v "$DATA/lake:/lake" \
+    -e REHEARSAL_SHIM="$SHIM" -e REHEARSAL_FLAGS="${REHEARSAL_FLAGS:-}" -e REHEARSAL_USAGE_STOP="${REHEARSAL_USAGE_STOP:-0.97}" -v "$SRC:/src:ro" --user 0:0 -v "$DATA/work:/work" -v "$DATA/lake:/lake" \
     -v "$(dirname "$GUARD"):/guard:ro" --entrypoint sh "$IMAGE" /src/scripts/fde/rehearsal_boot.sh >/dev/null
   i=0
   until docker exec client-sim-api python -c "import urllib.request as u;u.urlopen('http://127.0.0.1:8190/health',timeout=3)" 2>/dev/null; do

@@ -30,6 +30,8 @@ export DMS_ASK_MODE=live
 export DMS_PLAIN_FIRST_CALL_S=90
 export DMS_SERVING_DEADLINE_S=120
 ENV
+# Extra product flags for one engagement, as "NAME=1 NAME2=1".
+for flag in ${REHEARSAL_FLAGS:-}; do echo "export $flag" >> /work/env.sh; done
 ( cd /cortex && PACK=dms CORTEX_PROFILE=core CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 \
     PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site \
     python -m uvicorn CortexOS.api.main:app --host 127.0.0.1 --port 8191 > /work/cortex.log 2>&1 & )
