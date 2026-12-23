@@ -1,0 +1,8 @@
+{
+  "schema": "netie.fde.insights_checks/1",
+  "status": "PASS",
+  "checks": [
+    {"id": "deck-1", "kind": "deck", "status": "PASS", "verified_against": "test_results"},
+    {"id": "app-1", "kind": "app", "status": "PASS", "verified_against": "test_results"}
+  ]
+}

@@ -1,0 +1,71 @@
+# DMS-COLD-SCOREBOARD-01. Offline synthetic stub on every PR, main, and tag.
+# No secrets. No model. Not an accuracy score. Not a required CI job.
+name: cold-scoreboard
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: cold-scoreboard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install the grader's two libraries
+        run: python -m pip install "sqlglot>=27,<28" "PyYAML>=6" "pytest>=8.0"
+
+      - name: Offline stub scoreboard
+        run: |
+          set -euo pipefail
+          python scripts/bench/scoreboard/__main__.py offline --out scoreboard-out
+          test -s scoreboard-out/scoreboard.json
+          test -s scoreboard-out/scoreboard.md
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          body = json.loads(Path("scoreboard-out/scoreboard.json").read_text())
+          assert body["mode"] == "offline"
+          assert "offline stub, not an accuracy score" in body["label"]
+          assert body["pass"] is False
+          assert body["not_pass"] is True
+          md = Path("scoreboard-out/scoreboard.md").read_text()
+          assert "goldpin_NL107" not in md
+          assert "gold_sql" not in md
+          print("cold-scoreboard offline ok", body.get("commit"), body.get("status"))
+          PY
+
+      - name: Scoreboard tests
+        run: python -m pytest tests/test_cold_scoreboard.py -q --tb=short -p no:cacheprovider --noconftest
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f scoreboard-out/scoreboard.md ]; then
+            cat scoreboard-out/scoreboard.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload the scoreboard
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cold-scoreboard
+          if-no-files-found: ignore
+          path: |
+            scoreboard-out/scoreboard.json
+            scoreboard-out/scoreboard.md

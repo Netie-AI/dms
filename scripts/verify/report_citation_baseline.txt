@@ -1,0 +1,2 @@
+# Grandfathered accuracy lines in docs/reports. This file may only shrink.
+# Columns: path, sha256 of the line. Do not add a key.

@@ -1673,36 +1673,10 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
             seen = mysql_dialect.precheck(text)
         except mysql_dialect.MysqlDialectError as exc:
             raise InplaceQueryError(exc.code, exc.detail) from None
-        try:
-            trees = [t for t in sqlglot.parse(text, read=read) if t is not None]
-        except Exception as exc:
-            raise InplaceQueryError("sql_not_analyzable", str(exc)[:200]) from exc
-    else:
-        data_dialects = list(
-            dict.fromkeys(
-                str(info.get("dialect") or SERVING_DIALECT)
-                for info in catalog["tables"].values()
-                # MySQL text is read as MySQL only under its flag (the branch above).
-                if info.get("kind") != "people_map"
-                and info.get("dialect") not in (None, "", mysql_dialect.MYSQL)
-            )
-        )
-        parse_dialects = (
-            [data_dialects[0], SERVING_DIALECT]
-            if len(data_dialects) == 1 and data_dialects[0] != SERVING_DIALECT
-            else [SERVING_DIALECT, *(d for d in data_dialects if d != SERVING_DIALECT)]
-        )
-        last_parse_exc: Exception | None = None
-        for pdialect in parse_dialects:
-            try:
-                trees = [t for t in sqlglot.parse(text, read=pdialect) if t is not None]
-                if trees:
-                    break
-            except Exception as exc:
-                last_parse_exc = exc
-        if not trees and last_parse_exc is not None:
-            why = str(last_parse_exc)[:200]
-            raise InplaceQueryError("sql_not_analyzable", why) from last_parse_exc
+    try:
+        trees = [t for t in sqlglot.parse(text, read=read) if t is not None]
+    except Exception as exc:
+        raise InplaceQueryError("sql_not_analyzable", str(exc)[:200]) from exc
     if len(trees) != 1:
         raise InplaceQueryError("multi_statement", "only one read-only SELECT is allowed")
     tree = trees[0]

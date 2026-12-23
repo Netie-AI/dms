@@ -546,19 +546,9 @@ def _should_demote_ambiguous_ranking(
 #: "per country" - E12 must not treat the word "total" as a one-number ask
 #: when a grouping preposition is present (live 2026-08-28: Finance spend
 #: and stock-by-category certified queries were demoted).
-#: "which products at which branches" / "for every product" / "list" are the
-#: same class: two grouping dimensions or an explicit per-item ask,
-#: even when "how many" also appears (live 2026-12-17: E12 demoted a stockout
-#: list; BIRD list asks were scored as one total).
-#: "the first 4 characters of the date" counts characters of a value, not rows.
-_TOP_N_ASK = re.compile(
-    r"\b(?:top|bottom|first|last|highest|lowest)\s+(\d+)\b"
-    r"(?![\s-]*(?:characters?|chars?|digits?|letters?|strings?)\b)",
-    re.I,
-)
+_TOP_N_ASK = re.compile(r"\b(?:top|bottom|first|last|highest|lowest)\s+(\d+)\b", re.I)
 _PER_GROUP_ASK = re.compile(
-    r"\b(?:for\s+each|for\s+every|list\s+every|per|each)\s+[a-z_]+"
-    r"|\bwhich\s+[a-z][a-z0-9_]*\s+(?:at|and)\s+which\b"
+    r"\b(?:for\s+each|per|each)\s+[a-z_]+"
     r"|\bbreakdown\b"
     r"|\bgroup(?:ed)?\s+by\b"
     r"|\brank\s+[a-z_]+"

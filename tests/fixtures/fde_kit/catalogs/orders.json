@@ -1,0 +1,40 @@
+{
+  "schema": "netie.universal_source_catalog/1",
+  "source_id": "orders_db",
+  "kind": "sql",
+  "entities": [
+    {
+      "name": "orders",
+      "row_estimate": 12000,
+      "keys": ["order_id"],
+      "columns": [
+        {"name": "order_id", "type": "integer", "nullable": false},
+        {"name": "customer_id", "type": "integer", "nullable": false},
+        {"name": "status", "type": "text", "nullable": false},
+        {"name": "shipped_at", "type": "timestamp", "nullable": true}
+      ]
+    },
+    {
+      "name": "order_lines",
+      "row_estimate": 48000,
+      "keys": ["line_id"],
+      "columns": [
+        {"name": "line_id", "type": "integer", "nullable": false},
+        {"name": "order_id", "type": "integer", "nullable": false},
+        {"name": "sku", "type": "text", "nullable": false},
+        {"name": "qty", "type": "integer", "nullable": false},
+        {"name": "line_amount", "type": "numeric", "nullable": false}
+      ]
+    },
+    {
+      "name": "customers",
+      "row_estimate": 900,
+      "keys": ["customer_id"],
+      "columns": [
+        {"name": "customer_id", "type": "integer", "nullable": false},
+        {"name": "email", "type": "text", "nullable": true},
+        {"name": "region", "type": "text", "nullable": false}
+      ]
+    }
+  ]
+}

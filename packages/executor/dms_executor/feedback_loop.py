@@ -606,7 +606,7 @@ def _gated_read(
         raise ValueError("serving_unavailable") from None
     if err or rows is None:
         raise ValueError(err or "execute_failed")
-    masked = _mask_adjust_rows(sql_text, rows)
+    masked = _mask_adjust_rows(sql_text, rows, db=Path(db), allowed=allowed, dialect=read)
     return {
         "ok": True,
         "rows": masked[:_ADJUST_PREVIEW_CAP],

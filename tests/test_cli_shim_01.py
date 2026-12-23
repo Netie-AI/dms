@@ -952,6 +952,36 @@ print(json.dumps({{"session_id": "sess-sql", "result": json.dumps(out)}}))
         httpd.server_close()
 
 
+MODEL_CLI = """
+import json, sys
+picked = sys.argv[sys.argv.index("--model") + 1] if "--model" in sys.argv else "the-default"
+used = {"helper": {"outputTokens": 3}, picked: {"outputTokens": 40}}
+print(json.dumps({"session_id": "s", "result": '{"content": "ok"}', "modelUsage": used}))
+"""
+
+
+@pytest.mark.parametrize(
+    ("asked", "env", "answered"),
+    [
+        ("claude", "", "the-default"),
+        ("claude", "claude-sonnet-5-6", "claude-sonnet-5-6"),
+        ("sonnet", "", "sonnet"),
+        ("opus", "claude-sonnet-5-6", "opus"),
+    ],
+)
+def test_model_is_pinned_and_the_reply_names_who_answered(
+    asked: str, env: str, answered: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DMS_SHIM_MODEL", env)
+    cfg = _cfg(_fake_cli(tmp_path, MODEL_CLI))
+    job = shim.Job("hi", asked, False)
+    shim._run_job(job, cfg, {})
+    assert job.status == 200
+    assert job.payload["choices"][0]["message"]["content"] == "ok"
+    assert job.payload["served_model"] == answered
+    assert job.payload["model"] == f"claude-code/{answered}"
+
+
 def test_a_requested_json_schema_reaches_the_cli() -> None:
     """A CLI has no response_format. Dropped, the AO compile refused 5 of 7 tables."""
     schema = {"type": "object", "properties": {"terms": {"type": "array"}}}

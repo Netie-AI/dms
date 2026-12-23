@@ -58,6 +58,15 @@ Sibling of Cortex (engine) and OpenVault (keys/LLM). DMS is the **consumer**; Co
 | cortex-engine | 2.5.0 (pin via compose) | Floats under contract |
 | dms | 0.1.0 | → 1.0.0 at first paying install |
 
+## Install
+
+One Linux machine, one command: [docs/DEPLOY.md](docs/DEPLOY.md) ("One command"). Production host: the same page ("Host install"). The contract wheel is built from `packages/cortex_contract` in `Netie-AI/Cortex`. The block below is the Netie developer laptop (Windows), not a customer install.
+
+```bash
+sudo apt-get install -y git postgresql && curl -LsSf https://astral.sh/uv/install.sh | sh
+git clone https://github.com/Netie-AI/dms.git && cd dms && python3 scripts/install/netie.py install --sample
+```
+
 ## Quick start (T0 skeleton)
 
 ```powershell

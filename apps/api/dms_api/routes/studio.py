@@ -16,9 +16,11 @@ from dms_api.deps import CortexDep, SettingsDep
 from dms_api.gatekeeping import enforce
 from dms_api.gov_guard import guard_feature, guard_upload_path
 from dms_api.wiring import (
+    INGEST_BUSY_RETRY_AFTER_S,
     IngestBusy,
     batch_ingest,
     bronze_list,
+    ingest_busy_detail,
     list_document_chunks,
     list_verified_queries,
     register_verified_query,
@@ -31,7 +33,6 @@ from dms_api.wiring import (
 
 router = APIRouter(prefix="/v1/studio", tags=["studio"])
 
-_INGEST_BUSY = {"status": "busy, retrying", "code": "ingest_wait_timeout"}
 _UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
@@ -42,8 +43,12 @@ def _staged_suffix(filename: str) -> str:
     return ".upload"
 
 
-def _busy_ingest() -> HTTPException:
-    return HTTPException(status_code=409, detail=_INGEST_BUSY)
+def _busy_ingest(exc: IngestBusy) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail=ingest_busy_detail(exc.code),
+        headers={"Retry-After": str(INGEST_BUSY_RETRY_AFTER_S)},
+    )
 
 
 async def _stage_upload(upload: UploadFile, dest: Path) -> None:
@@ -105,7 +110,7 @@ async def ingest_file(
         try:
             receipt = await run_in_threadpool(batch_ingest, [(name, staged)], space_id=space_id)
         except IngestBusy as exc:
-            raise _busy_ingest() from exc
+            raise _busy_ingest(exc) from exc
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
         files_seen=receipt["files_seen"],
@@ -165,7 +170,7 @@ async def ingest_batch_files(
         try:
             receipt = await run_in_threadpool(batch_ingest, payloads, space_id=space_id)
         except IngestBusy as exc:
-            raise _busy_ingest() from exc
+            raise _busy_ingest(exc) from exc
     attention = receipt.get("need_attention", 0)
     return ReceiptOut(
         files_seen=receipt["files_seen"],

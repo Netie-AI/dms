@@ -1,0 +1,9 @@
+{
+  "documents": [
+    {
+      "_id": "p1",
+      "name": "Ada",
+      "address": {"line": "1 Main", "city": "Oslo"}
+    }
+  ]
+}

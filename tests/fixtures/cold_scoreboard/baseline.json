@@ -1,0 +1,17 @@
+{
+  "mode": "offline",
+  "label": "offline stub, not an accuracy score",
+  "datasets": [
+    {
+      "id": "synthetic",
+      "arm": "stub",
+      "ex": {"correct": 3, "total": 6},
+      "correct": 2,
+      "wrong": 1,
+      "abstain": 1,
+      "rule_served": 1,
+      "error": 1,
+      "n": 6
+    }
+  ]
+}

@@ -5,6 +5,7 @@ import { SqlSourcePanel } from "@/components/SqlSourcePanel";
 import { SourcesPanel } from "@/components/studio/SourcesPanel";
 import { useFeature } from "@/lib/features";
 import { CreateDocsPanel, seedsFromMessages } from "@/components/studio/CreateDocsPanel";
+import { ForecastActionPanel } from "@/components/studio/ForecastActionPanel";
 import { CatalogPanel } from "@/components/studio/CatalogPanel";
 import { GovConsole } from "@/components/studio/GovConsole";
 import { PeopleMapPanel } from "@/components/studio/PeopleMapPanel";
@@ -12,6 +13,7 @@ import { ReadyGuide } from "@/components/studio/ReadyGuide";
 import { ChatTurn } from "@/components/studio/ChatTurn";
 import { CreateSurface } from "@/components/studio/CreateSurface";
 import { CreateAppPanel } from "@/components/studio/CreateAppPanel";
+import { SkillRunnerPanel } from "@/components/studio/SkillRunnerPanel";
 import { SkillsGate } from "@/pages/SkillsPanel";
 import { useApp } from "@/context/AppContext";
 import { chatVisibilityLine, isRefused } from "@/lib/receiptLines";
@@ -416,9 +418,11 @@ export function StudioPage() {
       </div>
 
       <CreateSurface spaceId={activeSpaceId} />
+      <ForecastActionPanel spaceId={activeSpaceId} seeds={seedsFromMessages(messages)} />
       <CreateDocsPanel seeds={seedsFromMessages(messages)} spaceId={activeSpaceId} startOpen />
       <CreateAppPanel spaceId={activeSpaceId} />
       <SkillsGate />
+      <SkillRunnerPanel spaceId={activeSpaceId} />
       <GovConsole />
       <CatalogPanel />
 

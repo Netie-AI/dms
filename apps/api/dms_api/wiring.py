@@ -18,6 +18,19 @@ from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
+# The app maps this to the named busy answer below, never a 500.
+IngestWaitTimeout = dms_executor.IngestWaitTimeout
+
+#: What a user reads when an upload could not get the warehouse file in time.
+INGEST_BUSY_MESSAGE = "The data file is in use. Send the upload again in a few seconds."
+#: Seconds a client should wait before it sends the upload again.
+INGEST_BUSY_RETRY_AFTER_S = 5
+
+
+def ingest_busy_detail(code: str) -> dict[str, str]:
+    """The 409 body for a busy lake. ``code`` names who held it, no driver text."""
+    return {"status": "busy, retrying", "code": code, "message": INGEST_BUSY_MESSAGE}
+
 
 def build_ask_service(
     cortex: CortexClient | None,
@@ -167,7 +180,15 @@ def scrub_ask_envelope(env: dict[str, Any]) -> dict[str, Any]:
 
 
 class IngestBusy(Exception):
-    """Lake still has readers. Studio maps this to HTTP 409, never 500."""
+    """Lake still has readers. Studio maps this to HTTP 409, never 500.
+
+    ``code`` is the timeout's own: ``ingest_wait_timeout`` for a reader in this
+    process, ``warehouse_busy`` for another process (Cortex) holding the file.
+    """
+
+    def __init__(self, code: str = "ingest_wait_timeout") -> None:
+        super().__init__(code)
+        self.code = code
 
 
 def batch_ingest(
@@ -184,7 +205,7 @@ def batch_ingest(
     try:
         return dms_executor.ingest_after_readers(_run)
     except dms_executor.IngestWaitTimeout as exc:
-        raise IngestBusy() from exc
+        raise IngestBusy(exc.code) from exc
 
 
 def auto_onto_after_landing(
@@ -308,6 +329,20 @@ def preview_adjusted_sql(*, space_id: str, sql: str) -> dict[str, Any]:
         space_id=space_id,
         sql=sql,
         dialect=dms_executor.SERVING_DIALECT,
+    )
+
+
+def run_gated_sql(*, space_id: str, sql: str) -> dict[str, Any]:
+    """Grant-checked read-only run. No feature flag of its own.
+
+    Same gates as steward Adjust preview (``validate_compiled_sql`` then
+    ``run_readonly``). Does not require ``DMS_STUDIO_ADJUST``.
+    """
+    return dms_executor.run_gated_sql(
+        sql=sql,
+        space_id=space_id,
+        dialect=dms_executor.SERVING_DIALECT,
+        model_checks=True,
     )
 
 
@@ -1216,6 +1251,13 @@ def tag_refusal_text(table: str, column: str, check: Any) -> str:
     return dms_executor.tag_refusal_text(table, column, check)
 
 
+def tag_sample_digest(check: Any) -> str | None:
+    """124c: the digest of a clear check's samples, or None when it holds none."""
+    if not isinstance(check, dms_executor.TagCheck) or not check.ok:
+        return None
+    return dms_executor.tag_sample_digest(check.samples)
+
+
 def read_live_ontology(section: str, *, space_id: str | None) -> dict[str, Any]:
     """The ontology page body for one Space.
 
@@ -1429,11 +1471,20 @@ def _object_row(raw: dict[str, Any]) -> dict[str, Any] | None:
                 break
         if not prop:
             continue
+        column = attr.get("source_column")
         properties.append(
-            {"name": prop, "type": str(attr.get("type") or ""), "agent_visible": True}
+            {
+                "name": prop,
+                "type": str(attr.get("type") or ""),
+                "agent_visible": True,
+                # 124c: the stored column a steward's non_personal tag names.
+                "column": column.strip() if isinstance(column, str) and column.strip() else prop,
+            }
         )
+    relation = raw.get("relation") or raw.get("table") or raw.get("source_table")
     return {
         "id": name,
+        "relation": relation.strip() if isinstance(relation, str) and relation.strip() else None,
         "description": str(raw.get("description") or ""),
         "primary_key": _key_text(raw.get("key")),
         "properties": properties,
@@ -1775,6 +1826,112 @@ def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[st
     )
     return dms_executor.propose_space_ontology(
         path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id
+    )
+
+
+# ---- ontology review and DMS's own objects (dms#284, dms#280). The routes hold the gate.
+def onto_ask_enabled() -> bool:
+    return dms_executor.onto_view.enabled()
+
+
+def onto_space_id(space_id: str) -> str:
+    return dms_executor.canonical_space_id(space_id.strip())
+
+
+def onto_demo_space(space_id: str) -> bool:
+    return dms_executor.is_demo_space(onto_space_id(space_id) or None)
+
+
+def _onto_scope(space_id: str) -> tuple[Any, list[str], str]:
+    path = dms_executor.warehouse_path()
+    space = onto_space_id(space_id)
+    tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
+        space_id=space
+    )
+    return path, tables, space
+
+
+def onto_review_page(space_id: str) -> dict[str, Any]:
+    return dms_executor.onto_review.review(*_onto_scope(space_id))
+
+
+def onto_review_propose(space_id: str, *, actor: str, tenant_id: str) -> dict[str, Any]:
+    path, tables, space = _onto_scope(space_id)
+    return dms_executor.onto_review.propose(
+        path, tables, space_id=space, actor=actor, tenant_id=tenant_id
+    )
+
+
+def onto_review_need(
+    space_id: str, need: dict[str, Any], *, actor: str, tenant_id: str
+) -> dict[str, Any]:
+    path, tables, space = _onto_scope(space_id)
+    return dms_executor.onto_review.propose_need(
+        path, tables, need, space_id=space, actor=actor, tenant_id=tenant_id
+    )
+
+
+def onto_review_measure(
+    space_id: str, body: dict[str, Any], *, actor: str, tenant_id: str
+) -> dict[str, Any]:
+    path, tables, space = _onto_scope(space_id)
+    return dms_executor.onto_review.write_measure(
+        path, tables, body, space_id=space, actor=actor, tenant_id=tenant_id
+    )
+
+
+def onto_review_decide(
+    space_id: str, item_id: str, decision: str, changes: dict[str, str]
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    return dms_executor.onto_review.decide(*_onto_scope(space_id), item_id, decision, changes)
+
+
+def onto_things(space_id: str, title: str, find: str) -> dict[str, Any]:
+    path, tables, space = _onto_scope(space_id)
+    catalog, rows = dms_executor.onto_objects.space_catalog(path, tables, space)
+    return dms_executor.onto_objects.things(catalog, rows, space, title, find)
+
+
+def onto_own_type(
+    space_id: str, title: str, key: str, *, actor: str, tenant_id: str
+) -> dict[str, Any]:
+    item = ("object", dms_executor.onto_objects.own_type(title, key))
+    got = dms_executor.onto_review._store([item], onto_space_id(space_id), actor, tenant_id)
+    return {"status": "proposed", "item_ids": [i["id"] for i in got["items"]]}
+
+
+def onto_declare(
+    space_id: str, item_id: str, own_properties: list[dict[str, Any]], rules: list[dict[str, Any]]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    path, tables, space = _onto_scope(space_id)
+    payload = dms_executor.onto_objects.changed_object(
+        path, tables, space, item_id, own_properties, rules
+    )
+    items = dms_executor.onto_view.scoped_items(space, "approved")
+    row = next(r for r in items if r["id"] == item_id)
+    return row, payload
+
+
+def onto_run_propose(space_id: str, request: dict[str, Any], *, actor: str) -> Any:
+    from dms_core.control_plane import onto_actions
+
+    path, tables, space = _onto_scope(space_id)
+    catalog, rows = dms_executor.onto_objects.space_catalog(path, tables, space)
+    return onto_actions.propose(
+        request, catalog, onto_actions.things_store(), rows, space=space, actor=actor
+    )
+
+
+def onto_run_apply(
+    space_id: str, run_id: str, *, actor: str, approval_ref: str, append: Any
+) -> Any:
+    from dms_core.control_plane import onto_actions
+
+    path, tables, space = _onto_scope(space_id)
+    catalog, rows = dms_executor.onto_objects.space_catalog(path, tables, space)
+    return onto_actions.apply(
+        run_id, catalog, onto_actions.things_store(), rows,
+        space=space, actor=actor, approval_ref=approval_ref, append=append,
     )
 
 

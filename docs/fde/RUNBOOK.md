@@ -6,7 +6,7 @@ Start with [README.md](README.md): what the engagement builds, the agent you ope
 
 Companion pieces:
 - `scripts/verify/fde_scenarios.py` and `tests/fde_scenarios/` (FDE-SCENARIOS-01): five practice companies on four engines. Rehearse here before touching a customer.
-- `scripts/verify/fde_land.py` (FDE-LAND-01, #506): walks connect, ontology and ask with receipts against one warehouse.
+- `scripts/verify/fde_land.py` (FDE-LAND-01, #506): walks connect, ontology and ask with receipts against one warehouse. On the host install (`DMS_CONNECT_AUTH=1` or `DMS_HARNESS_SEC=1`, no SSO) set `FDE_DMS_BEARER` to the DMS service bearer, or the connect stops 401 `connect_auth_required`.
 - `docs/NEXT_COMPANY_ONTOLOGY_SCALE.md`: what to copy from the demo and what not to.
 
 House rules that apply on every engagement:
@@ -28,6 +28,12 @@ House rules that apply on every engagement:
    FDE_SOURCE_PASSWORD=... python scripts/verify/fde_scenarios.py --fidelity postgresql --user <ro_role> --expect-keys --company retail
    ```
    Done when fidelity prints `gold 17 ok / 0 mismatch / 0 error` and the PK/FK counts match.
+   With no database server, use SQLite files (no password needed, any value will do):
+   ```bash
+   python scripts/verify/fde_scenarios.py --load sqlite --out-dir /tmp/fde
+   DMS_SQLITE_SOURCE_ROOT=/tmp/fde FDE_SOURCE_PASSWORD=x python scripts/verify/fde_scenarios.py --fidelity sqlite --out-dir /tmp/fde --expect-keys
+   ```
+   To land one through the API, start DMS with `DMS_SQLITE_SOURCE_ROOT` set and send `{"kind":"sqlite","host":"localhost","database":"fde_retail.sqlite","user":"x","password":"x","space_id":"<id>"}` to `POST /v1/studio/sources/sql`. With `DMS_CONNECT_AUTH=1`, sign in first (DEPLOY step 5) and send the session as a bearer.
 2. Confirm their engine is supported (see the table below). If it is not, stop and raise it now, not on site.
 3. Send the access request in the security section (read-only login, network path, PII list).
 4. Provision this company's tenant row before anyone creates a Space. See "Provision the tenant" below. A second company that skips this step and keeps the default `DMS_TENANT_ID` lands in the live Studio list of that default tenant.
@@ -107,6 +113,7 @@ All engines land in DuckDB bronze and every answer runs there (extract-only, DR-
 2. **Credential custody**:
    - Preferred: the customer's DBA puts the read-only password into the tenant's OpenVault. DMS receives an OpenVault credential reference through `POST /v1/connect/sources` (flag `DMS_CONNECT_API`; with `DMS_CONNECT_V2` on, the connection and its grants persist in Postgres; without it they are process memory and you re-connect after a restart). A raw secret in that body is rejected.
    - Fallback: `POST /v1/studio/sources/sql` with `{kind, host, port, database, user, password, tables?, max_rows?, space_id}`. The password is used once and is not stored. Type it through a secure prompt or `FDE_SOURCE_PASSWORD`, never in chat, a ticket or a shell history.
+   - On the host install (`docs/DEPLOY.md` step 5: `DMS_CONNECT_AUTH=1` or `DMS_HARNESS_SEC=1`, no `DMS_SSO`, no `DMS_CONNECT_API`) the fallback is the only connect route, and an anonymous call is refused 401 `connect_auth_required` before any connection. Send the DMS service bearer from the file `DMS_OV_SERVICE_TOKEN_FILE` names, read from the file so the token never sits on the command line: `-H @<(printf 'Authorization: Bearer %s\n' "$(sudo cat /etc/netie/dms_ov_service_token)")`. With `DMS_SSO=1`, a signed-in steward or admin can use the Studio form instead. The tables land in the Space named by `space_id`, and that Space answers from them with no grant call: step 4 is for the `/v1/connect` path only (`tests/test_deploy_connect_path_01.py`).
    - The fallback registers nothing to grant unless `DMS_SQL_SOURCE_BIND=1`. With
      it on, the receipt has a `source_id` and the grant is
      `POST /v1/studio/sources/{source_id}/grants` with `{"tables": [...]}` (the
@@ -117,7 +124,7 @@ All engines land in DuckDB bronze and every answer runs there (extract-only, DR-
    - `untyped_columns`: numeric columns that stayed text are refused at ask time. Fix the source type, or accept that the column is not measurable.
    - `skipped`: tables the login cannot see. That is a grant problem on their side.
    - `note`: renames, such as a bronze-name suffix or a duplicate column.
-4. **Grant**: `POST /v1/connect/sources/{source_id}/grants` (CONNECT-GRANT-01). Grant only the tables this Space should answer from.
+4. **Grant** (the `/v1/connect` path only): `POST /v1/connect/sources/{source_id}/grants` (CONNECT-GRANT-01). Grant only the tables this Space should answer from. With the fallback, name only those tables in `tables`.
 
 Done when the receipt has 0 truncated tables and 0 skipped tables, and the untyped columns are listed in the tenant sheet with a decision for each.
 

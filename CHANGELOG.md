@@ -2,12 +2,25 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-23 - HARNESS-BUDGET-01: model calls work inside a daily limit with DMS_HARNESS_SEC=1
+
+- **Fixed.** OpenVault serves no tenant budget route, so the flag refused every Cortex generate call, and the main model path (`post_chat`) was not checked at all. Now every model call DMS sends is checked. When OpenVault answers 404, DMS counts calls per tenant per UTC day (`DMS_BUDGET_CALLS_PER_DAY`, default 200) in `model_calls.sqlite` beside the warehouse file. Any other OpenVault failure still refuses. A founder decision (F23) still stands on whether OpenVault should own this.
+- **Added.** `netie.py` starts Studio, prints the address to open, and has `doctor`. It mints the DMS service bearer at install.
+- **Fixed.** The Compose appliance points at OpenVault on 5080, a port Cortex accepts.
+
 ## 2026-12-23 - HARNESS-SHAPE-01 and the accuracy branch, BIRD Mini-Dev first 100
 
 - **What.** main plus #1030 (with #1013/#1029), #1032, #1031, #1027, #1026 and #1028. A result whose shape would be refused goes back to the model once. A 5xx or empty model reply is tried once more.
 - **Measured** (NAS, cold, learned memory off, one run, concurrency 3, `DMS_PLAIN_VALUE_LINK=1`, other new flags off, code `af21aae`): 57 correct, 8 wrong, 35 abstained of 100, p50 20.3 s, served `claude-sonnet-5-6` (97; 3 had no model reply). The 17 Dec run was 33 / 35 / 32, p50 36.0 s.
 - **After the measure.** `list` alone no longer counts as a several-rows ask (CI: a right QUALIFY answer was refused). #1030's `which <plural>` several-rows rule was dropped, a one-record relaxation of E10 was removed too (it served a wrong filtered list), and #1030's name exemption no longer covers places (location, site, store, depot, plant, office), which stay under the steward tag. These change the ask path; the numbers above were measured before them.
 - **Not attributable to code alone.** The shim changed too (dms#1060, model pinned); the 17 Dec model was not recorded. n=100, one run. Not PASS.
+
+## 2026-12-23 - answers over what a steward confirmed, and DMS's own objects
+
+- **#284, #520** `DMS_ONTO_ASK` (off, exact digit 1). A question in a Space that is not a demo Space is planned by the model over the confirmed things, links and measures of that Space only. DMS checks the plan against the question's own words, writes the SQL from the confirmed definitions, and passes it through the one join gate and the plain path's checks. The answer names what it used. What is not confirmed is `no_confirmed_ontology`, `no_declared_measure`, `no_declared_link` or `no_declared_object`, with an offer to propose it. No other lane runs for that Space. Scripted pack of 62 questions over three made-up companies, not a live score: before right=23 wrong=27 not answered=12, after right=45 wrong=0 not answered=17 (17 of 17 are meant to be refused). 207 careless plans: wrong=0. No live model was run.
+- **#283** `/v1/ontology/review` and the Ontology page: every proposal in plain words with what was measured on the data now and one example; confirm, rename or refuse each. A link to rows that do not exist cannot be confirmed. A figure listed again on many dates is pointed out and can be counted on the latest date.
+- **#280, #285, #286** `DMS_ONTO_ACTIONS` (off, exact digit 1; DR-0008 is still proposed). Create, change, link and unlink DMS's own objects: before and after, rules as data, one registered function, one transaction, one audit row, one Cortex ledger entry, one approval, one undo. Migration `0019_onto_things`. A customer's system is only read.
+- The join gate and the total guard take two new arguments that only this lane passes (`DATE_TRUNC` read like `CAST`; a place read twice as origin and destination). Without them both answer as before. An adversary round by another family is still to do.
 
 ## 2026-12-22 - pilot scorecard (crew #4)
 
@@ -200,6 +213,42 @@ Append-only. Never edited, only added to. Newest first.
 - **What.** Tools are `{"type":"function","function":{name,description,parameters}}`, `tool_choice` is `"auto"`, calls are read from `choices[0].message.tool_calls`, and results go back as `{"role":"tool","tool_call_id",...}` after an assistant message carrying `tool_calls`. Every call id gets a tool message, including a call the loop skips. The Anthropic `tool_use` parse is removed. Grants, number-not-in-rows, masking and `MAX_TOOL_TURNS` are unchanged. `apps/api/Dockerfile` now copies `prompts/` so `prompt_dir()` resolves in the image.
 - **Tests.** `tests/test_plain_tools_wire_978.py` (a strict fake OpenVault that 400s a non-OpenAI request, recorded OpenAI-format replies, rendered text, rows and `assert_envelope_valid`). Five tests fail on the previous head and pass now.
 - **Not done.** No live model run (needs the NAS and an `ov_` key; `OPENVAULT_API_KEY` must be set next to `DMS_PLAIN_PATH`). `askback_choices.py` still sends a non-OpenAI tool shape; see the PR.
+## 2026-12-04 - CI publishes the two images the NAS compose pulls
+
+- **What.** `.github/workflows/ui-image.yml`: a push to `main` now also tags the Studio build `ghcr.io/netie-ai/studio:main` and `:sha-<short sha>` (the `dms-studio` tags stay), and a new `push-api` job builds `apps/api/Dockerfile` and pushes `ghcr.io/netie-ai/dms-api:main` and `:sha-<short sha>`. The cortex-contract wheel comes from the same sparse checkout, token and `python -m build --outdir deploy/wheelhouse` step as `compose-tls-smoke` in `ci.yml`. No Dockerfile changed. Actions are SHA-pinned like the rest of the file.
+- **Checks.** YAML parses; actionlint 1.7.12 with shellcheck reports no errors. The workflow has not run on GitHub yet.
+- **Changed before merge (2026-12-23).** `dms-api` and the `studio:` tags publish from a manual run on `main` only (`workflow_dispatch`). A push to `main` publishes `dms-studio` as before. Publishing on merge is a founder decision.
+## 2026-12-04 - CITE-EXAMPLE-01: the envelope names the verified example that shaped an answer (#981)
+
+- **What.** `DMS_CITE_EXAMPLE` is off unless a true token. On, a served answer lists each steward-approved verified example that was in the model's prompt as `verified_examples` (`question`, `approver`) on the `POST /v1/chat/ask` envelope, and Studio shows "Based on verified example: <question> (approved by <approver>)". The stored SQL and answer are never listed; the example stays context and the model still writes the SQL (DR-0012).
+- **Rules.** Only a row with a recorded approver is cited (a user Yes row or pick memory has none). At most 3. An abstain lists none. Off, the envelope and the Studio markup are unchanged. The key is a DMS stamp like `ai_first`, not a `contract/` field. An approver that looks like an email is masked by the existing PII pass.
+- **Tests.** `tests/test_cite_example_01.py` (envelope, rendered text and rows, on and off, off byte-identical) and `ResultView.test.ts`.
+## 2026-12-03 - host install docs: the HARNESS_SEC budget trap and the connect bearer (#922)
+
+- **What.** DEPLOY.md and the Monday checklist said `DMS_HARNESS_SEC=1` refuses every provider call. It refuses only the API-only `POST /v1/insights` route and the suggested-question call; the Studio chat ask still answers. The RUNBOOK connect fallback now names the DMS service bearer that `DMS_CONNECT_AUTH=1` needs, and says the `/v1/connect` grant step is not part of that path. No code change.
+- **Tests.** `tests/test_deploy_connect_path_01.py`: the step 5 settings, connect refused without the bearer and landed with it, the chat answer from the landed rows with the flag on and off, and `/v1/insights` refused `tenant_budget_denied`.
+## 2026-12-03 - dms.env lint for the host install (DMS-ENV-LINT-01, #924)
+
+- **What.** `scripts/ops/lint_dms_env.py` checks `/etc/netie/dms.env` against DEPLOY.md step 5 before the first start: placeholders, lines bash would not assign, demo fallback, never-set auth switches, a `DATABASE_URL` line, any `*_API_KEY`, and no connect switch. It warns on a word or a padded `1` for a `DMS_` flag. Key names only, never values. Run by hand from the Monday checklist; the launcher does not call it.
+- **Tests.** `tests/test_lint_dms_env_01.py`: the DEPLOY.md block itself passes, each rule refuses without printing a secret canary.
+## 2026-12-03 - PLAIN-LIMITS-LOCK-01: pin the hostile-model limits that hold (#937)
+
+- **Tests only.** `tests/test_plain_path_limits_hold_01.py` (SQLite and DuckDB, scripted model) pins the limits that held in the 2026-12-03 adversary round:
+  - nine write and escape shapes run nothing;
+  - tool-argument injection returns errors;
+  - a runaway query stops at `STATEMENT_TIMEOUT_S`;
+  - an instruction in a row cannot get its figure served;
+  - figures not in the rows are refused and fair renderings are served;
+  - `validate_compiled_sql` and `governed_query` refuse the CTE-shadow and `query_table` reads.
+- No product code changed.
+## 2026-12-03 - vm_prove --no-model for an install with no model GO (VM-PROVE-NOMODEL-01, #944)
+
+- **What.** `scripts/verify/vm_prove.py --no-model` runs only the checks that make no model call: DMS, Cortex and OpenVault health (`build.sha` against `--expect-sha`, `dirty`, Postgres backend), the anonymous connect probe that must be 401 `connect_auth_required`, scale_smoke and the listener scan. It writes `vm_prove.no_model.json`, reports the live 52 and ESTATE-10 as not run, and its `ok` is never a full prove. Without the flag the script is unchanged.
+- **Tests.** `tests/test_vm_prove_nomodel_01.py` over real HTTP against a loopback stand-in: each box fails by name, unreachable is a failure, the probe is anonymous to the documentation host, and no model pack runs.
+## 2026-12-03 - fde_land.py sends the bearer on the SQL connect (FDE-LAND-BEARER-01, #948)
+
+- **What.** `scripts/verify/fde_land.py` sent no `Authorization` on `POST /v1/studio/sources/sql`, so on the host install (`DMS_CONNECT_AUTH=1`, no SSO) the landing stopped at step 1 with 401. It now sends `FDE_DMS_BEARER` there too, and a `connect_auth_required` stop names what to set. Without the bearer the request is unchanged.
+- **Tests.** `tests/test_fde_land_01.py`: with the switch on, no bearer stops at connect named and runs nothing else; the bearer lands and every answer equals the source; a wrong bearer is refused and never echoed. The first two are red on main.
 
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
@@ -435,6 +484,17 @@ Append-only. Never edited, only added to. Newest first.
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
 - AI floor catalog (`ai_floor._catalog`): role + schema + ontology + tools is the first user content part, marked ephemeral. Examples, question, and tool_result follow. The hidden `floor_cache` key is gone. `sql_vote_messages` is stripped before the Insights POST (InsightsAskIn has no parts or system field). Sell-profile `ov_messages` sends those parts through the existing `ov_chat.post_chat`. A catalog without parts keeps today's two-string body.
 - Tests: `tests/test_floor_cache_layout_01.py`. Bake-off `evals/heldout` is not on main (#834); shop pack is under the 512-token minimum. Live OpenVault two-call check is OpenVault PR 1, not this repo. Not PASS.
+## 2026-12-02 - AUD-03: a recorded run binds its bytes and stays out of the leak scan
+
+- **Why.** The manifest hash stayed valid if the raw output was replaced and SHA256SUMS rewritten. `--git-sha` could stamp a sha that was not HEAD. A run directory could be a symlink into runtime code, and a raw file the leak gate loads as a pack could be written under `results/`.
+- **What.** `record_result.py` stores each raw sha256 in the manifest, reads the git sha only from `git rev-parse HEAD`, and refuses an output path that is not a real directory under `results/` or a file the leak gate would load. `report_citation_gate.py` rejects a citation whose tree does not verify. The leak ceiling and the phrase allowlist are unchanged.
+- **Tests.** `tests/test_record_result.py`. Each check failed before the fix.
+
+## 2026-12-02 - AUD-02 / AUD-03: eval leak gate and result provenance
+
+- **Why.** The 52 pack is memorised in runtime code. An accuracy number with no recorded run cannot be checked.
+- **What.** `scripts/verify/eval_leak_gate.py` fails on a new eval question, gold SQL, or answer in runtime code (normalised text, or word 4-gram overlap at or above 0.8), and on any growth of the phrase-match allowlist. Today's hits are the allowlist, which only shrinks. The 52 pack manifest is `leaked: true`, so it is not an accuracy number. `scripts/verify/record_result.py` writes a run's raw output, manifest, and SHA256SUMS. `scripts/verify/report_citation_gate.py` fails when `docs/reports` cites a number without that manifest hash. The citation baseline only shrinks.
+- **Tests.** Planted exact, fuzzy, and low-overlap fixtures. `tests/test_eval_leak_gate.py`, `tests/test_record_result.py`. No serving flag.
 
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 
