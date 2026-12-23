@@ -111,3 +111,24 @@ def test_gold_copy_indexes_declared_keys_and_leaves_the_source(tmp_path: Path) -
         con = sqlite3.connect(path)
         assert con.execute(indexes).fetchone()[0] == expected
         con.close()
+
+
+def test_a_timeout_in_the_dialog_is_not_saved(tmp_path: Path) -> None:
+    def post(path: str, body: dict[str, Any]) -> tuple[int, Any]:
+        if path == "/v1/chat/ask":
+            return 200, _asks("count by order id")
+        return 200, {"abstained": True, "assumptions": ["ReadTimeout"]}
+
+    for client in (lambda _p: '{"action": "pick", "option": 1}', lambda _p: ""):
+        record = bird_run.run_one(
+            ITEM,
+            qid="7",
+            split="dev",
+            post=post,
+            client=client,
+            space_id="sp",
+            gold_rows=[(3,)],
+            out=tmp_path,
+        )
+        assert record is None
+    assert not (tmp_path / "answers").exists()

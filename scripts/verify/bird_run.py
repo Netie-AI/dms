@@ -93,10 +93,17 @@ def abstain_tag(env: dict[str, Any]) -> str:
 
 
 def no_answer(status: int, env: Any) -> bool:
-    """True when the model or the server never answered, so a rerun should ask."""
+    """True when the model or the server never answered, or ran out of time.
+
+    Such a question is not saved, so a rerun asks it again. It is never wrong
+    or abstained.
+    """
     if status != 200 or not isinstance(env, dict):
         return True
-    return bool(env.get("abstained")) and abstain_tag(env) == "OvCallError"
+    if not env.get("abstained"):
+        return False
+    tag = abstain_tag(env)
+    return tag == "OvCallError" or "timeout" in tag.lower() or "deadline" in tag.lower()
 
 
 def grade(env: dict[str, Any], gold_rows: list[tuple[Any, ...]]) -> str:
@@ -172,7 +179,11 @@ def dialog(
     """Up to ``MAX_TURNS`` of ask-back. Returns the last envelope and the turns."""
     turns: list[dict[str, Any]] = []
     while asked_back(env) and len(turns) < MAX_TURNS:
-        reply = parse_reply(client(client_prompt(question, env)))
+        raw = client(client_prompt(question, env))
+        if not raw:
+            turns.append({"action": "none", "lost": True})
+            break
+        reply = parse_reply(raw)
         turn: dict[str, Any] = {
             "action": reply["action"],
             "shown": [c["text"] for c in offered(env)],
@@ -184,8 +195,9 @@ def dialog(
             break
         status, body = sent
         turn["status"] = status
-        if status != 200 or not isinstance(body, dict):
+        if no_answer(status, body):
             turn["error"] = str(body)[:200]
+            turn["lost"] = True
             break
         env = body
         turn["ran"] = not env.get("abstained")
@@ -236,6 +248,8 @@ def run_one(
     last, turns = env, []
     if client is not None and first == "asked_back":
         last, turns = dialog(post, client, env, question=question, owner=owner)
+        if any(t.get("lost") for t in turns):
+            return None
     record = {
         "qid": qid,
         "db_id": db_id_of(item),
