@@ -2132,6 +2132,7 @@ def connect_v2_register(
         chosen=list(chosen),
         actor=actor,
         token_id=token_id,
+        tls=tls,
     )
     register_source(
         source_id=source_id,
@@ -2212,7 +2213,7 @@ def connect_v2_schema(
             database=row["db"],
             user=user,
             password=password,
-            tls=False,
+            tls=bool(row.get("tls")),
             client_id=fields.get("client_id", ""),
             client_secret=fields.get("client_secret", ""),
             token=fields.get("token", ""),
@@ -2286,12 +2287,13 @@ def connect_v2_query(
             password=password,
             sql=sql,
             grantable=set(row["granted_tables"]),
+            tls=bool(row.get("tls")),
             client_id=fields.get("client_id", ""),
             client_secret=fields.get("client_secret", ""),
             token=fields.get("token", ""),
         )
         if _connect_v2().http_governed(row["kind"]):
-            return _connect_v2().governed_ask(**common)
+            return _connect_v2().governed_ask(**common, offset=offset, page_size=page_size)
         return _connect_v2().run_live_select(
             kind=common["kind"],
             host=common["host"],
@@ -2301,6 +2303,7 @@ def connect_v2_query(
             password=password,
             sql=sql,
             grantable=set(row["granted_tables"]),
+            tls=bool(row.get("tls")),
             offset=offset,
             page_size=page_size,
             confirm_runaway=confirm_runaway,
@@ -2344,12 +2347,13 @@ def connect_v2_export(
             password=password,
             sql=sql,
             grantable=set(row["granted_tables"]),
+            tls=bool(row.get("tls")),
             client_id=fields.get("client_id", ""),
             client_secret=fields.get("client_secret", ""),
             token=fields.get("token", ""),
         )
         if _connect_v2().http_governed(row["kind"]):
-            iterator = _connect_v2().iter_governed_export(**common)
+            iterator = _connect_v2().iter_governed_export(**common, cancel=event)
         else:
             iterator = _connect_v2().iter_live_export(
                 kind=row["kind"],
@@ -2360,6 +2364,7 @@ def connect_v2_export(
                 password=password,
                 sql=sql,
                 grantable=set(row["granted_tables"]),
+                tls=bool(row.get("tls")),
                 confirm_runaway=confirm_runaway,
                 cancel=event,
             )
@@ -3020,6 +3025,30 @@ def inplace_introspect_source(ask: Any, cfg: Any) -> dict[str, Any]:
 
     resolver = _resolve_secret if ask is not None else None
     return iq.introspect_inplace_source(cfg, secret_resolver=resolver)
+
+
+def source_book() -> Any:
+    return dms_executor.source_book
+
+
+def store_source_login(ask: Any, user: str, password: str) -> str:
+    """Keep a source login in OpenVault. Returns the reference. No logging."""
+    import json as _json
+    from uuid import uuid4
+
+    book = source_book()
+    keep = getattr(getattr(ask, "_minter", None), "store_credential", None)
+    if not callable(keep):
+        raise book.SourceProblem("vault")
+    try:
+        return str(
+            keep(
+                f"dms-source-{uuid4().hex[:8]}",
+                _json.dumps({"user": user, "password": password}),
+            )
+        )
+    except Exception:
+        raise book.SourceProblem("vault") from None
 
 
 def inplace_drillthrough(token: str) -> dict[str, Any] | None:

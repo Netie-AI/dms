@@ -28,7 +28,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -329,19 +329,78 @@ def _resolve_sqlite_file(database: str) -> Path:
     return candidate
 
 
+def _line_config(cfg: InplaceSourceConfig) -> Any | None:
+    """The TLS choice made on the connect page, or None for a source from before it."""
+    chosen = cfg.settings.get("tls")
+    if chosen not in {"verified", "encrypted", "off"}:
+        return None
+    from dms_executor.db_connector import SourceConfig
+
+    return SourceConfig(
+        kind="postgresql" if cfg.kind == "postgresql" else "mysql",
+        host=cfg.host,
+        database=cfg.database,
+        user="",
+        encrypt=chosen != "off",
+        trust_server_certificate=chosen == "encrypted",
+    )
+
+
+def _pg_line(cfg: InplaceSourceConfig) -> dict[str, Any]:
+    from dms_executor.db_connector import _pg_tls_kwargs
+
+    chosen = _line_config(cfg)
+    if chosen is not None:
+        return _pg_tls_kwargs(chosen)
+    return {"sslmode": "require" if cfg.tls else "prefer"}
+
+
+def _mysql_line(cfg: InplaceSourceConfig) -> dict[str, Any]:
+    from dms_executor.db_connector import _mysql_tls_kwargs
+
+    chosen = _line_config(cfg)
+    if chosen is not None:
+        return _mysql_tls_kwargs(chosen)
+    if not cfg.tls:
+        return {}
+    import ssl
+
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return {"ssl": ctx}
+
+
+def _noted(cfg: InplaceSourceConfig, code: str | None) -> None:
+    """Tell the connect page. A source that was not connected there has no settings."""
+    if cfg.settings:
+        from dms_executor.source_book import note_live_read
+
+        note_live_read(cfg, code)
+
+
 @contextmanager
 def open_readonly_source(
     cfg: InplaceSourceConfig,
     *,
     secret_resolver: Callable[[str], tuple[str, str]] | None = None,
+    tables: Collection[str] | None = None,
 ) -> Any:
-    """Open a strictly read-only connection to ``cfg`` and close on exit."""
+    """Open a strictly read-only connection to ``cfg`` and close on exit.
+
+    ``tables`` matters to files in a bucket only: those are the ones brought to local
+    disk before the query runs. A database ignores it.
+    """
     from dms_executor.db_connector import PG_KEEPALIVE, keep_unreadable_dates, mysql_keepalive
 
     user = cfg.user
     password = cfg.password
     if cfg.cred_ref and not password and secret_resolver is not None:
         user, password = secret_resolver(cfg.cred_ref)
+    if cfg.kind in OBJECT_KINDS and cfg.opener is None:
+        with _open_bucket(cfg, user, password, tables or ()) as con:
+            yield _ReadOnlyConnectionGuard(con)
+        return
     raw_con: Any = None
     opened = False
     try:
@@ -358,7 +417,7 @@ def open_readonly_source(
                 password=password,
                 dbname=cfg.database,
                 connect_timeout=CONNECT_TIMEOUT_S,
-                sslmode="require" if cfg.tls else "prefer",
+                **_pg_line(cfg),
                 **PG_KEEPALIVE,
             )
             keep_unreadable_dates(raw_con)
@@ -374,13 +433,7 @@ def open_readonly_source(
                 "database": cfg.database,
                 "connect_timeout": CONNECT_TIMEOUT_S,
             }
-            if cfg.tls:
-                import ssl
-
-                ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-                kwargs["ssl"] = ctx
+            kwargs.update(_mysql_line(cfg))
             raw_con = pymysql.connect(**kwargs)
             mysql_keepalive(raw_con)
             _lock_driver_readonly(raw_con, "mysql")
@@ -438,6 +491,7 @@ def open_readonly_source(
             raise InplaceQueryError("unsupported_kind", cfg.kind)
         opened = True
         yield _ReadOnlyConnectionGuard(raw_con)
+        _noted(cfg, None)
     except InplaceQueryError:
         raise
     except ImportError:
@@ -448,8 +502,11 @@ def open_readonly_source(
         from dms_executor.connectors import classify_driver_error, classify_read_error
 
         if not opened:
-            raise InplaceQueryError("source_unreachable", classify_driver_error(exc)) from None
+            code = classify_driver_error(exc)
+            _noted(cfg, code)
+            raise InplaceQueryError("source_unreachable", code) from None
         if classify_read_error(exc) == "network":
+            _noted(cfg, "network")
             raise InplaceQueryError("source_connection_lost", cfg.name) from None
         raise
     finally:
@@ -466,6 +523,88 @@ def open_readonly_source(
                 raw_con.close()
             except Exception:
                 pass
+
+
+#: Files in a bucket. Fetched to local disk, then read by a DuckDB that sees only them.
+OBJECT_KINDS = frozenset({"s3", "azure_blob"})
+
+
+def _bucket(cfg: InplaceSourceConfig, user: str, password: str) -> tuple[Any, str]:
+    from dms_executor.connectors import CONNECT_HANDSHAKE_S, _driver
+
+    driver = _driver(cfg.kind)
+    if driver is None or not driver.enabled():
+        raise InplaceQueryError("unsupported_kind", cfg.kind)
+    store, prefix = driver.open_store(
+        host=cfg.host,
+        port=cfg.resolved_port,
+        database=cfg.database,
+        user=user,
+        password=password,
+        tls=cfg.tls,
+        timeout=CONNECT_HANDSHAKE_S,
+    )
+    return store, str(prefix)
+
+
+@contextmanager
+def _open_bucket(
+    cfg: InplaceSourceConfig, user: str, password: str, tables: Collection[str]
+) -> Any:
+    from dms_executor.drivers import DriverError, object_store
+
+    store, prefix = _bucket(cfg, user, password)
+    try:
+        found = object_store.listing(store, prefix=prefix)
+        local = object_store.fetch_named(store, found, tables)
+    except DriverError as exc:
+        # Which file, and why it cannot answer. Never a figure over part of one.
+        _noted(cfg, exc.code)
+        raise InplaceQueryError("source_unreachable", exc.code) from None
+    with object_store.opened(local) as con:
+        yield con
+    _noted(cfg, None)
+
+
+def _introspect_bucket(
+    cfg: InplaceSourceConfig, secret_resolver: Callable[[str], tuple[str, str]] | None
+) -> dict[str, Any]:
+    """Tables and columns from the listing and the start of a file. Nothing is fetched whole."""
+    from dms_executor.drivers import DriverError, object_store
+
+    user, password = cfg.user, cfg.password
+    if cfg.cred_ref and not password and secret_resolver is not None:
+        user, password = secret_resolver(cfg.cred_ref)
+    store, prefix = _bucket(cfg, user, password)
+    wanted = {t.casefold().rsplit(".", 1)[-1] for t in cfg.tables}
+    exposed: dict[str, dict[str, Any]] = {}
+    try:
+        found = object_store.listing(store, prefix=prefix)
+        for table in found.tables:
+            if wanted and table.name.casefold() not in wanted:
+                continue
+            if table.problem:
+                continue  # too large, or its listing was cut: the page says so
+            full = f"{cfg.alias}.{table.name}"
+            exposed[full.casefold()] = {
+                "name": full,
+                "bare_name": table.name,
+                "remote_schema": "main",
+                "remote_table": table.name,
+                "source_id": cfg.source_id,
+                "source_name": cfg.name,
+                "alias": cfg.alias,
+                "kind": cfg.kind,
+                "dialect": SERVING_DIALECT,
+                "origin_uri": f"{cfg.origin_uri}#{table.name}",
+                "columns": [{**c, "pk": False} for c in object_store.describe(store, table)],
+                "fks": [],
+                "samples": {},
+                "in_place": True,
+            }
+    except DriverError as exc:
+        raise InplaceQueryError("source_unreachable", exc.code) from None
+    return {"dialect": SERVING_DIALECT, "tables": exposed}
 
 
 def _target_dialect(cfg: InplaceSourceConfig, raw_con: Any = None) -> str:
@@ -833,8 +972,11 @@ def introspect_inplace_source(
         cached = _SCHEMA_CACHE.get(key)
         if cached is not None and time.monotonic() - cached[0] < SCHEMA_TTL_S:
             return cached[1]
-    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
-        info = _introspect_open(cfg, guard)
+    if cfg.kind in OBJECT_KINDS and cfg.opener is None:
+        info = _introspect_bucket(cfg, secret_resolver)
+    else:
+        with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+            info = _introspect_open(cfg, guard)
     space_map_store().update_source_tables(
         cfg.space_id,
         cfg.source_id,
@@ -869,6 +1011,8 @@ def build_space_catalog(
 
     # 1. Connected in-place databases (an offline source does not block healthy sources)
     for cfg in store.list_inplace_sources(space_id):
+        if cfg.mode == "daily":
+            continue  # its copy is in the lake below, and that is what answers
         configs_by_id[cfg.source_id] = cfg
         if not store.can_person_query_source(space_id, cfg.source_id, caller_person_id):
             continue
@@ -2095,7 +2239,9 @@ def _push_flat_remote_table(
     preagg = _try_build_preagg_plan(select_node, alias, col_lookup)
     col_types = {str(c["name"]): str(c["type"]) for c in info.get("columns", [])}
 
-    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+    with open_readonly_source(
+        cfg, secret_resolver=secret_resolver, tables=[str(info["remote_table"])]
+    ) as guard:
         dialect = _target_dialect(cfg, guard)
         sch = str(info["remote_schema"])
         tbl = str(info["remote_table"])
@@ -2215,6 +2361,10 @@ def execute_space_sql(
         for e in entries_used.values()
         if e.get("in_place") and e.get("kind") != "people_map"
     }
+    needed: dict[str, set[str]] = {sid: set() for sid in inplace_ids}
+    for entry in entries_used.values():
+        if str(entry["source_id"]) in needed:
+            needed[str(entry["source_id"])].add(str(entry["remote_table"]))
     dialect_note = _dialect_note(catalog, qualified_tree, entries_used)
     uses_lake = any(not e.get("in_place") for e in entries_used.values())
     uses_map = any(e.get("kind") == "people_map" for e in entries_used.values())
@@ -2229,7 +2379,9 @@ def execute_space_sql(
         src_id = next(iter(inplace_ids))
         cfg: InplaceSourceConfig = catalog["configs_by_id"][src_id]
         src_tables = {k: v for k, v in catalog["tables"].items() if v.get("source_id") == src_id}
-        with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+        with open_readonly_source(
+            cfg, secret_resolver=secret_resolver, tables=needed[src_id]
+        ) as guard:
             dialect = _target_dialect(cfg, guard)
             pushed_sql, touched_names = _rewrite_for_single_source(
                 qualified_tree, cfg, src_tables, dialect
@@ -2407,7 +2559,9 @@ def execute_space_sql(
                         for k, v in catalog["tables"].items()
                         if v.get("source_id") == target_sid
                     }
-                    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+                    with open_readonly_source(
+                        cfg, secret_resolver=secret_resolver, tables=needed[target_sid]
+                    ) as guard:
                         dialect = _target_dialect(cfg, guard)
                         pushed_sql, touched_names = _rewrite_for_single_source(
                             cte.this, cfg, src_tables, dialect
@@ -2475,7 +2629,9 @@ def execute_space_sql(
                         for k, v in catalog["tables"].items()
                         if v.get("source_id") == target_sid
                     }
-                    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+                    with open_readonly_source(
+                        cfg, secret_resolver=secret_resolver, tables=needed[target_sid]
+                    ) as guard:
                         dialect = _target_dialect(cfg, guard)
                         pushed_sql, touched_names = _rewrite_for_single_source(
                             sub.this, cfg, src_tables, dialect

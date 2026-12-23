@@ -407,12 +407,32 @@ class Spool:
         return [c.name for c in self.columns if c.reason and c.numeric and c.target == "VARCHAR"]
 
 
+class ReadyTable:
+    """A table that is already typed files on disk (``object_store``). Lands as it is."""
+
+    def __init__(self, select: str, columns: Sequence[tuple[str, str]], rows: int) -> None:
+        self.select, self.rows = select, rows
+        self.columns = [_Column(name, "", kind) for name, kind in columns]
+
+    def finish(self) -> None:
+        return None
+
+    def column_types(self) -> dict[str, str]:
+        return {c.name: c.target for c in self.columns}
+
+    def untyped(self) -> dict[str, str]:
+        return {}
+
+    def untyped_numeric(self) -> list[str]:
+        return []
+
+
 @dataclass
 class Landing:
     """What ``land`` needs to know about one table besides its rows."""
 
     table: str  # bare name or schema.name
-    spool: Spool
+    spool: Spool | ReadyTable
     source: str
     ingest_id: str
     ref_id: str
@@ -448,6 +468,8 @@ class SpoolFolder:
 
 def _select(landing: Landing) -> str:
     spool = landing.spool
+    if isinstance(spool, ReadyTable):
+        return spool.select
     if not spool.paths:
         cols = ", ".join(
             f"CAST(NULL AS {c.target}) AS {quote_ident(c.name)}" for c in spool.columns
@@ -515,6 +537,34 @@ def land(landings: Sequence[Landing], *, path: Path | None = None) -> list[str]:
     finally:
         con.close()
     return out
+
+
+def unland(tables: Sequence[str], *, space_id: str, path: Path | None = None) -> None:
+    """Take copied tables and their provenance out, all or none. Only this Space's own."""
+    from dms_executor.bronze import _REGISTRY
+
+    db = ensure_demo_warehouse(path or warehouse_path())
+    con = connect_file(db, write=True)
+    try:
+        con.execute("BEGIN TRANSACTION")
+        try:
+            for table in tables:
+                schema, dot, name = table.partition(".")
+                schema, name = (schema, name) if dot else ("bronze", table)
+                mine = con.execute(
+                    f"SELECT 1 FROM {_REGISTRY} WHERE table_name = ? AND space_id = ?",
+                    [name, space_id],
+                ).fetchone()
+                if mine is None:
+                    continue
+                con.execute(f"DROP TABLE IF EXISTS {quote_ident(schema)}.{quote_ident(name)}")
+                con.execute(f"DELETE FROM {_REGISTRY} WHERE table_name = ?", [name])
+            con.execute("COMMIT")
+        except BaseException:
+            con.execute("ROLLBACK")
+            raise
+    finally:
+        con.close()
 
 
 def json_cell(value: Any) -> Any:

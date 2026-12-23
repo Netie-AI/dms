@@ -25,7 +25,10 @@ from dms_executor import action_keys as action_keys
 from dms_executor import business_view as business_view  # BUSINESS-VIEW-01, for wiring
 from dms_executor import context_lens as context_lens  # CONTEXT-LENS-01, for wiring
 from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, for wiring
-from dms_executor import executed_trace
+from dms_executor import (
+    executed_trace,
+    source_book,  # noqa: F401 - the API reaches it through wiring
+)
 from dms_executor import feedback_loop as feedback_loop
 from dms_executor import inplace_query as inplace_query  # QUERY-IN-PLACE, for wiring
 from dms_executor import profile_card as profile_card  # PROFILE-CARD-01, for wiring
@@ -912,11 +915,13 @@ class Executor:
             allowed_map, denied_map = smap.allowed_and_denied_tables(space_id, caller_id)
             extra_tables: set[str] = set(VIRTUAL_MAP_TABLES) | set(allowed_map)
             for cfg in smap.list_inplace_sources(space_id):
+                if cfg.mode == "daily":
+                    continue  # its copy is a lake table and is granted as one
                 if smap.can_person_query_source(space_id, cfg.source_id, caller_id):
                     try:
                         from dms_executor.inplace_query import introspect_inplace_source
 
-                        info = introspect_inplace_source(cfg)
+                        info = introspect_inplace_source(cfg, secret_resolver=self.source_login)
                         extra_tables.update(t["name"] for t in info["tables"].values())
                     except Exception:
                         extra_tables.update(
@@ -931,6 +936,17 @@ class Executor:
         # NAME-ECHO-01: the scrub reads this set; it never derives its own.
         note_turn_grants(self, space_id, granted)
         return granted
+
+    def lake_path(self) -> Path | None:
+        """The lake file asks are answered from, which is where a copy goes."""
+        return ask_lake(self._warehouse)
+
+    def source_login(self, cred_ref: str) -> tuple[str, str]:
+        """User and password of a connected source, from OpenVault, for one connection."""
+        from dms_executor.connectors import secret_fields
+
+        fields = secret_fields(self._minter.resolve_credential(cred_ref))
+        return fields["user"], fields["password"]
 
     def demo_acl(
         self,
@@ -1596,6 +1612,9 @@ class Executor:
                 space_id=space_id,
                 session_id=session_id,
                 asker=current_caller() or getattr(self, "learned_asker", None) or session_id,
+                # Without this a source whose login is in OpenVault could be tested and
+                # listed and never asked: only a password still in memory worked.
+                secret_resolver=self.source_login,
                 ledger_append=(
                     None
                     if self._cortex is None

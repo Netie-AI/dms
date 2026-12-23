@@ -962,6 +962,10 @@ _OFFLINE_WORDS = {
     "network": "it did not answer",
     "tls": "the secure connection failed",
     "error": "DMS could not read its list of tables",
+    "bad_database": "it has no database of that name",
+    "bucket_not_found": "there is no bucket or container of that name",
+    "wrong_region": "the bucket is in another region",
+    "no_tables": "its login may read no table",
 }
 
 

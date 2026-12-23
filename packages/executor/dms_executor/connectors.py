@@ -18,6 +18,7 @@ The OpenVault secret for a network login is a JSON object with ``user`` and
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -44,6 +45,8 @@ RUNAWAY_COST = 100_000.0
 _PAGE_MAX = 5_000
 _FETCH = 200
 
+#: libpq gives a refused connection no SQLSTATE, only its text.
+_NO_DATABASE = re.compile(r'database "[^"]*" does not exist')
 _AUTH_SQLSTATE = frozenset({"28P01", "28000"})
 _PERM_SQLSTATE = frozenset({"42501"})
 _NET_SQLSTATE = frozenset({"08001", "08003", "08004", "08006", "57P01", "53300"})
@@ -74,6 +77,7 @@ _PROBE_CODES = frozenset(
         "thick_mode_refused",
         # The login works and may read nothing. An empty list looked like an empty database.
         "no_tables",
+        "bad_database",
         "bucket_not_found",
         "wrong_region",
         "bad_parquet",
@@ -212,6 +216,8 @@ def classify_driver_error(exc: BaseException) -> str:
         return "auth"
     if sqlstate in _PERM_SQLSTATE or errno in _PERM_ERRNO:
         return "permission"
+    if sqlstate == "3D000" or errno == 1049 or _NO_DATABASE.search(str(exc)):
+        return "bad_database"
     if isinstance(exc, (TimeoutError, ConnectionError)) or errno in _NET_ERRNO:
         return "network"
     if sqlstate in _NET_SQLSTATE:
@@ -1126,6 +1132,7 @@ def iter_governed_export(**kwargs: Any) -> Iterator[dict[str, Any]]:
     if extra is not None and hasattr(extra, "governed_export"):
         yield from _object_export(extra, kwargs)
         return
+    kwargs.pop("cancel", None)
     try:
         body = governed_ask(**kwargs)
     except ConnectQueryError as exc:
