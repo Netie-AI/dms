@@ -3058,7 +3058,7 @@ def inplace_direct_query(
 
 
 def run_gated_sql(*, space_id: str, sql: str) -> dict[str, Any]:
-    """Grant/hostile/EXPLAIN gates, then one read-only run. No extra flag."""
+    """Grant/hostile/EXPLAIN and rule 16, then one read-only run. No extra flag."""
     return dms_executor.run_gated_sql(
         sql=sql,
         space_id=space_id,
