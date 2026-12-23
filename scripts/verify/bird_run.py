@@ -19,6 +19,8 @@ import argparse
 import hashlib
 import json
 import os
+import shutil
+import sqlite3
 import sys
 import threading
 import time
@@ -333,6 +335,35 @@ def chat_client(base: str, model: str) -> Client:
     return ask
 
 
+def gold_copy(source: Path, target: Path) -> Path:
+    """A copy of the database with its declared keys indexed, for gold SQL only.
+
+    Some gold statements scan a child table once per parent row and never end.
+    Indexes change the plan and not the rows. DMS still queries the original.
+    """
+    if target.is_file():
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(target.name + f".{uuid.uuid4().hex[:6]}")
+    shutil.copyfile(source, tmp)
+    con = sqlite3.connect(tmp)
+    try:
+        tables = [r[0] for r in con.execute("select name from sqlite_master where type='table'")]
+        n = 0
+        for table in tables:
+            quoted = table.replace('"', '""')
+            for fk in con.execute(f'pragma foreign_key_list("{quoted}")').fetchall():
+                column = str(fk[3]).replace('"', '""')
+                n += 1
+                con.execute(f'create index if not exists bird_gold_{n} on "{quoted}"("{column}")')
+        con.execute("analyze")
+        con.commit()
+    finally:
+        con.close()
+    os.replace(tmp, target)
+    return target
+
+
 def connect_space(post: Post, db_id: str, sqlite_file: Path, tag: str) -> str:
     status, body = post("/v1/spaces", {"name": f"bird_{db_id}_{tag}"})
     if status != 201:
@@ -364,6 +395,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--concurrency", type=int, default=4)
     ap.add_argument("--client-base", help="turns the ask-back loop on")
     ap.add_argument("--client-model", default="haiku")
+    ap.add_argument("--gold-cache", help="indexed copies of the databases, for gold only")
     ap.add_argument("--usage-file")
     ap.add_argument("--usage-stop", type=float, default=0.91)
     args = ap.parse_args(argv)
@@ -398,6 +430,10 @@ def main(argv: list[str] | None = None) -> int:
         db: connect_space(post, db, locate_db(db_root, db), tag)
         for db in sorted({db_id_of(by_id[q]) for q in todo})
     }
+    gold_dbs = {db: locate_db(db_root, db) for db in spaces}
+    if args.gold_cache:
+        cache = Path(args.gold_cache)
+        gold_dbs = {db: gold_copy(p, cache / p.name) for db, p in gold_dbs.items()}
     print(f"wanted {len(wanted)} saved {len(wanted) - len(todo)} to ask {len(todo)}", flush=True)
 
     lock = threading.Lock()
@@ -410,7 +446,7 @@ def main(argv: list[str] | None = None) -> int:
             return
         item = by_id[qid]
         db = db_id_of(item)
-        gold_rows, err = execute_readonly(locate_db(db_root, db), gold_sql_of(item))
+        gold_rows, err = execute_readonly(gold_dbs[db], gold_sql_of(item))
         if err or gold_rows is None:
             print(f"{qid} gold_error {err}", flush=True)
             return

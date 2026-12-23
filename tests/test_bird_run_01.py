@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Any
@@ -93,3 +94,20 @@ def test_stop_file_and_usage_limit(tmp_path: Path) -> None:
     assert bird_run.stopped(stop, usage, 0.91)
     stop.write_text("", encoding="utf-8")
     assert bird_run.stopped(stop, None, 0.91)
+
+
+def test_gold_copy_indexes_declared_keys_and_leaves_the_source(tmp_path: Path) -> None:
+    source = tmp_path / "shop.sqlite"
+    con = sqlite3.connect(source)
+    con.executescript(
+        "create table p(id integer primary key);"
+        "create table c(p_id integer references p(id));"
+        "insert into p values (1); insert into c values (1);"
+    )
+    con.close()
+    copy = bird_run.gold_copy(source, tmp_path / "cache" / "shop.sqlite")
+    indexes = "select count(*) from sqlite_master where type='index'"
+    for path, expected in ((copy, 1), (source, 0)):
+        con = sqlite3.connect(path)
+        assert con.execute(indexes).fetchone()[0] == expected
+        con.close()
