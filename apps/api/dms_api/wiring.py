@@ -3031,6 +3031,17 @@ def source_book() -> Any:
     return dms_executor.source_book
 
 
+def source_login(ask: Any) -> Any:
+    """How a kept login is fetched from OpenVault, for one connection."""
+    return ask.source_login
+
+
+def lake_path(ask: Any) -> Path | None:
+    """The lake a copy goes to: the one asks are answered from."""
+    path: Path | None = ask.lake_path()
+    return path
+
+
 def store_source_login(ask: Any, user: str, password: str) -> str:
     """Keep a source login in OpenVault. Returns the reference. No logging."""
     import json as _json

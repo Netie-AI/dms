@@ -157,16 +157,16 @@ def group_files(files: Sequence[StoredFile], *, complete: bool = True, prefix: s
             left_out[item.key] = "not_csv_or_parquet"
             continue
         folders = parts[:-1]
-        hive = [m.group(1) for p in folders if (m := _PARTITION.match(p))]
+        hive = tuple(m.group(1) for p in folders if (m := _PARTITION.match(p)))
         plain = [p for p in folders if not _PARTITION.match(p)]
         path = "/".join(plain) if folders else "\0" + Path(base).stem
-        groups.setdefault((path, suffix, tuple(hive)), []).append(item)
+        groups.setdefault((path, suffix, hive), []).append(item)
     kinds: dict[str, int] = {}
     for path, _suffix, _hive in groups:
         kinds[path] = kinds.get(path, 0) + 1
     tables: list[FileTable] = []
     taken: dict[str, str] = {}
-    for (path, suffix, hive), members in groups.items():
+    for (path, suffix, names), members in groups.items():
         single = path.startswith("\0")
         if kinds[path] > 1:
             # sales.csv beside sales.parquet, or a folder that mixes kinds: either could be
@@ -185,7 +185,7 @@ def group_files(files: Sequence[StoredFile], *, complete: bool = True, prefix: s
             continue
         taken[name.lower()] = members[0].key
         unfinished = not complete and any(f.key == last_key for f in members)
-        tables.append(FileTable(name, suffix, tuple(members), hive, unfinished))
+        tables.append(FileTable(name, suffix, tuple(members), names, unfinished))
     if not complete and tables:
         # Keys arrive in order, so only the folder the listing stopped in can be short.
         deepest = last_key.rsplit("/", 1)[0] if "/" in last_key else ""

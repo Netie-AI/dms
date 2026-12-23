@@ -26,7 +26,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr
 from dms_api.connect_auth import connect_actor, require_connect_caller
 from dms_api.deps import AskServiceDep, CortexDep, SettingsDep, SpaceStoreDep
 from dms_api.gatekeeping import enforce
-from dms_api.wiring import source_book, store_source_login
+from dms_api.wiring import lake_path, source_book, source_login, store_source_login
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1/spaces/{space_id}/connected-sources", tags=["sources"])
@@ -186,7 +186,7 @@ def test_source(
     try:
         if login:
             try:
-                user, password = ask.source_login(login)
+                user, password = source_login(ask)(login)
             except Exception:  # noqa: BLE001 - the vault's own text is not shown
                 raise book.SourceProblem("vault") from None
         seen = book.look(
@@ -296,7 +296,7 @@ def look_again(
     try:
         if not fresh:
             try:
-                user, password = ask.source_login(cfg.cred_ref)
+                user, password = source_login(ask)(cfg.cred_ref)
             except Exception:  # noqa: BLE001 - the vault's own text is not shown
                 raise book.SourceProblem("vault") from None
         seen = book.look(
@@ -345,7 +345,7 @@ def change_source(
     dropped = [str(c["name"]) for c in cfg.settings.get("copied") or []]
     if mode == "daily":
         dropped = [n for n in dropped if n not in tables]
-    book.drop_copies(fresh, dropped, path=ask.lake_path())
+    book.drop_copies(fresh, dropped, path=lake_path(ask))
     if mode == "daily" and (cfg.mode != "daily" or set(tables) - set(cfg.tables)):
         _copy_soon(ask, fresh)
     return {"source": _shown(_held(space_id, source_id))}
@@ -369,7 +369,7 @@ def disconnect_source(
     _gate("sources.disconnect", settings, cortex, space_id=space_id, source_id=source_id)
     book = source_book()
     names = [str(c["name"]) for c in cfg.settings.get("copied") or []]
-    dropped = book.drop_copies(cfg, names, path=ask.lake_path())
+    dropped = book.drop_copies(cfg, names, path=lake_path(ask))
     space_map_store().forget_inplace(space_id, source_id)
     book.forget_schema(cfg)
     return {"disconnected": source_id, "copies_removed": dropped}
@@ -398,7 +398,7 @@ def _copy_soon(ask: Any, cfg: InplaceSourceConfig) -> None:
 
     def _run() -> None:
         try:
-            source_book().copy_source(cfg, login=ask.source_login, path=ask.lake_path())
+            source_book().copy_source(cfg, login=source_login(ask), path=lake_path(ask))
         except Exception as exc:  # noqa: BLE001 - the outcome is on the source, by code
             logger.warning("copy of %s: %s", cfg.source_id, getattr(exc, "code", "error"))
         finally:
@@ -433,7 +433,7 @@ def start_daily(app: Any, settings: Any) -> threading.Event:
             try:
                 ask = app.state.ask_service
                 done = source_book().copy_due(
-                    login=ask.source_login, allowed=_allowed, path=ask.lake_path()
+                    login=source_login(ask), allowed=_allowed, path=lake_path(ask)
                 )
                 if done:
                     logger.info("daily copies: %s", json.dumps(done))

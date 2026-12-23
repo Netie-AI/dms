@@ -2131,10 +2131,10 @@ def _try_build_preagg_plan(
         return None
     # The pushed query returns one row per key, not one row per source row. COUNT(*), and
     # a total over the OTHER table, would then count keys, so they are left to the join.
-    mine = {id(spec[1]) for spec in agg_specs}
+    pushed = {id(spec[1]) for spec in agg_specs}
     for clause in clauses:
         for agg in clause.find_all(exp.AggFunc):
-            if id(agg) not in mine and not isinstance(agg, (exp.Min, exp.Max)):
+            if id(agg) not in pushed and not isinstance(agg, (exp.Min, exp.Max)):
                 return None
 
     def _apply_rewrite() -> None:
