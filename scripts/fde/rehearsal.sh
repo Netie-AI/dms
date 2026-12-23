@@ -74,6 +74,12 @@ DOCKER
   log_time add_private_cortex "$t"
 }
 
+start_erp() {
+  mkdir -p "$DATA/erp"
+  docker run -d --name client-sim-erp --network "$NET" --env-file "$DATA/secrets.env" \
+    -v "$DATA/erp:/var/lib/mysql" mariadb:11 --port=5544 --bind-address=127.0.0.1 >/dev/null
+}
+
 up() {
   down
   secrets
@@ -83,12 +89,23 @@ up() {
   docker run -d --name client-sim-pg --network "$NET" --env-file "$DATA/secrets.env" \
     -v "$DATA/pg:/var/lib/postgresql/data" postgres:16 \
     -c port=5543 -c listen_addresses=127.0.0.1 >/dev/null
-  docker run -d --name client-sim-erp --network "$NET" --env-file "$DATA/secrets.env" \
-    -v "$DATA/erp:/var/lib/mysql" mariadb:11 --port=5544 --bind-address=127.0.0.1 >/dev/null
+  start_erp
   i=0
+  tries=1
   until docker exec client-sim-pg pg_isready -q -h 127.0.0.1 -p 5543 &&
         docker exec client-sim-erp sh -c 'mariadb -h127.0.0.1 -P5544 -uroot -p"$MARIADB_ROOT_PASSWORD" -e "select 1"' >/dev/null 2>&1; do
-    i=$((i+1)); [ "$i" -lt 90 ] || { echo "databases did not start"; exit 1; }
+    i=$((i+1)); [ "$i" -lt 180 ] || { echo "databases did not start"; exit 1; }
+    # The MariaDB image gives its first start 30 seconds, which a busy host misses.
+    # A half-made data directory is skipped on the next start, so set it aside.
+    if [ "$(docker inspect -f '{{.State.Running}}' client-sim-erp)" = false ]; then
+      [ "$tries" -lt 4 ] || { echo "MariaDB did not start"; docker logs --tail 20 client-sim-erp; exit 1; }
+      docker rm client-sim-erp >/dev/null
+      mkdir -p "$DATA/previous"
+      mv "$DATA/erp" "$DATA/previous/erp-failed-$(date +%s)"
+      tries=$((tries+1))
+      sleep 60
+      start_erp
+    fi
     sleep 2
   done
   log_time databases_up "$t"
