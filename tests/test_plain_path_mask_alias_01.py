@@ -254,6 +254,22 @@ GUARDED = {
 }
 
 
+def _duckdb_reads_sqlite() -> bool:
+    """The value check opens a SQLite file through DuckDB's sqlite extension.
+
+    A host that cannot load it (offline) refuses, because a check that cannot
+    finish refuses. A host that can, such as CI, finds no split and serves.
+    """
+    try:
+        duckdb.connect().execute("LOAD sqlite")
+    except duckdb.Error:
+        try:
+            duckdb.connect().execute("INSTALL sqlite; LOAD sqlite")
+        except duckdb.Error:
+            return False
+    return True
+
+
 def _assert_guarded(result: dict[str, Any], script: Script, why: str) -> None:
     env = result["envelope"]
     assert env["plain_executes"] == 0
@@ -271,7 +287,8 @@ def test_figure_from_a_personal_column_is_served(tmp_path: Path, dialect: str, s
     db = WAREHOUSES[dialect](tmp_path)
     sql, text, row, figures = FIGURES[shape]
     result, script = _ask(db, dialect, sql, text, figures=figures)
-    if (shape, dialect) in GUARDED:
+    needs_extension = (shape, dialect) == ("count_distinct", "sqlite")
+    if (shape, dialect) in GUARDED and not (needs_extension and _duckdb_reads_sqlite()):
         _assert_guarded(result, script, GUARDED[(shape, dialect)])
         return
     assert result["abstained"] is False, (shape, result["text"])
@@ -301,7 +318,8 @@ def test_aggregate_that_keeps_the_value_stays_masked(
         sql = VALUE_KEEPING[shape]
     db = WAREHOUSES[dialect](tmp_path)
     result, script = _ask(db, dialect, sql, "There are 2.")
-    if (shape, dialect) in GUARDED:
+    needs_extension = (shape, dialect) == ("count_distinct", "sqlite")
+    if (shape, dialect) in GUARDED and not (needs_extension and _duckdb_reads_sqlite()):
         _assert_guarded(result, script, GUARDED[(shape, dialect)])
         return
     assert result["envelope"]["plain_executes"] == 1
