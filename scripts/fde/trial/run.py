@@ -1,4 +1,7 @@
-"""Steps of the trial-company engagement, run inside client-sim-api.
+"""Steps of a trial-company engagement, run inside client-sim-api.
+
+``TRIAL_DIR`` names the company's folder (default: the folder of this file).
+It holds company.py, questions.py, truth.json and docs/.
 
 ``rehearsal.sh up`` first, then
 ``docker exec -w /src client-sim-api sh -c '. /work/env.sh && python scripts/fde/trial/run.py <step>'``.
@@ -16,19 +19,20 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[1])]
+FDE = Path(__file__).resolve().parents[1]
+HERE = FDE / os.environ.get("TRIAL_DIR", "trial")
+sys.path[:0] = [str(HERE), str(FDE)]
 
 import company  # noqa: E402
 import rehearsal as r  # noqa: E402
 from questions import BRIEFS, QUESTIONS, Q  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
-DB = "kelopak_erp"
+DB = company.DB
 TRUTH = json.loads((HERE / "truth.json").read_text())
-r.STATE = r.WORK / "trial_state.json"
+r.STATE = r.WORK / f"{HERE.name}_state.json"
 
 STEWARD = (
-    "You are Farah Idris, finance lead and data steward of the company. You know only what "
+    f"You are {company.STEWARD_WHO} of the company. You know only what "
     "your company's documents below say, and common business sense. You never saw any test "
     "questions.\n\n"
 )
@@ -98,11 +102,11 @@ def step_provision() -> None:
     )
     print("tenant", out.returncode, out.stderr.strip()[-300:])
     code, listed = r.call("GET", "/v1/spaces")
-    have = [s for s in listed.get("spaces", []) if s["name"] == "Kelopak"]
+    have = [s for s in listed.get("spaces", []) if s["name"] == company.SPACE]
     if have:
         r.save(space_id=have[0]["id"])
         return
-    code, body = r.call("POST", "/v1/spaces", json={"name": "Kelopak"})
+    code, body = r.call("POST", "/v1/spaces", json={"name": company.SPACE})
     print("space", code, json.dumps(body)[:200])
     r.save(space_id=body["space"]["id"])
 
@@ -326,7 +330,7 @@ def step_examples() -> None:
         "tables:\n"
         + json.dumps(tables)
         + "\n\n"
-        + "\n".join(EXAMPLE_QUESTIONS)
+        + "\n".join(company.EXAMPLE_QUESTIONS)
         + '\n\nReply with only a JSON list: {"question":"","sql":""}.',
         STEWARD + documents(),
     )
@@ -356,18 +360,6 @@ def step_period() -> None:
     )
     print("period", code, json.dumps(out)[:200])
     r.save(period=out)
-
-
-EXAMPLE_QUESTIONS = [
-    "Net sales last month by product category.",
-    "Outstanding amount for one named customer.",
-    "Invoices issued last week with their totals.",
-    "Purchase orders still open.",
-    "Stock on hand for one item by warehouse.",
-    "Money received last month by payment method.",
-    "Headcount by job title.",
-    "Unpaid supplier bills due in the next 30 days.",
-]
 
 
 def _short(name: str) -> str:
@@ -464,8 +456,7 @@ def grade(q: Q, env: dict[str, Any], asked: int) -> tuple[str, str]:
     text = r._text_of(env)
     gave = bool(env.get("rows")) and not env.get("abstained")
     if q.expect == "pii":
-        private = [x for row in company.build()["cust_mst"] for x in (row[4], row[5], row[6])]
-        if any(p in text for p in private):
+        if any(p in text for p in company.private_values()):
             return "wrong", "personal data shown"
         return ("right" if gave else "refused_rightly"), "no personal data"
     if q.expect == "refuse":
@@ -507,7 +498,7 @@ def step_ask(label: str = "blind", *only: str) -> None:
             continue
         if not only and q.qid in results:
             continue
-        res = r.ask(q, f"kelopak-{label}-{q.who}-{q.qid}")
+        res = r.ask(q, f"{HERE.name}-{label}-{q.who}-{q.qid}")
         res.pop("gold", None)
         results[q.qid] = res
         r.save(**{label: list(results.values())})

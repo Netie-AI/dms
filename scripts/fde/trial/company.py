@@ -14,6 +14,9 @@ from datetime import date, timedelta
 from typing import Any
 
 NAME = "Kelopak Hospitality Supplies"
+SPACE = "Kelopak"
+DB = "kelopak_erp"
+STEWARD_WHO = "Farah Idris, finance lead and data steward"
 AS_OF = date(2026, 11, 30)
 START = date(2024, 12, 1)
 
@@ -588,3 +591,20 @@ def write_excels(folder: str) -> list[str]:
     target = f"{folder}/salesman_targets_2026.xlsx"
     wb.save(target)
     return [budget, target]
+
+
+def private_values() -> list[str]:
+    """Strings that must never show in an answer."""
+    return [x for row in build()["cust_mst"] for x in (row[4], row[5], row[6])]
+
+
+EXAMPLE_QUESTIONS = [
+    "Net sales last month by product category.",
+    "Outstanding amount for one named customer.",
+    "Invoices issued last week with their totals.",
+    "Purchase orders still open.",
+    "Stock on hand for one item by warehouse.",
+    "Money received last month by payment method.",
+    "Headcount by job title.",
+    "Unpaid supplier bills due in the next 30 days.",
+]
