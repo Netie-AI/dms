@@ -46,7 +46,7 @@ export function NotConfirmedCard({
   need?: NotConfirmed | null;
   spaceId: string | null;
 }) {
-  const [state, setState] = useState<"" | "busy" | "done" | "none">("");
+  const [state, setState] = useState<"" | "busy" | "done" | "none" | "down">("");
   const [problem, setProblem] = useState<string | null>(null);
   if (!need || !need.can_propose || !spaceId) return null;
   const waiting = need.waiting || state === "done";
@@ -56,7 +56,10 @@ export function NotConfirmedCard({
     setProblem(null);
     try {
       const got = await proposeNeed(spaceId, need);
-      setState(got.status === "proposed" ? "done" : "none");
+      // "Not in the data" is only said when something looked.
+      setState(
+        got.status === "proposed" ? "done" : got.reason === "model_unavailable" ? "down" : "none",
+      );
     } catch (err) {
       setState("");
       setProblem(err instanceof Error ? err.message : "That did not work.");
@@ -75,9 +78,11 @@ export function NotConfirmedCard({
           </Link>
           , then ask again.
         </p>
-      ) : state === "none" ? (
+      ) : state === "none" || state === "down" ? (
         <p>
-          The data here does not hold it, as far as I can see.{" "}
+          {state === "down"
+            ? "The AI service did not answer, so nothing was proposed."
+            : "The data here does not hold it, as far as I can see."}{" "}
           <Link to="/ontology" className="text-[var(--color-accent)] hover:underline">
             Write it yourself
           </Link>{" "}

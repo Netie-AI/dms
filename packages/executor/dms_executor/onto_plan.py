@@ -204,7 +204,10 @@ def _holds(text: str, values: Sequence[str]) -> str | None:
         if len(_squash(want)) < 2:
             continue
         flags = re.IGNORECASE if len(want) > 3 or not want.isascii() else 0
-        pattern = rf"(?<!\w){re.escape(want)}(?!\w)" if want.isascii() else re.escape(want)
+        # ``Hotel`` is meant by "hotels": a longer value may carry up to two more letters.
+        tail = r"\w{0,2}" if len(want) > 3 else ""
+        whole = rf"(?<!\w){re.escape(want)}{tail}(?!\w)"
+        pattern = whole if want.isascii() else re.escape(want)
         if re.search(pattern, text, flags):
             return want
     return None
@@ -236,6 +239,26 @@ def _unsaid(words: str, vocabulary: str) -> list[str]:
         if not found:
             out.append(word)
     return out
+
+
+def _other_measure(question: str, chosen: Sequence[MeasureInfo], view: ConfirmedView) -> str:
+    """A confirmed measure the question names in the steward's own words and the plan left out.
+
+    "late orders" is not answered by "orders". A name inside a longer one that was chosen is
+    not left out, and a name that is also a thing ("trips") may just be the thing.
+    """
+    said = [n for m in chosen for n in (m.title, m.name.replace("_", " "), *m.synonyms)]
+    for m in view.measures.values():
+        if m in chosen:
+            continue
+        for name in (m.title, m.name.replace("_", " "), *m.synonyms):
+            if _holds(question, [name]) is None:
+                continue
+            inside = any(_holds(other, [name]) and _holds(question, [other]) for other in said)
+            thing = any(_holds(name, [t]) and len(name) <= len(t) + 2 for t in view.relation_of)
+            if not inside and not thing:
+                return m.title
+    return ""
 
 
 def check_parts(
@@ -623,6 +646,9 @@ def check_and_compile(question: str, plan: Plan, view: ConfirmedView, known: Kno
     # Not confirmed stays not confirmed, whatever else the plan got wrong.
     if isinstance(got, NotConfirmed | Unclear):
         return got
+    left_out = _other_measure(question, measures, view) if measures else ""
+    if left_out and not isinstance(got, Fix):
+        return Fix(f"The question names the confirmed measure {left_out!r}. Use it, or use needs.")
     wrong = check_parts(question, plan, known, measures)
     if isinstance(got, Fix) or wrong is None:
         return got

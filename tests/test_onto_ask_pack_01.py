@@ -158,6 +158,18 @@ def test_a_careless_model(make: Any, tmp_path: Path, monkeypatch: pytest.MonkeyP
     assert len(got) >= 30
 
 
+def test_the_near_miss_a_model_would_make(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The plural of a stored value, and a measure whose name sits inside a longer one."""
+    _company, rig, space = _ready(COMPANIES[0], tmp_path, monkeypatch)
+    plural = Q("What are our {m|sales} to hotels?", None, {"measures": ["sales"]})
+    split = Q("How many late {m|orders} are there?", None, {"measures": ["orders"]})
+    for q in (plural, split):
+        rig.model.plans[q.text] = [q.full_plan()]
+        env = rig.ask(q.text, space)
+        assert_envelope_valid(env)
+        assert env["abstained"] is True and not env["rows"], (q.text, env["text"])
+
+
 def test_a_corrected_plan_is_served(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One mistake is told to the model, and the second plan answers."""
     company, rig, space = _ready(COMPANIES[0], tmp_path, monkeypatch)
