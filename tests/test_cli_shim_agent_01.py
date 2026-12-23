@@ -60,6 +60,12 @@ if reply.startswith("AGAIN"):
         ev(type="content_block_delta", delta={"type": "text_delta", "text": f"Answer {n}."})
         ev(type="message_stop")
         open(here / "rounds", "a").write("x"); time.sleep(0.2)
+if reply.startswith("BLANK"):
+    blanks, _, reply = reply[5:].partition(" ")
+    for n in range(int(blanks)):
+        ev(type="message_start", message={"usage": used})
+        ev(type="message_stop")
+        open(here / "rounds", "a").write("x"); time.sleep(0.05)
 say({"type": "stream_event", "event": {"type": "message_start", "message": {"usage": used}}})
 for i in range(0, len(reply), 7):
     delta = {"type": "text_delta", "text": reply[i:i + 7]}
@@ -250,3 +256,14 @@ def test_a_file_that_talks_about_users_is_not_cut(tmp_path: Path) -> None:
     _status, payload, _ = _ask(tmp_path, [call])
     got = payload["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
     assert json.loads(got)["content"] == text
+
+
+def test_a_blank_first_turn_is_not_the_reply(tmp_path: Path) -> None:
+    status, payload, _ = _ask(tmp_path, ["BLANK1 It is Press 2."])
+    assert status == 200 and payload["choices"][0]["message"]["content"] == "It is Press 2."
+
+
+def test_blank_turns_without_end_are_given_up(tmp_path: Path) -> None:
+    status, _payload, _ = _ask(tmp_path, ["BLANK30 never reached"] * 4)
+    assert status == 502
+    assert len((tmp_path / "rounds").read_text()) < 30

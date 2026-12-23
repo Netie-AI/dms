@@ -939,6 +939,8 @@ _NEXT_TURN = re.compile(
     r"\n\n(?:User|System|Assistant|Assistant tool_calls|Tool result id=[^\n]{0,80}):\n"
 )
 MAX_CALLS = 12
+#: Turns of the model without a word or a call before a request is given up.
+MAX_BLANK_TURNS = 3
 
 
 def _call_is_complete(text: str) -> bool:
@@ -997,7 +999,7 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
     drain.start()
     text, used, other = "", {}, []
     done: dict[str, Any] | None = None
-    replied = False
+    rounds = 0
     began, marks = time.monotonic(), []
     heard, gap = began, 0.0
     native: list[dict[str, str]] = []  # calls written in the CLI's own form, not ours
@@ -1047,11 +1049,13 @@ def _run_agent(argv: list[str], prompt: str, timeout_s: float) -> tuple[int, str
             if not isinstance(event, dict):
                 continue
             if event.get("type") == "message_start":
-                if replied:
+                if rounds and (text.strip() or native or rounds >= MAX_BLANK_TURNS):
                     # The CLI is answering itself: it sends the whole chat again for each
                     # round. One request once cost a million tokens this way (2026-12-22).
+                    # A turn without a word or a call is no reply yet, so it may go on from
+                    # that, a few times. Stopping there gave an empty reply (2026-12-23).
                     return only_this_reply()
-                replied = True
+                rounds += 1
                 used = (event.get("message") or {}).get("usage") or {}
             block = event.get("content_block") or {}
             if event.get("type") == "content_block_start" and block.get("type") == "tool_use":
