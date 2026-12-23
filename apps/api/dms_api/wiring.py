@@ -717,9 +717,13 @@ def sql_source_ingest(
             encrypt=encrypt,
             trust_server_certificate=trust_server_certificate,
         )
-        extract = dms_executor.ingest_source_database(
-            cfg, tables=tables, max_rows=cap, space_id=space_id
+        extract = dms_executor.ingest_after_readers(
+            lambda: dms_executor.ingest_source_database(
+                cfg, tables=tables, max_rows=cap, space_id=space_id
+            )
         )
+    except dms_executor.IngestWaitTimeout as exc:
+        raise IngestBusy() from exc
     except dms_executor.SourceConnectionError as exc:
         raise HTTPException(
             status_code=502,

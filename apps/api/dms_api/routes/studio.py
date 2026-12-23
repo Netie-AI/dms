@@ -345,19 +345,22 @@ def sql_source_ingest_route(
         client=cortex,
     )
     enforce(decision)
-    return sql_source_ingest(
-        kind=body.kind,
-        host=body.host,
-        database=body.database,
-        user=body.user,
-        password=body.password,
-        port=body.port,
-        tables=body.tables,
-        max_rows=body.max_rows,
-        space_id=body.space_id,
-        encrypt=body.encrypt,
-        trust_server_certificate=body.trust_server_certificate,
-    )
+    try:
+        return sql_source_ingest(
+            kind=body.kind,
+            host=body.host,
+            database=body.database,
+            user=body.user,
+            password=body.password,
+            port=body.port,
+            tables=body.tables,
+            max_rows=body.max_rows,
+            space_id=body.space_id,
+            encrypt=body.encrypt,
+            trust_server_certificate=body.trust_server_certificate,
+        )
+    except IngestBusy as exc:
+        raise _busy_ingest() from exc
 
 
 class VerifiedQueryIn(BaseModel):
