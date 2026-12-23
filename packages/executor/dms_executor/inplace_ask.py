@@ -37,6 +37,8 @@ from dms_executor.plain_path import (
     Chat,
     _after_first,
     _answer_tool,
+    _asked,
+    _asked_envelope,
     _assistant_message,
     _cell,
     _column_grant,
@@ -345,7 +347,8 @@ def _inplace_tools() -> list[dict[str, Any]]:
         # The system prompt tells the model to look things up with peek_sql. Without
         # it here a lookup went through run_sql, ended the loop and was served as
         # the answer.
-        _peek_tool(),
+        _plain_tool("peek_sql"),
+        _plain_tool("ask_person"),
         _tool(
             "report_access_denied",
             (
@@ -438,7 +441,7 @@ def run_inplace_ask(
                 cost += _compose_answer(state, caller)
         elif state.ungranted and state.denied_source is None:
             state.ask_back = True
-        elif state.denied_source is None:
+        elif state.denied_source is None and not state.asked:
             if str(state.failed).startswith("projection:"):
                 state.failed = "no_sql"
             else:
@@ -543,6 +546,9 @@ def _dispatch_tool(state: _InplaceState, call: Mapping[str, Any]) -> tuple[str, 
         return _handle_run_sql(state, str(args.get("sql") or ""))
     if name == "peek_sql":
         return _handle_peek_sql(state, str(args.get("sql") or ""))
+    if name == "ask_person":
+        state.asked = _asked(state, args)
+        return json.dumps({"asked": True}), False, True
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 
@@ -746,8 +752,8 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
     return json.dumps(payload, default=str), False, True
 
 
-def _peek_tool() -> dict[str, Any]:
-    return next(t for t in _tool_defs() if t["function"]["name"] == "peek_sql")
+def _plain_tool(name: str) -> dict[str, Any]:
+    return next(t for t in _tool_defs() if t["function"]["name"] == name)
 
 
 def _handle_peek_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool]:
@@ -894,6 +900,10 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             "owner_chat_channel": info.get("owner_chat_channel", ""),
             "caller_person_id": state.caller_person_id,
         }
+        return _stamp_meta(env, state)
+
+    if state.asked and not state.rows:
+        env = _asked_envelope(state, space_id=state.space_id, session_id=session_id)
         return _stamp_meta(env, state)
 
     if state.ask_back or (state.ungranted and not state.rows):

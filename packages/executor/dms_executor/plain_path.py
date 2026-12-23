@@ -1167,6 +1167,43 @@ def _asked(state: _Loop, args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _asked_envelope(state: Any, *, space_id: str | None, session_id: str | None) -> dict[str, Any]:
+    """The abstain envelope for ask_person. Both ask paths use it."""
+    from dms_core.ids import mint_id
+
+    from dms_executor.abstain import build_abstain
+    from dms_executor.envelope import attach_clarify_block
+
+    several = state.asked["why"] == "several_readings"
+    reason = "plain_ask_back" if several else "plain_not_in_data"
+    env = build_abstain(
+        reason=reason,
+        question=state.question,
+        stage="plain",
+        answer_id=mint_id("ans"),
+        text=state.asked["message"],
+        values=[],
+        rows=[],
+        sql_used=None,
+        assumptions=[reason],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="needs_clarification" if several else "abstain",
+    )
+    if several:
+        texts = state.asked["readings"] or [state.asked["message"]]
+        attach_clarify_block(
+            env,
+            question=state.question,
+            readings=[
+                {"id": f"r{n}", "text": text, "sql_preview": ""} for n, text in enumerate(texts, 1)
+            ],
+            clarify_id=mint_id("clr"),
+        )
+    return env
+
+
 def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
     info = _table_info(state, table)
     if info is None:
@@ -3644,34 +3681,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     from dms_executor.envelope import attach_clarify_block, build_answer_envelope
 
     if state.asked and not state.rows:
-        several = state.asked["why"] == "several_readings"
-        reason = "plain_ask_back" if several else "plain_not_in_data"
-        env = build_abstain(
-            reason=reason,
-            question=state.question,
-            stage="plain",
-            answer_id=mint_id("ans"),
-            text=state.asked["message"],
-            values=[],
-            rows=[],
-            sql_used=None,
-            assumptions=[reason],
-            space_id=space_id,
-            session_id=session_id,
-            ask_mode="live",
-            route="needs_clarification" if several else "abstain",
-        )
-        if several:
-            texts = state.asked["readings"] or [state.asked["message"]]
-            attach_clarify_block(
-                env,
-                question=state.question,
-                readings=[
-                    {"id": f"r{n}", "text": text, "sql_preview": ""}
-                    for n, text in enumerate(texts, 1)
-                ],
-                clarify_id=mint_id("clr"),
-            )
+        env = _asked_envelope(state, space_id=space_id, session_id=session_id)
         return _stamp(env, state)
     if state.ask_back or (state.ungranted and not state.rows):
         table = state.ungranted[0] if state.ungranted else "that table"
