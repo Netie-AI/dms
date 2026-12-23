@@ -119,6 +119,7 @@ _group(
         "compile_failed": f"I could not build a query from the approved definitions, {_NO_FIGURE}",
         "arbiter_disagree": f"Two checks of the answer disagreed, {_NO_FIGURE}",
         "as_of": f"I could not apply the date you asked about, {_NO_FIGURE}",
+        "answer_check": f"The result did not answer the question as asked, {_NO_FIGURE}",
         "checker": f"The answer did not pass a check, {_NO_FIGURE}",
         "judge_refused": f"The answer did not pass a required check, {_NO_FIGURE}",
         "envelope_demoted": f"The result did not pass its final check, {_NO_FIGURE}",
