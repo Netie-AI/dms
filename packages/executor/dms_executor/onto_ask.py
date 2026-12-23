@@ -20,6 +20,7 @@ fall-back to free SQL, to inferred keys or to the demo ontology.
 from __future__ import annotations
 
 import json
+import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
@@ -62,6 +63,15 @@ DATE_BUCKETS = (exp.DateTrunc, exp.TimestampTrunc)
 TIE_LOOK = 50
 
 
+def rest_as_before() -> bool:
+    """``DMS_ONTO_ASK_REST=1``: a Space where nothing is confirmed keeps its old lanes.
+
+    For a DMS that already answers people: the review page opens, and one Space at a time
+    moves over when its steward confirms the first item. Off, such a Space is refused.
+    """
+    return os.environ.get("DMS_ONTO_ASK_REST") == "1"
+
+
 def take_onto_ask(
     question: str,
     *,
@@ -90,6 +100,8 @@ def take_onto_ask(
         chat=chat,
         ledger_append=ledger_append,
     )
+    if env is None:
+        return None
     # Every reply of this lane says so, refusals too: nothing after it may offer another.
     env["plan_origin"] = PLAN_ORIGIN
     return env
@@ -105,7 +117,7 @@ def _answer(
     session_id: str | None,
     chat: pp.Chat | None,
     ledger_append: Callable[[dict[str, Any]], Any] | None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | None:
     started = time.perf_counter()
 
     def refuse(reason: str, text: str, **more: Any) -> dict[str, Any]:
@@ -122,6 +134,8 @@ def _answer(
             "I could not read what is confirmed for this Space, so I did not answer.",
             detail=type(exc).__name__,
         )
+    if not view.usable and not view.confirmed_count and rest_as_before():
+        return None
     if not view.usable:
         text = (
             "Nothing is confirmed for this Space yet, so I did not answer. A steward can "

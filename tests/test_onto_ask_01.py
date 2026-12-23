@@ -59,6 +59,31 @@ def test_nothing_confirmed_is_said_before_any_model_call(shop: Any) -> None:
     assert rig.model.sent == []
 
 
+def test_with_rest_a_space_moves_over_only_when_something_is_confirmed(
+    shop: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rig, company, space = shop
+    other = rig.land(logistics())
+    rig.seed(company, space)
+    _script(rig, SALES)
+    monkeypatch.setenv("DMS_ONTO_ASK_REST", "1")
+    assert rig.ask(SALES.text, space).get("plan_origin") == "ontology_plan"
+    # Nothing confirmed there: the next lane is asked. The rig has no model for it, so it is
+    # caught at its door.
+    went: list[str | None] = []
+
+    def plain(question: str, **kw: Any) -> None:
+        went.append(kw["space_id"])
+        raise LookupError("the old lane was asked")
+
+    monkeypatch.setattr("dms_executor.plain_path.take_plain", plain)
+    with pytest.raises((AssertionError, LookupError), match="the old lane was asked"):
+        rig.ask(SALES.text, other)
+    assert len(went) == 1
+    monkeypatch.setenv("DMS_ONTO_ASK_REST", "true")
+    _refused(rig.ask(SALES.text, other), "no_confirmed_ontology")
+
+
 def test_another_spaces_ontology_is_not_ours(shop: Any) -> None:
     rig, company, space = shop
     other = rig.land(logistics())
