@@ -114,19 +114,23 @@ def pick_model(asked: str) -> str:
     return name if name in AGENT_MODELS else os.environ.get(MODEL_ENV, "").strip()
 
 
-def answered_by(raw: str) -> str:
-    """The model that wrote most of the reply, as the CLI reports it. "" when it does not say."""
+def model_usage(raw: str) -> dict[str, float]:
+    """Output tokens per model, as the CLI reports them. Empty when it does not say."""
     envelope = _extract_json(raw)
     used = envelope.get("modelUsage") if isinstance(envelope, dict) else None
-    if not isinstance(used, dict) or not used:
-        return ""
-
-    def wrote(name: str) -> float:
-        row = used[name]
+    if not isinstance(used, dict):
+        return {}
+    out: dict[str, float] = {}
+    for name, row in used.items():
         count = row.get("outputTokens") if isinstance(row, dict) else 0
-        return float(count) if isinstance(count, (int, float)) else 0.0
+        out[str(name)] = float(count) if isinstance(count, (int, float)) else 0.0
+    return out
 
-    return str(max(used, key=wrote))
+
+def answered_by(raw: str) -> str:
+    """The model that wrote most of the reply, as the CLI reports it. "" when it does not say."""
+    used = model_usage(raw)
+    return max(used, key=used.__getitem__) if used else ""
 
 
 def _env_int(names: tuple[str, ...] | str, default: int) -> int:
@@ -1312,6 +1316,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                                 message, model=answered_by(raw) or job.model, backend=slot.backend
                             )
                             completed_payload["usage"] = _usage(raw)
+                            completed_payload["model_usage"] = model_usage(raw)
                     elif status == 200:
                         inner, sid = unwrap_cli_envelope(raw)
                         if sid and session_key:
@@ -1326,6 +1331,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             completed_payload = openai_completion(
                                 message, model=answered_by(raw) or job.model, backend=slot.backend
                             )
+                            completed_payload["model_usage"] = model_usage(raw)
             finally:
                 backoff_delay = config.release_slot(slot, status=status, raw=raw)
                 if backoff_delay is not None:

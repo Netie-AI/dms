@@ -980,6 +980,8 @@ def test_model_is_pinned_and_the_reply_names_who_answered(
     assert job.payload["choices"][0]["message"]["content"] == "ok"
     assert job.payload["served_model"] == answered
     assert job.payload["model"] == f"claude-code/{answered}"
+    # Who wrote what, so a stamp that names a helper model can be checked later.
+    assert job.payload["model_usage"] == {"helper": 3.0, answered: 40.0}
 
 
 def test_a_requested_json_schema_reaches_the_cli() -> None:
