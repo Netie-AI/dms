@@ -661,9 +661,7 @@ def _without_filtered_by(question: str, sql: str) -> str:
 
     def drop(match: re.Match[str]) -> str:
         after = match.group(1).lower()
-        # "by the user marlow": one noun may stand between "the" and the value.
-        noun = r"(?:\w+\s+)?" if re.match(r"by\s+the\s", match.group(0), re.I) else ""
-        named = any(re.match(noun + re.escape(v) + r"(?!\w)", after) for v in values)
+        named = any(re.match(re.escape(v) + r"(?!\w)", after) for v in values)
         return "" if named else match.group(0)
 
     return _BY_PHRASE.sub(drop, question)
