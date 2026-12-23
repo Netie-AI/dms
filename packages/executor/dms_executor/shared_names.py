@@ -24,6 +24,7 @@ from dms_executor.stated_values import (
     _lake_relations,
     _resolve,
     column_classed_personal,
+    people_in,
     quote_ident,
 )
 
@@ -165,5 +166,14 @@ def _probe(
     if not shared:
         return None
     values = [str(r[0]) for r in shared[:3]]
-    hidden = column_classed_personal(f"{schema}.{table}", name, values)
+    every = [
+        str(r[0])
+        for r in con.execute(f"SELECT DISTINCT {col} FROM {rel} WHERE {col} IS NOT NULL").fetchmany(
+            200
+        )
+    ]
+    whole, people = people_in(every)
+    hidden = column_classed_personal(f"{schema}.{table}", name, values) or whole
+    if not hidden:
+        values = [v for v in values if v not in people]
     return SharedName(f"{table}.{name}", len(shared), () if hidden else tuple(values))

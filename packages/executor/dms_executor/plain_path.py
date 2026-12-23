@@ -59,6 +59,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from dms_executor import onto_struct
@@ -3714,10 +3715,31 @@ def _spellings_tool() -> dict[str, Any]:
     )
 
 
+def _space_tags(space_id: str | None) -> list[Mapping[str, Any]]:
+    """This Space's approved ``non_personal`` tags. No Space, or doubt: none."""
+    if not space_id:
+        return []
+    try:
+        return [
+            row["payload"]
+            for row in _onto_rows(space_id, None)
+            if row.get("kind") == "non_personal" and isinstance(row.get("payload"), Mapping)
+        ]
+    except Exception:  # noqa: BLE001 - doubt: no column is tagged
+        return []
+
+
 def _list_spellings(state: _Loop, args: Mapping[str, Any]) -> tuple[str, bool, bool]:
     """(tool result, failed, stop). Values pass the same clearance a refusal listing does."""
     from dms_executor.ai_floor_direct import Db
-    from dms_executor.stated_values import _listable, column_classed_personal
+    from dms_executor.stated_values import (
+        _listable,
+        bind_ask_values,
+        bind_value_groups,
+        column_classed_personal,
+        people_in,
+        reset_ask_values,
+    )
 
     def told(why: str) -> tuple[str, bool, bool]:
         return json.dumps({"error": why}), True, False
@@ -3748,8 +3770,24 @@ def _list_spellings(state: _Loop, args: Mapping[str, Any]) -> tuple[str, bool, b
     values = [str(v) for v, _n in found if v is not None]
     if column_classed_personal(name, column, values):
         return told("personal_data_not_listed")
-    shown, _hidden = _listable(name, column, values)
+    tagged = _space_tags(state.space_id)
+    tokens = bind_ask_values()
+    try:
+        bind_value_groups(SimpleNamespace(non_personal=tagged, measures={}))
+        shown, _hidden = _listable(name, column, values)
+    finally:
+        reset_ask_values(tokens)
     kept = set(shown)
+    if not any(
+        str(t.get("table", "")).lower() == name.lower()
+        and str(t.get("column", "")).lower() == column.lower()
+        for t in tagged
+    ):
+        # Decided for the column, not value by value.
+        whole, people = people_in(values)
+        if whole:
+            return told("personal_data_not_listed")
+        kept -= people
     rows: list[dict[str, Any]] = [
         {column: str(v), "rows": int(n)} for v, n in found if v is not None and str(v) in kept
     ]

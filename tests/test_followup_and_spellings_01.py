@@ -61,14 +61,20 @@ class Model:
 
 
 def _ask(
-    db: Path, question: str, model: Any, *, session: str | None = "s1", grants: Any = None
+    db: Path,
+    question: str,
+    model: Any,
+    *,
+    session: str | None = "s1",
+    grants: Any = None,
+    space: str | None = None,
 ) -> dict[str, Any]:
     result = run_plain(
         question,
         warehouse=db,
         grantable=grants or {"debtor"},
         dialect="duckdb",
-        space_id=None,
+        space_id=space,
         session_id=session,
         chat=model,
     )
@@ -164,3 +170,47 @@ def test_grouping_by_the_column_is_still_refused(lake: Path) -> None:
     )
     result = _ask(lake, "Customers by state", model)
     assert result["abstained"] is True and result["rows"] == [], result["rows"]
+
+
+PEOPLE = ["Tan Ah Kow", "Chong Mei", "Ravi Kumar", "Siti Aminah Binti Rahman", "Lim Wei Ming"]
+VARIANTS = ["lim wei ming", "SITI AMINAH BINTI RAHMAN"]
+
+
+@pytest.mark.parametrize("column", ["salesperson", "contact", "remarks"])
+def test_a_column_of_person_names_lists_none_of_them(tmp_path: Path, column: str) -> None:
+    db = tmp_path / "p.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute(f'CREATE TABLE visits (id INTEGER, "{column}" VARCHAR)')
+    for i, name in enumerate(PEOPLE + VARIANTS):
+        con.execute("INSERT INTO visits VALUES (?, ?)", [i, name])
+    con.close()
+    reset_cache()
+    result = _ask(db, "How is it written?", _spell(column, "visits"), grants={"visits"})
+    assert result["abstained"] is True and result["rows"] == [], result["rows"]
+    said = json.dumps(result["envelope"]).lower()
+    assert not [n for n in PEOPLE if n.lower() in said]
+
+
+def test_a_steward_tag_lists_the_column(lake: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dms_core.control_plane.onto_data import ontology_data_store, reset_ontology_data_store
+
+    for flag in ("DMS_ONTO_PG", "DATABASE_URL", "DMS_ONTO_SPACE_SCOPE"):
+        monkeypatch.delenv(flag, raising=False)
+    con = duckdb.connect(str(lake))
+    con.execute("INSERT INTO debtor VALUES ('6','Johor Bahru',NULL), ('7','Kota Bharu',NULL)")
+    con.execute("INSERT INTO debtor VALUES ('8','Alor Setar',NULL), ('9','Kuala Lumpur',NULL)")
+    con.close()
+    reset_cache()
+    untagged = _ask(lake, "How many ways is the state written?", _spell("state"), space="s")
+    assert "Johor Bahru" not in json.dumps(untagged["envelope"])
+    reset_ontology_data_store()
+    ontology_data_store().store_tag(
+        {"table": "debtor", "column": "state", "source": "steward", "field": "state"},
+        actor="steward",
+        space_id="s",
+        tenant_id="t",
+    )
+    reset_cache()
+    tagged = _ask(lake, "How many ways is the state written?", _spell("state"), space="s")
+    assert {"state": "Johor Bahru", "rows": 1} in tagged["rows"], tagged["text"]
+    reset_ontology_data_store()

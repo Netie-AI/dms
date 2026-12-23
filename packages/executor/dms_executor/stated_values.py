@@ -1033,6 +1033,38 @@ def column_classed_personal(relation: str, column: str, values: list[str]) -> bo
         return True
 
 
+#: A column with this share of its values read as a person's name lists none of them.
+PEOPLE_SHARE = 1 / 3
+
+
+def people_in(values: list[str]) -> tuple[bool, frozenset[str]]:
+    """(the column looks like person names, the values that may name one).
+
+    The probe reads Title Case, so a lower-case or upper-case writing is also read
+    title-cased, and every writing of one value shares one answer. Doubt: the column.
+    """
+    try:
+        from dms_executor.schema_context import _mask_would_flag
+
+        written: dict[str, set[str]] = {}
+        for value in values:
+            key = "".join(ch for ch in value.casefold() if ch.isalnum())
+            written.setdefault(key, set()).add(value)
+        flagged = [
+            group
+            for group in written.values()
+            if any(
+                _mask_would_flag(v, variants=True)
+                or (" " in v and _mask_would_flag(v.title(), variants=True))
+                for v in group
+            )
+        ]
+        whole = bool(written) and len(flagged) >= PEOPLE_SHARE * len(written)
+        return whole, frozenset(v for group in flagged for v in group)
+    except Exception:  # noqa: BLE001 - doubt: personal
+        return True, frozenset(values)
+
+
 def _listable(relation: str, column: str, values: list[str]) -> tuple[tuple[str, ...], int]:
     """(values the sentence may show, count withheld). Doubt shows nothing.
 
