@@ -114,3 +114,16 @@ def test_openvault_hint_names_no_windows_path_off_windows(monkeypatch) -> None:
     assert "http://127.0.0.1:5080" in hint and "netie.py start" in hint
     monkeypatch.setattr(health, "_on_windows", lambda: True)
     assert "Start-OpenVaultDemo.ps1" in health._openvault_start_hint("http://127.0.0.1:5000", None)
+
+
+def test_installer_writes_the_users_file_before_the_api_is_imported(tmp_path, monkeypatch) -> None:
+    netie = _installer()
+    inst = netie.Install(tmp_path)
+    order: list[str] = []
+    for name in ("make_admin", "start_postgres", "prepare_database", "start_openvault"):
+        monkeypatch.setattr(inst, name, lambda name=name: order.append(name))
+    for name in ("mint_keys", "start_cortex", "start_dms"):
+        monkeypatch.setattr(inst, name, lambda: None)
+    monkeypatch.setattr(inst, "vault_state", lambda: "open")
+    assert inst.bring_up()
+    assert order.index("make_admin") < order.index("prepare_database")

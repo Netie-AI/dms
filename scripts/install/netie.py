@@ -526,9 +526,10 @@ class Install:
 
     def bring_up(self) -> bool:
         """Start everything. False when a person still has to unseal the vault."""
+        # The users file comes first: importing the API reads it, migrations included.
+        self.make_admin()
         self.start_postgres()
         self.prepare_database()
-        self.make_admin()
         self.start_openvault()
         if self.vault_state() != "open":
             if not sys.stdin.isatty():
