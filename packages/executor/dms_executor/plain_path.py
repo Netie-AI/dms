@@ -3108,7 +3108,6 @@ def _evaluate_join_and_union(
                         "unverified_join:EXISTS is not a join key; join on bare column = bare "
                         "column in ON and put the EXISTS in WHERE",
                         [],
-                        [],
                     )
                 if attempted_unmatched:
                     ta, tb = attempted_unmatched[0]
