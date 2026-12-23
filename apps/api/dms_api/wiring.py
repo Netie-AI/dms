@@ -3221,3 +3221,12 @@ def inplace_direct_query(
         "sources": res.sources_touched,
         "drillthrough_token": res.drillthrough_token,
     }
+
+
+def run_gated_sql(*, space_id: str, sql: str) -> dict[str, Any]:
+    """Grant/hostile/EXPLAIN gates, then one read-only run. No extra flag."""
+    return dms_executor.run_gated_sql(
+        sql=sql,
+        space_id=space_id,
+        dialect=dms_executor.SERVING_DIALECT,
+    )
