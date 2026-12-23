@@ -1191,6 +1191,8 @@ def _clear(state: _Loop, sql: str) -> tuple[str, str | None, list[str]]:
         state.grants,
         state.mapped["dialect"],
         recheck=lambda sql: _check(state, sql)[0],
+        # Only the confirmed-ontology lane sets this; its join gate proved them.
+        once=state.mapped.get("once") or frozenset(),
     )
     state.reads = vetted.reads
     for b in lj_bases:

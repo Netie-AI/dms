@@ -1615,6 +1615,34 @@ class Executor:
                 self._store_turn(session_id, space_id, inplace_env)
                 return inplace_env
 
+            # CONNECT-ASK-02: with DMS_ONTO_ASK=1 a Space answers over its confirmed
+            # ontology or says what is not confirmed. No later lane runs for it.
+            if os.environ.get("DMS_ONTO_ASK") == "1":
+                from dms_executor.onto_ask import take_onto_ask
+
+                onto_env = take_onto_ask(
+                    question,
+                    warehouse=ask_lake(self._warehouse),
+                    grantable=set(selection or granted),
+                    dialect=self.dialect or SERVING_DIALECT,
+                    space_id=space_id,
+                    session_id=session_id,
+                    ledger_append=lambda payload: self._ledger_verified_query(
+                        asset_sql=str(payload.get("sql") or ""),
+                        run_id=str(payload.get("run_id") or ""),
+                        space_id=space_id,
+                        session_id=session_id,
+                        event_type="ask.generated_ontology",
+                    ),
+                )
+                if onto_env is not None:
+                    if onto_env.get("sql_used") and not onto_env.get("abstained"):
+                        executed_trace.record(
+                            str(onto_env["sql_used"]), len(onto_env.get("rows") or [])
+                        )
+                    self._store_turn(session_id, space_id, onto_env)
+                    return onto_env
+
             from dms_executor.plain_path import take_plain
 
             plain_env = take_plain(

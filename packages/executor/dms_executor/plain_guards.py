@@ -59,12 +59,14 @@ def vet(
     dialect: str | None,
     *,
     recheck: Callable[[str], str | None],
+    once: frozenset[str] = frozenset(),
 ) -> Vetted:
     """Run the door checks on ``sql``, probed on ``warehouse``, the file it runs on.
 
     ``recheck`` is the door's own check (grant, read-only, rule 16) for a read statement.
+    ``once`` is passed on to the total guard.
     """
-    why = repeated_input_reason(sql, dialect)
+    why = repeated_input_reason(sql, dialect, once=once)
     if why:
         return Vetted(sql, why)
     norm = normalise_filter_values(sql, warehouse, grantable=set(grantable), dialect=dialect)
@@ -72,5 +74,5 @@ def vet(
         return Vetted(sql, norm.refusal)
     if not norm.reads:
         return Vetted(sql)
-    why = recheck(norm.sql) or repeated_input_reason(norm.sql, dialect)
+    why = recheck(norm.sql) or repeated_input_reason(norm.sql, dialect, once=once)
     return Vetted(sql, why) if why else Vetted(norm.sql, reads=norm.reads)
