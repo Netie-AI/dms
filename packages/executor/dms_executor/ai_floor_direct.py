@@ -25,7 +25,7 @@ import re
 import sqlite3
 import time
 import urllib.error
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -237,7 +237,8 @@ class Db:
             return ""
         return str(row[0]).strip() if row and row[0] else ""
 
-    def example_rows(self, table: str, k: int = 3) -> str:
+    def example_rows(self, table: str, k: int = 3, withhold: Collection[str] = ()) -> str:
+        """A few real rows. A cell in a ``withhold`` column is not sent (FLOOR-PII-01)."""
         try:
             cur = self.con.execute(f"select * from {self._ref(table)} limit {k}")
             cols = [c[0] for c in cur.description]
@@ -246,7 +247,14 @@ class Db:
             return ""
         if not rows:
             return ""
-        body = "\n".join("\t".join(str(v)[:60] for v in r) for r in rows)
+        hidden = {str(c).casefold() for c in withhold}
+        body = "\n".join(
+            "\t".join(
+                WITHHELD if str(col).casefold() in hidden else str(v)[:60]
+                for col, v in zip(cols, r, strict=False)
+            )
+            for r in rows
+        )
         return f"\n/* {len(rows)} example rows:\n" + "\t".join(cols) + "\n" + body + "\n*/"
 
     def samples(self, table: str, column: str, k: int = SAMPLE_VALUES) -> list[str]:
@@ -295,13 +303,19 @@ def describe(
         fks[t] = db.foreign_keys(t)
         lines = [f"TABLE {t} ("]
         hit = len(q & _tokens(t)) * 3.0
+        personal: set[str] = set()
         for name, typ, pk in cols:
             extra = " PRIMARY KEY" if pk else ""
             vals = ""
+            sample: list[str] = []
             if "char" in typ.lower() or "text" in typ.lower() or typ == "":
                 sample = db.samples(t, name)
-                if sample:
-                    vals = " e.g. " + ", ".join(repr(v) for v in sample)
+            # FLOOR-PII-01 (#931): a personal-data column sends no values.
+            if _personal(t, name, sample):
+                personal.add(name)
+                vals = f" e.g. {WITHHELD}"
+            elif sample:
+                vals = " e.g. " + ", ".join(repr(v) for v in sample)
             lines.append(f"  {name} {typ}{extra}{vals}")
             hit += len(q & _tokens(name))
         for col, ref, refcol in fks[t]:
@@ -312,7 +326,7 @@ def describe(
         # text-to-SQL prompt shape). Both are generic, from the DB itself.
         native = db.ddl(t)
         head = native if native else "\n".join(lines)
-        blocks[t] = head + db.example_rows(t)
+        blocks[t] = head + db.example_rows(t, withhold=personal)
         score[t] = hit
     total = sum(len(b) for b in blocks.values())
     if total <= budget:
@@ -339,6 +353,127 @@ def describe(
 _SELECT_HEAD = re.compile(r"(?is)^\s*(with|select)\b")
 
 
+#: Row sources besides a table. An allowlist: each one makes rows from its own arguments
+#: only. Any other function in FROM can read the catalog (``duckdb_tables()``), a table
+#: named in a string (``query('select ...')``) or a file, so it needs a grant it cannot have.
+_ROW_SOURCES = frozenset({"generate_series", "range", "unnest", "json_each", "json_tree"})
+
+
+def _fold(name: object) -> str:
+    """ASCII case only, the way both engines match a name."""
+    return re.sub(r"[A-Z]+", lambda m: m.group(0).lower(), str(name or ""))
+
+
+def _reads_cte(table: Any, dialect: str) -> bool:
+    """True when a WITH around ``table`` binds its name. Scope, not spelling.
+
+    A qualified name is never a CTE. In DuckDB a CTE body sees the CTEs before it, and
+    itself only in the step of a WITH RECURSIVE; any other use reads the stored table.
+    SQLite binds every CTE of the WITH.
+    """
+    from sqlglot import exp
+
+    if table.args.get("db") or table.args.get("catalog"):
+        return False
+    name = _fold(table.name)
+    trail: list[Any] = [table]
+    node = table.parent
+    while node is not None:
+        child = trail[-1]
+        if isinstance(node, exp.With):
+            ctes = list(node.expressions)
+            at = next((i for i, cte in enumerate(ctes) if cte is child), 0)
+            seen = ctes if dialect == "sqlite" else ctes[:at]
+            if any(_fold(cte.alias) == name for cte in seen):
+                return True
+            body = child.this if isinstance(child, exp.CTE) else None
+            if (
+                node.args.get("recursive")
+                and _fold(child.alias) == name
+                and isinstance(body, exp.Union)
+                and any(step is body.expression for step in trail)
+            ):
+                return True
+        else:
+            # sqlglot 28 renamed this arg to ``with_``.
+            with_ = node.args.get("with") or node.args.get("with_")
+            if isinstance(with_, exp.With) and with_ is not child:
+                if any(_fold(cte.alias) == name for cte in with_.expressions):
+                    return True
+        trail.append(node)
+        node = node.parent
+    return False
+
+
+def _ungranted_source(tree: Any, sql: str, dialect: str, grantable: set[str]) -> str | None:
+    """The first thing ``sql`` reads rows from that no grant covers, or None."""
+    from sqlglot import exp
+
+    for node in tree.find_all(exp.Table, exp.From, exp.Join, exp.Lateral):
+        source = node.this
+        if isinstance(node, exp.Table) and isinstance(source, exp.Identifier):
+            name = node.name.lower()
+            qual = f"{node.db}.{node.name}".lower() if node.db else name
+            if name in grantable or qual in grantable or _reads_cte(node, dialect):
+                continue
+            return str(node.name)
+        if isinstance(source, (exp.Unnest, exp.GenerateSeries)):
+            continue
+        if isinstance(source, exp.Func):
+            called = source.name if isinstance(source, exp.Anonymous) else source.sql_name()
+            if _fold(called) not in _ROW_SOURCES:
+                return str(called)
+        elif isinstance(node, exp.Table):
+            return str(node.name or "unnamed source")
+    return _engine_only_source(tree, sql) if dialect == SERVING_DIALECT else None
+
+
+def _engine_only_source(tree: Any, sql: str) -> str | None:
+    """A source DuckDB's own parse reads and sqlglot's does not name, or None.
+
+    sqlglot reads DuckDB's ``(TABLE t)`` as a column called ``table``, so the walk above
+    never sees ``t``. The engine that runs the text has the last word (parse only).
+    """
+    from sqlglot import exp
+
+    from dms_executor.grant_struct import _duckdb_statements
+
+    parsed = _duckdb_statements(sql)
+    if isinstance(parsed, str):
+        if parsed.startswith("explain:"):
+            return None  # a syntax error: the engine tells the writer what is wrong
+        if parsed != "statement_not_allowed":
+            return "unreadable source"
+        # DuckDB does not serialise a PIVOT. TABLE is reserved, so a bare column of that
+        # name can only be the statement above.
+        bare = (c.this for c in tree.find_all(exp.Column) if isinstance(c.this, exp.Identifier))
+        hidden = any(_fold(c.name) == "table" and not c.args.get("quoted") for c in bare)
+        return "unreadable source" if hidden else None
+    named = {(_fold(t.db), _fold(t.name)) for t in tree.find_all(exp.Table)}
+    todo: list[Any] = [parsed]
+    while todo:
+        node = todo.pop()
+        if isinstance(node, list):
+            todo.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        todo.extend(node.values())
+        if "class" in node:
+            continue
+        kind = node.get("type")
+        if kind == "BASE_TABLE":
+            if (_fold(node.get("schema_name")), _fold(node.get("table_name"))) not in named:
+                return str(node.get("table_name"))
+        elif kind == "TABLE_FUNCTION":
+            called = str((node.get("function") or {}).get("function_name") or "")
+            if _fold(called) not in _ROW_SOURCES:
+                return called or "unnamed source"
+        elif kind == "SHOW_REF":
+            return "unreadable source"  # SHOW, DESCRIBE or SUMMARIZE
+    return None
+
+
 def check_sql(sql: str, dialect: str, grantable: set[str] | None) -> str | None:
     """None when the SQL is one read-only SELECT over granted tables."""
     import sqlglot
@@ -359,13 +494,59 @@ def check_sql(sql: str, dialect: str, grantable: set[str] | None) -> str | None:
         if tree.find(bad) is not None:
             return "statement_not_allowed"
     if grantable is not None:
-        ctes = {c.alias_or_name.lower() for c in tree.find_all(exp.CTE)}
-        for table in tree.find_all(exp.Table):
-            name = table.name.lower()
-            qual = f"{table.db}.{table.name}".lower() if table.db else name
-            if name and name not in ctes and name not in grantable and qual not in grantable:
-                return f"ungranted: {table.name}"
+        source = _ungranted_source(tree, sql, dialect, grantable)
+        if source is not None:
+            return f"ungranted: {source}"
     return None
+
+
+#: What the model sees in place of a personal-data value (FLOOR-PII-01, #931).
+#: Withheld, not tokenised: this door writes SQL, and a token in a filter
+#: would match nothing (rule 12).
+WITHHELD = "[values withheld: personal data]"
+
+
+def _personal(table: str, column: str, values: Sequence[object] = ()) -> bool:
+    """True when the column is personal data. A classifier error fails closed."""
+    from dms_core.pii import classify_column
+
+    try:
+        return bool(classify_column(column, list(values), table=table))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def _feedback(error: Any) -> str:
+    """A database or checker error with row values masked before the prompt."""
+    from dms_executor.sql_loop import mask_feedback_text
+
+    return mask_feedback_text(str(error or ""))
+
+
+def _preview_withheld(preview: Mapping[str, Any], sql: str) -> dict[str, Any]:
+    """An earlier attempt's result head with personal-data cells withheld.
+
+    A column is withheld by its output name, by its values, or by any source
+    column its lineage traces to, so an alias does not decide.
+    """
+    from dms_executor.sql_currency import served_column_sources
+
+    cols = [str(c) for c in preview.get("columns") or []]
+    rows = [list(r) for r in preview.get("rows") or []]
+    try:
+        sources = served_column_sources(sql) if sql else {}
+    except Exception:  # noqa: BLE001
+        sources = {}
+    hide: set[int] = set()
+    for i, col in enumerate(cols):
+        values = [r[i] for r in rows if i < len(r)]
+        leaves = sources.get(col.casefold(), frozenset())
+        if _personal("", col, values) or any(
+            _personal(leaf.rpartition(".")[0], leaf.rpartition(".")[2]) for leaf in leaves
+        ):
+            hide.add(i)
+    shown = [[WITHHELD if i in hide else v for i, v in enumerate(r)] for r in rows]
+    return {**preview, "rows": shown}
 
 
 _DIRECT_STOP = ("ungranted", "statement_not_allowed", "multi_statement")
@@ -438,7 +619,7 @@ def _prompt(
         user.append("EARLIER ATTEMPTS THAT FAILED (fix the cause; do not repeat them):")
         for i, a in enumerate(failed, 1):
             user.append(f"-- attempt {i} SQL:\n{a.get('sql') or '(no SQL in the reply)'}")
-            user.append(f"-- database / checker error: {a.get('error')}")
+            user.append(f"-- database / checker error: {_feedback(a.get('error'))}")
         if any(str(a.get("error") or "").startswith("ungranted") for a in failed):
             # N3 (F-TBD-104): a table outside the grant gets one retry, and
             # the writer is told it may decline rather than substitute.
@@ -455,7 +636,7 @@ def _prompt(
             "question exactly, then return the best SQL):"
         )
         for a in ran:
-            pv = a["result_preview"]
+            pv = _preview_withheld(a["result_preview"], str(a.get("sql") or ""))
             user.append(f"-- SQL:\n{a.get('sql')}")
             user.append(
                 f"-- returned {pv['row_count']} row(s), columns {pv['columns']}, first "

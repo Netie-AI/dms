@@ -12,6 +12,7 @@ import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from dms_core.control_plane.connect_store import ConnectStore, ConnectStoreError, allowed_kinds
@@ -551,12 +552,11 @@ def test_file_sql_reads_no_file_but_the_granted_one(tmp_path: Path) -> None:
 
 
 def test_adls_list_maps_objects(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two pages of the Data Lake list. A folder is a table, and no cell is shown."""
     monkeypatch.setenv("DMS_CONNECT_AZURE", "1")
-    listed = {
-        "paths": [
-            {"name": "sales.csv", "contentLength": "40", "isDirectory": "false"},
-            {"name": "raw/skip.csv", "contentLength": "4", "isDirectory": "false"},
-        ]
+    pages = {
+        "": ([{"name": "sales.csv", "contentLength": "40", "isDirectory": "false"}], "next/1"),
+        "next/1": ([{"name": "raw/a.csv", "contentLength": "40", "isDirectory": "false"}], ""),
     }
     csv_body = b"category,amount\nA,10\n"
 
@@ -575,25 +575,28 @@ def test_adls_list_maps_objects(monkeypatch: pytest.MonkeyPatch) -> None:
         assert cap > 0
         assert _PASSWORD not in url
         if "resource=filesystem" in url:
-            return 200, {}, json.dumps(listed).encode()
-        if url.endswith("/sales.csv"):
-            return 200, {"content-length": str(len(csv_body))}, csv_body
+            token = parse_qs(urlsplit(url).query).get("continuation", [""])[0]
+            paths, following = pages[token]
+            return 200, {"x-ms-continuation": following}, json.dumps({"paths": paths}).encode()
+        if url.endswith(("/sales.csv", "/raw/a.csv")):
+            return 206, {"content-length": str(len(csv_body))}, csv_body
         return 404, {}, b""
 
     monkeypatch.setattr(azure_blob, "exchange", transport)
-    schema, tables = azure_blob._Client(
-        "acct.dfs.core.windows.net",
-        443,
-        "acct",
-        "a2V5",
+    con = azure_blob.connect_login(
+        host="acct.dfs.core.windows.net",
+        port=443,
+        database="lake",
+        user="acct",
+        password="a2V5",
         tls=True,
         timeout=5,
-    ).introspect("lake")
-    dumped = json.dumps(schema)
-    assert tables == ["sales"]
-    assert "10" not in dumped
-    assert schema["objects"][0]["columns"][0]["name"] == "category"
-    assert "raw/skip.csv" not in dumped
+    )
+    dumped = json.dumps(con.schema)
+    assert con.tables == ["raw", "sales"]
+    assert "10" not in json.dumps(con.schema["objects"])
+    assert con.schema["objects"][1]["columns"][0]["name"] == "category"
+    assert _PASSWORD not in dumped
 
 
 def _live(name: str) -> bool:

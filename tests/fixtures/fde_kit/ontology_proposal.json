@@ -1,0 +1,33 @@
+{
+  "schema": "netie.fde.ontology_proposal/1",
+  "objects": [
+    {"name": "Order", "entity": "orders", "status": "proposed"},
+    {"name": "OrderLine", "entity": "order_lines", "status": "proposed"},
+    {"name": "Customer", "entity": "customers", "status": "proposed"},
+    {"name": "Shipment", "entity": "shipments", "status": "proposed"}
+  ],
+  "measures": [
+    {"name": "revenue", "status": "proposed", "draft": "shipped orders, after line discounts, before tax"}
+  ],
+  "links": [
+    {
+      "id": "OrderLine->Order",
+      "from": "OrderLine",
+      "to": "Order",
+      "status": "verified"
+    },
+    {
+      "id": "Order->Customer",
+      "from": "Order",
+      "to": "Customer",
+      "status": "unverified",
+      "reason": "parent not unique on these columns in the landed extract"
+    },
+    {
+      "id": "Shipment->Order",
+      "from": "Shipment",
+      "to": "Order",
+      "status": "verified"
+    }
+  ]
+}

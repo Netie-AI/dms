@@ -120,7 +120,9 @@ _HINTS = {
     ),
     "window_value_under_aggregate": (
         "an aggregate reads a value a window function or scalar subquery computed "
-        "over many rows, so it is counted once per row; aggregate the base column"
+        "over many rows, so it is counted once per row; aggregate the base column. To total "
+        "only the rows before or after one looked-up date, use SUM(x) FILTER (WHERE d < "
+        "(SELECT MAX(d2) FROM t)), not CASE and not a joined date"
     ),
     "self_join_under_aggregate": (
         "an aggregate reads rows from a table joined to itself or to a relation built "
@@ -623,7 +625,9 @@ def _with_of(node: exp.Expression) -> exp.With | None:
 
 
 class _Guard:
-    def __init__(self) -> None:
+    def __init__(self, once: frozenset[str] = frozenset()) -> None:
+        #: Tables every join reaches on their unique key: two reads repeat no row.
+        self.once = once
         self.done: dict[int, _Rel] = {}
         self.open: set[int] = set()
         #: While a LATERAL body is analysed: the worst kind of the sources
@@ -885,7 +889,8 @@ class _Guard:
         if repeats and any(_aggregates(n) for n in own):
             raise _Refuse(f"{repeats}_under_aggregate")
         reads = _sum_reads(*rels)
-        if any(n > 1 for n in reads.values()) and any(_aggregates(n) for n in own):
+        twice = [name for name, n in reads.items() if n > 1 and name not in self.once]
+        if twice and any(_aggregates(n) for n in own):
             raise _Refuse("self_join_under_aggregate")
         # A scalar subquery is one value handed to every row: an aggregate over
         # it counts it once per row (``SUM((SELECT SUM(x) FROM t))``).
@@ -1258,8 +1263,9 @@ def _add_reads(into: dict[int, int], more: dict[int, int]) -> None:
 
 
 class _Proof:
-    def __init__(self, root: exp.Expression) -> None:
+    def __init__(self, root: exp.Expression, once: frozenset[str] = frozenset()) -> None:
         self.root = root
+        self.once = once
         self.cte_rows: dict[int, _Rows] = {}
 
     # -- queries ----------------------------------------------------------------
@@ -1353,7 +1359,8 @@ class _Proof:
             repeats = repeats or rows.repeats
             _add_reads(ctes, rows.ctes)
             _add_count_str(through, rows.tables)
-        if any(n > 1 for n in reads.values()) or any(n > 1 for n in ctes.values()):
+        again = any(n > 1 for key, n in reads.items() if key.rsplit(".", 1)[-1] not in self.once)
+        if again or any(n > 1 for n in ctes.values()):
             repeats = True  # a self-join, or a CTE reached twice in this FROM tree
         uses = self.own(select, scope)
         if carries and uses["aggregates"]:
@@ -1550,17 +1557,26 @@ def _row_values(agg: exp.Expression, *, nested_ok: bool) -> None:
                 raise _Unproven
 
 
-def _prove(root: exp.Expression) -> None:
-    proof = _Proof(root)
+def _prove(root: exp.Expression, once: frozenset[str] = frozenset()) -> None:
+    proof = _Proof(root, once)
     proof.query(root, {})
 
 
-def repeated_input_reason(sql: str, dialect: str | None = SERVING_DIALECT) -> str | None:
+def repeated_input_reason(
+    sql: str,
+    dialect: str | None = SERVING_DIALECT,
+    *,
+    once: frozenset[str] = frozenset(),
+) -> str | None:
     """``repeated_input:<why>`` when an aggregate can read one input value twice.
 
     None when every aggregate in ``sql`` reads rows that were only filtered,
     computed per row, or grouped once. See the module docstring for the class
     and for what it cannot see.
+
+    ``once`` (dms#284) names tables the caller has proved are only ever the one side of a
+    verified many-to-one join in ``sql``, so a trip may read Place as its origin and again
+    as its destination. Empty, which is every other caller, changes nothing.
     """
     try:
         # The statement runs on the serving engine: no dialect means its dialect.
@@ -1570,7 +1586,7 @@ def repeated_input_reason(sql: str, dialect: str | None = SERVING_DIALECT) -> st
     if len(roots) != 1:
         return f"{REASON_REPEATED_INPUT}:statements"
     root = roots[0]
-    guard = _Guard()
+    guard = _Guard(once)
     try:
         guard.query(root)
         for select in root.find_all(exp.Select):
@@ -1583,7 +1599,7 @@ def repeated_input_reason(sql: str, dialect: str | None = SERVING_DIALECT) -> st
         return f"{REASON_REPEATED_INPUT}:unanalysable"
     if _needs_proof(root):
         try:
-            _prove(root)
+            _prove(root, once)
         except Exception:  # noqa: BLE001 - _Unproven, or a proof we cannot finish
             return f"{REASON_REPEATED_INPUT}:{REASON_UNPROVEN} ({_HINTS[REASON_UNPROVEN]})"
     return None

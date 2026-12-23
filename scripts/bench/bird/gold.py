@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -29,7 +30,9 @@ def _write_refused(exc: BaseException) -> bool:
     return "readonly" in text or "read-only" in text
 
 
-def execute_readonly(path: Path, sql: str) -> tuple[list[tuple[Any, ...]] | None, str | None]:
+def execute_readonly(
+    path: Path, sql: str, limit_s: float | None = None
+) -> tuple[list[tuple[Any, ...]] | None, str | None]:
     """Run one statement. Returns ``(rows, None)`` or ``(None, code)``.
 
     The code is a short name. The exception text is not returned: SQLite
@@ -42,17 +45,31 @@ def execute_readonly(path: Path, sql: str) -> tuple[list[tuple[Any, ...]] | None
         con = sqlite3.connect(_uri(path), uri=True)
     except sqlite3.Error:
         return None, "sqlite_open"
+    over = []
+    if limit_s is not None:
+        end = time.monotonic() + limit_s
+
+        def late() -> int:
+            if time.monotonic() > end:
+                over.append(1)
+                return 1
+            return 0
+
+        con.set_progress_handler(late, 10_000)
     try:
         try:
             con.execute("PRAGMA query_only = ON")
             cur = con.execute(statement)
+            rows = [tuple(row) for row in cur.fetchall()]
         except sqlite3.Error as exc:
+            if over:
+                return None, "timeout"
             if _write_refused(exc):
                 return None, "destructive_sql"
             return None, "sqlite_error"
         if cur.description is None:
             return None, "no_result"
-        return [tuple(row) for row in cur.fetchall()], None
+        return rows, None
     finally:
         con.close()
 

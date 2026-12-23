@@ -44,6 +44,7 @@ that is sound.
 - A relation with a catalog part, a table function or a file path is never memoized. Serving cursors run with external access off, so a relation over an outside file fails as `relation_readable` and is not kept anyway.
 - `DMS_ONTO_VERIFY_MEMO_TTL_S` caps how old a kept verdict can be: default 300 s, at most 3600. The TTL is only a ceiling. Invalidation comes from the lake state.
 - With the flag off, the path opens the lake and verifies exactly as before.
+- 2026-12-24, on merge with `main`: the plain lane's join gate (`ai_floor._join_rule`) gained its own per-ask `verify`. It goes through the same memo. The confirmed-definitions view (`onto_view.build_view`) also verifies on each call, behind its own flag, and is not memoized here.
 
 ## What the Databricks sources taught, and where each item went
 

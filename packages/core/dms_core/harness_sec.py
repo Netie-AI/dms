@@ -126,18 +126,30 @@ def redact_sse(body: str) -> str:
     return redact(body)
 
 
+def _redact_record(record: logging.LogRecord) -> None:
+    """Scrub one record in place.
+
+    uvicorn's access formatter unpacks ``args``, so that logger keeps them and
+    has each string scrubbed. Every other record is flattened.
+    """
+    if record.name == "uvicorn.access" and isinstance(record.args, tuple):
+        record.args = tuple(redact(a) if isinstance(a, str) else a for a in record.args)
+        return
+    try:
+        rendered = record.getMessage()
+    except Exception:
+        rendered = str(record.msg)
+    record.msg = redact(rendered)
+    record.args = ()
+
+
 class RedactLogFilter(logging.Filter):
     """Drop secrets from log records when the harness flag is on."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if not enabled():
             return True
-        try:
-            rendered = record.getMessage()
-        except Exception:
-            rendered = str(record.msg)
-        record.msg = redact(rendered)
-        record.args = ()
+        _redact_record(record)
         if record.exc_text:
             record.exc_text = redact(record.exc_text)
         return True
@@ -157,12 +169,7 @@ def install_redaction() -> None:
         record = previous(*args, **kwargs)
         if not enabled():
             return record
-        try:
-            rendered = record.getMessage()
-        except Exception:
-            rendered = str(record.msg)
-        record.msg = redact(rendered)
-        record.args = ()
+        _redact_record(record)
         return record
 
     logging.setLogRecordFactory(_factory)

@@ -738,7 +738,11 @@ def test_plain_path_empty_result_is_one_plain_sentence(
     assert "empty_result" in body["assumptions"]
     assert body["plain_executes"] == 2
     if value != "1":
-        assert "enough to answer" in body["text"]
+        text = str(body["text"]).casefold()
+        assert "name the tables" not in text
+        assert "filters or grain" not in text
+        assert "enough to answer" not in text
+        assert "ran" in text and "matched" in text
         return
     assert "ran" in body["text"] and "matched" in body["text"], body["text"]
     _assert_plain(body["text"], codes={"empty_result"})

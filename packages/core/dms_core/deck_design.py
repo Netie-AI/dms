@@ -100,6 +100,12 @@ _SKIP_KEYS = frozenset(
     }
 )
 _SOURCE = {"en": "Netie DMS, governed query results", "zh": "Netie DMS 受治理查询结果"}
+_FRAME_LAYOUTS = frozenset({"cover", "closing"})
+_VARIETY_SLIDE_FLOOR = 4
+_OVERUSE_SLIDE_CEILING = 12
+_OVERUSE_CAP = 2
+_VARIETY_CONTENT_FLOOR = 5
+_VARIETY_DISTINCT_FLOOR = 4
 _RULES = (
     "You lay out governed evidence. Rules that override the guide above:\n"
     "1. Every figure you show (titles, KPIs, chart values, table cells, callouts) must be "
@@ -111,6 +117,13 @@ _RULES = (
     "3. Write in the language of the evidence. Data slides carry the evidence source line.\n"
     "4. Open with the answer. End on the decision or next steps, using the evidence asks.\n"
     "5. No images with src. Procedural art only.\n"
+    "6. Vary layouts by the message of each slide, not a fixed template. Trend -> line or "
+    "bar; comparison -> ranked_bar or combo_bar_line; mix -> donut_table or stacked_100; "
+    "bridge -> waterfall; matrix -> heat_table; forecast -> line_forecast; status or risk "
+    "-> status_table; KPIs -> kpi_strip. Never repeat a layout on consecutive content "
+    "slides (skip cover and closing). On a story with five or more content slides, use at "
+    "least four distinct layout ids. No content layout more than twice on a deck of twelve "
+    "slides or fewer.\n"
 )
 
 
@@ -295,6 +308,32 @@ def spec_issues(spec: Mapping[str, Any], evidence: Mapping[str, Any]) -> list[st
     masked = mask_payload(text=prose).get("text") or ""
     if "DMSMASK_" in str(masked):
         issues.append("pii_present")
+    issues.extend(layout_variety_issues(spec))
+    return issues
+
+
+def layout_variety_issues(spec: Mapping[str, Any]) -> list[str]:
+    """Reject a repetitive template on a long enough deck. 1-3 slide fixtures skip this."""
+    slides = spec.get("slides")
+    if not isinstance(slides, list) or len(slides) < _VARIETY_SLIDE_FLOOR:
+        return []
+    content: list[str] = []
+    for slide in slides:
+        if not isinstance(slide, dict):
+            continue
+        layout = str(slide.get("layout") or "").strip()
+        if not layout or layout in _FRAME_LAYOUTS:
+            continue
+        content.append(layout)
+    issues: list[str] = []
+    if any(left == right for left, right in zip(content, content[1:], strict=False)):
+        issues.append("layout_consecutive_repeat")
+    if len(slides) <= _OVERUSE_SLIDE_CEILING and any(
+        content.count(layout) > _OVERUSE_CAP for layout in set(content)
+    ):
+        issues.append("layout_overused")
+    if len(content) >= _VARIETY_CONTENT_FLOOR and len(set(content)) < _VARIETY_DISTINCT_FLOOR:
+        issues.append("layout_low_variety")
     return issues
 
 

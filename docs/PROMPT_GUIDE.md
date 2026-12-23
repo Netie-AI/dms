@@ -60,7 +60,8 @@ From the official tool-definition guide and "Writing effective tools for agents"
 
 - Write a detailed description for every tool: what it does, when to use it, when not to, what each parameter means, and its limits. Three or four sentences at least. This matters more than anything else in the definition.
 - Keep a few purposeful tools. Name them by what they do (`run_sql`, `fetch_ontology`, `chart`, `return_artifact`; see `packages/core/dms_core/create_tools.json`).
-- A tool error goes back to the model as a `tool_result` with `is_error: true` and says how to fix the input ("column `region_name` does not exist; columns of `sales` are ..."). Never a bare stack trace, never transport text.
+- A tool error goes back to the model as a `tool_result` with `is_error: true` and says how to fix the input ("column `region_name` does not exist; columns of `sales` are ..."). Never a bare stack trace, never transport text. When the question names N output items and the SQL returns more, send that once as a trim error. Do not cut rows.
+- `run_sql` asks for exactly the columns the question names, in that order: no helper id or name unless asked, and an aggregate question returns the aggregate only.
 - Return high-signal results: column names, row count, the first rows, a stable id. Page or cut large results and say so in the result.
 - Every tool enforces its own limit in code (read-only, granted tables, Space scope). The prompt explains the limit; the tool is what holds it.
 - Use the provider's native tool calling. Today the AI floor pastes the `run_sql` schema into the prompt text and recovers the call with a regex (`ai_floor.py:56-74, 388-395`). That is a known gap: native tool calls through OpenVault are a cross-repo change (DR-0012).
@@ -102,6 +103,8 @@ The official overview starts with success criteria and evals, before any prompt 
 ## 10. Where the prompts are today
 
 The live prompt sites and the hand-built mechanisms around them are inventoried in [DR-0012, Appendix A](decisions/0012-dms-is-a-governed-harness.md#appendix-a-inventory-at-d7fcee1). Retiring each hand-built item is its own measured ticket.
+
+Ontology role, steward draft: ``packages/executor/dms_executor/onto_propose.py`` (objects, links, measures) and, behind ``DMS_SEMANTIC_DRAFT``, ``packages/executor/dms_executor/semantic_draft.py`` (column descriptions, synonyms, starter notes). Both use structured output and role ``ontology``. DMS checks every item on the lake; nothing is served until a steward approves. When the model is unreachable the semantic draft falls back to names, types and measured keys, never to sampled PII values.
 
 ## Sources
 

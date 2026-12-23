@@ -450,3 +450,48 @@ def test_a_waiter_measures_itself_when_the_leader_keeps_nothing(
     for t in threads:
         t.join(10)
     assert len(scans) == 3
+
+
+# --------------------------------------------------------------------------
+# the plain lane's join gate (ai_floor rule 16)
+# --------------------------------------------------------------------------
+
+
+def _space_shaped() -> Ontology:
+    """A stored Space ontology names each object by the relation it reads."""
+    onto = Ontology()
+    onto.add_object("customers", "customers", ["customer_id"])
+    onto.add_object("orders", "orders", ["order_id"])
+    onto.add_link("order_customer", "orders", ["customer_id"], "customers", ["customer_id"])
+    return onto
+
+
+def _floor_refusals(lake: Path, monkeypatch: pytest.MonkeyPatch, asks: int) -> list[str | None]:
+    from dms_executor import ai_floor, space_ontology
+
+    monkeypatch.setattr(space_ontology, "load_space_ontology", lambda _sid: _space_shaped())
+    sql = QUESTIONS["revenue_by_region"][2].format(amount="amount_myr", line_fk="order_id")
+    out: list[str | None] = []
+    for _ in range(asks):
+        check = ai_floor._join_rule(
+            space_id="space-of-a-customer",
+            warehouse=lake,
+            grantable=set(GRANTS),
+            dialect="duckdb",
+        )
+        out.append(check(sql))
+    return out
+
+
+def test_plain_join_gate_measures_once_and_still_refuses_a_broken_link(
+    tmp_path: Path, scans: list[int], memo_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lake = _lake(tmp_path)
+    assert _floor_refusals(lake, monkeypatch, 3) == [None, None, None]
+    assert len(scans) == 1, f"{len(scans)} full scans for 3 plain-lane asks"
+    _write(lake, ORPHAN_ROW)
+    memoized = _floor_refusals(lake, monkeypatch, 2)
+    monkeypatch.setenv(verify_memo.FLAG, "0")
+    plain = _floor_refusals(lake, monkeypatch, 1)
+    assert plain[0] is not None
+    assert memoized == [plain[0], plain[0]]

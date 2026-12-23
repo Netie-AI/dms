@@ -2,7 +2,7 @@
 
 export type ProductMode = "cream" | "graphite";
 
-export const CEO_NAV_IDS = ["chat", "spaces", "library", "trust"] as const;
+export const CEO_NAV_IDS = ["business", "chat", "context", "spaces", "library", "trust"] as const;
 
 export function storedProductMode(): ProductMode {
   try {
