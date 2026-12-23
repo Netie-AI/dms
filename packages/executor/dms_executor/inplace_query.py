@@ -46,6 +46,7 @@ from dms_core.people_map import (
 from dms_core.pii import Masker
 from sqlglot import exp
 
+from dms_executor import mysql_dialect
 from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.lake_registry import connect_readonly_file, open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
@@ -160,6 +161,8 @@ class InplaceExecutionResult:
     sources_touched: list[dict[str, Any]] = field(default_factory=list)
     contributing_sources: list[dict[str, Any]] = field(default_factory=list)
     drillthrough_token: str | None = None
+    #: DMS_MYSQL_DIALECT only: target, the dialect the SQL was written in, repairs.
+    dialect: dict[str, Any] | None = None
 
 
 def reset_inplace_cache() -> None:
@@ -272,6 +275,12 @@ def _lock_driver_readonly(con: Any, kind: str) -> None:
             if hasattr(con, "cursor") and isinstance(con, sqlite3.Connection):
                 con.execute("PRAGMA query_only = ON")
     elif key in {"mysql", "mariadb"}:
+        if mysql_dialect.enabled() and not isinstance(con, sqlite3.Connection):
+            try:
+                mysql_dialect.lock_session_read_only(con)
+            except mysql_dialect.MysqlDialectError as exc:
+                raise InplaceQueryError(exc.code, exc.detail) from None
+            return
         cur = con.cursor()
         try:
             cur.execute("SET SESSION TRANSACTION READ ONLY")
@@ -837,7 +846,7 @@ def build_space_catalog(
     _attach_inferred_fks(tables)
     _attach_shared_key_fks(tables)
 
-    return {
+    catalog: dict[str, Any] = {
         "space_id": space_id,
         "warehouse": Path(warehouse) if warehouse is not None else None,
         "caller_person_id": caller_person_id,
@@ -849,6 +858,13 @@ def build_space_catalog(
         "token_columns": token_columns,
         "secret_resolver": secret_resolver,
     }
+    if mysql_dialect.enabled():
+        read = mysql_dialect.space_read_dialect(
+            [str(t.get("kind") or "") for t in tables.values() if t.get("kind") != "people_map"]
+        )
+        if read is not None:
+            catalog["mysql_dialect"] = {"read": read}
+    return catalog
 
 
 def _virtual_table_schemas() -> dict[str, list[dict[str, Any]]]:
@@ -1279,8 +1295,15 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     text = (sql or "").strip()
     if not text:
         raise InplaceQueryError("empty_sql", "SQL statement is empty")
+    read = _read_dialect(catalog)
+    seen: mysql_dialect.Scan | None = None
+    if read == mysql_dialect.MYSQL:
+        try:
+            seen = mysql_dialect.precheck(text)
+        except mysql_dialect.MysqlDialectError as exc:
+            raise InplaceQueryError(exc.code, exc.detail) from None
     try:
-        trees = [t for t in sqlglot.parse(text, read=SERVING_DIALECT) if t is not None]
+        trees = [t for t in sqlglot.parse(text, read=read) if t is not None]
     except Exception as exc:
         raise InplaceQueryError("sql_not_analyzable", str(exc)[:200]) from exc
     if len(trees) != 1:
@@ -1317,6 +1340,16 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
             raise InplaceQueryError(
                 "statement_not_allowed", f"external function {node.name} refused"
             )
+
+    repairs: list[str] = []
+    if seen is not None:
+        try:
+            names = _catalog_identifiers(catalog)
+            checked = mysql_dialect.check_tree(tree, seen, identifiers=names)
+        except mysql_dialect.MysqlDialectError as exc:
+            raise InplaceQueryError(exc.code, exc.detail) from None
+        tree = checked.tree
+        repairs = checked.repairs
 
     cte_names = {c.alias_or_name.casefold() for c in tree.find_all(exp.CTE) if c.alias_or_name}
     denied_tables: Mapping[str, dict[str, Any]] = catalog["denied_tables"]
@@ -1382,7 +1415,60 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
         if join_err:
             raise InplaceQueryError(join_err, join_err)
 
+    if read != SERVING_DIALECT or "mysql_dialect" in catalog:
+        qualified_tree.meta["mysql_dialect_repairs"] = list(repairs)
     return qualified_tree
+
+
+def _read_dialect(catalog: Mapping[str, Any]) -> str:
+    """The dialect the SQL was written in. DuckDB unless DMS_MYSQL_DIALECT chose MySQL."""
+    plan = catalog.get("mysql_dialect")
+    if isinstance(plan, Mapping) and plan.get("read") == mysql_dialect.MYSQL:
+        return mysql_dialect.MYSQL
+    return SERVING_DIALECT
+
+
+def _catalog_identifiers(catalog: Mapping[str, Any]) -> set[str]:
+    """Granted table and column names, for the MySQL double-quote check."""
+    out: set[str] = set()
+    for info in catalog["tables"].values():
+        out.add(str(info.get("name") or "").casefold())
+        out.add(str(info.get("bare_name") or "").casefold())
+        for col in info.get("columns", []):
+            out.add(str(col.get("name") or "").casefold())
+    out.discard("")
+    return out
+
+
+def _dialect_note(
+    catalog: Mapping[str, Any],
+    tree: exp.Expression,
+    entries_used: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    """What the envelope says about MySQL translation. None when the flag is off."""
+    if "mysql_dialect" not in catalog:
+        return None
+    if not any(
+        e.get("in_place") and mysql_dialect.is_mysql_kind(str(e.get("kind")))
+        for e in entries_used.values()
+    ):
+        return None
+    read = _read_dialect(catalog)
+    if read == mysql_dialect.MYSQL:
+        repairs = list(tree.meta.get("mysql_dialect_repairs") or [])
+    else:
+        repairs = mysql_dialect.translation_repairs(tree)
+    return {"target": mysql_dialect.MYSQL, "written_as": read, "repairs": repairs}
+
+
+def _render_for(node: exp.Expression, dialect: str) -> str:
+    """SQL text for the source engine. MySQL goes through the dialect check when on."""
+    if dialect == mysql_dialect.MYSQL and mysql_dialect.enabled():
+        try:
+            return mysql_dialect.render(node)
+        except mysql_dialect.MysqlDialectError as exc:
+            raise InplaceQueryError(exc.code, exc.detail) from None
+    return node.sql(dialect=dialect)
 
 
 def _check_cross_source_joins(
@@ -1527,7 +1613,7 @@ def _rewrite_for_single_source(
         )
 
     rewritten = sub_tree.copy().transform(_swap)
-    return rewritten.sql(dialect=dialect), touched
+    return _render_for(rewritten, dialect), touched
 
 
 def _infer_col_duck_type(
@@ -1868,7 +1954,7 @@ def _push_flat_remote_table(
             push_q = push_q.group_by(
                 *[exp.Column(this=exp.Identifier(this=gk, quoted=True)) for gk in group_keys]
             )
-            pushed_sql = push_q.sql(dialect=dialect)
+            pushed_sql = _render_for(push_q, dialect)
             fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
             apply_rewrite()
         else:
@@ -1889,7 +1975,7 @@ def _push_flat_remote_table(
             push_q = exp.select(*proj_cols).from_(from_tbl)
             for lf in local_filters:
                 push_q = push_q.where(lf)
-            pushed_sql = push_q.sql(dialect=dialect)
+            pushed_sql = _render_for(push_q, dialect)
             fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
 
     temp_name = f"_inplace_rel_{temp_idx}"
@@ -1950,6 +2036,7 @@ def execute_space_sql(
         for e in entries_used.values()
         if e.get("in_place") and e.get("kind") != "people_map"
     }
+    dialect_note = _dialect_note(catalog, qualified_tree, entries_used)
     uses_lake = any(not e.get("in_place") for e in entries_used.values())
     uses_map = any(e.get("kind") == "people_map" for e in entries_used.values())
 
@@ -1995,6 +2082,7 @@ def execute_space_sql(
             rows=rows,
             entries_used=entries_used,
             pushed_queries=pushed_queries,
+            dialect=dialect_note,
         )
 
     # Fast Path 2: Pure local Space lake (no connected DB, no virtual map tables)
@@ -2017,6 +2105,7 @@ def execute_space_sql(
             rows=rows,
             entries_used=entries_used,
             pushed_queries=[],
+            dialect=dialect_note,
         )
 
     # Path 3: Federated Cross-Source / People-Map Coordinator (:memory: DuckDB)
@@ -2310,6 +2399,7 @@ def execute_space_sql(
         rows=rows,
         entries_used=entries_used,
         pushed_queries=resolved_pushed,
+        dialect=dialect_note,
     )
 
 
@@ -2321,6 +2411,7 @@ def _finalize_result(
     rows: list[dict[str, Any]],
     entries_used: Mapping[str, dict[str, Any]],
     pushed_queries: list[PushedQueryRecord],
+    dialect: dict[str, Any] | None = None,
 ) -> InplaceExecutionResult:
     store = space_map_store()
     sources_by_id: dict[str, dict[str, Any]] = {}
@@ -2388,4 +2479,5 @@ def _finalize_result(
         sources_touched=sources_touched,
         contributing_sources=contributing,
         drillthrough_token=token,
+        dialect=dialect,
     )

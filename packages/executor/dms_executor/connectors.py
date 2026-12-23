@@ -378,6 +378,13 @@ def guarded_reason(sql: str, *, grantable: set[str], kind: str) -> str | None:
             return "statement_not_allowed"
         if isinstance(node, exp.Lock):
             return "statement_not_allowed"
+    if dialect == "mysql":
+        from dms_executor import mysql_dialect
+
+        if mysql_dialect.enabled():
+            why = mysql_dialect.lint_native(text)
+            if why:
+                return why
     return serve_gap(
         text, grantable=set(grantable), dialect=dialect, warehouse=None, cite_missing=False
     )
@@ -759,6 +766,12 @@ def _lock_read_only(con: Any, kind: str) -> None:
             con.execute("SET TRANSACTION READ ONLY")
             return
         if key in {"mysql", "mariadb"}:
+            from dms_executor import mysql_dialect
+
+            if mysql_dialect.enabled():
+                # Read the setting back; a proxy that drops the SET is refused.
+                mysql_dialect.lock_session_read_only(con)
+                return
             cur = con.cursor()
             try:
                 cur.execute("SET SESSION TRANSACTION READ ONLY")
