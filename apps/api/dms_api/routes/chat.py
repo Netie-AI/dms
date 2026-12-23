@@ -757,6 +757,7 @@ def chat_clarify_pick(
     cortex: CortexDep,
     ask: AskServiceDep,
     request: Request,
+    settings: SettingsDep,
 ) -> dict[str, Any]:
     """Run the chosen reading. The preview SQL is not the answer."""
     # Free text is a new question: the gate sees the text that will run.
@@ -788,6 +789,18 @@ def chat_clarify_pick(
         fallback = choice_owner(body.space_id, body.session_id)
         if fallback is not None:
             owned = bind_owner(fallback)
+    # SECOND-DRAFT-01: that card's reading runs on the Space's sources, under the
+    # same caller ``/ask`` would bind.
+    from dms_core.people_map import bind_caller, reset_caller
+
+    from dms_api.persona_actor import resolve_space_caller
+
+    peek = getattr(ask, "clarify_pending", None)
+    card = peek(body.clarify_id) if callable(peek) else None
+    called = None
+    if isinstance(card, dict) and card.get("space_sql"):
+        card_space = card.get("space_id") if isinstance(card.get("space_id"), str) else None
+        called = bind_caller(resolve_space_caller(request, settings, space_id=card_space))
     try:
         try:
             env = pick(body.clarify_id, reading_id=body.reading_id, text=body.text)
@@ -804,6 +817,8 @@ def chat_clarify_pick(
     finally:
         if owned is not None:
             reset_owner(owned)
+        if called is not None:
+            reset_caller(called)
     if not isinstance(env, dict):
         raise HTTPException(
             status_code=400,

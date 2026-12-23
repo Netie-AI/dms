@@ -163,7 +163,10 @@ def take_inplace_ask(
         return None
     if not plain_enabled():
         return None
-    out = run_inplace_ask(
+    from dms_executor import second_draft
+
+    ask = second_draft.run if second_draft.enabled() else run_inplace_ask
+    out = ask(
         question,
         warehouse=warehouse,
         grantable=grantable,
@@ -397,6 +400,7 @@ def run_inplace_ask(
     ontology_items: Sequence[Mapping[str, Any]] | None = None,
     unmask_columns: Collection[str] | None = None,
     secret_resolver: Callable[[str], tuple[str, str]] | None = None,
+    probe: Callable[[_InplaceState], None] | None = None,
 ) -> dict[str, Any]:
     started = time.perf_counter()
     _note_plain_stage("understand", "started")
@@ -472,6 +476,8 @@ def run_inplace_ask(
     else:
         _note_plain_stage("find", "done")
 
+    if probe is not None:
+        probe(state)
     env = _build_envelope(state, session_id=session_id)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
