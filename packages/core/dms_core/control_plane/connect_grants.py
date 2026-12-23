@@ -1,9 +1,10 @@
 """In-memory grants for a source connected while Postgres is parked.
 
 ``dms.acl_grants`` and ``dms.data_sources`` stay empty (P-DMS-2). This book is
-the stand-in the API writes and the ask path reads: process memory, same
-durability as ``DemoSpaceStore`` when ``DATABASE_URL`` is unset. A restart
-drops every row, and two workers do not share the book. Do not put secrets
+the stand-in the API writes and the ask path reads: process memory. A landed
+SQL source and its grants are also kept on its ``dms.data_sources`` row when
+``DATABASE_URL`` is set, and read back at startup. Two workers do not share
+the book. Do not put secrets
 or cell values in here.
 
 ponytail: the grant key is the table name. Two sources that expose the same
@@ -15,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from threading import Lock
@@ -60,6 +62,24 @@ _sources: dict[str, _Source] = {}
 _spaces: set[str] = set()
 _grants: dict[str, dict[str, str]] = {}
 _audit: list[_Audit] = []
+_grant_writer: Callable[[str, tuple[str, ...]], None] | None = None
+
+
+def bind_grant_writer(writer: Callable[[str, tuple[str, ...]], None] | None) -> None:
+    """``writer(source_id, granted)`` runs after every grant or revoke."""
+    global _grant_writer
+    _grant_writer = writer
+
+
+def _saved(source_id: str) -> None:
+    writer = _grant_writer
+    if writer is None:
+        return
+    with _lock:
+        src = _sources.get(source_id)
+        held = _grants.get(src.space_id, {}) if src else {}
+        granted = tuple(sorted(name for name, owner in held.items() if owner == source_id))
+    writer(source_id, granted)
 
 
 def _now() -> str:
@@ -163,6 +183,7 @@ def grant_tables(
             source_id=source_id,
             tables=names,
         )
+    _saved(source_id)
     return names
 
 
@@ -191,6 +212,7 @@ def revoke_tables(
             source_id=source_id,
             tables=names,
         )
+    _saved(source_id)
     return names
 
 
@@ -307,3 +329,4 @@ def reset() -> None:
         _spaces.clear()
         _grants.clear()
         _audit.clear()
+    bind_grant_writer(None)
