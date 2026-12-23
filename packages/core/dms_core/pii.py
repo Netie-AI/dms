@@ -41,13 +41,24 @@ from typing import Any
 
 Kind = str
 KINDS = frozenset(
-    {"name", "nric", "phone", "email", "account", "dob", "passport", "address", "unknown"}
+    {
+        "name",
+        "nric",
+        "phone",
+        "email",
+        "account",
+        "dob",
+        "passport",
+        "address",
+        "pay",
+        "unknown",
+    }
 )
 
 # Stable, non-PII-shaped. No '@', no 6-2-4 IC, no +60 / 01x / NANP phone, no 10-16 digit run.
 # passport/address added in dms#318. Old kinds still match (widen-only).
 MASK_TOKEN_RE = re.compile(
-    r"DMSMASK_(?:name|nric|phone|email|account|dob|passport|address|unknown)_\d{2,}"
+    r"DMSMASK_(?:name|nric|phone|email|account|dob|passport|address|pay|unknown)_\d{2,}"
 )
 
 _METRIC_SKIP = re.compile(
@@ -77,6 +88,25 @@ _DOB_COL = re.compile(
     r"|(?:^|_)(?:date_?of_?births?|born_on|born|birth|yob|year_of_birth|dob)(?:_|$)"
     r")"
 )
+# TRIAL-01: pay and staff names, by column name and by the table holding it.
+# Pay needs a table: an output alias such as ``total_gross_pay`` is not a source
+# column, and its lineage decides. A customer's or supplier's ``_nm`` is a
+# company, so ``_nm`` counts only for staff.
+_PAY_COL = re.compile(
+    r"(?i)(?:^|_)(?:basic_?sal|salary|salaries|wages?|gaji|gross_?pay|net_?pay|"
+    r"take_?home(?:_?pay)?|remuneration)(?:_(?:amt|amount|rm|myr|annual|monthly|mth|pa))?$"
+)
+_PAY_TABLE = re.compile(r"(?i)payroll|payslip|salar|remuneration|compensation")
+_PAY_PART = re.compile(
+    r"(?i)^(?:basic|gross|net|amount|amt|total|bonus|allowance|overtime|"
+    r"(?:epf|socso|eis|pcb|cpf)(?:_?e[er])?|deductions?)(?:_(?:pay|amt|amount|rm|myr))?$"
+)
+_STAFF_NAME_COL = re.compile(
+    r"(?i)(?:^|_)(?:(?:emp|employee|staff|agent|salesman|salesperson|sales_?rep)_?(?:nm|names?)|"
+    r"(?:sales|account)_?owner|contact_?(?:person|nm)|attn_?(?:nm|name)?)$"
+)
+_STAFF_TABLE = re.compile(r"(?i)(?:^|_)(?:emp|employee|employees|staff|personnel)(?:_|$)")
+_BARE_NAME_COL = re.compile(r"(?i)^(?:full_?)?(?:nm|names?)$")
 # A date is a DOB only with a birth cue nearby, same idea as Presidio context
 # words. No Presidio dependency: that comparison is a separate dms#318 spike.
 # ponytail: 18 characters either side. Covers "date of birth is" and
@@ -466,6 +496,11 @@ def _kind_from_name(table: str | None, column: str) -> Kind | None:
         return None
     if _DOB_COL.search(col):
         return "dob"
+    bare = str(table or "").replace('"', "").replace("`", "").split(".")[-1]
+    if bare and (_PAY_COL.search(col) or (_PAY_TABLE.search(bare) and _PAY_PART.match(col))):
+        return "pay"
+    if _STAFF_NAME_COL.search(col) or (_STAFF_TABLE.search(bare) and _BARE_NAME_COL.match(col)):
+        return "name"
     if _METRIC_SKIP.search(col):
         return None
     if _EMAIL_COL.search(col):

@@ -64,6 +64,7 @@ from typing import Any, NamedTuple
 
 from dms_executor import onto_struct
 from dms_executor.onto_struct import STRUCT_KINDS
+from dms_executor.pay_totals import pay_totals
 from dms_executor.plain_askback import join_help, suggest_question
 
 logger = logging.getLogger(__name__)
@@ -4860,6 +4861,8 @@ def _mask_cell(
                     # that column's value, so it is not its personal data.
                     continue
                 kind = classify_column(src_col, [value], table=src_table or None)
+                if kind == "pay" and (output or str(column)).casefold() in lineage.totals:
+                    kind = None
             if not kind and not sources and lineage.reads_pii and isinstance(value, str):
                 kind = "unknown"
     except Exception:
@@ -4901,10 +4904,13 @@ class _Lineage:
         sources: Mapping[str, frozenset[str]],
         reads_pii: bool,
         text_columns: Collection[str] = (),
+        totals: frozenset[str] = frozenset(),
     ) -> None:
         self.sources = dict(sources)
         self.reads_pii = reads_pii
         self.text_columns = frozenset(str(name).casefold() for name in text_columns)
+        #: Outputs proven to be pay totals over several people (``pay_totals``).
+        self.totals = totals
 
     def can_carry(self, source: str, value: Any) -> bool:
         """Whether ``value`` could be a value of the source column.
@@ -4978,7 +4984,18 @@ def _output_lineage(state: _Loop, sql: str) -> _Lineage:
     text_columns = {
         name for name, types in declared.items() if types and all(map(_text_type, types))
     }
-    return _Lineage(sources, reads_pii, text_columns)
+    path, dialect = state.mapped.get("path"), str(state.mapped.get("dialect") or "")
+
+    def run(probe: str) -> list[list[Any]]:
+        result, _ = _execute(Path(str(path)), dialect, probe, store=False)
+        return [list(dict(row).values()) for row in (result or {}).get("rows") or []]
+
+    totals = (
+        pay_totals(sql, {t: list(c) for t, c in schema.items()}, run, dialect=dialect)
+        if path and dialect
+        else frozenset()
+    )
+    return _Lineage(sources, reads_pii, text_columns, totals)
 
 
 def _owners(column: str, lineage: _Lineage | None) -> frozenset[str]:
