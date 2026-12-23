@@ -91,7 +91,6 @@ SAMPLE_VALUES = 3
 #: A text column with at most this many stored values shows all of them, not samples:
 #: a filter written from three samples misses the spellings it was not shown.
 LISTED_VALUES = 24
-ONTOLOGY_CAP = 24
 CELL_WIDTH = 60
 ROLE = "sql"
 PLAIN_BADGE = "AI_SQL_RAN"
@@ -1003,6 +1002,56 @@ def _struct_block(
     )
 
 
+#: Kind order in the prompt: what changes the SQL most comes first, so a long
+#: ontology loses object notes before it loses a formula or a join.
+_ONTO_ORDER = {"measure": 0, "grain": 1, "link": 2, "object": 3, "pii": 5}
+
+
+def _onto_line(kind: str, payload: Mapping[str, Any], at: Callable[[str], str]) -> str:
+    """One approved item with the structure the model needs to use it."""
+
+    def said(*keys: str) -> str:
+        for key in keys:
+            if text := " ".join(str(payload.get(key) or "").split()):
+                return text
+        return ""
+
+    def listed(key: str) -> list[str]:
+        raw = payload.get(key)
+        return [str(v) for v in raw] if isinstance(raw, (list, tuple)) else []
+
+    name = said("name")
+    desc = said("description", "definition")[:240]
+    if kind == "link":
+        left = ",".join(f"{at(said('from_object'))}.{c}" for c in listed("from_columns"))
+        right = ",".join(f"{at(said('to_object'))}.{c}" for c in listed("to_columns"))
+        if left and right:
+            many = "one-to-one" if payload.get("one_to_one") else "many-to-one"
+            return f"link: {left} -> {right} ({many})" + (f"; {desc}" if desc else "")
+    if kind == "grain" and name and said("object"):
+        return f"{name}: another name for {at(said('object'))}"
+    if kind == "pii" and said("table", "relation") and said("column"):
+        return f"personal data: {at(said('table', 'relation'))}.{said('column')}"
+    line = f"{name or kind}: {desc}" if desc else name or kind
+    if kind == "measure":
+        parts = [line]
+        if formula := said("expression", "expr"):
+            parts.append(f"formula {formula}")
+        if table := said("grain", "table"):
+            parts.append(f"on {at(table)}")
+        if unit := said("unit"):
+            parts.append(f"unit {unit}")
+        if payload.get("additive") is False:
+            parts.append("not additive: never SUM it")
+        line = "; ".join(parts)
+    elif kind == "object" and said("relation"):
+        keys = ", ".join(listed("key"))
+        line = f"{said('relation')}" + (f" (key {keys})" if keys else "") + f": {desc or name}"
+    if synonyms := listed("synonyms"):
+        line += f"; also called {', '.join(synonyms[:6])}"
+    return line if name or desc else ""
+
+
 def _ontology_text(
     space_id: str | None,
     tables: Sequence[str],
@@ -1010,32 +1059,49 @@ def _ontology_text(
     *,
     skip_kinds: Collection[str] = (),
 ) -> str:
-    rows = _onto_rows(space_id, items)
-    names = {table.lower() for table in tables}
-    lines: list[str] = []
+    rows = [r for r in _onto_rows(space_id, items) if isinstance(r, Mapping)]
+    granted = {table.lower() for table in tables}
+    granted |= {table.split(".")[-1] for table in granted}
+    relations: dict[str, str] = {}
     for item in rows:
-        if not isinstance(item, Mapping):
-            continue
-        if item.get("kind") in skip_kinds:
+        payload = item.get("payload")
+        if item.get("kind") == "object" and isinstance(payload, Mapping):
+            if payload.get("name") and payload.get("relation"):
+                relations[str(payload["name"]).lower()] = str(payload["relation"])
+
+    def at(label: str) -> str:
+        return relations.get(label.lower(), label)
+
+    lines: list[tuple[int, int, str]] = []
+    for position, item in enumerate(rows):
+        kind = str(item.get("kind") or "")
+        if kind in skip_kinds:
             continue
         payload = item.get("payload")
         if not isinstance(payload, Mapping):
             payload = {}
-        blob = " ".join(
-            str(payload.get(key) or "") for key in ("table", "tables", "name", "on")
-        ).lower()
-        tied = any(name and name in blob for name in names)
-        has_table = any(str(payload.get(key) or "").strip() for key in ("table", "tables"))
-        if names and has_table and not tied:
+        named: list[str] = []
+        for key in ("table", "tables", "grain", "relation", "object", "from_object", "to_object"):
+            value = payload.get(key)
+            values = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
+            named.extend(at(str(v).strip()).lower() for v in values if str(v).strip())
+        # A link needs both of its ends; anything else needs one of its tables.
+        need = all if kind == "link" else any
+        if granted and named and not need(n in granted for n in named):
             continue
-        label = str(payload.get("name") or item.get("kind") or "rule").strip()
-        desc = str(payload.get("description") or payload.get("definition") or "").strip()
-        if not label and not desc:
+        if line := _onto_line(kind, payload, at):
+            lines.append((_ONTO_ORDER.get(kind, 4), position, line))
+    out: list[str] = []
+    used = cut = 0
+    for _, _, line in sorted(lines):
+        if used + len(line) + 1 > onto_struct.budget():
+            cut += 1
             continue
-        lines.append(f"{label}: {desc[:240]}".strip())
-        if len(lines) >= ONTOLOGY_CAP:
-            break
-    return "\n".join(lines)
+        out.append(line)
+        used += len(line) + 1
+    if cut:
+        out.append(f"({cut} more approved items left out for length)")
+    return "\n".join(out)
 
 
 def _onto_key(items: Sequence[Mapping[str, Any]] | None) -> str:
