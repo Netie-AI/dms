@@ -420,6 +420,47 @@ def _items() -> list[dict[str, Any]]:
     return out
 
 
+def _declare_month_link() -> None:
+    """The steward declares what no proposer drafts: currency and month give the rate."""
+    from dms_core.control_plane.onto_data import ontology_data_store
+
+    link = {
+        "name": "invoice_rate",
+        "from_object": "bronze.teguh_erp_ar_invoice",
+        "from_columns": ["currency", "invoice_date"],
+        "from_transforms": ["", "month"],
+        "to_object": "bronze.teguh_erp_fx_rate",
+        "to_columns": ["currency", "rate_month"],
+    }
+    stored = ontology_data_store().store_proposal(
+        {
+            "status": "proposed",
+            "source": "steward",
+            "import_items": [{"kind": "link", "payload": link}],
+        },
+        created_by="11111111-1111-4111-8111-111111111111",
+        space_id=state()["space_id"],
+        tenant_id=os.environ["DMS_TENANT_ID"],
+    )
+    code, out = call("POST", f"/v1/ontology/data/items/{stored['items'][0]['id']}/approve")
+    print("declare currency+month link", code, json.dumps(out)[:200])
+
+
+def _tag_state() -> None:
+    """The steward marks the customer's state as not personal, after looking at it."""
+    named = {
+        "space_id": state()["space_id"],
+        "table": "bronze.teguh_erp_debtor",
+        "column": "state",
+    }
+    code, out = call("GET", "/v1/ontology/data/tags/non-personal/preview", params=named)
+    if code == 200:
+        code, out = call(
+            "POST", "/v1/ontology/data/tags/non-personal", json={**named, "digest": out["digest"]}
+        )
+    print("tag state non_personal", code, json.dumps(out)[:200])
+
+
 def step_steward() -> None:
     """The steward (played by Haiku with her brief) decides each proposed item."""
     items = _items()
@@ -457,6 +498,8 @@ def step_steward() -> None:
                     row["error"] = json.dumps(out)[:200]
             decisions.append(row)
     save(decisions=decisions)
+    _declare_month_link()
+    _tag_state()
     ok = [d for d in decisions if d["approve"] and d.get("http") == 200]
     print(
         "items",
