@@ -2332,9 +2332,10 @@ def _unwrap_col_expr(node: Any) -> Any:
     from sqlglot import exp
 
     cur = node
-    while isinstance(
-        cur,
-        (exp.Paren, exp.Cast, exp.TryCast, exp.Lower, exp.Upper, exp.Trim, exp.Coalesce),
+    while isinstance(cur, (exp.Paren, exp.Cast, exp.TryCast, exp.Lower, exp.Upper, exp.Trim)) or (
+        # A fallback to another column is a different value on the rows with none.
+        isinstance(cur, exp.Coalesce)
+        and all(isinstance(e, exp.Literal) for e in cur.expressions)
     ):
         cur = cur.this
     return cur
