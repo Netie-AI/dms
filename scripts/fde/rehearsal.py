@@ -52,7 +52,7 @@ def call(method: str, path: str, **kw: Any) -> tuple[int, Any]:
         return res.status_code, res.text[:500]
 
 
-def model(prompt: str, system: str, name: str = "haiku") -> str:
+def model(prompt: str, system: str, name: str = "claude") -> str:
     guard()
     res = httpx.post(
         os.environ["OPENVAULT_URL"] + "/v1/chat/completions",
@@ -249,7 +249,7 @@ def grade(q: people.Q, env: dict[str, Any], asked: int) -> tuple[str, str]:
 
 
 def _reply(q: people.Q, env: dict[str, Any], kind: str) -> str:
-    """Haiku plays the person answering the question DMS asked back."""
+    """The model plays the person answering the question DMS asked back."""
     block = env.get(kind) or {}
     offered = {k: v for k, v in block.items() if k not in ("token", "clarify_id", "rows", "sql")}
     prompt = (
@@ -462,7 +462,7 @@ def _tag_state() -> None:
 
 
 def step_steward() -> None:
-    """The steward (played by Haiku with her brief) decides each proposed item."""
+    """The steward (played by the model with her brief) decides each proposed item."""
     items = _items()
     decisions: list[dict[str, Any]] = []
     for start in range(0, len(items), 12):

@@ -23,6 +23,8 @@ CORTEX_SRC=${REHEARSAL_CORTEX_SRC:-/mnt/cache/netie-apps/build/cortex-next}
 GUARD=${REHEARSAL_USAGE_FILE:-/mnt/cache/netie-apps/nas-claude-lane/logs/usage.txt}
 IMAGE=client-sim:rehearsal
 cmd=${1:-all}
+# Where the rig may run on a shared host, e.g. "--cpuset-cpus 4-11 --cpu-shares 256".
+LIMITS=${REHEARSAL_LIMITS:-}
 
 now() { date +%s; }
 log_time() { echo "$1 $(( $(now) - $2 ))" >> "$DATA/timings.txt"; }
@@ -76,7 +78,7 @@ DOCKER
 
 start_erp() {
   mkdir -p "$DATA/erp"
-  docker run -d --name client-sim-erp --cpus 1 --network "$NET" --env-file "$DATA/secrets.env" \
+  docker run -d --name client-sim-erp --cpus 1 $LIMITS --network "$NET" --env-file "$DATA/secrets.env" \
     -v "$DATA/erp:/var/lib/mysql" mariadb:11 --port=5544 --bind-address=127.0.0.1 >/dev/null
 }
 
@@ -86,7 +88,7 @@ up() {
   build
   t=$(now)
   mkdir -p "$DATA/pg" "$DATA/erp" "$DATA/work" "$DATA/lake"
-  docker run -d --name client-sim-pg --cpus 1 --network "$NET" --env-file "$DATA/secrets.env" \
+  docker run -d --name client-sim-pg --cpus 1 $LIMITS --network "$NET" --env-file "$DATA/secrets.env" \
     -v "$DATA/pg:/var/lib/postgresql/data" postgres:16 \
     -c port=5543 -c listen_addresses=127.0.0.1 >/dev/null
   start_erp
@@ -110,8 +112,8 @@ up() {
   done
   log_time databases_up "$t"
   t=$(now)
-  docker run -d --name client-sim-api --cpus 3 --network "$NET" --env-file "$DATA/secrets.env" \
-    -e REHEARSAL_SHIM="$SHIM" -v "$SRC:/src:ro" --user 0:0 -v "$DATA/work:/work" -v "$DATA/lake:/lake" \
+  docker run -d --name client-sim-api --cpus 3 $LIMITS --network "$NET" --env-file "$DATA/secrets.env" \
+    -e REHEARSAL_SHIM="$SHIM" -e REHEARSAL_USAGE_STOP="${REHEARSAL_USAGE_STOP:-0.97}" -v "$SRC:/src:ro" --user 0:0 -v "$DATA/work:/work" -v "$DATA/lake:/lake" \
     -v "$(dirname "$GUARD"):/guard:ro" --entrypoint sh "$IMAGE" /src/scripts/fde/rehearsal_boot.sh >/dev/null
   i=0
   until docker exec client-sim-api python -c "import urllib.request as u;u.urlopen('http://127.0.0.1:8190/health',timeout=3)" 2>/dev/null; do
