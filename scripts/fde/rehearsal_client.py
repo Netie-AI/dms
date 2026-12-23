@@ -143,13 +143,35 @@ TRUE_PII = {
 }
 
 _WORDS = [
-    "Maju", "Jaya", "Sinar", "Bestari", "Gemilang", "Harapan", "Mutiara", "Cahaya",
-    "Permata", "Sejahtera", "Wawasan", "Kencana", "Seri", "Murni", "Utama", "Perdana",
+    "Maju",
+    "Jaya",
+    "Sinar",
+    "Bestari",
+    "Gemilang",
+    "Harapan",
+    "Mutiara",
+    "Cahaya",
+    "Permata",
+    "Sejahtera",
+    "Wawasan",
+    "Kencana",
+    "Seri",
+    "Murni",
+    "Utama",
+    "Perdana",
 ]
 _TRADES = ["Trading", "Hardware", "Enterprise", "Supplies", "Marketing", "Engineering"]
 _PEOPLE = [
-    "Aisyah Rahman", "Tan Wei Jie", "Priya Nair", "Daniel Lim", "Nurul Huda",
-    "Kumar Raj", "Wong Mei Ling", "Hafiz Ismail", "Siti Aminah", "Jason Ng",
+    "Aisyah Rahman",
+    "Tan Wei Jie",
+    "Priya Nair",
+    "Daniel Lim",
+    "Nurul Huda",
+    "Kumar Raj",
+    "Wong Mei Ling",
+    "Hafiz Ismail",
+    "Siti Aminah",
+    "Jason Ng",
 ]
 
 
@@ -270,9 +292,7 @@ class Truth:
         for no, _ln, _t, a in d["ar_invoice_line"]:
             self.amt[no] += a
         self.fx = {(c, m): v for c, m, v in d["fx_rate"]}
-        self.state_of = {
-            s: canon for canon, spellings in SPELLINGS.items() for s in spellings
-        }
+        self.state_of = {s: canon for canon, spellings in SPELLINGS.items() for s in spellings}
 
     def myr(self, no: str, value: float) -> float:
         inv = self.inv[no]
@@ -281,11 +301,7 @@ class Truth:
     def open_amounts(self, as_of: date = AS_OF) -> dict[str, float]:
         """Outstanding per non-void invoice, in the invoice currency."""
         rec = {x[0]: x for x in self.d["receipt"]}
-        out = {
-            no: self.amt[no]
-            for no, x in self.inv.items()
-            if x[5] != "void" and x[2] <= as_of
-        }
+        out = {no: self.amt[no] for no, x in self.inv.items() if x[5] != "void" and x[2] <= as_of}
         for rid, no, a in self.d["receipt_alloc"]:
             if no in out and rec[rid][2] <= as_of:
                 out[no] -= a
@@ -356,9 +372,7 @@ class Truth:
 
     def invoice_count(self, lo: date, hi: date, status: str | None = None) -> int:
         return sum(
-            1
-            for x in self.inv.values()
-            if lo <= x[2] <= hi and (status is None or x[5] == status)
+            1 for x in self.inv.values() if lo <= x[2] <= hi and (status is None or x[5] == status)
         )
 
     def credit_notes_total(self, lo: date, hi: date) -> tuple[int, float]:

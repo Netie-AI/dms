@@ -53,6 +53,8 @@ def test_runbook_settings_reach_the_api_container() -> None:
         "DMS_VQ_RAG",
         "DMS_SQL_SOURCE_BIND",
         "DMS_ONTO_LINK_PROPOSE",
+        "DMS_ONTO_PROPOSE_AI",
+        "DMS_ONTO_PROPOSE_HINTS",
         "OPENVAULT_API_KEY",
     ):
         assert env.get(name, "").startswith("${" + name + ":-"), name
@@ -69,7 +71,8 @@ def test_runbook_names_what_the_password_fallback_needs() -> None:
     # fallback receipt has no source_id to grant unless this flag is on.
     assert "DMS_SQL_SOURCE_BIND=1" in RUNBOOK
     assert "/v1/studio/sources/{source_id}/grants" in RUNBOOK
-    assert "DMS_ONTO_LINK_PROPOSE=1" in RUNBOOK
+    assert "DMS_ONTO_PROPOSE_AI=1" in RUNBOOK
+    assert "/v1/ontology/data/propose" in RUNBOOK
 
 
 def test_landed_lake_survives_a_recreate() -> None:

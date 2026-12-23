@@ -74,6 +74,8 @@ services:
       DMS_VQ_RAG: ${DMS_VQ_RAG:-0}
       DMS_SQL_SOURCE_BIND: ${DMS_SQL_SOURCE_BIND:-0}
       DMS_ONTO_LINK_PROPOSE: ${DMS_ONTO_LINK_PROPOSE:-0}
+      DMS_ONTO_PROPOSE_AI: ${DMS_ONTO_PROPOSE_AI:-0}
+      DMS_ONTO_PROPOSE_HINTS: ${DMS_ONTO_PROPOSE_HINTS:-0}
       OPENVAULT_API_KEY: ${OPENVAULT_API_KEY:-}
       CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1,http://localhost
     # The landed tables live here. Without it, `up -d --build` loses them.

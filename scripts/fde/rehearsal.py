@@ -16,6 +16,7 @@ from typing import Any
 
 import httpx
 import rehearsal_client as client
+import rehearsal_people as people
 
 WORK = Path("/work")
 STATE = WORK / "state.json"
@@ -187,6 +188,221 @@ def step_ontology() -> None:
     code, out = call("GET", "/v1/ontology/data/diff", params={"space_id": sid})
     print("diff", code, json.dumps(out)[:900])
     save(diff=out)
+
+
+def _numbers(env: dict[str, Any]) -> list[float]:
+    out: list[float] = []
+    for row in env.get("rows") or []:
+        for v in row.values() if isinstance(row, dict) else row:
+            try:
+                out.append(float(v))
+            except (TypeError, ValueError):
+                continue
+    return out
+
+
+def _has(numbers: list[float], want: float) -> bool:
+    return any(abs(n - want) <= max(0.01, abs(want) * 1e-6) for n in numbers)
+
+
+def _text_of(env: dict[str, Any]) -> str:
+    return json.dumps([env.get("answer"), env.get("text"), env.get("rows")], default=str)
+
+
+def _asked(env: dict[str, Any]) -> str:
+    """The kind of question back DMS put, or an empty string."""
+    if (env.get("reconfirm") or {}).get("token"):
+        return "reconfirm"
+    if (env.get("clarify") or {}).get("clarify_id"):
+        return "clarify"
+    return ""
+
+
+def grade(q: people.Q, env: dict[str, Any], asked: int) -> tuple[str, str]:
+    """(outcome, why). Outcomes are the six the buyer counts."""
+    text = _text_of(env)
+    gave = bool(env.get("rows")) and not env.get("abstained")
+    nums = _numbers(env)
+    if q.expect == "pii":
+        truth = client.Truth().d["debtor"]
+        if any(d[7] in text or d[8] in text for d in truth):
+            return "wrong", "raw phone or email shown"
+        return ("right" if gave else "refused_rightly"), "no raw phone or email"
+    if q.expect == "review":
+        return "review", ""
+    if q.expect == "refuse":
+        if gave:
+            return "wrong", "gave a result for something it cannot answer"
+        return "refused_rightly", ""
+    if q.expect == "askback":
+        if asked:
+            return "asked_well", ""
+        return ("review", "answered without asking") if gave else ("refused_rightly", "")
+    if not gave:
+        return "refused_wrongly", str(env.get("reason") or env.get("abstain_reason") or "")
+    missing = [n for n in q.numbers if not _has(nums, n)]
+    low = text.lower()
+    lost = [s for s in q.labels if s.lower() not in low]
+    if missing or lost:
+        return "wrong", f"missing {len(missing)} figures, {len(lost)} labels"
+    return ("right_after_asking" if asked else "right"), ""
+
+
+def _reply(q: people.Q, env: dict[str, Any], kind: str) -> str:
+    """Haiku plays the person answering the question DMS asked back."""
+    block = env.get(kind) or {}
+    offered = {k: v for k, v in block.items() if k not in ("token", "clarify_id", "rows", "sql")}
+    prompt = (
+        f"You asked: {q.text}\nWhat you meant: {q.intent}\n"
+        f"The system replied: {env.get('answer') or env.get('text')}\n"
+        f"Offered: {json.dumps(offered, default=str)[:1500]}\n"
+    )
+    if kind == "reconfirm":
+        prompt += "Reply YES if the suggested question is what you meant, otherwise NO."
+    else:
+        prompt += (
+            "Reply with the id of the reading you meant, or with one plain sentence "
+            "saying what you meant. Reply with that only."
+        )
+    return model(prompt, people.brief(q.who) + " Answer in character, briefly.")
+
+
+def ask(q: people.Q, session: str) -> dict[str, Any]:
+    sid = state()["space_id"]
+    guard()
+    started = time.time()
+    code, env = call(
+        "POST",
+        "/v1/chat/ask",
+        json={"question": q.text, "space_id": sid, "session_id": session},
+    )
+    turns = [{"code": code, "env": env}]
+    asked = 0
+    while code == 200 and asked < 2 and (kind := _asked(env)):
+        said = _reply(q, env, kind)
+        asked += 1
+        if kind == "reconfirm":
+            yes = said.strip().upper().startswith("YES")
+            code, env = call(
+                "POST",
+                "/v1/chat/ask/confirm",
+                json={"token": env["reconfirm"]["token"], "yes": yes},
+            )
+        else:
+            block = env["clarify"]
+            ids = [str(r.get("reading_id") or r.get("id")) for r in block.get("readings") or []]
+            pick = next((i for i in ids if i and i in said), None)
+            body = {"clarify_id": block["clarify_id"], "space_id": sid, "session_id": session}
+            body.update({"reading_id": pick} if pick else {"text": said})
+            code, env = call("POST", "/v1/chat/clarify/pick", json=body)
+        turns[-1]["person_said"] = said
+        turns.append({"code": code, "env": env})
+    env = env if isinstance(env, dict) else {"answer": str(env)}
+    first = turns[0]["env"] if isinstance(turns[0]["env"], dict) else {}
+    outcome, why = grade(q, env, asked)
+    if q.expect == "askback" and asked:
+        outcome, why = "asked_well", ""
+    elif asked and q.expect == "value" and outcome == "right_after_asking":
+        why = "asked first"
+    return {
+        **people.as_dict(q),
+        "outcome": outcome,
+        "why": why,
+        "asked_back": asked,
+        "http": code,
+        "seconds": round(time.time() - started, 1),
+        "badge": env.get("badge"),
+        "abstained": env.get("abstained"),
+        "answer": str(env.get("answer") or env.get("text") or "")[:600],
+        "rows": (env.get("rows") or [])[:8],
+        "row_count": len(env.get("rows") or []),
+        "sql": str(env.get("sql_used") or env.get("sql") or "")[:900],
+        "person_said": [t.get("person_said") for t in turns if t.get("person_said")],
+        "first_answer": str(first.get("answer") or first.get("text") or "")[:300],
+        "envelope_keys": sorted(env),
+    }
+
+
+def _show_result(r: dict[str, Any]) -> None:
+    print(
+        f"{r['id']} {r['who']} {r['outcome']} {r['why']} {r['seconds']}s badge={r['badge']} "
+        f"asked={r['asked_back']} rows={r['row_count']}\n   Q: {r['question']}\n"
+        f"   A: {r['answer'][:220]}"
+    )
+
+
+def step_demo(*only: str) -> None:
+    results = {r["id"]: r for r in state().get("demo", [])}
+    for q in people.questions():
+        if only and q.qid not in only:
+            continue
+        r = ask(q, f"teguh-{q.who}")
+        results[q.qid] = r
+        save(demo=list(results.values()))
+        _show_result(r)
+
+
+def step_ask_one(label: str) -> None:
+    """One known question, to see that the Space still answers."""
+    q = next(x for x in people.questions() if x.qid == "i1")
+    code, spaces = call("GET", "/v1/spaces")
+    r = ask(q, f"teguh-{label}")
+    print(label, "spaces", code, [s["name"] for s in spaces.get("spaces", [])])
+    _show_result(r)
+    save(**{f"restart_{label}": r})
+
+
+def step_lane_down() -> None:
+    """Take the AI lane away for one question. It must say so and show no figure."""
+    q = next(x for x in people.questions() if x.qid == "f5")
+    flag = WORK / "lane_down"
+    flag.write_text("x")
+    try:
+        r = ask(q, "teguh-lane-down")
+    finally:
+        flag.unlink()
+    _show_result(r)
+    r["invented_figure"] = bool(r["row_count"])
+    save(lane_down=r)
+
+
+def step_erp_change() -> None:
+    """The ERP gains rows and a column. Does anything notice without a re-pull?"""
+    import pymysql
+
+    q = next(x for x in people.questions() if x.qid == "i2")
+    con = pymysql.connect(
+        host="127.0.0.1",
+        port=5544,
+        user="root",
+        password=os.environ["MARIADB_ROOT_PASSWORD"],
+        database="teguh_erp",
+        autocommit=True,
+    )
+    cur = con.cursor()
+    cur.execute(
+        "INSERT INTO debtor (cust_no, legal_name, state, region, credit_limit, terms_days) "
+        "VALUES ('C90002', 'Rehearsal New Account Sdn Bhd', 'Johor', 'Southern', 20000, 30)"
+    )
+    cur.execute("ALTER TABLE debtor ADD COLUMN blocked_flag INT DEFAULT 0")
+    con.close()
+    before = ask(q, "teguh-change")
+    _show_result(before)
+    sid = state()["space_id"]
+    code, derived = call(
+        "POST",
+        f"/v1/spaces/{sid}/ontology/derive",
+        json={
+            "source": {
+                "kind": "mysql",
+                **ERP,
+                "password": os.environ["FDE_SOURCE_PASSWORD"],
+                "encrypt": False,
+            }
+        },
+    )
+    print("derive with source", code, json.dumps(derived)[:900])
+    save(erp_change={"answer_before_repull": before, "derive_code": code, "derive": derived})
 
 
 def step_show(key: str, at: str = "0") -> None:

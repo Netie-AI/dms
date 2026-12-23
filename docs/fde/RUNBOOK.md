@@ -56,7 +56,7 @@ docker compose exec -e DMS_TENANT_PROVISION=1 api \
 Then put `DMS_TENANT_ID=<uuid>` in `deploy/compose/.env`, with the flags you will
 record (`DMS_CONNECT_API`, `DMS_CONNECT_V2`, `DMS_AO_COMPILE`,
 `DMS_AO_RESPONSE_FORMAT`, `DMS_AO_COMPILE_RESILIENT`, `DMS_VQ_RAG`,
-`DMS_SQL_SOURCE_BIND`, `DMS_ONTO_LINK_PROPOSE`), and run
+`DMS_SQL_SOURCE_BIND`, `DMS_ONTO_PROPOSE_AI`, `DMS_ONTO_PROPOSE_HINTS`), and run
 `docker compose up -d`.
 
 Every write, `POST /v1/spaces` included, asks Cortex first. The compose file
@@ -115,10 +115,13 @@ Done when the receipt has 0 truncated tables and 0 skipped tables, and the untyp
 
 1. Derive from the connected data: `POST /v1/spaces/{space_id}/ontology/derive`, then read `GET /v1/spaces/{space_id}/ontology`.
    - Objects come from tables and keys. Links come from declared FKs. Each link starts `unverified` and is measured against the landed rows; only verified links are used to join.
-   - Many ERPs declare few keys or none. Set `DMS_ONTO_LINK_PROPOSE=1` before the
-     connect: the model then proposes the missing links, each is measured against
-     the rows, and none is used until the steward approves it (section 3). Then
-     derive again.
+   - Many ERPs declare few keys or none. Set `DMS_ONTO_PROPOSE_AI=1` and
+     `DMS_ONTO_PROPOSE_HINTS=1`, then `POST /v1/ontology/data/propose?space_id=...`:
+     the model drafts objects, links and measures, DMS measures each one against
+     the rows, and none is used until the steward approves it (section 3).
+     `DMS_ONTO_LINK_PROPOSE=1` only offers links onto a single integer primary
+     key, so it finds nothing for text keys such as account codes or invoice
+     numbers.
    - Check that the link count matches what the DBA says they declared. If it is zero on PostgreSQL with a read-only login, you are hitting the INFORMATION_SCHEMA blind spot that #545 fixes.
 2. AI-assisted compile (flag `DMS_AO_COMPILE`, needs an OpenVault-issued key for DMS): `POST /v1/ontology/data/compile?space_id=...`, then `GET /v1/ontology/data/diff`. This proposes grains, measures and descriptions. See the PII note in the security section before turning it on.
    - FDE setting: `DMS_AO_RESPONSE_FORMAT=1`. That sends a JSON schema on the ontology role. The product default stays off. Do not flip it in a tenant sheet unless you meant to. Record it with the other flags.
