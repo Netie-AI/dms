@@ -61,6 +61,15 @@ left out, asked first). All four simulated buyers still said NOT YET.
 Still open: the model lane answered 502 at times (run 2 top debtors); the `state` tag was accepted
 (200) but the plain path still withholds some state spellings.
 
+## One more demo run after the verifier fixes, on e7501028
+
+13 right or right after asking, 1 asked well, 5 refused rightly, 6 refused wrongly, 2 graded wrong,
+1 needs review (28). No false figure: the two graded wrong are credit notes and collections split
+by currency, adding up to the expected totals. The state spelling list is now right (the steward
+tag is honoured). Of the 6 wrong refusals, 3 are the model lane or the serving deadline (billing
+total, top debtors, one finance question), and 3 are gates (unlinked receipts and rates, a year
+filter, an uncited figure). CI green on this head.
+
 ## Not fixed on 0d0bfaa5 (before #1077)
 
 - The 2025 billing total in ringgit is refused: the model does not ask about void invoices, groups
