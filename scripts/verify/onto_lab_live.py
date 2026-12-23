@@ -105,6 +105,7 @@ def setup(base: str, arm: str, companies: Iterable[str]) -> None:
             "password": admin.password,
             "space_id": sid,
             "tables": [t.name for t in company.tables],
+            "encrypt": False,  # loopback PostgreSQL, no TLS
         }
         res = client.post("/v1/studio/sources/sql", json=body)
         out = res.json()
