@@ -75,6 +75,9 @@ describe("words", () => {
     expect(whenRead(at(9, 20), NOW)).toBe("3 Dec 09:05");
     expect(statusLine(source(), NOW)).toBe("Daily copy, 2 tables. Last read today 09:05.");
     expect(statusLine(source({ copying: true }), NOW)).toBe("Copying 2 tables now.");
+    expect(statusLine(source({ mode: "live", last_read_at: null }), NOW)).toBe(
+      "Live, 2 tables. Not read yet.",
+    );
   });
 
   it("says what questions use while a copy fails", () => {

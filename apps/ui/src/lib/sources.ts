@@ -145,6 +145,7 @@ export function statusLine(s: ConnectedSource, now: Date = new Date()): string {
   const tables = `${number.format(n)} ${n === 1 ? "table" : "tables"}`;
   if (s.copying) return `Copying ${tables} now.`;
   const how = s.mode === "live" ? "Live" : "Daily copy";
+  if (!s.last_read_at) return `${how}, ${tables}. Not read yet.`;
   return `${how}, ${tables}. Last read ${whenRead(s.last_read_at, now)}.`;
 }
 
