@@ -163,6 +163,14 @@ Or merge #1067 once as a whole, after one AGREE from a non-Claude reviewer on it
 - People-map entries no longer count as a data grant.
 - Merged the newer heads of #1062, #1063, #1065.
 
+## Correction and state after #1072
+
+- Organisation names: the report said they were masked as before. They were not: the #1030 exemption stayed in `pii.py` and reached main with #1072. #1067 now restores the earlier masking. Merging it is the founder's choice to keep masking.
+- Everything else under "Fixed after the fresh verifier's review" is on main through #1072, except the MySQL reading note, which main handles with one dialect parse.
+- Shard 1 hit the 30 minute cap on 8f01f795 with no failing test. #1067 refreshes `scripts/ci_test_durations.json`; main does not have it yet.
+- `tests/test_insight_asker_surface_01.py` can fail at random: it asserts `999` is absent from a body that holds a random table suffix. Not changed here.
+- #1070 and #1071 are not included.
+
 ## Customer-visible changes that are on by default
 
 - SQL from a caller, a skill or a workflow now passes the same join rule as chat, and personal source columns are masked. Some outputs that showed before are masked or refused.
