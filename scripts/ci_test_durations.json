@@ -1,6 +1,7 @@
 {
  "_about": "Seconds per test file on a GitHub ubuntu-latest runner, read from CI run 46812602155 (main 7f988e72, 2026-12-02): each shard's timestamped progress lines mapped onto pytest's collection order. Used only to balance the pytest shards (scripts/ci_pytest_balance.py). A file not listed weighs the median. Refresh from a recent green run when the shards drift apart.",
  "seconds": {
+  "tests/test_onto_evidence_01.py": 760.0,
   "tests/control_plane/test_act_01_writeback.py": 2.9,
   "tests/control_plane/test_act_02_routes.py": 10.4,
   "tests/control_plane/test_amend_receipt.py": 0.7,
