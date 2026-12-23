@@ -154,7 +154,7 @@ def test_gold_that_never_ends_is_cut_and_good_gold_is_computed_once(tmp_path: Pa
 def test_the_runner_posts_to_routes_the_app_serves() -> None:
     from dms_api.app import create_app
 
-    served = {getattr(r, "path", "") for r in create_app().routes}
+    served = set(create_app().openapi()["paths"])
     assert {"/v1/chat/ask", "/v1/chat/ask/confirm", "/v1/chat/clarify/pick"} <= served
     source = Path(bird_run.__file__).read_text(encoding="utf-8")
     posted = set(re.findall(r'post\("(/v1/chat/[^"]+)"', source))
