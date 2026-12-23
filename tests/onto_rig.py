@@ -109,7 +109,8 @@ class Rig:
 
         def allow(*, action: str, **_: Any) -> ComplianceDecision:
             self.gates.append(action)
-            return ComplianceDecision(allowed=action not in self.denied, reason="test", action=action)
+            ok = action not in self.denied
+            return ComplianceDecision(allowed=ok, reason="test", action=action)
 
         self.denied: set[str] = set()
         monkeypatch.setattr("dms_api.routes.onto_review.compliance_gate", allow)
