@@ -736,7 +736,9 @@ def _check_link(
         "from_columns": [link.from_column],
         "to_object": parent,
         "to_columns": [link.to_column],
-        "one_to_one": max_fanout <= 1,
+        # A fact about the key, not about today's rows: a reference that has not
+        # repeated yet is still many to one.
+        "one_to_one": max_fanout <= 1 and objects[child] == [link.from_column],
         "label": link.label.strip(),
         "evidence": {
             "child_distinct": distinct,
