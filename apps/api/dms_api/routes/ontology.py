@@ -308,36 +308,25 @@ class NonPersonalTagBody(BaseModel):
     field: str | None = Field(default=None, max_length=200)
 
 
-def _checked_tag(
-    *,
-    settings: Any,
-    cortex: Any,
-    svc: Any,
-    space_id: str,
-    table: str,
-    column: str,
-    action: str,
-    mutation: bool,
-) -> Any:
-    """Flag, steward, gate, then the tag-time PII check on every listing lake.
-
-    A refusal is 409 naming the column and the kind, never a value. Returns the
-    clear check, which holds the samples (``TagCheck.samples``). Gate metadata names
-    the column only: no sampled value is put on it, logged or written to the ledger.
-    """
+def _tag_names(settings: Any, space_id: str, table: str, column: str) -> dict[str, str]:
+    """Flag, steward and names, before the gate. Gate metadata carries names only."""
     if os.environ.get("DMS_ONTO_REVIEW_UI", "").strip() != "1":
         raise HTTPException(status_code=404, detail="onto_review_off")
     _require_steward(settings)
     space, table, column = space_id.strip(), table.strip(), column.strip()
     if not (space and table and column):
         raise HTTPException(status_code=400, detail="space_table_column_required")
-    decision = compliance_gate(
-        action=action,
-        actor=settings.dms_actor_user_id,
-        metadata={"task_id": action, "space_id": space, "column": f"{table}.{column}"},
-        client=cortex,
-    )
-    enforce(decision, mutation=mutation)
+    return {"space_id": space, "column": f"{table}.{column}"}
+
+
+def _checked_tag(svc: Any, table: str, column: str) -> Any:
+    """The tag-time PII check on every listing lake, run after the route's gate.
+
+    A refusal is 409 naming the column and the kind, never a value. Returns the
+    clear check, which holds the samples (``TagCheck.samples``). No sampled value is
+    logged or written to the ledger.
+    """
+    table, column = table.strip(), column.strip()
     checker = getattr(svc, "non_personal_tag_check", None)
     if not callable(checker):
         raise HTTPException(status_code=503, detail="tag_check_unavailable")
@@ -377,16 +366,15 @@ def preview_non_personal_tag(
     every value each listing door would print for the column, per lake, plus the digest
     the POST must carry. The values go to the steward's screen only.
     """
-    check = _checked_tag(
-        settings=settings,
-        cortex=cortex,
-        svc=svc,
-        space_id=space_id,
-        table=table,
-        column=column,
+    named = _tag_names(settings, space_id, table, column)
+    decision = compliance_gate(
         action="ontology.tag_non_personal.preview",
-        mutation=False,
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.tag_non_personal.preview", **named},
+        client=cortex,
     )
+    enforce(decision, mutation=False)
+    check = _checked_tag(svc, table, column)
     from dms_api.wiring import tag_sample_digest
 
     samples = [list(s) for s in check.samples]
@@ -416,16 +404,15 @@ def tag_non_personal(
     of the preview the steward saw; a sample that changed since is 409
     ``tag_sample_changed`` and nothing is stored. ``DMS_ONTO_REVIEW_UI`` off is 404.
     """
-    check = _checked_tag(
-        settings=settings,
-        cortex=cortex,
-        svc=svc,
-        space_id=body.space_id,
-        table=body.table,
-        column=body.column,
+    named = _tag_names(settings, body.space_id, body.table, body.column)
+    decision = compliance_gate(
         action="ontology.tag_non_personal",
-        mutation=True,
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.tag_non_personal", **named},
+        client=cortex,
     )
+    enforce(decision, mutation=True)
+    check = _checked_tag(svc, body.table, body.column)
     table, column = body.table.strip(), body.column.strip()
     from dms_api.wiring import tag_sample_digest
 
