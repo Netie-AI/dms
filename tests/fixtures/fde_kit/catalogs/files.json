@@ -1,0 +1,17 @@
+{
+  "schema": "netie.universal_source_catalog/1",
+  "source_id": "files",
+  "kind": "files",
+  "entities": [
+    {
+      "name": "shipments",
+      "row_estimate": 8000,
+      "keys": ["shipment_id"],
+      "columns": [
+        {"name": "shipment_id", "type": "text", "nullable": false},
+        {"name": "order_id", "type": "integer", "nullable": false},
+        {"name": "carrier", "type": "text", "nullable": false}
+      ]
+    }
+  ]
+}

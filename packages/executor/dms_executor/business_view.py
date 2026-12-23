@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from dms_executor import plain_path as pp
+from dms_executor.lake_registry import hold_lake_reads
 
 FLAG = "DMS_BUSINESS_VIEW"
 TILE_ROWS = 60
@@ -760,6 +761,14 @@ def _tile_body(tile: Tile, kept: Mapping[str, Any] | None, scope: _Scope) -> dic
 
 def view(
     *, space_id: str, warehouse: Path | None, grantable: set[str], dialect: str | None
+) -> dict[str, Any]:
+    """The page. Every figure on it is read under one lease, so the file is opened once."""
+    with hold_lake_reads():
+        return _view(space_id, warehouse, grantable, dialect)
+
+
+def _view(
+    space_id: str, warehouse: Path | None, grantable: set[str], dialect: str | None
 ) -> dict[str, Any]:
     if warehouse is None or not Path(warehouse).exists():
         return {"space_id": space_id, "tiles": [], "insights": None, "tables": 0}

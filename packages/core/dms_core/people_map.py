@@ -23,7 +23,7 @@ import re
 import sqlite3
 from collections.abc import Callable, Iterable, Sequence
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 from threading import RLock
@@ -49,6 +49,9 @@ INPLACE_KINDS = frozenset(
         "duckdb",
         "gauss",
         "oracle",
+        # Files in a bucket. Read only while DMS_CONNECT_S3 or DMS_CONNECT_AZURE is 1.
+        "s3",
+        "azure_blob",
     }
 )
 _DEFAULT_PORTS: dict[str, int] = {
@@ -64,7 +67,10 @@ _DEFAULT_PORTS: dict[str, int] = {
 }
 _ALIAS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,120}$")
-_TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
+#: Any name a database gives a table, spaces and Chinese included. One table called
+#: ``Purchase Orders`` used to take its whole source offline. Control characters are not
+#: names. The name is shown and matched here, and quoted wherever it becomes SQL.
+_TABLE_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,255}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 VIRTUAL_MAP_TABLES = (
@@ -207,6 +213,16 @@ def _clean_tables(tables: Iterable[str] | None) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _as_dict(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, dict):
+        return dict(raw)
+    try:
+        body = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return dict(body) if isinstance(body, dict) else {}
+
+
 def _clean_date(raw: str | None) -> str | None:
     if raw is None:
         return None
@@ -284,6 +300,9 @@ class InplaceSourceConfig:
     cred_ref: str = ""
     tls: bool = False
     tables: tuple[str, ...] = ()
+    #: How it is read and what happened last (DMS_SOURCES_PAGE). Empty for a source that
+    #: was not connected on that page. Never a secret and never a row.
+    settings: dict[str, Any] = field(default_factory=dict, compare=False)
     opener: Callable[[], Any] | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -302,6 +321,11 @@ class InplaceSourceConfig:
                     raise ValueError("database_path_required")
             elif not str(self.host or "").strip() or not str(self.database or "").strip():
                 raise ValueError("host_and_database_required")
+
+    @property
+    def mode(self) -> str:
+        """``live`` asks the source itself. ``daily`` asks the copy DMS took."""
+        return "daily" if self.settings.get("mode") == "daily" else "live"
 
     @property
     def resolved_port(self) -> int:
@@ -329,6 +353,7 @@ class InplaceSourceConfig:
             "cred_ref": self.cred_ref,
             "tls": self.tls,
             "tables": list(self.tables),
+            **({"settings": dict(self.settings)} if self.settings else {}),
             "origin_uri": self.origin_uri,
             "in_place": True,
             "read_only": True,
@@ -440,6 +465,12 @@ class _SqliteMapBackend:
         con.execute("PRAGMA journal_mode = WAL")
         if not self._migrated:
             con.executescript(_SQLITE_MIGRATION_DDL)
+            held = {r[1] for r in con.execute("PRAGMA table_info(space_inplace_sources)")}
+            if "settings_json" not in held:
+                con.execute(
+                    "ALTER TABLE space_inplace_sources "
+                    "ADD COLUMN settings_json TEXT NOT NULL DEFAULT '{}'"
+                )
             con.execute(
                 "INSERT OR IGNORE INTO _schema_migrations (revision, applied_at) VALUES (?, ?)",
                 (MIGRATION_REVISION, _utc_now()),
@@ -554,8 +585,8 @@ class _SqliteMapBackend:
                 """
                 INSERT INTO space_inplace_sources (
                   space_id, source_id, alias, name, kind, host, port,
-                  database_name, db_user, cred_ref, tls, tables_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  database_name, db_user, cred_ref, tls, tables_json, settings_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(space_id, source_id) DO UPDATE SET
                   alias=excluded.alias,
                   name=excluded.name,
@@ -567,6 +598,7 @@ class _SqliteMapBackend:
                   cred_ref=excluded.cred_ref,
                   tls=excluded.tls,
                   tables_json=excluded.tables_json,
+                  settings_json=excluded.settings_json,
                   updated_at=excluded.updated_at
                 """,
                 (
@@ -582,9 +614,24 @@ class _SqliteMapBackend:
                     cfg.cred_ref,
                     1 if cfg.tls else 0,
                     json.dumps(list(cfg.tables)),
+                    json.dumps(cfg.settings),
                     _utc_now(),
                 ),
             )
+            con.commit()
+
+    def inplace_spaces(self) -> list[str]:
+        with self._connect() as con:
+            rows = con.execute("SELECT DISTINCT space_id FROM space_inplace_sources").fetchall()
+        return [str(r[0]) for r in rows]
+
+    def drop_source(self, space_id: str, source_id: str) -> None:
+        with self._connect() as con:
+            for table in ("space_inplace_sources", "space_data_sources"):
+                con.execute(
+                    f"DELETE FROM {table} WHERE space_id = ? AND source_id = ?",
+                    (space_id, source_id),
+                )
             con.commit()
 
     def save_request(self, rec: DataRequestRecord) -> None:
@@ -660,7 +707,7 @@ class _SqliteMapBackend:
 
             for row in con.execute(
                 "SELECT source_id, alias, name, kind, host, port, database_name, "
-                "db_user, cred_ref, tls, tables_json "
+                "db_user, cred_ref, tls, tables_json, settings_json "
                 "FROM space_inplace_sources WHERE space_id = ? ORDER BY rowid",
                 (space_id,),
             ).fetchall():
@@ -678,6 +725,7 @@ class _SqliteMapBackend:
                         cred_ref=str(row[8] or ""),
                         tls=bool(row[9]),
                         tables=tuple(_as_list(row[10])),
+                        settings=_as_dict(row[11]),
                     )
                     inplace[icfg.source_id] = icfg
                 except ValueError:
@@ -830,8 +878,9 @@ class _PostgresMapBackend:
                 """
                 INSERT INTO dms.space_inplace_sources (
                   tenant_id, space_id, source_id, alias, name, kind, host, port,
-                  database_name, db_user, cred_ref, tls, tables_json, updated_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, now())
+                  database_name, db_user, cred_ref, tls, tables_json, settings_json, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb,
+                  %s::jsonb, now())
                 ON CONFLICT (tenant_id, space_id, source_id) DO UPDATE SET
                   alias=EXCLUDED.alias,
                   name=EXCLUDED.name,
@@ -843,6 +892,7 @@ class _PostgresMapBackend:
                   cred_ref=EXCLUDED.cred_ref,
                   tls=EXCLUDED.tls,
                   tables_json=EXCLUDED.tables_json,
+                  settings_json=EXCLUDED.settings_json,
                   updated_at=now()
                 """,
                 (
@@ -859,8 +909,28 @@ class _PostgresMapBackend:
                     cfg.cred_ref,
                     cfg.tls,
                     json.dumps(list(cfg.tables)),
+                    json.dumps(cfg.settings),
                 ),
             )
+
+    def inplace_spaces(self) -> list[str]:
+        with self._conn() as conn:
+            set_tenant_context(conn, self.tenant_id, role="steward")
+            rows = conn.execute(
+                "SELECT DISTINCT space_id FROM dms.space_inplace_sources WHERE tenant_id = %s",
+                (self.tenant_id,),
+            ).fetchall()
+        return [str(r[0]) for r in rows]
+
+    def drop_source(self, space_id: str, source_id: str) -> None:
+        with self._conn() as conn:
+            set_tenant_context(conn, self.tenant_id, role="steward")
+            for table in ("space_inplace_sources", "space_data_sources"):
+                conn.execute(
+                    f"DELETE FROM dms.{table} "
+                    "WHERE tenant_id = %s AND space_id = %s AND source_id = %s",
+                    (self.tenant_id, space_id, source_id),
+                )
 
     def save_request(self, rec: DataRequestRecord) -> None:
         with self._conn() as conn:
@@ -935,7 +1005,8 @@ class _PostgresMapBackend:
 
             for row in conn.execute(
                 "SELECT source_id, alias, name, kind, host, port, database_name, "
-                "db_user, cred_ref, tls, tables_json FROM dms.space_inplace_sources "
+                "db_user, cred_ref, tls, tables_json, settings_json "
+                "FROM dms.space_inplace_sources "
                 "WHERE tenant_id = %s AND space_id = %s ORDER BY updated_at",
                 (self.tenant_id, space_id),
             ).fetchall():
@@ -953,6 +1024,7 @@ class _PostgresMapBackend:
                         cred_ref=str(row[8] or ""),
                         tls=bool(row[9]),
                         tables=tuple(_as_list(row[10])),
+                        settings=_as_dict(row[11]),
                     )
                     inplace[icfg.source_id] = icfg
                 except ValueError:
@@ -1223,6 +1295,55 @@ class SpaceDataMapStore:
                     in_place=True,
                 )
         return cfg
+
+    def spaces_with_inplace(self) -> list[str]:
+        """Spaces that hold a connected source, for the daily copy."""
+        with self._lock:
+            backend = self._backend_unlocked()
+            found = set(self._inplace)
+            if backend is not None:
+                found |= set(backend.inplace_spaces())
+        return sorted(s for s in found if self.list_inplace_sources(s))
+
+    def change_inplace(
+        self,
+        space_id: str,
+        source_id: str,
+        *,
+        tables: Sequence[str] | None = None,
+        cred_ref: str | None = None,
+        **settings: Any,
+    ) -> InplaceSourceConfig | None:
+        """Change which tables are read, or what is known about the source. A setting of
+        ``None`` is removed."""
+        with self._lock:
+            cfg = self.get_inplace_source(space_id, source_id)
+            if cfg is None:
+                return None
+            merged = {k: v for k, v in {**cfg.settings, **settings}.items() if v is not None}
+            fresh = replace(
+                cfg,
+                settings=merged,
+                tables=cfg.tables if tables is None else tuple(tables),
+                cred_ref=cfg.cred_ref if cred_ref is None else cred_ref,
+            )
+            self._inplace[_norm_id(space_id)][cfg.source_id] = fresh
+            backend = self._backend_unlocked()
+            if backend is not None:
+                backend.save_inplace(fresh)
+            return fresh
+
+    def forget_inplace(self, space_id: str, source_id: str) -> bool:
+        """Stop reading a source. What was copied from it stays."""
+        sid = _norm_id(space_id)
+        with self._lock:
+            self._ensure_loaded_unlocked(sid)
+            gone = self._inplace.get(sid, {}).pop(source_id, None)
+            self._sources.get(sid, {}).pop(source_id, None)
+            backend = self._backend_unlocked()
+            if backend is not None:
+                backend.drop_source(sid, source_id)
+            return gone is not None
 
     def list_inplace_sources(self, space_id: str) -> list[InplaceSourceConfig]:
         sid = _norm_id(space_id)

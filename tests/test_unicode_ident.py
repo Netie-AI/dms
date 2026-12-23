@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from contextlib import nullcontext
 from pathlib import Path
 
 import duckdb
@@ -231,8 +232,10 @@ def test_flag_on_sql_pull_keeps_the_bronze_table_name(
     target = SourceTable(schema="dbo", name="库存表")
     monkeypatch.setattr(
         dbc,
-        "_fetch",
-        lambda *_a, **_k: (["销售额", "jumlah_jualan"], [["1", "2"]], False),
+        "_reading",
+        lambda *_a, **_k: nullcontext(
+            dbc._Reading(["销售额", "jumlah_jualan"], iter([[("1", "2")]]))
+        ),
     )
     monkeypatch.setattr(dbc, "list_source_column_types", lambda *_a, **_k: None)
     cfg = dbc.SourceConfig(kind="postgresql", host="h", database="d", user="u")

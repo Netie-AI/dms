@@ -655,8 +655,10 @@ def _build_map(
             for table in db.tables()
             if not table.split(".")[-1].startswith("_")
         ]
-        names = [table for table in all_tables if _is_granted(table, grantable)]
-        ungranted = [table for table in all_tables if not _is_granted(table, grantable)]
+        names = [table for table in all_tables if _is_granted(table, grantable, db.dialect)]
+        ungranted = [
+            table for table in all_tables if not _is_granted(table, grantable, db.dialect)
+        ]
         raw_members, group_files, member_to_group = _grouped_info_from_con(db, space_id)
         tables: dict[str, dict[str, Any]] = {}
         for table in names:
@@ -1005,6 +1007,8 @@ class _Loop:
         self.unmask_columns = unmask_columns
         self.rows: list[dict[str, Any]] | None = None
         self.rows_masked: list[dict[str, Any]] | None = None
+        # Output column -> owning source columns (PLAIN-MASK-ALIAS-01, #917).
+        self.owners: dict[str, frozenset[str]] = {}
         self.result: dict[str, Any] | None = None
         self.sql: str | None = None
         self.reads: tuple[Any, ...] = ()
@@ -1036,8 +1040,6 @@ class _Loop:
         self.join_choices: list[dict[str, str]] = []
         self._pending_basis: list[str] = []
         self._pending_choices: list[dict[str, str]] = []
-        self.projection_trim_asked = False
-        self.shape_asked = False
         self.sql_nudge_asked = False
         self.fanout_asked = False
 
@@ -1152,54 +1154,6 @@ def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
         False,
         False,
     )
-
-
-def _sql_has_projection_star(sql: str) -> bool:
-    """True when the SELECT list is a star. COUNT(*) is not a projection star."""
-    head = " ".join(str(sql or "").split()).casefold().split(" from ", 1)[0]
-    if "select *" in head or "select distinct *" in head:
-        return True
-    return ".*" in head
-
-
-def projection_trim_reason(sql: str, columns: Sequence[str]) -> str | None:
-    """Ask the model once to name its columns after a SELECT *. Never a row cut.
-
-    Which columns the person asked for is the model's to decide, and the system
-    prompt tells it to return exactly those. Nothing here reads the question.
-    """
-    if not columns or not _sql_has_projection_star(sql):
-        return None
-    return (
-        f"projection: SELECT * returned {len(columns)} columns; "
-        "select only the asked output, no helper columns"
-    )
-
-
-def shape_reason(sql: str, rows: list[dict[str, Any]], asked: str) -> str | None:
-    """Why the envelope would refuse these rows for their shape, said to the model once.
-
-    The same E10 and E12 checks still judge what is served; this only lets the
-    writer see the mismatch before the refusal does.
-    """
-    from dms_executor.envelope import (
-        _should_demote_scalar_ask_got_ranking,
-        _should_demote_shape_mismatch,
-    )
-
-    if _should_demote_shape_mismatch(question=asked, sql=sql, rows=rows):
-        return (
-            "result_shape: the question asks for several rows and this returned one "
-            "total or one pick, so it would be refused. Return one row per asked "
-            "item or group, ties included."
-        )
-    if _should_demote_scalar_ask_got_ranking(question=asked, sql=sql, rows=rows):
-        return (
-            f"result_shape: the question asks for one figure and this returned "
-            f"{len(rows)} grouped rows, so it would be refused. Return the single "
-            "figure the question asks for."
-        )
-    return None
 
 
 def _quote_ident(name: str) -> str:
@@ -1515,20 +1469,8 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         state.failed = "empty_result"
         empty = {"columns": result["columns"], "rows": [], "row_count": 0}
         return json.dumps(empty), True, True
-    columns = list(result.get("columns") or ())
-    if not peek and not state.projection_trim_asked:
-        trim = projection_trim_reason(statement, columns)
-        if trim:
-            state.projection_trim_asked = True
-            state.failed = trim
-            return json.dumps({"error": trim, "columns": columns}), True, False
-    if not peek and rows and not state.shape_asked:
-        shape = shape_reason(statement, rows, state.question)
-        if shape:
-            state.shape_asked = True
-            state.failed = shape
-            return json.dumps({"error": shape, "columns": columns}), True, False
-    masked = [_mask_row(state.mapped["masker"], row) for row in rows]
+    lineage = _output_lineage(state, statement)
+    masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
     if not rows:
         state.sql_failures += 1
         state.sql = statement
@@ -1552,6 +1494,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     state.sql = statement
     state.rows = rows
     state.rows_masked = masked
+    state.owners = {key: _owners(key, lineage) for key in result["columns"]}
     state.result = result.get("result")
     state.join_basis = list(state._pending_basis)
     state.join_choices = []
@@ -1791,6 +1734,8 @@ def _clear(state: _Loop, sql: str) -> tuple[str, str | None, list[str]]:
         state.grants,
         state.mapped["dialect"],
         recheck=lambda sql: _check(state, sql)[0],
+        # Only the confirmed-ontology lane sets this; its join gate proved them.
+        once=state.mapped.get("once") or frozenset(),
     )
     state.reads = vetted.reads
     for b in lj_bases:
@@ -3811,7 +3756,22 @@ def _abstain_env(
 
     _ = ask_back
     text = "I could not complete a query for this question."
-    if reason.startswith("ungranted") or reason == "no_database":
+    code = reason
+    if reason == "OvCallError":
+        # The model call failed. Say that, not that the question failed.
+        code = "model_unreachable"
+        text = (
+            "The AI model did not answer, so no figure was worked out and none was made up. "
+            "Ask again in a minute, and if it keeps happening, tell your administrator."
+        )
+    elif reason == "TenantBudgetDenied":
+        # DMS_HARNESS_SEC: the daily call limit refused the model call (HARNESS-BUDGET-01).
+        code = "tenant_budget_denied"
+        text = (
+            "Today's limit of AI calls is used up, so no figure was worked out and none "
+            "was made up. It resets at 00:00 UTC, and your administrator can raise the limit."
+        )
+    elif reason.startswith("ungranted") or reason == "no_database":
         text = "I could not read a granted table for this question."
     elif str(reason).startswith("fanout_refused"):
         text = "That join would count the same records more than once."
@@ -3821,7 +3781,7 @@ def _abstain_env(
         sql=sql,
         stage="plain",
         answer_id=mint_id("ans"),
-        text=plain_text(reason, text),
+        text=plain_text(code, text),
         sql_used=sql,
         rows=[],
         assumptions=[reason],
@@ -3967,22 +3927,28 @@ def _cost(reply: Mapping[str, Any]) -> float:
     return 0.0
 
 
-def _is_granted(table: str, grantable: set[str]) -> bool:
-    low = table.lower()
-    bare = low.split(".")[-1]
-    return low in grantable or bare in grantable or f"main.{bare}" in grantable
+def _is_granted(table: str, grantable: set[str], dialect: str | None) -> bool:
+    """The grant key ``serve_gap`` uses (PLAIN-GRANT-02, #926).
+
+    A bare grant covers the default schema only, so ``people`` does not
+    grant ``hr.people``. A check that cannot settle the name refuses.
+    """
+    from dms_executor.grant_struct import relation_gap
+
+    try:
+        return relation_gap(table, grantable=set(grantable), dialect=dialect) is None
+    except Exception:  # noqa: BLE001 - an unsettled name is not granted
+        return False
 
 
 def _table_info(state: _Loop, table: str) -> dict[str, Any] | None:
-    key = table.lower()
+    # Exact name, or the default-schema spelling of it. ``hr.people`` never
+    # resolves to a granted ``people`` (PLAIN-GRANT-02, #926).
+    key = table.strip().lower()
     info = state.mapped["tables"].get(key)
-    if info is not None:
-        return info
-    bare = key.split(".")[-1]
-    for name, item in state.mapped["tables"].items():
-        if name.split(".")[-1] == bare:
-            return item
-    return None
+    if info is None and key.startswith("main."):
+        info = state.mapped["tables"].get(key[len("main.") :])
+    return info if isinstance(info, dict) else None
 
 
 def _known_ungranted(state: _Loop, table: str) -> str:
@@ -3998,13 +3964,44 @@ def _note_ungranted(state: _Loop, table: str) -> None:
         state.ungranted.append(table)
 
 
-def _mask_cell(masker: Any, table: str, column: str, value: Any) -> Any:
+def _mask_cell(
+    masker: Any,
+    table: str,
+    column: str,
+    value: Any,
+    lineage: _Lineage | None = None,
+    *,
+    output: str = "",
+) -> Any:
+    """Mask one cell. With ``lineage``, the model's alias does not decide.
+
+    The cell is classified by its output name, then by each source column
+    its lineage traces to. An output that cannot be traced, in a statement
+    that reads a personal-data column, masks a text value. The token's
+    owners are the source columns, so an alias never unlocks an unmask grant.
+    """
     from dms_core.pii import classify_column
 
     if value is None:
         return None
+    sources: frozenset[str] = frozenset()
     try:
         kind = classify_column(column, [value], table=table)
+        if lineage is not None:
+            sources = lineage.sources.get(
+                (output or str(column)).casefold(), frozenset()
+            ) or lineage.sources.get(str(column).casefold(), frozenset())
+            for leaf in sorted(sources):
+                if kind:
+                    break
+                src_table, _, src_col = leaf.rpartition(".")
+                if not lineage.can_carry(src_col, value):
+                    # A number from a text column (a count, a length) is not
+                    # that column's value, so it is not its personal data.
+                    continue
+                kind = classify_column(src_col, [value], table=src_table or None)
+            if not kind and not sources and lineage.reads_pii and isinstance(value, str):
+                kind = "unknown"
     except Exception:
         kind = "unknown"
     if not kind:
@@ -4012,7 +4009,12 @@ def _mask_cell(masker: Any, table: str, column: str, value: Any) -> Any:
     token = masker.token(kind, value)
     owners = getattr(masker, "token_columns", None)
     if isinstance(owners, dict):
-        owners.setdefault(token, set()).add(str(column).casefold())
+        owned = (
+            _owners(output or str(column), lineage)
+            if lineage is not None
+            else {column.casefold()}
+        )
+        owners.setdefault(token, set()).update(owned)
     return token
 
 
@@ -4029,6 +4031,105 @@ def _clone_masker(base: Any) -> Any:
         for tok, cols in (base_cols.items() if isinstance(base_cols, Mapping) else ())
     }
     return fresh
+
+
+class _Lineage:
+    """Where each output column of one executed statement comes from."""
+
+    def __init__(
+        self,
+        sources: Mapping[str, frozenset[str]],
+        reads_pii: bool,
+        text_columns: Collection[str] = (),
+    ) -> None:
+        self.sources = dict(sources)
+        self.reads_pii = reads_pii
+        self.text_columns = frozenset(str(name).casefold() for name in text_columns)
+
+    def can_carry(self, source: str, value: Any) -> bool:
+        """Whether ``value`` could be a value of the source column.
+
+        Text can carry any column (MIN(email) is an email). A non-text value
+        cannot carry a column typed as text in every granted table that has
+        it. A column of unknown type is assumed to carry.
+        """
+        if isinstance(value, str):
+            return True
+        return str(source).casefold() not in self.text_columns
+
+
+#: An owner no unmask grant can name: an untraced output never unmasks.
+_UNTRACED = "\x00untraced"
+
+
+def _output_lineage(state: _Loop, sql: str) -> _Lineage:
+    """Source columns per output, from ``sql_currency.served_column_sources``."""
+    from dms_core.pii import classify_column
+
+    from dms_executor.sql_currency import served_column_sources
+
+    schema: dict[str, dict[str, str]] = {}
+    declared: dict[str, set[str]] = {}
+    tables = state.mapped.get("tables")
+    if isinstance(tables, Mapping):
+        for info in tables.values():
+            if not isinstance(info, Mapping):
+                continue
+            cols = {
+                str(col.get("name")): str(col.get("type") or "VARCHAR") or "VARCHAR"
+                for col in info.get("columns") or []
+                if isinstance(col, Mapping) and col.get("name")
+            }
+            if cols:
+                schema[str(info.get("name"))] = cols
+            for col in info.get("columns") or []:
+                if isinstance(col, Mapping) and col.get("name"):
+                    declared.setdefault(str(col["name"]).casefold(), set()).add(
+                        str(col.get("type") or "").upper()
+                    )
+    try:
+        sources = served_column_sources(sql, schema=schema or None)
+    except Exception:  # noqa: BLE001 - untraced outputs fail closed below
+        sources = {}
+    reads_pii = True
+    try:
+        import sqlglot
+        from sqlglot import exp
+
+        tree = sqlglot.parse_one(sql, read=state.mapped.get("dialect") or None)
+        named = any(
+            classify_column(col.name, [], table=col.table or None)
+            for col in tree.find_all(exp.Column)
+            if col.name
+        )
+        # A star reads every column of its tables: any personal-data column counts.
+        starred = tree.find(exp.Star) is not None and any(
+            classify_column(name, [], table=table)
+            for table, cols in schema.items()
+            for name in cols
+        )
+        reads_pii = bool(named or starred)
+    except Exception:  # noqa: BLE001 - an unread statement is treated as reading PII
+        reads_pii = True
+    from dms_executor.explain_repair import _text_type
+
+    # A column whose type is unknown or not text in any table stays able to
+    # carry a non-text value, so it is still masked (fail closed).
+    text_columns = {
+        name for name, types in declared.items() if types and all(map(_text_type, types))
+    }
+    return _Lineage(sources, reads_pii, text_columns)
+
+
+def _owners(column: str, lineage: _Lineage | None) -> frozenset[str]:
+    """The columns an unmask grant must name before this output is shown raw."""
+    key = str(column).casefold()
+    if lineage is None:
+        return frozenset({key})
+    sources = lineage.sources.get(key, frozenset())
+    if not sources:
+        return frozenset({key, _UNTRACED})
+    return frozenset(leaf.rpartition(".")[2].casefold() for leaf in sources)
 
 
 def _column_grant(names: Collection[str] | None) -> set[str]:
@@ -4090,7 +4191,8 @@ def _served_rows(state: _Loop) -> list[dict[str, Any]]:
         cover = masked_rows[index] if index < len(masked_rows) else {}
         one: dict[str, Any] = {}
         for key, value in row.items():
-            if str(key).casefold() in allowed:
+            owned = state.owners.get(key) or frozenset({str(key).casefold()})
+            if allowed and owned <= allowed:
                 one[key] = value
             else:
                 one[key] = cover.get(key, value)
@@ -4098,14 +4200,16 @@ def _served_rows(state: _Loop) -> list[dict[str, Any]]:
     return served
 
 
-def _mask_row(masker: Any, row: Mapping[str, Any]) -> dict[str, Any]:
+def _mask_row(
+    masker: Any, row: Mapping[str, Any], lineage: _Lineage | None = None
+) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in row.items():
         raw = str(key)
         table, col = "", raw
         if "." in raw:
             table, col = raw.rsplit(".", 1)
-        out[raw] = _mask_cell(masker, table, col, value)
+        out[raw] = _mask_cell(masker, table, col, value, lineage, output=raw)
     return out
 
 

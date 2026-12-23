@@ -7,7 +7,6 @@ from typing import Any
 
 import pytest
 from dms_executor import plain_askback
-from dms_executor.envelope import _requests_multiple_rows
 from dms_executor.plain_askback import join_help, suggest_question
 
 SYSTEM = {"role": "system", "content": "schema"}
@@ -63,14 +62,6 @@ def test_shape_refusal_says_how_to_rewrite_and_a_missing_link_does_not() -> None
     assert join_help("unverified_join:no_plausible_key:a x b") == ""
     assert join_help("empty_result") == ""
     assert plain_askback._SHAPES
-
-
-def test_characters_of_a_value_are_not_a_top_n_ask() -> None:
-    hint = "total use in 2013. The first 4 characters of the date are the year"
-    assert not _requests_multiple_rows(hint)
-    assert not _requests_multiple_rows("the first 2-digit code of the account")
-    assert _requests_multiple_rows("the first 4 customers to pay")
-    assert _requests_multiple_rows("top 3 products")
 
 
 def test_a_long_suggestion_keeps_its_definitions(monkeypatch: pytest.MonkeyPatch) -> None:

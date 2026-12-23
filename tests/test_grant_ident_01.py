@@ -23,6 +23,7 @@ Synthetic tables only.
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -557,7 +558,11 @@ def test_connector_source_table_with_nbsp_lands_an_ascii_name(
     warehouse = tmp_path / "pull.duckdb"
     monkeypatch.setenv("DMS_WAREHOUSE_DB", str(warehouse))
     target = dbc.SourceTable(schema="dbo", name=f"zz{_NBSP}")
-    monkeypatch.setattr(dbc, "_fetch", lambda *_a, **_k: (["n"], [["1"]], False))
+    monkeypatch.setattr(
+        dbc,
+        "_reading",
+        lambda *_a, **_k: nullcontext(dbc._Reading(["n"], iter([[("1",)]]))),
+    )
     monkeypatch.setattr(dbc, "list_source_column_types", lambda *_a, **_k: None)
     cfg = dbc.SourceConfig(kind="postgresql", host="h", database="d", user="u")
     pull = dbc._pull_one(cfg, object(), target, max_rows=10, path=warehouse, space_id=None)

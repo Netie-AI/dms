@@ -25,9 +25,15 @@ from dms_executor import action_keys as action_keys
 from dms_executor import business_view as business_view  # BUSINESS-VIEW-01, for wiring
 from dms_executor import context_lens as context_lens  # CONTEXT-LENS-01, for wiring
 from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, for wiring
-from dms_executor import executed_trace
+from dms_executor import (
+    executed_trace,
+    source_book,  # noqa: F401 - the API reaches it through wiring
+)
 from dms_executor import feedback_loop as feedback_loop
 from dms_executor import inplace_query as inplace_query  # QUERY-IN-PLACE, for wiring
+from dms_executor import onto_objects as onto_objects  # dms#280, for wiring
+from dms_executor import onto_review as onto_review  # dms#283, for wiring
+from dms_executor import onto_view as onto_view  # dms#284, for wiring
 from dms_executor import profile_card as profile_card  # PROFILE-CARD-01, for wiring
 from dms_executor.abstain import (
     backstop_missing_ticket,
@@ -222,6 +228,7 @@ from dms_executor.lake_registry import (
     ServingLeaseQueueFull,
     ServingWaitCancelled,
     ask_disconnected,
+    ask_lake_hold,
     ask_took_serving_lease,
     bind_ask_control,
     bind_ask_deadline,
@@ -365,6 +372,7 @@ from dms_executor.stock_forecast import (
 )
 from dms_executor.tag_check import TagCheck
 from dms_executor.tag_check import refusal_text as tag_refusal_text
+from dms_executor.tag_check import sample_digest as tag_sample_digest
 from dms_executor.total_guard import repeated_input_reason
 from dms_executor.triage import classify_bytes, classify_grid, classify_path
 from dms_executor.verified_queries import (
@@ -374,6 +382,7 @@ from dms_executor.verified_queries import (
     openvault_embedder,
     preview_adjusted_sql,
     register_verified_query,
+    run_gated_sql,
     save_steward_adjusted,
 )
 from dms_executor.warehouse_browse import (
@@ -906,16 +915,26 @@ class Executor:
         from dms_core.people_map import VIRTUAL_MAP_TABLES, current_caller, space_map_store
 
         smap = space_map_store()
-        if smap.has_space_ops(space_id):
-            caller_id = current_caller() or getattr(self, "learned_asker", None)
-            allowed_map, denied_map = smap.allowed_and_denied_tables(space_id, caller_id)
+        caller_id = current_caller() or getattr(self, "learned_asker", None)
+        allowed_map, denied_map = (
+            smap.allowed_and_denied_tables(space_id, caller_id)
+            if smap.has_space_ops(space_id)
+            else (set(), set())
+        )
+        # PEOPLE-MAP-GRANT-01: who works here is not a data grant. The directory
+        # tables join a grant that exists; they never make one.
+        if smap.has_space_ops(space_id) and (
+            granted or allowed_map or smap.list_inplace_sources(space_id)
+        ):
             extra_tables: set[str] = set(VIRTUAL_MAP_TABLES) | set(allowed_map)
             for cfg in smap.list_inplace_sources(space_id):
+                if cfg.mode == "daily":
+                    continue  # its copy is a lake table and is granted as one
                 if smap.can_person_query_source(space_id, cfg.source_id, caller_id):
                     try:
                         from dms_executor.inplace_query import introspect_inplace_source
 
-                        info = introspect_inplace_source(cfg)
+                        info = introspect_inplace_source(cfg, secret_resolver=self.source_login)
                         extra_tables.update(t["name"] for t in info["tables"].values())
                     except Exception:
                         extra_tables.update(
@@ -930,6 +949,17 @@ class Executor:
         # NAME-ECHO-01: the scrub reads this set; it never derives its own.
         note_turn_grants(self, space_id, granted)
         return granted
+
+    def lake_path(self) -> Path | None:
+        """The lake file asks are answered from, which is where a copy goes."""
+        return ask_lake(self._warehouse)
+
+    def source_login(self, cred_ref: str) -> tuple[str, str]:
+        """User and password of a connected source, from OpenVault, for one connection."""
+        from dms_executor.connectors import secret_fields
+
+        fields = secret_fields(self._minter.resolve_credential(cred_ref))
+        return fields["user"], fields["password"]
 
     def demo_acl(
         self,
@@ -1018,7 +1048,13 @@ class Executor:
         return stamp_manifest(manifest, catalog, signature)
 
     def bind_session(self, session: SessionContext | SessionAcl) -> Any:
-        """Mint + submit plan.kind=session_bind (C4-min)."""
+        """Mint + submit plan.kind=session_bind (C4-min). Timed as ``session_bind``."""
+        from cortex_client.ask_clock import span
+
+        with span("session_bind"):
+            return self._bind_session(session)
+
+    def _bind_session(self, session: SessionContext | SessionAcl) -> Any:
         if self._cortex is None:
             raise RuntimeError("CortexClient required for bind_session")
         acl = session if isinstance(session, SessionAcl) else resolve_session_acl(session)
@@ -1066,6 +1102,15 @@ class Executor:
         self._bound_sessions.add(acl.session_id)
         return result
 
+    def _contract_ask(self, req: AskRequest) -> AskResponse:
+        """The Cortex contract ask, timed as ``contract_ask`` (LATENCY-585)."""
+        if self._cortex is None:
+            raise RuntimeError("CortexClient required for the contract ask")
+        from cortex_client.ask_clock import span
+
+        with span("contract_ask"):
+            return self._cortex.ask(req)
+
     def _submit_verified_sql(
         self,
         sql: str,
@@ -1095,18 +1140,21 @@ class Executor:
         """Append a verified-ask receipt to the Cortex ledger. No local chain."""
         if self._cortex is None:
             raise RuntimeError("CortexClient required for verified ledger")
-        appended = self._cortex.ledger_append(
-            LedgerAppendRequest(
-                event_type=event_type,
-                payload={
-                    "sql": asset_sql,
-                    "run_id": run_id,
-                    "space_id": space_id,
-                    "session_id": session_id,
-                },
-                actor=DEMO_USER_ID,
+        from cortex_client.ask_clock import span
+
+        with span("ledger_append"):
+            appended = self._cortex.ledger_append(
+                LedgerAppendRequest(
+                    event_type=event_type,
+                    payload={
+                        "sql": asset_sql,
+                        "run_id": run_id,
+                        "space_id": space_id,
+                        "session_id": session_id,
+                    },
+                    actor=DEMO_USER_ID,
+                )
             )
-        )
         # BANK-02: where in the chain this ask's entry sits, for the audit export.
         executed_trace.record_ledger(
             getattr(appended, "entry_id", None), getattr(appended, "seq", None)
@@ -1145,6 +1193,7 @@ class Executor:
             ensure_clock,
             note_deadline,
             release_clock,
+            span,
         )
 
         clock_token = ensure_clock()
@@ -1195,6 +1244,12 @@ class Executor:
 
         parse_token = bind_ask_parse()
         values_tokens = bind_ask_values()
+        # LATENCY-585: the judge's provider label. Flag off records nothing.
+        judge_token = None
+        if os.environ.get("DMS_QUALIFIER_AI", "0").strip() == "1":
+            from dms_executor.qualifier_ai import begin_judge_turn
+
+            judge_token = begin_judge_turn()
         from dms_executor.pick_kinds import clear_offer
 
         clear_offer()  # F-TBD-117: no pick offer outlives the ask that made it
@@ -1208,20 +1263,21 @@ class Executor:
                 try:
                     from dms_executor.ask_loop import loop_turn
 
-                    env = loop_turn(
-                        self, question, space_id=space_id, session_id=session_id,
-                        confirm=plan_sql_confirm, caller_path=ask_path,
-                        live=lambda lane=None: self._live_ask(
-                            question,
-                            space_id=space_id,
-                            session_id=session_id,
-                            tables=tables,
-                            ask_path=lane or ask_path,
-                            seen=seen,
-                            plan_sql_confirm=plan_sql_confirm,
-                            ask_context=ask_context,
-                        ),
-                    )
+                    with ask_lake_hold():
+                        env = loop_turn(
+                            self, question, space_id=space_id, session_id=session_id,
+                            confirm=plan_sql_confirm, caller_path=ask_path,
+                            live=lambda lane=None: self._live_ask(
+                                question,
+                                space_id=space_id,
+                                session_id=session_id,
+                                tables=tables,
+                                ask_path=lane or ask_path,
+                                seen=seen,
+                                plan_sql_confirm=plan_sql_confirm,
+                                ask_context=ask_context,
+                            ),
+                        )
                     if serving_deadline_missed():
                         raise ServingDeadlineExceeded()
                 except (TimeoutError, httpx.TimeoutException) as exc:
@@ -1347,70 +1403,76 @@ class Executor:
                         )
                 finally:
                     reset_serving_lease_block(token)
-            # An answer whose served SQL reads outside the turn's grant is a
-            # breach or a misread grant. It abstains; the relation is not hidden.
-            refused = refuse_ungranted_answer(env, question=question, grants=turn_grants())
-            if refused is not env:
-                env = refused
-                self._store_turn(session_id, space_id, env)
-            stamp_engine_clock(env)
-            payload = next((p for p in reversed(seen) if isinstance(p, dict)), None)
-            stamped = with_served_attribution(env, payload)
-            out = stamped if stamped is not None else env
-            if isinstance(out, dict):
-                raw_loop = out.get("loop")
-            apply_sql_credit(
-                out,
-                payload if isinstance(payload, dict) else None,
-                raw_loop if isinstance(raw_loop, list) else None,
-                dialect=extract_dialect(self.dialect),
-            )
-            if tie_projection_enabled():
-                from dms_executor.tie_projection import apply_on_warehouse
-
-                grants = turn_grants()
-                out = apply_on_warehouse(
+            # LATENCY-585: the stamps, masks and checks after the answer are a step.
+            with span("answer_finalize"):
+                # An answer whose served SQL reads outside the turn's grant is a
+                # breach or a misread grant. It abstains; the relation is not hidden.
+                refused = refuse_ungranted_answer(env, question=question, grants=turn_grants())
+                if refused is not env:
+                    env = refused
+                    self._store_turn(session_id, space_id, env)
+                stamp_engine_clock(env)
+                payload = next((p for p in reversed(seen) if isinstance(p, dict)), None)
+                stamped = with_served_attribution(env, payload)
+                out = stamped if stamped is not None else env
+                if isinstance(out, dict):
+                    raw_loop = out.get("loop")
+                apply_sql_credit(
                     out,
-                    warehouse=self._warehouse,
-                    dialect=extract_dialect(self.dialect) or SERVING_DIALECT,
-                    question=question,
-                    space_id=space_id,
-                    session_id=session_id,
-                    grantable=set(grants) if grants is not None else None,
+                    payload if isinstance(payload, dict) else None,
+                    raw_loop if isinstance(raw_loop, list) else None,
+                    dialect=extract_dialect(self.dialect),
                 )
-            from dms_core.ask import lane_for_route
-            from dms_core.pii import mask_unknown_keys
+                if tie_projection_enabled():
+                    from dms_executor.tie_projection import apply_on_warehouse
 
-            out["model_calls"] = recorded_model_calls()
-            # Lane is the route this path produced. A payload lane is not kept.
-            mapped = lane_for_route(out.get("route"))
-            if mapped is not None:
-                out["lane"] = mapped
-            else:
-                out.pop("lane", None)
-            freeze_route(out)
-            masked = mask_unknown_keys(out)
-            backstop_missing_ticket(masked, question=question)
-            # Last step of the turn, after every loop re-attach. The grant set is
-            # the one this turn resolved; none resolved grants nothing.
-            if isinstance(masked, dict):
-                hide_echo(masked, "", grants=turn_grants())
-                attach_timings(masked)
-                # Flag off: this branch does not import the card module.
-                if os.environ.get("DMS_GRANT_ASKBACK", "0").strip() == "1":
-                    from dms_executor.grant_askback import consider
-                    from dms_executor.verified_queries import openvault_embedder
-
-                    consider(
-                        masked,
-                        question=question,
-                        space_id=space_id if isinstance(space_id, str) else None,
-                        session_id=session_id if isinstance(session_id, str) else None,
+                    grants = turn_grants()
+                    out = apply_on_warehouse(
+                        out,
                         warehouse=self._warehouse,
-                        grantable=set(turn_grants() or ()),
-                        embedder=openvault_embedder(self._cortex),
+                        dialect=extract_dialect(self.dialect) or SERVING_DIALECT,
+                        question=question,
+                        space_id=space_id,
+                        session_id=session_id,
+                        grantable=set(grants) if grants is not None else None,
                     )
-            return masked
+                from dms_core.ask import lane_for_route
+                from dms_core.pii import mask_unknown_keys
+
+                out["model_calls"] = recorded_model_calls()
+                if judge_token is not None:
+                    from dms_executor.qualifier_ai import stamp_judge_served
+
+                    stamp_judge_served(out)
+                # Lane is the route this path produced. A payload lane is not kept.
+                mapped = lane_for_route(out.get("route"))
+                if mapped is not None:
+                    out["lane"] = mapped
+                else:
+                    out.pop("lane", None)
+                freeze_route(out)
+                masked = mask_unknown_keys(out)
+                backstop_missing_ticket(masked, question=question)
+                # Last step of the turn, after every loop re-attach. The grant set is
+                # the one this turn resolved; none resolved grants nothing.
+                if isinstance(masked, dict):
+                    hide_echo(masked, "", grants=turn_grants())
+                    attach_timings(masked)
+                    # Flag off: this branch does not import the card module.
+                    if os.environ.get("DMS_GRANT_ASKBACK", "0").strip() == "1":
+                        from dms_executor.grant_askback import consider
+                        from dms_executor.verified_queries import openvault_embedder
+
+                        consider(
+                            masked,
+                            question=question,
+                            space_id=space_id if isinstance(space_id, str) else None,
+                            session_id=session_id if isinstance(session_id, str) else None,
+                            warehouse=self._warehouse,
+                            grantable=set(turn_grants() or ()),
+                            embedder=openvault_embedder(self._cortex),
+                        )
+                return masked
         finally:
             if space_token is not None:
                 reset_ask_space(space_token)
@@ -1423,6 +1485,10 @@ class Executor:
                 reset_ask_control(control_token)
             reset_ask_parse(parse_token)
             reset_ask_values(values_tokens)
+            if judge_token is not None:
+                from dms_executor.qualifier_ai import end_judge_turn
+
+                end_judge_turn(judge_token)
             reset_ask_deadline(deadline_tokens)
             reset_ov_deadline(ov_deadline_token)
             release_clock(clock_token)
@@ -1460,6 +1526,8 @@ class Executor:
 
         if self._cortex is None and not space_map_store().has_space_ops(space_id):
             raise RuntimeError("CortexClient required for live_ask")
+        from cortex_client.ask_clock import span
+
         raise_if_ask_stopped()
         # F-TBD-110: no declared value group carries over from another ask or Space. The
         # turn's own ontology binds its groups once it is loaded, below.
@@ -1514,7 +1582,8 @@ class Executor:
         def space_grants() -> list[str]:
             if not grants_once:
                 try:
-                    got = self.grantable_tables(space_id=space_id)
+                    with span("grant_read"):
+                        got = self.grantable_tables(space_id=space_id)
                 except Exception as exc:  # noqa: BLE001 -- kept for every caller
                     grants_once.append(exc)
                 else:
@@ -1556,11 +1625,9 @@ class Executor:
             sql_source_bind_enabled,
         )
 
-        has_ops = bool(space_id and space_map_store().has_space_ops(space_id))
         if (
             grant_read
             and not granted
-            and not has_ops
             and sql_source_bind_enabled()
             and space_id
             and is_connected_space(canonical_space_id(space_id))
@@ -1570,20 +1637,20 @@ class Executor:
             )
             self._store_turn(session_id, space_id, env)
             return env
-        if not grant_read or (not granted and not has_ops and not allow_cortex):
+        if not grant_read or (not granted and not allow_cortex):
             env = path_miss_envelope(
                 question, GRANT_UNREADABLE, space_id=space_id, session_id=session_id
             )
             self._store_turn(session_id, space_id, env)
             return env
-        if not granted and not has_ops:
+        if not granted:
             allow_gen = False
         selection = [t for t in (tables or []) if t]
         ungrantable = [t for t in selection if t not in set(granted)]
         if ungrantable:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
-        if allow_gen and (granted or has_ops):
+        if allow_gen and granted:
             from dms_core.people_map import current_caller
 
             from dms_executor.inplace_ask import take_inplace_ask
@@ -1596,6 +1663,9 @@ class Executor:
                 space_id=space_id,
                 session_id=session_id,
                 asker=current_caller() or getattr(self, "learned_asker", None) or session_id,
+                # Without this a source whose login is in OpenVault could be tested and
+                # listed and never asked: only a password still in memory worked.
+                secret_resolver=self.source_login,
                 ledger_append=(
                     None
                     if self._cortex is None
@@ -1617,6 +1687,37 @@ class Executor:
                 self._store_turn(session_id, space_id, inplace_env)
                 return inplace_env
 
+            # CONNECT-ASK-02: with DMS_ONTO_ASK=1 a Space answers over its confirmed
+            # ontology or says what is not confirmed. No later lane runs for it, unless
+            # DMS_ONTO_ASK_REST=1 hands a gap on: then the answer says so.
+            handed_on: list[dict[str, Any]] = []
+            if os.environ.get("DMS_ONTO_ASK") == "1":
+                from dms_executor.onto_ask import take_onto_ask
+
+                onto_env = take_onto_ask(
+                    question,
+                    warehouse=ask_lake(self._warehouse),
+                    grantable=set(selection or granted),
+                    dialect=self.dialect or SERVING_DIALECT,
+                    space_id=space_id,
+                    session_id=session_id,
+                    ledger_append=lambda payload: self._ledger_verified_query(
+                        asset_sql=str(payload.get("sql") or ""),
+                        run_id=str(payload.get("run_id") or ""),
+                        space_id=space_id,
+                        session_id=session_id,
+                        event_type="ask.generated_ontology",
+                    ),
+                    handed_on=handed_on,
+                )
+                if onto_env is not None:
+                    if onto_env.get("sql_used") and not onto_env.get("abstained"):
+                        executed_trace.record(
+                            str(onto_env["sql_used"]), len(onto_env.get("rows") or [])
+                        )
+                    self._store_turn(session_id, space_id, onto_env)
+                    return onto_env
+
             from dms_executor.plain_path import take_plain
 
             plain_env = take_plain(
@@ -1636,6 +1737,16 @@ class Executor:
                 ),
             )
             if plain_env is not None:
+                if handed_on:
+                    from dms_executor.onto_ask import NO_ONTOLOGY, say_not_confirmed
+
+                    # Where nothing is confirmed yet, the Space is as it always was.
+                    if handed_on[0]["abstain_reason"] != NO_ONTOLOGY:
+                        plain_env = (
+                            handed_on[0]  # it names the gap; the old lane only says no
+                            if plain_env.get("abstained")
+                            else say_not_confirmed(plain_env, handed_on[0])
+                        )
                 self._store_turn(session_id, space_id, plain_env)
                 return plain_env
 
@@ -1709,6 +1820,21 @@ class Executor:
                 self._store_turn(session_id, space_id, env)
                 return env
 
+            # Only after take_plain ran and missed. An empty grant skips this
+            # block on purpose: the product lane still reaches the Cortex ask
+            # so a document-only Space can answer (GRANT-READ-02).
+            from dms_executor.cold_ai import take_cold_ai
+
+            cold_env = take_cold_ai(
+                question,
+                space_id=space_id,
+                session_id=session_id,
+                warehouse=self._warehouse,
+            )
+            if cold_env is not None:
+                self._store_turn(session_id, space_id, cold_env)
+                return cold_env
+
         key = turn_key(session_id, space_id)
         if allow_follow:
             try:
@@ -1733,26 +1859,27 @@ class Executor:
 
         if certified_first:
             raise_if_ask_stopped()
-            verified_env = maybe_verified_ask(
-                question,
-                space_id=space_id,
-                session_id=session_id,
-                warehouse=self._warehouse,
-                grantable=set(space_grants()),
-                tables=tables,
-                submit=lambda sql: self._submit_verified_sql(
-                    sql, space_id=space_id, session_id=session_id, tables=tables
-                ),
-                ledger_append=lambda payload: self._ledger_verified_query(
-                    asset_sql=str(payload.get("sql") or ""),
-                    run_id=str(payload.get("run_id") or ""),
+            with span("certified_lookup"):
+                verified_env = maybe_verified_ask(
+                    question,
                     space_id=space_id,
                     session_id=session_id,
-                ),
-                dialect=self.dialect,
-                # F-TBD-110: Cortex submit runs the stored SQL on its own file.
-                value_lake=self._engine_lake(),
-            )
+                    warehouse=self._warehouse,
+                    grantable=set(space_grants()),
+                    tables=tables,
+                    submit=lambda sql: self._submit_verified_sql(
+                        sql, space_id=space_id, session_id=session_id, tables=tables
+                    ),
+                    ledger_append=lambda payload: self._ledger_verified_query(
+                        asset_sql=str(payload.get("sql") or ""),
+                        run_id=str(payload.get("run_id") or ""),
+                        space_id=space_id,
+                        session_id=session_id,
+                    ),
+                    dialect=self.dialect,
+                    # F-TBD-110: Cortex submit runs the stored SQL on its own file.
+                    value_lake=self._engine_lake(),
+                )
             if verified_env is not None:
                 self._store_turn(session_id, space_id, verified_env)
                 return verified_env
@@ -1788,28 +1915,29 @@ class Executor:
                         note_example(pack_example(hit, space_id))
                         held_pack = True
             if not held_pack:
-                pack_env = maybe_pack_ask(
-                    question,
-                    space_id=space_id,
-                    session_id=session_id,
-                    grantable=set(space_grants()),
-                    tables=tables,
-                    submit=lambda sql: self._submit_verified_sql(
-                        sql, space_id=space_id, session_id=session_id, tables=tables
-                    ),
-                    ledger_append=lambda payload: self._ledger_verified_query(
-                        asset_sql=str(payload.get("sql") or ""),
-                        run_id=str(payload.get("run_id") or ""),
+                with span("certified_lookup"):
+                    pack_env = maybe_pack_ask(
+                        question,
                         space_id=space_id,
                         session_id=session_id,
-                        event_type="ask.governed_metric",
-                    ),
-                    dialect=self.dialect,
-                    # F-TBD-118: rule 16 and the value probe read the file this
-                    # SQL runs on. Unnamed (no warehouse, no CORTEX_WAREHOUSE_DB)
-                    # is a named ABSTAIN, never a check of the DMS seed.
-                    lake=self._engine_lake(),
-                )
+                        grantable=set(space_grants()),
+                        tables=tables,
+                        submit=lambda sql: self._submit_verified_sql(
+                            sql, space_id=space_id, session_id=session_id, tables=tables
+                        ),
+                        ledger_append=lambda payload: self._ledger_verified_query(
+                            asset_sql=str(payload.get("sql") or ""),
+                            run_id=str(payload.get("run_id") or ""),
+                            space_id=space_id,
+                            session_id=session_id,
+                            event_type="ask.governed_metric",
+                        ),
+                        dialect=self.dialect,
+                        # F-TBD-118: rule 16 and the value probe read the file this
+                        # SQL runs on. Unnamed (no warehouse, no CORTEX_WAREHOUSE_DB)
+                        # is a named ABSTAIN, never a check of the DMS seed.
+                        lake=self._engine_lake(),
+                    )
                 if pack_env is not None and not (
                     armed_product and pack_env.get("abstained") is True
                 ):
@@ -2077,7 +2205,7 @@ class Executor:
             self.bind_session(acl)
         try:
             raise_if_ask_stopped()
-            resp = self._cortex.ask(
+            resp = self._contract_ask(
                 AskRequest(
                     question=question,
                     session_id=acl.session_id,
@@ -2099,7 +2227,7 @@ class Executor:
                 self._bound_sessions.discard(acl.session_id)
                 self.bind_session(acl)
                 raise_if_ask_stopped()
-                resp = self._cortex.ask(
+                resp = self._contract_ask(
                     AskRequest(
                         question=question,
                         session_id=acl.session_id,
@@ -2513,6 +2641,10 @@ class Executor:
         cortex: Any = None,
     ) -> dict[str, Any]:
         """Attach a reconfirm offer when this envelope is not a checked answer."""
+        # CONNECT-ASK-02: that lane already said what is not confirmed. A question written
+        # by a model on top of it would be a second, unconfirmed way in.
+        if os.environ.get("DMS_ONTO_ASK") == "1" and env.get("plan_origin") == "ontology_plan":
+            return env
         # F-TBD-117: a refusal the customer can settle is a pick card, not a reconfirm.
         picked = self._pick_card(env, question=question, space_id=space_id,
                                  session_id=session_id)
@@ -3065,7 +3197,7 @@ class Executor:
             acl = self.demo_acl(session_id=session_id, space_id=space_id, tables=tables)
             if acl.session_id not in self._bound_sessions:
                 self.bind_session(acl)
-            resp = self._cortex.ask(
+            resp = self._contract_ask(
                 AskRequest(
                     question=question,
                     session_id=acl.session_id,
@@ -3926,6 +4058,7 @@ __all__ = [
     "download_stored_result",
     "ResultNotFound",
     "preview_adjusted_sql",
+    "run_gated_sql",
     "register_verified_query",
     "save_steward_adjusted",
     "allowlisted_roots",
@@ -3948,6 +4081,7 @@ __all__ = [
     "tables_read_checked_by_sql",
     "TagCheck",
     "tag_refusal_text",
+    "tag_sample_digest",
     "demote_insight",
     "insight_proof_enabled",
     "prove_for_space",

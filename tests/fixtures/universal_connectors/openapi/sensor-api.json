@@ -1,0 +1,41 @@
+{
+  "openapi": "3.0.0",
+  "info": {"title": "sensor-api", "version": "1"},
+  "paths": {
+    "/devices": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {"$ref": "#/components/schemas/Device"}
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Device": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": {"type": "string"},
+          "site": {"$ref": "#/components/schemas/Site"}
+        }
+      },
+      "Site": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "label": {"type": "string"}
+        }
+      }
+    }
+  }
+}

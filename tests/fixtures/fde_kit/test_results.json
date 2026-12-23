@@ -1,0 +1,9 @@
+{
+  "schema": "netie.fde.test_results/1",
+  "split": "heldout",
+  "n": 20,
+  "pass": 18,
+  "wrong": 0,
+  "abstain": 1,
+  "ask_back": 1
+}

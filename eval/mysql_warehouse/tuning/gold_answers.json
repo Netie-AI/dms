@@ -1,0 +1,1203 @@
+{
+ "split": "tuning",
+ "seed": 20261218,
+ "engine": "duckdb 1.5.6 via sqlglot 27.29.0 mysql->duckdb",
+ "dialect_of_gold_sql": "mysql",
+ "verified_on_mysql": false,
+ "answers": {
+  "mwh_01": {
+   "columns": [
+    "warehouse_name",
+    "units_on_hand"
+   ],
+   "row_count": 4,
+   "rows": [
+    [
+     "Prai Hub",
+     19625
+    ],
+    [
+     "Pasir Gudang DC",
+     18244
+    ],
+    [
+     "Shah Alam DC",
+     17439
+    ],
+    [
+     "Kuching Depot",
+     14985
+    ]
+   ]
+  },
+  "mwh_02": {
+   "columns": [
+    "warehouse_code",
+    "on_hand_qty"
+   ],
+   "row_count": 3,
+   "rows": [
+    [
+     "WH-KC",
+     382
+    ],
+    [
+     "WH-PR",
+     92
+    ],
+    [
+     "WH-SA",
+     54
+    ]
+   ]
+  },
+  "mwh_05": {
+   "columns": [
+    "category",
+    "units_on_hand"
+   ],
+   "row_count": 8,
+   "rows": [
+    [
+     "Rice & Grains",
+     3631
+    ],
+    [
+     "Snacks",
+     3147
+    ],
+    [
+     "Household",
+     3013
+    ],
+    [
+     "Personal Care",
+     2258
+    ],
+    [
+     "Beverages",
+     1982
+    ],
+    [
+     "Cooking Oil",
+     1978
+    ],
+    [
+     "Frozen",
+     892
+    ],
+    [
+     "Dairy",
+     538
+    ]
+   ]
+  },
+  "mwh_06": {
+   "columns": [
+    "warehouse_code",
+    "zone_type",
+    "active_locations"
+   ],
+   "row_count": 14,
+   "rows": [
+    [
+     "WH-KC",
+     "ambient",
+     57
+    ],
+    [
+     "WH-KC",
+     "bulk",
+     28
+    ],
+    [
+     "WH-KC",
+     "returns",
+     6
+    ],
+    [
+     "WH-PG",
+     "ambient",
+     57
+    ],
+    [
+     "WH-PG",
+     "bulk",
+     29
+    ],
+    [
+     "WH-PG",
+     "returns",
+     6
+    ],
+    [
+     "WH-PR",
+     "ambient",
+     57
+    ],
+    [
+     "WH-PR",
+     "bulk",
+     29
+    ],
+    [
+     "WH-PR",
+     "chilled",
+     24
+    ],
+    [
+     "WH-PR",
+     "returns",
+     6
+    ],
+    [
+     "WH-SA",
+     "ambient",
+     54
+    ],
+    [
+     "WH-SA",
+     "bulk",
+     28
+    ],
+    [
+     "WH-SA",
+     "chilled",
+     23
+    ],
+    [
+     "WH-SA",
+     "returns",
+     5
+    ]
+   ]
+  },
+  "mwh_08": {
+   "columns": [
+    "warehouse_name",
+    "inventory_value_myr"
+   ],
+   "row_count": 4,
+   "rows": [
+    [
+     "Pasir Gudang DC",
+     "394965.93"
+    ],
+    [
+     "Prai Hub",
+     "394871.88"
+    ],
+    [
+     "Shah Alam DC",
+     "357778.54"
+    ],
+    [
+     "Kuching Depot",
+     "266101.42"
+    ]
+   ]
+  },
+  "mwh_10": {
+   "columns": [
+    "category",
+    "inventory_value_myr",
+    "share_pct"
+   ],
+   "row_count": 5,
+   "rows": [
+    [
+     "Rice & Grains",
+     "546240.07",
+     38.64
+    ],
+    [
+     "Household",
+     "290085.84",
+     20.52
+    ],
+    [
+     "Cooking Oil",
+     "193393.65",
+     13.68
+    ],
+    [
+     "Beverages",
+     "161385.47",
+     11.42
+    ],
+    [
+     "Personal Care",
+     "119975.15",
+     8.49
+    ]
+   ]
+  },
+  "mwh_11": {
+   "columns": [
+    "supplier_name",
+    "inventory_value_myr"
+   ],
+   "row_count": 5,
+   "rows": [
+    [
+     "Siam Golden Grains Co Ltd",
+     "352058.94"
+    ],
+    [
+     "Guangzhou Bright Household Co",
+     "349023.61"
+    ],
+    [
+     "Kedah Padi Mills Sdn Bhd",
+     "194181.13"
+    ],
+    [
+     "Pelita Palm Oils Sdn Bhd",
+     "193393.65"
+    ],
+    [
+     "Pantai Timur Trading Sdn Bhd",
+     "94921.85"
+    ]
+   ]
+  },
+  "mwh_12": {
+   "columns": [
+    "sku_code",
+    "sku_name",
+    "units_on_hand"
+   ],
+   "row_count": 4,
+   "rows": [
+    [
+     "SKU-10018",
+     "Chrysanthemum Tea 1L",
+     592
+    ],
+    [
+     "SKU-10096",
+     "Hand Sanitiser 150g",
+     2999
+    ],
+    [
+     "SKU-10097",
+     "Baby Powder 250ml",
+     337
+    ],
+    [
+     "SKU-10099",
+     "Body Wash 1L",
+     746
+    ]
+   ]
+  },
+  "mwh_14": {
+   "columns": [
+    "sku_code",
+    "units_on_hand",
+    "units_shipped",
+    "days_of_cover"
+   ],
+   "row_count": 6,
+   "rows": [
+    [
+     "SKU-10054",
+     360,
+     6,
+     5400.0
+    ],
+    [
+     "SKU-10035",
+     393,
+     50,
+     707.4
+    ],
+    [
+     "SKU-10094",
+     512,
+     96,
+     480.0
+    ],
+    [
+     "SKU-10119",
+     419,
+     108,
+     349.2
+    ],
+    [
+     "SKU-10059",
+     269,
+     96,
+     252.2
+    ],
+    [
+     "SKU-10083",
+     142,
+     60,
+     213.0
+    ]
+   ]
+  },
+  "mwh_16": {
+   "columns": [
+    "slow_stock_value_myr"
+   ],
+   "row_count": 1,
+   "rows": [
+    [
+     "61384.27"
+    ]
+   ]
+  },
+  "mwh_17": {
+   "columns": [
+    "warehouse_code",
+    "below_reorder_point",
+    "with_nothing_on_order"
+   ],
+   "row_count": 4,
+   "rows": [
+    [
+     "WH-KC",
+     17,
+     0
+    ],
+    [
+     "WH-PG",
+     31,
+     0
+    ],
+    [
+     "WH-PR",
+     32,
+     0
+    ],
+    [
+     "WH-SA",
+     43,
+     1
+    ]
+   ]
+  },
+  "mwh_18": {
+   "columns": [
+    "sku_code",
+    "sku_name",
+    "warehouse_code"
+   ],
+   "row_count": 6,
+   "rows": [
+    [
+     "SKU-10008",
+     "Chocolate Malt Drink 10s",
+     "WH-SA"
+    ],
+    [
+     "SKU-10020",
+     "Chrysanthemum Tea 20s",
+     "WH-PG"
+    ],
+    [
+     "SKU-10020",
+     "Chrysanthemum Tea 20s",
+     "WH-PR"
+    ],
+    [
+     "SKU-10042",
+     "Basmati Rice 10kg",
+     "WH-SA"
+    ],
+    [
+     "SKU-10054",
+     "Glutinous Rice 1kg",
+     "WH-SA"
+    ],
+    [
+     "SKU-10071",
+     "Cultured Milk 1L",
+     "WH-SA"
+    ]
+   ]
+  },
+  "mwh_19": {
+   "columns": [
+    "sku_code",
+    "warehouse_code",
+    "on_hand_qty",
+    "days_of_cover",
+    "lead_time_days"
+   ],
+   "row_count": 27,
+   "rows": [
+    [
+     "SKU-10008",
+     "WH-SA",
+     0,
+     0.0,
+     14
+    ],
+    [
+     "SKU-10020",
+     "WH-PG",
+     0,
+     0.0,
+     13
+    ],
+    [
+     "SKU-10020",
+     "WH-PR",
+     0,
+     0.0,
+     13
+    ],
+    [
+     "SKU-10042",
+     "WH-SA",
+     0,
+     0.0,
+     21
+    ],
+    [
+     "SKU-10071",
+     "WH-SA",
+     0,
+     0.0,
+     5
+    ],
+    [
+     "SKU-10103",
+     "WH-SA",
+     2,
+     0.4,
+     10
+    ],
+    [
+     "SKU-10053",
+     "WH-SA",
+     10,
+     1.0,
+     10
+    ],
+    [
+     "SKU-10057",
+     "WH-SA",
+     26,
+     2.4,
+     7
+    ],
+    [
+     "SKU-10003",
+     "WH-SA",
+     11,
+     3.2,
+     26
+    ],
+    [
+     "SKU-10118",
+     "WH-SA",
+     12,
+     3.3,
+     13
+    ],
+    [
+     "SKU-10029",
+     "WH-PG",
+     12,
+     3.5,
+     6
+    ],
+    [
+     "SKU-10007",
+     "WH-SA",
+     54,
+     4.4,
+     14
+    ],
+    [
+     "SKU-10101",
+     "WH-SA",
+     57,
+     4.6,
+     35
+    ],
+    [
+     "SKU-10107",
+     "WH-SA",
+     39,
+     4.8,
+     35
+    ],
+    [
+     "SKU-10064",
+     "WH-PR",
+     24,
+     5.0,
+     8
+    ],
+    [
+     "SKU-10005",
+     "WH-SA",
+     48,
+     7.1,
+     26
+    ],
+    [
+     "SKU-10016",
+     "WH-SA",
+     43,
+     7.5,
+     14
+    ],
+    [
+     "SKU-10020",
+     "WH-KC",
+     24,
+     7.8,
+     13
+    ],
+    [
+     "SKU-10048",
+     "WH-SA",
+     96,
+     8.0,
+     12
+    ],
+    [
+     "SKU-10011",
+     "WH-PG",
+     107,
+     10.6,
+     14
+    ],
+    [
+     "SKU-10007",
+     "WH-PR",
+     92,
+     11.2,
+     14
+    ],
+    [
+     "SKU-10010",
+     "WH-SA",
+     59,
+     11.8,
+     27
+    ],
+    [
+     "SKU-10009",
+     "WH-SA",
+     37,
+     17.1,
+     25
+    ],
+    [
+     "SKU-10119",
+     "WH-SA",
+     53,
+     19.2,
+     35
+    ],
+    [
+     "SKU-10105",
+     "WH-SA",
+     130,
+     20.3,
+     36
+    ],
+    [
+     "SKU-10110",
+     "WH-SA",
+     127,
+     21.0,
+     35
+    ],
+    [
+     "SKU-10120",
+     "WH-SA",
+     336,
+     22.7,
+     35
+    ]
+   ]
+  },
+  "mwh_21": {
+   "columns": [
+    "sku_code",
+    "sku_name",
+    "units_short"
+   ],
+   "row_count": 5,
+   "rows": [
+    [
+     "SKU-10016",
+     "White Coffee 3-in-1 20s",
+     1553
+    ],
+    [
+     "SKU-10020",
+     "Chrysanthemum Tea 20s",
+     840
+    ],
+    [
+     "SKU-10040",
+     "Seaweed Crisps 100g",
+     690
+    ],
+    [
+     "SKU-10017",
+     "Isotonic Drink 30s",
+     490
+    ],
+    [
+     "SKU-10007",
+     "Soya Bean Drink 20s",
+     474
+    ]
+   ]
+  },
+  "mwh_23": {
+   "columns": [
+    "supplier_name",
+    "receipts",
+    "avg_lead_time_days"
+   ],
+   "row_count": 14,
+   "rows": [
+    [
+     "Guangzhou Bright Household Co",
+     313,
+     39.2
+    ],
+    [
+     "Mekong Coffee Traders JSC",
+     224,
+     28.9
+    ],
+    [
+     "Siam Golden Grains Co Ltd",
+     162,
+     23.5
+    ],
+    [
+     "Pantai Timur Trading Sdn Bhd",
+     339,
+     23.0
+    ],
+    [
+     "Nusantara Snacks PT",
+     223,
+     19.6
+    ],
+    [
+     "Tasik Paper Products Sdn Bhd",
+     103,
+     13.6
+    ],
+    [
+     "Kedah Padi Mills Sdn Bhd",
+     163,
+     11.3
+    ],
+    [
+     "Harimau Home Care Sdn Bhd",
+     105,
+     10.1
+    ],
+    [
+     "Pelita Palm Oils Sdn Bhd",
+     308,
+     8.8
+    ],
+    [
+     "Seri Wangi Personal Care Sdn Bhd",
+     131,
+     8.7
+    ],
+    [
+     "Sungai Rasa Beverages Sdn Bhd",
+     42,
+     7.5
+    ],
+    [
+     "Maju Jaya Foods Sdn Bhd",
+     144,
+     7.3
+    ],
+    [
+     "Borneo Frozen Foods Sdn Bhd",
+     201,
+     6.5
+    ],
+    [
+     "Lembah Dairy Sdn Bhd",
+     183,
+     4.6
+    ]
+   ]
+  },
+  "mwh_25": {
+   "columns": [
+    "supplier_code",
+    "on_time_pct"
+   ],
+   "row_count": 14,
+   "rows": [
+    [
+     "SUP-14",
+     8.3
+    ],
+    [
+     "SUP-10",
+     25.0
+    ],
+    [
+     "SUP-05",
+     27.8
+    ],
+    [
+     "SUP-09",
+     28.1
+    ],
+    [
+     "SUP-01",
+     38.9
+    ],
+    [
+     "SUP-03",
+     40.5
+    ],
+    [
+     "SUP-06",
+     42.2
+    ],
+    [
+     "SUP-02",
+     42.9
+    ],
+    [
+     "SUP-13",
+     44.7
+    ],
+    [
+     "SUP-08",
+     46.7
+    ],
+    [
+     "SUP-04",
+     49.0
+    ],
+    [
+     "SUP-12",
+     53.7
+    ],
+    [
+     "SUP-11",
+     58.8
+    ],
+    [
+     "SUP-07",
+     67.2
+    ]
+   ]
+  },
+  "mwh_26": {
+   "columns": [
+    "supplier_code",
+    "qty_fill_pct"
+   ],
+   "row_count": 14,
+   "rows": [
+    [
+     "SUP-14",
+     98.32
+    ],
+    [
+     "SUP-08",
+     98.37
+    ],
+    [
+     "SUP-05",
+     98.5
+    ],
+    [
+     "SUP-06",
+     98.56
+    ],
+    [
+     "SUP-03",
+     98.7
+    ],
+    [
+     "SUP-09",
+     98.73
+    ],
+    [
+     "SUP-04",
+     99.01
+    ],
+    [
+     "SUP-13",
+     99.1
+    ],
+    [
+     "SUP-10",
+     99.11
+    ],
+    [
+     "SUP-12",
+     99.39
+    ],
+    [
+     "SUP-07",
+     99.6
+    ],
+    [
+     "SUP-02",
+     99.69
+    ],
+    [
+     "SUP-01",
+     99.89
+    ],
+    [
+     "SUP-11",
+     100.0
+    ]
+   ]
+  },
+  "mwh_28": {
+   "columns": [
+    "month",
+    "receipts",
+    "avg_lead_time_days"
+   ],
+   "row_count": 11,
+   "rows": [
+    [
+     "2026-01",
+     30,
+     20.4
+    ],
+    [
+     "2026-02",
+     29,
+     20.4
+    ],
+    [
+     "2026-03",
+     41,
+     19.7
+    ],
+    [
+     "2026-04",
+     33,
+     20.7
+    ],
+    [
+     "2026-05",
+     23,
+     19.3
+    ],
+    [
+     "2026-06",
+     31,
+     21.5
+    ],
+    [
+     "2026-07",
+     32,
+     19.7
+    ],
+    [
+     "2026-08",
+     27,
+     23.7
+    ],
+    [
+     "2026-09",
+     25,
+     28.4
+    ],
+    [
+     "2026-10",
+     32,
+     29.3
+    ],
+    [
+     "2026-11",
+     36,
+     29.5
+    ]
+   ]
+  },
+  "mwh_30": {
+   "columns": [
+    "warehouse_code",
+    "orders_complete_pct"
+   ],
+   "row_count": 4,
+   "rows": [
+    [
+     "WH-KC",
+     98.82
+    ],
+    [
+     "WH-PG",
+     95.31
+    ],
+    [
+     "WH-PR",
+     96.01
+    ],
+    [
+     "WH-SA",
+     90.74
+    ]
+   ]
+  },
+  "mwh_31": {
+   "columns": [
+    "month",
+    "unit_fill_pct"
+   ],
+   "row_count": 11,
+   "rows": [
+    [
+     "2026-01",
+     97.03
+    ],
+    [
+     "2026-02",
+     96.23
+    ],
+    [
+     "2026-03",
+     94.44
+    ],
+    [
+     "2026-04",
+     96.73
+    ],
+    [
+     "2026-05",
+     97.52
+    ],
+    [
+     "2026-06",
+     98.26
+    ],
+    [
+     "2026-07",
+     97.24
+    ],
+    [
+     "2026-08",
+     97.71
+    ],
+    [
+     "2026-09",
+     94.0
+    ],
+    [
+     "2026-10",
+     94.74
+    ],
+    [
+     "2026-11",
+     90.8
+    ]
+   ]
+  },
+  "mwh_33": {
+   "columns": [
+    "warehouse_code",
+    "counts",
+    "accuracy_pct"
+   ],
+   "row_count": 4,
+   "rows": [
+    [
+     "WH-KC",
+     705,
+     80.43
+    ],
+    [
+     "WH-PG",
+     705,
+     80.57
+    ],
+    [
+     "WH-PR",
+     705,
+     78.16
+    ],
+    [
+     "WH-SA",
+     705,
+     80.85
+    ]
+   ]
+  },
+  "mwh_34": {
+   "columns": [
+    "customer_name",
+    "units_short"
+   ],
+   "row_count": 5,
+   "rows": [
+    [
+     "Cahaya Pasar Mini 032",
+     1054
+    ],
+    [
+     "Harmoni Cafe 009",
+     842
+    ],
+    [
+     "Seri Mart 025 Sdn Bhd",
+     739
+    ],
+    [
+     "Mutiara Mart 014",
+     603
+    ],
+    [
+     "Sentosa Trading 020 Sdn Bhd",
+     565
+    ]
+   ]
+  },
+  "mwh_35": {
+   "columns": [
+    "month_no",
+    "units_2025",
+    "units_2026"
+   ],
+   "row_count": 11,
+   "rows": [
+    [
+     1,
+     37966,
+     41855
+    ],
+    [
+     2,
+     31443,
+     41464
+    ],
+    [
+     3,
+     45389,
+     49057
+    ],
+    [
+     4,
+     33514,
+     39747
+    ],
+    [
+     5,
+     35086,
+     39183
+    ],
+    [
+     6,
+     34174,
+     41126
+    ],
+    [
+     7,
+     40743,
+     42309
+    ],
+    [
+     8,
+     39732,
+     42342
+    ],
+    [
+     9,
+     40367,
+     41613
+    ],
+    [
+     10,
+     45034,
+     45895
+    ],
+    [
+     11,
+     40517,
+     41633
+    ]
+   ]
+  },
+  "mwh_36": {
+   "columns": [
+    "warehouse_code",
+    "units_received",
+    "units_shipped"
+   ],
+   "row_count": 4,
+   "rows": [
+    [
+     "WH-KC",
+     12102,
+     9389
+    ],
+    [
+     "WH-PG",
+     32188,
+     32447
+    ],
+    [
+     "WH-PR",
+     31658,
+     32411
+    ],
+    [
+     "WH-SA",
+     50867,
+     52017
+    ]
+   ]
+  },
+  "mwh_39": {
+   "columns": [
+    "day_name",
+    "units_shipped"
+   ],
+   "row_count": 7,
+   "rows": [
+    [
+     "Friday",
+     84751
+    ],
+    [
+     "Monday",
+     83372
+    ],
+    [
+     "Wednesday",
+     82654
+    ],
+    [
+     "Thursday",
+     82289
+    ],
+    [
+     "Tuesday",
+     81429
+    ],
+    [
+     "Saturday",
+     42637
+    ],
+    [
+     "Sunday",
+     9092
+    ]
+   ]
+  }
+ }
+}

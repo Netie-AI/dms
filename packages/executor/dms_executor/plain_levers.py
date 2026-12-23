@@ -267,7 +267,7 @@ def value_hints(
         table, dot, column = key.rpartition(".")
         if not sep or not dot or not table or not column:
             continue
-        if not _is_granted(table, set(grants)):
+        if not _is_granted(table, set(grants), dialect):
             continue
         parts = value.split("..", 1) if ".." in value else [value]
         if column_is_pii(column, parts, table=table):

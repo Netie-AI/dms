@@ -1,7 +1,7 @@
-"""HARNESS-SHAPE-01: a shape mismatch goes back to the model before it is refused.
+"""HARNESS-SHAPE-01: model replies that are empty or late are tried again.
 
-E10 and E12 still judge the served rows, unchanged. The model is told once when
-its result would be refused, so it can write the rows the question asks for.
+The shape nudge that read the question's words was removed (DR-0012). E10 and
+E12 still judge the served rows.
 """
 
 from __future__ import annotations
@@ -47,52 +47,15 @@ def _run(tmp_path: Path, question: str, sqls: list[str], final: str, figures: tu
     return result, told
 
 
-def test_a_collapsed_breakdown_is_sent_back_once(tmp_path: Path) -> None:
+def test_a_collapsed_breakdown_is_still_refused_by_the_envelope(tmp_path: Path) -> None:
     result, told = _run(
         tmp_path,
         "Show the units for each sku",
-        [
-            "select sum(qty) as qty from stock",
-            "select sku, sum(qty) as qty from stock group by sku order by sku",
-        ],
-        "A has 10 and B has 4",
-        (10, 4),
-    )
-    assert any("result_shape:" in item for item in told)
-    assert result["abstained"] is False, result.get("text")
-    assert result["rows"] == [{"sku": "A", "qty": 10}, {"sku": "B", "qty": 4}]
-    assert "A has 10 and B has 4" in result["text"]
-
-
-def test_a_ranking_for_one_total_is_sent_back_once(tmp_path: Path) -> None:
-    result, told = _run(
-        tmp_path,
-        "How many units in total?",
-        [
-            "select sku, sum(qty) as qty from stock group by sku",
-            "select sum(qty) as qty from stock",
-        ],
+        ["select sum(qty) as qty from stock"],
         "14 units",
         (14,),
     )
-    assert any("result_shape:" in item or "projection:" in item for item in told)
-    assert result["abstained"] is False, result.get("text")
-    assert result["rows"] == [{"qty": 14}]
-    assert "14 units" in result["text"]
-
-
-def test_the_same_shape_again_is_still_refused(tmp_path: Path) -> None:
-    result, told = _run(
-        tmp_path,
-        "Show the units for each sku",
-        [
-            "select sum(qty) as qty from stock",
-            "select sum(qty) as total from stock",
-        ],
-        "14 units",
-        (14,),
-    )
-    assert sum("result_shape:" in item for item in told) == 1
+    assert not any("result_shape:" in item for item in told)
     assert result["abstained"] is True
     assert result["rows"] == []
     assert "single total" in result["text"]
