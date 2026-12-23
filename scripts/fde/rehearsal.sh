@@ -76,7 +76,7 @@ DOCKER
 
 start_erp() {
   mkdir -p "$DATA/erp"
-  docker run -d --name client-sim-erp --network "$NET" --env-file "$DATA/secrets.env" \
+  docker run -d --name client-sim-erp --cpus 1 --network "$NET" --env-file "$DATA/secrets.env" \
     -v "$DATA/erp:/var/lib/mysql" mariadb:11 --port=5544 --bind-address=127.0.0.1 >/dev/null
 }
 
@@ -86,7 +86,7 @@ up() {
   build
   t=$(now)
   mkdir -p "$DATA/pg" "$DATA/erp" "$DATA/work" "$DATA/lake"
-  docker run -d --name client-sim-pg --network "$NET" --env-file "$DATA/secrets.env" \
+  docker run -d --name client-sim-pg --cpus 1 --network "$NET" --env-file "$DATA/secrets.env" \
     -v "$DATA/pg:/var/lib/postgresql/data" postgres:16 \
     -c port=5543 -c listen_addresses=127.0.0.1 >/dev/null
   start_erp
@@ -110,7 +110,7 @@ up() {
   done
   log_time databases_up "$t"
   t=$(now)
-  docker run -d --name client-sim-api --network "$NET" --env-file "$DATA/secrets.env" \
+  docker run -d --name client-sim-api --cpus 3 --network "$NET" --env-file "$DATA/secrets.env" \
     -e REHEARSAL_SHIM="$SHIM" -v "$SRC:/src:ro" --user 0:0 -v "$DATA/work:/work" -v "$DATA/lake:/lake" \
     -v "$(dirname "$GUARD"):/guard:ro" --entrypoint sh "$IMAGE" /src/scripts/fde/rehearsal_boot.sh >/dev/null
   i=0

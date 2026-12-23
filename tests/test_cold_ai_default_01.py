@@ -410,7 +410,8 @@ def test_ungranted_write_join_and_pii_still_gated(
         dialect="sqlite",
         chat=Script([_use("run_sql", {"sql": "select secret from secrets"}, "1")]),
     )
-    assert denied["ask_back"] is True
+    # An ungranted table is a direct abstain (CLAUDE.md section 9): no card to pick.
+    assert denied["ask_back"] is False
     assert denied["abstained"] is True
     assert "secrets" in str(denied["text"])
     assert denied["envelope"]["plain_executes"] == 0

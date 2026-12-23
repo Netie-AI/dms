@@ -123,7 +123,7 @@ def test_no_says_not_found(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     monkeypatch.setenv("DMS_RECONFIRM_RUN_HELD", "1")
     offered, path = _offered(monkeypatch, tmp_path)
     env = _executor(path).confirm_reconfirm(offered["reconfirm"]["token"], False)
-    assert env["text"] == "not found in the database"
+    assert env["text"].startswith("Nothing was looked up")
     assert env["abstained"] is True
     assert "reconfirm" not in env
 

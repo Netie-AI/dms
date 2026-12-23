@@ -1667,6 +1667,7 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
         raise InplaceQueryError("empty_sql", "SQL statement is empty")
     read = _read_dialect(catalog)
     seen: mysql_dialect.Scan | None = None
+    trees: list[exp.Expression] = []
     if read == mysql_dialect.MYSQL:
         try:
             seen = mysql_dialect.precheck(text)
