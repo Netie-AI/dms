@@ -49,6 +49,17 @@ class Handler(BaseHTTPRequestHandler):
             status, out = 503, b'{"error":{"type":"upstream_unavailable"}}'
         else:
             body["model"] = "haiku" if role == "haiku" else "claude"
+            fmt = body.pop("response_format", None)
+            if isinstance(fmt, dict) and "json_schema" in fmt:
+                # A provider enforces the schema; the CLI shim can only be told it.
+                body["messages"] = [
+                    *body.get("messages", []),
+                    {
+                        "role": "user",
+                        "content": "Reply with one JSON object and nothing else. It must "
+                        "match this JSON Schema:\n" + json.dumps(fmt["json_schema"]["schema"]),
+                    },
+                ]
             req = urllib.request.Request(
                 self.upstream + "/v1/chat/completions",
                 data=json.dumps(body).encode(),

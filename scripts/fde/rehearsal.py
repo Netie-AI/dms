@@ -185,9 +185,11 @@ def step_ontology() -> None:
     code, out = call("POST", "/v1/ontology/data/compile", params={"space_id": sid}, timeout=900)
     print("compile", code, json.dumps(out)[:900])
     save(compile=out)
-    code, out = call("GET", "/v1/ontology/data/diff", params={"space_id": sid})
-    print("diff", code, json.dumps(out)[:900])
-    save(diff=out)
+    code, out = call(
+        "POST", "/v1/ontology/data/propose", params={"space_id": sid}, timeout=900
+    )
+    print("propose", code, json.dumps(out)[:900])
+    save(propose=out)
 
 
 def _numbers(env: dict[str, Any]) -> list[float]:
