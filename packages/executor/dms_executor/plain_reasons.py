@@ -255,6 +255,9 @@ _group(
         "value_lookalike": (
             f"A filter in your question leaves out similar stored values, {_NO_FIGURE}"
         ),
+        "shared_name": (
+            f"One name is held by more than one record, and they were counted apart, {_NO_FIGURE}"
+        ),
         "value_not_found": (
             f"A filter in your question does not match any value stored in the data, {_NO_FIGURE}"
         ),
