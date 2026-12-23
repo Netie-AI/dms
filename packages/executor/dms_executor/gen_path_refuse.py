@@ -186,6 +186,11 @@ def customer_abstain_text(reason: str) -> str:
     gap = str(reason or "").strip()
     if gap == GRANT_UNREADABLE:
         return _GRANT_UNREADABLE_TEXT
+    from dms_core.ov_chat import busy_text, is_busy_reason, retry_from_reason
+
+    if is_busy_reason(gap):
+        # DMS-OV-WAIT-01: the model was busy. Say so and when to retry, no code.
+        return busy_text(retry_from_reason(gap))
     if gap.startswith("currency_mismatch:"):
         body = gap.split(":", 1)[1].strip()
         return body if body else _GENERIC_ABSTAIN

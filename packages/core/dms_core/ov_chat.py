@@ -990,6 +990,11 @@ def _retry_pause(retry_after_s: float | None, end: float, attempt: int) -> float
     return pause
 
 
+#: Public name for callers that read a busy answer on another leg (the
+#: Cortex ``/v1/insights`` generate post): one retry rule for every leg.
+retry_pause = _retry_pause
+
+
 def _send(
     url: str,
     headers: dict[str, str],
@@ -1121,6 +1126,7 @@ __all__ = [
     "leave_check_enabled",
     "is_egress_denied",
     "require_leave",
+    "retry_pause",
     "OvBusy",
     "OvCallError",
     "ask_headers",
