@@ -61,6 +61,7 @@ from typing import Any
 
 from dms_executor import onto_struct
 from dms_executor.onto_struct import STRUCT_KINDS
+from dms_executor.plain_askback import join_help, suggest_question
 
 logger = logging.getLogger(__name__)
 
@@ -358,6 +359,9 @@ def run_plain(
     else:
         _note_plain_stage("find", "done")
     env = _envelope(state, space_id=space_id, session_id=session_id)
+    suggest_question(
+        env, question=question, system=messages[0], chat=caller, text_of=_text_of
+    )
     if ledger_append is not None and state.sql and state.rows:
         try:
             ledger_append({"sql": state.sql, "run_id": str(env.get("answer_id") or "")})
@@ -1495,9 +1499,12 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         if state._pending_choices:
             state.join_choices = list(state._pending_choices)
         state.sql_failures += 1
-        stop = state.sql_failures > 1
         state.failed = why
-        return json.dumps({"error": why}), True, stop
+        fix = join_help(why)
+        if fix:
+            # One more turn: the refusal is about the statement's shape.
+            return json.dumps({"error": why, "how_to_fix": fix}), True, state.sql_failures > 2
+        return json.dumps({"error": why}), True, state.sql_failures > 1
     if not peek:
         from dms_executor.value_lookalikes import left_out
 
