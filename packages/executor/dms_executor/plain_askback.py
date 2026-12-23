@@ -73,6 +73,8 @@ def suggest_question(
 
     if direct_abstain_reason(env, question) is not None:
         return
+    if "about_service" in (env.get("assumptions") or ()):
+        return  # it was answered; there is no closer question to offer
     ask = (
         "You could not give a checked answer to this question.\n"
         f"<question>\n{question}\n</question>\n"

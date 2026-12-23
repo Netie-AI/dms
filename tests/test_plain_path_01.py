@@ -284,7 +284,14 @@ def test_tools_schema_cache_ontology_and_composition(
     user = script.calls[0]["messages"][1]["content"]
     assert "SELECT qty FROM people" in user
     assert "<question>" in user
-    assert script.calls[0]["tools"] == ["list_tables", "describe_table", "run_sql", "peek_sql", "ask_person"]  # noqa: E501
+    assert script.calls[0]["tools"] == [
+        "list_tables",
+        "describe_table",
+        "run_sql",
+        "peek_sql",
+        "ask_person",
+        "about_this_service",
+    ]
     text = str(first["text"])
     assert "ada@example.com" in text
     assert "bea@example.com" in text
@@ -476,7 +483,7 @@ def test_ungranted_asks_back_and_a_write_does_not(tmp_path: Path) -> None:
         dialect="sqlite",
         chat=Script([_use("run_sql", {"sql": "select secret from secrets"}, "1")]),
     )
-    assert denied["ask_back"] is True
+    assert denied["ask_back"] is False  # a direct abstain: no button could answer it
     assert denied["abstained"] is True
     assert "secrets" in str(denied["text"])
     assert denied["envelope"]["plain_executes"] == 0
@@ -1214,7 +1221,7 @@ def test_scalar_deterministic_summary_skips_compose_on_llm_direct(
 
     def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
         tools = script.calls[-1]["tools"]
-        if tools != ["list_tables", "describe_table", "run_sql", "peek_sql", "ask_person"]:
+        if tools != ["list_tables", "describe_table", "run_sql", "peek_sql", "ask_person", "about_this_service"]:  # noqa: E501
             raise AssertionError(f"unexpected extra model call with tools={tools}")
         reply = _use("run_sql", {"sql": sql}, "1")
         reply["served_provider"] = "claude-code"

@@ -144,3 +144,14 @@ def test_the_form_the_hint_names_does_pass() -> None:
         "SELECT COUNT(*) FROM m WHERE x IN (SELECT id FROM b) AND y IN (SELECT id FROM b)",
     ):
         assert repeated_input_reason(sql, "duckdb") is None
+
+
+def test_a_reading_card_is_stored_so_a_pick_finds_it(tmp_path: Path) -> None:
+    from dms_executor.clarify import peek_clarify
+
+    env = _ask(
+        tmp_path,
+        "Which airport is doing best?",
+        {"why": "several_readings", "message": "Best by what?", "readings": ["Delay", "Flights"]},
+    )
+    assert peek_clarify(env["clarify"]["clarify_id"]) is not None

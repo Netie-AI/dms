@@ -1181,6 +1181,9 @@ class Executor:
         generate seam ran, its setup fields reach the envelope on every path,
         including the contract-ask fallback after a generative miss.
         """
+        from dms_executor.confidence import note_question
+
+        note_question(question)
         import httpx
         from cortex_client.compute import (
             begin_answer_model_calls,
@@ -1188,6 +1191,9 @@ class Executor:
         )
 
         begin_answer_model_calls()
+        from dms_executor.plain_path import begin_model_miss
+
+        begin_model_miss()
         from cortex_client.ask_clock import (
             attach_timings,
             ensure_clock,
@@ -1439,6 +1445,14 @@ class Executor:
                 from dms_core.ask import lane_for_route
                 from dms_core.pii import mask_unknown_keys
 
+                from dms_executor.plain_path import model_silent_answer
+
+                silent = model_silent_answer(
+                    out, question=question, space_id=space_id, session_id=session_id
+                )
+                if silent is not out:
+                    out = silent
+                    self._store_turn(session_id, space_id, out)
                 out["model_calls"] = recorded_model_calls()
                 if judge_token is not None:
                     from dms_executor.qualifier_ai import stamp_judge_served

@@ -796,12 +796,9 @@ def test_connected_database_join_and_no_plausible_key_askback_choices(tmp_path: 
     )
     assert bad["abstained"] is True
     assert bad["rows"] == []
-    assert bad["ask_back"] is True
-    clarify = bad["envelope"].get("clarify")
-    assert isinstance(clarify, dict)
-    readings = clarify.get("readings") or []
-    assert len(readings) >= 1
-    assert any("Join on " in str(r.get("text") or "") for r in readings)
+    assert bad["ask_back"] is False
+    assert "no confirmed link" in bad["envelope"]["text"]
+    assert not bad["envelope"].get("clarify")
     assert_envelope_valid(bad["envelope"])
 
 
@@ -1279,6 +1276,6 @@ def test_cross_source_reconcile_left_join_with_where_and_on_filters(
         chat=Script([_use("run_sql", {"sql": no_key_left_sql}, "1")]),
     )
     assert no_key_res["abstained"] is True
-    assert no_key_res["ask_back"] is True
-    assert no_key_res["envelope"]["clarify"]["readings"]
+    assert "no confirmed link" in no_key_res["envelope"]["text"]
+    assert not no_key_res["envelope"].get("clarify")
     assert_envelope_valid(no_key_res["envelope"])

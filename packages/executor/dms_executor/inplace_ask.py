@@ -20,7 +20,7 @@ from dms_core.people_map import space_map_store
 from dms_executor.abstain import build_abstain
 from dms_executor.chart_spec import grouped_chart
 from dms_executor.demo_warehouse import SERVING_DIALECT
-from dms_executor.envelope import attach_clarify_block, build_answer_envelope
+from dms_executor.envelope import build_answer_envelope
 from dms_executor.inplace_query import (
     InplaceExecutionResult,
     InplaceQueryError,
@@ -69,6 +69,7 @@ from dms_executor.plain_path import (
     join_fanout_reason,
     model_call_s,
     skip_compose_enabled,
+    ungranted_text,
 )
 from dms_executor.plain_path import enabled as plain_enabled
 
@@ -907,7 +908,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
 
     if state.ask_back or (state.ungranted and not state.rows):
         tbl = state.ungranted[0] if state.ungranted else "that table"
-        text = f"This question needs the table {tbl}, which this Space has not granted."
+        text = ungranted_text(tbl)
         env = build_abstain(
             reason="plain_ask_back",
             question=state.question,
@@ -920,13 +921,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             space_id=state.space_id,
             session_id=session_id,
             ask_mode="live",
-            route="needs_clarification",
-        )
-        attach_clarify_block(
-            env,
-            question=state.question,
-            readings=[{"id": "r1", "text": text, "sql_preview": ""}],
-            clarify_id=mint_id("clr"),
+            route="abstain",
         )
         return _stamp_meta(env, state)
 

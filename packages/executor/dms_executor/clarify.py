@@ -307,6 +307,14 @@ def resolve_pick(
             },
         )
     if snapshot.get("question_readings") is True:
+        if chosen.get("kind") == "neither":
+            return Pick(
+                envelope=_neither(
+                    str(snapshot.get("question") or ""),
+                    space_id=_str_or_none(snapshot.get("space_id")),
+                    session_id=_str_or_none(snapshot.get("session_id")),
+                )
+            )
         _drop(clarify_id)
         # ASKBACK-CARDS-01: an action card names its own question and tables.
         return Pick(
