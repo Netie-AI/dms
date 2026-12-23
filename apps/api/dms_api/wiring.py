@@ -339,7 +339,10 @@ def run_gated_sql(*, space_id: str, sql: str) -> dict[str, Any]:
     ``run_readonly``). Does not require ``DMS_STUDIO_ADJUST``.
     """
     return dms_executor.run_gated_sql(
-        sql=sql, space_id=space_id, dialect=dms_executor.SERVING_DIALECT
+        sql=sql,
+        space_id=space_id,
+        dialect=dms_executor.SERVING_DIALECT,
+        model_checks=True,
     )
 
 

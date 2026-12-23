@@ -1332,12 +1332,16 @@ def run_gated_sql(
     space_id: str | None,
     path: Path | None = None,
     dialect: str | None = None,
+    model_checks: bool = False,
 ) -> dict[str, Any]:
     """Model SQL gates, then one read-only run. No feature flag of its own.
 
     ``validate_compiled_sql`` is the grant, hostile, statement-count, and
     EXPLAIN check. ``run_readonly`` is the read-only execute. A refusal is
     ``ValueError`` whose text is that checker code. Rows are masked.
+
+    ``model_checks`` is for SQL a caller or a model wrote (RULE-16-CALLER-SQL-01):
+    the statement also passes rule 16 and the other plain-door checks.
     """
     sql_text = (sql or "").strip()
     if not sql_text:
@@ -1352,6 +1356,14 @@ def run_gated_sql(
     why = validate_compiled_sql(sql_text, grantable=allowed, warehouse=db, dialect=read)
     if why:
         raise ValueError(why)
+    if model_checks:
+        from dms_executor.plain_path import clear_kept_sql
+
+        sql_text, why = clear_kept_sql(
+            sql_text, warehouse=Path(db), grantable=allowed, dialect=read, space_id=space_id
+        )
+        if why:
+            raise ValueError(why)
     try:
         rows, err = run_readonly(sql_text, Path(db))
     except SERVING_ERRORS:
