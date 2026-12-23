@@ -1349,22 +1349,36 @@ def _probe_key_duplicates(
     return bool(result.get("rows"))
 
 
+def _unique_among_keys(warehouse: Path, dialect: str, table: str, keys: Sequence[str]) -> bool:
+    """True when no two rows of ``table`` share a non-NULL key: a NULL key joins nothing."""
+    cols = ", ".join(_quote_ident(k) for k in keys)
+    held = " AND ".join(f"{_quote_ident(k)} IS NOT NULL" for k in keys)
+    probe = (
+        f"SELECT 1 AS n FROM {_quote_table(table)} WHERE {held} "
+        f"GROUP BY {cols} HAVING COUNT(*) > 1 LIMIT 1"
+    )
+    try:
+        result, err = _execute(warehouse, dialect, probe)
+    except Exception:  # noqa: BLE001
+        return False
+    return not err and result is not None and not result.get("rows")
+
+
 def join_fanout_reason(
     sql: str,
     warehouse: Path | None,
     dialect: str,
     tables: Mapping[str, Any] | None = None,
 ) -> str | None:
-    """Why an aggregate over a join can count the same fact row twice, or None.
+    """Why a total over a join can count one row twice, or None (``join_grain``).
 
-    The measure table may have many rows per key. Every other joined source
-    must be unique on the join keys (PK, DISTINCT/GROUP BY those keys, or a
-    lake probe). One non-unique dimension is the 2x class: live 2026-12-17
-    pharmacy q03 summed stock after joining a two-row-per-branch map.
+    Live 2026-12-17 pharmacy q03 summed stock after joining a two-row-per-branch
+    map: the 2x class.
     """
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.join_grain import Fanout, Grain
     from dms_executor.total_guard import one_row_select
 
     if warehouse is None or not Path(warehouse).is_file():
@@ -1374,147 +1388,43 @@ def join_fanout_reason(
         tree = parse_one(sql, read=read_dialect)
     except Exception:  # noqa: BLE001
         return None
+    totals = any(not isinstance(a, (exp.Min, exp.Max)) for a in tree.find_all(exp.AggFunc))
+    if not totals or (len(list(tree.find_all(exp.Table))) < 2 and not tree.find(exp.Join)):
+        return None
     catalog = tables if isinstance(tables, Mapping) else {}
 
-    def _canon(tbl: exp.Table) -> str:
-        parts = [p for p in (tbl.db, tbl.name) if p]
-        joined = ".".join(parts).lower() if parts else str(tbl.name or "").lower()
-        if joined in catalog:
-            return joined
+    def _table(tbl: exp.Table) -> tuple[str, list[str], Callable[[frozenset[str]], bool]]:
+        joined = ".".join(p for p in (tbl.db, tbl.name) if p).lower()
         bare = str(tbl.name or "").lower()
-        for key in catalog:
-            if key == bare or _bare(key) == bare:
-                return str(key)
-        return joined or bare
+        base = joined if joined in catalog else next(
+            (str(k) for k in catalog if k == bare or _bare(k) == bare), joined or bare
+        )
+        info = catalog.get(base)
+        columns = [
+            str(c.get("name") or "").lower()
+            for c in (info.get("columns") or [] if isinstance(info, Mapping) else [])
+            if isinstance(c, Mapping)
+        ]
 
-    cte_names = {str(c.alias_or_name or "").lower() for c in tree.find_all(exp.CTE)}
-    # A repeated row changes these; MIN, MAX and a DISTINCT total do not move.
-    aggregated = any(True for _ in tree.find_all(exp.AggFunc))
-    for sel in tree.find_all(exp.Select):
-        joins = [j for j in sel.args.get("joins") or [] if j.this is not None]
-        frm = sel.args.get("from") or sel.args.get("from_")
-        if not aggregated or not isinstance(frm, exp.From) or frm.this is None:
-            continue
-        items = [frm.this, *frm.expressions, *[j.this for j in joins]]
-        if len(items) < 2:
-            continue
-        names: list[str] = []
-        bases: list[str | None] = []
-        columns: list[set[str]] = []
-        for item in items:
-            base = None
-            if isinstance(item, exp.Table) and str(item.name).lower() not in cte_names:
-                base = _canon(item)
-            info = catalog.get(base or "")
-            names.append(str(item.alias_or_name or "").lower())
-            bases.append(base)
-            columns.append(
-                {
-                    str(c.get("name") or "").lower()
-                    for c in (info.get("columns") or [] if isinstance(info, Mapping) else [])
-                    if isinstance(c, Mapping)
-                }
-            )
-
-        def _owners(col: exp.Column, names: list[str] = names,
-                    columns: list[set[str]] = columns) -> list[int]:
-            qual, name = str(col.table or "").lower(), col.name.lower()
-            if qual:
-                return [i for i, alias in enumerate(names) if alias == qual]
-            return [i for i, have in enumerate(columns) if name in have]
-
-        # edges[(i, j)] = the columns of j that are equated with a column of i
-        edges: dict[tuple[int, int], set[str]] = {}
-        conds = [j.args["on"] for j in joins if isinstance(j.args.get("on"), exp.Expression)]
-        where = sel.args.get("where")
-        if isinstance(where, exp.Where):
-            conds.append(where.this)
-        for cond in conds:
-            for eq in _required_equalities(cond):
-                sides = []
-                for side in (eq.this, eq.expression):
-                    while isinstance(side, (exp.Paren, exp.Cast, exp.TryCast)):
-                        side = side.this
-                    sides.append(side)
-                lhs, rhs = sides
-                for one, other in ((lhs, rhs), (rhs, lhs)):
-                    month = _month_of(one)
-                    source = month[0] if month else one
-                    if not isinstance(source, exp.Column) or not isinstance(other, exp.Column):
-                        continue
-                    for i in _owners(source):
-                        for k in _owners(other):
-                            if i != k:
-                                edges.setdefault((i, k), set()).add(other.name.lower())
-        for offset, join in enumerate(joins):
-            k = len(items) - len(joins) + offset
-            for uexpr in join.args.get("using") or []:
-                uname = str(getattr(uexpr, "name", uexpr) or "").strip('"').lower()
-                for i in range(k):
-                    # An earlier table without the column is not joined by it.
-                    if columns[i] and uname not in columns[i]:
-                        continue
-                    edges.setdefault((i, k), set()).add(uname)
-                    edges.setdefault((k, i), set()).add(uname)
-
-        totals: list[set[int]] = []
-        for agg in sel.find_all(exp.AggFunc):
-            if agg.find_ancestor(exp.Select) is not sel:
-                continue
-            if isinstance(agg, (exp.Min, exp.Max)) or isinstance(agg.this, exp.Distinct):
-                continue
-            used = {i for col in agg.find_all(exp.Column) for i in _owners(col)}
-            totals.append(used or {0})
-        if not totals and not any(sel.find_all(exp.AggFunc)):
-            # Rows that a later total reads: what this select shows must not repeat.
-            used = {
-                i
-                for proj in sel.expressions
-                for col in proj.find_all(exp.Column)
-                for i in _owners(col)
-            }
-            totals.append(used or {0})
-
-        def _unique(k: int, keys: set[str], items: list[Any] = items,
-                    bases: list[str | None] = bases) -> bool:
-            item = items[k]
-            body = item
-            while isinstance(body, (exp.Alias, exp.Subquery, exp.Paren)):
-                body = body.this
-            if isinstance(body, exp.Table) and str(body.name).lower() in cte_names:
-                body = next(
-                    c.this
-                    for c in tree.find_all(exp.CTE)
-                    if str(c.alias_or_name or "").lower() == str(body.name).lower()
-                )
-            if isinstance(body, exp.Select):
-                if one_row_select(body) is True or _join_keys_unique_in_subquery(body, keys):
-                    return True
-            base = bases[k]
-            if not base or not keys:
+        def unique(keys: frozenset[str]) -> bool:
+            if not keys:
                 return False
-            if _dim_keys_unique_in_catalog(catalog.get(base), keys):
+            if _dim_keys_unique_in_catalog(info, set(keys)):
                 return True
-            return _probe_key_duplicates(Path(warehouse), dialect, base, sorted(keys)) is False
+            return _unique_among_keys(Path(warehouse), dialect, base, sorted(keys))
 
-        for start in totals:
-            seen = set(start)
-            while len(seen) < len(items):
-                reach: dict[int, set[str]] = {}
-                for (i, k), keys in edges.items():
-                    if i in seen and k not in seen:
-                        reach.setdefault(k, set()).update(keys)
-                k = min(reach) if reach else min(set(range(len(items))) - seen)
-                keys = reach.get(k, set())
-                if not _unique(k, keys):
-                    label = bases[k] or names[k]
-                    return (
-                        f"fanout_refused: {label}.{', '.join(sorted(keys)) or '(no key)'} is "
-                        "not unique, so an aggregate after this join counts fact rows more "
-                        "than once. Pre-aggregate the measure by the join key, or DISTINCT/"
-                        "GROUP the dimension to one row per key, then join."
-                    )
-                seen.add(k)
+        return base, columns, unique
+
+    try:
+        Grain(tree, _table, lambda sel: one_row_select(sel) is True).query(tree)
+    except Fanout as fan:
+        return (
+            f"fanout_refused: {fan.table}.{fan.keys or '(no key)'} is not unique, so a total "
+            "after this join counts rows more than once. Total first, then join: add up in a "
+            "subquery grouped by the join key, then join that one-row-per-key result."
+        )
+    except Exception:  # noqa: BLE001 - a grain that cannot be worked out proves nothing
+        return "fanout_refused: this join could not be checked for repeated rows. Total first."
     return None
 
 
@@ -2984,13 +2894,17 @@ def _evaluate_join_and_union(
                 star, qual = proj.this, str(proj.table or "").lower()
             if star is not None:
                 picked = [src for src in sources if not qual or src.alias == qual]
-                # EXCLUDE, REPLACE or RENAME: what each name now holds is not tracked.
-                if any(star.args.values()) or not picked or any(src.open for src in picked):
+                # EXCLUDE only removes names. REPLACE and RENAME change what a name
+                # holds, which is not tracked.
+                changed = any(v for k, v in star.args.items() if k != "except")
+                if changed or not picked or any(src.open for src in picked):
                     opened = True
                     continue
+                dropped = {c.name.lower() for c in star.args.get("except") or []}
                 for src in picked:
                     for name, origin in src.cols.items():
-                        _add(name, origin)
+                        if name not in dropped:
+                            _add(name, origin)
                 continue
             _i, origin, target = _side_of(
                 proj.this if isinstance(proj, exp.Alias) else proj, sources
@@ -3359,7 +3273,9 @@ def _normalize_left_join_sql(
         if b and b not in filter_bases:
             filter_bases.append(b)
 
-    for sel in tree.find_all(exp.Select):
+    # Only the answer's own SELECT. Inside a CTE or subquery the rows are read by
+    # something this cannot see, so adding or keeping rows there can change a total.
+    for sel in [tree] if isinstance(tree, exp.Select) else []:
         joins = list(sel.args.get("joins") or [])
         if not any(
             isinstance(j, exp.Join) and str(j.args.get("side") or "").upper() == "LEFT"
@@ -3380,6 +3296,22 @@ def _normalize_left_join_sql(
         preserved: set[str] = {f_al}
         left_joins: dict[str, exp.Join] = {}
         chained_parent: dict[str, tuple[str, str, str, exp.Table]] = {}
+
+        def _adds_nothing(optional: set[str], picked: Any = sel) -> bool:
+            """A listing whose every total reads only ``optional`` sources."""
+            listed = any(
+                col.find_ancestor(exp.AggFunc) is None
+                for expr in picked.expressions
+                for col in expr.find_all(exp.Column)
+            )
+            totals = [a for a in picked.find_all(exp.AggFunc) if a.find_ancestor(exp.Select) is sel]
+            return listed and all(
+                not isinstance(agg.this, exp.Star)
+                and all(
+                    str(col.table or "").lower() in optional for col in agg.find_all(exp.Column)
+                )
+                for agg in totals
+            )
 
         def _col_owner(col: exp.Column) -> str | None:
             qual = str(col.table or "").lower()
@@ -3434,22 +3366,7 @@ def _normalize_left_join_sql(
                 # Only a per-row or per-group listing, and only when every total reads
                 # the optional side: the rows this adds or keeps then add nothing to it.
                 # Elsewhere the join is a filter, and LEFT would count what it removes.
-                optional = {*left_joins, j_al}
-                listed = any(
-                    col.find_ancestor(exp.AggFunc) is None
-                    for expr in sel.expressions
-                    for col in expr.find_all(exp.Column)
-                )
-                safe_totals = all(
-                    not isinstance(agg.this, exp.Star)
-                    and all(
-                        str(col.table or "").lower() in optional
-                        for col in agg.find_all(exp.Column)
-                    )
-                    for expr in sel.expressions
-                    for agg in expr.find_all(exp.AggFunc)
-                )
-                if eq_links and not touches_preserved and listed and safe_totals:
+                if eq_links and not touches_preserved and _adds_nothing({*left_joins, j_al}):
                     j.set("side", "LEFT")
                     left_joins[j_al] = j
                     p_al, p_col, o_col = eq_links[0]
@@ -3501,7 +3418,7 @@ def _normalize_left_join_sql(
                 continue
             if len(owners_in_c) == 1:
                 target = str(next(iter(owners_in_c)))
-                if target in left_joins and (
+                if target in left_joins and _adds_nothing(set(left_joins)) and (
                     target in projected_left
                     or (
                         target in chained_parent
