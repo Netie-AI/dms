@@ -79,9 +79,12 @@ def suggest_question(
         f"<why>\n{env.get('text') or ''}\n</why>\n"
         "Write the one closest question you could answer correctly from the granted "
         "schema, in plain words the person would use, with no SQL and no table or "
-        "column names where an everyday word exists. Keep every condition of their "
-        "question that the data can support. It is shown to them with a Yes button, "
-        "so reply with that question only, or with NONE if nothing close exists."
+        "column names where an everyday word exists. Yes runs your question alone, "
+        "so it must carry every condition they set and every definition they gave "
+        "(what a word, code or period means, how a figure is worked out), on one "
+        "line. A question that drops or loosens a condition answers something else: "
+        "reply NONE instead. Also reply NONE if nothing close exists. Otherwise reply "
+        "with that question only."
     )
     try:
         reply = chat([dict(system), {"role": "user", "content": ask}], tools=None)
@@ -90,4 +93,4 @@ def suggest_question(
         return
     suggested = lines[0].strip().strip('"') if lines else ""
     if suggested and suggested.rstrip(".").upper() != "NONE":
-        env["reconfirm"] = {"suggested_question": suggested[:500]}
+        env["reconfirm"] = {"suggested_question": suggested[:2000]}

@@ -36,6 +36,7 @@ def test_abstain_carries_the_models_closest_question(monkeypatch: pytest.MonkeyP
     calls = _ask(env, '"How many orders are there in total?"\nmore')
     assert env["reconfirm"] == {"suggested_question": "How many orders are there in total?"}
     assert "how many orders" in calls[0][1]["content"]
+    assert "Yes runs your question alone" in calls[0][1]["content"]
     assert env["text"] == "I could not complete a query."
 
 
@@ -70,3 +71,11 @@ def test_characters_of_a_value_are_not_a_top_n_ask() -> None:
     assert not _requests_multiple_rows("the first 2-digit code of the account")
     assert _requests_multiple_rows("the first 4 customers to pay")
     assert _requests_multiple_rows("top 3 products")
+
+
+def test_a_long_suggestion_keeps_its_definitions(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DMS_PLAIN_ASKBACK", "1")
+    long = "How many orders, where " + "an open order means status 1 and " * 30 + "this year?"
+    env = _abstain()
+    _ask(env, long)
+    assert env["reconfirm"]["suggested_question"] == long
