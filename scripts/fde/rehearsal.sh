@@ -128,7 +128,7 @@ case "$cmd" in
   all)
     rm -f "$DATA/timings.txt" "$DATA/work/state.json" 2>/dev/null || true
     up
-    for s in seed provision connect excel ontology score steward; do step "$s"; done
+    for s in seed provision connect excel ontology steward score; do step "$s"; done
     step demo
     restart_check
     step lane_down
