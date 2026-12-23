@@ -16,6 +16,7 @@ import {
 import { CreateDocsPanel, seedFromEnvelope, type CreateDocsSeed } from "@/components/studio/CreateDocsPanel";
 import { ResultView } from "@/components/studio/ResultView";
 import { SellAnswerCard } from "@/components/studio/SellAnswerCard";
+import { NotConfirmedCard, OntologyUsedNote } from "@/components/onto/OntologyAnswer";
 import { useApp } from "@/context/AppContext";
 import {
   auditReceiptLines,
@@ -702,6 +703,12 @@ export function AnswerMessage({
     )}
     </>
   );
+  const ontoBits = (
+    <>
+      <OntologyUsedNote used={envelope.ontology_used} />
+      <NotConfirmedCard need={envelope.not_confirmed} spaceId={activeSpaceId} />
+    </>
+  );
   const abstainNote = (
     <>
       <AbstainNote envelope={envelope} />
@@ -1083,6 +1090,7 @@ export function AnswerMessage({
           {checkPanel}
           {receiptPanel}
           {answerText}
+          {ontoBits}
           {abstainChips}
           {rowsAndChart}
           {toolPanels}
@@ -1095,6 +1103,7 @@ export function AnswerMessage({
           {abstainNote}
           {layerPanel}
           {answerText}
+          {ontoBits}
           {abstainChips}
           {rowsAndChart}
           {reconfirmCardEl}

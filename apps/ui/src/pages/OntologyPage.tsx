@@ -8,6 +8,7 @@ import {
   Section,
   StatTile,
 } from "@/components/PageShell";
+import { OntologyReview } from "@/components/onto/OntologyReview";
 import { useApp } from "@/context/AppContext";
 import { fetchOntology } from "@/lib/api";
 import { neighbourhood } from "@/lib/spaceOntology";
@@ -490,6 +491,8 @@ export function OntologyPage() {
           </button>
         }
       />
+
+      <OntologyReview spaceId={activeSpaceId} onChanged={reload} />
 
       {loading && !view ? (
         <p
