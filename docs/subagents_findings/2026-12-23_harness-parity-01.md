@@ -38,7 +38,30 @@ split by currency, or a narrower reading the person had accepted and the answer 
 
 All four simulated buyers said NOT YET after run 2, mainly for refused everyday questions.
 
-## Not fixed
+## Rehearsal demo with #1077 merged, twice, on f1257e0f
+
+Rig: DMS_ONTO_PG=1, the steward declares the currency+month link and tags `state` non_personal,
+the serving file is named for the engine (CORTEX_WAREHOUSE_DB).
+
+| | Run 1 | Run 2 |
+|---|---|---|
+| Right, or right after asking | 15 | 14 |
+| Asked well | 1 | 1 |
+| Refused rightly | 5 | 5 |
+| Refused wrongly | 2 | 5 |
+| Graded wrong | 4 | 2 |
+| Needs review | 1 | 1 |
+
+No false figure in either run. Every graded "wrong" was checked: all five debtor amounts exact and
+one twin company written in its other spelling; credit notes and collections split by currency,
+adding up to the expected totals; the state spelling list shows true counts and says some
+spellings are withheld. The 2025 billing total is now right in both runs (RM 29,336,948.63, void
+left out, asked first). All four simulated buyers still said NOT YET.
+
+Still open: the model lane answered 502 at times (run 2 top debtors); the `state` tag was accepted
+(200) but the plain path still withholds some state spellings.
+
+## Not fixed on 0d0bfaa5 (before #1077)
 
 - The 2025 billing total in ringgit is refused: the model does not ask about void invoices, groups
   by currency, and the envelope refuses a grouped result for a one-number question.
