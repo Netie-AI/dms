@@ -696,7 +696,6 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
 
     state.executes += 1
     rows = res.rows
-    columns = list(res.columns or ())
     if not rows:
         state.sql_failures += 1
         state.sql = res.sql_used

@@ -1469,7 +1469,6 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         state.failed = "empty_result"
         empty = {"columns": result["columns"], "rows": [], "row_count": 0}
         return json.dumps(empty), True, True
-    columns = list(result.get("columns") or ())
     lineage = _output_lineage(state, statement)
     masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
     if not rows:
