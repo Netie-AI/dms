@@ -122,8 +122,82 @@ def test_installer_writes_the_users_file_before_the_api_is_imported(tmp_path, mo
     order: list[str] = []
     for name in ("make_admin", "start_postgres", "prepare_database", "start_openvault"):
         monkeypatch.setattr(inst, name, lambda name=name: order.append(name))
-    for name in ("mint_keys", "start_cortex", "start_dms"):
+    for name in ("mint_keys", "start_cortex", "start_dms", "start_studio"):
         monkeypatch.setattr(inst, name, lambda: None)
     monkeypatch.setattr(inst, "vault_state", lambda: "open")
     assert inst.bring_up()
     assert order.index("make_admin") < order.index("prepare_database")
+
+
+def test_compose_points_at_a_port_cortex_accepts() -> None:
+    text = (ROOT / "deploy" / "compose" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "host.docker.internal:5000" not in text
+    assert text.count("OPENVAULT_URL:-http://host.docker.internal:5080}") == 2
+
+
+def _installed(tmp_path, monkeypatch, *, running: bool, taken: bool, vault: str, keys: list):
+    netie = _installer()
+    inst = netie.Install(tmp_path)
+    inst.cfg = {
+        "ports": dict(netie.DEFAULT_PORTS),
+        "openvault_dir": str(tmp_path / "ov"),
+        "tenant_id": "acme",
+    }
+    monkeypatch.setattr(inst, "alive", lambda name: 1 if running else None)
+    monkeypatch.setattr(netie, "port_busy", lambda port: running or taken)
+    monkeypatch.setattr(inst, "vault_state", lambda: vault)
+    monkeypatch.setattr(inst, "vault", lambda *a, **k: {"keys": keys})
+    netie.write_private(tmp_path / "dms_cortex_api_key", "ov_x")
+    inst.secrets = tmp_path
+    return netie, inst
+
+
+def test_installer_starts_studio_and_mints_the_dms_bearer(tmp_path, monkeypatch) -> None:
+    netie = _installer()
+    inst = netie.Install(tmp_path)
+    inst.secrets = tmp_path
+    minted: list = []
+    monkeypatch.setattr(
+        inst, "vault", lambda m, p, body=None, extra=None: minted.append(body) or {"token": "t"}
+    )
+    inst.mint_keys()
+    assert {"service_id": "dms"} in minted
+    assert (tmp_path / "dms_ov_service_token").is_file()
+    started: list = []
+    for name in (
+        "make_admin", "start_postgres", "prepare_database", "start_openvault",
+        "mint_keys", "start_cortex", "start_dms", "start_studio",
+    ):  # fmt: skip
+        monkeypatch.setattr(inst, name, lambda n=name: started.append(n))
+    monkeypatch.setattr(inst, "vault_state", lambda: "open")
+    assert inst.bring_up() is True
+    assert started[-2:] == ["start_dms", "start_studio"]
+
+
+def test_doctor_names_a_sealed_vault(tmp_path, monkeypatch, capsys) -> None:
+    _, inst = _installed(tmp_path, monkeypatch, running=True, taken=False, vault="sealed", keys=[])
+    assert inst.doctor() is False
+    assert "The vault is sealed (locked)" in capsys.readouterr().out
+
+
+def test_doctor_names_a_missing_provider_key(tmp_path, monkeypatch, capsys) -> None:
+    _, inst = _installed(tmp_path, monkeypatch, running=True, taken=False, vault="open", keys=[])
+    assert inst.doctor() is False
+    out = capsys.readouterr().out
+    assert "No model provider key is saved" in out
+    assert "add_key.py --api http://127.0.0.1:5080" in out
+
+
+def test_doctor_names_a_model_that_does_not_answer(tmp_path, monkeypatch, capsys) -> None:
+    netie, inst = _installed(
+        tmp_path, monkeypatch, running=True, taken=False, vault="open", keys=[{"id": "k"}]
+    )
+    monkeypatch.setattr(netie, "call", lambda *a, **k: (502, {}))
+    assert inst.doctor() is False
+    assert "No AI answer" in capsys.readouterr().out
+
+
+def test_doctor_names_a_taken_port(tmp_path, monkeypatch, capsys) -> None:
+    _, inst = _installed(tmp_path, monkeypatch, running=False, taken=True, vault="open", keys=[])
+    assert inst.doctor() is False
+    assert "Port 5080 is taken by another program" in capsys.readouterr().out

@@ -125,15 +125,10 @@ the cite. Do not paste secrets into the command line (`docs/DEPLOY.md:115`).
 - [ ] Check out release tags, not moving branches, and write the three shas
       in the table above (`docs/DEPLOY.md:177`).
 - [ ] `DMS_HARNESS_SEC=1` is the founder decision for the first customer
-      (`docs/DEPLOY.md:116`, `PARKING_LOT.md:41`). **FOUNDER: read the
-      budget trap before you GO this flag.** With the flag on, the
-      API-only `POST /v1/insights` route and the suggested-question call
-      are refused `tenant_budget_denied`, because OpenVault has no tenant
-      budget route (F23, dms#771). The Studio chat ask still answers
-      (`docs/DEPLOY.md`, Keys and OpenVault;
-      `tests/test_deploy_connect_path_01.py`). Either GO the flag and
-      accept that, or leave it off and write that exception in the tenant
-      sheet. Digit `1` only.
+      (`PARKING_LOT.md`). With it on, DMS allows `DMS_BUDGET_CALLS_PER_DAY`
+      model calls a day (default 200) and then refuses with no figure. Agree the
+      number with the customer, and mint the `dms` service bearer at install
+      (`docs/DEPLOY.md`, "Keys and OpenVault"). Digit `1` only.
 - [ ] Do not set `DMS_DEMO_FALLBACK` to anything but unset or `0`
       (`docs/DEPLOY.md:233`). Digit `1` is a lying affordance unless the UI
       shows a permanent banner.
@@ -434,8 +429,8 @@ choice.
 1. GO or HOLD OpenVault#213 (auth, 1-hour window, both AGREEs).
 2. GO or HOLD issuing the customer OpenVault key and its per-key USD cap.
    Do not change the 500 daily Claude cap.
-3. GO or HOLD `DMS_HARNESS_SEC=1` given `tenant_budget_denied`
-   (`docs/DEPLOY.md:374`).
+3. GO or HOLD `DMS_HARNESS_SEC=1`, and the daily model-call limit
+   (`DMS_BUDGET_CALLS_PER_DAY`, default 200).
 4. GO or HOLD `DMS_SSO=1`.
 5. GO or HOLD any prove-host redeploy.
 6. Name the OpenVault operator and hours.

@@ -3,12 +3,13 @@
 
     python3 scripts/install/netie.py install --sample
 
-Runs Postgres (a private cluster), OpenVault, Cortex and DMS as your user, all on
-127.0.0.1. No root, no Docker, no model key. Everything it creates lives in one
-data folder (default ~/netie). Secrets are mode-600 files there and are never
-printed. The vault passphrase is typed by a person and is never stored.
+Runs Postgres (a private cluster), OpenVault, Cortex, DMS and Studio (the web
+page) as your user, all on 127.0.0.1. No root, no Docker, no model key.
+Everything it creates lives in one data folder (default ~/netie). Secrets are
+mode-600 files there and are never printed. The vault passphrase is typed by a
+person and is never stored.
 
-Commands: install, unseal, start, stop, status, land, uninstall.
+Commands: install, unseal, start, stop, status, doctor, land, uninstall.
 Stdlib only, so the system python3 (3.10 or newer) can run it.
 """
 
@@ -23,12 +24,15 @@ import secrets
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
 import uuid
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -38,7 +42,15 @@ REPOS = {
     "openvault": "https://github.com/Netie-AI/OpenVault.git",
 }
 # Cortex refuses 5000 for its key-verify URL, so the one OpenVault listens elsewhere.
-DEFAULT_PORTS = {"postgres": 54329, "openvault": 5080, "cortex": 8010, "dms": 8090}
+DEFAULT_PORTS = {
+    "postgres": 54329,
+    "openvault": 5080,
+    "cortex": 8010,
+    "dms": 8090,
+    "studio": 8088,
+}
+# Model calls DMS allows per tenant per day (DMS_BUDGET_CALLS_PER_DAY, HARNESS-BUDGET-01).
+DEFAULT_CALLS_PER_DAY = 200
 REFUSED_OV_PORT = 5000
 PACKAGES = ("core", "cortex_client", "executor", "ledger", "ao_vendor", "create_docs")
 ADMIN_EMAIL = "admin@netie.local"
@@ -102,13 +114,14 @@ class Install:
             problems.append("This installer runs on Linux only.")
         if hasattr(os, "geteuid") and os.geteuid() == 0:
             problems.append("Run it as a normal user, not root (Postgres refuses root).")
-        for tool in ("git", "uv"):
+        hints = {
+            "git": "sudo apt-get install -y git",
+            "uv": "curl -LsSf https://astral.sh/uv/install.sh | sh",
+            "node": "install Node.js 22 from https://nodejs.org (Studio is built with it)",
+            "npm": "it comes with Node.js 22 from https://nodejs.org",
+        }
+        for tool, hint in hints.items():
             if not shutil.which(tool):
-                hint = (
-                    "curl -LsSf https://astral.sh/uv/install.sh | sh"
-                    if tool == "uv"
-                    else "sudo apt-get install -y git"
-                )
                 problems.append(f"'{tool}' is not installed. Install it: {hint}")
         found = find_pg_bin(pg_bin or self.cfg.get("pg_bin"))
         if not found:
@@ -149,6 +162,18 @@ class Install:
             cmd += ["-e", str(REPO / "packages" / package)]
         cmd += ["-e", str(REPO)]
         self.sh(cmd, "install-dms")
+        self.build_studio()
+
+    def build_studio(self) -> None:
+        """Build the web page in the data folder, so the code checkout stays clean."""
+        ui = self.data / "ui"
+        if (ui / "dist" / "index.html").is_file():
+            return
+        say("  Studio (the web page)")
+        skip = shutil.ignore_patterns("node_modules", "dist", "test-results")
+        shutil.copytree(REPO / "apps" / "ui", ui, ignore=skip, dirs_exist_ok=True)
+        self.sh(["npm", "ci", "--no-audit", "--no-fund"], "studio-packages", cwd=ui)
+        self.sh(["npm", "run", "build"], "studio-build", cwd=ui)
 
     def sh(self, cmd: list[str], log: str, cwd: Path | None = None, env=None, stdin=None) -> None:
         path = self.logs / f"{log}.log"
@@ -180,7 +205,12 @@ class Install:
             cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode()
         except OSError:
             return None
-        marker = {"openvault": "openmw", "cortex": "CortexOS.api.main", "dms": "dms_api.app"}
+        marker = {
+            "openvault": "openmw",
+            "cortex": "CortexOS.api.main",
+            "dms": "dms_api.app",
+            "studio": "vite",
+        }
         return pid if marker[name] in cmdline else None
 
     def spawn(self, name: str, cmd: list[str], cwd: Path, env: dict, health: str) -> None:
@@ -305,6 +335,7 @@ class Install:
             DMS_ASK_MODE="live",
             DMS_DEMO_FALLBACK="0",
             DMS_HARNESS_SEC="1",
+            DMS_BUDGET_CALLS_PER_DAY=str(self.cfg.get("calls_per_day", DEFAULT_CALLS_PER_DAY)),
             DMS_CONNECT_AUTH="1",
             DMS_TENANT_ID=self.cfg["tenant_id"],
             DMS_ACTOR_USER_ID=self.cfg["steward_id"],
@@ -421,6 +452,17 @@ class Install:
                 {"X-OpenVault-Reveal": "intentional"},
             )
             write_private(bearer, minted["token"])
+        # DMS's own bearer. It would mint one at its first manifest, but the budget
+        # check reads it before that, and refuses the call when it is missing.
+        own = self.secrets / "dms_ov_service_token"
+        if not own.is_file():
+            minted = self.vault(
+                "POST",
+                "/keys/services",
+                {"service_id": "dms"},
+                {"X-OpenVault-Reveal": "intentional"},
+            )
+            write_private(own, minted["token"])
 
     # -- Cortex and DMS ------------------------------------------------------
 
@@ -461,11 +503,25 @@ class Install:
             "/health",
         )  # fmt: skip
 
+    def start_studio(self) -> None:
+        self.build_studio()
+        ui = self.data / "ui"
+        env = self.base_env()
+        env["VITE_API_TARGET"] = self.url("dms")
+        self.spawn(
+            "studio",
+            [str(ui / "node_modules" / ".bin" / "vite"), "preview", "--host", "127.0.0.1",
+             "--port", str(self.port("studio")), "--strictPort"],
+            ui,
+            env,
+            "/",
+        )  # fmt: skip
+
     def prove_health(self) -> None:
-        status, body = call("GET", self.url("dms") + "/health")
+        status, body = call("GET", self.url("studio") + "/api/health")
         deps = body.get("dependencies", {}) if isinstance(body, dict) else {}
         checks = {
-            "DMS answers": status == 200,
+            "Studio reaches DMS": status == 200,
             "database is Postgres": body.get("backend") == "postgres",
             "Cortex reachable": bool(deps.get("cortex", {}).get("ok")),
             "OpenVault reachable": bool(deps.get("openvault", {}).get("ok")),
@@ -540,10 +596,11 @@ class Install:
         self.mint_keys()
         self.start_cortex()
         self.start_dms()
+        self.start_studio()
         return True
 
     def stop(self) -> None:
-        for name in ("dms", "cortex", "openvault"):
+        for name in ("studio", "dms", "cortex", "openvault"):
             pid = self.alive(name)
             if not pid:
                 continue
@@ -563,6 +620,100 @@ class Install:
                 timeout=120,
             )
             say("  stopped postgres")
+
+    # -- doctor ---------------------------------------------------------------
+
+    def doctor(self) -> bool:
+        """Say in plain words what is missing. True when nothing is."""
+        problems: list[str] = []
+        ok = lambda text: say(f"  OK       {text}")  # noqa: E731
+
+        def bad(text: str, fix: str) -> None:
+            say(f"  PROBLEM  {text}")
+            say(f"           Fix: {fix}")
+            problems.append(text)
+
+        this = f"python3 {Path(__file__).resolve()} --data {self.data}"
+        if self.cfg.get("pg_bin") and (self.data / "pgdata" / "postmaster.pid").is_file():
+            ok("database is running")
+        else:
+            bad("The database is not running.", f"{this} start")
+        for name in ("openvault", "cortex", "dms", "studio"):
+            port = self.port(name)
+            if self.alive(name) and port_busy(port):
+                ok(f"{name} is running on port {port}")
+            elif port_busy(port):
+                bad(
+                    f"Port {port} is taken by another program, so {name} cannot start.",
+                    f"stop that program, or change the {name} port in {self.config_path}",
+                )
+            else:
+                bad(f"{name} is not running.", f"{this} start (logs: {self.logs})")
+        if not self.alive("openvault"):
+            return False
+        state = self.vault_state()
+        if state != "open":
+            bad(
+                "The vault is sealed (locked), so no model can be called.",
+                f"{this} unseal, then {this} start",
+            )
+            return False
+        ok("vault is unsealed")
+        add = (
+            f"OPENVAULT_HOME={self.data / 'openvault-home'} python3 "
+            f"{Path(self.cfg['openvault_dir']) / 'scripts' / 'add_key.py'} "
+            f"--api {self.url('openvault')} --provider <provider>"
+        )
+        keys = self.vault("GET", "/api/keys").get("keys", [])
+        if any(key.get("enabled", True) for key in keys):
+            ok("a model provider key is saved")
+            self._check_answer(ok, bad, add)
+        else:
+            bad("No model provider key is saved, so questions cannot be answered.", add)
+        limit = int(self.cfg.get("calls_per_day", DEFAULT_CALLS_PER_DAY))
+        used = self.calls_today()
+        if used < limit:
+            ok(f"{used} of {limit} model calls used today (resets 00:00 UTC)")
+        else:
+            bad(
+                f"Today's limit of {limit} model calls is used up.",
+                f"wait until 00:00 UTC, or raise it: {this} install --calls-per-day N, "
+                "then stop and start",
+            )
+        return not problems
+
+    def _check_answer(self, ok, bad, add: str) -> None:
+        """One very small completion through OpenVault, to see that a model answers."""
+        key = (self.secrets / "dms_cortex_api_key").read_text(encoding="utf-8").strip()
+        body = {"role": "sql", "messages": [{"role": "user", "content": "Reply: ok"}]}
+        body["max_tokens"] = 8
+        try:
+            status, reply = call(
+                "POST", self.url("openvault") + "/v1/chat/completions", body,
+                {"Authorization": f"Bearer {key}"},
+            )  # fmt: skip
+        except Stop:
+            status, reply = 0, {}
+        if status == 200 and reply.get("choices"):
+            ok("the AI model answered a test message")
+            return
+        bad(
+            f"No AI answer: the saved key did not get a reply (HTTP {status}).",
+            f"check the provider account and network, or add another key: {add}",
+        )
+
+    def calls_today(self) -> int:
+        """Model calls DMS has counted today (dms_core.call_budget writes the file)."""
+        store = self.data / "warehouse" / "model_calls.sqlite"
+        if not store.is_file():
+            return 0
+        day = datetime.now(timezone.utc).date().isoformat()  # noqa: UP017 - python 3.10
+        with closing(sqlite3.connect(store)) as con:
+            row = con.execute(
+                "SELECT used FROM model_calls WHERE tenant = ? AND day = ?",
+                (self.cfg["tenant_id"], day),
+            ).fetchone()
+        return int(row[0]) if row else 0
 
 
 def find_pg_bin(explicit: str | None) -> str | None:
@@ -646,6 +797,9 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     sub = parser.add_subparsers(dest="command", required=True)
     install = sub.add_parser("install", help="install, start, check, create the first Space")
     install.add_argument("--company", default="My Company")
+    install.add_argument(
+        "--calls-per-day", type=int, help=f"model calls allowed per day, {DEFAULT_CALLS_PER_DAY}"
+    )
     install.add_argument("--pg-bin", help="folder holding initdb, pg_ctl and psql")
     install.add_argument("--cortex-dir", help="use an existing Cortex checkout")
     install.add_argument("--openvault-dir", help="use an existing OpenVault checkout")
@@ -657,7 +811,7 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         which = command.add_mutually_exclusive_group()
         which.add_argument("--file", help="CSV or Excel file to load")
         which.add_argument("--sample", action="store_true", help="load a 5-row sample table")
-    for name in ("unseal", "start", "stop", "status"):
+    for name in ("unseal", "start", "stop", "status", "doctor"):
         sub.add_parser(name)
     sub.add_parser("uninstall").add_argument("--yes", action="store_true")
     return parser.parse_args(argv)
@@ -688,6 +842,8 @@ def run(args: argparse.Namespace) -> int:
                        inst.data / "sources", inst.data / "src"):  # fmt: skip
             folder.mkdir(mode=0o700, exist_ok=True)
         ports = inst.cfg.setdefault("ports", dict(DEFAULT_PORTS))
+        for name, value in DEFAULT_PORTS.items():
+            ports.setdefault(name, value)
         for name in DEFAULT_PORTS:
             ports[name] = getattr(args, f"{name}_port") or ports[name]
         if ports["openvault"] == REFUSED_OV_PORT:
@@ -695,6 +851,8 @@ def run(args: argparse.Namespace) -> int:
         inst.cfg.setdefault("tenant_id", str(uuid.uuid4()))
         inst.cfg.setdefault("steward_id", str(uuid.uuid4()))
         inst.cfg.setdefault("company", " ".join(args.company.split()) or "My Company")
+        if args.calls_per_day is not None:
+            inst.cfg["calls_per_day"] = max(0, args.calls_per_day)
         say("1/4 checking requirements")
         inst.check_requirements(args.pg_bin)
         inst.save()
@@ -709,13 +867,15 @@ def run(args: argparse.Namespace) -> int:
         say("4/4 first Space")
         inst.land(args.space, chosen_file(args, inst))
         say("")
-        say(f"DMS is running at {inst.url('dms')} (this machine only).")
+        say(f"Open {inst.url('studio')} in a browser on this machine.")
         say(f"Sign-in: {ADMIN_EMAIL}, password in {inst.secrets / 'admin_password'}")
         say("After a restart: run 'start', then type the vault passphrase.")
-        say("Questions need a model provider key in OpenVault; none was installed.")
+        say("Questions need a model provider key in OpenVault. See what is missing with:")
+        say(f"  python3 {Path(__file__).resolve()} --data {inst.data} doctor")
         return 0
     if not inst.cfg:
         raise Stop(f"Nothing installed in {inst.data}. Run 'install' first.")
+    inst.cfg["ports"].setdefault("studio", DEFAULT_PORTS["studio"])
     if args.command == "unseal":
         inst.start_openvault()
         inst.unseal()
@@ -723,13 +883,16 @@ def run(args: argparse.Namespace) -> int:
         if not inst.bring_up():
             return 3
         inst.prove_health()
+        say(f"Open {inst.url('studio')} in a browser on this machine.")
     elif args.command == "stop":
         inst.stop()
     elif args.command == "status":
-        for name in ("openvault", "cortex", "dms"):
+        for name in ("openvault", "cortex", "dms", "studio"):
             say(f"  {name}: {'running' if inst.alive(name) else 'stopped'}")
         if inst.alive("openvault"):
             say(f"  vault: {inst.vault_state()}")
+    elif args.command == "doctor":
+        return 0 if inst.doctor() else 1
     elif args.command == "land":
         inst.land(args.space, chosen_file(args, inst))
     else:
