@@ -43,10 +43,11 @@ def test_pyarrow_is_a_declared_runtime_dep() -> None:
     assert "to_parquet" in extract
 
 
-def test_the_executor_declares_pyarrow_itself() -> None:
+def test_the_executor_declares_what_the_api_image_needs() -> None:
     """The API image installs packages/executor and never the root project."""
     raw = (ROOT / "packages" / "executor" / "pyproject.toml").read_text(encoding="utf-8")
-    assert "pyarrow" in [_dep_name(d) for d in tomllib.loads(raw)["project"]["dependencies"]]
+    names = {_dep_name(d).lower() for d in tomllib.loads(raw)["project"]["dependencies"]}
+    assert {"pyarrow", "pymysql"} <= names
 
 
 def test_start_dms_stack_and_compose_bootstrap_run_alembic() -> None:

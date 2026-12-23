@@ -18,6 +18,10 @@ dependencies = [
   # The API image installs this package and not the root project, so it has to
   # be declared here too. Swap: DuckDB COPY, or Polars.
   "pyarrow>=14",
+  # MySQL and MariaDB sources (db_connector, connectors, inplace_query). Pure
+  # Python, no system driver. Here for the same reason as pyarrow: without it
+  # the API container refuses every MySQL source. Swap: mysqlclient.
+  "PyMySQL>=1.1",
   "pytz>=2024.1",
   "PyYAML>=6.0",
   "openpyxl>=3.1",
