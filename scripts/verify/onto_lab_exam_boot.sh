@@ -23,6 +23,8 @@ export LAB_LANE=http://127.0.0.1:8120/v1
 export LAB_OUT=/work/out
 export LAB_USAGE_FILE=
 ENV
+# Per exam: extra flags for every process (ARM_ENV) or one arm (BEFORE_ENV, AFTER_ENV).
+[ ! -f /work/arms.env ] || cat /work/arms.env >> /work/env.sh
 ( cd /cortex && PACK=dms CORTEX_PROFILE=core CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 \
     PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site \
     python -m uvicorn CortexOS.api.main:app --host 127.0.0.1 --port 8331 > /work/cortex.log 2>&1 & )
@@ -38,6 +40,6 @@ until PYTHONPATH=$(tree _after) python -c "from dms_api.migrate import run_migra
   i=$((i+1)); [ "$i" -lt 15 ] || { cat /work/migrate.log; exit 1; }; sleep 2
 done
 PYTHONPATH=$(tree _after) DMS_TENANT_PROVISION=1 python scripts/ops/provision_tenant.py --tenant-id $TENANT --name onto-lab > /work/provision.log 2>&1
-( cd /src/_before && PYTHONPATH=$(tree _before) DMS_WAREHOUSE_DB=/lake/before.duckdb python -m uvicorn dms_api.app:app --host 127.0.0.1 --port 8333 >> /work/dms-before.log 2>&1 & )
+( cd /src/_before && PYTHONPATH=$(tree _before) DMS_WAREHOUSE_DB=/lake/before.duckdb env ${BEFORE_ENV:-} python -m uvicorn dms_api.app:app --host 127.0.0.1 --port 8333 >> /work/dms-before.log 2>&1 & )
 export PYTHONPATH=$(tree _after)
-DMS_WAREHOUSE_DB=/lake/after.duckdb exec python -m uvicorn dms_api.app:app --host 127.0.0.1 --port 8330 >> /work/dms-after.log 2>&1
+DMS_WAREHOUSE_DB=/lake/after.duckdb exec env ${AFTER_ENV:-} python -m uvicorn dms_api.app:app --host 127.0.0.1 --port 8330 >> /work/dms-after.log 2>&1
