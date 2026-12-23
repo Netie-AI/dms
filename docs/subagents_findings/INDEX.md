@@ -8,6 +8,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-23 | bird-voting-offline | BIRD, voting, agreement, self consistency, raw SQL vote | Two DMS runs plus a raw vote: 110 right/31 wrong against 103/37 for one run (177 DEV). Agreement is not a verified badge. Not PASS. | `2026-12-23_bird-voting-offline.md` |
 | 2026-12-23 | bird-three-changes-no-gain | BIRD, ceiling, judge gates, proven joins, fan help, variance, doubtful gold | Three harness changes, no gain on DEV. 162/200 right in some run; 54 flip between runs. Flags off. Not PASS. | `2026-12-23_bird-three-changes-no-gain.md` |
 | 2026-12-23 | harness-parity-01 | harness parity, raw model, ask_person, shared_name, mock sale, rehearsal demo | Raw 141 right/7 wrong, DMS 128/6 on six invented companies; demo twice with no false figure, buyers not yet. Not PASS. | `2026-12-23_harness-parity-01.md` |
 | 2026-12-23 | release-train | release train, PR triage, issue triage, merge order, #1067 | Verdicts for the open PRs, the tested candidate branch, merge order and review packs. Not PASS. | `2026-12-23_release-train.md` |
