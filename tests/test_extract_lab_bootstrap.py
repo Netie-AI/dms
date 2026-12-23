@@ -43,6 +43,12 @@ def test_pyarrow_is_a_declared_runtime_dep() -> None:
     assert "to_parquet" in extract
 
 
+def test_the_executor_declares_pyarrow_itself() -> None:
+    """The API image installs packages/executor and never the root project."""
+    raw = (ROOT / "packages" / "executor" / "pyproject.toml").read_text(encoding="utf-8")
+    assert "pyarrow" in [_dep_name(d) for d in tomllib.loads(raw)["project"]["dependencies"]]
+
+
 def test_start_dms_stack_and_compose_bootstrap_run_alembic() -> None:
     start = (ROOT / "scripts" / "windows" / "Start-DMSStack.ps1").read_text(encoding="utf-8")
     assert "alembic upgrade head" in start

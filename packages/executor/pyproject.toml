@@ -14,6 +14,10 @@ dependencies = [
   "cryptography>=42",
   "httpx>=0.27",
   "duckdb>=1.0,<2",
+  # Parquet between a source and the lake (source_land, folder_land, bronze).
+  # The API image installs this package and not the root project, so it has to
+  # be declared here too. Swap: DuckDB COPY, or Polars.
+  "pyarrow>=14",
   "pytz>=2024.1",
   "PyYAML>=6.0",
   "openpyxl>=3.1",
