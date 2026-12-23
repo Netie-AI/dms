@@ -19,6 +19,7 @@ import os
 import re
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,9 @@ sys.path.insert(0, str(ROOT / "scripts" / "verify"))
 import blind  # noqa: E402,F401
 import companies as lab  # noqa: E402
 import httpx  # noqa: E402
+import sqlglot  # noqa: E402
 from documents import DEFINITIONS, HANDBOOK, SYNONYMS  # noqa: E402
+from sqlglot import exp  # noqa: E402
 
 OUT = Path(os.environ.get("LAB_OUT", "/work"))
 ACTOR = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -171,6 +174,25 @@ def build(base: str, arm: str, name: str) -> None:
 
 
 # ------------------------------------------------------------------- score
+def added_up(expr: str) -> set[str]:
+    """The columns a SUM or AVG adds up. A column read only by a condition is not added."""
+    try:
+        tree = sqlglot.parse_one(expr, read="duckdb")
+    except Exception:  # noqa: BLE001 - an unparsed measure fails when it is run
+        return set()
+    out: set[str] = set()
+    for agg in tree.find_all(exp.Sum, exp.Avg):
+        for col in agg.find_all(exp.Column):
+            node: Any = col
+            while node is not agg:
+                if isinstance(node.parent, exp.If) and node.arg_key == "this":
+                    break
+                node = node.parent
+            else:
+                out.add(col.name.casefold())
+    return out
+
+
 def _pr(ok: int, found: int, truth_hit: int, truth: int) -> str:
     return f"{ok}/{found} {truth_hit}/{truth}"
 
@@ -210,7 +232,9 @@ def score(name: str, arm: str) -> dict[str, Any]:
     truth_links = set(company.links)
     # measures: right when every column it adds up is a truth measure of its table.
     con = duckdb.connect()
-    lab.load_duckdb(con, company, "main")
+    # empty tables: a measure only has to run
+    empty = [replace(t, rows=[]) for t in company.tables]
+    lab.load_duckdb(con, replace(company, tables=empty), "main")
     truth_cols = {(t, c.casefold()) for t, c, _ in company.measures}
     ok = runs = 0
     covered: set[tuple[str, str]] = set()
@@ -220,12 +244,7 @@ def score(name: str, arm: str) -> dict[str, Any]:
         expr = str(p.get("expression") or "")
         names = {c.casefold() for c, _ in company.table(table).columns} if table in bare.values() \
             else set()
-        summed = {
-            (table, c.casefold())
-            for inner in re.findall(r"(?is)\b(?:sum|avg)\s*\((.*)\)", expr)
-            for c in re.findall(r"[A-Za-z_]\w*", re.sub(r"'[^']*'", "", inner))
-            if c.casefold() in names
-        }
+        summed = {(table, c) for c in added_up(expr) if c in names}
         try:
             con.execute(f'SELECT {expr} FROM "{table}"').fetchall()
             runs += 1
