@@ -21,7 +21,7 @@ import { applyFetchedSpaces, insertCreatedSpace } from "@/lib/spaceList";
 import { publishFeatures } from "@/lib/features";
 import { useAskStages, type AskStageEvent } from "@/components/studio/AskStages";
 import { sourcesForPanel } from "@/lib/sourcePanel";
-import { FIXTURE_SPACES, SUGGESTED_QUESTIONS } from "@/lib/fixtures";
+import { FIXTURE_SPACES, starterQuestions } from "@/lib/fixtures";
 import { storedProductMode, type ProductMode } from "@/lib/productMode";
 import {
   LG_MIN_WIDTH_PX,
@@ -385,8 +385,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [messages]);
 
   const suggestions = useMemo(
-    () => (latestAnswer?.suggestions?.length ? latestAnswer.suggestions : SUGGESTED_QUESTIONS),
-    [latestAnswer],
+    () => starterQuestions(activeSpaceId, latestAnswer?.suggestions),
+    [activeSpaceId, latestAnswer],
   );
 
   const selectValue = useCallback(

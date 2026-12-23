@@ -226,9 +226,11 @@ export function ChatPage() {
                 Sign-in trust is not ready, so a question may not run.
               </p>
             )}
-            <p className="mt-8 text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
-              Suggested
-            </p>
+            {suggestions.length > 0 && (
+              <p className="mt-8 text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--color-ink-muted)]">
+                Suggested
+              </p>
+            )}
             <ul className="mt-3 grid gap-2 sm:grid-cols-2">
               {suggestions.map((q) => (
                 <li key={q}>
@@ -298,7 +300,8 @@ export function ChatPage() {
                 onCancel={asking ? cancelAsk : undefined}
               />
             ) : null}
-            {messages.some((m) => m.role === "assistant") &&
+            {suggestions.length > 0 &&
+              messages.some((m) => m.role === "assistant") &&
               !messages.some(
                 (m) => m.role === "assistant" && m.envelope?.plan_origin === "ontology_plan",
               ) && (
