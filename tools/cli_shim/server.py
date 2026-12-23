@@ -535,7 +535,23 @@ def _session_scope(messages: list[Any], tools: list[Any] | None) -> str:
     return hashlib.sha256(raw_scope.encode("utf-8")).hexdigest()[:16]
 
 
-def build_prompt(messages: list[Any], tools: list[Any] | None) -> str:
+def _schema_rule(response_format: Any) -> str:
+    """The CLI takes text only, so a requested JSON schema goes in the prompt."""
+    if not isinstance(response_format, dict):
+        return ""
+    wrapped = response_format.get("json_schema")
+    schema = wrapped.get("schema") if isinstance(wrapped, dict) else None
+    if not isinstance(schema, dict):
+        return ""
+    return (
+        "Reply with one JSON object and nothing else. It must match this JSON Schema:\n"
+        + json.dumps(schema, ensure_ascii=True)
+    )
+
+
+def build_prompt(
+    messages: list[Any], tools: list[Any] | None, response_format: Any = None
+) -> str:
     parts: list[str] = []
     if tools:
         parts.append("You may call tools. Tool schemas:")
@@ -561,6 +577,9 @@ def build_prompt(messages: list[Any], tools: list[Any] | None) -> str:
             parts.append(f"Tool result id={call_id}:\n" + _text(item.get("content")))
         else:
             parts.append(f"{role}:\n" + _text(item.get("content")))
+    rule = _schema_rule(response_format)
+    if rule:
+        parts.append(rule)
     return "\n\n".join(parts)
 
 
@@ -1332,7 +1351,7 @@ def handle_chat(
         )
     tools = body.get("tools") if isinstance(body.get("tools"), list) else None
     job = Job(
-        build_prompt(messages, tools),
+        build_prompt(messages, tools, body.get("response_format")),
         str(body.get("model") or "claude"),
         bool(tools),
         raw_body=body,
@@ -1452,7 +1471,7 @@ class ShimHandler(BaseHTTPRequestHandler):
         tools = body.get("tools") if isinstance(body.get("tools"), list) else []
         stream = bool(body.get("stream"))
         job = Job(
-            build_prompt(messages, tools if tools else None),
+            build_prompt(messages, tools if tools else None, body.get("response_format")),
             str(body.get("model") or "claude"),
             bool(tools),
             raw_body=body,
