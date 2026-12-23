@@ -167,7 +167,7 @@ def follow(
             token = env["reconfirm"]["token"]
             return post("/v1/chat/ask/confirm", {"token": token, "yes": True})
         body = {"clarify_id": clarify.get("clarify_id") or clarify.get("id"), **owner}
-        return post("/v1/chat/ask/clarify", {**body, "reading_id": choice["id"]})
+        return post("/v1/chat/clarify/pick", {**body, "reading_id": choice["id"]})
     text = str(reply.get("text") or "").strip() if reply["action"] == "type" else ""
     if not text:
         return None
@@ -262,6 +262,7 @@ def run_one(
         "served_model": env.get("served_model"),
         "served_models": sorted({str(e.get("served_model")) for e in (env, last)}),
         "turns": [{k: t.get(k) for k in ("action", "status", "ran")} for t in turns],
+        "second_draft": env.get("second_draft"),
     }
     if split == "dev":
         _save(
