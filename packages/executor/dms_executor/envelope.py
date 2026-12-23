@@ -753,6 +753,56 @@ def _requests_single_total(question: str | None) -> bool:
     return bool(_TOTAL_ASK.search(question or ""))
 
 
+#: A column or function that names a calendar period.
+_PERIOD_NAME = re.compile(r"(?i)(?:^|_)(?:day|date|week|month|mth|quarter|qtr|year|yr|period)$")
+
+
+def _is_time_series(sql: str) -> bool:
+    """True when every GROUP BY key of the outer SELECT is a calendar period.
+
+    Read from the statement only. Anything that cannot be read is not a series.
+    """
+    from sqlglot import exp, parse_one
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    try:
+        tree = parse_one(sql, read=SERVING_DIALECT)
+        if not isinstance(tree, exp.Select):
+            return False
+        group = tree.args.get("group")
+        if group is None or not group.expressions:
+            return False
+        by_name = {s.alias_or_name.casefold(): s for s in tree.selects}
+        for key in group.expressions:
+            if isinstance(key, exp.Literal) and key.is_int:
+                key = tree.selects[int(key.this) - 1]
+            elif isinstance(key, exp.Column) and not key.table:
+                key = by_name.get(key.name.casefold(), key)
+            if isinstance(key, exp.Alias):
+                key = key.this
+            if isinstance(key, exp.Column):
+                if not _PERIOD_NAME.search(key.name):
+                    return False
+            elif not isinstance(
+                key,
+                (
+                    exp.TimeToStr,
+                    exp.DateTrunc,
+                    exp.TimestampTrunc,
+                    exp.Extract,
+                    exp.Year,
+                    exp.Month,
+                    exp.Quarter,
+                    exp.Week,
+                ),
+            ):
+                return False
+    except Exception:  # noqa: BLE001
+        return False
+    return True
+
+
 def _should_demote_scalar_ask_got_ranking(
     *,
     question: str | None,
@@ -2375,8 +2425,13 @@ def build_answer_envelope(
 
     # E12 — inverse of E10. A one-number ask must not be settled by a grouped
     # ranking. Same class as Cortex ANS-02: adjacent answer, green badge.
-    if not abstained and _should_demote_scalar_ask_got_ranking(
-        question=question, sql=sql_used, rows=rows_out
+    # TRIAL-01: a period-by-period answer the model wrote for this question is
+    # what its SQL says it is, so the question's words do not refuse it.
+    series = badge_out == "AI_SQL_RAN" and _is_time_series(str(sql_used or ""))
+    if (
+        not abstained
+        and not series
+        and _should_demote_scalar_ask_got_ranking(question=question, sql=sql_used, rows=rows_out)
     ):
         badge_out = "ABSTAIN"
         abstained = True
