@@ -29,7 +29,9 @@ from dms_executor.inplace_query import (
 )
 from dms_executor.plain_askback import join_help, suggest_question
 from dms_executor.plain_path import (
+    MAX_PEEKS,
     MAX_TOOL_TURNS,
+    PEEK_ROWS,
     PLAIN_BADGE,
     STATEMENT_TIMEOUT_S,
     Chat,
@@ -59,6 +61,7 @@ from dms_executor.plain_path import (
     _text_of,
     _tool,
     _tool_calls,
+    _tool_defs,
     _tool_result,
     _try_deterministic_compose,
     _unmask_granted,
@@ -339,6 +342,10 @@ def _inplace_tools() -> list[dict[str, Any]]:
             {"sql": {"type": "string", "description": "One read-only SELECT statement."}},
             ["sql"],
         ),
+        # The system prompt tells the model to look things up with peek_sql. Without
+        # it here a lookup went through run_sql, ended the loop and was served as
+        # the answer.
+        _peek_tool(),
         _tool(
             "report_access_denied",
             (
@@ -534,6 +541,8 @@ def _dispatch_tool(state: _InplaceState, call: Mapping[str, Any]) -> tuple[str, 
         return _handle_report_denied(state, str(args.get("source_id") or ""))
     if name == "run_sql":
         return _handle_run_sql(state, str(args.get("sql") or ""))
+    if name == "peek_sql":
+        return _handle_peek_sql(state, str(args.get("sql") or ""))
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 
@@ -735,6 +744,36 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
         "pushed_queries": [pq.as_dict() for pq in res.pushed_queries],
     }
     return json.dumps(payload, default=str), False, True
+
+
+def _peek_tool() -> dict[str, Any]:
+    return next(t for t in _tool_defs() if t["function"]["name"] == "peek_sql")
+
+
+def _handle_peek_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool]:
+    """``run_sql`` with every check, leaving the answer state as it was."""
+    if state.peeks >= MAX_PEEKS:
+        return json.dumps({"error": "peek_cap: call run_sql for the answer"}), True, False
+    state.peeks += 1
+    before = (state.sql_failures, state.failed, len(state.ungranted), set(state.unmask_columns))
+    trim_asked = getattr(state, "projection_trim_asked", False)
+    state.projection_trim_asked = True  # a lookup's columns are the model's own
+    payload, is_error, _done = _handle_run_sql(state, raw_sql)
+    state.projection_trim_asked = trim_asked
+    if state.denied_source is not None or len(state.ungranted) > before[2]:
+        return payload, is_error, True
+    state.rows = state.rows_masked = state.sql = state.exec_result = None
+    state.sql_failures, state.failed, state.unmask_columns = before[0], before[1], before[3]
+    # A peeked statement may still be sent to run_sql as the answer.
+    state.seen_sql.discard(" ".join(raw_sql.split()).casefold())
+    if not is_error:
+        body = json.loads(payload)
+        body["rows"] = body["rows"][:PEEK_ROWS]
+        body["preview_rows"] = len(body["rows"])
+        body.pop("pushed_queries", None)
+        state.looked_up.append({"sql": raw_sql.strip(), "row_count": body.get("row_count", 0)})
+        payload = json.dumps(body, default=str)
+    return payload, is_error, False
 
 
 def _lake_has_ungranted_table(warehouse: Any, missing_tbl: str) -> bool:
