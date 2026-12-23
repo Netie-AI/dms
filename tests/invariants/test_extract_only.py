@@ -201,5 +201,81 @@ def test_the_probe_shapes_are_not_already_in_the_connector() -> None:
         assert snippet not in text, f"probe {label!r} is already in the connector"
 
 
+#: dms#280: the action engine writes DMS's own tables. It must not be able to reach a
+#: customer's database, by a connector, a driver or DuckDB.
+ACTION_MODULES = (
+    ROOT / "packages" / "core" / "dms_core" / "control_plane" / "onto_actions.py",
+    EXECUTOR / "onto_objects.py",
+)
+_SOURCE_MODULES = re.compile(
+    r"(?:^|\.)(?:db_connector|connectors|drivers|inplace_query|live_query|duckdb|sqlite3|pymysql|"
+    r"pyodbc|oracledb|pymssql|sqlalchemy)(?:\.|$)"
+)
+_SOURCE_WRITE = re.compile(r"^\s*(?:INSERT|UPDATE|DELETE|MERGE|CREATE|ALTER|DROP|COPY)\b", re.I)
+
+
+def _source_reach(text: str, *, filename: str) -> list[str]:
+    tree = ast.parse(text, filename=filename)
+    out: list[str] = []
+    for node in ast.walk(tree):
+        names: list[str] = []
+        if isinstance(node, ast.Import):
+            names = [a.name for a in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names = [node.module or "", *(f"{node.module}.{a.name}" for a in node.names)]
+        elif isinstance(node, ast.Call) and _dotted(node.func) in (
+            "importlib.import_module",
+            "import_module",
+            "__import__",
+        ):
+            names = [_joined_string(a) or "<computed>" for a in node.args[:1]]
+        for name in names:
+            if name == "<computed>" or _SOURCE_MODULES.search(name):
+                out.append(f"{filename}:{node.lineno} imports {name}")
+    return out
+
+
+def test_the_action_engine_cannot_reach_a_customers_database() -> None:
+    offenders: list[str] = []
+    for path in ACTION_MODULES:
+        assert path.is_file(), f"{path} is missing - this invariant is guarding nothing"
+        offenders += _source_reach(path.read_text(encoding="utf-8"), filename=path.name)
+    assert not offenders, "An action may write DMS's own tables only:\n" + "\n".join(offenders)
+
+
+def test_the_lake_side_of_an_action_only_reads() -> None:
+    """``onto_objects`` reads the lake for the engine. No statement in it may be a write."""
+    path = ACTION_MODULES[1]
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    skip = _docstring_ids(tree)
+    writes = [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in skip
+        and _SOURCE_WRITE.match(node.value)
+    ]
+    assert writes == []
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "from dms_executor.db_connector import connect",
+        "from dms_executor import db_connector",
+        "import dms_executor.drivers.mysql",
+        "import pymysql",
+        "import duckdb",
+        'm = __import__("sqlite3")',
+        "import importlib\nm = importlib.import_module(name)",
+    ],
+)
+def test_the_action_invariant_can_fail(snippet: str) -> None:
+    text = ACTION_MODULES[0].read_text(encoding="utf-8")
+    assert snippet not in text
+    assert _source_reach(text + "\n" + snippet + "\n", filename="probe.py")
+
+
 if __name__ == "__main__":  # pragma: no cover
     sys.exit(pytest.main([__file__, "-q"]))

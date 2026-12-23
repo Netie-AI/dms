@@ -43,6 +43,7 @@ def test_features_default_off(monkeypatch) -> None:
         "sources_page": False,
         "figure_drill": False,
         "onto_review_ui": False,
+        "onto_review": False,
     }
 
 
@@ -56,6 +57,7 @@ def test_features_reject_words(monkeypatch) -> None:
         DMS_ACTIONS="true",
         DMS_FIGURE_DRILL="true",
         DMS_ONTO_REVIEW_UI="true",
+        DMS_ONTO_ASK="true",
     ) == {
         "ready_guide": False,
         "sign": False,
@@ -67,6 +69,7 @@ def test_features_reject_words(monkeypatch) -> None:
         "sources_page": False,
         "figure_drill": False,
         "onto_review_ui": False,
+        "onto_review": False,
     }
 
 
@@ -89,6 +92,7 @@ def test_features_digit_one(monkeypatch) -> None:
         DMS_SOURCES_PAGE="1",
         DMS_FIGURE_DRILL="1",
         DMS_ONTO_REVIEW_UI="1",
+        DMS_ONTO_ASK="1",
     ) == {
         "ready_guide": True,
         "sign": True,
@@ -100,4 +104,5 @@ def test_features_digit_one(monkeypatch) -> None:
         "sources_page": True,
         "figure_drill": True,
         "onto_review_ui": True,
+        "onto_review": True,
     }

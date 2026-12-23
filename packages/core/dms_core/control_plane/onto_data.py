@@ -651,10 +651,26 @@ class OntologyDataStore:
         self._items[item.id] = item
         return item
 
-    def approve(self, item_id: str, *, actor: str) -> ItemRow | None:
+    def space_items(self, space_id: str | None, status: str) -> list[dict[str, Any]]:
+        """One Space's items in one status, oldest first. Scoped whatever the flag says."""
+        rows = [
+            row
+            for row in self._items.values()
+            if row.status == status
+            and _kept_in_scope(row.kind, self._versions.get(row.version_id), space_id)
+        ]
+        rows.sort(key=lambda row: (row.ts, row.id))
+        return [_public_item(row) for row in rows]
+
+    def approve(
+        self, item_id: str, *, actor: str, payload: Mapping[str, Any] | None = None
+    ) -> ItemRow | None:
+        """Confirm one item. ``payload`` is the steward's corrected wording of it."""
         row = self._items.get(item_id)
         if row is None:
             return None
+        if payload is not None:
+            row.payload = dict(payload)
         row.status = "approved"
         row.approved_by = actor
         row.approval_ref = str(uuid4())
@@ -939,7 +955,14 @@ class PostgresOntologyDataStore:
             conn.close()
         return item
 
-    def approve(self, item_id: str, *, actor: str) -> ItemRow | None:
+    def space_items(self, space_id: str | None, status: str) -> list[dict[str, Any]]:
+        """One Space's items in one status, oldest first. Scoped whatever the flag says."""
+        return [_public_item(row) for row in self._scoped(status, space_id)]
+
+    def approve(
+        self, item_id: str, *, actor: str, payload: Mapping[str, Any] | None = None
+    ) -> ItemRow | None:
+        """Confirm one item. ``payload`` is the steward's corrected wording of it."""
         item = _uuid_text(item_id)
         if item is None:
             return None
@@ -955,11 +978,12 @@ class PostgresOntologyDataStore:
                    SET status = 'approved',
                        approved_by = %s,
                        approval_ref = %s,
+                       payload = COALESCE(%s::jsonb, payload),
                        ts = %s
                  WHERE id = %s
                 RETURNING {_ITEM_COLUMNS}
                 """,
-                (actor, ref, now, item),
+                (actor, ref, None if payload is None else json.dumps(dict(payload)), now, item),
             ).fetchone()
             conn.commit()
         except Exception:
