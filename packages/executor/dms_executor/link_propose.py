@@ -456,6 +456,8 @@ def _add_link(onto: Any, payload: Mapping[str, Any]) -> None:
         return
     if child not in onto.objects or parent not in onto.objects:
         return
+    if any(payload.get("from_transforms") or ()):
+        return  # a derived key part; the plain path reads it itself
     wanted_from = tuple(str(col).casefold() for col in from_cols)
     wanted_to = tuple(str(col).casefold() for col in to_cols)
     for link in onto.links.values():
