@@ -99,6 +99,11 @@ Append-only. Never edited, only added to. Newest first.
 
 - **What.** `.github/workflows/ui-image.yml`: a push to `main` now also tags the Studio build `ghcr.io/netie-ai/studio:main` and `:sha-<short sha>` (the `dms-studio` tags stay), and a new `push-api` job builds `apps/api/Dockerfile` and pushes `ghcr.io/netie-ai/dms-api:main` and `:sha-<short sha>`. The cortex-contract wheel comes from the same sparse checkout, token and `python -m build --outdir deploy/wheelhouse` step as `compose-tls-smoke` in `ci.yml`. No Dockerfile changed. Actions are SHA-pinned like the rest of the file.
 - **Checks.** YAML parses; actionlint 1.7.12 with shellcheck reports no errors. The workflow has not run on GitHub yet.
+## 2026-12-04 - CITE-EXAMPLE-01: the envelope names the verified example that shaped an answer (#981)
+
+- **What.** `DMS_CITE_EXAMPLE` is off unless a true token. On, a served answer lists each steward-approved verified example that was in the model's prompt as `verified_examples` (`question`, `approver`) on the `POST /v1/chat/ask` envelope, and Studio shows "Based on verified example: <question> (approved by <approver>)". The stored SQL and answer are never listed; the example stays context and the model still writes the SQL (DR-0012).
+- **Rules.** Only a row with a recorded approver is cited (a user Yes row or pick memory has none). At most 3. An abstain lists none. Off, the envelope and the Studio markup are unchanged. The key is a DMS stamp like `ai_first`, not a `contract/` field. An approver that looks like an email is masked by the existing PII pass.
+- **Tests.** `tests/test_cite_example_01.py` (envelope, rendered text and rows, on and off, off byte-identical) and `ResultView.test.ts`.
 
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
