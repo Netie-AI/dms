@@ -74,8 +74,18 @@ class Handler(BaseHTTPRequestHandler):
                 status, out = 502, b'{"error":{"type":"upstream_unreachable"}}'
         with LOG.open("a") as fh:
             row = {"role": role, "status": status, "s": round(time.time() - started, 1)}
+            row["reply"] = _reply_head(out)
             fh.write(json.dumps(row) + "\n")
         self._send(status, out)
+
+
+def _reply_head(out: bytes) -> str:
+    """Start of the model's reply, to read why a turn ran no SQL. Synthetic data only."""
+    try:
+        message = json.loads(out)["choices"][0]["message"]
+    except (ValueError, KeyError, IndexError, TypeError):
+        return out[:200].decode("utf-8", "replace")
+    return json.dumps(message)[:700]
 
 
 def main() -> None:
