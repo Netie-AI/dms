@@ -2,8 +2,8 @@
 
 Date: 2026-12-23. Writer: Claude family (Claude Code). Not PASS. Not verified by a second session.
 Lane: CLI shim on the NAS (model "claude"), people and steward played by "haiku". Synthetic company.
-Repeat: `sh scripts/fde/rehearsal.sh` on the NAS host. The steps below were run one at a time while
-defects were being fixed; the single `all` pass has not been run end to end.
+Repeat: `sh scripts/fde/rehearsal.sh` on the NAS host. The first results below come from steps run
+one at a time while defects were being fixed.
 
 ## Result
 
@@ -38,6 +38,16 @@ answer were refused, every ask-back shown was unusable, and all four simulated b
 5. A price read straight from the price list was refused by the figure check.
 6. Listing how a state is spelled was refused and region counts were given instead.
 7. With the AI lane down the answer does not say the AI service is unreachable.
+
+## Slow lane run
+
+A second run used the other shim lane on a loaded host (load about 25). Median model call 19.5 s,
+8 calls failed with 502. 7 of the first 17 questions ended in `serving_deadline_exceeded` although
+the deadline was 120 s, and the customer read "not found in the database". A slow or failing model
+is reported to the user as missing data.
+
+`DMS_HARNESS_SEC` was off in every run here. A customer deploy is meant to set it to 1, so the
+rehearsal says nothing about the harness with it on.
 
 ## Open: product and docs
 
