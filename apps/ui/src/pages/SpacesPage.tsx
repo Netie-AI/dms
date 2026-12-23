@@ -148,7 +148,8 @@ export function SpaceRows({
               <div className="flex flex-wrap items-center gap-1.5">
                 <Pill>
                   {st.status === "ok"
-                    ? `${attached.length} sources`
+                    ? // The list holds connected sources; uploaded files count on the Space.
+                      `${Math.max(attached.length, space.source_count)} sources`
                     : st.status === "loading"
                       ? "—"
                       : `${space.source_count} sources`}

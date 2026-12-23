@@ -37,6 +37,18 @@ function rows(spaces: SpaceSummary[], sourceState: Record<string, SourceState>, 
 
 afterEach(() => vi.unstubAllGlobals());
 
+describe("TRIAL-01 the card counts uploaded files too", () => {
+  it("shows the Space's count when it is higher than the connected list", () => {
+    const html = rows(
+      [{ ...alpha, source_count: 3 }],
+      { "sp-alpha": { status: "ok", sources: [{ id: "1", kind: "sql", ref: "erp", scope: "space", space_id: "sp-alpha", space_name: null }] } },
+      null,
+    );
+    expect(html).toContain("3 sources");
+    expect(html).not.toContain("1 sources");
+  });
+});
+
 describe("SPACES-P0 a new Space appears at once", () => {
   it("renders the new Space and the next step without a reload", async () => {
     const fetchMock = vi.fn(async () =>
