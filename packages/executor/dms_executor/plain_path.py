@@ -63,7 +63,7 @@ from typing import Any
 
 from dms_executor import onto_struct
 from dms_executor.onto_struct import STRUCT_KINDS
-from dms_executor.plain_askback import join_help, suggest_question
+from dms_executor.plain_askback import fan_help, join_help, suggest_question
 
 logger = logging.getLogger(__name__)
 
@@ -1534,7 +1534,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             state.unlinked = why
         state.sql_failures += 1
         state.failed = why
-        fix = join_help(why)
+        fix = join_help(why) or fan_help(why, statement)
         if fix:
             # One more turn: the refusal is about the statement's shape.
             return json.dumps({"error": why, "how_to_fix": fix}), True, state.sql_failures > 2
