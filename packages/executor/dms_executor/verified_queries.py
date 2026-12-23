@@ -1300,8 +1300,58 @@ def _adjust_dialect(dialect: str | None) -> str:
     return dialect if dialect is not None else SERVING_DIALECT
 
 
-def _mask_adjust_rows(sql: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Same payload mask the answer envelope uses. The SQL text is not returned."""
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _source_kinds(
+    sql: str, rows: list[dict[str, Any]], *, db: Path, allowed: set[str], dialect: str | None
+) -> dict[str, str]:
+    """Row column -> PII kind from the source columns it reads (PII-LINEAGE-02)."""
+    from dms_core.pii import classify_column
+
+    from dms_executor.demo_warehouse import connect_serving
+    from dms_executor.output_lineage import UNKNOWN, output_kinds
+    from dms_executor.plain_path import schema_map
+
+    keys = list(rows[0]) if rows else []
+    try:
+        mapped = schema_map(db, allowed, dialect=dialect, space_id=None, ontology_items=None)
+        tables = {
+            str(info["name"]): [str(col["name"]) for col in info.get("columns") or []]
+            for info in mapped["tables"].values()
+        }
+        seen: dict[tuple[str, str], str | None] = {}
+
+        def kind_of(table: str, column: str) -> str | None:
+            if (table, column) not in seen:
+                quoted = ".".join(_quoted(part) for part in table.split("."))
+                name = _quoted(column)
+                sql_sample = f"SELECT {name} FROM {quoted} WHERE {name} IS NOT NULL LIMIT 50"
+                try:
+                    con = connect_serving(db)
+                    try:
+                        values = [row[0] for row in con.execute(sql_sample).fetchall()]
+                    finally:
+                        con.close()
+                    seen[(table, column)] = classify_column(column, values, table=table)
+                except Exception:
+                    seen[(table, column)] = UNKNOWN
+            return seen[(table, column)]
+
+        kinds = output_kinds(sql, tables, kind_of, dialect=dialect or "duckdb")
+    except Exception:
+        logger.warning("adjust_sql_source_kinds_unavailable")
+        kinds = None
+    if kinds is None or len(kinds) != len(keys):
+        return {key: "unknown" for key in keys}
+    return {key: kind for key, kind in zip(keys, kinds, strict=True) if kind}
+
+
+def _mask_adjust_rows(
+    sql: str, rows: list[dict[str, Any]], *, db: Path, allowed: set[str], dialect: str | None
+) -> list[dict[str, Any]]:
+    """Envelope mask plus the source-column mask. The SQL text is not returned."""
     from dms_core.pii import fail_closed_mask_payload
 
     from dms_executor.sql_currency import served_column_sources
@@ -1319,6 +1369,7 @@ def _mask_adjust_rows(sql: str, rows: list[dict[str, Any]]) -> list[dict[str, An
         sources=[],
         sql_used=None,
         column_sources=sources,
+        source_kinds=_source_kinds(sql, prepared, db=db, allowed=allowed, dialect=dialect),
     )
     out = masked.get("rows")
     if not isinstance(out, list):
@@ -1370,7 +1421,7 @@ def run_gated_sql(
         raise ValueError("serving_unavailable") from None
     if err or rows is None:
         raise ValueError(err or "execute_failed")
-    masked = _mask_adjust_rows(sql_text, rows)
+    masked = _mask_adjust_rows(sql_text, rows, db=Path(db), allowed=allowed, dialect=read)
     shown = masked[:_ADJUST_PREVIEW_CAP]
     return {
         "ok": True,
