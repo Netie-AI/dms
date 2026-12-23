@@ -126,3 +126,80 @@ def test_without_a_column_list_keys_are_still_measured(lake: Path) -> None:
     fine = f"select sum(o.amount) from orders o join customers c on {KEY}"
     assert join_fanout_reason(fine, lake, "duckdb") is None
     assert join_fanout_reason(REPEATED["cte"], lake, "duckdb") is not None
+
+
+ONE_CHAIN = {
+    "count_parent_first": (
+        "select count(*) total from customers c join orders o using(customer_id)",
+        3,
+    ),
+    "count_order_first_lines": (
+        "select count(*) total from orders o join items i using(order_id)",
+        4,
+    ),
+    "count_three_down": (f"select count(*) total {JOINED}", 4),
+    "count_in_a_cte": (f"with j as ({WIDE}) select count(*) total from j", 4),
+    "sum_one_over_lines": ("select sum(1) total from orders o join items i using(order_id)", 4),
+    "function_over_child_and_parent": (
+        "select sum(greatest(i.qty*o.amount - i.qty, 0)) total "
+        "from items i join orders o on o.order_id=i.order_id",
+        2890,
+    ),
+}
+
+
+@pytest.mark.parametrize(("sql", "total"), ONE_CHAIN.values(), ids=ONE_CHAIN)
+def test_one_finest_grain_is_counted(lake: Path, sql: str, total: int) -> None:
+    assert _run(lake, sql) == [{"total": total}]
+
+
+def test_count_by_region_from_the_parent_is_served(lake: Path) -> None:
+    sql = (
+        "select c.region, count(*) n from customers c join orders o using(customer_id) "
+        "group by 1 order by 1"
+    )
+    assert _run(lake, sql) == [{"region": r, "n": 1} for r in "ENS"]
+
+
+MIXED = {
+    "greatest": "sum(greatest(o.amount-coalesce(p.paid,0),0))",
+    "subtraction": "sum(o.amount-coalesce(p.paid,0))",
+    "coalesce": "sum(coalesce(p.paid, o.amount))",
+    "least": "sum(least(o.amount, p.paid))",
+    "function": "sum(abs(o.amount - p.paid))",
+}
+
+
+@pytest.mark.parametrize("total", MIXED.values(), ids=MIXED)
+def test_a_parent_column_beside_a_child_column_is_refused(lake: Path, total: str) -> None:
+    con = duckdb.connect(str(lake))
+    con.execute("create table payments(order_id int, paid int)")
+    con.execute("insert into payments values (10,30),(10,20),(11,200)")
+    con.close()
+    reset_cache()
+    sql = f"select {total} total from orders o left join payments p on p.order_id=o.order_id"
+    from dms_executor.plain_path import join_fanout_reason
+
+    assert str(join_fanout_reason(sql, lake, "duckdb")).startswith("fanout_refused")
+
+
+def test_two_independent_many_sides_are_not_counted(lake: Path) -> None:
+    con = duckdb.connect(str(lake))
+    con.execute("insert into orders values (13,1,900)")
+    con.close()
+    reset_cache()
+    sql = (
+        "select count(*) total from customers c join orders o using(customer_id) "
+        "join notes n using(customer_id)"
+    )
+    with pytest.raises(ValueError, match="fanout_refused"):
+        _run(lake, sql)
+
+
+def test_a_join_on_exists_says_how_to_fix(lake: Path) -> None:
+    sql = (
+        "select sum(o.amount) total from orders o join customers c on exists "
+        f"(select 1 from notes n where n.customer_id=o.customer_id and {KEY})"
+    )
+    with pytest.raises(ValueError, match="put the EXISTS in WHERE"):
+        _run(lake, sql)
