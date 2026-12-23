@@ -1245,6 +1245,22 @@ def onto_pg_enabled() -> bool:
     return os.environ.get("DMS_ONTO_PG", "0").strip() == "1"
 
 
+#: Said instead of a 200 when this install has a database and would not use it.
+APPROVAL_NOT_SAVED = (
+    "This approval was not saved. This install keeps approvals in memory, so a restart "
+    "would lose them. Ask your administrator to set DMS_ONTO_PG=1, then approve again."
+)
+
+
+def approval_would_be_lost() -> bool:
+    """True on an install with ``DATABASE_URL`` and ``DMS_ONTO_PG`` off.
+
+    With no database at all nothing DMS holds survives a restart; that is a
+    development run, and approvals work there as they always have.
+    """
+    return bool(os.environ.get("DATABASE_URL", "").strip()) and not onto_pg_enabled()
+
+
 def ontology_data_store() -> OntologyDataStore | PostgresOntologyDataStore:
     """In-memory store, or Postgres when the flag is on and a URL is bound.
 
