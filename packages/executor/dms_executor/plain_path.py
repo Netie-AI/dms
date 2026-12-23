@@ -1033,9 +1033,9 @@ class _Loop:
         self.seen_calls: set[str] = set()
         self.seen_sql: set[str] = set()
         self.join_basis: list[str] = []
-        self.join_choices: list[dict[str, str]] = []
+        #: the last "these two tables have no link" refusal, while nothing has answered
+        self.unlinked: str = ""
         self._pending_basis: list[str] = []
-        self._pending_choices: list[dict[str, str]] = []
         self.projection_trim_asked = False
         self.shape_asked = False
         self.sql_nudge_asked = False
@@ -1492,8 +1492,8 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             state.failed = fanout
             return json.dumps({"error": fanout}), True, True
     if why:
-        if state._pending_choices:
-            state.join_choices = list(state._pending_choices)
+        if why.startswith("unverified_join:no_plausible_key:"):
+            state.unlinked = why
         state.sql_failures += 1
         state.failed = why
         fix = join_help(why)
@@ -1580,7 +1580,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
     state.rows_masked = masked
     state.result = result.get("result")
     state.join_basis = list(state._pending_basis)
-    state.join_choices = []
+    state.unlinked = ""
     state.failed = ""
     preview_rows = _compose_rows_preview(masked)
     payload = {
@@ -1630,7 +1630,7 @@ def _peek_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
     state.rows = state.rows_masked = state.result = state.sql = None
     state.reads = ()
     state.join_basis, state._pending_basis = [], []
-    state.join_choices, state._pending_choices = [], []
+    state.unlinked = ""
     state.failed = ""
     state.sql_failures = failures
     # A peeked statement may still be sent to run_sql as the answer.
@@ -1852,7 +1852,6 @@ def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
     from dms_executor.ai_floor_direct import check_sql
 
     state._pending_basis = []
-    state._pending_choices = []
     why = check_sql(sql, state.mapped["dialect"], state.grants)
     cited: list[str] = []
     if why and why.startswith("ungranted"):
@@ -1860,13 +1859,12 @@ def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
         return why, cited
     if why:
         return why, cited
-    join, bases, choices = _evaluate_join_and_union(
+    join, bases = _evaluate_join_and_union(
         sql,
         space_id=state.space_id,
         mapped=state.mapped,
     )
     if join:
-        state._pending_choices = choices
         return join, []
     state._pending_basis = bases
     lookup = _lookup_name_reason(sql, state.mapped)
@@ -2297,64 +2295,15 @@ def _unwrap_col_expr(node: Any) -> Any:
     return cur
 
 
-def _candidate_key_choices(
-    left_table: str, right_table: str, mapped: Mapping[str, Any]
-) -> list[dict[str, str]]:
-    tables = mapped.get("tables")
-    if not isinstance(tables, Mapping):
-        return []
-    linfo = tables.get(left_table.lower())
-    rinfo = tables.get(right_table.lower())
-    if not isinstance(linfo, Mapping) or not isinstance(rinfo, Mapping):
-        return []
-    lname = str(linfo.get("name") or left_table)
-    rname = str(rinfo.get("name") or right_table)
-    pairs: list[tuple[int, str, str]] = []
-    for lc in linfo.get("columns") or []:
-        if not isinstance(lc, Mapping):
-            continue
-        lcol = str(lc.get("name") or "").strip()
-        if not lcol or lcol in _PROVENANCE_COLS:
-            continue
-        for rc in rinfo.get("columns") or []:
-            if not isinstance(rc, Mapping):
-                continue
-            rcol = str(rc.get("name") or "").strip()
-            if not rcol or rcol in _PROVENANCE_COLS:
-                continue
-            if not _types_ok(str(lc.get("type") or ""), str(rc.get("type") or "")):
-                continue
-            prio = (
-                0
-                if lcol.lower() == rcol.lower()
-                else (1 if (_is_key_col_name(lcol) or _is_key_col_name(rcol)) else 2)
-            )
-            pairs.append((prio, lcol, rcol))
-    pairs.sort()
-    choices: list[dict[str, str]] = []
-    for _prio, lcol, rcol in pairs[:4]:
-        expr = f"{lname}.{lcol} = {rname}.{rcol}"
-        choices.append(
-            {
-                "label": f"Join on {expr}",
-                "sql_preview": f"SELECT * FROM {lname} JOIN {rname} ON {expr}",
-            }
-        )
-    if not choices:
-        expr = f"{lname} x {rname}"
-        choices.append({"label": f"Specify join key for {expr}", "sql_preview": ""})
-    return choices
-
-
 def _evaluate_join_and_union(
     sql: str,
     *,
     space_id: str | None,
     mapped: Mapping[str, Any],
-) -> tuple[str | None, list[str], list[dict[str, str]]]:
+) -> tuple[str | None, list[str]]:
     """Allow joins and UNION ALL when backed by a plausible key/shape, recording basis."""
     if not _JOIN_OR_UNION_RE.search(sql):
-        return None, [], []
+        return None, []
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -2365,7 +2314,7 @@ def _evaluate_join_and_union(
     try:
         tree = parse_one(sql, read=read_dialect)
     except Exception:  # noqa: BLE001
-        return ("unverified_join:parse" if space_id else None), [], []
+        return ("unverified_join:parse" if space_id else None), []
 
     raw_tables = mapped.get("tables")
     tables: Mapping[str, Any] = raw_tables if isinstance(raw_tables, Mapping) else {}
@@ -2429,7 +2378,7 @@ def _evaluate_join_and_union(
     phys_tables: set[str] = set()
     for t in tree.find_all(exp.Table):
         if not isinstance(t.this, exp.Identifier):
-            return ("unverified_join:table_function" if space_id else None), [], []
+            return ("unverified_join:table_function" if space_id else None), []
         if not t.db and not t.catalog and str(t.name).lower() in ctes:
             continue
         ct = _canon_table(t)
@@ -2438,7 +2387,7 @@ def _evaluate_join_and_union(
 
     has_join = any(isinstance(j, exp.Join) for j in tree.find_all(exp.Join))
     if len(phys_tables) < 2 and not has_join:
-        return None, bases, []
+        return None, bases
 
     # Build lookup index of plausible links
     direct_basis: dict[tuple[str, str, str, str], str] = {}
@@ -2680,13 +2629,8 @@ def _evaluate_join_and_union(
                         f"unverified_join:{ta} x {tb} joined without its key; "
                         f"plausible key: {known[0]}",
                         [],
-                        [],
                     )
-                return (
-                    f"unverified_join:no_plausible_key:{ta} x {tb}",
-                    [],
-                    _candidate_key_choices(ta, tb, mapped),
-                )
+                return f"unverified_join:no_plausible_key:{ta} x {tb}", []
 
         # Also check col IN (SELECT col FROM other) in WHERE
         where_node = sel.args.get("where")
@@ -2722,15 +2666,10 @@ def _evaluate_join_and_union(
                                 f"unverified_join:{ta} x {tb} subquery without its key; "
                                 f"plausible key: {known[0]}",
                                 [],
-                                [],
                             )
-                        return (
-                            f"unverified_join:no_plausible_key:{ta} x {tb}",
-                            [],
-                            _candidate_key_choices(ta, tb, mapped),
-                        )
+                        return f"unverified_join:no_plausible_key:{ta} x {tb}", []
 
-    return None, bases, []
+    return None, bases
 
 
 def _col_stem(col: str) -> str | None:
@@ -3597,15 +3536,36 @@ def _retry_e4_from_rows(
     )
 
 
+def ungranted_text(table: str) -> str:
+    return (
+        f"This question needs the table {table}, which this Space has not granted, so no "
+        "figure was worked out. Ask your administrator to grant it, then ask again."
+    )
+
+
+def _unlinked_text(reason: str, mapped: Mapping[str, Any]) -> str:
+    """Name the two tables of an ``unverified_join:no_plausible_key:a x b`` refusal."""
+    info = mapped.get("tables") if isinstance(mapped, Mapping) else None
+    names = []
+    for key in reason.split(":", 2)[-1].split(" x ", 1):
+        entry = info.get(key) if isinstance(info, Mapping) else None
+        names.append(str(entry["name"]) if isinstance(entry, Mapping) else key)
+    return (
+        f"This question needs {' and '.join(names)} combined, and there is no confirmed link "
+        "between them in this Space, so no figure was worked out. A data steward can confirm "
+        "the link in Studio, then ask again."
+    )
+
+
 def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
-    from dms_executor.envelope import attach_clarify_block, build_answer_envelope
+    from dms_executor.envelope import build_answer_envelope
 
     if state.ask_back or (state.ungranted and not state.rows):
         table = state.ungranted[0] if state.ungranted else "that table"
-        text = f"This question needs the table {table}, which this Space has not granted."
+        text = ungranted_text(table)
         env = build_abstain(
             reason="plain_ask_back",
             question=state.question,
@@ -3618,13 +3578,18 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             space_id=space_id,
             session_id=session_id,
             ask_mode="live",
-            route="needs_clarification",
+            route="abstain",
         )
-        attach_clarify_block(
-            env,
-            question=state.question,
-            readings=[{"id": "r1", "text": text, "sql_preview": ""}],
-            clarify_id=mint_id("clr"),
+        return _stamp(env, state)
+    if (not state.rows) and state.unlinked:
+        env = _abstain_env(
+            state.question,
+            state.unlinked,
+            space_id=space_id,
+            session_id=session_id,
+            ask_back=False,
+            sql=state.sql,
+            text=_unlinked_text(state.unlinked, state.mapped),
         )
         return _stamp(env, state)
     thin = (not state.rows) and state.failed in {
@@ -3658,42 +3623,6 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             session_id=session_id,
             ask_mode="live",
             route="abstain",
-        )
-        return _stamp(env, state)
-    if (not state.rows) and state.join_choices:
-        choice_labels = ", ".join(c["label"] for c in state.join_choices)
-        text = (
-            "No verified or inferred join key links those tables yet. "
-            f"Choose the candidate join key to use: {choice_labels}."
-        )
-        reason = state.failed or "unverified_join:no_plausible_key"
-        env = build_abstain(
-            reason=reason,
-            question=state.question,
-            sql=state.sql,
-            stage="plain",
-            answer_id=mint_id("ans"),
-            text=text,
-            sql_used=None,
-            rows=[],
-            assumptions=[reason],
-            space_id=space_id,
-            session_id=session_id,
-            ask_mode="live",
-            route="needs_clarification",
-        )
-        attach_clarify_block(
-            env,
-            question=state.question,
-            readings=[
-                {
-                    "id": f"k{idx + 1}",
-                    "text": item["label"],
-                    "sql_preview": item.get("sql_preview", ""),
-                }
-                for idx, item in enumerate(state.join_choices)
-            ],
-            clarify_id=mint_id("clr"),
         )
         return _stamp(env, state)
     if state.rows:
@@ -3829,6 +3758,7 @@ def _abstain_env(
     session_id: str | None,
     ask_back: bool,
     sql: str | None = None,
+    text: str | None = None,
 ) -> dict[str, Any]:
     from dms_core.ids import mint_id
 
@@ -3836,6 +3766,7 @@ def _abstain_env(
     from dms_executor.plain_reasons import plain_text
 
     _ = ask_back
+    stated = text  # a sentence that names tables; the reason table has none
     text = "I could not complete a query for this question."
     code = reason
     if reason == "OvCallError":
@@ -3862,7 +3793,7 @@ def _abstain_env(
         sql=sql,
         stage="plain",
         answer_id=mint_id("ans"),
-        text=plain_text(code, text),
+        text=stated or plain_text(code, text),
         sql_used=sql,
         rows=[],
         assumptions=[reason],

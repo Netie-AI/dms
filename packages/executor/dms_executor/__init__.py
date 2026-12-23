@@ -1133,6 +1133,9 @@ class Executor:
         generate seam ran, its setup fields reach the envelope on every path,
         including the contract-ask fallback after a generative miss.
         """
+        from dms_executor.confidence import note_question
+
+        note_question(question)
         import httpx
         from cortex_client.compute import (
             begin_answer_model_calls,

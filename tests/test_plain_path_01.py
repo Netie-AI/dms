@@ -476,7 +476,7 @@ def test_ungranted_asks_back_and_a_write_does_not(tmp_path: Path) -> None:
         dialect="sqlite",
         chat=Script([_use("run_sql", {"sql": "select secret from secrets"}, "1")]),
     )
-    assert denied["ask_back"] is True
+    assert denied["ask_back"] is False  # a direct abstain: no button could answer it
     assert denied["abstained"] is True
     assert "secrets" in str(denied["text"])
     assert denied["envelope"]["plain_executes"] == 0
