@@ -17,9 +17,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import duckdb  # noqa: E402
 import onto_lab_live as live  # noqa: E402
+from questions_v2 import V2  # noqa: E402
 
 
-def verdicts(runs: dict[str, tuple[str, str]], name: str) -> dict[str, dict[int, tuple[str, str]]]:
+def verdicts(
+    runs: dict[str, tuple[str, str]], name: str, v2: bool = False
+) -> dict[str, dict[int, tuple[str, str]]]:
     company = live.lab.build(name)
     con = duckdb.connect()
     live.lab.load_duckdb(con, company, "main")
@@ -30,6 +33,7 @@ def verdicts(runs: dict[str, tuple[str, str]], name: str) -> dict[str, dict[int,
 
     out: dict[str, dict[int, tuple[str, str]]] = {label: {} for label in runs}
     for i, (_q, sql) in enumerate(live.QUESTIONS[name]):
+        sql = V2.get(name, {}).get(i, sql) if v2 else sql
         trap = sql in (live.ASK, live.REFUSE)
         gold = None if trap else con.execute(sql).fetchall()
         for label, (folder, arm) in runs.items():
@@ -55,11 +59,13 @@ def bucket(verdict: str) -> str:
 
 
 def main(argv: list[str]) -> int:
-    only, base = "", ""
+    only, base, v2 = "", "", False
     runs: dict[str, tuple[str, str]] = {}
     for arg in argv:
         if arg.startswith("--only="):
             only = arg[7:]
+        elif arg == "--v2":
+            v2 = True
         elif arg.startswith("--diff="):
             base = arg[7:]
         else:
@@ -70,7 +76,7 @@ def main(argv: list[str]) -> int:
     totals = {label: {"right": 0, "wrong": 0, "none": 0} for label in runs}
     changes: list[str] = []
     for name in names:
-        got = verdicts(runs, name)
+        got = verdicts(runs, name, v2)
         line = [f"{name:<10}"]
         for label in runs:
             tally = {"right": 0, "wrong": 0, "none": 0}
