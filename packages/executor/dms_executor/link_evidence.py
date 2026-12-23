@@ -580,7 +580,9 @@ def column_facts(
                 ).fetchall()
             ]
             try:
-                kind = classify_column(col, sample, table=path)
+                # A typed date's digits are not a phone number: judge it by name only.
+                typed_date = info["type"].upper().startswith(("DATE", "TIMESTAMP"))
+                kind = classify_column(col, [] if typed_date else sample, table=path)
             except Exception:  # noqa: BLE001 - fail closed, as the masker does
                 kind = "unknown"
             if kind:
