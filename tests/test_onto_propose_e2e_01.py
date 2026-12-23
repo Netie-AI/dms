@@ -397,6 +397,9 @@ def test_fresh_csv_to_model_ontology_to_confirmed_answer(
         ("link", "ai:bronze.orders.customer_id->bronze.customers.customer_id"),
         ("measure", "revenue"),
         ("measure", "order_count"),
+        # ONTO-BUILD: personal columns are drafted by the classifier.
+        ("pii", "bronze.customers.customer_name"),
+        ("pii", "bronze.customers.email"),
     }
     assert all(i["status"] == "proposed" for i in proposal["items"])
     link = next(i for i in proposal["items"] if i["kind"] == "link")

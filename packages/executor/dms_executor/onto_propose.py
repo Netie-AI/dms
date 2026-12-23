@@ -256,6 +256,8 @@ def draft_space_ontology(
             out["parts"] = parts
             return _with_capped(out, capped)
         items, dropped = _check(con, schema, draft)
+        if items:
+            items.extend(_pii_items(con, schema))
         dropped.extend(
             {"kind": "table", "item": table, "reason": f"draft_{part['reason']}"}
             for part in parts
@@ -532,6 +534,29 @@ def _ask_model(context: Mapping[str, Any], client: Any) -> tuple[OntologyDraft |
         return None, "output_invalid"
     except Exception as exc:  # noqa: BLE001 - a failed draft stores nothing
         return None, type(exc).__name__
+
+
+#: Rows read per column to classify it. Values never leave this function.
+PII_SAMPLE = 20
+
+
+def _pii_items(con: Any, schema: Mapping[str, Mapping[str, str]]) -> list[dict[str, Any]]:
+    """A ``pii`` draft per column the classifier calls personal. No model, no values kept."""
+    from dms_core.pii import classify_column
+
+    items: list[dict[str, Any]] = []
+    for table, columns in schema.items():
+        bare = table.rsplit(".", 1)[-1]
+        for column in columns:
+            sample = con.execute(
+                f"SELECT CAST({_ident(column)} AS VARCHAR) FROM {_relation(table)} "
+                f"WHERE {_ident(column)} IS NOT NULL LIMIT {PII_SAMPLE}"
+            ).fetchall()
+            kind = classify_column(column, [str(r[0]) for r in sample], table=bare)
+            if kind:
+                payload = {"name": f"{table}.{column}", "table": table, "column": column}
+                items.append({"kind": "pii", "payload": {**payload, "pii_kind": kind}})
+    return items
 
 
 def _check(
