@@ -243,14 +243,25 @@ def _format_prefix(
             )
 
     onto = _ontology_text(str(catalog["space_id"]), list(catalog["tables"]), ontology_items)
+    head = [_SYSTEM_INSTRUCTIONS]
+    plan = catalog.get("mysql_dialect")
+    if isinstance(plan, Mapping):
+        # DMS_MYSQL_DIALECT only. Absent when the flag is off.
+        from dms_executor.mysql_dialect import prompt_block
+
+        dialect_text = prompt_block(str(plan.get("read") or ""))
+        if dialect_text:
+            # DMS text, not data: no escaping, so the SQL examples read as SQL.
+            head.append("<sql_dialect>\n" + dialect_text + "\n</sql_dialect>")
     prefix = "\n\n".join(
         [
-            _SYSTEM_INSTRUCTIONS,
+            *head,
             "<schema>\n" + _xml("\n\n".join(blocks)) + "\n</schema>",
             "<restricted_sources>\n"
             + _xml("\n".join(restricted_lines) or "none")
             + "\n</restricted_sources>",
             "<ontology>\n" + _xml(onto or "none") + "\n</ontology>",
+            *_offline_block(catalog),
         ]
     )
     return {
@@ -264,6 +275,18 @@ def _format_prefix(
         "dialect": SERVING_DIALECT,
         "token_columns": catalog["token_columns"],
     }
+
+
+def _offline_block(catalog: Mapping[str, Any]) -> list[str]:
+    offline = catalog.get("offline") or []
+    if not offline:
+        return []
+    return [
+        "<offline_sources>\n"
+        + _xml(offline_sentence(offline))
+        + "\nIf the question needs one of these, do not answer from another table. "
+        "Say which source was not read.\n</offline_sources>"
+    ]
 
 
 def _user_prompt(question: str, snapshot: Mapping[str, Any], examples: str) -> str:
@@ -915,6 +938,8 @@ def _attach_lineage(env: dict[str, Any], res: InplaceExecutionResult) -> None:
         "sources": source_refs,
         "value_lineage": value_lineage,
     }
+    if res.dialect is not None:
+        env["source_lineage"]["sql_dialect"] = dict(res.dialect)
 
 
 def _stamp_meta(env: dict[str, Any], state: _InplaceState) -> dict[str, Any]:
@@ -927,6 +952,45 @@ def _stamp_meta(env: dict[str, Any], state: _InplaceState) -> dict[str, Any]:
         env["served_model"] = state.served_model
     if state.served_provider:
         env["served_provider"] = state.served_provider
+    return _name_offline(env, state)
+
+
+#: A probe code in words the person who owns the source can act on.
+_OFFLINE_WORDS = {
+    "auth": "its login was refused",
+    "permission": "its login may not read it",
+    "network": "it did not answer",
+    "tls": "the secure connection failed",
+    "vault": "OpenVault did not return its login",
+    "error": "DMS could not read its list of tables",
+    "bad_database": "it has no database of that name",
+    "bucket_not_found": "there is no bucket or container of that name",
+    "wrong_region": "the bucket is in another region",
+    "no_tables": "its login may read no table",
+}
+
+
+def offline_sentence(offline: Sequence[Mapping[str, str]]) -> str:
+    """Which connected sources were not read, and why. Empty when all were."""
+    return " ".join(
+        f"{src['name']} was not read: {_OFFLINE_WORDS.get(src['reason'], 'it did not answer')}."
+        for src in offline
+    )
+
+
+def _name_offline(env: dict[str, Any], state: _InplaceState) -> dict[str, Any]:
+    """Say which source was missing. An answer from the rest must not pass for the whole."""
+    offline = list(state.catalog.get("offline") or [])
+    if not offline:
+        return env
+    env["sources_offline"] = offline
+    noted = [f"source_offline:{src['source_id']}:{src['reason']}" for src in offline]
+    env["assumptions"] = [*(env.get("assumptions") or []), *noted]
+    if env.get("abstained"):
+        text = f"{env.get('text') or ''} {offline_sentence(offline)}".strip()
+        for key in ("text", "answer"):
+            if key in env:
+                env[key] = text
     return env
 
 
