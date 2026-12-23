@@ -23,6 +23,11 @@ from pathlib import Path
 from typing import Any
 
 NOT_FOUND = "not found in the database"
+#: No on an ask that never ran a query: nothing was searched, so nothing is "not found".
+NOT_LOOKED_UP = (
+    "Nothing was looked up for that question, so there is no figure. "
+    "Ask it another way, or ask your administrator."
+)
 _LOCK = threading.Lock()
 _PENDING: dict[str, dict[str, Any]] = {}
 _HOLDS: dict[str, dict[str, Any]] = {}
@@ -677,6 +682,7 @@ def apply_reconfirm(
         "suggested_question": suggested,
         "question": question,
         "reason_code": reason,
+        "looked_up": bool(str(env.get("sql_used") or "").strip()),
         "space_id": space_id,
         "session_id": session_id,
         "tables": list(tables) if tables else None,
@@ -734,7 +740,25 @@ def apply_reconfirm(
     from cortex_client.compute import recorded_model_calls
 
     out["model_calls"] = recorded_model_calls()
-    return _finish(out)
+    finished = _finish(out)
+    # A Yes with nothing to run is not an offer. The hygiene step has had its
+    # turn to put real readings in place of an empty suggestion.
+    if finished.get("reconfirm") is block and not _yes_does_something(block, pending):
+        take_pending(token)
+        finished = dict(finished)
+        finished.pop("reconfirm")
+    return finished
+
+
+def _yes_does_something(block: dict[str, Any], pending: dict[str, Any]) -> bool:
+    return bool(
+        str(block.get("suggested_question") or "").strip()
+        or str(block.get("closest_question") or "").strip()
+        or block.get("definition")
+        or block.get("readings")
+        or pending.get("sql")
+        or pending.get("cortex_confirm")
+    )
 
 
 def record_decline(
@@ -793,7 +817,7 @@ def decline_envelope(pending: dict[str, Any]) -> dict[str, Any]:
         stage="reconfirm_no",
         ask_id=ask_id,
         answer_id=ask_id,
-        text=NOT_FOUND,
+        text=NOT_FOUND if pending.get("looked_up") else NOT_LOOKED_UP,
         abstain_reason=str(pending.get("reason_code") or "abstain"),
         values=[],
         rows=[],
