@@ -408,6 +408,9 @@ def create_app() -> FastAPI:
         app.include_router(webhooks.router)
     if feedback.enabled():
         app.include_router(feedback.router)
+    from dms_api.routes.onto_readiness import router as onto_readiness_router
+
+    app.include_router(onto_readiness_router)
     return app
 
 
