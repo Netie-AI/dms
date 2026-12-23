@@ -96,13 +96,9 @@ class ApplyBody(_Body):
     approval_ref: str = Field(max_length=400)
 
 
-def _gate(settings: Any, cortex: Any, task: str, space: str, *, write: bool = True) -> str:
-    actor = _require_steward_identity(settings)
-    decision = compliance_gate(
-        action=task, actor=actor, metadata={"task_id": task, "space_id": space}, client=cortex
-    )
-    enforce(decision, mutation=write)
-    return actor
+def _about(task: str, actor: str, space: str) -> dict[str, Any]:
+    """What every gate call here says: the task, the configured actor and the Space."""
+    return {"action": task, "actor": actor, "metadata": {"task_id": task, "space_id": space}}
 
 
 def _refused(exc: Exception) -> HTTPException:
@@ -130,13 +126,17 @@ def read_review(space_id: str, settings: SettingsDep, cortex: CortexDep) -> dict
     if wiring.onto_demo_space(space_id):
         # A seeded Space keeps its built-in ontology, so this page would govern nothing.
         raise HTTPException(status_code=404, detail="unknown ontology section: review")
-    _gate(settings, cortex, "ontology.review", space_id, write=False)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("ontology.review", actor, space_id))
+    enforce(decision, mutation=False)
     return {**wiring.onto_review_page(space_id), "actions": engine.enabled()}
 
 
 @review_router.post("/propose")
 def propose(body: _Body, settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
-    actor = _gate(settings, cortex, "ontology.propose", body.space_id)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("ontology.propose", actor, body.space_id))
+    enforce(decision)
     return wiring.onto_review_propose(
         body.space_id, actor=actor, tenant_id=bound_tenant_id(settings.dms_tenant_id)
     )
@@ -144,7 +144,9 @@ def propose(body: _Body, settings: SettingsDep, cortex: CortexDep) -> dict[str, 
 
 @review_router.post("/need")
 def propose_need(body: NeedBody, settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
-    actor = _gate(settings, cortex, "ontology.propose", body.space_id)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("ontology.propose", actor, body.space_id))
+    enforce(decision)
     need = {"kind": body.kind, "words": body.words, "from": body.from_object, "to": body.to_object}
     try:
         return wiring.onto_review_need(
@@ -156,7 +158,9 @@ def propose_need(body: NeedBody, settings: SettingsDep, cortex: CortexDep) -> di
 
 @review_router.post("/measure")
 def write_measure(body: MeasureBody, settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
-    actor = _gate(settings, cortex, "ontology.propose", body.space_id)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("ontology.propose", actor, body.space_id))
+    enforce(decision)
     try:
         return wiring.onto_review_measure(
             body.space_id,
@@ -172,7 +176,11 @@ def write_measure(body: MeasureBody, settings: SettingsDep, cortex: CortexDep) -
 def decide(
     item_id: str, body: DecisionBody, settings: SettingsDep, cortex: CortexDep
 ) -> dict[str, Any]:
-    actor = _gate(settings, cortex, f"ontology.{body.decision}", body.space_id)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(
+        client=cortex, **_about(f"ontology.{body.decision}", actor, body.space_id)
+    )
+    enforce(decision)
     try:
         row, payload = wiring.onto_review_decide(
             body.space_id, item_id, body.decision, body.changes
@@ -218,7 +226,9 @@ def _record(
 # ---------------------------------------------------------------- things
 @things_router.get("/runs")
 def list_runs(space_id: str, settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
-    _gate(settings, cortex, "onto_action.list", space_id, write=False)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("onto_action.list", actor, space_id))
+    enforce(decision, mutation=False)
     space = wiring.onto_space_id(space_id)
     return {"runs": [vars(r) for r in engine.things_store().runs(space)]}
 
@@ -227,7 +237,9 @@ def list_runs(space_id: str, settings: SettingsDep, cortex: CortexDep) -> dict[s
 def list_things(
     space_id: str, type: str, settings: SettingsDep, cortex: CortexDep, find: str = ""
 ) -> dict[str, Any]:
-    _gate(settings, cortex, "onto_action.list", space_id, write=False)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("onto_action.list", actor, space_id))
+    enforce(decision, mutation=False)
     try:
         return wiring.onto_things(space_id, type, find)
     except ValueError as exc:
@@ -236,7 +248,9 @@ def list_things(
 
 @things_router.post("/types")
 def add_type(body: OwnTypeBody, settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
-    actor = _gate(settings, cortex, "ontology.propose", body.space_id)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("ontology.propose", actor, body.space_id))
+    enforce(decision)
     try:
         return wiring.onto_own_type(
             body.space_id,
@@ -254,7 +268,9 @@ def declare(
     item_id: str, body: DeclareBody, settings: SettingsDep, cortex: CortexDep
 ) -> dict[str, Any]:
     """The steward's properties and rules for one confirmed thing, checked as declared."""
-    actor = _gate(settings, cortex, "ontology.declare", body.space_id)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("ontology.declare", actor, body.space_id))
+    enforce(decision)
     try:
         row, payload = wiring.onto_declare(body.space_id, item_id, body.own_properties, body.rules)
     except ValueError as exc:
@@ -264,7 +280,9 @@ def declare(
 
 @things_router.post("/runs")
 def propose_run(body: RunBody, settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
-    actor = _gate(settings, cortex, "onto_action.propose", body.space_id)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("onto_action.propose", actor, body.space_id))
+    enforce(decision)
     request = {
         k: v for k, v in (("steps", body.steps), ("function", body.function)) if v is not None
     }
@@ -278,7 +296,9 @@ def propose_run(body: RunBody, settings: SettingsDep, cortex: CortexDep) -> dict
 def apply_run(
     run_id: str, body: ApplyBody, settings: SettingsDep, cortex: CortexDep
 ) -> dict[str, Any]:
-    actor = _gate(settings, cortex, "onto_action.apply", body.space_id)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("onto_action.apply", actor, body.space_id))
+    enforce(decision)
     ref = _require_approval_ref(body.approval_ref)
     try:
         run = wiring.onto_run_apply(
@@ -297,7 +317,9 @@ def apply_run(
 def decline_run(
     run_id: str, body: _Body, settings: SettingsDep, cortex: CortexDep
 ) -> dict[str, Any]:
-    actor = _gate(settings, cortex, "onto_action.decline", body.space_id)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("onto_action.decline", actor, body.space_id))
+    enforce(decision)
     space = wiring.onto_space_id(body.space_id)
     try:
         return vars(engine.decline(run_id, engine.things_store(), space=space, actor=actor))
@@ -307,7 +329,9 @@ def decline_run(
 
 @things_router.post("/runs/{run_id}/undo")
 def undo_run(run_id: str, body: _Body, settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
-    actor = _gate(settings, cortex, "onto_action.undo", body.space_id)
+    actor = _require_steward_identity(settings)
+    decision = compliance_gate(client=cortex, **_about("onto_action.undo", actor, body.space_id))
+    enforce(decision)
     space = wiring.onto_space_id(body.space_id)
     try:
         return vars(engine.undo(run_id, engine.things_store(), space=space, actor=actor))
