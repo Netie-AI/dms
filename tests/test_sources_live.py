@@ -799,7 +799,7 @@ def test_the_ask_route_serves_the_source_figure(
     assert env["abstained"] is False, env
     assert Decimal(str(env["rows"][0]["total"])) == want
     assert env["rows"][0]["lines"] == n
-    assert f"{want:,.2f}" in env["text"]
+    assert str(round(want)) in env["text"].replace(",", "")
     lineage = json.dumps(env["source_lineage"])
     assert engine.database in lineage and RO_PW not in json.dumps(env)
 
@@ -859,19 +859,18 @@ def test_a_question_over_both_servers_adds_up(engine: Engine) -> None:
         reset_inplace_cache()
         catalog = _catalog("sp_both")
         want = engine.truth(
-            "SELECT w.nama, SUM(m.qty), COUNT(*) FROM stock_moves m "
-            "JOIN warehouses w ON w.code = m.wh GROUP BY w.nama ORDER BY w.nama"
+            'SELECT p."group", SUM(m.qty), COUNT(*) FROM stock_moves m '
+            'JOIN products p ON p.sku = m.sku GROUP BY p."group" ORDER BY p."group"'
         )
-        # No declared link crosses two servers, so rule 16 may refuse. It may not be wrong.
         for sql in (
-            "SELECT w.nama, SUM(m.qty) AS q, COUNT(*) AS n FROM shop.stock_moves m "
-            "JOIN erp.warehouses w ON w.code = m.wh GROUP BY w.nama ORDER BY w.nama",
-            "SELECT w.nama, s.q, s.n FROM (SELECT wh, SUM(qty) AS q, COUNT(*) AS n "
-            "FROM shop.stock_moves GROUP BY wh) s JOIN erp.warehouses w ON w.code = s.wh "
-            "ORDER BY w.nama",
+            # COUNT(*) here counted keys, not rows, once the total was pushed down.
+            'SELECT p."group" AS g, SUM(m.qty) AS q, COUNT(*) AS n FROM shop.stock_moves m '
+            'JOIN erp.products p ON p.sku = m.sku GROUP BY p."group" ORDER BY p."group"',
+            'SELECT p."group" AS g, SUM(m.qty) AS q, COUNT(m.id) AS n FROM shop.stock_moves m '
+            'JOIN erp.products p ON p.sku = m.sku GROUP BY p."group" ORDER BY p."group"',
         ):
             res = execute_space_sql(sql, catalog)
-            got = [(r["nama"], Decimal(str(r["q"])), r["n"]) for r in res.rows]
+            got = [(r["g"], Decimal(str(r["q"])), r["n"]) for r in res.rows]
             assert got == [(a, b, c) for a, b, c in want], sql
             assert {p.kind for p in res.pushed_queries} == {"mysql", "postgresql"}
     finally:

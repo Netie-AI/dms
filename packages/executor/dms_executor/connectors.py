@@ -74,6 +74,9 @@ _PROBE_CODES = frozenset(
         "thick_mode_refused",
         # The login works and may read nothing. An empty list looked like an empty database.
         "no_tables",
+        "bucket_not_found",
+        "wrong_region",
+        "bad_parquet",
     }
 )
 
@@ -862,7 +865,9 @@ def _listing(con: Any, kind: str, database: str) -> tuple[list[str], list[str]]:
     key = kind.lower()
     extra = _extra(key)
     if extra is not None:
-        return list(extra.visible_tables(con, database)), []
+        mapper = getattr(extra, "schema_map", None)
+        rest = (mapper(con) or {}).get("left_out") if mapper is not None else None
+        return list(extra.visible_tables(con, database)), sorted(rest or {})
     if key in {"mysql", "mariadb"}:
         sql = (
             "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
@@ -982,6 +987,10 @@ def _drop(con: Any, cur: Any, kind: str, *, finished: bool) -> None:
             force = getattr(con, "_force_close", None)
             if callable(force):
                 force()
+                # Its destructor would read the rest from a line that is gone.
+                if getattr(cur, "_result", None) is not None:
+                    cur._result.unbuffered_active = False
+                cur._result = cur.connection = None
                 return
         cur.close()
     except Exception:  # noqa: BLE001 - close must not mask the real error
@@ -1002,10 +1011,12 @@ def _paged(con: Any, kind: str, statement: str, page_size: int, offset: int) -> 
 
     tail = f"\nLIMIT {int(page_size) + 1} OFFSET {int(offset)}"
     wrapped = f"SELECT * FROM (\n{statement}\n) AS _dms_page{tail}"
-    if kind.lower() not in {"postgresql", "postgres", "mysql", "mariadb"}:
+    if kind.lower() not in {"postgresql", "postgres", "mysql", "mariadb", "duckdb"}:
         return wrapped
     try:
-        tree = sqlglot.parse_one(statement, read=_dialect(kind))
+        tree = sqlglot.parse_one(
+            statement, read="duckdb" if kind.lower() == "duckdb" else _dialect(kind)
+        )
     except Exception:  # noqa: BLE001 - the guard already parsed it; keep the old shape
         return wrapped
     if any(tree.args.get(part) is not None for part in ("limit", "offset", "fetch")):
@@ -1066,15 +1077,29 @@ def governed_ask(
     client_id: str = "",
     client_secret: str = "",
     token: str = "",
+    offset: int = 0,
+    page_size: int | None = None,
 ) -> dict[str, Any]:
-    """Schema map plus one capped read. The map has no cell values."""
+    """Schema map plus one capped read. The map has no cell values.
+
+    ``offset`` and ``page_size`` reach the drivers that page (S3, Azure Blob).
+    """
     extra = _extra(kind)
     if extra is None or not hasattr(extra, "governed_ask"):
         raise ConnectQueryError("sql_dialect_unknown")
     from dms_executor.drivers import DriverError
 
+    paging: dict[str, Any] = {}
+    if hasattr(extra, "governed_export"):
+        paging["offset"] = offset
+        if page_size is not None:
+            paging["page_size"] = page_size
+    elif offset:
+        # This driver has no second page. Page one again would look like more rows.
+        raise ConnectQueryError("paging_unsupported")
     try:
         return extra.governed_ask(
+            **paging,
             host=host,
             port=port,
             database=database,
@@ -1096,7 +1121,11 @@ def governed_ask(
 
 
 def iter_governed_export(**kwargs: Any) -> Iterator[dict[str, Any]]:
-    """One capped page as an export stream. The uncapped export stays on the old kinds."""
+    """Every row for files in a bucket. One capped page for the other HTTP kinds."""
+    extra = _extra(str(kwargs.get("kind") or ""))
+    if extra is not None and hasattr(extra, "governed_export"):
+        yield from _object_export(extra, kwargs)
+        return
     try:
         body = governed_ask(**kwargs)
     except ConnectQueryError as exc:
@@ -1131,6 +1160,33 @@ def iter_governed_export(**kwargs: Any) -> Iterator[dict[str, Any]]:
         "truncated": body.get("truncated") is True,
         "bounded": body.get("bounded") is True,
     }
+
+
+def _object_export(extra: Any, kwargs: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    from dms_executor.drivers import DriverError
+
+    cancel = kwargs.pop("cancel", None)
+    kwargs.pop("kind", None)
+    end: dict[str, Any] = {"event": "end", "complete": True, "cancelled": False}
+    try:
+        rows = extra.governed_export(**kwargs)
+        first = next(rows, None)
+        yield {"event": "header", "ok": True, "estimate": None, "truncated": False,
+               "bounded": False}
+        if first is not None:
+            yield {"event": "row", "row": first}
+            for row in rows:
+                if cancel is not None and cancel.is_set():
+                    end = {"event": "end", "complete": False, "cancelled": True}
+                    break
+                yield {"event": "row", "row": row}
+    except (DriverError, ConnectQueryError) as exc:
+        yield {"event": "error", "error": exc.code, "truncated": False, "bounded": False}
+        return
+    except Exception:
+        yield {"event": "error", "error": "bad_request", "truncated": False, "bounded": False}
+        return
+    yield {**end, "truncated": False, "bounded": False}
 
 
 def run_live_select(
