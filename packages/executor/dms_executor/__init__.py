@@ -908,9 +908,17 @@ class Executor:
         from dms_core.people_map import VIRTUAL_MAP_TABLES, current_caller, space_map_store
 
         smap = space_map_store()
-        if smap.has_space_ops(space_id):
-            caller_id = current_caller() or getattr(self, "learned_asker", None)
-            allowed_map, denied_map = smap.allowed_and_denied_tables(space_id, caller_id)
+        caller_id = current_caller() or getattr(self, "learned_asker", None)
+        allowed_map, denied_map = (
+            smap.allowed_and_denied_tables(space_id, caller_id)
+            if smap.has_space_ops(space_id)
+            else (set(), set())
+        )
+        # PEOPLE-MAP-GRANT-01: who works here is not a data grant. The directory
+        # tables join a grant that exists; they never make one.
+        if smap.has_space_ops(space_id) and (
+            granted or allowed_map or smap.list_inplace_sources(space_id)
+        ):
             extra_tables: set[str] = set(VIRTUAL_MAP_TABLES) | set(allowed_map)
             for cfg in smap.list_inplace_sources(space_id):
                 if smap.can_person_query_source(space_id, cfg.source_id, caller_id):
@@ -1596,11 +1604,9 @@ class Executor:
             sql_source_bind_enabled,
         )
 
-        has_ops = bool(space_id and space_map_store().has_space_ops(space_id))
         if (
             grant_read
             and not granted
-            and not has_ops
             and sql_source_bind_enabled()
             and space_id
             and is_connected_space(canonical_space_id(space_id))
@@ -1610,20 +1616,20 @@ class Executor:
             )
             self._store_turn(session_id, space_id, env)
             return env
-        if not grant_read or (not granted and not has_ops and not allow_cortex):
+        if not grant_read or (not granted and not allow_cortex):
             env = path_miss_envelope(
                 question, GRANT_UNREADABLE, space_id=space_id, session_id=session_id
             )
             self._store_turn(session_id, space_id, env)
             return env
-        if not granted and not has_ops:
+        if not granted:
             allow_gen = False
         selection = [t for t in (tables or []) if t]
         ungrantable = [t for t in selection if t not in set(granted)]
         if ungrantable:
             raise GroundingRefused(ungrantable=ungrantable, grantable=granted)
 
-        if allow_gen and (granted or has_ops):
+        if allow_gen and granted:
             from dms_core.people_map import current_caller
 
             from dms_executor.inplace_ask import take_inplace_ask
