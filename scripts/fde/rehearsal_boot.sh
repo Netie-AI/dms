@@ -3,10 +3,9 @@
 # Rehearsal only. A customer runs a sealed OpenVault and a keyed Cortex; the
 # auth-off Cortex here is loopback, holds only made-up data and no key.
 set -eu
-CORE=/app/packages/cortex_contract
 DMS=/src/apps/api:/src/packages/core:/src/packages/cortex_client:/src/packages/executor:/src/packages/ledger:/src/packages/ao_vendor:/src/packages/create_docs
 cat > /work/env.sh <<ENV
-export PYTHONPATH=$DMS:$CORE:/src/tests/fde_scenarios:/src/scripts/fde
+export PYTHONPATH=$DMS:/src/tests/fde_scenarios:/src/scripts/fde
 export DMS_TENANT_ID=7e9a0c11-5d1e-4c55-9b1a-7e9a0c115d1e
 export OPENVAULT_URL=http://127.0.0.1:8195
 export OPENVAULT_API_KEY=ov_rehearsal_standin
@@ -23,7 +22,8 @@ export DMS_DEMO_FALLBACK=0
 export DMS_ASK_MODE=live
 export DMS_PLAIN_FIRST_CALL_S=90
 ENV
-( cd /app && CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 PYTHONPATH=/app:$CORE \
+( cd /cortex && CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 \
+    PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site \
     python -m uvicorn CortexOS.api.main:app --host 127.0.0.1 --port 8191 > /work/cortex.log 2>&1 & )
 ( python /src/scripts/fde/rehearsal_vault.py --port 8195 --upstream "$REHEARSAL_SHIM" > /work/vault.log 2>&1 & )
 . /work/env.sh

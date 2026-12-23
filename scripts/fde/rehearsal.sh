@@ -19,6 +19,7 @@ DATA=${REHEARSAL_DATA:-/mnt/cache/netie-apps/client-sim}
 NET=${REHEARSAL_NET:-container:netie-core}
 SHIM=${REHEARSAL_SHIM:-http://127.0.0.1:8094}
 CORTEX_IMAGE=${REHEARSAL_CORTEX_IMAGE:-cortex-next:74acc15}
+CORTEX_SRC=${REHEARSAL_CORTEX_SRC:-/mnt/cache/netie-apps/build/cortex-next}
 GUARD=${REHEARSAL_USAGE_FILE:-/mnt/cache/netie-apps/nas-claude-lane/logs/usage.txt}
 IMAGE=client-sim:rehearsal
 cmd=${1:-all}
@@ -46,19 +47,31 @@ secrets() {
 }
 
 build() {
+  # The API image is the one docs/DEPLOY.md ships, built the way it says: the
+  # cortex-contract wheel in deploy/wheelhouse, then apps/api/Dockerfile. The
+  # private Cortex is copied on top with its own site-packages, so DMS only ever
+  # sees what the shipped Dockerfile installed.
+  t=$(now)
+  if ! ls "$SRC"/deploy/wheelhouse/cortex_contract-*.whl >/dev/null 2>&1; then
+    docker run --rm --name client-sim-studio -v "$SRC/deploy/wheelhouse:/out" \
+      -v "$CORTEX_SRC/packages/cortex_contract:/in:ro" python:3.11-slim sh -c \
+      'cp -r /in /tmp/c && pip install -q build && python -m build -q --wheel --outdir /out /tmp/c >/dev/null'
+  fi
+  log_time build_wheel "$t"
+  t=$(now)
+  docker build -q -t client-sim-dms:rehearsal -f "$SRC/apps/api/Dockerfile" "$SRC" >/dev/null
+  log_time build_api_image "$t"
   ctx="$DATA/image"
   mkdir -p "$ctx"
-  # PyMySQL is what the shipped API image needs for the MariaDB source too.
   cat > "$ctx/Dockerfile" <<DOCKER
-FROM $CORTEX_IMAGE
-USER root
-RUN pip install --no-cache-dir "sqlalchemy>=2.0" "alembic>=1.13" "python-multipart>=0.0.9" \
-  "opentelemetry-api<1.46" "openpyxl>=3.1" "sqlglot>=27.0.0,<28" "pytz>=2024.1" "PyYAML>=6.0" \
-  "cryptography>=42" "PyMySQL>=1.1" "scikit-learn>=1.4,<1.8" "numpy>=1.26,<3" "pillow>=10,<12"
+FROM $CORTEX_IMAGE AS cortex
+FROM client-sim-dms:rehearsal
+COPY --from=cortex /app /cortex
+COPY --from=cortex /usr/local/lib/python3.11/site-packages /cortex-site
 DOCKER
   t=$(now)
   docker build -q -t "$IMAGE" "$ctx" >/dev/null
-  log_time build_image "$t"
+  log_time add_private_cortex "$t"
 }
 
 up() {
@@ -81,8 +94,8 @@ up() {
   log_time databases_up "$t"
   t=$(now)
   docker run -d --name client-sim-api --network "$NET" --env-file "$DATA/secrets.env" \
-    -e REHEARSAL_SHIM="$SHIM" -v "$SRC:/src:ro" -v "$DATA/work:/work" -v "$DATA/lake:/lake" \
-    -v "$(dirname "$GUARD"):/guard:ro" "$IMAGE" sh /src/scripts/fde/rehearsal_boot.sh >/dev/null
+    -e REHEARSAL_SHIM="$SHIM" -v "$SRC:/src:ro" --user 0:0 -v "$DATA/work:/work" -v "$DATA/lake:/lake" \
+    -v "$(dirname "$GUARD"):/guard:ro" --entrypoint sh "$IMAGE" /src/scripts/fde/rehearsal_boot.sh >/dev/null
   i=0
   until docker exec client-sim-api python -c "import urllib.request as u;u.urlopen('http://127.0.0.1:8190/health',timeout=3)" 2>/dev/null; do
     i=$((i+1)); [ "$i" -lt 60 ] || { echo "DMS did not start"; docker logs --tail 40 client-sim-api; exit 1; }

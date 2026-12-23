@@ -63,7 +63,20 @@ services:
       DMS_INSIGHTS_TIMEOUT_S: ${DMS_INSIGHTS_TIMEOUT_S:-60}
       DMS_ASK_MODE: ${DMS_ASK_MODE:-live}
       DMS_DEMO_FALLBACK: ${DMS_DEMO_FALLBACK:-0}
+      # docs/fde/RUNBOOK.md: the tenant id and the flags the FDE records have
+      # to reach this process. Unset keeps the old behaviour.
+      DMS_TENANT_ID: ${DMS_TENANT_ID:-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa}
+      DMS_CONNECT_API: ${DMS_CONNECT_API:-0}
+      DMS_CONNECT_V2: ${DMS_CONNECT_V2:-0}
+      DMS_AO_COMPILE: ${DMS_AO_COMPILE:-0}
+      DMS_AO_RESPONSE_FORMAT: ${DMS_AO_RESPONSE_FORMAT:-0}
+      DMS_AO_COMPILE_RESILIENT: ${DMS_AO_COMPILE_RESILIENT:-0}
+      DMS_VQ_RAG: ${DMS_VQ_RAG:-0}
+      OPENVAULT_API_KEY: ${OPENVAULT_API_KEY:-}
       CORS_ORIGINS: http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1,http://localhost
+    # The landed tables live here. Without it, `up -d --build` loses them.
+    volumes:
+      - dms_data:/app/data
     # Not published on host when Caddy is used — internal only
     expose:
       - "8080"
@@ -175,4 +188,5 @@ services:
 
 volumes:
   dms_pg:
+  dms_data:
   caddy_data:
