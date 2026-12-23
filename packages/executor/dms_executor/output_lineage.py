@@ -31,7 +31,7 @@ def output_kinds(
     tables: Mapping[str, Sequence[str]],
     kind_of: Callable[[str, str], str | None],
     *,
-    dialect: str = "duckdb",
+    dialect: str,
 ) -> list[str | None] | None:
     """One PII kind (or None) per output position.
 

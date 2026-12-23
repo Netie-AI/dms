@@ -1339,7 +1339,7 @@ def _source_kinds(
                     seen[(table, column)] = UNKNOWN
             return seen[(table, column)]
 
-        kinds = output_kinds(sql, tables, kind_of, dialect=dialect or "duckdb")
+        kinds = output_kinds(sql, tables, kind_of, dialect=dialect or SERVING_DIALECT)
     except Exception:
         logger.warning("adjust_sql_source_kinds_unavailable")
         kinds = None
