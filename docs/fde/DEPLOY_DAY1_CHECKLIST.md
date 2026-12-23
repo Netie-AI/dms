@@ -119,7 +119,9 @@ the cite. Do not paste secrets into the command line (`docs/DEPLOY.md:115`).
 ### 0. Preconditions
 
 - [ ] Ubuntu 24.04. Postgres 16 is the distro package (`docs/DEPLOY.md:133`).
-- [ ] Private clone access for Cortex, dms, OpenVault (`docs/DEPLOY.md:177`).
+- [ ] Clone access for Cortex, dms, OpenVault (DEPLOY.md, host install step 3).
+- [ ] A verify listener for `CORTEX_OV_VERIFY_URL` is agreed with Netie (DEPLOY.md,
+      host install step 5, open gap). Without it no Space can be created.
 - [ ] Check out release tags, not moving branches, and write the three shas
       in the table above (`docs/DEPLOY.md:177`).
 - [ ] `DMS_HARNESS_SEC=1` is the founder decision for the first customer

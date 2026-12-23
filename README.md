@@ -58,6 +58,21 @@ Sibling of Cortex (engine) and OpenVault (keys/LLM). DMS is the **consumer**; Co
 | cortex-engine | 2.5.0 (pin via compose) | Floats under contract |
 | dms | 0.1.0 | → 1.0.0 at first paying install |
 
+## Install
+
+Customer or clean Linux machine: follow [docs/DEPLOY.md](docs/DEPLOY.md) ("Host install"). The contract wheel is built from `packages/cortex_contract` in `Netie-AI/Cortex`. The block below is the Netie developer laptop (Windows), not a customer install.
+
+API only on Linux, to try it (no database, nothing persists, writes are refused without Cortex and OpenVault):
+
+```bash
+git clone https://github.com/Netie-AI/dms.git && git clone https://github.com/Netie-AI/Cortex.git
+cd dms && uv venv --python 3.11 .venv
+uv pip install --python .venv/bin/python ../Cortex/packages/cortex_contract \
+  -e packages/core -e packages/cortex_client -e packages/executor \
+  -e packages/ledger -e packages/ao_vendor -e packages/create_docs -e .
+.venv/bin/python -m uvicorn dms_api.app:app --host 127.0.0.1 --port 8090   # then: curl http://127.0.0.1:8090/health
+```
+
 ## Quick start (T0 skeleton)
 
 ```powershell

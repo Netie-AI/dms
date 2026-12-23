@@ -28,6 +28,12 @@ House rules that apply on every engagement:
    FDE_SOURCE_PASSWORD=... python scripts/verify/fde_scenarios.py --fidelity postgresql --user <ro_role> --expect-keys --company retail
    ```
    Done when fidelity prints `gold 17 ok / 0 mismatch / 0 error` and the PK/FK counts match.
+   With no database server, use SQLite files (no password needed, any value will do):
+   ```bash
+   python scripts/verify/fde_scenarios.py --load sqlite --out-dir /tmp/fde
+   DMS_SQLITE_SOURCE_ROOT=/tmp/fde FDE_SOURCE_PASSWORD=x python scripts/verify/fde_scenarios.py --fidelity sqlite --out-dir /tmp/fde --expect-keys
+   ```
+   To land one through the API, start DMS with `DMS_SQLITE_SOURCE_ROOT` set and send `{"kind":"sqlite","host":"localhost","database":"fde_retail.sqlite","user":"x","password":"x","space_id":"<id>"}` to `POST /v1/studio/sources/sql`. With `DMS_CONNECT_AUTH=1`, sign in first (DEPLOY step 5) and send the session as a bearer.
 2. Confirm their engine is supported (see the table below). If it is not, stop and raise it now, not on site.
 3. Send the access request in the security section (read-only login, network path, PII list).
 4. Provision this company's tenant row before anyone creates a Space. See "Provision the tenant" below. A second company that skips this step and keeps the default `DMS_TENANT_ID` lands in the live Studio list of that default tenant.
