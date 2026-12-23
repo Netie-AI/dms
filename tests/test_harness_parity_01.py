@@ -92,6 +92,29 @@ def test_an_answer_not_in_the_data_is_said_and_states_no_figure(tmp_path: Path) 
     assert not env.get("clarify")
 
 
+@pytest.mark.parametrize(
+    "said",
+    [
+        "Revenue last year was about five million ringgit.",
+        "Some twelve airports are listed.",
+        "Hasilnya kira-kira lima juta ringgit.",
+        "去年收入大约五百万令吉。",
+        "It was about 9000.",
+    ],
+)
+def test_a_figure_in_words_with_no_query_is_not_shown(tmp_path: Path, said: str) -> None:
+    env = _ask(
+        tmp_path,
+        "What was revenue last year?",
+        {"why": "several_readings", "message": said, "readings": ["Billed", said, "Received"]},
+    )
+    assert_envelope_valid(env)
+    assert env["abstained"] is True and env["rows"] == [] and env["values"] == []
+    assert env["text"] == "This question can be read more than one way. Which do you mean?"
+    assert [r["text"] for r in env["clarify"]["readings"]] == ["Billed", "Received"]
+    assert said not in json.dumps(env, ensure_ascii=False)
+
+
 def test_the_prompt_allows_asking_and_forbids_silent_row_drops() -> None:
     text = system_prompt()
     assert "ask_person" in text

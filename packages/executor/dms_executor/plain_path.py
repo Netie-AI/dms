@@ -1220,14 +1220,29 @@ _UNSTATED = {
 }
 
 
+#: A figure written out. "one" and "zero" stay: "one total" states no amount.
+_FIGURE_WORDS = re.compile(
+    r"\d+"
+    r"|\b(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|(?:thir|four|fif|six|seven"
+    r"|eigh|nine)teen|(?:twen|thir|for|fif|six|seven|eigh|nine)ty|hundreds?|thousands?|millions?"
+    r"|billions?|trillions?|lakhs?|crores?|dozens?|half|juta|ribu|ratus|bilion|puluh|belas)\b"
+    r"|[百千万亿兆]|[二两三四五六七八九十]+(?=[元个笔名家张])",
+    re.IGNORECASE,
+)
+
+
+def _figures_said(text: str) -> set[str]:
+    return {f.lower() for f in _FIGURE_WORDS.findall(text)}
+
+
 def _asked(state: _Loop, args: Mapping[str, Any]) -> dict[str, Any]:
     """The model's question back. No query ran, so it may state no figure (E9)."""
     why = "not_in_data" if str(args.get("why")) == "not_in_data" else "several_readings"
-    given = set(re.findall(r"\d+", state.question))
+    given = _figures_said(state.question)
 
     def clean(text: Any) -> str:
         said = " ".join(str(text or "").split())[:300]
-        return said if set(re.findall(r"\d+", said)) <= given else ""
+        return said if _figures_said(said) <= given else ""
 
     readings = args.get("readings")
     shown = [r for r in map(clean, readings if isinstance(readings, list) else []) if r]
