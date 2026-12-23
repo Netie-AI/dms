@@ -337,7 +337,7 @@ def run_plain(
             # writes a new statement. identical_sql still stops a repeat.
             state.failed = ""
             state.sql_failures = 0
-            state.lookalike_told = state.repeat_ok = False
+            state.lookalike_told = state.shared_told = state.repeat_ok = False
             cost = _tool_loop(state, caller)
         if state.rows:
             can_skip = (
@@ -1090,6 +1090,8 @@ class _Loop:
         self.looked_up: list[dict[str, Any]] = []
         self.lookalikes: list[Any] = []
         self.lookalike_told = False
+        self.shared_names: list[Any] = []
+        self.shared_told = False
         self.repeat_ok = False
         self.sql_failures = 0
         self.seen_calls: set[str] = set()
@@ -1548,6 +1550,21 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             state.seen_sql.discard(key)
             state.failed = "value_lookalike"
             hint = " ".join(item.hint() for item in state.lookalikes)
+            return json.dumps({"error": hint}), True, False
+        from dms_executor.shared_names import split_names
+
+        state.shared_names = split_names(
+            statement,
+            state.mapped["path"],
+            grantable=state.grants,
+            dialect=state.mapped["dialect"],
+        )
+        if state.shared_names and not state.shared_told:
+            state.shared_told = True
+            state.repeat_ok = True
+            state.seen_sql.discard(key)
+            state.failed = "shared_name"
+            hint = " ".join(item.hint() for item in state.shared_names)
             return json.dumps({"error": hint}), True, False
     try:
         # A peek's rows are never served, so nothing could ever fetch a stored copy.
@@ -3756,8 +3773,15 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             from dms_executor.envelope import attach_clarify_block
 
             clarify_id = mint_id("clr")
+            # A pick re-asks the question with the reading, not the reading alone.
             readings = [
-                {"id": f"r{n}", "text": text, "sql_preview": ""} for n, text in enumerate(texts, 1)
+                {
+                    "id": f"r{n}",
+                    "text": text,
+                    "sql_preview": "",
+                    "ask_question": f"{state.question} ({text})",
+                }
+                for n, text in enumerate(texts, 1)
             ]
             attach_clarify_block(
                 env, question=state.question, readings=readings, clarify_id=clarify_id
@@ -3873,7 +3897,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             )
             return _stamp(_restore(env, text=text, rows=rows, served=False), state)
         lead = " ".join(r.line() for r in state.reads)
-        beside = " ".join(item.line() for item in state.lookalikes)
+        beside = " ".join(item.line() for item in [*state.lookalikes, *state.shared_names])
         text = f"{lead}\n{_served_text(state).strip()}\n{beside}".strip()
         rows = _served_rows(state)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
@@ -3882,6 +3906,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         chart = grouped_chart(rows, hint, result_id="", title="")
         trace_assumptions = [r.assumption() for r in state.reads]
         trace_assumptions += [f"value_lookalike: {item.line()}" for item in state.lookalikes]
+        trace_assumptions += [f"shared_name: {item.line()}" for item in state.shared_names]
         for basis in state.join_basis:
             trace_assumptions.append(f"join_basis: {basis}")
         env = build_answer_envelope(

@@ -95,7 +95,7 @@ def test_an_answer_not_in_the_data_is_said_and_states_no_figure(tmp_path: Path) 
 def test_the_prompt_allows_asking_and_forbids_silent_row_drops() -> None:
     text = system_prompt()
     assert "ask_person" in text
-    assert "Do not leave out rows" in text
+    assert "do not decide in silence in either direction" in text
     assert "Do not ask the person to name tables" in text
 
 
@@ -155,3 +155,9 @@ def test_a_reading_card_is_stored_so_a_pick_finds_it(tmp_path: Path) -> None:
         {"why": "several_readings", "message": "Best by what?", "readings": ["Delay", "Flights"]},
     )
     assert peek_clarify(env["clarify"]["clarify_id"]) is not None
+    from dms_executor.clarify import resolve_pick
+
+    pick = resolve_pick(
+        env["clarify"]["clarify_id"], reading_id="r1", text=None, grantable=set(), dialect="duckdb"
+    )
+    assert pick.question == "Which airport is doing best? (Delay)"

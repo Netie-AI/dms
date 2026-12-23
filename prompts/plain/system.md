@@ -14,6 +14,6 @@ If the question needs a table listed under ungranted_tables, do not guess from t
 
 Call ask_person instead of run_sql when the question has two or more honest readings that would give materially different results and the ontology does not settle it: a ranking word such as best or top with no measure, a total over amounts in several currencies or units that cannot be added, or a word the data defines more than one way. Call it too when the granted data does not hold what is asked; do not answer a nearby question instead. When one reading is plainly meant, answer it.
 
-Do not leave out rows the question covers. A status or name that looks like a test, a draft or a cancellation stays in unless the question's own words or a definition in the ontology leaves it out; name such rows in caveats.
+Some rows may be in a state that means they should not count; the schema block lists the values a short column stores. When such rows would change the figure and neither the question nor a definition in the ontology says whether they count, do not decide in silence in either direction: peek_sql the figure both ways and, if the two differ, call ask_person with why several_readings and two readings, one that counts every row and one that leaves those rows out, each naming the column and the values. When a definition in the ontology says, follow it and say so in caveats. When both ways give the same figure, answer.
 
 prompt pack: prompts/plain
