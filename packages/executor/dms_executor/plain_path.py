@@ -1010,6 +1010,7 @@ class _Loop:
         self.reads: tuple[Any, ...] = ()
         self.ungranted: list[str] = []
         self.ask_back = False
+        self.asked: dict[str, Any] | None = None
         self.failed = ""
         self.stopped_ungranted = False
         self.answer = ""
@@ -1058,7 +1059,9 @@ def _nudge_run_sql(state: _Loop, reply: Mapping[str, Any]) -> None:
             "role": "user",
             "content": (
                 "Call run_sql with one read-only SELECT from the schema block. "
-                "Do not ask the person to name tables, filters or grain."
+                "If the question has more than one honest reading, or the granted data "
+                "cannot answer it, call ask_person instead. Do not ask the person to "
+                "name tables or columns."
             ),
         }
     )
@@ -1134,7 +1137,34 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
         return _run_sql(state, str(args.get("sql") or ""))
     if name == "peek_sql":
         return _peek_sql(state, str(args.get("sql") or ""))
+    if name == "ask_person":
+        state.asked = _asked(state, args)
+        return json.dumps({"asked": True}), False, True
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
+
+
+_UNSTATED = {
+    "not_in_data": "The granted data does not hold what this question asks for.",
+    "several_readings": "This question can be read more than one way. Which do you mean?",
+}
+
+
+def _asked(state: _Loop, args: Mapping[str, Any]) -> dict[str, Any]:
+    """The model's question back. No query ran, so it may state no figure (E9)."""
+    why = "not_in_data" if str(args.get("why")) == "not_in_data" else "several_readings"
+    given = set(re.findall(r"\d+", state.question))
+
+    def clean(text: Any) -> str:
+        said = " ".join(str(text or "").split())[:300]
+        return said if set(re.findall(r"\d+", said)) <= given else ""
+
+    readings = args.get("readings")
+    shown = [r for r in map(clean, readings if isinstance(readings, list) else []) if r]
+    return {
+        "why": why,
+        "message": clean(args.get("message")) or _UNSTATED[why],
+        "readings": shown[:3],
+    }
 
 
 def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
@@ -1391,13 +1421,24 @@ def join_fanout_reason(
             for join in joins
             if isinstance(join, exp.Join) and isinstance(join.args.get("on"), exp.Expression)
         ]
-        for join in joins:
+        def _has(base: str | None, column: str) -> bool:
+            info = catalog.get(base or "")
+            columns = info.get("columns") if isinstance(info, Mapping) else None
+            named = [c for c in columns or [] if isinstance(c, Mapping)]
+            return not named or any(str(c.get("name") or "").lower() == column for c in named)
+
+        # USING names a key of the table it joins, and of the earlier tables that hold it.
+        for index, join in enumerate(joins):
             if not isinstance(join, exp.Join):
                 continue
             for uexpr in join.args.get("using") or []:
                 uname = str(getattr(uexpr, "name", uexpr) or "").strip('"').lower()
-                if uname:
-                    for alias in eq_keys:
+                if not uname:
+                    continue
+                reached = sources[: len(sources) - len(joins) + index + 1]
+                joined = sources[len(sources) - len(joins) + index][0]
+                for alias, _item, base in reached:
+                    if alias in eq_keys and (alias == joined or _has(base, uname)):
                         eq_keys[alias].add(uname)
         for cond in conds:
             for eq in cond.find_all(exp.EQ):
@@ -3357,6 +3398,31 @@ def _tool_defs() -> list[dict[str, Any]]:
             {"sql": {"type": "string", "description": "One read-only SELECT."}},
             ["sql"],
         ),
+        _tool(
+            "ask_person",
+            (
+                "Answer the person with a question or a refusal instead of figures. "
+                "Use it when the question has two or more honest readings that would give "
+                "materially different results and nothing in the ontology settles which "
+                "is meant, or when the granted data does not hold what is asked, so any "
+                "query would answer a different question. It ends the turn: no query runs "
+                "after it. Do not use it to ask for table or column names, or for a detail "
+                "you can state as a plain assumption without changing the figures."
+            ),
+            {
+                "why": {"type": "string", "enum": ["several_readings", "not_in_data"]},
+                "message": {
+                    "type": "string",
+                    "description": "One or two plain sentences to the person, with no figures.",
+                },
+                "readings": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Up to three readings to pick from; empty when not_in_data.",
+                },
+            },
+            ["why", "message", "readings"],
+        ),
     ]
 
 
@@ -3603,6 +3669,36 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import attach_clarify_block, build_answer_envelope
 
+    if state.asked and not state.rows:
+        several = state.asked["why"] == "several_readings"
+        reason = "plain_ask_back" if several else "plain_not_in_data"
+        env = build_abstain(
+            reason=reason,
+            question=state.question,
+            stage="plain",
+            answer_id=mint_id("ans"),
+            text=state.asked["message"],
+            values=[],
+            rows=[],
+            sql_used=None,
+            assumptions=[reason],
+            space_id=space_id,
+            session_id=session_id,
+            ask_mode="live",
+            route="needs_clarification" if several else "abstain",
+        )
+        if several:
+            texts = state.asked["readings"] or [state.asked["message"]]
+            attach_clarify_block(
+                env,
+                question=state.question,
+                readings=[
+                    {"id": f"r{n}", "text": text, "sql_preview": ""}
+                    for n, text in enumerate(texts, 1)
+                ],
+                clarify_id=mint_id("clr"),
+            )
+        return _stamp(env, state)
     if state.ask_back or (state.ungranted and not state.rows):
         table = state.ungranted[0] if state.ungranted else "that table"
         text = f"This question needs the table {table}, which this Space has not granted."
