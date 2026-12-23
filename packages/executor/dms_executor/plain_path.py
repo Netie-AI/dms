@@ -3837,7 +3837,22 @@ def _abstain_env(
 
     _ = ask_back
     text = "I could not complete a query for this question."
-    if reason.startswith("ungranted") or reason == "no_database":
+    code = reason
+    if reason == "OvCallError":
+        # The model call failed. Say that, not that the question failed.
+        code = "model_unreachable"
+        text = (
+            "The AI model did not answer, so no figure was worked out and none was made up. "
+            "Ask again in a minute, and if it keeps happening, tell your administrator."
+        )
+    elif reason == "TenantBudgetDenied":
+        # DMS_HARNESS_SEC: the daily call limit refused the model call (HARNESS-BUDGET-01).
+        code = "tenant_budget_denied"
+        text = (
+            "Today's limit of AI calls is used up, so no figure was worked out and none "
+            "was made up. It resets at 00:00 UTC, and your administrator can raise the limit."
+        )
+    elif reason.startswith("ungranted") or reason == "no_database":
         text = "I could not read a granted table for this question."
     elif str(reason).startswith("fanout_refused"):
         text = "That join would count the same records more than once."
@@ -3847,7 +3862,7 @@ def _abstain_env(
         sql=sql,
         stage="plain",
         answer_id=mint_id("ans"),
-        text=plain_text(reason, text),
+        text=plain_text(code, text),
         sql_used=sql,
         rows=[],
         assumptions=[reason],
