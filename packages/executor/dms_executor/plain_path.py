@@ -4368,7 +4368,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
         return _stamp(env, state)
     if state.asked and not state.rows:
         several = state.asked["why"] == "several_readings"
-        reason = "plain_ask_back" if several else "plain_not_in_data"
+        reason = "two_readings" if several else "plain_not_in_data"
         env = build_abstain(
             reason=reason,
             question=state.question,

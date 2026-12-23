@@ -241,6 +241,7 @@ _group(
         ),
         "clarify_ambiguous": _TWO_WAYS,
         "vague_question": _TWO_WAYS,
+        "two_readings": _TWO_WAYS,
         "unsure": f"This result was not checked against a second query, {_NO_FIGURE}",
         "measure_tie": f"Two measures fit your question equally well, {_NO_FIGURE}",
         "measure_unranked": f"No single measure stood out for your question, {_NO_FIGURE}",
