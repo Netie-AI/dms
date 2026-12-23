@@ -36,6 +36,7 @@ from typing import Any
 from openpyxl import load_workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from eval_isolation import scoped_arm  # noqa: E402
 from score_bound import bound_line, bound_pct, zero_wrong_summary_bounded  # noqa: E402
 
 # Money tolerance: a cent, or a relative whisker for large sums.
@@ -622,6 +623,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.oracle_only:
         return 0
 
+    with scoped_arm():
+        return _score_live(args, cases)
+
+
+def _score_live(args: argparse.Namespace, cases: list) -> int:
     print(f"\n=== SCORING (space={args.space}) ===")
     answered = correct = wrong = 0
     failures: list[str] = []

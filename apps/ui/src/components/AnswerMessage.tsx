@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { Badge } from "@/components/Badge";
+import { Badge, ConfidenceBadge } from "@/components/Badge";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { AbstainNote, AnswerDetails } from "@/components/answerStamp";
 import { SimpleChart } from "@/components/SimpleChart";
@@ -16,6 +16,7 @@ import {
 import { CreateDocsPanel, seedFromEnvelope, type CreateDocsSeed } from "@/components/studio/CreateDocsPanel";
 import { ResultView } from "@/components/studio/ResultView";
 import { SellAnswerCard } from "@/components/studio/SellAnswerCard";
+import { NotConfirmedCard, OntologyUsedNote } from "@/components/onto/OntologyAnswer";
 import { useApp } from "@/context/AppContext";
 import {
   auditReceiptLines,
@@ -518,6 +519,12 @@ export function AnswerMessage({
     >
       <Badge kind={envelope.badge} />
     </button>
+    {envelope.confidence?.label ? (
+      <ConfidenceBadge
+        label={envelope.confidence.label}
+        measured={envelope.confidence.measured}
+      />
+    ) : null}
     {(envelope.demo_fallback_used || envelope.ask_mode === "demo") && (
       <span className="border border-[var(--color-warn)]/50 bg-[var(--color-warn-soft)] px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[var(--color-warn)]">
         {envelope.demo_fallback_used ? "fallback → demo" : "demo"}
@@ -696,6 +703,12 @@ export function AnswerMessage({
     )}
     </>
   );
+  const ontoBits = (
+    <>
+      <OntologyUsedNote used={envelope.ontology_used} />
+      <NotConfirmedCard need={envelope.not_confirmed} spaceId={activeSpaceId} />
+    </>
+  );
   const abstainNote = (
     <>
       <AbstainNote envelope={envelope} />
@@ -809,7 +822,8 @@ export function AnswerMessage({
   const abstainChips = (
     <>
     {/* Usability rule 12 — abstain is never a dead end. */}
-    {envelope.badge === "ABSTAIN" && (
+    {/* These come from the demo pack. A Space with its own ontology says what it has. */}
+    {envelope.badge === "ABSTAIN" && envelope.plan_origin !== "ontology_plan" && (
       <div className="mt-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5">
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
           {isExclusionConfirm ? "Confirm exclusion" : "Try one of these instead"}
@@ -1077,6 +1091,7 @@ export function AnswerMessage({
           {checkPanel}
           {receiptPanel}
           {answerText}
+          {ontoBits}
           {abstainChips}
           {rowsAndChart}
           {toolPanels}
@@ -1089,6 +1104,7 @@ export function AnswerMessage({
           {abstainNote}
           {layerPanel}
           {answerText}
+          {ontoBits}
           {abstainChips}
           {rowsAndChart}
           {reconfirmCardEl}

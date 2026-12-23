@@ -1,0 +1,6 @@
+{
+  "rows": [
+    {"table_schema": "dbo", "table_name": "Department", "row_count": 4},
+    {"table_schema": "dbo", "table_name": "Employee", "row_count": 11}
+  ]
+}

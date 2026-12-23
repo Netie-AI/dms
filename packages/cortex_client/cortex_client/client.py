@@ -395,6 +395,9 @@ class CortexClient:
             return ""
         if not isinstance(payload, dict):
             return ""
+        if payload.get("ok") is False:
+            # A refusal's answer is the reason, not a question to offer.
+            return ""
         for key in ("suggested_question", "answer", "text"):
             val = payload.get(key)
             if isinstance(val, str) and val.strip():

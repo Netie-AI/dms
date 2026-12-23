@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 import os
 import time
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 import dms_executor
@@ -15,6 +17,19 @@ from dms_ledger import append_event
 from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
+
+# The app maps this to the named busy answer below, never a 500.
+IngestWaitTimeout = dms_executor.IngestWaitTimeout
+
+#: What a user reads when an upload could not get the warehouse file in time.
+INGEST_BUSY_MESSAGE = "The data file is in use. Send the upload again in a few seconds."
+#: Seconds a client should wait before it sends the upload again.
+INGEST_BUSY_RETRY_AFTER_S = 5
+
+
+def ingest_busy_detail(code: str) -> dict[str, str]:
+    """The 409 body for a busy lake. ``code`` names who held it, no driver text."""
+    return {"status": "busy, retrying", "code": code, "message": INGEST_BUSY_MESSAGE}
 
 
 def build_ask_service(
@@ -109,6 +124,20 @@ def warehouse_preview(table: str, *, limit: int = 100, offset: int = 0):
     return dms_executor.preview_warehouse_table(table, limit=limit, offset=offset)
 
 
+def result_page(result_id: str, *, offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    try:
+        return dms_executor.page_stored_result(result_id, offset=offset, limit=limit)
+    except dms_executor.ResultNotFound as exc:
+        raise LookupError(str(exc)) from exc
+
+
+def result_download(result_id: str, fmt: str) -> tuple[bytes, str, str]:
+    try:
+        return dms_executor.download_stored_result(result_id, fmt)
+    except dms_executor.ResultNotFound as exc:
+        raise LookupError(str(exc)) from exc
+
+
 def bronze_preview(table: str, *, limit: int = 100, offset: int = 0):
     return dms_executor.preview_bronze_table(table, limit=limit, offset=offset)
 
@@ -150,15 +179,33 @@ def scrub_ask_envelope(env: dict[str, Any]) -> dict[str, Any]:
     return dms_executor.hide_echo(env, "")
 
 
+class IngestBusy(Exception):
+    """Lake still has readers. Studio maps this to HTTP 409, never 500.
+
+    ``code`` is the timeout's own: ``ingest_wait_timeout`` for a reader in this
+    process, ``warehouse_busy`` for another process (Cortex) holding the file.
+    """
+
+    def __init__(self, code: str = "ingest_wait_timeout") -> None:
+        super().__init__(code)
+        self.code = code
+
+
 def batch_ingest(
-    files: list[tuple[str, bytes]], *, space_id: str | None = None, actor: str = ""
+    files: Sequence[tuple[str, bytes | Path]], *, space_id: str | None = None, actor: str = ""
 ) -> dict[str, Any]:
-    receipt = dms_executor.ingest_batch(files, space_id=space_id).to_dict()
-    if receipt.get("ingested"):
-        auto_onto = auto_onto_after_landing(space_id=space_id, trigger="upload", actor=actor)
-        if auto_onto is not None:
-            receipt["auto_onto"] = auto_onto
-    return receipt
+    def _run() -> dict[str, Any]:
+        receipt = dms_executor.ingest_batch(files, space_id=space_id).to_dict()
+        if receipt.get("ingested"):
+            auto_onto = auto_onto_after_landing(space_id=space_id, trigger="upload", actor=actor)
+            if auto_onto is not None:
+                receipt["auto_onto"] = auto_onto
+        return receipt
+
+    try:
+        return dms_executor.ingest_after_readers(_run)
+    except dms_executor.IngestWaitTimeout as exc:
+        raise IngestBusy(exc.code) from exc
 
 
 def auto_onto_after_landing(
@@ -282,6 +329,20 @@ def preview_adjusted_sql(*, space_id: str, sql: str) -> dict[str, Any]:
         space_id=space_id,
         sql=sql,
         dialect=dms_executor.SERVING_DIALECT,
+    )
+
+
+def run_gated_sql(*, space_id: str, sql: str) -> dict[str, Any]:
+    """Grant-checked read-only run. No feature flag of its own.
+
+    Same gates as steward Adjust preview (``validate_compiled_sql`` then
+    ``run_readonly``). Does not require ``DMS_STUDIO_ADJUST``.
+    """
+    return dms_executor.run_gated_sql(
+        sql=sql,
+        space_id=space_id,
+        dialect=dms_executor.SERVING_DIALECT,
+        model_checks=True,
     )
 
 
@@ -434,11 +495,27 @@ def service_bearer_id(authorization: str | None) -> str | None:
     return dms_executor.match_service_bearer(presented)
 
 
+def effective_space_source_counts(records: list[Any]) -> dict[str, int]:
+    """Combine control-plane source_count with landed bronze sources per Space."""
+    if not records:
+        return {}
+    bronze_counts = dms_executor.bronze_source_counts_by_space()
+    out: dict[str, int] = {}
+    for rec in records:
+        sid = str(rec.id)
+        base = int(rec.source_count or 0)
+        canon = dms_executor.canonical_space_id(sid)
+        file_n, sql_n = bronze_counts.get(canon, (0, 0))
+        out[sid] = base + file_n + (sql_n if base == 0 else 0)
+    return out
+
+
 def _space_payload(record: Any) -> dict[str, Any]:
+    counts = effective_space_source_counts([record])
     return {
         "id": record.id,
         "name": record.name,
-        "source_count": record.source_count,
+        "source_count": counts.get(str(record.id), record.source_count),
         "member_count": record.member_count,
     }
 
@@ -778,12 +855,7 @@ def _bind_sql_source(
     matches ``register_source`` (source, space, connector, exposed). Postgres
     ``dms.data_sources`` gets the same facts when ``DATABASE_URL`` is set.
     """
-    from uuid import uuid4
-
-    from dms_core.control_plane.connect_grants import (
-        register_source,
-        sql_source_bind_enabled,
-    )
+    from dms_core.control_plane.connect_grants import sql_source_bind_enabled
 
     if not sql_source_bind_enabled() or not space_id or not extract.pulls:
         return None
@@ -792,26 +864,9 @@ def _bind_sql_source(
     if not names:
         return None
     label = sql_source_describe(kind=kind, host=host, database=database, port=port)
-    source_id = str(uuid4())
-    actor = os.environ.get("DMS_ACTOR_USER_ID", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
-    try:
-        register_source(
-            source_id=source_id,
-            space_id=sid,
-            connector_id=label,
-            exposed=names,
-            actor=actor,
-            token_id="studio",
-        )
-    except ValueError:
-        logger.warning("sql source bind skipped: source_exists")
+    source_id = register_landed_sql_source(space_id=sid, ref=label, names=names)
+    if source_id is None:
         return None
-    _persist_sql_data_source(
-        source_id=source_id,
-        space_id=sid,
-        ref=label,
-        exposed=names,
-    )
     out: dict[str, Any] = {
         "source_id": source_id,
         "exposed_tables": names,
@@ -824,6 +879,92 @@ def _bind_sql_source(
         note_connected(source_id, sid, names)
         out["grant_proposal"] = grant_proposal(names, source_id)
     return out
+
+
+def register_landed_sql_source(*, space_id: str, ref: str, names: list[str]) -> str | None:
+    """Put a landed source in the grant book and, when Postgres is set, on disk."""
+    from uuid import uuid4
+
+    from dms_core.control_plane.connect_grants import register_source
+
+    source_id = str(uuid4())
+    actor = os.environ.get("DMS_ACTOR_USER_ID", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+    try:
+        register_source(
+            source_id=source_id,
+            space_id=space_id,
+            connector_id=ref,
+            exposed=names,
+            actor=actor,
+            token_id="studio",
+        )
+    except ValueError:
+        logger.warning("sql source bind skipped: source_exists")
+        return None
+    _persist_sql_data_source(source_id=source_id, space_id=space_id, ref=ref, exposed=names)
+    return source_id
+
+
+def _persist_sql_grants(source_id: str, granted: tuple[str, ...]) -> None:
+    """Keep the grants of a landed source on its ``dms.data_sources`` row."""
+    import json
+    from uuid import UUID
+
+    url = os.environ.get("DATABASE_URL", "").strip()
+    tenant = os.environ.get("DMS_TENANT_ID", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    try:
+        UUID(source_id)
+        UUID(tenant)
+    except ValueError:
+        return
+    if not url:
+        return
+    meta = json.dumps({"granted_tables": list(granted), "granted": bool(granted)})
+    try:
+        import psycopg
+        from dms_core.control_plane.session import set_tenant_context
+
+        with psycopg.connect(url) as conn:
+            set_tenant_context(conn, tenant, role="steward")
+            conn.execute(
+                "UPDATE dms.data_sources SET meta = meta || %s::jsonb "
+                "WHERE id = %s AND kind = 'sql'",
+                (meta, source_id),
+            )
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 - the grant stands for this process
+        logger.warning("sql source grants not saved: %s", type(exc).__name__)
+
+
+def restore_landed_sql_sources(database_url: str, tenant_id: str) -> None:
+    """Rebuild the in-process grant book from ``dms.data_sources`` at startup."""
+    import psycopg
+    from dms_core.control_plane.connect_grants import bind_grant_writer
+    from dms_core.control_plane.session import set_tenant_context
+
+    bind_grant_writer(_persist_sql_grants)
+    try:
+        with psycopg.connect(database_url) as conn:
+            set_tenant_context(conn, tenant_id, role="steward")
+            found = conn.execute(
+                "SELECT id::text, space_id::text, ref, meta FROM dms.data_sources "
+                "WHERE kind = 'sql' AND space_id IS NOT NULL AND meta ? 'exposed_tables' "
+                "ORDER BY created_at"
+            ).fetchall()
+    except Exception as exc:  # noqa: BLE001 - tables stay ungranted, which is the safe side
+        logger.warning("sql source grants not restored: %s", type(exc).__name__)
+        return
+    rows = [
+        {
+            "source_id": source_id,
+            "space_id": space_id,
+            "connector_id": ref,
+            "exposed_tables": meta.get("exposed_tables") or [],
+            "granted_tables": meta.get("granted_tables") or [],
+        }
+        for source_id, space_id, ref, meta in found
+    ]
+    _rehydrate(rows, actor="restart", token_id="restart")
 
 
 def _persist_sql_data_source(
@@ -1050,9 +1191,23 @@ def _rederive(
         )
     else:
         for identity, catalog in dms_executor.stored_catalogs_by_source(canon):
+            if identity.kind == "upload":
+                continue
             results.append(
                 dms_executor.derive_and_store(
                     catalog, space_id=canon, identity=identity, warehouse=warehouse
+                )
+            )
+        upload_catalog = dms_executor.derive_upload_catalog(canon, warehouse=warehouse)
+        if upload_catalog is not None:
+            results.append(
+                dms_executor.derive_and_store(
+                    upload_catalog,
+                    space_id=canon,
+                    identity=dms_executor.source_identity(
+                        "upload", "local", canon, upload_catalog
+                    ),
+                    warehouse=warehouse,
                 )
             )
         if not results:
@@ -1094,6 +1249,13 @@ def tag_refusal_text(table: str, column: str, check: Any) -> str:
     if not isinstance(check, dms_executor.TagCheck):
         check = dms_executor.TagCheck(ok=False, code="unreadable")
     return dms_executor.tag_refusal_text(table, column, check)
+
+
+def tag_sample_digest(check: Any) -> str | None:
+    """124c: the digest of a clear check's samples, or None when it holds none."""
+    if not isinstance(check, dms_executor.TagCheck) or not check.ok:
+        return None
+    return dms_executor.tag_sample_digest(check.samples)
 
 
 def read_live_ontology(section: str, *, space_id: str | None) -> dict[str, Any]:
@@ -1309,11 +1471,20 @@ def _object_row(raw: dict[str, Any]) -> dict[str, Any] | None:
                 break
         if not prop:
             continue
+        column = attr.get("source_column")
         properties.append(
-            {"name": prop, "type": str(attr.get("type") or ""), "agent_visible": True}
+            {
+                "name": prop,
+                "type": str(attr.get("type") or ""),
+                "agent_visible": True,
+                # 124c: the stored column a steward's non_personal tag names.
+                "column": column.strip() if isinstance(column, str) and column.strip() else prop,
+            }
         )
+    relation = raw.get("relation") or raw.get("table") or raw.get("source_table")
     return {
         "id": name,
+        "relation": relation.strip() if isinstance(relation, str) and relation.strip() else None,
         "description": str(raw.get("description") or ""),
         "primary_key": _key_text(raw.get("key")),
         "properties": properties,
@@ -1612,6 +1783,15 @@ def health_pack_name() -> str:
     return health_pack_fields()["pack"]
 
 
+def health_plain_prompts() -> dict[str, Any]:
+    """Required plain-path prompt files. Missing or empty is not ok (#996)."""
+    try:
+        missing = dms_executor.missing_prompts()
+    except Exception as exc:  # noqa: BLE001 - health must stay up
+        return {"ok": False, "missing": [], "error": type(exc).__name__}
+    return {"ok": not missing, "missing": missing}
+
+
 #: DMS-OV-WAIT-01: the AO compile route always has a total deadline. Unset
 #: or unreadable ``DMS_AO_COMPILE_DEADLINE_S`` is this many seconds, so a
 #: busy OpenVault can never hold the route open past it.
@@ -1646,6 +1826,112 @@ def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[st
     )
     return dms_executor.propose_space_ontology(
         path, tables, space_id=space_id, actor=actor, tenant_id=tenant_id
+    )
+
+
+# ---- ontology review and DMS's own objects (dms#284, dms#280). The routes hold the gate.
+def onto_ask_enabled() -> bool:
+    return dms_executor.onto_view.enabled()
+
+
+def onto_space_id(space_id: str) -> str:
+    return dms_executor.canonical_space_id(space_id.strip())
+
+
+def onto_demo_space(space_id: str) -> bool:
+    return dms_executor.is_demo_space(onto_space_id(space_id) or None)
+
+
+def _onto_scope(space_id: str) -> tuple[Any, list[str], str]:
+    path = dms_executor.warehouse_path()
+    space = onto_space_id(space_id)
+    tables = dms_executor.Executor(cortex=None, warehouse_path=path).grantable_tables(
+        space_id=space
+    )
+    return path, tables, space
+
+
+def onto_review_page(space_id: str) -> dict[str, Any]:
+    return dms_executor.onto_review.review(*_onto_scope(space_id))
+
+
+def onto_review_propose(space_id: str, *, actor: str, tenant_id: str) -> dict[str, Any]:
+    path, tables, space = _onto_scope(space_id)
+    return dms_executor.onto_review.propose(
+        path, tables, space_id=space, actor=actor, tenant_id=tenant_id
+    )
+
+
+def onto_review_need(
+    space_id: str, need: dict[str, Any], *, actor: str, tenant_id: str
+) -> dict[str, Any]:
+    path, tables, space = _onto_scope(space_id)
+    return dms_executor.onto_review.propose_need(
+        path, tables, need, space_id=space, actor=actor, tenant_id=tenant_id
+    )
+
+
+def onto_review_measure(
+    space_id: str, body: dict[str, Any], *, actor: str, tenant_id: str
+) -> dict[str, Any]:
+    path, tables, space = _onto_scope(space_id)
+    return dms_executor.onto_review.write_measure(
+        path, tables, body, space_id=space, actor=actor, tenant_id=tenant_id
+    )
+
+
+def onto_review_decide(
+    space_id: str, item_id: str, decision: str, changes: dict[str, str]
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    return dms_executor.onto_review.decide(*_onto_scope(space_id), item_id, decision, changes)
+
+
+def onto_things(space_id: str, title: str, find: str) -> dict[str, Any]:
+    path, tables, space = _onto_scope(space_id)
+    catalog, rows = dms_executor.onto_objects.space_catalog(path, tables, space)
+    return dms_executor.onto_objects.things(catalog, rows, space, title, find)
+
+
+def onto_own_type(
+    space_id: str, title: str, key: str, *, actor: str, tenant_id: str
+) -> dict[str, Any]:
+    item = ("object", dms_executor.onto_objects.own_type(title, key))
+    got = dms_executor.onto_review._store([item], onto_space_id(space_id), actor, tenant_id)
+    return {"status": "proposed", "item_ids": [i["id"] for i in got["items"]]}
+
+
+def onto_declare(
+    space_id: str, item_id: str, own_properties: list[dict[str, Any]], rules: list[dict[str, Any]]
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    path, tables, space = _onto_scope(space_id)
+    payload = dms_executor.onto_objects.changed_object(
+        path, tables, space, item_id, own_properties, rules
+    )
+    items = dms_executor.onto_view.scoped_items(space, "approved")
+    row = next(r for r in items if r["id"] == item_id)
+    return row, payload
+
+
+def onto_run_propose(space_id: str, request: dict[str, Any], *, actor: str) -> Any:
+    from dms_core.control_plane import onto_actions
+
+    path, tables, space = _onto_scope(space_id)
+    catalog, rows = dms_executor.onto_objects.space_catalog(path, tables, space)
+    return onto_actions.propose(
+        request, catalog, onto_actions.things_store(), rows, space=space, actor=actor
+    )
+
+
+def onto_run_apply(
+    space_id: str, run_id: str, *, actor: str, approval_ref: str, append: Any
+) -> Any:
+    from dms_core.control_plane import onto_actions
+
+    path, tables, space = _onto_scope(space_id)
+    catalog, rows = dms_executor.onto_objects.space_catalog(path, tables, space)
+    return onto_actions.apply(
+        run_id, catalog, onto_actions.things_store(), rows,
+        space=space, actor=actor, approval_ref=approval_ref, append=append,
     )
 
 
@@ -1979,6 +2265,12 @@ def connect_v2_probe(
         "latency_ms": int(probed.get("latency_ms") or 0),
         "server_version": str(probed.get("server_version") or ""),
         "tables_visible": int(probed.get("tables_visible") or 0),
+        # Named, never dropped: a table this path cannot grant (a space in its name).
+        **(
+            {"tables_left_out": list(probed["tables_left_out"])}
+            if probed.get("tables_left_out")
+            else {}
+        ),
     }
 
 
@@ -2061,6 +2353,7 @@ def connect_v2_register(
         chosen=list(chosen),
         actor=actor,
         token_id=token_id,
+        tls=tls,
     )
     register_source(
         source_id=source_id,
@@ -2141,7 +2434,7 @@ def connect_v2_schema(
             database=row["db"],
             user=user,
             password=password,
-            tls=False,
+            tls=bool(row.get("tls")),
             client_id=fields.get("client_id", ""),
             client_secret=fields.get("client_secret", ""),
             token=fields.get("token", ""),
@@ -2215,12 +2508,13 @@ def connect_v2_query(
             password=password,
             sql=sql,
             grantable=set(row["granted_tables"]),
+            tls=bool(row.get("tls")),
             client_id=fields.get("client_id", ""),
             client_secret=fields.get("client_secret", ""),
             token=fields.get("token", ""),
         )
         if _connect_v2().http_governed(row["kind"]):
-            return _connect_v2().governed_ask(**common)
+            return _connect_v2().governed_ask(**common, offset=offset, page_size=page_size)
         return _connect_v2().run_live_select(
             kind=common["kind"],
             host=common["host"],
@@ -2230,6 +2524,7 @@ def connect_v2_query(
             password=password,
             sql=sql,
             grantable=set(row["granted_tables"]),
+            tls=bool(row.get("tls")),
             offset=offset,
             page_size=page_size,
             confirm_runaway=confirm_runaway,
@@ -2273,12 +2568,13 @@ def connect_v2_export(
             password=password,
             sql=sql,
             grantable=set(row["granted_tables"]),
+            tls=bool(row.get("tls")),
             client_id=fields.get("client_id", ""),
             client_secret=fields.get("client_secret", ""),
             token=fields.get("token", ""),
         )
         if _connect_v2().http_governed(row["kind"]):
-            iterator = _connect_v2().iter_governed_export(**common)
+            iterator = _connect_v2().iter_governed_export(**common, cancel=event)
         else:
             iterator = _connect_v2().iter_live_export(
                 kind=row["kind"],
@@ -2289,6 +2585,7 @@ def connect_v2_export(
                 password=password,
                 sql=sql,
                 grantable=set(row["granted_tables"]),
+                tls=bool(row.get("tls")),
                 confirm_runaway=confirm_runaway,
                 cancel=event,
             )
@@ -2500,8 +2797,20 @@ def sign_ledger_callback(client: Any) -> Any:
 
 
 def create_caller_key(header: str | None) -> str:
-    """The customer OpenVault key from the request. No install-key fallback."""
-    return (header or "").strip()
+    """The customer OpenVault key from the request. No install-key fallback.
+
+    Direct hops (``DMS_LLM_DIRECT=1`` on a demo tenant) accept a missing
+    header because ``post_chat`` does not call OpenVault. A customer tenant
+    still requires an ``ov_`` key at the route.
+    """
+    raw = (header or "").strip()
+    if raw:
+        return raw
+    from dms_core.ov_chat import direct_enabled
+
+    if direct_enabled():
+        return ""
+    return raw
 
 
 def create_start(**kwargs: Any) -> dict[str, Any]:
@@ -2677,6 +2986,60 @@ def ml_read(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] 
     import dms_executor
 
     return dms_executor.ml_read_run(run_id, actor=actor, space_id=space_id)
+
+
+def forecast_run(**kwargs: Any) -> dict[str, Any]:
+    """DMS_FORECAST_PATH run. The flag, grants, SQL and fit live in the executor."""
+    import dms_executor
+
+    return dms_executor.forecast_run(**kwargs)
+
+
+class QueryJobsBusy(RuntimeError):
+    """The job queue is full. The route answers 429."""
+
+
+class QueryJobRefused(ValueError):
+    """The SQL did not pass the gate. ``str`` is the code. The route answers 400."""
+
+
+def query_jobs_enabled() -> bool:
+    """DMS-JOBS-01 flag, ``DMS_QUERY_JOBS`` digit 1 only."""
+    return bool(dms_executor.query_jobs_enabled())
+
+
+def query_job_submit(**kwargs: Any) -> dict[str, Any]:
+    """Gate and queue one big read. The run, its child process and the gate live in the executor."""
+    try:
+        return dms_executor.query_job_submit(**kwargs)
+    except dms_executor.QueryJobsBusyError:
+        raise QueryJobsBusy("query_jobs_busy") from None
+    except dms_executor.QueryJobRefusedError as exc:
+        raise QueryJobRefused(str(exc)) from None
+
+
+def query_job_read(job_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
+    return dms_executor.query_job_read(job_id, actor=actor, space_id=space_id)
+
+
+def query_job_cancel(job_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
+    return dms_executor.query_job_cancel(job_id, actor=actor, space_id=space_id)
+
+
+def query_job_wait_events(
+    job_id: str, *, actor: str | None, space_id: str, index: int, timeout: float
+) -> tuple[list[dict[str, Any]], bool] | None:
+    return dms_executor.query_job_wait_events(
+        job_id, actor=actor, space_id=space_id, index=index, timeout=timeout
+    )
+
+
+def query_job_rows(
+    job_id: str, *, actor: str | None, space_id: str, offset: int, limit: int
+) -> dict[str, Any] | None:
+    return dms_executor.query_job_rows(
+        job_id, actor=actor, space_id=space_id, offset=offset, limit=limit
+    )
 
 
 def confirm_learned(
@@ -2865,3 +3228,202 @@ def space_profile_card(space_id: str, *, refresh: bool = False) -> dict[str, Any
     return build_card(
         bench_warehouse(), space_id, bench_grantable(space_id), refresh=refresh
     )
+
+
+# --- QUERY-IN-PLACE + SPACE PEOPLE MAP --------------------------------------
+
+
+def inplace_introspect_source(ask: Any, cfg: Any) -> dict[str, Any]:
+    iq = dms_executor.inplace_query
+
+    def _resolve_secret(cred_ref: str) -> tuple[str, str]:
+        secret = _resolve_connect_secret(ask, cred_ref)
+        try:
+            fields = _connect_v2().secret_fields(secret)
+            return fields["user"], fields["password"]
+        finally:
+            secret = ""
+
+    resolver = _resolve_secret if ask is not None else None
+    return iq.introspect_inplace_source(cfg, secret_resolver=resolver)
+
+
+def source_book() -> Any:
+    return dms_executor.source_book
+
+
+def source_login(ask: Any) -> Any:
+    """How a kept login is fetched from OpenVault, for one connection."""
+    return ask.source_login
+
+
+def lake_path(ask: Any) -> Path | None:
+    """The lake a copy goes to: the one asks are answered from."""
+    path: Path | None = ask.lake_path()
+    return path
+
+
+def store_source_login(ask: Any, user: str, password: str) -> str:
+    """Keep a source login in OpenVault. Returns the reference. No logging."""
+    import json as _json
+    from uuid import uuid4
+
+    book = source_book()
+    keep = getattr(getattr(ask, "_minter", None), "store_credential", None)
+    if not callable(keep):
+        raise book.SourceProblem("vault")
+    try:
+        return str(
+            keep(
+                f"dms-source-{uuid4().hex[:8]}",
+                _json.dumps({"user": user, "password": password}),
+            )
+        )
+    except Exception:
+        raise book.SourceProblem("vault") from None
+
+
+def inplace_drillthrough(token: str) -> dict[str, Any] | None:
+    return dms_executor.inplace_query.resolve_inplace_drillthrough(token)
+
+
+def context_lens_enabled() -> bool:
+    return bool(dms_executor.context_lens.enabled())
+
+
+def _lens_scope(ask: Any, space_id: str) -> dict[str, Any]:
+    """The file and grants the ask path itself would use for this Space."""
+    return {
+        "warehouse": dms_executor.ask_lake(getattr(ask, "_warehouse", None)),
+        "granted": set(ask.grantable_tables(space_id=space_id)),
+        "dialect": getattr(ask, "dialect", None) or dms_executor.SERVING_DIALECT,
+    }
+
+
+def context_map(ask: Any, *, space_id: str) -> dict[str, Any]:
+    scope = _lens_scope(ask, space_id)
+    return dms_executor.context_lens.context_map(
+        scope["warehouse"], scope["granted"], dialect=scope["dialect"], space_id=space_id
+    )
+
+
+def context_bare_ask(ask: Any, *, space_id: str, question: str) -> dict[str, Any]:
+    scope = _lens_scope(ask, space_id)
+    return dms_executor.context_lens.bare_ask(
+        question,
+        warehouse=scope["warehouse"],
+        grantable=scope["granted"],
+        dialect=scope["dialect"],
+    )
+
+
+def business_view_enabled() -> bool:
+    return bool(dms_executor.business_view.enabled())
+
+
+#: Every point the page shows fits the route that takes it up.
+BUSINESS_HEADLINE_MAX: int = dms_executor.business_view.MAX_HEADLINE
+
+
+def business_tile_question(tile_id: str) -> str | None:
+    tile = dms_executor.business_view.BY_ID.get(tile_id)
+    return tile.question if tile is not None else None
+
+
+def business_view(ask: Any, *, space_id: str) -> dict[str, Any]:
+    return dms_executor.business_view.view(space_id=space_id, **_view_scope(ask, space_id))
+
+
+def business_template(ask: Any, *, space_id: str, template: str) -> dict[str, Any] | None:
+    return dms_executor.business_view.choose_template(
+        template, space_id=space_id, warehouse=_view_scope(ask, space_id)["warehouse"]
+    )
+
+
+def business_fit(ask: Any, *, space_id: str, tile_id: str) -> dict[str, Any]:
+    return dms_executor.business_view.fit_tile(
+        tile_id, space_id=space_id, **_view_scope(ask, space_id)
+    )
+
+
+def business_insights(ask: Any, *, space_id: str) -> dict[str, Any]:
+    return dms_executor.business_view.insights(space_id=space_id, **_view_scope(ask, space_id))
+
+
+def business_follow(ask: Any, *, space_id: str, headline: str) -> dict[str, Any] | None:
+    return dms_executor.business_view.follow(
+        headline, space_id=space_id, **_view_scope(ask, space_id)
+    )
+
+
+def business_unfollow(ask: Any, *, space_id: str, action_id: str) -> bool:
+    return bool(
+        dms_executor.business_view.unfollow(
+            action_id, space_id=space_id, warehouse=_view_scope(ask, space_id)["warehouse"]
+        )
+    )
+
+
+def _view_scope(ask: Any, space_id: str) -> dict[str, Any]:
+    scope = _lens_scope(ask, space_id)
+    return {
+        "warehouse": scope["warehouse"],
+        "grantable": scope["granted"],
+        "dialect": scope["dialect"],
+    }
+
+
+def inplace_direct_query(
+    ask: Any,
+    *,
+    space_id: str,
+    sql: str,
+    caller_person_id: str | None,
+) -> dict[str, Any]:
+    """Execute one read-only pushed-down SQL query in ``space_id`` enforcing caller permissions."""
+    from dms_core.people_map import bind_caller, reset_caller
+
+    iq = dms_executor.inplace_query
+    wh = dms_executor.ask_lake(getattr(ask, "_warehouse", None))
+    tok = bind_caller(caller_person_id)
+    try:
+        granted = (
+            set(ask.grantable_tables(space_id=space_id))
+            if hasattr(ask, "grantable_tables")
+            else set()
+        )
+    finally:
+        reset_caller(tok)
+
+    def _resolve_secret(cred_ref: str) -> tuple[str, str]:
+        secret = _resolve_connect_secret(ask, cred_ref)
+        try:
+            fields = _connect_v2().secret_fields(secret)
+            return fields["user"], fields["password"]
+        finally:
+            secret = ""
+
+    catalog = iq.build_space_catalog(
+        space_id=space_id,
+        warehouse=wh,
+        lake_grantable={g.casefold() for g in granted},
+        caller_person_id=caller_person_id,
+        secret_resolver=_resolve_secret if ask is not None else None,
+    )
+    try:
+        res = iq.execute_space_sql(sql, catalog)
+    except iq.InplaceQueryError as exc:
+        if exc.code == "source_permission_denied":
+            raise PermissionError(exc.detail) from exc
+        raise ValueError(f"{exc.code}: {exc.detail}") from exc
+    return {
+        "space_id": space_id,
+        "columns": res.columns,
+        "rows": res.rows,
+        "row_count": len(res.rows),
+        "truncated": False,
+        "sql_used": res.sql_used,
+        "pushed_queries": [pq.as_dict() for pq in res.pushed_queries],
+        "sources": res.sources_touched,
+        "drillthrough_token": res.drillthrough_token,
+    }

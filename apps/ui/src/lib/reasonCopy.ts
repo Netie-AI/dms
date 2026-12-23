@@ -91,6 +91,8 @@ export const REASON_COPY: Record<string, string> = {
   multi_statement: "More than one statement was produced, so no figure was given.",
   no_candidate: "Nothing checked was available to answer, so no figure was given.",
   no_declared_measure: "That measure is not declared for this Space, so no figure was given.",
+  no_parseable_value:
+    "The column this figure reads holds no readable value for those records, so no figure was given.",
   no_path: "No join connects that question to the data, so no figure was given.",
   no_plan: "No plan was produced for that question, so no figure was given.",
   no_space: "No Space was selected, so no figure was given.",
@@ -140,6 +142,8 @@ export const REASON_COPY: Record<string, string> = {
   serving_lease_cap: "Every answer slot is in use. Ask again in a moment.",
   serving_lease_queue_full: "The queue for answers is full. Ask again in a moment.",
   shape_misfit: "The query does not match the shape of the question, so no figure was given.",
+  source_permission_denied:
+    "Your account cannot query that connected source in this Space, so no figure was given.",
   space_catalog:
     "No approved measure for this Space answered the question, so no figure was given.",
   sql_column_not_granted: "This Space is not allowed to read that column, so no figure was given.",
@@ -151,6 +155,7 @@ export const REASON_COPY: Record<string, string> = {
   statement_timeout: "The query took longer than the time limit, so no figure was given.",
   submit_failed: "The query could not be submitted, so no figure was given.",
   syntax: "The query was not valid, so no figure was given.",
+  table_not_found: "That table is not in this Space, so no figure was given.",
   tenant_budget_denied: "This company has used its answer budget, so no figure was given.",
   ticket_missing: "The failure record was missing, so no figure was given.",
   tie_envelope:
@@ -172,6 +177,7 @@ export const REASON_COPY: Record<string, string> = {
   unspecified: "The reason was not named, so no figure was given.",
   unrequested_offset: "The query skipped rows that were not asked for, so no figure was given.",
   untyped_numeric: "A number in this result has no unit, so no figure was given.",
+  unsure: "This result was not checked against a second query, so no figure was given until you choose.",
   unverified_join: "That join is not an approved link in this Space, so no figure was given.",
   vague_question:
     "The question can be read in more than one way, so no figure was given until you choose.",

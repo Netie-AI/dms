@@ -113,7 +113,12 @@ def normalize_verified_question(question: str) -> str:
 
 
 def vq_rag_enabled() -> bool:
-    """``DMS_VQ_RAG`` is off unless set to a true token."""
+    """``DMS_VQ_RAG`` is off unless set to a true token.
+
+    ``DMS_EVAL_MODE=1`` keeps the flag reading honest for tests, and the
+    store functions still refuse IO. Retrieval itself is blocked in
+    ``_rows_for_space`` / ``_connect``.
+    """
     return os.environ.get(_FLAG, "").strip().lower() in _FLAG_ON
 
 
@@ -200,7 +205,10 @@ def _connect(
     path: Path | None, *, write: bool = False, seed: bool = True
 ) -> duckdb.DuckDBPyConnection:
     from dms_executor.demo_warehouse import connect_file, connect_serving
+    from dms_executor.eval_mode import EvalIsolation, blocks_memory
 
+    if blocks_memory():
+        raise EvalIsolation("eval_mode_blocks_verified_queries")
     if not seed:
         db = Path(path) if path is not None else warehouse_path()
         if not db.is_file():
@@ -280,7 +288,12 @@ def _rows_for_space(db: Path, sid: str, *, seed: bool = True) -> list[dict[str, 
 
     Register creates the table. Lookup does not: a missing table is no rows.
     A table from before a column existed is read with a null for that column.
+    ``DMS_EVAL_MODE=1`` is no rows and does not open the store.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return []
 
     def _expr(names: set[str], column: str) -> str:
         return column if column in names else "NULL"
@@ -330,6 +343,10 @@ def register_verified_query(
     dialect: str | None = None,
 ) -> dict[str, Any]:
     """Persist a Space-scoped Q→SQL asset after hostile + grant checks."""
+    from dms_executor.eval_mode import EvalIsolation, blocks_memory
+
+    if blocks_memory():
+        raise EvalIsolation("eval_mode_blocks_verified_queries")
     sid = scope_key(space_id)
     q = (question or "").strip()
     sql_text = (sql or "").strip()
@@ -591,13 +608,19 @@ def _example_ok(row: dict[str, Any], allowed: set[str], dialect: str | None) -> 
 def _example_public(row: dict[str, Any]) -> dict[str, Any]:
     schema = row.get("schema_hash")
     provenance = row.get("provenance")
-    return {
+    out = {
         "asset_id": str(row.get("asset_id") or ""),
         "question": str(row.get("question") or ""),
         "sql": str(row.get("sql") or ""),
         "schema_hash": str(schema) if isinstance(schema, str) else "",
         "provenance": str(provenance) if isinstance(provenance, str) else "",
     }
+    from dms_executor.cite_example import cite_enabled
+
+    # CITE-EXAMPLE-01: the approver rides along only when the flag is on.
+    if cite_enabled() and isinstance(row.get("actor"), str):
+        out["actor"] = row["actor"]
+    return out
 
 
 def examples_text(rows: list[dict[str, Any]]) -> str:
@@ -621,6 +644,7 @@ def retrieve_verified_examples(
     embedder: Callable[[list[str]], Any] | None = None,
     force: bool = False,
     seed: bool = True,
+    exclude_question: str | None = None,
 ) -> list[dict[str, Any]]:
     """Similar Space examples for the SQL writer. Never an answer to execute.
 
@@ -628,7 +652,15 @@ def retrieve_verified_examples(
     rung) or ``DMS_FEEDBACK_LOOP`` is on. The feedback flag, with retrieval
     otherwise off, returns only ``feedback_yes`` and ``feedback_approved``.
     Revoked rows and scored-pack rows are absent.
+    ``DMS_EVAL_MODE=1`` returns nothing.
+    ``exclude_question``: a stored row whose normalized question equals this
+    one is dropped before ranking, so an ask never retrieves its own pair.
+    None (the default) drops nothing.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return []
     rag = vq_rag_enabled()
     feedback_only = False
     if not force and not rag:
@@ -654,6 +686,13 @@ def retrieve_verified_examples(
         if feedback_only:
             rows = [row for row in rows if row.get("provenance") in _FEEDBACK_PROVENANCE]
         rows = _pick_rows_kept(rows)
+        if exclude_question is not None:
+            own = normalize_verified_question(exclude_question)
+            rows = [
+                row
+                for row in rows
+                if normalize_verified_question(str(row.get("question") or "")) != own
+            ]
     except Exception as exc:
         from dms_executor.lake_registry import SERVING_ERRORS
 
@@ -742,6 +781,10 @@ def maybe_save_checked_sql(
 
     A failure here does not change the answer the caller already has.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return None
     if not vq_rag_enabled() or abstained:
         return None
     if not _provenance_ok(provenance):
@@ -775,6 +818,10 @@ def _save_example(
     actor: str | None = None,
     proposal: bool = False,
 ) -> dict[str, Any] | None:
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return None
     sid = scope_key(space_id)
     q = (question or "").strip()
     sql_text = (sql or "").strip()
@@ -1177,7 +1224,12 @@ def maybe_verified_ask(
     must be Cortex HTTP ledger. Missing either does not fall back to local DuckDB
     (F83). Grounded-file asks skip this path. Foreign Spaces miss on ``space_id``.
     ``DMS_VQ_RAG`` on: None. Stored SQL is not the answer.
+    ``DMS_EVAL_MODE=1``: None. The store is not read.
     """
+    from dms_executor.eval_mode import blocks_memory
+
+    if blocks_memory():
+        return None
     if vq_rag_enabled():
         return None
     hit = lookup_verified_query(
@@ -1248,8 +1300,58 @@ def _adjust_dialect(dialect: str | None) -> str:
     return dialect if dialect is not None else SERVING_DIALECT
 
 
-def _mask_adjust_rows(sql: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Same payload mask the answer envelope uses. The SQL text is not returned."""
+def _quoted(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _source_kinds(
+    sql: str, rows: list[dict[str, Any]], *, db: Path, allowed: set[str], dialect: str | None
+) -> dict[str, str]:
+    """Row column -> PII kind from the source columns it reads (PII-LINEAGE-02)."""
+    from dms_core.pii import classify_column
+
+    from dms_executor.demo_warehouse import connect_serving
+    from dms_executor.output_lineage import UNKNOWN, output_kinds
+    from dms_executor.plain_path import schema_map
+
+    keys = list(rows[0]) if rows else []
+    try:
+        mapped = schema_map(db, allowed, dialect=dialect, space_id=None, ontology_items=None)
+        tables = {
+            str(info["name"]): [str(col["name"]) for col in info.get("columns") or []]
+            for info in mapped["tables"].values()
+        }
+        seen: dict[tuple[str, str], str | None] = {}
+
+        def kind_of(table: str, column: str) -> str | None:
+            if (table, column) not in seen:
+                quoted = ".".join(_quoted(part) for part in table.split("."))
+                name = _quoted(column)
+                sql_sample = f"SELECT {name} FROM {quoted} WHERE {name} IS NOT NULL LIMIT 50"
+                try:
+                    con = connect_serving(db)
+                    try:
+                        values = [row[0] for row in con.execute(sql_sample).fetchall()]
+                    finally:
+                        con.close()
+                    seen[(table, column)] = classify_column(column, values, table=table)
+                except Exception:
+                    seen[(table, column)] = UNKNOWN
+            return seen[(table, column)]
+
+        kinds = output_kinds(sql, tables, kind_of, dialect=dialect or SERVING_DIALECT)
+    except Exception:
+        logger.warning("adjust_sql_source_kinds_unavailable")
+        kinds = None
+    if kinds is None or len(kinds) != len(keys):
+        return {key: "unknown" for key in keys}
+    return {key: kind for key, kind in zip(keys, kinds, strict=True) if kind}
+
+
+def _mask_adjust_rows(
+    sql: str, rows: list[dict[str, Any]], *, db: Path, allowed: set[str], dialect: str | None
+) -> list[dict[str, Any]]:
+    """Envelope mask plus the source-column mask. The SQL text is not returned."""
     from dms_core.pii import fail_closed_mask_payload
 
     from dms_executor.sql_currency import served_column_sources
@@ -1267,6 +1369,7 @@ def _mask_adjust_rows(sql: str, rows: list[dict[str, Any]]) -> list[dict[str, An
         sources=[],
         sql_used=None,
         column_sources=sources,
+        source_kinds=_source_kinds(sql, prepared, db=db, allowed=allowed, dialect=dialect),
     )
     out = masked.get("rows")
     if not isinstance(out, list):
@@ -1280,12 +1383,16 @@ def run_gated_sql(
     space_id: str | None,
     path: Path | None = None,
     dialect: str | None = None,
+    model_checks: bool = False,
 ) -> dict[str, Any]:
     """Model SQL gates, then one read-only run. No feature flag of its own.
 
     ``validate_compiled_sql`` is the grant, hostile, statement-count, and
     EXPLAIN check. ``run_readonly`` is the read-only execute. A refusal is
     ``ValueError`` whose text is that checker code. Rows are masked.
+
+    ``model_checks`` is for SQL a caller or a model wrote (RULE-16-CALLER-SQL-01):
+    the statement also passes rule 16 and the other plain-door checks.
     """
     sql_text = (sql or "").strip()
     if not sql_text:
@@ -1300,13 +1407,21 @@ def run_gated_sql(
     why = validate_compiled_sql(sql_text, grantable=allowed, warehouse=db, dialect=read)
     if why:
         raise ValueError(why)
+    if model_checks:
+        from dms_executor.plain_path import clear_kept_sql
+
+        sql_text, why = clear_kept_sql(
+            sql_text, warehouse=Path(db), grantable=allowed, dialect=read, space_id=space_id
+        )
+        if why:
+            raise ValueError(why)
     try:
         rows, err = run_readonly(sql_text, Path(db))
     except SERVING_ERRORS:
         raise ValueError("serving_unavailable") from None
     if err or rows is None:
         raise ValueError(err or "execute_failed")
-    masked = _mask_adjust_rows(sql_text, rows)
+    masked = _mask_adjust_rows(sql_text, rows, db=Path(db), allowed=allowed, dialect=read)
     shown = masked[:_ADJUST_PREVIEW_CAP]
     return {
         "ok": True,

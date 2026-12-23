@@ -2,13 +2,18 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { SqlSourcePanel } from "@/components/SqlSourcePanel";
+import { SourcesPanel } from "@/components/studio/SourcesPanel";
+import { useFeature } from "@/lib/features";
 import { CreateDocsPanel, seedsFromMessages } from "@/components/studio/CreateDocsPanel";
+import { ForecastActionPanel } from "@/components/studio/ForecastActionPanel";
 import { CatalogPanel } from "@/components/studio/CatalogPanel";
 import { GovConsole } from "@/components/studio/GovConsole";
+import { PeopleMapPanel } from "@/components/studio/PeopleMapPanel";
 import { ReadyGuide } from "@/components/studio/ReadyGuide";
 import { ChatTurn } from "@/components/studio/ChatTurn";
 import { CreateSurface } from "@/components/studio/CreateSurface";
 import { CreateAppPanel } from "@/components/studio/CreateAppPanel";
+import { SkillRunnerPanel } from "@/components/studio/SkillRunnerPanel";
 import { SkillsGate } from "@/pages/SkillsPanel";
 import { useApp } from "@/context/AppContext";
 import { chatVisibilityLine, isRefused } from "@/lib/receiptLines";
@@ -112,6 +117,7 @@ function askableLeaves(nodes: TreeNode[], out: TreeNode[] = []): TreeNode[] {
 
 export function StudioPage() {
   const { setActivity, activeSpaceId, messages, askMode } = useApp();
+  const sourcesPage = useFeature("sources_page");
   const navigate = useNavigate();
   const { hash } = useLocation();
   // React Router does not scroll to a hash on client navigation (e.g. /studio#connector).
@@ -412,9 +418,11 @@ export function StudioPage() {
       </div>
 
       <CreateSurface spaceId={activeSpaceId} />
+      <ForecastActionPanel spaceId={activeSpaceId} seeds={seedsFromMessages(messages)} />
       <CreateDocsPanel seeds={seedsFromMessages(messages)} spaceId={activeSpaceId} startOpen />
       <CreateAppPanel spaceId={activeSpaceId} />
       <SkillsGate />
+      <SkillRunnerPanel spaceId={activeSpaceId} />
       <GovConsole />
       <CatalogPanel />
 
@@ -538,7 +546,11 @@ export function StudioPage() {
             data-testid="studio-sql-source"
             className="max-lg:mt-4 lg:col-span-2 lg:row-start-2"
           >
-            <SqlSourcePanel spaceId={activeSpaceId} onExtracted={loadTree} />
+            {sourcesPage ? (
+              <SourcesPanel spaceId={activeSpaceId} onCopied={loadTree} />
+            ) : (
+              <SqlSourcePanel spaceId={activeSpaceId} onExtracted={loadTree} />
+            )}
           </div>
         </div>
 
@@ -579,6 +591,8 @@ export function StudioPage() {
           )}
         </div>
       </div>
+
+      <PeopleMapPanel spaceId={activeSpaceId} />
 
       <div className="mt-6 border border-[var(--color-line)] bg-[var(--color-surface)]/60 px-4 py-4">
         <p className="text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--color-ink-muted)]">

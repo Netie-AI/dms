@@ -307,6 +307,33 @@ class ManifestMinter:
             raise ConnectCredentialError() from None
         return secret
 
+    def store_credential(self, label: str, secret: str) -> str:
+        """Put one source login in the vault. Returns its reference, never the secret.
+
+        ``custody`` is ``tenant``: OpenVault keeps it and never offers it to a model
+        route. The label names no person and no host, because labels are listed.
+        """
+        token = self._token or _load_service_token()
+        try:
+            res = self._http.post(
+                f"{self.openvault_url}/api/keys",
+                json={
+                    "label": label,
+                    "provider": "custom",
+                    "role": "backup",
+                    "custody": "tenant",
+                    "secret": secret,
+                },
+                headers={"Authorization": f"Bearer {token}"} if token else {},
+            )
+            body = res.json() if res.status_code < 400 else None
+        except (httpx.HTTPError, ValueError):
+            raise ConnectCredentialError() from None
+        key_id = body.get("id") if isinstance(body, dict) else None
+        if not isinstance(key_id, str) or key_id_for_ref(key_id) is None:
+            raise ConnectCredentialError()
+        return key_id
+
     def _post_intermediate(self, token: str, ttl_s: int) -> httpx.Response:
         try:
             return self._http.post(

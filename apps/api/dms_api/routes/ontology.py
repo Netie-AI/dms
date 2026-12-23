@@ -200,12 +200,14 @@ def ontology_draft_job(
 ) -> dict[str, Any]:
     """ONTO-AUTODRAFT-01: the draft job a landing queued, by Space or by id.
 
-    ``DMS_AUTO_ONTO`` off is 404. Steward only. Read-only. ``status`` is
-    ``queued``, ``running``, ``proposed``, ``refused`` or ``failed`` (with a
-    named ``reason``); ``served`` is always false. The drafted items are read
-    with ``/data/diff``.
+    ``DMS_AUTO_ONTO`` and ``DMS_SEMANTIC_DRAFT`` both off is 404. Steward
+    only. Read-only. ``status`` is ``queued``, ``running``, ``proposed``,
+    ``refused`` or ``failed`` (with a named ``reason``); ``served`` is always
+    false. The drafted items are read with ``/data/diff``.
     """
-    if os.environ.get("DMS_AUTO_ONTO", "").strip() != "1":
+    auto_on = os.environ.get("DMS_AUTO_ONTO", "").strip() == "1"
+    semantic_on = os.environ.get("DMS_SEMANTIC_DRAFT") == "1"
+    if not auto_on and not semantic_on:
         raise HTTPException(status_code=404, detail="auto_onto_off")
     space = (space_id or "").strip()
     jid = (job_id or "").strip()
@@ -299,45 +301,32 @@ class NonPersonalTagBody(BaseModel):
     space_id: str = Field(min_length=1, max_length=200)
     table: str = Field(min_length=1, max_length=200)
     column: str = Field(min_length=1, max_length=200)
+    #: 124c TAG-PREVIEW: the digest the preview returned. Required: no path around it.
+    digest: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
     #: The steward's evidence. Defaults: the steward, and the column itself.
     source: str | None = Field(default=None, max_length=200)
     field: str | None = Field(default=None, max_length=200)
 
 
-@router.post("/data/tags/non-personal")
-def tag_non_personal(
-    body: NonPersonalTagBody,
-    settings: SettingsDep,
-    cortex: CortexDep,
-    svc: AskServiceDep,
-) -> dict[str, Any]:
-    """ONTO-CONFIRM-UX-01: a steward marks one column as not personal.
-
-    The tag lets the F-TBD-124 refusal list that column's stored values. Amendment
-    2026-12-03g: first the column's sample (the 40 values the listing reads) goes
-    through ``column_classed_personal``. True refuses the tag with 409, naming the
-    column and the kind found, never a value, and nothing is stored. An unreadable
-    column is refused too. ``DMS_ONTO_REVIEW_UI`` off is 404.
-    """
+def _tag_names(settings: Any, space_id: str, table: str, column: str) -> dict[str, str]:
+    """Flag, steward and names, before the gate. Gate metadata carries names only."""
     if os.environ.get("DMS_ONTO_REVIEW_UI", "").strip() != "1":
         raise HTTPException(status_code=404, detail="onto_review_off")
     _require_steward(settings)
-    space = body.space_id.strip()
-    table = body.table.strip()
-    column = body.column.strip()
+    space, table, column = space_id.strip(), table.strip(), column.strip()
     if not (space and table and column):
         raise HTTPException(status_code=400, detail="space_table_column_required")
-    decision = compliance_gate(
-        action="ontology.tag_non_personal",
-        actor=settings.dms_actor_user_id,
-        metadata={
-            "task_id": "ontology.tag_non_personal",
-            "space_id": space,
-            "column": f"{table}.{column}",
-        },
-        client=cortex,
-    )
-    enforce(decision)
+    return {"space_id": space, "column": f"{table}.{column}"}
+
+
+def _checked_tag(svc: Any, table: str, column: str) -> Any:
+    """The tag-time PII check on every listing lake, run after the route's gate.
+
+    A refusal is 409 naming the column and the kind, never a value. Returns the
+    clear check, which holds the samples (``TagCheck.samples``). No sampled value is
+    logged or written to the ledger.
+    """
+    table, column = table.strip(), column.strip()
     checker = getattr(svc, "non_personal_tag_check", None)
     if not callable(checker):
         raise HTTPException(status_code=503, detail="tag_check_unavailable")
@@ -359,6 +348,86 @@ def tag_non_personal(
                 "message": tag_refusal_text(table, column, check),
             },
         )
+    return check
+
+
+@router.get("/data/tags/non-personal/preview")
+def preview_non_personal_tag(
+    space_id: str,
+    table: str,
+    column: str,
+    settings: SettingsDep,
+    cortex: CortexDep,
+    svc: AskServiceDep,
+) -> dict[str, Any]:
+    """124c TAG-PREVIEW: what a ``non_personal`` tag would release, before it is written.
+
+    The same check as the tag POST runs first; a refusal carries the kind only. Clear:
+    every value each listing door would print for the column, per lake, plus the digest
+    the POST must carry. The values go to the steward's screen only.
+    """
+    named = _tag_names(settings, space_id, table, column)
+    decision = compliance_gate(
+        action="ontology.tag_non_personal.preview",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.tag_non_personal.preview", **named},
+        client=cortex,
+    )
+    enforce(decision, mutation=False)
+    check = _checked_tag(svc, table, column)
+    from dms_api.wiring import tag_sample_digest
+
+    samples = [list(s) for s in check.samples]
+    shown = sorted({v for s in samples for v in s})
+    return {
+        "column": f"{table.strip()}.{column.strip()}",
+        "values": shown,
+        "samples": samples,
+        "digest": tag_sample_digest(check),
+    }
+
+
+@router.post("/data/tags/non-personal")
+def tag_non_personal(
+    body: NonPersonalTagBody,
+    settings: SettingsDep,
+    cortex: CortexDep,
+    svc: AskServiceDep,
+) -> dict[str, Any]:
+    """ONTO-CONFIRM-UX-01: a steward marks one column as not personal.
+
+    The tag lets the F-TBD-124 refusal list that column's stored values. Amendment
+    2026-12-03g/i: first the column's sample (the 40 values each listing door reads,
+    on every lake a door lists from) goes through ``column_classed_personal``. True
+    refuses with 409, naming the column and the kind found, never a value, and nothing
+    is stored. An unreadable column is refused too. 124c: the body carries the digest
+    of the preview the steward saw; a sample that changed since is 409
+    ``tag_sample_changed`` and nothing is stored. ``DMS_ONTO_REVIEW_UI`` off is 404.
+    """
+    named = _tag_names(settings, body.space_id, body.table, body.column)
+    decision = compliance_gate(
+        action="ontology.tag_non_personal",
+        actor=settings.dms_actor_user_id,
+        metadata={"task_id": "ontology.tag_non_personal", **named},
+        client=cortex,
+    )
+    enforce(decision, mutation=True)
+    check = _checked_tag(svc, body.table, body.column)
+    table, column = body.table.strip(), body.column.strip()
+    from dms_api.wiring import tag_sample_digest
+
+    if tag_sample_digest(check) != body.digest:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "tag_sample_changed",
+                "column": f"{table}.{column}",
+                "message": (
+                    f"The stored values of {table}.{column} changed since you looked. "
+                    "Look at them again before marking the column."
+                ),
+            },
+        )
     try:
         payload = tag_payload(
             table,
@@ -371,7 +440,7 @@ def tag_non_personal(
     row = ontology_data_store().store_tag(
         payload,
         actor=settings.dms_actor_user_id,
-        space_id=space,
+        space_id=body.space_id.strip(),
         tenant_id=bound_tenant_id(settings.dms_tenant_id),
     )
     return _public_item(row)

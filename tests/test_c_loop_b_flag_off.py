@@ -6,9 +6,10 @@ does not route on question words.
 
 Wall-clock fields are placeholders. Every other key and value is
 compared, including ``served_check_shadow``. A key main does not send
-fails the test. The two ROUTE-STAMP-01 keys (``served_route`` and
-``ladder_rung``) are new and are the only keys removed before the compare;
-``plan_origin``, ``served_model`` and ``abstain_reason`` stay compared.
+fails the test. The ROUTE-STAMP-01 keys (``served_route`` and
+``ladder_rung``) and the DMS-CALIB-01 ``confidence`` object are
+removed before the compare; ``plan_origin``, ``served_model`` and
+``abstain_reason`` stay compared.
 
 Against main 57d85c52, as_of stays masked. ``checker_version`` is not
 masked: it may differ, it must equal the sha256 of the current
@@ -115,7 +116,7 @@ def _freeze(env: dict[str, Any]) -> dict[str, Any]:
 # New in ROUTE-STAMP-01. Main never sends them. Nothing else is masked.
 # Route stamps are ROUTE-STAMP-01. run_id is RUNID-SURFACE-01: the SQL submit's
 # Cortex run id, added after this capture.
-_NEW_ROUTE_KEYS = frozenset({"served_route", "ladder_rung", "run_id"})
+_NEW_ROUTE_KEYS = frozenset({"served_route", "ladder_rung", "run_id", "confidence"})
 
 
 def _drop_new_route_keys(env: dict[str, Any]) -> dict[str, Any]:

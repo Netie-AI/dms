@@ -597,19 +597,25 @@ def default_transport(body: dict[str, Any], api_key: str) -> Any:
 
     A busy OpenVault (429, or a parked 503) is ``ov_busy`` with its retry
     seconds, never HTTP 400 (DMS-OV-WAIT-01). A 402 stays ``budget_exceeded``.
+    Direct hops (``DMS_LLM_DIRECT=1`` on a demo tenant) do not require
+    ``OPENVAULT_URL`` and call ``post_chat`` with ``url=''``.
     """
-    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, post_chat
+    from dms_core.ov_chat import CODE_UNREADABLE, OvCallError, direct_enabled, post_chat
 
-    base = os.environ.get("OPENVAULT_URL", "").strip().rstrip("/")
-    if not base:
-        raise GeneratorError("openvault_url_missing")
+    if direct_enabled():
+        target = ""
+    else:
+        base = os.environ.get("OPENVAULT_URL", "").strip().rstrip("/")
+        if not base:
+            raise GeneratorError("openvault_url_missing")
+        target = base + "/v1/chat/completions"
     try:
         return post_chat(
             body,
             egress=_create_egress(str(body.get("role") or ov_role())),
             upstream_s=transport_timeout(),
             api_key=api_key,
-            url=base + "/v1/chat/completions",
+            url=target,
         )
     except OvCallError as exc:
         if exc.status == 402:

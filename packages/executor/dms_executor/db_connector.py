@@ -1,8 +1,8 @@
 """Live source-database connector - SQL Server / Azure SQL (ODBC), MySQL, PostgreSQL,
 and SQLite files (stdlib ``sqlite3``, read-only, only under ``DMS_SQLITE_SOURCE_ROOT``).
 
-Rows are pulled with the source's own driver and landed through
-``write_bronze_rows``. Nothing here uses DuckDB's ``ATTACH``/``INSTALL``
+Rows are pulled with the source's own driver, a batch at a time, and landed
+through ``source_land``. Nothing here uses DuckDB's ``ATTACH``/``INSTALL``
 scanners, so the hostile-SQL guard in :mod:`dms_executor.manifest` keeps
 rejecting those statements everywhere, including on this path.
 
@@ -31,18 +31,26 @@ from dms_executor.bronze import (
     has_non_ascii,
     ident_safe,
     mint_extracted_at,
-    record_source_pull,
-    type_bronze_columns,
     unicode_ident_enabled,
-    write_bronze_rows,
+)
+from dms_executor.source_land import (
+    BATCH_ROWS,
+    Landing,
+    SpoolFolder,
+    land,
+    source_text,
 )
 
 SourceKind = Literal["sqlserver", "mysql", "postgresql", "sqlite", "gauss", "oracle"]
 
-#: Ceiling on a single pull. ``write_bronze_rows`` materialises every row in
-#: memory before the INSERT, so an unbounded pull against a production table is
-#: an OOM, not a slow query.
+#: One table of a pull, unless the caller asks for another number. The FDE survey
+#: forecasts against it and docs/fde/RUNBOOK.md names it. A table that is longer
+#: lands cut and says so (``truncated``).
 DEFAULT_MAX_ROWS = 500_000
+#: One table of a connected source's daily copy, where nobody types a number.
+#: Rows are spooled to disk a batch at a time, so this guards the disk and the
+#: source, not memory. A longer table is cut and says so here too.
+COPY_MAX_ROWS = 5_000_000
 
 DEFAULT_ODBC_DRIVER = "ODBC Driver 18 for SQL Server"
 _DEFAULT_PORTS: dict[str, int] = {
@@ -254,6 +262,9 @@ class SourceExtract:
     #: Qualified names ``list_source_tables`` returned on this connection.
     #: Names only. No row samples.
     exposed_tables: list[str] = field(default_factory=list)
+    #: Views this login can read. Copied only when named in ``tables``, and said
+    #: here so a view nobody asked for is not a silent gap.
+    views: list[str] = field(default_factory=list)
 
 
 def _odbc_value(value: str) -> str:
@@ -322,6 +333,20 @@ def _force_readonly(con: Any, kind: str, cfg: SourceConfig) -> None:
     from dms_core.harness_sec import readonly_session_sql
 
     sql = readonly_session_sql(kind)
+    if kind == "mysql":
+        from dms_executor import mysql_dialect
+
+        if mysql_dialect.enabled():
+            try:
+                # Session read-only even with DMS_HARNESS_SEC off, read back.
+                mysql_dialect.lock_session_read_only(con, start=False)
+            except mysql_dialect.MysqlDialectError:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+                raise SourceConnectionError(f"could not connect to {cfg.describe()}") from None
+            return
     if not sql:
         return
     try:
@@ -377,6 +402,9 @@ def _mysql_tls_kwargs(cfg: SourceConfig) -> dict[str, Any]:
     if mode == "not_required":
         return {}
     ctx = ssl.create_default_context()
+    # Chain and name are still checked. Python 3.13 adds a strictness libpq does not have,
+    # and it refuses certificates from a company's own CA that lack an optional extension.
+    ctx.verify_flags &= ~ssl.VERIFY_X509_STRICT
     if mode == "unverified":
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
@@ -395,9 +423,97 @@ def _connect_error(cfg: SourceConfig, exc: BaseException) -> SourceConnectionErr
             f"could not connect to {cfg.describe()}: TLS verification failed. "
             "Give the server a certificate its name verifies against, or land with "
             "trust_server_certificate (encrypted, unverified) or encrypt off "
-            "(not required); the receipt names the mode either way"
+            "(not required); the receipt names the mode either way",
+            code="tls",
         )
-    return SourceConnectionError(f"could not connect to {cfg.describe()}")
+    from dms_executor.connectors import classify_driver_error
+
+    return SourceConnectionError(
+        f"could not connect to {cfg.describe()}", code=classify_driver_error(exc)
+    )
+
+
+#: Notice within about a minute that the other side is gone. Not a query timeout: a
+#: slow statement on a living server runs as long as it needs (DR-0010).
+PG_KEEPALIVE: dict[str, Any] = {
+    "keepalives": 1,
+    "keepalives_idle": 30,
+    "keepalives_interval": 10,
+    "keepalives_count": 3,
+}
+
+
+def mysql_keepalive(con: Any) -> None:
+    """The same for pymysql, which has no option for it and would wait for ever."""
+    import socket
+
+    sock = getattr(con, "_sock", None)
+    if not isinstance(sock, socket.socket):
+        return
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+            if hasattr(socket, name):
+                sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+    except OSError:
+        return
+
+
+def keep_unreadable_dates(con: Any) -> None:
+    """Let ``infinity`` and years past 9999 through as text on a psycopg connection.
+
+    Python has no such date, so psycopg raises, and one open-ended price row
+    (``valid_to = 'infinity'``) used to stop the whole table from being read.
+    """
+    try:
+        from psycopg import DataError
+        from psycopg.types import datetime as pgdt
+    except ImportError:  # pragma: no cover - env-dependent
+        return
+    adapters = getattr(con, "adapters", None)
+    if adapters is None:
+        return
+
+    def tolerant(base: Any) -> Any:
+        class _Loader(base):  # type: ignore[misc]
+            def load(self, data: Any) -> Any:
+                try:
+                    return super().load(data)
+                except DataError:
+                    return bytes(data).decode("utf-8", "replace")
+
+        return _Loader
+
+    for name, base in (
+        ("date", pgdt.DateLoader),
+        ("timestamp", pgdt.TimestampLoader),
+        ("timestamptz", pgdt.TimestamptzLoader),
+    ):
+        adapters.register_loader(name, tolerant(base))
+
+
+def _read_as_of_one_moment(con: Any, kind: str) -> None:
+    """One read-only snapshot for the whole pull.
+
+    Without it each table is read at its own moment, so a shop that keeps selling
+    lands order lines whose order is not there. A server that will not do it is
+    still read, table by table, as before.
+    """
+    if kind == "postgresql":
+        statement = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+    elif kind == "mysql":
+        statement = "START TRANSACTION WITH CONSISTENT SNAPSHOT, READ ONLY"
+    else:
+        return
+    cur = con.cursor()
+    try:
+        cur.execute(statement)
+    except Exception:  # noqa: BLE001 - a proxy may refuse it; the pull still reads
+        rollback = getattr(con, "rollback", None)
+        if callable(rollback):
+            rollback()
+    finally:
+        cur.close()
 
 
 @contextmanager
@@ -430,10 +546,12 @@ def connect(cfg: SourceConfig) -> Iterator[Any]:
                 password=cfg.password,
                 dbname=cfg.database,
                 connect_timeout=cfg.connect_timeout,
+                **PG_KEEPALIVE,
                 **_pg_tls_kwargs(cfg),
             )
         except Exception as exc:
             raise _connect_error(cfg, exc) from None
+        keep_unreadable_dates(con)
         _force_readonly(con, "postgresql", cfg)
     elif cfg.kind == "mysql":
         try:
@@ -454,6 +572,7 @@ def connect(cfg: SourceConfig) -> Iterator[Any]:
             )
         except Exception as exc:
             raise _connect_error(cfg, exc) from None
+        mysql_keepalive(con)
         _force_readonly(con, "mysql", cfg)
     elif cfg.kind == "sqlite":
         con = _sqlite_connect(cfg)
@@ -514,8 +633,65 @@ def _run_query(con: Any, sql: str, params: tuple[Any, ...]) -> list[tuple[Any, .
         cur.close()
 
 
+#: PostgreSQL lists a table to a login that holds ANY right on it, and lists every
+#: partition beside its parent. Reading needs SELECT, and a partition is already
+#: inside the parent.
+PG_READABLE = (
+    " AND has_any_column_privilege("
+    "format('%I.%I', TABLE_SCHEMA, TABLE_NAME)::regclass, 'SELECT')"
+    " AND NOT (SELECT c.relispartition FROM pg_catalog.pg_class c"
+    " WHERE c.oid = format('%I.%I', TABLE_SCHEMA, TABLE_NAME)::regclass)"
+)
+
+
+#: PostgreSQL keeps materialized views out of INFORMATION_SCHEMA, and they are often the
+#: very tables a reporting login is given.
+PG_MATVIEWS = (
+    "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE c.relkind = 'm' AND has_any_column_privilege(c.oid, 'SELECT')"
+)
+PG_MATVIEW_COLUMNS = (
+    "SELECT a.attname, format_type(a.atttypid, NULL) FROM pg_catalog.pg_attribute a "
+    "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = %s AND c.relname = %s AND a.attnum > 0 AND NOT a.attisdropped "
+    "ORDER BY a.attnum"
+)
+
+
+def list_source_views(cfg: SourceConfig, *, con: Any) -> list[SourceTable]:
+    """Views this login can read. They carry no keys."""
+    if cfg.kind == "oracle":
+        return []
+    params: tuple[Any, ...] = ()
+    if cfg.kind == "sqlite":
+        sql = "SELECT 'main', name FROM sqlite_master WHERE type = 'view' ORDER BY name"
+    else:
+        sql = (
+            "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.VIEWS "
+            "WHERE TABLE_SCHEMA NOT IN ('pg_catalog', 'information_schema')"
+        )
+        if cfg.kind == "mysql":
+            sql += " AND TABLE_SCHEMA = %s"
+            params = (cfg.database,)
+        elif cfg.kind == "postgresql":
+            sql += PG_READABLE + " UNION ALL " + PG_MATVIEWS
+        sql += " ORDER BY TABLE_SCHEMA, TABLE_NAME"
+    try:
+        found = _run_query(con, sql, params)
+    except Exception:  # noqa: BLE001 - a server without the catalog view has none to offer
+        return []
+    skip = _SYSTEM_SCHEMAS[cfg.kind]
+    return [
+        SourceTable(schema=str(r[0]), name=str(r[1]))
+        for r in found
+        if len(r) == 2 and str(r[0]) not in skip
+    ]
+
+
 def list_source_tables(cfg: SourceConfig, *, con: Any | None = None) -> list[SourceTable]:
-    """Base tables this login can see, system schemas excluded."""
+    """Base tables this login can read, system schemas excluded."""
     if cfg.kind == "sqlite":
         sql = (
             "SELECT 'main', name FROM sqlite_master "
@@ -539,7 +715,9 @@ def list_source_tables(cfg: SourceConfig, *, con: Any | None = None) -> list[Sou
         # TABLE_SCHEMA = database would find zero tables on bird_minidev/public.
         sql = (
             "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
-            "WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_SCHEMA, TABLE_NAME"
+            "WHERE TABLE_TYPE = 'BASE TABLE'"
+            + (PG_READABLE if cfg.kind == "postgresql" else "")
+            + " ORDER BY TABLE_SCHEMA, TABLE_NAME"
         )
         params = ()
 
@@ -764,19 +942,85 @@ def _resolve(cfg: SourceConfig, con: Any, schema: str | None, table: str) -> Sou
     Identifiers cannot be parameterised, so the only safe source of an
     identifier is the server's own catalog - never the caller's string.
     """
-    available = list_source_tables(cfg, con=con)
     wanted = table.lower()
-    hits = [
-        t
-        for t in available
-        if t.name.lower() == wanted and (schema is None or t.schema.lower() == schema.lower())
-    ]
+    hits: list[SourceTable] = []
+    for listing in (list_source_tables, list_source_views):
+        hits = [
+            t
+            for t in listing(cfg, con=con)
+            if t.name.lower() == wanted and (schema is None or t.schema.lower() == schema.lower())
+        ]
+        if hits:
+            break
     if not hits:
         raise UnknownSourceTable(f"{schema or '*'}.{table} not found on {cfg.describe()}")
     if len(hits) > 1:
         names = ", ".join(t.qualified for t in hits)
         raise UnknownSourceTable(f"{table} is ambiguous; qualify the schema ({names})")
     return hits[0]
+
+
+def _streaming_cursor(cfg: SourceConfig, con: Any) -> Any:
+    """A cursor that leaves the result on the server.
+
+    The plain psycopg and pymysql cursors load the whole result into memory on
+    ``execute``, so reading 50 rows of a large table fetched all of it.
+    """
+    module = type(con).__module__
+    if cfg.kind == "postgresql" and module.startswith("psycopg"):
+        return con.cursor(name=f"dms_{uuid.uuid4().hex[:12]}")
+    if cfg.kind == "mysql" and module.startswith("pymysql"):
+        from pymysql.cursors import SSCursor
+
+        return con.cursor(SSCursor)
+    return con.cursor()
+
+
+@dataclass
+class _Reading:
+    """One table being read. ``truncated`` is settled once ``batches`` is done."""
+
+    columns: list[str]
+    batches: Iterator[list[tuple[Any, ...]]]
+    truncated: bool = False
+
+
+@contextmanager
+def _reading(
+    cfg: SourceConfig, con: Any, target: SourceTable, *, max_rows: int
+) -> Iterator[_Reading]:
+    ident = f"{_quote_ident(cfg, target.schema)}.{_quote_ident(cfg, target.name)}"
+    sql = f"SELECT * FROM {ident}"
+    if cfg.kind not in {"sqlserver", "oracle"}:
+        # One extra row: if it arrives, the pull was capped.
+        sql += f" LIMIT {int(max_rows) + 1}"
+    cur = _streaming_cursor(cfg, con)
+    try:
+        cur.execute(sql)
+        out = _Reading(columns=[str(d[0]) for d in cur.description], batches=iter(()))
+
+        def _batches() -> Iterator[list[tuple[Any, ...]]]:
+            left = max_rows
+            while True:
+                rows = list(cur.fetchmany(min(BATCH_ROWS, left + 1)))
+                if not rows:
+                    return
+                if len(rows) > left:
+                    out.truncated = True
+                    rows = rows[:left]
+                left -= len(rows)
+                if rows:
+                    yield rows
+                if out.truncated:
+                    return
+
+        out.batches = _batches()
+        yield out
+    finally:
+        try:
+            cur.close()
+        except Exception:  # noqa: BLE001 - close must not mask the real error
+            pass
 
 
 def _fetch(
@@ -786,18 +1030,25 @@ def _fetch(
     *,
     max_rows: int,
 ) -> tuple[list[str], list[list[Any]], bool]:
-    ident = f"{_quote_ident(cfg, target.schema)}.{_quote_ident(cfg, target.name)}"
-    cur = con.cursor()
-    try:
-        cur.execute(f"SELECT * FROM {ident}")
-        columns = [str(d[0]) for d in cur.description]
-        # Ask for one extra row: if it arrives, the pull was capped.
-        fetched = list(cur.fetchmany(max_rows + 1))
-        truncated = len(fetched) > max_rows
-        rows = [[None if v is None else str(v) for v in row] for row in fetched[:max_rows]]
-        return columns, rows, truncated
-    finally:
-        cur.close()
+    """A few rows as text, for the preview."""
+    with _reading(cfg, con, target, max_rows=max_rows) as got:
+        rows = [[source_text(v) for v in row] for batch in got.batches for row in batch]
+        return got.columns, rows, got.truncated
+
+
+def _read_error(cfg: SourceConfig, target: SourceTable, exc: BaseException) -> Exception:
+    """Name what broke while reading. The driver's own text is never echoed."""
+    from dms_executor.connectors import classify_read_error
+
+    code = classify_read_error(exc)
+    where = f"{cfg.describe()}#{target.qualified}"
+    if code == "permission":
+        text = f"this login may not read {where}. Give it SELECT on that table, or leave it out"
+    elif code == "network":
+        text = f"the connection dropped while reading {where}"
+    else:
+        text = f"the source could not hand over {where} ({type(exc).__name__})"
+    return SourceConnectionError(f"{text}. Nothing was changed in DMS", code=code)
 
 
 def preview_source_table(
@@ -830,9 +1081,10 @@ _COLUMN_TYPES_SQL = (
 
 
 def list_source_column_types(
-    cfg: SourceConfig, con: Any, target: SourceTable, columns: list[str]
+    cfg: SourceConfig, con: Any, target: SourceTable, columns: list[str] | None
 ) -> dict[str, tuple[str, int | None, int | None]] | None:
     """Declared type of each fetched column, from the source's own catalog.
+    ``columns=None`` asks before anything was fetched; the caller compares.
 
     ``None`` when the catalog will not say (no answer, an error, or rows that do
     not name exactly the fetched columns): the pull then lands untyped and the
@@ -848,7 +1100,18 @@ def list_source_column_types(
             (target.schema, target.name),
         )
     except Exception:  # noqa: BLE001 - an unreadable catalog is "undeclared"
+        rollback = getattr(con, "rollback", None)
+        if cfg.kind == "postgresql" and callable(rollback):
+            rollback()  # PostgreSQL refuses every later statement until this
         return None
+    if not rows and cfg.kind == "postgresql":  # a materialized view
+        try:
+            rows = [
+                (name, kind, None, None)
+                for name, kind in _run_query(con, PG_MATVIEW_COLUMNS, (target.schema, target.name))
+            ]
+        except Exception:  # noqa: BLE001 - undeclared, and the receipt says so
+            return None
     out: dict[str, tuple[str, int | None, int | None]] = {}
     for row in rows:
         if len(row) < 4 or not isinstance(row[0], str) or not isinstance(row[1], str):
@@ -856,7 +1119,7 @@ def list_source_column_types(
         prec = int(row[2]) if isinstance(row[2], int) else None
         scale = int(row[3]) if isinstance(row[3], int) else None
         out[row[0]] = (row[1], prec, scale)
-    if set(out) != set(columns):
+    if columns is not None and set(out) != set(columns):
         return None
     return out
 
@@ -865,7 +1128,7 @@ _SQLITE_DECL = re.compile(r"^\s*([A-Za-z][A-Za-z ]*?)\s*(?:\(\s*(\d+)\s*(?:,\s*(
 
 
 def _sqlite_column_types(
-    con: Any, target: SourceTable, columns: list[str]
+    con: Any, target: SourceTable, columns: list[str] | None
 ) -> dict[str, tuple[str, int | None, int | None]] | None:
     """Declared types from ``pragma_table_info``: ``NUMERIC(12,2)`` -> ("numeric", 12, 2).
 
@@ -886,7 +1149,7 @@ def _sqlite_column_types(
         prec = int(m.group(2)) if m.group(2) else None
         scale = int(m.group(3)) if m.group(3) else (0 if prec is not None else None)
         out[str(name)] = (kind, prec, scale)
-    if set(out) != set(columns):
+    if columns is not None and set(out) != set(columns):
         return None
     return out
 
@@ -907,6 +1170,127 @@ def _distinct_columns(columns: list[str]) -> tuple[list[str], dict[str, str]]:
     return out, renamed
 
 
+def _landed_columns(
+    columns: list[str],
+    declared: dict[str, tuple[str, int | None, int | None]] | None,
+) -> tuple[
+    list[str],
+    dict[str, tuple[str, int | None, int | None]] | None,
+    dict[str, str],
+    str | None,
+]:
+    """Names the lake can hold, their declared types, original headers, and a note."""
+    note: str | None = None
+    landed_cols, renamed = _distinct_columns(columns)
+    if renamed:
+        # DuckDB column names are case-insensitive: ``Name`` and ``name`` in one
+        # source table were a CatalogException and a 500. The duplicate lands
+        # under a suffixed name and the receipt says which.
+        note = "; ".join(f"column {a!r} landed as {b!r}" for a, b in renamed.items())
+        if declared is not None:
+            declared = {renamed.get(c, c): v for c, v in declared.items()}
+    if not unicode_ident_enabled():
+        return landed_cols, declared, {}, note
+    origin = {new: old for old, new in renamed.items()}
+    column_sources: dict[str, str] = {}
+    final: list[str] = []
+    used: set[str] = set()
+    redeclared: dict[str, tuple[str, int | None, int | None]] | None = (
+        {} if declared is not None else None
+    )
+    for col in landed_cols:
+        col_name = ident_safe(col) if has_non_ascii(col) else col
+        base, n = col_name, 2
+        while col_name.lower() in used:
+            col_name = f"{base}_{n}"
+            n += 1
+        used.add(col_name.lower())
+        final.append(col_name)
+        column_sources[col_name] = origin.get(col, col)
+        if redeclared is not None and declared is not None and col in declared:
+            redeclared[col_name] = declared[col]
+    return final, redeclared, column_sources, note
+
+
+def _spool_one(
+    cfg: SourceConfig,
+    con: Any,
+    target: SourceTable,
+    *,
+    folder: SpoolFolder,
+    max_rows: int,
+    path: Path | None,
+    space_id: str | None,
+    bronze_table: str | None = None,
+    claimed: tuple[str, str | None] | None = None,
+) -> tuple[Landing, list[str], str | None]:
+    """Read one table to local disk. The lake is not touched."""
+    source = f"{cfg.describe()}#{target.qualified}"
+    extracted_at = mint_extracted_at()
+    # A caller-named bronze_table is taken as given. A derived one goes through the
+    # registry's claim so two source tables one alnum-stem apart cannot overwrite each
+    # other - the second gets a suffix and the receipt carries a note.
+    note: str | None = None
+    name = bronze_table
+    if name is None:
+        name, note = claimed or claim_source_table_name(
+            stem=_bronze_name(target), source=source, path=path, space_id=space_id
+        )
+    try:
+        # Asked first: a streaming MySQL cursor owns the connection until it is read out.
+        declared = list_source_column_types(cfg, con, target, None)
+        with _reading(cfg, con, target, max_rows=max_rows) as got:
+            columns = got.columns
+            if not columns:
+                raise ValueError(f"{target.qualified} exposed no columns")
+            if declared is not None and set(declared) != set(columns):
+                declared = None
+            landed_cols, declared, column_sources, col_note = _landed_columns(columns, declared)
+            spool = folder.spool(landed_cols, declared)
+            for batch in got.batches:
+                spool.add(batch)
+            truncated = got.truncated
+    except (ValueError, SourceConnectionError):
+        raise
+    except Exception as exc:
+        raise _read_error(cfg, target, exc) from None
+    if col_note:
+        note = f"{note}; {col_note}" if note else col_note
+    landing = Landing(
+        table=name,
+        spool=spool,
+        source=source,
+        ingest_id=str(uuid.uuid4()),
+        ref_id=str(uuid.uuid4()),
+        truncated=truncated,
+        extracted_at=extracted_at,
+        space_id=space_id,
+        source_name=target.qualified if column_sources else None,
+        column_sources=column_sources or None,
+    )
+    return landing, columns, note
+
+
+def _receipt(landing: Landing, landed: str, columns: list[str], note: str | None) -> SourcePull:
+    """Row provenance (``_src``, ``_ingest_id``) and source provenance (the registry
+    row) were written by ``land``. This is what the caller is told (DR-0005 part 4)."""
+    return SourcePull(
+        bronze_table=landed,
+        source=landing.source,
+        columns=columns,
+        row_count=landing.spool.rows,
+        truncated=landing.truncated,
+        ingest_id=landing.ingest_id,
+        ref_id=landing.ref_id,
+        extracted_at=landing.extracted_at,
+        note=note,
+        column_types=landing.spool.column_types(),
+        untyped_columns=landing.spool.untyped(),
+        source_name=landing.source_name,
+        column_sources=dict(landing.column_sources or {}),
+    )
+
+
 def _pull_one(
     cfg: SourceConfig,
     con: Any,
@@ -918,100 +1302,21 @@ def _pull_one(
     bronze_table: str | None = None,
     claimed: tuple[str, str | None] | None = None,
 ) -> SourcePull:
-    """Land one table in bronze with both halves of its provenance.
-
-    Every row gets ``_src`` and ``_ingest_id`` from ``write_bronze_rows``; the table
-    gets a registry row naming the source from ``record_source_pull``. The parked
-    connector did only the first, which is row provenance with no source provenance -
-    half an answer (DR-0005 part 4).
-    """
-    ingest_id = str(uuid.uuid4())
-    ref_id = str(uuid.uuid4())
-    extracted_at = mint_extracted_at()
-    columns, rows, truncated = _fetch(cfg, con, target, max_rows=max_rows)
-    if not columns:
-        raise ValueError(f"{target.qualified} exposed no columns")
-    source = f"{cfg.describe()}#{target.qualified}"
-    # A caller-named bronze_table is taken as given. A derived one goes through the
-    # registry's claim so two source tables one alnum-stem apart cannot overwrite each
-    # other - the second gets a suffix and the receipt carries a note.
-    note: str | None = None
-    name = bronze_table
-    if name is None:
-        name, note = claimed or claim_source_table_name(
-            stem=_bronze_name(target), source=source, path=path, space_id=space_id
+    """Land one table in bronze with both halves of its provenance."""
+    with SpoolFolder() as folder:
+        landing, columns, note = _spool_one(
+            cfg,
+            con,
+            target,
+            folder=folder,
+            max_rows=max_rows,
+            path=path,
+            space_id=space_id,
+            bronze_table=bronze_table,
+            claimed=claimed,
         )
-    declared = list_source_column_types(cfg, con, target, columns)
-    landed_cols, renamed = _distinct_columns(columns)
-    if renamed:
-        # DuckDB column names are case-insensitive: ``Name`` and ``name`` in one
-        # source table were a CatalogException and a 500. The duplicate lands
-        # under a suffixed name and the receipt says which.
-        rename_note = "; ".join(f"column {a!r} landed as {b!r}" for a, b in renamed.items())
-        note = f"{note}; {rename_note}" if note else rename_note
-        if declared is not None:
-            declared = {renamed.get(c, c): v for c, v in declared.items()}
-    column_sources: dict[str, str] = {}
-    if unicode_ident_enabled():
-        origin = {new: old for old, new in renamed.items()}
-        final: list[str] = []
-        used: set[str] = set()
-        redeclared: dict[str, tuple[str, int | None, int | None]] | None = (
-            {} if declared is not None else None
-        )
-        for col in landed_cols:
-            # Do not reuse ``name``: that is the bronze table, and the last
-            # column would overwrite it.
-            col_name = ident_safe(col) if has_non_ascii(col) else col
-            base, n = col_name, 2
-            while col_name.lower() in used:
-                col_name = f"{base}_{n}"
-                n += 1
-            used.add(col_name.lower())
-            final.append(col_name)
-            column_sources[col_name] = origin.get(col, col)
-            if redeclared is not None and declared is not None and col in declared:
-                redeclared[col_name] = declared[col]
-        landed_cols = final
-        if redeclared is not None:
-            declared = redeclared
-    landed = write_bronze_rows(
-        table=name,
-        columns=landed_cols,
-        rows=rows,
-        ref_id=ref_id,
-        ingest_id=ingest_id,
-        path=path,
-    )
-    typing = type_bronze_columns(table=landed, declared=declared, path=path)
-    record_source_pull(
-        table_name=landed.split(".", 1)[-1],
-        source=source,
-        ingest_id=ingest_id,
-        row_count=len(rows),
-        truncated=truncated,
-        space_id=space_id,
-        path=path,
-        extracted_at=extracted_at,
-        untyped_numeric=typing["untyped_numeric"],
-        source_name=target.qualified if column_sources else None,
-        column_sources=column_sources or None,
-    )
-    return SourcePull(
-        bronze_table=landed,
-        source=source,
-        columns=columns,
-        row_count=len(rows),
-        truncated=truncated,
-        ingest_id=ingest_id,
-        ref_id=ref_id,
-        extracted_at=extracted_at,
-        note=note,
-        column_types=typing["column_types"],
-        untyped_columns=typing["untyped_columns"],
-        source_name=target.qualified if column_sources else None,
-        column_sources=column_sources,
-    )
+        landed = land([landing], path=path)
+    return _receipt(landing, landed[0], columns, note)
 
 
 def ingest_source_table(
@@ -1062,15 +1367,17 @@ def ingest_source_database(
     """
     if max_rows < 1:
         raise ValueError("max_rows must be >= 1")
-    with connect(cfg) as con:
+    with connect(cfg) as con, SpoolFolder() as folder:
+        _read_as_of_one_moment(con, cfg.kind)
         available = list_source_tables(cfg, con=con)
+        views = list_source_views(cfg, con=con)
         wanted: list[SourceTable] = available
         skipped: list[str] = []
         if tables is not None:
             wanted = []
-            by_qualified = {t.qualified.lower(): t for t in available}
+            by_qualified = {t.qualified.lower(): t for t in [*available, *views]}
             by_name: dict[str, list[SourceTable]] = {}
-            for t in available:
+            for t in [*available, *views]:
                 by_name.setdefault(t.name.lower(), []).append(t)
             for req in tables:
                 key = req.lower()
@@ -1078,6 +1385,9 @@ def ingest_source_database(
                     wanted.append(by_qualified[key])
                 elif len(by_name.get(key, [])) == 1:
                     wanted.append(by_name[key][0])
+                elif key in by_name:
+                    names = ", ".join(t.qualified for t in by_name[key])
+                    skipped.append(f"{req} (more than one: {names})")
                 else:
                     skipped.append(req)
         keys = list_source_keys(cfg, con=con)
@@ -1099,9 +1409,25 @@ def ingest_source_database(
             # that sanitise alike (dbo.a-b, dbo.a_b) must see each other's claim.
             reserved[claim[0]] = (source, space_id)
             claims.append(claim)
-        pulls = [
-            _pull_one(cfg, con, t, max_rows=max_rows, path=path, space_id=space_id, claimed=claim)
+        # Every table is on local disk before the lake is opened, and then all of
+        # them are swapped in at once. A source that stops half way changes nothing.
+        spooled = [
+            _spool_one(
+                cfg,
+                con,
+                t,
+                folder=folder,
+                max_rows=max_rows,
+                path=path,
+                space_id=space_id,
+                claimed=claim,
+            )
             for t, claim in zip(wanted, claims, strict=True)
+        ]
+        landed = land([item for item, _cols, _note in spooled], path=path)
+        pulls = [
+            _receipt(item, name, cols, note)
+            for (item, cols, note), name in zip(spooled, landed, strict=True)
         ]
     source = cfg.describe()
     if space_id and path is not None:
@@ -1118,4 +1444,5 @@ def ingest_source_database(
         manifest_entry=keys.manifest_entry(pulls, source=source),
         skipped=skipped,
         exposed_tables=[t.qualified for t in available],
+        views=[v.qualified for v in views],
     )

@@ -4,8 +4,9 @@ On, the AI floor sends a compact schema map: top tables, their columns,
 types, join keys, measures, and a few distinct samples. The full catalog
 stays out of the prompt. SQL runs in the database. Aggregates (SUM, COUNT,
 AVG, MIN, MAX, GROUP BY), filters, and joins are the statement's job.
-At most 200 rows come back. A SQL error is repaired once from the error
-and the schema, then role ``escalate``. No model id. No question phrases.
+Every row is stored. The model sees a 50-row preview plus the exact
+row_count and schema. A SQL error is repaired once from the error and
+the schema, then role ``escalate``. No model id. No question phrases.
 
 Off, callers do not enter. Unset, 0, true, yes, and on are off.
 
@@ -33,15 +34,18 @@ import sqlglot
 from sqlglot import exp
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.result_store import PREVIEW_ROWS, store_rows
 from dms_executor.verified_queries import rank_texts
 
 ENV = "DMS_BIG_SCHEMA"
-ROW_CAP = 200
+ROW_CAP = PREVIEW_ROWS
 TOKEN_BUDGET = 8000
 PRIMARY_K = 6
 NEXT_K = 4
 SAMPLE_N = 3
 MAX_COLUMNS = 12
+#: SILENT-CAPS-01: how many left-out column names ``columns_cut`` lists per table.
+COLUMNS_CUT_SHOWN = 10
 FIELD_CHARS = 80
 SAMPLE_CHARS = 32
 _CHARS_PER_TOKEN = 4
@@ -52,9 +56,8 @@ _LOGGER = logging.getLogger(__name__)
 _STANDING = (
     "Write one read-only SELECT. Push filters, joins, and aggregates "
     "(SUM, COUNT, AVG, MIN, MAX, GROUP BY) into SQL so the database "
-    "returns the figure. Do not select a full table. An overview returns "
-    "summary stats computed in SQL: row counts, min, max, and top "
-    f"categories. At most {ROW_CAP} rows come back."
+    "returns the figure. Every row is stored. You see a "
+    f"{PREVIEW_ROWS}-row preview plus the exact row_count and schema."
 )
 
 _repair: ContextVar[str] = ContextVar("dms_big_schema_repair", default="")
@@ -95,7 +98,7 @@ def note_executed(sql: str, *, returned: int, row_count: int) -> None:
     """Record whether the statement pushed aggregation, and how many rows came back."""
     meta = dict(_meta.get() or {})
     meta["aggregated"] = pushes_aggregation(sql)
-    meta["row_cap"] = ROW_CAP
+    meta["preview_rows"] = PREVIEW_ROWS
     meta["returned"] = returned
     meta["row_count"] = row_count
     _meta.set(meta)
@@ -453,14 +456,49 @@ def _fit_schema(
     also: set[str] | None = None,
 ) -> str:
     """Full text, then names only, then key columns. The last one is sent anyway."""
+    return _fit_schema_mode(tables, rels, measures, budget, standing=standing, also=also)[0]
+
+
+def _fit_schema_mode(
+    tables: list[_Table],
+    rels: list[_Rel],
+    measures: list[str],
+    budget: int,
+    *,
+    standing: bool,
+    also: set[str] | None = None,
+) -> tuple[str, str]:
+    """``_fit_schema`` plus the mode that was sent: ``full``, ``names`` or ``keys``."""
     if not tables:
-        return ""
+        return "", "full"
     text = ""
+    mode = "full"
     for mode in ("full", "names", "keys"):
         text = _render_mode(tables, rels, measures, mode=mode, standing=standing, also=also)
         if estimate_tokens(text) <= budget:
-            return text
-    return text
+            return text, mode
+    return text, mode
+
+
+def _columns_cut(full: Mapping[str, _Table], sent: list[_Table], mode: str) -> list[dict[str, Any]]:
+    """SILENT-CAPS-01: per sent table, the columns the prompt left out, by name.
+
+    A column is left out by the ``MAX_COLUMNS`` keep, or by the keys-only
+    fallback when the token budget is tight. Names only, never samples.
+    """
+    out: list[dict[str, Any]] = []
+    for table in sent:
+        whole = full.get(table.name)
+        if whole is None:
+            continue
+        shown = _strip(table, keys_only=True) if mode == "keys" else table
+        kept = {col.name for col in shown.columns}
+        missing = [col.name for col in whole.columns if col.name not in kept]
+        if missing:
+            out.append(
+                {"table": table.name, "count": len(missing), "first": missing[:COLUMNS_CUT_SHOWN]}
+            )
+    return out
 
 
 def _note_picked(names: list[str]) -> None:
@@ -525,13 +563,14 @@ def retrieve(
         rendered_tables = [next(iter(prepared.values()))]
     names = {table.name for table in rendered_tables}
     budget = _budget(max_tokens)
-    text = _fit_schema(
+    text, mode = _fit_schema_mode(
         rendered_tables,
         rels,
         _measures(described, ontology, names),
         budget,
         standing=True,
     )
+    columns_cut = _columns_cut(by_name, rendered_tables, mode)
     picked = [table.name for table in rendered_tables]
     sent = set(picked)
     next_names: list[str] = []
@@ -554,15 +593,17 @@ def retrieve(
         )
     tokens = estimate_tokens(text)
     _repair.set(next_text)
-    _meta.set(
-        {
-            "tables": picked,
-            "tokens": tokens,
-            "full_tokens": full_tokens,
-            "row_cap": ROW_CAP,
-            "next_tables": next_names,
-        }
-    )
+    meta: dict[str, Any] = {
+        "tables": picked,
+        "tokens": tokens,
+        "full_tokens": full_tokens,
+        "preview_rows": PREVIEW_ROWS,
+        "next_tables": next_names,
+    }
+    if columns_cut:
+        # SILENT-CAPS-01: a cut prompt names the columns it left out.
+        meta["columns_cut"] = columns_cut
+    _meta.set(meta)
     _note_picked(picked)
     _LOGGER.info(
         "big_schema_picked tables=%s tokens=%s full_tokens=%s",
@@ -674,27 +715,15 @@ def _distinct_samples(warehouse: Path, table: str, column: str) -> list[str]:
     return [str(row[0]) for row in rows if row and row[0] is not None]
 
 
-def _limit_of(tree: exp.Expression) -> int | None:
-    node = tree.args.get("limit")
-    if not isinstance(node, exp.Limit):
-        return None
-    expr = node.expression
-    if isinstance(expr, exp.Literal) and expr.is_int:
-        try:
-            return int(expr.this)
-        except (TypeError, ValueError):
-            return None
-    return None
-
-
 def prepare_sql(
-    sql: str, *, cap: int = ROW_CAP, dialect: str = SERVING_DIALECT
+    sql: str, *, cap: int | None = None, dialect: str = SERVING_DIALECT
 ) -> tuple[str | None, str | None]:
-    """``(sql, None)`` when it is one read-only query capped at ``cap``.
+    """``(sql, None)`` when it is one read-only query. No LIMIT is injected.
 
-    A tighter LIMIT stays. Anything that is not one query is ``read_only``
-    and is not wrapped. The model's text is nested, not reprinted.
+    ``cap`` is ignored. A LIMIT the model wrote stays. Anything that is not
+    one query is ``read_only``.
     """
+    _ = cap
     text = (sql or "").strip().rstrip(";")
     if not text:
         return None, "read_only"
@@ -704,10 +733,7 @@ def prepare_sql(
         return None, "read_only"
     if len(trees) != 1 or not isinstance(trees[0], exp.Query):
         return None, "read_only"
-    current = _limit_of(trees[0])
-    if current is not None and 0 < current <= cap:
-        return text, None
-    return f"SELECT * FROM ({text}) AS _dms_bounded LIMIT {int(cap)}", None
+    return text, None
 
 
 def pushes_aggregation(sql: str, dialect: str = SERVING_DIALECT) -> bool:
@@ -725,22 +751,30 @@ def pushes_aggregation(sql: str, dialect: str = SERVING_DIALECT) -> bool:
 
 
 def bound_rows(
-    rows: list[dict[str, Any]] | None, cap: int = ROW_CAP
+    rows: list[dict[str, Any]] | None, cap: int | None = None
 ) -> tuple[list[dict[str, Any]], int, bool]:
-    """At most ``cap`` row dicts, the original length, and whether the cap hit."""
+    """Every row dict, the original length, and False (nothing is cut)."""
+    _ = cap
     clean = [row for row in (rows or []) if isinstance(row, dict)]
-    count = len(clean)
-    return clean[:cap], count, count > cap
+    return clean, len(clean), False
 
 
 def cap_result(
-    result: Any, rows: list[dict[str, Any]] | None, cap: int = ROW_CAP
+    result: Any, rows: list[dict[str, Any]] | None, cap: int | None = None
 ) -> tuple[list[dict[str, Any]], Any]:
-    """Write the capped rows back onto a submit result. The rest is not returned."""
-    capped, count, _hit = bound_rows(rows, cap)
+    """Store every row. The submit result keeps the full set."""
+    _ = cap
+    clean, count, _hit = bound_rows(rows)
+    stored = store_rows(
+        list(clean[0].keys()) if clean else [],
+        clean,
+        sql=str(getattr(result, "sql", "") or ""),
+    )
     output = getattr(result, "output", None)
     if isinstance(output, dict):
-        output["rows"] = capped
+        output["rows"] = clean
         output["row_count"] = count
-        output["row_cap"] = cap
-    return capped, result
+        output["result_id"] = stored.result_id
+        output["result_sha256"] = stored.sha256
+        output["preview_rows"] = PREVIEW_ROWS
+    return clean, result

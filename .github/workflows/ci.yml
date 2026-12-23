@@ -220,6 +220,9 @@ jobs:
           # Add a postgres service job before flipping this off.
           DMS_SKIP_CONTROL_PLANE_TESTS: "1"
           DMS_STYLE_RENDERS: ${{ runner.temp }}/style-renders
+          # Product default is on. The suite has no model. tests/conftest.py
+          # pins this too; subprocess asks inherit the job env.
+          DMS_PLAIN_PATH: "0"
         run: |
           set -euo pipefail
           export PYTHONPATH="${PWD}/apps/api:${PWD}/packages/core:${PWD}/packages/cortex_client:${PWD}/packages/executor:${PWD}/packages/ledger:${PWD}/packages/ao_vendor:${PWD}/packages/create_docs"
@@ -942,7 +945,7 @@ jobs:
           pip install fastapi uvicorn httpx pydantic-settings cryptography
 
       - name: Ruff
-        run: ruff check apps packages tests
+        run: ruff check apps packages tests tools
 
       - name: Mypy
         run: mypy apps/api/dms_api packages/core/dms_core packages/cortex_client/cortex_client packages/executor/dms_executor packages/ledger/dms_ledger
@@ -963,6 +966,15 @@ jobs:
 
       - name: grade52 metric self-test (stack-free, not a score)
         run: python scripts/verify/grade52.py --self-test
+
+      - name: Eval leak gate (AUD-02, not a score)
+        run: python scripts/verify/eval_leak_gate.py --check
+
+      - name: Result provenance (AUD-03, not a score)
+        run: |
+          python scripts/verify/record_result.py --self-check
+          python scripts/verify/report_citation_gate.py --self-check
+          python scripts/verify/report_citation_gate.py --check
 
       - name: Live pages smoke self-check (path list, not a booted API)
         run: python scripts/verify/live_pages_smoke.py --self-check
@@ -1016,9 +1028,9 @@ jobs:
         working-directory: apps/ui
         run: |
           npm ci
-          npx vitest run src/components/studio/ResultView.test.ts src/components/studio/AskStages.test.ts src/components/studio/SellAnswerCard.test.ts src/components/answerStamp.test.ts src/components/AnswerMessage.test.ts src/lib/copy.test.ts src/lib/reasonCopy.test.ts src/lib/ontologyRead.test.ts src/lib/trustEmpty.test.ts src/components/studio/clarifyCards.test.tsx src/lib/clarifyAsk.test.ts src/pages/SpaceBenchPanel.test.tsx src/pages/SkillsPanel.test.tsx src/components/FeedbackLoop.test.ts src/pages/SignPanelTitle.test.tsx src/pages/StudioEntry.test.tsx src/pages/InsightsPage.p0.test.tsx src/pages/SpacesPage.test.tsx src/pages/AuditPage.test.tsx src/pages/RunsPage.test.tsx src/pages/LibraryErrors.test.tsx src/pages/OntologyPage.test.tsx src/lib/session.test.ts src/components/SignInGate.test.tsx src/lib/scopeChipLabel.test.ts src/lib/spaceList.test.ts src/components/ScopeChip.test.tsx src/components/PageShell.test.tsx
+          npx vitest run src/components/studio/ResultView.test.ts src/components/studio/AskStages.test.ts src/components/studio/SellAnswerCard.test.ts src/components/answerStamp.test.ts src/components/AnswerMessage.test.ts src/lib/copy.test.ts src/lib/reasonCopy.test.ts src/lib/ontologyRead.test.ts src/lib/trustEmpty.test.ts src/components/studio/clarifyCards.test.tsx src/lib/clarifyAsk.test.ts src/pages/SpaceBenchPanel.test.tsx src/pages/SkillsPanel.test.tsx src/components/FeedbackLoop.test.ts src/pages/SignPanelTitle.test.tsx src/pages/StudioEntry.test.tsx src/pages/InsightsPage.p0.test.tsx src/pages/SpacesPage.test.tsx src/pages/AuditPage.test.tsx src/pages/RunsPage.test.tsx src/pages/LibraryErrors.test.tsx src/pages/OntologyPage.test.tsx src/lib/session.test.ts src/components/SignInGate.test.tsx src/lib/scopeChipLabel.test.ts src/lib/spaceList.test.ts src/components/ScopeChip.test.tsx src/components/PageShell.test.tsx src/components/TagConfirm.test.tsx
           npx playwright install --with-deps chromium
-          npx playwright test e2e/clarify.spec.ts e2e/space-bench.spec.ts e2e/signin.spec.ts e2e/empty-guide.spec.ts e2e/state-steady.spec.ts e2e/live-progress.spec.ts
+          npx playwright test e2e/clarify.spec.ts e2e/space-bench.spec.ts e2e/signin.spec.ts e2e/empty-guide.spec.ts e2e/state-steady.spec.ts e2e/live-progress.spec.ts e2e/tag-preview.spec.ts
           npx vitest run src/lib/officeExport.test.ts src/lib/api.error.test.ts src/lib/sourcePanel.test.ts
           # ACT-03 (#489): governed actions on AmendPage. Flag-off markup equals
           # main's AmendPage; the receipt never says Applied without proof.

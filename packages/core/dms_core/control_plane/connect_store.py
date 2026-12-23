@@ -45,6 +45,8 @@ def allowed_kinds() -> frozenset[str]:
 _MODES = frozenset({"live", "extract"})
 _HOST = re.compile(r"^[A-Za-z0-9._:-]{1,253}$")
 _DB = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+#: A bucket, or a folder inside one.
+_PLACE = re.compile(r"^[A-Za-z0-9._-]{1,128}(?:/[^\x00-\x1f?#]{1,512})?$")
 _DETAIL = re.compile(r"^[A-Za-z0-9_.:-]{1,80}$")
 
 _mem_lock = Lock()
@@ -127,7 +129,8 @@ class ConnectStore:
             if value_has_secret_shape(text):
                 raise ConnectStoreError("connect_raw_secret_rejected")
         if kind != "sqlite":
-            if _HOST.fullmatch(host) is None or _DB.fullmatch(database) is None:
+            names = _PLACE if kind in {"s3", "azure_blob"} else _DB
+            if _HOST.fullmatch(host) is None or names.fullmatch(database) is None:
                 raise ConnectStoreError("bad_request")
 
     def save_source(
@@ -147,6 +150,7 @@ class ConnectStore:
         chosen: list[str],
         actor: str,
         token_id: str,
+        tls: bool = False,
     ) -> dict[str, Any]:
         """Insert the source, one grant row per table, the audit code, the onto job."""
         self._validated(
@@ -164,9 +168,9 @@ class ConnectStore:
                     """
                     INSERT INTO dms.connect_sources (
                       id, tenant_id, space_id, connector_id, kind, host, port,
-                      database_name, cred_ref, mode, read_only, server_version
+                      database_name, cred_ref, mode, read_only, server_version, tls
                     ) VALUES (
-                      %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, true, %s
+                      %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, true, %s, %s
                     )
                     """,
                     (
@@ -181,6 +185,7 @@ class ConnectStore:
                         cred_ref,
                         mode,
                         version,
+                        tls,
                     ),
                 )
                 for name in exposed:
@@ -268,7 +273,7 @@ class ConnectStore:
                 sources = conn.execute(
                     """
                     SELECT id::text, space_id, connector_id, kind, host, port,
-                           database_name, cred_ref, mode, read_only, server_version
+                           database_name, cred_ref, mode, read_only, server_version, tls
                     FROM dms.connect_sources
                     WHERE tenant_id::text = %s
                     ORDER BY created_at
@@ -307,6 +312,7 @@ class ConnectStore:
                     "mode": str(row[8]),
                     "read_only": bool(row[9]),
                     "server_version": str(row[10]),
+                    "tls": bool(row[11]),
                     "exposed_tables": exposed,
                     "granted_tables": granted_names,
                 }

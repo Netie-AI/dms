@@ -1,0 +1,32 @@
+schema: netie.fde.engagement/1
+name: acme
+tenant_id: t-acme-1
+steward: Ada Steward
+dba: Bob DBA
+owner: Cara Owner
+sources:
+  - name: orders_db
+    kind: sql
+    owner: Bob DBA
+    credential_ref: ov://creds/orders-ro
+    catalog: catalogs/orders.json
+  - name: files
+    kind: files
+    owner: Cara Owner
+    password_env: FDE_FILES_ROOT
+    catalog: catalogs/files.json
+profile:
+  stats: profile_stats.json
+readiness:
+  ontology_proposal: ontology_proposal.json
+  onto_readiness_report: onto_readiness.json
+  test_results: test_results.json
+  steward_approvals: steward_approvals.json
+drill:
+  required: true
+  sandbox_target: sandbox
+  results: drill_ok.json
+insights:
+  checks: insights_checks.json
+uat:
+  notes: uat.json

@@ -19,6 +19,7 @@ from cortex_client.compute import (
 )
 
 from dms_executor.ontology import Ontology
+from dms_executor.plain_reasons import plain_refusal
 from dms_executor.semantic_retrieve import intent_slots, load_measure_aliases
 
 GAP_REASONS = frozenset(
@@ -70,6 +71,9 @@ GAP_REASONS = frozenset(
         # VALUE-VARIANT-SPLIT-01 (F-TBD-116): a filter that selects some spellings of a
         # stored value but not the others.
         "value_split",
+        # PARSE-COVERAGE-01 (dms#947, DMS_PARSE_COVERAGE): an aggregate over a TRY_CAST
+        # that parsed none of the rows it selected.
+        "no_parseable_value",
     }
 )
 
@@ -101,6 +105,10 @@ _UNREADABLE_SQL_TEXT = (
     "I cannot answer this: I could not read which table the query uses, "
     "so I did not run it. " + _NO_FIGURE
 )
+_FILE_READ_TEXT = (
+    "I cannot answer this: the query tried to read a file, and I read only the "
+    "tables granted to this Space. " + _NO_FIGURE
+)
 #: One sentence per head the SQL check (``validate_compiled_sql``, ``serve_gap``)
 #: can return. tests/test_validate_sentence_01.py fails when a new head has none.
 VALIDATE_SENTENCES: dict[str, str] = {
@@ -127,7 +135,7 @@ VALIDATE_SENTENCES: dict[str, str] = {
         + _NO_FIGURE
     ),
     "explain": "I cannot answer this: the database could not check the query. " + _NO_FIGURE,
-    # VALIDATE-SENTENCE-02: a code a lane writes under ``validate:`` itself, after
+    # F-TBD-23 / VALIDATE-SENTENCE-02: a code a lane writes under ``validate:`` itself, after
     # the query ran. tests/test_validate_sentence_02.py fails when one has none.
     # The threshold can come from the question, a pack metric id or the model's
     # plan, so the sentence does not say who set it. It does not say a row was
@@ -153,6 +161,7 @@ def validate_sentence(reason: str, *, bare: bool = False) -> str | None:
     any other bare SQL-check code too, unless it is a named gap with its own
     ``(gap: ...)`` sentence. The detail (a table name) is never shown.
     ``ungranted:unparsed`` is SQL the checker could not read, not a grant miss.
+    ``ungranted:file`` is a file read, not a grant miss either (F-TBD-23).
     No sentence uses an apostrophe: a one-letter table name must not appear as a
     word in it (name_echo scans the envelope for ungranted names).
     """
@@ -164,6 +173,8 @@ def validate_sentence(reason: str, *, bare: bool = False) -> str | None:
     head = head.strip().lower()
     if head == "ungranted" and detail.strip().lower() == "unparsed":
         return _UNREADABLE_SQL_TEXT
+    if head == "ungranted" and detail.strip().lower() == "file":
+        return _FILE_READ_TEXT
     if prefixed or head in _GRANT_MISS_HEADS or (bare and head not in GAP_REASONS):
         return VALIDATE_SENTENCES.get(head)
     return None
@@ -175,20 +186,27 @@ def gap_reason_name(reason: str) -> str | None:
     return head if head in GAP_REASONS else None
 
 
+@plain_refusal
 def customer_abstain_text(reason: str) -> str:
     """Rendered ABSTAIN text. Named gaps appear in the sentence (hard rule 10)."""
     gap = str(reason or "").strip()
     if gap == GRANT_UNREADABLE:
         return _GRANT_UNREADABLE_TEXT
+    from dms_core.ov_chat import busy_text, is_busy_reason, retry_from_reason
+
+    if is_busy_reason(gap):
+        # DMS-OV-WAIT-01: the model was busy. Say so and when to retry, no code.
+        return busy_text(retry_from_reason(gap))
     if gap.startswith("currency_mismatch:"):
         body = gap.split(":", 1)[1].strip()
         return body if body else _GENERIC_ABSTAIN
     named_check = validate_sentence(gap, bare=True)
     if named_check is not None:
         return named_check
-    for named in ("value_not_found", "value_split"):
+    for named in ("value_not_found", "value_split", "no_parseable_value"):
         if gap.startswith(f"{named}:"):
             # F-TBD-110 / F-TBD-116: the sentence names the column and its stored values.
+            # PARSE-COVERAGE-01: the output column and the source column, no value.
             body = gap.split(":", 1)[1].strip()
             return f"{body} (gap: {named})" if body else _GENERIC_ABSTAIN
     head = gap_reason_name(gap)

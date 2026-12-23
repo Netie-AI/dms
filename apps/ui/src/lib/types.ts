@@ -1,3 +1,4 @@
+import type { NotConfirmed, OntologyUsed } from "./ontoReview";
 /** Answer envelope — architecture §4.7 */
 
 import type { ConstraintStage } from "./constraintTrace";
@@ -9,6 +10,17 @@ export type BadgeKind =
   | "L2_ANOMALOUS"
   | "AI_SQL_RAN"
   | "ABSTAIN";
+
+export type ConfidenceLabel = "verified" | "checked" | "unsure";
+
+export type AnswerConfidence = {
+  label: ConfidenceLabel;
+  /** Measured selective accuracy of this label. null when not yet measured. */
+  score: number | null;
+  /** Exact measured count, e.g. "38/40". null when not yet measured. */
+  measured?: string | null;
+  reasons: string[];
+};
 
 export type AnswerValue = {
   id: string;
@@ -121,9 +133,15 @@ export type AccessNeeded = {
 
 export type AnswerEnvelope = {
   answer_id: string;
+  /** DMS_ONTO_ASK. What a confirmed answer rests on, or what the question still needs. */
+  ontology_used?: OntologyUsed | null;
+  not_confirmed?: NotConfirmed | null;
+  plan_origin?: string | null;
   text: string;
   values: AnswerValue[];
   badge: BadgeKind;
+  /** DMS-CALIB-01. verified / checked / unsure, with reasons. */
+  confidence?: AnswerConfidence;
   /** Phase 0 — must lockstep with badge===ABSTAIN */
   abstained?: boolean;
   sql_used?: string;
@@ -182,7 +200,9 @@ export type SpaceSummary = {
 export type AppRole = "viewer" | "steward" | "admin";
 
 export type NavId =
+  | "business"
   | "chat"
+  | "context"
   | "spaces"
   | "library"
   | "studio"
@@ -200,12 +220,16 @@ export type OntologyProperty = {
   type: string;
   /** false = withheld from the agent (was semantic_layer sensitive_columns) */
   agent_visible: boolean;
+  /** The stored column behind the property (124c: the tag target). */
+  column?: string;
 };
 
 export type OntologyObject = {
   id: string;
   description: string;
   primary_key: string;
+  /** The stored relation the object reads, when known (124c: the tag target). */
+  relation?: string | null;
   properties: OntologyProperty[];
   property_count: number;
   sensitive_count: number;

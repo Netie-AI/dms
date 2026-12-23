@@ -54,6 +54,7 @@ VERBS = (
     "upgrade",
     "accept",
     "pitch",
+    "scorecard",
 )
 VERB_STAGE = {
     "survey": "K1",
@@ -68,6 +69,7 @@ VERB_STAGE = {
     "upgrade": "K9",
     "accept": "K10",
     "pitch": "K11",
+    "scorecard": "K12",
 }
 
 
@@ -77,6 +79,9 @@ VERB_STAGE = {
 ENGAGEMENT_VERBS = ("survey", "connect", "scan", "budget", "inspect", "accuracy", "upgrade")
 # Module file per verb when it differs. ``inspect.py`` would shadow the stdlib.
 _VERB_MODULE = {"inspect": "inspection"}
+# Verbs that take no engagement folder. kit.py checks the flag and hands the
+# whole argv to the module's own parser.
+STANDALONE_VERBS = ("scorecard",)
 # Extra launcher options each module's own parser accepts.
 _PASS_ONLY = {"survey", "connect"}
 
@@ -578,7 +583,9 @@ def cmd_run(folder: Path, args: argparse.Namespace) -> int:
 def _engagement_module(verb: str) -> Any | None:
     """The kit module for an engagement verb, or None when it is not in the tree."""
     name = _VERB_MODULE.get(verb, verb)
-    if verb not in ENGAGEMENT_VERBS or not (_FDE / "kits" / f"{name}.py").is_file():
+    if verb not in (*ENGAGEMENT_VERBS, *STANDALONE_VERBS):
+        return None
+    if not (_FDE / "kits" / f"{name}.py").is_file():
         return None
     module = importlib.import_module(f"kits.{name}")
     return module if callable(getattr(module, "main", None)) else None
@@ -667,7 +674,11 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--expect-keys", action="store_true")
     run.add_argument("--max-questions", type=int, default=25)
     run.add_argument("--only", default="")
+    for verb in STANDALONE_VERBS:
+        sub.add_parser(verb, help=f"{verb} kit; run it with --help for its options")
     for verb in VERBS:
+        if verb in STANDALONE_VERBS:
+            continue
         parser = sub.add_parser(verb, help=f"{verb} kit")
         parser.add_argument("--engagement", required=True)
         parser.add_argument("--only", default="")
@@ -702,6 +713,15 @@ def _dispatch(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw and raw[0] in STANDALONE_VERBS:
+        if "-h" not in raw[1:] and "--help" not in raw[1:] and not flag_on():
+            return _refuse()
+        module = _engagement_module(raw[0])
+        if module is None:
+            print(f"[CONFIG] {raw[0]} is not registered", file=sys.stderr)
+            return EXIT_CONFIG
+        return int(module.main(raw[1:]))
     args = _parser().parse_args(argv)
     try:
         return _dispatch(args)

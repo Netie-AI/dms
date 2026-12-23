@@ -12,7 +12,7 @@ from fastapi import APIRouter
 
 from dms_api.build_info import build_info
 from dms_api.deps import SettingsDep, StoreBindingDep
-from dms_api.wiring import engine_clock_fields, health_pack_fields
+from dms_api.wiring import engine_clock_fields, health_pack_fields, health_plain_prompts
 
 router = APIRouter()
 
@@ -133,7 +133,7 @@ def _probe_openvault_trust(base_url: str, timeout: float = 1.5) -> dict[str, Any
                     else (
                         "JWKS is empty — DMS has not minted an intermediate yet, "
                         "or OPENVAULT_HOME differs across processes. "
-                        "Pin OPENVAULT_HOME=D:\\OpenVault\\.openvault then restart OV + DMS."
+                        "Use one OPENVAULT_HOME for every process, then restart OV and DMS."
                     )
                 ),
             }
@@ -156,7 +156,7 @@ def _probe_cortex_jwks_refresh(base_url: str, timeout: float = 2.0) -> dict[str,
                     "url": url,
                     "hint": (
                         "Cortex missing POST /v1/contract/jwks/refresh — restart from "
-                        "current D:\\Cortex tree so newly minted intermediates verify."
+                        "the current Cortex tree so newly minted intermediates verify."
                     ),
                 }
             if r.status_code >= 500:
@@ -190,6 +190,31 @@ def _openvault_root_hint() -> str | None:
     return None
 
 
+def _on_windows() -> bool:
+    return os.name == "nt"
+
+
+def _openvault_start_hint(url: str, ov_root: str | None) -> str:
+    """How to start OpenVault, in words that fit the machine DMS runs on."""
+    if not _on_windows():
+        return (
+            f"OpenVault offline at {url}. Start it "
+            "(netie.py start, or systemctl start netie-openvault) and unseal the vault. "
+            "Nothing can be saved or answered without it."
+        )
+    parsed = urlparse(url)
+    host = parsed.hostname or "127.0.0.1"
+    return (
+        f"OpenVault offline at {url}. "
+        # _OPENVAULT_DEFAULT_ROOT is a module constant: a backslash inside f-string
+        # braces is a SyntaxError on 3.11, which this package targets.
+        f"From {ov_root or _OPENVAULT_DEFAULT_ROOT} run "
+        "scripts\\\\windows\\\\Start-OpenVaultDemo.ps1 "
+        f"(API {host}:{parsed.port or 5000}, UI :3010). "
+        "Demo continues without signed manifests."
+    )
+
+
 @router.get("/health")
 def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
     cortex_liveness = _probe(settings.cortex_url, "/health")
@@ -220,9 +245,13 @@ def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
                 break
     trust = _probe_openvault_trust(settings.openvault_url)
     ov_root = _openvault_root_hint()
-    host = urlparse(settings.openvault_url).hostname or "127.0.0.1"
+    prompts = health_plain_prompts()
+    status = health_status(binding.persistent)
+    if not prompts.get("ok") and status == "ok":
+        status = "degraded"
     body = {
-        "status": health_status(binding.persistent),
+        "status": status,
+        "plain_prompts": prompts,
         "product": "dms",
         "version": "0.1.0",
         # HEALTH-SHA-01: the running commit, resolved once per process (never
@@ -255,17 +284,7 @@ def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
                 "start_hint": (
                     None
                     if ov.get("ok")
-                    else (
-                        f"OpenVault offline at {settings.openvault_url}. "
-                        # _OPENVAULT_DEFAULT_ROOT is a module constant, not an inline
-                        # literal: a backslash inside f-string braces is PEP 701, which
-                        # landed in 3.12. This package targets 3.11, where it is a
-                        # SyntaxError - so the whole route module failed to import on CI.
-                        f"From {ov_root or _OPENVAULT_DEFAULT_ROOT} run "
-                        "scripts\\\\windows\\\\Start-OpenVaultDemo.ps1 "
-                        f"(API {host}:5000, UI :3010). "
-                        "Demo continues without signed manifests."
-                    )
+                    else _openvault_start_hint(settings.openvault_url, ov_root)
                 ),
             },
         },

@@ -387,6 +387,7 @@ def load_dataset(engine: str, ds: Any, dbname: str, args: argparse.Namespace) ->
         if out.exists():
             print(f"[SKIP] {out} exists; refusing to overwrite (no deletes)")
             return False
+        out.parent.mkdir(parents=True, exist_ok=True)
         con = sqlite3.connect(str(out))
         con.execute("PRAGMA foreign_keys = ON")
         for t in _ordered(ds):

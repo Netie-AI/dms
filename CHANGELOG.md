@@ -2,6 +2,254 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-23 - HARNESS-BUDGET-01: model calls work inside a daily limit with DMS_HARNESS_SEC=1
+
+- **Fixed.** OpenVault serves no tenant budget route, so the flag refused every Cortex generate call, and the main model path (`post_chat`) was not checked at all. Now every model call DMS sends is checked. When OpenVault answers 404, DMS counts calls per tenant per UTC day (`DMS_BUDGET_CALLS_PER_DAY`, default 200) in `model_calls.sqlite` beside the warehouse file. Any other OpenVault failure still refuses. A founder decision (F23) still stands on whether OpenVault should own this.
+- **Added.** `netie.py` starts Studio, prints the address to open, and has `doctor`. It mints the DMS service bearer at install.
+- **Fixed.** The Compose appliance points at OpenVault on 5080, a port Cortex accepts.
+
+## 2026-12-23 - HARNESS-SHAPE-01 and the accuracy branch, BIRD Mini-Dev first 100
+
+- **What.** main plus #1030 (with #1013/#1029), #1032, #1031, #1027, #1026 and #1028. A result whose shape would be refused goes back to the model once. A 5xx or empty model reply is tried once more.
+- **Measured** (NAS, cold, learned memory off, one run, concurrency 3, `DMS_PLAIN_VALUE_LINK=1`, other new flags off, code `af21aae`): 57 correct, 8 wrong, 35 abstained of 100, p50 20.3 s, served `claude-sonnet-5-6` (97; 3 had no model reply). The 17 Dec run was 33 / 35 / 32, p50 36.0 s.
+- **After the measure.** `list` alone no longer counts as a several-rows ask (CI: a right QUALIFY answer was refused). #1030's `which <plural>` several-rows rule was dropped, a one-record relaxation of E10 was removed too (it served a wrong filtered list), and #1030's name exemption no longer covers places (location, site, store, depot, plant, office), which stay under the steward tag. These change the ask path; the numbers above were measured before them.
+- **Not attributable to code alone.** The shim changed too (dms#1060, model pinned); the 17 Dec model was not recorded. n=100, one run. Not PASS.
+
+## 2026-12-23 - answers over what a steward confirmed, and DMS's own objects
+
+- **#284, #520** `DMS_ONTO_ASK` (off, exact digit 1). A question in a Space that is not a demo Space is planned by the model over the confirmed things, links and measures of that Space only. DMS checks the plan against the question's own words, writes the SQL from the confirmed definitions, and passes it through the one join gate and the plain path's checks. The answer names what it used. What is not confirmed is `no_confirmed_ontology`, `no_declared_measure`, `no_declared_link` or `no_declared_object`, with an offer to propose it. No other lane runs for that Space. With `DMS_ONTO_ASK_REST=1` confirmed definitions answer first and a question past them goes to the old lanes; the answer then says that no confirmed definition stood behind it. Seen with a live model on the demo company: five questions with a known answer were 5 right without the lane, and 1 right, 4 refused, 0 wrong with it, over what the model proposed and one press confirmed. Scripted pack of 62 questions over three made-up companies, not a live score: before right=23 wrong=27 not answered=12, after right=45 wrong=0 not answered=17 (17 of 17 are meant to be refused). 207 careless plans: wrong=0. No live model was run.
+- **#283** `/v1/ontology/review` and the Ontology page: every proposal in plain words with what was measured on the data now and one example; confirm, rename or refuse each. A link to rows that do not exist cannot be confirmed. A figure listed again on many dates is pointed out and can be counted on the latest date.
+- **#280, #285, #286** `DMS_ONTO_ACTIONS` (off, exact digit 1; DR-0008 is still proposed). Create, change, link and unlink DMS's own objects: before and after, rules as data, one registered function, one transaction, one audit row, one Cortex ledger entry, one approval, one undo. Migration `0019_onto_things`. A customer's system is only read.
+- The join gate and the total guard take two new arguments that only this lane passes (`DATE_TRUNC` read like `CAST`; a place read twice as origin and destination). Without them both answer as before. An adversary round by another family is still to do.
+
+## 2026-12-22 - pilot scorecard (crew #4)
+
+- `DMS_FDE_KIT=1 python scripts/fde/kit.py scorecard --dms URL --space ID --questions q.csv` asks each customer question through `POST /v1/chat/ask` and writes one xlsx (Counts sheet first; then question, answer, SQL, outcome, returned rows). It grades with `eval_pack.grade_envelope`, the K5 grader, and writes through the stdlib `dms_core.xlsx_ooxml` writer. A refusal is right only on a `should_refuse` row. A question with no known answer is "needs a person". There are no percentages under 300 graded questions. A progress file means a rerun never asks a stored question again. How-to: `docs/fde/SCORECARD.md`.
+
+## 2026-12-17 - HARNESS-PRECISION-01 fewer false refusals, exact projections
+
+- **Why.** NAS 17 Dec BIRD Mini-Dev first 100 cold (learned memory off) was 33/100: 26 extra/missing columns, 9 list-vs-total cardinality, 12 name/address PII abstains on public granted data, 7 grouped/ranked demotes, 4 mask_token_leak, 4 first-hop prose, 4 scalar. `week_ending` was tagged DOB.
+- **What.** Prompt/tool pack VERSION 8 asks for exactly the named columns in order, aggregate only, no helper id/name unless asked. One post-SQL projection trim when the question names N items and SQL returns more, or SELECT *, or a single-total ask with extra columns; rows stay full. `question_requests_pii` abstains only on hard kinds (email, NRIC, phone, account, DOB, passport). `_TYPED_DATE_COL` treats `_ending` as a period date. E12 `_PER_GROUP_ASK` includes list, plural which, for every. Recover from executed rows on `mask_token_leak` when unmask is granted. One E4 recover hop from rows. Facility, warehouse, branch, and company names are not personal; a hospital-shaped warehouse label stays visible. A first hop with no SQL gets one `run_sql` nudge instead of giving up. Thin empty/no-SQL refusals do not ask the person to name tables. An aggregate over a join whose dimension keys are not unique is `fanout_refused`: one rewrite to pre-aggregate or DISTINCT the dimension, then abstain; a 2x doubled sum is never served green. Invented figures, unverified joins, and grants stay closed. Year-pad on a 2026 ask is not this change.
+- **Tests.** `tests/test_harness_precision_01.py`. Prompt pack version 8. No BIRD remeasure here.
+
+## 2026-12-17 - E2E-LAND-01 review: schema subject, locative fallback
+
+- A subject that names a numeric column is a metric; a dimension/category column or cell value is an entity. No noun list. Fallback when the subject is not in the row schema: locative ``is PRED in YEAR`` is a period, except reporting verbs, degree adjectives with a determiner, ``X of Y`` where X is not total/sum/revenue, and a non-bare follow-on. ``The warehouse is busy in 2023`` and ``Demand is high in 2023`` stay periods. ``Orders of magnitude are reported in 2023`` and ``Store is reported in 2023, largest 12.50`` stay measures. ``The total of units is reported in 2023`` stays a total-head period.
+
+## 2026-12-17 - E2E-LAND-01 review: metric subjects default to measure
+
+- ``is PRED in YEAR`` is a measure unless the subject head is an entity/activity (store, market, company, business, sales, orders, customers) or total/sum/revenue. ``The value is reported in 2023`` and ``average of totals is`` stay measures. ``X is YEAR`` cannot tell value from store, so the closed list is the entity side.
+
+## 2026-12-17 - E2E-LAND-01 review: quantity head noun vs entity period
+
+- The noun next to the copula is the subject head, so ``this number`` / ``total number`` / ``Numbers are`` are measures and ``the store is busy in YEAR`` is a period. A comma-set-off predicate on a quantity NP (``The count, reported in 2023``) is a measure. Quantity vs entity is a closed head-noun list.
+
+## 2026-12-17 - E2E-LAND-01 review: quantity subjects are measures
+
+- ``the {noun} is PRED in YEAR`` is a measure unless ``{noun}`` is total/sum/revenue. ``Number of orders is reported in 2023`` is a measure. ``The total is reported in 2023`` and ``Sales are high in 2023`` stay periods.
+
+## 2026-12-17 - E2E-LAND-01 review: count heads, for-locative, fraction tokens
+
+- A count/units subject plus `in YEAR` stays a measure (`The count is reported in 2023`). A total-head predicate plus a follow-on (`..., largest 12.50`) stays a measure; a bare `The total is reported in 2023.` stays a period. A copula complement number plus `for YEAR` is a period. Fractions (`½`) peel as numeric modifiers.
+
+## 2026-12-17 - E2E-LAND-01 review: numeric modifiers vs locative predicates
+
+- Numbers and number-like tokens (`2`, `2x`, `12.50`) between an amount linker and FY/Q/H/year are modifiers, so the year is the value. `in`/`during`/`within` after a predicate (`highest`, `reported`) stays a locative period; a number that is the copula complement (`is 20.50 in 2023`) stays a period.
+
+## 2026-12-17 - E2E-LAND-01 review: linker-prefix modifiers, bare total, 4-digit amount
+
+- A copula/comparison linker with only modifiers between it and a period mark is a measure (`exactly FY 2023`). Sentence-initial `2023 total.` is a measure. A 4-digit amount such as 1000 is not a prior year bound.
+
+## 2026-12-17 - E2E-LAND-01 review: keep symbol linkers while stripping wrap
+
+- A trailing `=` / `:` / hyphen amount linker is not stripped with the separator run after it (`Total =; FY 2023`). A hyphen after a digit stays a range mark (`2022-2023`).
+
+## 2026-12-17 - E2E-LAND-01 review: non-word wrap, in-year total
+
+- Any run of non-letters/non-digits between an amount linker and a period mark is transparent (semicolon, dash, slash, curly quotes). A following `total`/`is` keeps `revenue`/`sum` in YEAR a period. `&` and `/` year ranges stay period.
+
+## 2026-12-17 - E2E-LAND-01 review: wrap-transparent linker, year ranges
+
+- Commas, parens and quotes around a period mark do not hide an amount linker. A year range (`2022 and 2023`, `2022-2023`) is a period. `Revenue for YEAR` stays a period; `sum`/`revenue` in YEAR without copula stays unbacked.
+
+## 2026-12-17 - E2E-LAND-01 review: just-below, set-at, through/across
+
+- `just below` and `is set at` are amount complements. `sum`/`revenue` in YEAR is a period only with copula/colon after the year. `through`/`across`/`until`/`by` and `Sold in YEAR` are periods.
+
+## 2026-12-17 - E2E-LAND-01 review: just-above, total-in comma, self-join
+
+- Amount-link continues across a newline (`is\\nFY 2023`). `just above` is a measure comparator. `The total in 2023` is a period only with copula/colon after the year. `Units sold in` and `between YEAR and YEAR` are periods. Self-join of one physical table is still unverified_join.
+
+## 2026-12-17 - E2E-LAND-01 review: amount complement vs time preposition
+
+- A date-cell year is a measure when it is the value of an amount expression (`=`, amounts to, stands at, is roughly, totalled). It is a period after a time preposition (in/throughout/within/early/from-to) or as a noun modifier. Wrapped `_2023_` / `'2023'` stay period. Default unbacked.
+
+## 2026-12-17 - E2E-LAND-01 review: structural period vs measure year
+
+- A date-cell year backs a token only as a period reference that is not a measure frame (copula, colon, just over, up to, over, sold). Newlines are sentence breaks again. Default unbacked. `from`/`Q1 of`/`2023's total`/paren `in (2023)`/word-form `in two thousand twenty-three` stay served. `( order_date )` is a year filter.
+
+## 2026-12-17 - E2E-LAND-01 review: months-after-year, count-in, date_created_utc
+
+- "<year> months/years/quarters" is a period only with total/sum after the noun, or Qn/Hn after the year. Count/units/items "in <year>" stay unbacked even with another figure, unless "is <row-count>". "The 2023 total", "Orders for 2023.", markdown/newline "in 2023", glued FY2023 stay served. `date_created_utc` and `(order_date)` are year filters.
+
+## 2026-12-17 - E2E-LAND-01 review: colon-total years, is-in, glued FY2023
+
+- A date-cell year after a total/count/sum label ("The total: 2023 months", "Sum: 2023 months") stays unbacked even when the suffix is a period noun. Copula "is/was in" and "is for year" are measure slots, same as "is for". Glued `FY2023` is a period construct like `FY 2023`.
+
+## 2026-12-17 - E2E-LAND-01 review: copula measure years, H1/in-2023 period, date affixes
+
+- A date-cell year in a copula measure slot ("is 2023 months", "is for 2023", "comes in 2023") stays unbacked even when another figure is in the same comma/and/newline span. Sentence-initial "<year> <noun>" is a period only when an aggregate (total/sum) follows the noun, so "2023 orders total 20.50." stays served and "2023 units were sold" does not. "in 2023" / Qn / Hn / FY are period without needing a second figure. Word-form years must spell the full year ("two thousand five"), not a bare small number ("twenty five" for 2005). Date heads may be followed by utc/at/on affixes (`order_date_utc`, `created_at_utc`); `day_count` / `createdBy` stay non-dates.
+
+## 2026-12-17 - E2E-LAND-01 review: same-sentence period years
+
+- A date-cell year backs a token only in clearly period phrasing in the same sentence, and only when that sentence also states a different row-backed measure. Word-form years stay unbacked even if a digit year elsewhere is a period. Date idents are the whole name or the last token (`order_date`, `last_updated`); prefix tokens (`day_count`, `time_zone`) are not. Double-quoted `"order_date"` counts.
+
+## 2026-12-17 - E2E-LAND-01 review: period allowlist and date-ident tokens
+
+- A date-cell year backs a token only in an explicit period construct: preceded by in|during|since|as of|as at|FY|fiscal|year|Q1-Q4, or "for <year>" when another figure is row-backed, or "<year> <period noun>" (year/quarter/month/H1/H2). Measure slots stay unbacked, including word-form years. `created`/`updated` are date idents only with a following at/on/date/time/ts or ident ending At/On; `datetime` is a date token. Compact YYYYMM in IN() and quoted `[order_date]` / `` `order_date` `` still count.
+
+## 2026-12-17 - E2E-LAND-01 review: period-label years and ident tokens
+
+- A date-cell year in a measure slot ("The total is 2023. The largest line is 12.50.") stays unbacked even when another figure is row-backed. It may still label a period ("in 2023", "2023 orders"). Compact YYYYMM on candidate/validate/mandate/runtime is not a year filter; whole tokens only (`order_date`, `yyyymm`, DATE literals still count).
+
+## 2026-12-17 - E2E-LAND-01: land #1013 on main with three gate fixes
+
+- **Why.** PR #1013 (HTTP API e2e proof) sat behind main. Reviewers flagged three green-wrong gates: a year taken from a date cell backing a measure figure, YYYYMM/YYYYMMDD in sku/id counting as a year filter, and a strict unverified join passing because `plausible_links` was non-empty and `_evaluate_join_and_union` returned no error from fewer than two physical tables.
+- **What.** Merge origin/main `49243f3a` into a new land branch (keep both sides' intent on the ten conflicts). A date-cell year may label a period next to a backed measure but does not back "The total is 2023." Compact YYYYMM/YYYYMMDD on a non-date column is not a year predicate; a bare YYYY still is. Unverified inferred links stay an abstain / ask-back. No grant check loosened.
+- **Tests.** `tests/test_e2e_proof_fixes.py`: date-cell year vs measure, sku/id YYYYMM pad, unverified join with stubbed few-physical-tables eval.
+
+## 2026-12-14 - merge batch: complete results, plain reasons, parse coverage, off-topic ask-back, calibration
+
+- **#1005** (`1fae0b1b`) Every executed result is stored whole; no LIMIT is injected. The model sees a labelled preview, never a cut result presented as the whole. Open: the whole result is held in memory before it is stored, and stored results have no retention or clean-up yet (founder decision for the 100 MB to 1 TB range).
+- **#983** (`51af940d`) OFFTOPIC-ASKBACK-01. A question that is not about the Space data asks back with grounded suggestions, behind `DMS_ASKBACK_OFFTOPIC` (off by default). Refs #975: the issue stays open until the flag is on by default.
+- **#1018** (`86ba76de`) Tests only. 17 envelope tests on DuckDB and SQLite pin #950 and #940 on the no-LIMIT design: a figure is served only if it is in the complete result. The superseded #946 was closed.
+- **#989** (`cf216a69`) PLAIN-REASONS-01. Each refusal reason code maps to one plain sentence and one next step, behind `DMS_PLAIN_REASONS`. It rewords an outcome already decided and changes no badge, figure or row. Refs #980: naming the filter that matched nothing after a 0-row query is not done.
+- **#1017** (`aeba78fc`) PARSE-COVERAGE-01. An aggregate over a `TRY_CAST` that parsed no selected row is not served as a figure (reason `no_parseable_value`). Refs #947.
+- **#1002** (`24b0cace`) DMS-CALIB-01. Eval isolation (`DMS_EVAL_MODE`), confidence labels and a calibration curve. Open: which graded pack produces the calibration file, and whether `DMS_ANSWER_BAR` turns on.
+
+## 2026-12-14 - merge batch: jobs, streaming ingest, tool wire, lease close, figure check, scale gate
+
+- **#1008** (`487e9a32`) DMS-JOBS-01. Big queries run as async jobs with progress, cancel and spill to disk.
+- **#1006** (`4d7cded6`) DMS-INGEST-01. Folder and zip ingest stream to Parquet with a manifest and per-file receipts. Peak RSS is read from `VmHWM`, not the parent's `ru_maxrss`.
+- **#1014** (`212f2f38`) PLAIN-TOOLS-WIRE-01. The plain path speaks the OpenAI tool wire. Refs #978: the issue stays open until the live run on the cloud VM is recorded.
+- **#1003** (`851201f1`) The plain path closes its Db handle for every dialect. DuckDB was leaking one serving lease per ask.
+- **#1004** (`68542c79`) Closes #996. A figure check that cannot run serves no model text: the answer shows the executed rows behind "I could not check the figures", and the cause is logged.
+- **#1015** (`2f69d96f`) The scale nightly gate runs the smoke in a fresh process and reads its own `VmHWM`. It had scored the pytest shard's peak (1.22 GiB on #1005). The 1 GiB cap is unchanged.
+- Removed the merge-conflict markers #1012 left around its own entry below. Its text is unchanged.
+
+## 2026-12-13 - HTTP API e2e proof runner, MY pharma demo, hop-path bugfixes
+
+- **Why.** The NAS (Claude Code CLI shim on :8091) was offline. A Cloud Agent VM had to prove DMS through `/v1/chat/ask` only, with a real model hop or a labelled deterministic backend, on four datasets including a Malaysian pharmacy demo.
+- **What.** `scripts/e2e_api_proof.sh` boots a loopback Cortex stub, the OpenAI-compatible CLI shim, and DMS (`DMS_LLM_DIRECT=1`, `DMS_LEARNED_MEMORY=0`) and runs `scripts/verify/e2e_api_proof.py`. Malaysian pharma fixture + generator (`tests/fixtures/malaysian_pharma.py`, `scripts/demo/gen_malaysian_pharma.py`) with 8 demo questions and ground truth. F32 ignores CTE aliases; ISO date cells back year tokens; people-map lineage is not a PII direct abstain; YYYYMM counts as the asked year; grouped bronze `_src` checks filter by `_source_file`; per-leg model timeout is `model_call_s()`.
+- **Tests.** `tests/test_e2e_proof_fixes.py`, `tests/test_malaysian_pharma_fixture.py`. Live HTTP: Acme 11/11, Straits 10/10 (Farah reconcile 3/3), Pharma 8/8, BIRD Mini-Dev 20 cold 10 correct / 4 wrong / 6 abstained, 0 placeholders. Not PASS.
+
+## 2026-12-12 - bulk row-log spans, streaming uploads, non-blocking staged ingest
+
+- **Why.** NAS ingest ran at ~100 s/MB (29 files / 15 MB took 1,576 s; 3 files / 2.2 MB took 240 s) because `_write_land_row_log` inserted one record per row via DuckDB `executemany`, while Studio routes read whole uploads into memory (blocking 1 GB+ files under the 3 GiB container limit) and `batch_ingest` swallowed mid-batch `IngestWaitTimeout` as per-file `ingest_error`.
+- **What.** `bronze._land_row_ranges` stores contiguous row-fate spans via bulk `read_csv`, with `bronze._land_row_log` preserved as a `generate_series` view (migrating existing base tables in a transaction). `/v1/studio/ingest` and `/ingest-batch` stream 1 MiB chunks to disk, close `UploadFile` spools immediately, scan bounded prefixes in `guard_upload_path`, and run `batch_ingest` via `run_in_threadpool`. CSV and `.xlsx` triage/trim stream rows without full grids in RAM; CSVs >= 1 MiB stage off-lake with single-pass `DECIMAL(38,s)` casting, `(rowid + 1)` `_src` lineage, and sliced publish so concurrent readers stay non-blocking while `IngestWaitTimeout` propagates to HTTP 409.
+- **Tests.** `tests/test_ingest_scale_01.py` and `scripts/verify/ingest_scale_bench.py`: 100 MiB (25 files) in 20.84 s (4.80 MiB/s, 176.5 MiB RSS) and 1 GiB CSV in 60.01 s (17.07 MiB/s, 1,053.1 MiB RSS) vs 0.062 MiB/s legacy.
+
+## 2026-12-12 - deterministic table summary, grouped money, name-column charts (#1007)
+
+- **Why.** NAS of `c42904f7` was 5/5 and 7.6-9.7s, but the first top-5 after container start was still `Here are the query results.`, money was `110277.305`, chart x used CustomerID, and `act_as_user` asked Northwind questions in Warehouse Ops / `bronze`.
+- **What.** A placeholder or empty compose fails and repairs. `{f1}` and row-backed digits render as grouped money (`110,277.31`); the figure check matches numerically, including a check that splits on commas. Chart x prefers a name column over an id. `act_as_user` questions fit the Space; the uploaded table is the real name, never bronze.
+- **Tests.** Placeholder then summary; grouped money vs split check; CompanyName over CustomerID; Warehouse Ops stock questions, Northwind pack, `_public_table("bronze.stock")=="stock"`.
+
+## 2026-12-12 - table summary, Warehouse Ops smoke, chart hint (#1007)
+
+- **Why.** NAS retest of `72f491e6` served 5/5 direct questions, but table answers were still `Here are the query results.`, `act_as_user` asked Finance, and chart asks returned `chart: null`.
+- **What.** A quantity already in the rows may be written as digits (not only `{f1}`). Recover keeps that sentence. `act_as_user` picks Warehouse Ops / Northwind and asks about the uploaded table. The plain path attaches a Netie/VIZ-01 `{type, x, y}` spec (plus `kind` for SimpleChart). No #998 renderer. Invented figures still drop. Full rows still return.
+- **Tests.** Ranked summary without placeholders; 999 dropped; recover keeps the sentence when the check cannot run; `grouped_chart` from hint or a small grouped table; act_as_user space pick.
+
+## 2026-12-12 - figure check: rounding, percent, honest refusal (#996)
+
+- **Why.** A count that ran the right SQL (8 discontinued products) was dropped as `figure_not_in_rows` because `list_quantities` could not run (`quantities.md` missing, or `OvCallError`). The same code refused BIRD averages, percentages, and one-cell aggregates whose figures were in the rows. The user-facing sentence was "I can't state a figure that is not in the query result."
+- **What.** The digit check treats a rounding of a row value and 100 times a fraction in (0, 1) as the same figure. A check exception is logged. `figure_check_unavailable` has its own sentence. `/health` is degraded when a required plain prompt file is missing. After a failed check, the executed rows are shown with a sentence whose figures come from the cells. Invented figures are still dropped. Overlap: PR 993 also calls `settle`; recover runs in `_envelope`. PR 1003 is a different region of `plain_path.py`.
+- **Tests.** `tests/test_plain_figure_check_996.py`: count 8 with a dead check, average 1.234 written 1.23, 50% of 0.5, one-cell COUNT, hallucinated 999 dropped, recover-off uses the check-unavailable sentence, missing `quantities.md` degrades health.
+
+## 2026-12-12 - first-hop miss only; egress= on post_chat
+
+- **Why.** Fail-fast on `c1297366` used `post_chat(body, **kwargs)` (AST egress gate), passed `deadline` to a timeout-only Chat (TypeError), pre-checked the key so a patched `post_chat` never ran, treated a later-hop timeout as a miss, and put `abstained: True` on the fall-through dict (abstain builder scan).
+- **What.** Each `post_chat` call declares `egress=`. Extra first-hop kwargs retry without them on TypeError. A miss after a completed hop stays an envelope. Fall-through is not an abstain dict. No key or URL is the first `OvCallError` from `post_chat` (instant).
+- **Tests.** Previously red on `c1297366`: egress, abstain builder, figure-words, door-guards, tools-wire, reasons. Local: 103 passed.
+
+## 2026-12-12 - plain path fail-fast when there is no model
+
+- **Why.** With the product default on, a user with no reachable model held the ask until the serving deadline. Studio sat on Finding tables. Pinning `DMS_PLAIN_PATH=0` in the sell-profile demo hid that.
+- **What.** No `ov_` key, no OpenVault URL, an unauthorized hop, or a first-call miss/timeout (`FIRST_CALL_S` = 3.0) returns `None` from `take_plain` so the existing path can run. Later hops keep the 30 s statement budget. The progress ladder records `find` failed. The sell-profile fixture still pins 0 so it tests that path. Stream is on while the plain path is on (unless the digit `0`).
+- **Tests.** `tests/test_plain_path_01.py`: no model under 1 s, unreachable under `FIRST_CALL_S + 1`, existing path still L1, `find` failed on the ladder.
+
+## 2026-12-12 - sell-profile e2e pins DMS_PLAIN_PATH=0
+
+- **Why.** `lint-type-test` on `93695fe0` passed ruff and mypy, then Playwright `e2e/sell-profile.spec.ts` timed out on `Finding tables`. Product default is the plain path, so `take_plain` answered before `DMS_SELL_PROFILE`.
+- **What.** `scripts/verify/sell_profile_demo_server.py` and `apps/ui/playwright.sell-profile.config.ts` pin `DMS_PLAIN_PATH=0`. The sell-profile fixture path stays the thing under test. Product default is still on.
+
+## 2026-12-12 - mypy union-attr on catalog FK column and FK lists
+
+- **Why.** `lint-type-test` on `dd147f23` failed mypy: `_ontology_from_schema` iterated `info.get("columns")` / `info.get("fks")` after a second `get` call, so the `isinstance(..., list)` check did not narrow (`plain_path.py:781` and `:799`).
+- **What.** Bind the list once, then iterate. No behaviour change.
+
+## 2026-12-12 - ruff F402: ontology payload column key loop
+
+- **Why.** After pytest shards went green, `lint-type-test` ran ruff and failed: `for field in` in `_payload_columns` shadowed `from dataclasses import field` (`packages/executor/dms_executor/ontology.py:2213`).
+- **What.** Loop variable renamed to `col_key`. No behaviour change.
+
+## 2026-12-12 - pytest pins DMS_PLAIN_PATH=0 at import and before module fixtures
+
+- **Why.** After the product default flipped on, CI pytest shards 1, 2, and 4 failed on `eb1a7537`. Function-scoped autouse ran after module-scoped fixtures (redteam harness, pack door, findings) asked, so `take_plain` called OpenVault and those asks ERROR/XPASS. Requesting the `monkeypatch` fixture from that autouse also left `schema_context.stop_index_builds` patched during lake teardown (`test_flag_off_calls_no_schema_function`).
+- **What.** `tests/conftest.py` sets `DMS_PLAIN_PATH=0` at import, re-pins in a module autouse, and pins per test with its own `MonkeyPatch` (same pattern as `_fake_cortex_runs_on_the_dms_file`). CI pytest shards set the job env so subprocess asks inherit 0. Product default is still on unless the digit `0`.
+- **Tests.** Local: `tests/test_plain_path_01.py`, `tests/redteam/test_redteam_harness.py`, `tests/redteam/test_pack_door_recheck_01.py`, `tests/redteam/test_redteam_findings.py`, `tests/test_aif_grade_01.py`, `tests/test_schema_retrieve_01.py::test_flag_off_calls_no_schema_function` -> 102 passed, 23 xfailed.
+
+## 2026-12-12 - DMS_PLAIN_PATH default on: compact schema, catalog FK joins, learned SQL rerun
+
+- **Why.** On BIRD Mini-Dev 98 at `77fcad37` the default path scored 7/98 EX (7.1%), median 15 to 18 s. The plain model scored 72/98 (73.5%) at 1.6 s. The merged-but-off plain path scored 59 to 64%. Gate-cost on the default path: qualifier 33, unverified_join 28, fk_intact 11, serving deadline 7. The product still sent new questions through the rule lanes.
+- **What.** `DMS_PLAIN_PATH` is on unless the digit `0`. A typed bool is honoured. Unset is on. Pytest and the stub 52 pin `0` because they have no model. A new question takes the direct AI path first: the model writes SQL, the database aggregates, the prefix is a compact schema/ontology map (column value samples only, no raw rows, no `sample_rows` tool). An exact known question re-runs saved SQL live (`learned_memory.exact_action`). Thin info (empty result, no SQL, tool cap) asks back. Rule 16 stays: a Space with stored links is measured as before; a Space with none measures catalog foreign keys the same way (`Ontology.verify` then the allowlist). A join with no declared FK still refuses. Stacks draft PRs #986 (OpenAI tool wire), #987 (door checks), #988 (figure-in-words), #989 (plain reasons behind `DMS_PLAIN_REASONS`), #990 (`opentelemetry-api<1.46`). Does not merge, close, or delete those PRs.
+- **Tests.** `tests/test_plain_path_01.py` (default on, catalog FK join, guessed join refuses, learned rerun, thin ask-back, no `sample_rows`). `tests/test_plain_tools_wire_978.py` updated for figures and `list_quantities`. Prompt pack `VERSION` 3.
+- **Not done.** Live BIRD 98 was not remeasured here (no OpenVault key, no Claude spend). Stub 52 with the product default on is reconfirm without a model; CI pins `0` so the rule-lane label stays comparable. `fk_intact` and the figure check stay gates. Qualifier gates do not run while this path is on.
+
+## 2026-12-04 - PLAIN-TOOLS-WIRE-01: the plain path speaks the OpenAI tool wire (#978)
+
+- **Why.** OpenVault `/v1/chat/completions` is OpenAI-compatible. The plain path sent Anthropic tools (`input_schema`, `tool_choice {"type":"auto"}`) and read `content[].tool_use`. The Anthropic hop answered 400 `openvault_anthropic_unsupported` and OpenAI-compatible hops answered 400, so every `DMS_PLAIN_PATH` ask ended `OvCallError` and abstained.
+- **What.** Tools are `{"type":"function","function":{name,description,parameters}}`, `tool_choice` is `"auto"`, calls are read from `choices[0].message.tool_calls`, and results go back as `{"role":"tool","tool_call_id",...}` after an assistant message carrying `tool_calls`. Every call id gets a tool message, including a call the loop skips. The Anthropic `tool_use` parse is removed. Grants, number-not-in-rows, masking and `MAX_TOOL_TURNS` are unchanged. `apps/api/Dockerfile` now copies `prompts/` so `prompt_dir()` resolves in the image.
+- **Tests.** `tests/test_plain_tools_wire_978.py` (a strict fake OpenVault that 400s a non-OpenAI request, recorded OpenAI-format replies, rendered text, rows and `assert_envelope_valid`). Five tests fail on the previous head and pass now.
+- **Not done.** No live model run (needs the NAS and an `ov_` key; `OPENVAULT_API_KEY` must be set next to `DMS_PLAIN_PATH`). `askback_choices.py` still sends a non-OpenAI tool shape; see the PR.
+## 2026-12-04 - CI publishes the two images the NAS compose pulls
+
+- **What.** `.github/workflows/ui-image.yml`: a push to `main` now also tags the Studio build `ghcr.io/netie-ai/studio:main` and `:sha-<short sha>` (the `dms-studio` tags stay), and a new `push-api` job builds `apps/api/Dockerfile` and pushes `ghcr.io/netie-ai/dms-api:main` and `:sha-<short sha>`. The cortex-contract wheel comes from the same sparse checkout, token and `python -m build --outdir deploy/wheelhouse` step as `compose-tls-smoke` in `ci.yml`. No Dockerfile changed. Actions are SHA-pinned like the rest of the file.
+- **Checks.** YAML parses; actionlint 1.7.12 with shellcheck reports no errors. The workflow has not run on GitHub yet.
+- **Changed before merge (2026-12-23).** `dms-api` and the `studio:` tags publish from a manual run on `main` only (`workflow_dispatch`). A push to `main` publishes `dms-studio` as before. Publishing on merge is a founder decision.
+## 2026-12-04 - CITE-EXAMPLE-01: the envelope names the verified example that shaped an answer (#981)
+
+- **What.** `DMS_CITE_EXAMPLE` is off unless a true token. On, a served answer lists each steward-approved verified example that was in the model's prompt as `verified_examples` (`question`, `approver`) on the `POST /v1/chat/ask` envelope, and Studio shows "Based on verified example: <question> (approved by <approver>)". The stored SQL and answer are never listed; the example stays context and the model still writes the SQL (DR-0012).
+- **Rules.** Only a row with a recorded approver is cited (a user Yes row or pick memory has none). At most 3. An abstain lists none. Off, the envelope and the Studio markup are unchanged. The key is a DMS stamp like `ai_first`, not a `contract/` field. An approver that looks like an email is masked by the existing PII pass.
+- **Tests.** `tests/test_cite_example_01.py` (envelope, rendered text and rows, on and off, off byte-identical) and `ResultView.test.ts`.
+## 2026-12-03 - host install docs: the HARNESS_SEC budget trap and the connect bearer (#922)
+
+- **What.** DEPLOY.md and the Monday checklist said `DMS_HARNESS_SEC=1` refuses every provider call. It refuses only the API-only `POST /v1/insights` route and the suggested-question call; the Studio chat ask still answers. The RUNBOOK connect fallback now names the DMS service bearer that `DMS_CONNECT_AUTH=1` needs, and says the `/v1/connect` grant step is not part of that path. No code change.
+- **Tests.** `tests/test_deploy_connect_path_01.py`: the step 5 settings, connect refused without the bearer and landed with it, the chat answer from the landed rows with the flag on and off, and `/v1/insights` refused `tenant_budget_denied`.
+## 2026-12-03 - dms.env lint for the host install (DMS-ENV-LINT-01, #924)
+
+- **What.** `scripts/ops/lint_dms_env.py` checks `/etc/netie/dms.env` against DEPLOY.md step 5 before the first start: placeholders, lines bash would not assign, demo fallback, never-set auth switches, a `DATABASE_URL` line, any `*_API_KEY`, and no connect switch. It warns on a word or a padded `1` for a `DMS_` flag. Key names only, never values. Run by hand from the Monday checklist; the launcher does not call it.
+- **Tests.** `tests/test_lint_dms_env_01.py`: the DEPLOY.md block itself passes, each rule refuses without printing a secret canary.
+## 2026-12-03 - PLAIN-LIMITS-LOCK-01: pin the hostile-model limits that hold (#937)
+
+- **Tests only.** `tests/test_plain_path_limits_hold_01.py` (SQLite and DuckDB, scripted model) pins the limits that held in the 2026-12-03 adversary round:
+  - nine write and escape shapes run nothing;
+  - tool-argument injection returns errors;
+  - a runaway query stops at `STATEMENT_TIMEOUT_S`;
+  - an instruction in a row cannot get its figure served;
+  - figures not in the rows are refused and fair renderings are served;
+  - `validate_compiled_sql` and `governed_query` refuse the CTE-shadow and `query_table` reads.
+- No product code changed.
+## 2026-12-03 - vm_prove --no-model for an install with no model GO (VM-PROVE-NOMODEL-01, #944)
+
+- **What.** `scripts/verify/vm_prove.py --no-model` runs only the checks that make no model call: DMS, Cortex and OpenVault health (`build.sha` against `--expect-sha`, `dirty`, Postgres backend), the anonymous connect probe that must be 401 `connect_auth_required`, scale_smoke and the listener scan. It writes `vm_prove.no_model.json`, reports the live 52 and ESTATE-10 as not run, and its `ok` is never a full prove. Without the flag the script is unchanged.
+- **Tests.** `tests/test_vm_prove_nomodel_01.py` over real HTTP against a loopback stand-in: each box fails by name, unreachable is a failure, the probe is anonymous to the documentation host, and no model pack runs.
+## 2026-12-03 - fde_land.py sends the bearer on the SQL connect (FDE-LAND-BEARER-01, #948)
+
+- **What.** `scripts/verify/fde_land.py` sent no `Authorization` on `POST /v1/studio/sources/sql`, so on the host install (`DMS_CONNECT_AUTH=1`, no SSO) the landing stopped at step 1 with 401. It now sends `FDE_DMS_BEARER` there too, and a `connect_auth_required` stop names what to set. Without the bearer the request is unchanged.
+- **Tests.** `tests/test_fde_land_01.py`: with the switch on, no bearer stops at connect named and runs nothing else; the bearer lands and every answer equals the source; a wrong bearer is refused and never echoed. The first two are red on main.
+
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
 - **What.** `_check` runs `unverified_join_reason`. A Space join with no verified link does not execute. Served text and rows stay masked unless `unmask_columns` names the column. A served plain answer is `AI_SQL_RAN`, shown in Studio as "AI SQL, not checked". Provenance stays `ai`. A typed bool is still honoured, per the Lead.
@@ -236,6 +484,17 @@ Append-only. Never edited, only added to. Newest first.
 - **Changed.** Direct floor (`ai_floor_direct._prompt`): system is the rules block then a `DATABASE (<dialect>)` schema block with `cache_control: {"type": "ephemeral"}` on the schema block. `Today is <date>`, the question, and earlier attempts sit in the user turn after that breakpoint. No top-level `cache_control`.
 - AI floor catalog (`ai_floor._catalog`): role + schema + ontology + tools is the first user content part, marked ephemeral. Examples, question, and tool_result follow. The hidden `floor_cache` key is gone. `sql_vote_messages` is stripped before the Insights POST (InsightsAskIn has no parts or system field). Sell-profile `ov_messages` sends those parts through the existing `ov_chat.post_chat`. A catalog without parts keeps today's two-string body.
 - Tests: `tests/test_floor_cache_layout_01.py`. Bake-off `evals/heldout` is not on main (#834); shop pack is under the 512-token minimum. Live OpenVault two-call check is OpenVault PR 1, not this repo. Not PASS.
+## 2026-12-02 - AUD-03: a recorded run binds its bytes and stays out of the leak scan
+
+- **Why.** The manifest hash stayed valid if the raw output was replaced and SHA256SUMS rewritten. `--git-sha` could stamp a sha that was not HEAD. A run directory could be a symlink into runtime code, and a raw file the leak gate loads as a pack could be written under `results/`.
+- **What.** `record_result.py` stores each raw sha256 in the manifest, reads the git sha only from `git rev-parse HEAD`, and refuses an output path that is not a real directory under `results/` or a file the leak gate would load. `report_citation_gate.py` rejects a citation whose tree does not verify. The leak ceiling and the phrase allowlist are unchanged.
+- **Tests.** `tests/test_record_result.py`. Each check failed before the fix.
+
+## 2026-12-02 - AUD-02 / AUD-03: eval leak gate and result provenance
+
+- **Why.** The 52 pack is memorised in runtime code. An accuracy number with no recorded run cannot be checked.
+- **What.** `scripts/verify/eval_leak_gate.py` fails on a new eval question, gold SQL, or answer in runtime code (normalised text, or word 4-gram overlap at or above 0.8), and on any growth of the phrase-match allowlist. Today's hits are the allowlist, which only shrinks. The 52 pack manifest is `leaked: true`, so it is not an accuracy number. `scripts/verify/record_result.py` writes a run's raw output, manifest, and SHA256SUMS. `scripts/verify/report_citation_gate.py` fails when `docs/reports` cites a number without that manifest hash. The citation baseline only shrinks.
+- **Tests.** Planted exact, fuzzy, and low-overlap fixtures. `tests/test_eval_leak_gate.py`, `tests/test_record_result.py`. No serving flag.
 
 ## 2026-12-02 - F-TBD-89: a source grep shows the output budget is the caller parameter JSON_REPLY_BUDGET, and no provider or model name is chosen
 

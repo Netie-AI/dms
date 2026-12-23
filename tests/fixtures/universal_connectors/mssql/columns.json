@@ -1,0 +1,9 @@
+{
+  "rows": [
+    {"TABLE_SCHEMA": "dbo", "TABLE_NAME": "Department", "COLUMN_NAME": "dept_id", "DATA_TYPE": "int", "IS_NULLABLE": "NO"},
+    {"TABLE_SCHEMA": "dbo", "TABLE_NAME": "Department", "COLUMN_NAME": "title", "DATA_TYPE": "nvarchar", "IS_NULLABLE": "YES"},
+    {"TABLE_SCHEMA": "dbo", "TABLE_NAME": "Employee", "COLUMN_NAME": "emp_id", "DATA_TYPE": "int", "IS_NULLABLE": "NO"},
+    {"TABLE_SCHEMA": "dbo", "TABLE_NAME": "Employee", "COLUMN_NAME": "dept_id", "DATA_TYPE": "int", "IS_NULLABLE": "YES"},
+    {"TABLE_SCHEMA": "dbo", "TABLE_NAME": "Employee", "COLUMN_NAME": "full_name", "DATA_TYPE": "nvarchar", "IS_NULLABLE": "YES"}
+  ]
+}

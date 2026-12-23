@@ -120,7 +120,9 @@ _HINTS = {
     ),
     "window_value_under_aggregate": (
         "an aggregate reads a value a window function or scalar subquery computed "
-        "over many rows, so it is counted once per row; aggregate the base column"
+        "over many rows, so it is counted once per row; aggregate the base column. To total "
+        "only the rows before or after one looked-up date, use SUM(x) FILTER (WHERE d < "
+        "(SELECT MAX(d2) FROM t)), not CASE and not a joined date"
     ),
     "self_join_under_aggregate": (
         "an aggregate reads rows from a table joined to itself or to a relation built "
@@ -623,7 +625,9 @@ def _with_of(node: exp.Expression) -> exp.With | None:
 
 
 class _Guard:
-    def __init__(self) -> None:
+    def __init__(self, once: frozenset[str] = frozenset()) -> None:
+        #: Tables every join reaches on their unique key: two reads repeat no row.
+        self.once = once
         self.done: dict[int, _Rel] = {}
         self.open: set[int] = set()
         #: While a LATERAL body is analysed: the worst kind of the sources
@@ -733,7 +737,19 @@ class _Guard:
             elif isinstance(node, _SET_OPS):
                 left, right = self.query(node.this), self.query(node.expression)
                 kinds = [left.carried, right.carried, *left.cols.values(), *right.cols.values()]
-                rel = _Rel("set_operation", {}, _worst(*kinds), _sum_reads(left, right))
+                disjoint_union_all = (
+                    isinstance(node, exp.Union)
+                    and not node.args.get("distinct")
+                    and bool(left.reads)
+                    and bool(right.reads)
+                    and not left.repeats
+                    and not right.repeats
+                    and set(left.reads).isdisjoint(set(right.reads))
+                )
+                # Named reason stays set_operation (main). Inner repeats such as
+                # recursion on a recursive CTE must not rename that refusal.
+                repeats = "" if disjoint_union_all else "set_operation"
+                rel = _Rel(repeats, {}, _worst(*kinds), _sum_reads(left, right))
             elif isinstance(node, exp.Summarize):
                 # SUMMARIZE aggregates every column of its input.
                 inner = self.query(node.this)
@@ -873,7 +889,8 @@ class _Guard:
         if repeats and any(_aggregates(n) for n in own):
             raise _Refuse(f"{repeats}_under_aggregate")
         reads = _sum_reads(*rels)
-        if any(n > 1 for n in reads.values()) and any(_aggregates(n) for n in own):
+        twice = [name for name, n in reads.items() if n > 1 and name not in self.once]
+        if twice and any(_aggregates(n) for n in own):
             raise _Refuse("self_join_under_aggregate")
         # A scalar subquery is one value handed to every row: an aggregate over
         # it counts it once per row (``SUM((SELECT SUM(x) FROM t))``).
@@ -1226,11 +1243,18 @@ class _Rows:
     ``repeats``: one input row may appear in more than one output row (a
     relation read twice in one FROM tree, or a join with no ON or USING).
     ``ctes``: how many times each CTE is read through this FROM tree.
+    ``tables``: how many times each base table is read through this FROM tree.
     """
 
     carries: bool = False
     repeats: bool = False
     ctes: dict[int, int] = field(default_factory=dict)
+    tables: dict[str, int] = field(default_factory=dict)
+
+
+def _add_count_str(into: dict[str, int], more: dict[str, int]) -> None:
+    for key, n in more.items():
+        into[key] = into.get(key, 0) + n
 
 
 def _add_reads(into: dict[int, int], more: dict[int, int]) -> None:
@@ -1239,13 +1263,16 @@ def _add_reads(into: dict[int, int], more: dict[int, int]) -> None:
 
 
 class _Proof:
-    def __init__(self, root: exp.Expression) -> None:
+    def __init__(self, root: exp.Expression, once: frozenset[str] = frozenset()) -> None:
         self.root = root
+        self.once = once
         self.cte_rows: dict[int, _Rows] = {}
 
     # -- queries ----------------------------------------------------------------
     def query(self, node: exp.Expression, scope: dict[str, exp.CTE]) -> _Rows:
         """Prove a query and say what its output rows hold."""
+        if isinstance(node, exp.Paren):
+            return self.query(node.this, scope)
         if isinstance(node, exp.Subquery):
             if node.args.get("sample") or node.args.get("pivots"):
                 raise _Unproven
@@ -1254,7 +1281,34 @@ class _Proof:
             return self.query(node.this, scope)
         ref = _table_form(node)
         if ref is not None:
-            return self.source(ref, scope, {})
+            reads_one: dict[str, int] = {}
+            got = self.source(ref, scope, reads_one)
+            merged_t = dict(got.tables)
+            _add_count_str(merged_t, reads_one)
+            return _Rows(carries=got.carries, repeats=got.repeats, ctes=got.ctes, tables=merged_t)
+        if isinstance(node, exp.Union) and not node.args.get("distinct"):
+            scope = self._scope(node, scope)
+            left = self.query(node.this, scope)
+            right = self.query(node.expression, scope)
+            if (
+                not left.tables
+                or not right.tables
+                or left.repeats
+                or right.repeats
+                or not set(left.tables).isdisjoint(set(right.tables))
+                or not set(left.ctes).isdisjoint(set(right.ctes))
+            ):
+                raise _Unproven
+            merged_ctes = dict(left.ctes)
+            _add_reads(merged_ctes, right.ctes)
+            merged_tables = dict(left.tables)
+            _add_count_str(merged_tables, right.tables)
+            return _Rows(
+                carries=left.carries or right.carries,
+                repeats=False,
+                ctes=merged_ctes,
+                tables=merged_tables,
+            )
         if not isinstance(node, exp.Select):
             raise _Unproven  # set operations, VALUES, anything else
         scope = self._scope(node, scope)
@@ -1297,20 +1351,30 @@ class _Proof:
             items.append(join.this)
         reads: dict[str, int] = {}
         ctes: dict[int, int] = {}
+        through: dict[str, int] = {}
         carries = False
         for item in items:
             rows = self.source(item, scope, reads)
             carries = carries or rows.carries
             repeats = repeats or rows.repeats
             _add_reads(ctes, rows.ctes)
-        if any(n > 1 for n in reads.values()) or any(n > 1 for n in ctes.values()):
+            _add_count_str(through, rows.tables)
+        again = any(n > 1 for key, n in reads.items() if key.rsplit(".", 1)[-1] not in self.once)
+        if again or any(n > 1 for n in ctes.values()):
             repeats = True  # a self-join, or a CTE reached twice in this FROM tree
         uses = self.own(select, scope)
         if carries and uses["aggregates"]:
             raise _Unproven
         if repeats and uses["aggregates"]:
             raise _Unproven
-        return _Rows(carries=carries or uses["carries"], repeats=repeats, ctes=ctes)
+        tables = dict(reads)
+        _add_count_str(tables, through)
+        return _Rows(
+            carries=carries or uses["carries"],
+            repeats=repeats,
+            ctes=ctes,
+            tables=tables,
+        )
 
     def source(
         self, item: exp.Expression, scope: dict[str, exp.CTE], reads: dict[str, int]
@@ -1339,7 +1403,12 @@ class _Proof:
                     self.cte_rows[id(cte)] = body
                 ctes = dict(body.ctes)
                 ctes[id(cte)] = ctes.get(id(cte), 0) + 1
-                return _Rows(carries=body.carries, repeats=body.repeats, ctes=ctes)
+                return _Rows(
+                    carries=body.carries,
+                    repeats=body.repeats,
+                    ctes=ctes,
+                    tables=dict(body.tables),
+                )
             parts = (item.args.get("catalog"), item.args.get("db"), item.this)
             key = ".".join(str(p.name).lower() for p in parts if p)
             reads[key] = reads.get(key, 0) + 1
@@ -1488,17 +1557,26 @@ def _row_values(agg: exp.Expression, *, nested_ok: bool) -> None:
                 raise _Unproven
 
 
-def _prove(root: exp.Expression) -> None:
-    proof = _Proof(root)
+def _prove(root: exp.Expression, once: frozenset[str] = frozenset()) -> None:
+    proof = _Proof(root, once)
     proof.query(root, {})
 
 
-def repeated_input_reason(sql: str, dialect: str | None = SERVING_DIALECT) -> str | None:
+def repeated_input_reason(
+    sql: str,
+    dialect: str | None = SERVING_DIALECT,
+    *,
+    once: frozenset[str] = frozenset(),
+) -> str | None:
     """``repeated_input:<why>`` when an aggregate can read one input value twice.
 
     None when every aggregate in ``sql`` reads rows that were only filtered,
     computed per row, or grouped once. See the module docstring for the class
     and for what it cannot see.
+
+    ``once`` (dms#284) names tables the caller has proved are only ever the one side of a
+    verified many-to-one join in ``sql``, so a trip may read Place as its origin and again
+    as its destination. Empty, which is every other caller, changes nothing.
     """
     try:
         # The statement runs on the serving engine: no dialect means its dialect.
@@ -1508,7 +1586,7 @@ def repeated_input_reason(sql: str, dialect: str | None = SERVING_DIALECT) -> st
     if len(roots) != 1:
         return f"{REASON_REPEATED_INPUT}:statements"
     root = roots[0]
-    guard = _Guard()
+    guard = _Guard(once)
     try:
         guard.query(root)
         for select in root.find_all(exp.Select):
@@ -1521,7 +1599,7 @@ def repeated_input_reason(sql: str, dialect: str | None = SERVING_DIALECT) -> st
         return f"{REASON_REPEATED_INPUT}:unanalysable"
     if _needs_proof(root):
         try:
-            _prove(root)
+            _prove(root, once)
         except Exception:  # noqa: BLE001 - _Unproven, or a proof we cannot finish
             return f"{REASON_REPEATED_INPUT}:{REASON_UNPROVEN} ({_HINTS[REASON_UNPROVEN]})"
     return None

@@ -4,8 +4,14 @@ WORKDIR /app
 COPY pyproject.toml README.md alembic.ini ./
 COPY packages ./packages
 COPY apps/api ./apps/api
+# plain_path.prompt_dir() reads <root>/prompts/plain (DMS_PLAIN_PATH). Without it
+# every plain ask abstains schema_unavailable.
+COPY prompts ./prompts
 COPY contract ./contract
 COPY alembic ./alembic
+# docs/fde/RUNBOOK.md: the operator provisions a tenant inside this container
+# (postgres is not published on the host).
+COPY scripts/ops ./scripts/ops
 # cortex-contract is private (Netie-AI/Cortex) and on no package index, so the
 # build cannot fetch it. Whoever builds this image drops the wheel in
 # deploy/wheelhouse/ first (CI does; the directory is otherwise empty and no
@@ -45,17 +51,21 @@ RUN set -eu; \
         exit 1; \
     fi
 
+# opentelemetry-api<1.46: same bound and reason as pyproject.toml (this image never installs the root project).
 RUN set -eu; \
     pip install --no-cache-dir -c /tmp/cortex-contract.pin \
         -e ./packages/core \
         -e ./packages/cortex_client \
         -e ./packages/executor \
         -e ./packages/ledger \
-        "fastapi>=0.110" "uvicorn[standard]>=0.27" "httpx>=0.27" "pydantic-settings>=2.2" \
-        "duckdb>=1.0,<2" "psycopg[binary]>=3.1" "sqlalchemy>=2.0" "alembic>=1.13" "python-multipart>=0.0.9"; \
+        -e ./packages/ao_vendor \
+        -e ./packages/create_docs \
+        "fastapi>=0.110" "opentelemetry-api<1.46" "uvicorn[standard]>=0.27" "httpx>=0.27" "pydantic-settings>=2.2" \
+        "duckdb>=1.0,<2" "psycopg[binary]>=3.1" "sqlalchemy>=2.0" "alembic>=1.13" "python-multipart>=0.0.9" \
+        "pyarrow>=14" "PyMySQL>=1.1"; \
     rm -f /tmp/cortex-contract.pin
 
-ENV PYTHONPATH=/app/apps/api:/app/packages/core:/app/packages/cortex_client:/app/packages/executor:/app/packages/ledger
+ENV PYTHONPATH=/app/apps/api:/app/packages/core:/app/packages/cortex_client:/app/packages/executor:/app/packages/ledger:/app/packages/ao_vendor:/app/packages/create_docs
 EXPOSE 8080
 # Entrypoint runs alembic upgrade head (idempotent) before uvicorn so a
 # fresh postgres volume has dms.spaces without a manual migrate.
