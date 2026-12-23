@@ -1044,6 +1044,12 @@ def _onto_line(kind: str, payload: Mapping[str, Any], at: Callable[[str], str]) 
             parts.append(f"on {at(table)}")
         if unit := said("unit"):
             parts.append(f"unit {unit}")
+        if where := said("unit_column"):
+            table, _, column = where.rpartition(".")
+            parts.append(
+                f"unit is stored per row in {at(table)}.{column}: "
+                "group by it, never add across units"
+            )
         if payload.get("additive") is False:
             parts.append("not additive: never SUM it")
         line = "; ".join(parts)

@@ -56,3 +56,13 @@ def test_additive_flag_follows_the_aggregate(con: duckdb.DuckDBPyConnection) -> 
     assert _check(con, "SUM(DISTINCT x)")[1]["additive"] is False
     assert _check(con, "COUNT(DISTINCT x)")[1]["additive"] is False
     assert _check(con, "AVG(x)")[1]["additive"] is False
+
+
+def test_a_unit_column_must_exist_in_a_granted_table(con: duckdb.DuckDBPyConnection) -> None:
+    def unit(column: str) -> str:
+        m = DraftMeasure(name="m", table="main.t", expression="SUM(x)", unit_column=column)
+        return str(_check_measure(con, SCHEMA, OBJECTS, m)[1].get("unit_column", ""))
+
+    assert unit("main.t.id") == "main.t.id"
+    assert unit("main.secret.s") == ""
+    assert unit("id); DROP TABLE t") == ""

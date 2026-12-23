@@ -46,10 +46,12 @@ one (a link you cannot justify is rejected). Then add what the handbook states a
 lack: measures (an aggregate over columns of ONE table), other words people use for a table, \
 and notes on a table that say how to read it (which rows to count, how values are spelled, \
 what a column means). Write only what the handbook states. Do not define a term the handbook \
-does not define.
+does not define. When each row carries its own unit or currency in a column, give the \
+measure unit_column as table.column.
 
 Reply with JSON only:
-{"accept": [draft numbers], "measures": [{"name", "table", "expression", "unit", "description"}],
+{"accept": [draft numbers], "measures": [{"name", "table", "expression", "unit", "description",
+ "unit_column"}],
  "synonyms": [{"word", "table"}], "notes": [{"table", "note"}]}
 Use the table names exactly as listed."""
 
@@ -115,6 +117,9 @@ def additions(company: Any, said: dict[str, Any]) -> list[dict[str, Any]]:
         used = {w.casefold() for w in re.findall(r"[A-Za-z_]\w*", bare)} - words
         if table in cols and row.get("name") and used <= cols[table]:
             keep = {k: str(row.get(k) or "") for k in ("name", "expression", "unit", "description")}
+            unit_table, _, unit = str(row.get("unit_column") or "").rpartition(".")
+            if unit.casefold() in cols.get(unit_table or table, set()):
+                keep["unit_column"] = f"{unit_table or table}.{unit}"
             out.append({"kind": "measure", "payload": {**keep, "grain": table}})
     for row in said.get("synonyms") or []:
         if str(row.get("table")) in cols and str(row.get("word") or "").strip():

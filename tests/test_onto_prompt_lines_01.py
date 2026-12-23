@@ -7,7 +7,7 @@ and the 24-line cap dropped whatever came after the objects and links.
 
 from __future__ import annotations
 
-from dms_executor.plain_path import _ontology_text
+from dms_executor.plain_path import _ontology_text, system_prompt
 
 SALES, SHOPS = "bronze.public_sales", "bronze.public_shops"
 
@@ -66,3 +66,18 @@ def test_what_does_not_fit_is_named_and_measures_stay() -> None:
     assert "SUM(gross - tax)" in text
     assert "left out for length" in text
     assert len(text) < 9000
+
+
+def test_a_measure_whose_unit_is_stored_per_row_says_so() -> None:
+    measure = _item(
+        "measure", name="stock", grain=SALES, expression="SUM(qty)",
+        unit_column=f"{SHOPS}.base_uom", description="Stock held",
+    )
+    text = _ontology_text("s", [SALES, SHOPS], [measure])
+    assert f"unit is stored per row in {SHOPS}.base_uom" in text
+    assert "never add across units" in text
+
+
+def test_the_system_prompt_keeps_units_and_currencies_apart() -> None:
+    text = system_prompt()
+    assert "Never add different units or currencies into one figure" in text

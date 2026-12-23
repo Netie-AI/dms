@@ -91,7 +91,9 @@ SYSTEM_PROMPT = (
     "measures: numbers a business user would ask for. name is snake_case; table "
     "is the one table it is computed over; expression is one SQL aggregate over "
     "that table's columns only (SUM, COUNT, AVG, MIN, MAX, COUNT(DISTINCT ...)); "
-    "description says what it means and its unit if known.\n"
+    "description says what it means and its unit if known. When each row "
+    "carries its own unit or currency in a column, give unit_column as "
+    "table.column.\n"
     "Use only the tables and columns given. Do not invent a column. If you are "
     "not sure, leave the item out. Do not name a model or a provider."
 )
@@ -147,6 +149,8 @@ class DraftMeasure(BaseModel):
     expression: str
     description: str = ""
     unit: str = ""
+    #: ``table.column`` holding each row's own unit or currency, if one does.
+    unit_column: str = ""
 
 
 class OntologyDraft(BaseModel):
@@ -833,7 +837,12 @@ def _check_measure(
         return "expression_failed", {}
     if len(got) != 1 or not _finite(got[0][0]):
         return "expression_not_one_number", {}
+    table, _, column = measure.unit_column.strip().rpartition(".")
+    table = table or measure.table
+    stored = {c.casefold(): c for c in schema.get(table, {})}.get(column.casefold())
+    per_row = {"unit_column": f"{table}.{stored}"} if stored else {}
     return "", {
+        **per_row,
         "name": name,
         "grain": measure.table,
         "expression": expression,
