@@ -219,6 +219,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         bind_ontology_store(settings.database_url, str(settings.dms_tenant_id))
         bind_people_map_postgres(settings.database_url, str(settings.dms_tenant_id))
+        from dms_core.control_plane.connect_grants import sql_source_bind_enabled
+
+        if sql_source_bind_enabled():
+            from dms_api.wiring import restore_landed_sql_sources
+
+            restore_landed_sql_sources(settings.database_url, str(settings.dms_tenant_id))
     app.state.ask_audit_store = _build_ask_audit_store(settings, binding)
     if sso_enabled():
         from dms_api.tenant_scope import scope_stores

@@ -980,3 +980,12 @@ def test_model_is_pinned_and_the_reply_names_who_answered(
     assert job.payload["choices"][0]["message"]["content"] == "ok"
     assert job.payload["served_model"] == answered
     assert job.payload["model"] == f"claude-code/{answered}"
+
+
+def test_a_requested_json_schema_reaches_the_cli() -> None:
+    """A CLI has no response_format. Dropped, the AO compile refused 5 of 7 tables."""
+    schema = {"type": "object", "properties": {"terms": {"type": "array"}}}
+    fmt = {"type": "json_schema", "json_schema": {"name": "R", "schema": schema}}
+    prompt = shim.build_prompt([{"role": "user", "content": "q"}], None, fmt)
+    assert '"terms"' in prompt and "JSON Schema" in prompt
+    assert "JSON Schema" not in shim.build_prompt([{"role": "user", "content": "q"}], None)

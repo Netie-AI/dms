@@ -852,12 +852,7 @@ def _bind_sql_source(
     matches ``register_source`` (source, space, connector, exposed). Postgres
     ``dms.data_sources`` gets the same facts when ``DATABASE_URL`` is set.
     """
-    from uuid import uuid4
-
-    from dms_core.control_plane.connect_grants import (
-        register_source,
-        sql_source_bind_enabled,
-    )
+    from dms_core.control_plane.connect_grants import sql_source_bind_enabled
 
     if not sql_source_bind_enabled() or not space_id or not extract.pulls:
         return None
@@ -866,26 +861,9 @@ def _bind_sql_source(
     if not names:
         return None
     label = sql_source_describe(kind=kind, host=host, database=database, port=port)
-    source_id = str(uuid4())
-    actor = os.environ.get("DMS_ACTOR_USER_ID", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
-    try:
-        register_source(
-            source_id=source_id,
-            space_id=sid,
-            connector_id=label,
-            exposed=names,
-            actor=actor,
-            token_id="studio",
-        )
-    except ValueError:
-        logger.warning("sql source bind skipped: source_exists")
+    source_id = register_landed_sql_source(space_id=sid, ref=label, names=names)
+    if source_id is None:
         return None
-    _persist_sql_data_source(
-        source_id=source_id,
-        space_id=sid,
-        ref=label,
-        exposed=names,
-    )
     out: dict[str, Any] = {
         "source_id": source_id,
         "exposed_tables": names,
@@ -898,6 +876,92 @@ def _bind_sql_source(
         note_connected(source_id, sid, names)
         out["grant_proposal"] = grant_proposal(names, source_id)
     return out
+
+
+def register_landed_sql_source(*, space_id: str, ref: str, names: list[str]) -> str | None:
+    """Put a landed source in the grant book and, when Postgres is set, on disk."""
+    from uuid import uuid4
+
+    from dms_core.control_plane.connect_grants import register_source
+
+    source_id = str(uuid4())
+    actor = os.environ.get("DMS_ACTOR_USER_ID", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb")
+    try:
+        register_source(
+            source_id=source_id,
+            space_id=space_id,
+            connector_id=ref,
+            exposed=names,
+            actor=actor,
+            token_id="studio",
+        )
+    except ValueError:
+        logger.warning("sql source bind skipped: source_exists")
+        return None
+    _persist_sql_data_source(source_id=source_id, space_id=space_id, ref=ref, exposed=names)
+    return source_id
+
+
+def _persist_sql_grants(source_id: str, granted: tuple[str, ...]) -> None:
+    """Keep the grants of a landed source on its ``dms.data_sources`` row."""
+    import json
+    from uuid import UUID
+
+    url = os.environ.get("DATABASE_URL", "").strip()
+    tenant = os.environ.get("DMS_TENANT_ID", "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+    try:
+        UUID(source_id)
+        UUID(tenant)
+    except ValueError:
+        return
+    if not url:
+        return
+    meta = json.dumps({"granted_tables": list(granted), "granted": bool(granted)})
+    try:
+        import psycopg
+        from dms_core.control_plane.session import set_tenant_context
+
+        with psycopg.connect(url) as conn:
+            set_tenant_context(conn, tenant, role="steward")
+            conn.execute(
+                "UPDATE dms.data_sources SET meta = meta || %s::jsonb "
+                "WHERE id = %s AND kind = 'sql'",
+                (meta, source_id),
+            )
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 - the grant stands for this process
+        logger.warning("sql source grants not saved: %s", type(exc).__name__)
+
+
+def restore_landed_sql_sources(database_url: str, tenant_id: str) -> None:
+    """Rebuild the in-process grant book from ``dms.data_sources`` at startup."""
+    import psycopg
+    from dms_core.control_plane.connect_grants import bind_grant_writer
+    from dms_core.control_plane.session import set_tenant_context
+
+    bind_grant_writer(_persist_sql_grants)
+    try:
+        with psycopg.connect(database_url) as conn:
+            set_tenant_context(conn, tenant_id, role="steward")
+            found = conn.execute(
+                "SELECT id::text, space_id::text, ref, meta FROM dms.data_sources "
+                "WHERE kind = 'sql' AND space_id IS NOT NULL AND meta ? 'exposed_tables' "
+                "ORDER BY created_at"
+            ).fetchall()
+    except Exception as exc:  # noqa: BLE001 - tables stay ungranted, which is the safe side
+        logger.warning("sql source grants not restored: %s", type(exc).__name__)
+        return
+    rows = [
+        {
+            "source_id": source_id,
+            "space_id": space_id,
+            "connector_id": ref,
+            "exposed_tables": meta.get("exposed_tables") or [],
+            "granted_tables": meta.get("granted_tables") or [],
+        }
+        for source_id, space_id, ref, meta in found
+    ]
+    _rehydrate(rows, actor="restart", token_id="restart")
 
 
 def _persist_sql_data_source(

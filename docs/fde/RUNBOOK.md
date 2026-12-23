@@ -49,9 +49,43 @@ DMS_TENANT_PROVISION=1 DATABASE_URL=postgresql://... \
   python scripts/ops/provision_tenant.py --tenant-id <uuid> --name "<company>"
 ```
 
+On the compose appliance, run it inside the api container. Postgres is not
+published on the host, and `DATABASE_URL` is already set there, so no password
+is typed:
+
+```bash
+cd deploy/compose
+docker compose exec -e DMS_TENANT_PROVISION=1 api \
+  python scripts/ops/provision_tenant.py --tenant-id <uuid> --name "<company>"
+```
+
+Then put `DMS_TENANT_ID=<uuid>` in `deploy/compose/.env`, with the flags you will
+record (`DMS_CONNECT_API`, `DMS_CONNECT_V2`, `DMS_AO_COMPILE`,
+`DMS_AO_RESPONSE_FORMAT`, `DMS_AO_COMPILE_RESILIENT`, `DMS_VQ_RAG`,
+`DMS_SQL_SOURCE_BIND`, `DMS_ONTO_PROPOSE_AI`, `DMS_ONTO_PROPOSE_HINTS`), and run
+`docker compose up -d`.
+
+Every write, `POST /v1/spaces` included, asks Cortex first. The compose file
+starts neither Cortex nor OpenVault: both must be running and reachable at
+`CORTEX_URL` and `OPENVAULT_URL` before section 1, or each write is refused with
+`gate_unavailable`. Cortex must run with `PACK=dms` (its image
+sets it). Without the pack each write is refused with `gate_task_unknown`.
+
+One ask makes several model calls inside `DMS_SERVING_DEADLINE_S` seconds
+(default 24.55, ceiling 120). If `ask` abstains with
+`serving_deadline_exceeded`, the model lane is slower than that: raise it in
+`.env` and record the value. A slow lane can also need
+`DMS_PLAIN_FIRST_CALL_S` (first call, default 3).
+
+Landed tables stay proposed until a steward grants them with
+`POST /v1/studio/sources/{source_id}/grants`. A later pull of the same table
+proposes it again.
+
 `DMS_TENANT_PROVISION` defaults off. Off, the command refuses and writes nothing. On, it inserts the tenant row and a default compute pool. The pool write uses the steward role. It never sets the admin role. Run the same command again and it is a no-op.
 
 Then start DMS with `DMS_TENANT_ID` set to that uuid, and create the Space in section 1.
+To rehearse this whole page on a Docker host with a made-up client, run
+`sh scripts/fde/rehearsal.sh`.
 
 ### Engine support on main
 
@@ -80,6 +114,11 @@ All engines land in DuckDB bronze and every answer runs there (extract-only, DR-
    - Preferred: the customer's DBA puts the read-only password into the tenant's OpenVault. DMS receives an OpenVault credential reference through `POST /v1/connect/sources` (flag `DMS_CONNECT_API`; with `DMS_CONNECT_V2` on, the connection and its grants persist in Postgres; without it they are process memory and you re-connect after a restart). A raw secret in that body is rejected.
    - Fallback: `POST /v1/studio/sources/sql` with `{kind, host, port, database, user, password, tables?, max_rows?, space_id}`. The password is used once and is not stored. Type it through a secure prompt or `FDE_SOURCE_PASSWORD`, never in chat, a ticket or a shell history.
    - On the host install (`docs/DEPLOY.md` step 5: `DMS_CONNECT_AUTH=1` or `DMS_HARNESS_SEC=1`, no `DMS_SSO`, no `DMS_CONNECT_API`) the fallback is the only connect route, and an anonymous call is refused 401 `connect_auth_required` before any connection. Send the DMS service bearer from the file `DMS_OV_SERVICE_TOKEN_FILE` names, read from the file so the token never sits on the command line: `-H @<(printf 'Authorization: Bearer %s\n' "$(sudo cat /etc/netie/dms_ov_service_token)")`. With `DMS_SSO=1`, a signed-in steward or admin can use the Studio form instead. The tables land in the Space named by `space_id`, and that Space answers from them with no grant call: step 4 is for the `/v1/connect` path only (`tests/test_deploy_connect_path_01.py`).
+   - The fallback registers nothing to grant unless `DMS_SQL_SOURCE_BIND=1`. With
+     it on, the receipt has a `source_id` and the grant is
+     `POST /v1/studio/sources/{source_id}/grants` with `{"tables": [...]}` (the
+     bronze names in the receipt). With no grant, the AI compile in section 2
+     answers `refused` / `ao_no_granted_tables`.
 3. **Pull**: name the tables the steward wants (`tables`). Leave `max_rows` at the default (500k) unless you have sized it. Read the receipt:
    - `truncated: true`: the lake is not the source. Raise `max_rows` for that table, or agree a filtered extract, before any accuracy claim.
    - `untyped_columns`: numeric columns that stayed text are refused at ask time. Fix the source type, or accept that the column is not measurable.
@@ -93,6 +132,13 @@ Done when the receipt has 0 truncated tables and 0 skipped tables, and the untyp
 
 1. Derive from the connected data: `POST /v1/spaces/{space_id}/ontology/derive`, then read `GET /v1/spaces/{space_id}/ontology`.
    - Objects come from tables and keys. Links come from declared FKs. Each link starts `unverified` and is measured against the landed rows; only verified links are used to join.
+   - Many ERPs declare few keys or none. Set `DMS_ONTO_PROPOSE_AI=1` and
+     `DMS_ONTO_PROPOSE_HINTS=1`, then `POST /v1/ontology/data/propose?space_id=...`:
+     the model drafts objects, links and measures, DMS measures each one against
+     the rows, and none is used until the steward approves it (section 3).
+     `DMS_ONTO_LINK_PROPOSE=1` only offers links onto a single integer primary
+     key, so it finds nothing for text keys such as account codes or invoice
+     numbers.
    - Check that the link count matches what the DBA says they declared. If it is zero on PostgreSQL with a read-only login, you are hitting the INFORMATION_SCHEMA blind spot that #545 fixes.
 2. AI-assisted compile (flag `DMS_AO_COMPILE`, needs an OpenVault-issued key for DMS): `POST /v1/ontology/data/compile?space_id=...`, then `GET /v1/ontology/data/diff`. This proposes grains, measures and descriptions. See the PII note in the security section before turning it on.
    - FDE setting: `DMS_AO_RESPONSE_FORMAT=1`. That sends a JSON schema on the ontology role. The product default stays off. Do not flip it in a tenant sheet unless you meant to. Record it with the other flags.
