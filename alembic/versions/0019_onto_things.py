@@ -12,7 +12,7 @@ page does not write, so it is left as it is.
 
 No cross-schema foreign key. RLS ENABLE + FORCE, tenant policies as in ``0009``.
 
-Chain: ``0018_onto_things`` on ``0017_space_people_map``.
+Chain: ``0019_onto_things`` on ``0018_source_settings``.
 """
 
 from __future__ import annotations
@@ -21,8 +21,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0018_onto_things"
-down_revision: str | None = "0017_space_people_map"
+revision: str = "0019_onto_things"
+down_revision: str | None = "0018_source_settings"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
