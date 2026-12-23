@@ -16,4 +16,7 @@ FDE landing playbook (land one customer SQL warehouse, with receipts):
 Dataset matrix runner (flag `DMS_BENCH_MATRIX`, default off, not a score):
 [BENCH_MATRIX.md](BENCH_MATRIX.md).
 
+Insight evidence pack, the hand-off to the deck and app engines (flag `DMS_INSIGHT_EVIDENCE`, default off):
+[INSIGHT_EVIDENCE_PACK.md](INSIGHT_EVIDENCE_PACK.md).
+
 The per-ticket file walk that lived here is retired. It is not current.

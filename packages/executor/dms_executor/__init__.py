@@ -199,6 +199,12 @@ from dms_executor.grant_struct import (
     serve_gap,
     sql_refusal_envelope,
 )
+from dms_executor.insight_evidence import (  # noqa: F401 - re-exported
+    AskedQuestion as InsightEvidenceAsked,
+)
+from dms_executor.insight_evidence import (  # noqa: F401 - re-exported
+    build_pack as build_insight_evidence_pack,
+)
 from dms_executor.insight_proof import demote_insight, insight_proof_enabled, prove_for_space
 from dms_executor.insight_register import (
     confirm_pin,
@@ -3950,6 +3956,8 @@ __all__ = [
     "create_app_read_run",
     "MlRunBusy",
     "ml_read_run",
+    "InsightEvidenceAsked",
+    "build_insight_evidence_pack",
     "ml_start_run",
     "forecast_run",
     "QueryJobRefusedError",
