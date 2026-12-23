@@ -28,7 +28,7 @@ import sqlite3
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -47,6 +47,7 @@ from dms_core.pii import Masker
 from sqlglot import exp
 
 from dms_executor.demo_warehouse import SERVING_DIALECT
+from dms_executor.drivers.limits import STATEMENT_TIMEOUT_S
 from dms_executor.lake_registry import connect_readonly_file, open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
 from dms_executor.space_ontology import load_space_ontology, unverified_join_reason
@@ -446,17 +447,54 @@ def _cell(value: Any) -> Any:
     return str(value)
 
 
+@contextmanager
+def _statement_limit(con: Any) -> Any:
+    """Stop one statement on a connected database after STATEMENT_TIMEOUT_S.
+
+    sqlite and DuckDB offer ``interrupt``, psycopg offers ``cancel``. A driver
+    with neither (pymysql, pyodbc) is not limited here.
+    """
+    while hasattr(con, "_inner"):
+        con = con._inner
+    stop = getattr(con, "interrupt", None) or getattr(con, "cancel", None)
+    if not callable(stop):
+        yield
+        return
+    fired = threading.Event()
+
+    def arm() -> None:
+        fired.set()
+        with suppress(Exception):
+            stop()
+
+    late = "the query took longer than allowed"
+    timer = threading.Timer(STATEMENT_TIMEOUT_S, arm)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    except Exception as exc:
+        if fired.is_set():
+            raise InplaceQueryError("statement_timeout", late) from exc
+        raise
+    finally:
+        timer.cancel()
+    if fired.is_set():
+        raise InplaceQueryError("statement_timeout", late)
+
+
 def _exec_fetch_all(
     guard: _ReadOnlyConnectionGuard, sql: str, params: Sequence[Any] = ()
 ) -> tuple[list[str], list[tuple[Any, ...]]]:
     cur = guard.cursor()
     try:
-        if params:
-            cur.execute(sql, tuple(params))
-        else:
-            cur.execute(sql)
-        cols = [str(d[0]) for d in (cur.description or [])]
-        rows = [tuple(r) for r in cur.fetchall()]
+        with _statement_limit(guard):
+            if params:
+                cur.execute(sql, tuple(params))
+            else:
+                cur.execute(sql)
+            cols = [str(d[0]) for d in (cur.description or [])]
+            rows = [tuple(r) for r in cur.fetchall()]
         return cols, rows
     finally:
         cur.close()
@@ -2107,9 +2145,10 @@ def execute_space_sql(
             raise InplaceQueryError("no_database", "Space warehouse file is unavailable")
         con = open_lake(Path(wh))
         try:
-            cur = con.execute(normalized_sql)
-            cols = [str(d[0]) for d in (cur.description or [])]
-            raw_rows = cur.fetchall()
+            with _statement_limit(con):
+                cur = con.execute(normalized_sql)
+                cols = [str(d[0]) for d in (cur.description or [])]
+                raw_rows = cur.fetchall()
         finally:
             con.close()
         rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
@@ -2382,9 +2421,10 @@ def execute_space_sql(
 
         mem.execute("SET enable_external_access = false")
         final_sql = work_tree.sql(dialect=SERVING_DIALECT)
-        cur = mem.execute(final_sql)
-        cols = [str(d[0]) for d in (cur.description or [])]
-        raw_rows = cur.fetchall()
+        with _statement_limit(mem):
+            cur = mem.execute(final_sql)
+            cols = [str(d[0]) for d in (cur.description or [])]
+            raw_rows = cur.fetchall()
     finally:
         mem.close()
 
