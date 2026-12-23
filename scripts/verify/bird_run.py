@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import json
 import os
+import pickle
 import shutil
 import sqlite3
 import sys
@@ -378,6 +379,26 @@ def gold_copy(source: Path, target: Path) -> Path:
     return target
 
 
+def gold_rows_of(
+    db: Path, sql: str, saved: Path, limit_s: float
+) -> tuple[list[tuple[Any, ...]] | None, str | None]:
+    """Gold rows, computed once and reused on every rerun.
+
+    Some gold statements run for hours. Past ``limit_s`` the question is left
+    unscored and listed as missing.
+    """
+    if saved.is_file():
+        with saved.open("rb") as handle:
+            return pickle.load(handle), None
+    rows, err = execute_readonly(db, sql, limit_s)
+    if rows is not None:
+        saved.parent.mkdir(parents=True, exist_ok=True)
+        tmp = saved.with_name(saved.name + f".{uuid.uuid4().hex[:6]}")
+        tmp.write_bytes(pickle.dumps(rows))
+        os.replace(tmp, saved)
+    return rows, err
+
+
 def connect_space(post: Post, db_id: str, sqlite_file: Path, tag: str) -> str:
     status, body = post("/v1/spaces", {"name": f"bird_{db_id}_{tag}"})
     if status != 201:
@@ -410,6 +431,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--client-base", help="turns the ask-back loop on")
     ap.add_argument("--client-model", default="haiku")
     ap.add_argument("--gold-cache", help="indexed copies of the databases, for gold only")
+    ap.add_argument("--gold-limit-s", type=float, default=300.0)
     ap.add_argument("--usage-file")
     ap.add_argument("--usage-stop", type=float, default=0.91)
     args = ap.parse_args(argv)
@@ -460,7 +482,10 @@ def main(argv: list[str] | None = None) -> int:
             return
         item = by_id[qid]
         db = db_id_of(item)
-        gold_rows, err = execute_readonly(gold_dbs[db], gold_sql_of(item))
+        sql = gold_sql_of(item)
+        digest = hashlib.sha256(f"{qid}\n{sql}".encode()).hexdigest()[:16]
+        saved = out.parent / "goldrows" / f"{digest}.pickle"
+        gold_rows, err = gold_rows_of(gold_dbs[db], sql, saved, args.gold_limit_s)
         if err or gold_rows is None:
             print(f"{qid} gold_error {err}", flush=True)
             return

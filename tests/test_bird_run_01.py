@@ -132,3 +132,19 @@ def test_a_timeout_in_the_dialog_is_not_saved(tmp_path: Path) -> None:
         )
         assert record is None
     assert not (tmp_path / "answers").exists()
+
+
+def test_gold_that_never_ends_is_cut_and_good_gold_is_computed_once(tmp_path: Path) -> None:
+    db = tmp_path / "g.sqlite"
+    sqlite3.connect(db).close()
+    slow = (
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000000) "
+        "SELECT count(*) FROM n"
+    )
+    assert bird_run.gold_rows_of(db, slow, tmp_path / "s.pickle", 0.2) == (None, "timeout")
+    assert not (tmp_path / "s.pickle").exists()
+
+    saved = tmp_path / "ok.pickle"
+    assert bird_run.gold_rows_of(db, "SELECT 7", saved, 5) == ([(7,)], None)
+    db.unlink()
+    assert bird_run.gold_rows_of(db, "SELECT 7", saved, 5) == ([(7,)], None)
