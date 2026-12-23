@@ -27,7 +27,7 @@ from dms_executor.inplace_query import (
     build_space_catalog,
     execute_space_sql,
 )
-from dms_executor.plain_askback import join_help, suggest_question
+from dms_executor.plain_askback import fan_help, join_help, suggest_question
 from dms_executor.plain_path import (
     MAX_PEEKS,
     MAX_TOOL_TURNS,
@@ -707,7 +707,7 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
             )
         state.sql_failures += 1
         state.failed = f"{exc.code}: {exc.detail}" if exc.detail != exc.code else exc.code
-        fix = join_help(state.failed)
+        fix = join_help(state.failed) or fan_help(state.failed, statement)
         if fix:
             # One more turn: the refusal is about the statement's shape.
             told = {"error": state.failed, "how_to_fix": fix}
