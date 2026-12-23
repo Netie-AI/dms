@@ -1924,59 +1924,83 @@ def _resolve_table_name(tables: Mapping[str, Any], raw: str) -> str | None:
     return None
 
 
+def _declared_links(space_id: str) -> list[tuple[str, str, list[str], str, list[str]]]:
+    """(name, child, columns, parent, parent columns): stored ontology and approved.
+
+    Raises when the stored ontology cannot be read and nothing is approved.
+    """
+    from dms_executor.link_propose import approved_links
+    from dms_executor.space_ontology import load_space_ontology
+
+    approved = approved_links(space_id)
+    try:
+        stored = load_space_ontology(space_id)
+    except Exception:
+        if not approved:
+            raise
+        stored = None
+    found = [
+        (name, k.from_object, list(k.from_columns), k.to_object, list(k.to_columns))
+        for name, k in (stored.links.items() if stored is not None else ())
+    ]
+    seen = {(c, tuple(a), p, tuple(b)) for _n, c, a, p, b in found}
+    for lk in approved:
+        row = (
+            str(lk.get("name") or ""),
+            str(lk.get("from_object") or ""),
+            [str(c) for c in lk.get("from_columns") or []],
+            str(lk.get("to_object") or ""),
+            [str(c) for c in lk.get("to_columns") or []],
+        )
+        if (row[1], tuple(row[2]), row[3], tuple(row[4])) not in seen:
+            found.append(row)
+    return found
+
+
 def _stored_links_key(space_id: str | None) -> str:
     """The Space's verified links as they are now, so a revoked link drops the cached map."""
     if not space_id:
         return ""
     try:
-        from dms_executor.space_ontology import load_space_ontology
-
-        stored = load_space_ontology(space_id)
+        return repr(sorted(_declared_links(space_id)))
     except Exception as exc:  # noqa: BLE001 - _build_draft_links reads it again and copes
         return type(exc).__name__
-    if stored is None:
-        return ""
-    return repr(
-        sorted(
-            (name, k.from_object, list(k.from_columns), k.to_object, list(k.to_columns))
-            for name, k in stored.links.items()
-        )
-    )
+
+
+def _unique_now(db: Any, table: str, columns: Sequence[str]) -> bool:
+    """True when ``columns`` name one row each in ``table`` as it is now. Doubt: False."""
+    quoted = ", ".join('"' + str(c).replace('"', '""') + '"' for c in columns)
+    ref = db._ref(table)
+    try:
+        total = db.con.execute(f"SELECT COUNT(*) FROM {ref}").fetchone()[0]
+        distinct = db.con.execute(
+            f"SELECT COUNT(*) FROM (SELECT DISTINCT {quoted} FROM {ref}) AS k"
+        ).fetchone()[0]
+    except Exception:  # noqa: BLE001 - a key that cannot be measured is not used
+        return False
+    return int(total) == int(distinct)
 
 
 def _composite_links(
     db: Any, tables: dict[str, dict[str, Any]], *, space_id: str | None
 ) -> list[dict[str, Any]]:
-    """Stored ontology links on two or more columns whose parent key is unique now.
+    """Declared links on two or more columns whose parent key is unique now.
 
     A join is allowed on one only when it equates every column of it.
     """
     if not space_id or len(tables) < 2:
         return []
     try:
-        from dms_executor.space_ontology import load_space_ontology
-
-        stored = load_space_ontology(space_id)
+        declared = _declared_links(space_id)
     except Exception:  # noqa: BLE001 - no stored ontology, no composite key
         return []
     out: list[dict[str, Any]] = []
-    for name, link in (stored.links.items() if stored is not None else ()):
-        child = _resolve_table_name(tables, link.from_object)
-        parent = _resolve_table_name(tables, link.to_object)
-        ccols = [str(c) for c in link.from_columns]
-        pcols = [str(c) for c in link.to_columns]
+    for name, from_object, ccols, to_object, pcols in declared:
+        child = _resolve_table_name(tables, from_object)
+        parent = _resolve_table_name(tables, to_object)
         if not child or not parent or len(ccols) < 2 or len(ccols) != len(pcols):
             continue
-        quoted = ", ".join('"' + c.replace('"', '""') + '"' for c in pcols)
-        ref = db._ref(parent)
-        try:
-            total = db.con.execute(f"SELECT COUNT(*) FROM {ref}").fetchone()[0]
-            distinct = db.con.execute(
-                f"SELECT COUNT(*) FROM (SELECT DISTINCT {quoted} FROM {ref}) AS k"
-            ).fetchone()[0]
-        except Exception:  # noqa: BLE001 - a key that cannot be measured is not used
-            continue
-        if not total or int(total) != int(distinct):
+        if not _unique_now(db, parent, pcols):
             continue
         pairs = " AND ".join(
             f"{child}.{a} = {parent}.{b}" for a, b in zip(ccols, pcols, strict=True)
@@ -2071,28 +2095,28 @@ def _build_draft_links(
     if len(tables) < 2:
         return links
 
-    # 2. Stored Space ontology links
+    # 2. Stored Space ontology links, and the ones a steward approved
     if space_id:
         try:
-            from dms_executor.space_ontology import load_space_ontology
-
-            stored = load_space_ontology(space_id)
+            declared = _declared_links(space_id)
         except Exception:  # noqa: BLE001
-            stored = None
-        if stored is not None:
-            for lname, link in stored.links.items():
-                r_child = _resolve_table_name(tables, link.from_object)
-                r_parent = _resolve_table_name(tables, link.to_object)
-                one_col = len(link.from_columns) == 1 and len(link.to_columns) == 1
-                if r_child and r_parent and one_col:
-                    ccol, pcol = str(link.from_columns[0]), str(link.to_columns[0])
-                    _add(
-                        r_child,
-                        ccol,
-                        r_parent,
-                        pcol,
-                        f"stored_ontology({lname}: {r_child}.{ccol} -> {r_parent}.{pcol})",
-                    )
+            declared = []
+        for lname, from_object, from_columns, to_object, to_columns in declared:
+            r_child = _resolve_table_name(tables, from_object)
+            r_parent = _resolve_table_name(tables, to_object)
+            if not r_child or not r_parent or len(from_columns) != 1 or len(to_columns) != 1:
+                continue
+            ccol, pcol = from_columns[0], to_columns[0]
+            # A link the data no longer bears out would repeat rows. Measured each build.
+            if not _unique_now(db, r_parent, [pcol]):
+                continue
+            _add(
+                r_child,
+                ccol,
+                r_parent,
+                pcol,
+                f"stored_ontology({lname}: {r_child}.{ccol} -> {r_parent}.{pcol})",
+            )
 
     # 3. Profile primary/grouped tables for uniqueness and value overlap
     primary_items = [
