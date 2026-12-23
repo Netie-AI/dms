@@ -74,6 +74,13 @@ class ChangeIn(_Body):
     mode: Literal["live", "daily"] | None = None
 
 
+class LoginIn(_Body):
+    """Empty: look again with the login that is kept. Filled: try it, then keep it."""
+
+    user: str = Field(default="", max_length=256)
+    password: SecretStr = SecretStr("")
+
+
 def _ready(store: Any, space_id: str, authorization: str | None) -> None:
     require_connect_caller(authorization)
     if store.get(space_id) is None:
@@ -264,6 +271,53 @@ def copy_now(
     _gate("sources.copy", settings, cortex, space_id=space_id, source_id=source_id)
     _copy_soon(ask, cfg)
     return {"source": _shown(_held(space_id, source_id))}
+
+
+@router.post("/{source_id}/look")
+def look_again(
+    space_id: str,
+    source_id: str,
+    body: LoginIn,
+    store: SpaceStoreDep,
+    cortex: CortexDep,
+    settings: SettingsDep,
+    ask: AskServiceDep,
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    """The tables as they are now, to choose again. With a login: the password was
+    changed at the source, and the new one replaces the old when it works."""
+    _ready(store, space_id, authorization)
+    _steward(settings)
+    cfg = _held(space_id, source_id)
+    _gate("sources.look", settings, cortex, space_id=space_id, source_id=source_id)
+    book, maps = source_book(), space_map_store()
+    user, password = body.user.strip(), body.password.get_secret_value()
+    fresh = bool(user or password)
+    try:
+        if not fresh:
+            try:
+                user, password = ask.source_login(cfg.cred_ref)
+            except Exception:  # noqa: BLE001 - the vault's own text is not shown
+                raise book.SourceProblem("vault") from None
+        seen = book.look(
+            kind=cfg.kind,
+            host=cfg.host,
+            port=cfg.port,
+            database=cfg.database,
+            user=user,
+            password=password,
+            tls=book.line(cfg),
+        )
+        if fresh:
+            login = store_source_login(ask, user, password)
+            maps.change_inplace(space_id, source_id, cred_ref=login)
+    except book.SourceProblem as exc:
+        return {"ok": False, "problem": exc.as_dict()}
+    finally:
+        user = password = ""
+    maps.change_inplace(space_id, source_id, last_error=None, last_error_at=None, last_try_at=None)
+    book.forget_schema(cfg)
+    return {"ok": True, "login": "", **seen}
 
 
 @router.patch("/{source_id}")

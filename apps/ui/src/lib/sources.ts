@@ -204,6 +204,15 @@ export function connectSource(
   return call(at(spaceId), { method: "POST", body: JSON.stringify(body) });
 }
 
+/** The tables as they are now. With a login, that login is tried and replaces the old one. */
+export function lookAgain(
+  spaceId: string,
+  id: string,
+  login: { user: string; password: string } | null,
+): Promise<TestResult> {
+  return call(`${at(spaceId)}/${id}/look`, { method: "POST", body: JSON.stringify(login ?? {}) });
+}
+
 export function copyNow(spaceId: string, id: string): Promise<{ source: ConnectedSource }> {
   return call(`${at(spaceId)}/${id}/copy`, { method: "POST" });
 }

@@ -876,3 +876,84 @@ def test_a_question_over_both_servers_adds_up(engine: Engine) -> None:
     finally:
         root.cursor().execute(f"DROP DATABASE {other.database}")
         root.close()
+
+
+# ---------------------------------------------------------------- what is saved
+def test_the_saved_choices_survive_in_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Migration 0018 on a real PostgreSQL: TLS and S3 for connect-v2, settings for the page."""
+    import psycopg
+    from dms_api.migrate import run_migrations
+    from dms_core.control_plane.connect_store import ConnectStore
+    from dms_core.control_plane.seed import seed_demo_tenant
+    from dms_core.people_map import bind_people_map_postgres, reset_space_maps
+
+    admin = _env("DMS_TEST_SOURCES_PG")
+    home = Engine("postgresql", admin, f"dms_cp_{uuid4().hex[:8]}", "", "")
+    root = home.connect("postgres")
+    root.execute(f"CREATE DATABASE {home.database}")
+    url = (
+        f"postgresql://{admin['user']}:{admin['password']}@{home.host}:{home.port}/{home.database}"
+    )
+    try:
+        run_migrations(url)
+        seed_demo_tenant(url)
+        with psycopg.connect(url) as con:
+            ((tenant,),) = con.execute("SELECT id::text FROM dms.tenants").fetchall()
+        store = ConnectStore(url, tenant)
+        monkeypatch.setenv("DMS_CONNECT_S3", "1")
+        for kind, place in (("postgresql", "books"), ("s3", "bucket/2025")):
+            source_id = str(uuid4())
+            store.save_source(
+                source_id=source_id,
+                space_id="sp",
+                connector_id="c",
+                kind=kind,
+                host="h",
+                port=1,
+                database=place,
+                cred_ref="k",
+                mode="live",
+                server_version="",
+                exposed=["t"],
+                chosen=["t"],
+                actor="a",
+                token_id="t",
+                tls=True,
+            )
+            row = store.get_source(source_id)
+            assert row is not None and (row["tls"], row["db"]) == (True, place)
+        bind_people_map_postgres(url, tenant)
+        maps = space_map_store()
+        maps.register_inplace_source(
+            InplaceSourceConfig(
+                source_id="s1",
+                space_id="sp1",
+                alias="erp",
+                name="ERP",
+                kind="postgresql",
+                host="h",
+                database="d",
+                cred_ref="k",
+                tables=("public.a b",),
+                settings={"mode": "daily", "tls": "verified"},
+            )
+        )
+        maps.change_inplace("sp1", "s1", last_read_at="2026-01-01T00:00:00Z", last_error="auth")
+        maps.change_inplace("sp1", "s1", last_error=None)
+        maps.clear_memory_cache()
+        (cfg,) = maps.list_inplace_sources("sp1")
+        assert cfg.settings == {
+            "mode": "daily",
+            "tls": "verified",
+            "last_read_at": "2026-01-01T00:00:00Z",
+        }
+        assert cfg.tables == ("public.a b",)
+        maps.clear_memory_cache()
+        assert maps.spaces_with_inplace() == ["sp1"]
+        assert maps.forget_inplace("sp1", "s1")
+        maps.clear_memory_cache()
+        assert maps.list_inplace_sources("sp1") == []
+    finally:
+        reset_space_maps()
+        root.execute(f"DROP DATABASE {home.database} WITH (FORCE)")
+        root.close()

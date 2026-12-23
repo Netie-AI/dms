@@ -6,6 +6,7 @@ import {
   disconnectSource,
   fetchSources,
   hostHint,
+  lookAgain,
   leftOutWhy,
   loginWords,
   meanwhile,
@@ -143,9 +144,11 @@ export function SourceRow({
   onMode,
   onTables,
   onDisconnect,
+  onLook,
 }: {
   source: ConnectedSource;
   busy: boolean;
+  onLook: (login: { user: string; password: string } | null) => Promise<TestResult | null>;
   onCopy: () => void;
   onMode: (mode: SourceMode) => void;
   onTables: (tables: string[]) => void;
@@ -153,6 +156,26 @@ export function SourceRow({
 }) {
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState(false);
+  const [found, setFound] = useState<Found | null>(null);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [failed, setFailed] = useState<SourceProblem | null>(null);
+  const [relogin, setRelogin] = useState(false);
+  const user = useRef<HTMLInputElement | null>(null);
+  const secret = useRef<HTMLInputElement | null>(null);
+  const words = loginWords(source.kind);
+  const look = async (login: { user: string; password: string } | null) => {
+    setFailed(null);
+    const got = await onLook(login);
+    if (secret.current) secret.current.value = "";
+    if (!got) return;
+    if (!got.ok) {
+      setFailed(got.problem);
+      return;
+    }
+    setRelogin(false);
+    setPicked(new Set(got.tables.filter((t) => names.includes(t.name)).map((t) => t.name)));
+    setFound(got);
+  };
   const names = source.tables.map((t) => t.name);
   const other: SourceMode = source.mode === "live" ? "daily" : "live";
   return (
@@ -195,6 +218,27 @@ export function SourceRow({
       )}
       {open && (
         <div className="mt-3 space-y-3">
+          {found ? (
+            <div>
+              <TablePicker found={found} picked={picked} onPick={setPicked} />
+              <div className="mt-2 flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={MAIN}
+                  disabled={busy || picked.size === 0}
+                  onClick={() => {
+                    onTables([...picked]);
+                    setFound(null);
+                  }}
+                >
+                  Use {picked.size === 1 ? "this table" : `these ${picked.size} tables`}
+                </button>
+                <button type="button" className={PLAIN} onClick={() => setFound(null)}>
+                  Cancel
+                </button>
+              </div>
+            </div>
+          ) : (
           <ul className="border border-[var(--color-line)]">
             {source.tables.map((t) => (
               <li
@@ -220,7 +264,53 @@ export function SourceRow({
               </li>
             ))}
           </ul>
+          )}
+          {relogin && (
+            <form
+              data-testid="source-login"
+              className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] sm:items-end"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void look({
+                  user: user.current?.value.trim() ?? "",
+                  password: secret.current?.value ?? "",
+                });
+              }}
+            >
+              <label className={LABEL}>
+                {words.user}
+                <input ref={user} required className={FIELD} autoComplete="off" autoCapitalize="none" />
+              </label>
+              <label className={LABEL}>
+                {words.password}
+                <input
+                  ref={secret}
+                  required
+                  type="password"
+                  className={FIELD}
+                  autoComplete="new-password"
+                />
+              </label>
+              <button type="submit" className={MAIN} disabled={busy}>
+                Test and keep
+              </button>
+            </form>
+          )}
+          {failed && <ProblemBox problem={failed} />}
           <div className="flex flex-wrap items-center gap-2">
+            {!found && (
+              <button type="button" className={PLAIN} disabled={busy} onClick={() => void look(null)}>
+                {busy ? "Looking" : "Choose tables"}
+              </button>
+            )}
+            <button
+              type="button"
+              className={PLAIN}
+              aria-expanded={relogin}
+              onClick={() => setRelogin((v) => !v)}
+            >
+              Change the login
+            </button>
             <button type="button" className={PLAIN} disabled={busy} onClick={() => onMode(other)}>
               {other === "daily" ? "Use a daily copy instead" : "Ask it live instead"}
             </button>
@@ -581,13 +671,15 @@ export function SourcesPanel({
     return () => window.clearInterval(timer);
   }, [copying, load, onCopied]);
 
-  const act = async (work: Promise<unknown>) => {
+  const act = async <T,>(work: Promise<T>): Promise<T | null> => {
     setBusy(true);
     try {
-      await work;
+      const got = await work;
       await load();
+      return got;
     } catch (ex) {
       setErr(ex instanceof Error ? ex.message : "DMS did not answer. Try again.");
+      return null;
     } finally {
       setBusy(false);
     }
@@ -630,6 +722,7 @@ export function SourcesPanel({
               key={s.source_id}
               source={s}
               busy={busy}
+              onLook={(login) => act(lookAgain(spaceId, s.source_id, login))}
               onCopy={() => void act(copyNow(spaceId, s.source_id))}
               onMode={(mode) => void act(changeSource(spaceId, s.source_id, { mode }))}
               onTables={(tables) => void act(changeSource(spaceId, s.source_id, { tables }))}

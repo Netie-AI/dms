@@ -46,6 +46,7 @@ const row = (s: ConnectedSource) =>
       onMode: () => undefined,
       onTables: () => undefined,
       onDisconnect: () => undefined,
+      onLook: async () => null,
     }),
   );
 

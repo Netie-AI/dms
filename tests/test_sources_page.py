@@ -277,6 +277,15 @@ def test_a_daily_copy_answers_from_the_copy(
     assert held["problem"]["said"] == "The server refused the login."
     assert held["tables"][0]["rows"] == 160_000
     assert _total(page, shim, stem, want)["abstained"] is False
+    # The new password is tried first, and a wrong one does not replace the kept one.
+    at = f"{page.at}/{source['source_id']}"
+    before = set(page.vault.kept)
+    bad = page.client.post(f"{at}/look", json={"user": engine.user, "password": WRONG_PW}).json()
+    assert bad["problem"]["code"] == "auth" and set(page.vault.kept) == before
+    good = page.client.post(f"{at}/look", json={"user": engine.user, "password": RO_PW}).json()
+    assert good["ok"] is True and good["login"] == "" and len(page.vault.kept) == 2
+    assert page.one(source["source_id"])["problem"] is None
+    assert page.client.post(f"{at}/look", json={}).json()["ok"] is True
     ask = page.client.app.state.ask_service  # type: ignore[attr-defined]
     assert stem in ask.grantable_tables(space_id=page.space_id)
     # Disconnect: nothing of it can be asked any more.

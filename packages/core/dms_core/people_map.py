@@ -1311,6 +1311,7 @@ class SpaceDataMapStore:
         source_id: str,
         *,
         tables: Sequence[str] | None = None,
+        cred_ref: str | None = None,
         **settings: Any,
     ) -> InplaceSourceConfig | None:
         """Change which tables are read, or what is known about the source. A setting of
@@ -1321,7 +1322,10 @@ class SpaceDataMapStore:
                 return None
             merged = {k: v for k, v in {**cfg.settings, **settings}.items() if v is not None}
             fresh = replace(
-                cfg, settings=merged, tables=cfg.tables if tables is None else tuple(tables)
+                cfg,
+                settings=merged,
+                tables=cfg.tables if tables is None else tuple(tables),
+                cred_ref=cfg.cred_ref if cred_ref is None else cred_ref,
             )
             self._inplace[_norm_id(space_id)][cfg.source_id] = fresh
             backend = self._backend_unlocked()
