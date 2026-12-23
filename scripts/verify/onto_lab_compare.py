@@ -85,10 +85,10 @@ def main(argv: list[str]) -> int:
             for i, (verdict, why) in got[label].items():
                 old = got[base].get(i)
                 if old and bucket(old[0]) != bucket(verdict):
-                    changes.append(
-                        f"{label} {name} {i}: {old[0]} -> {verdict} | {why or '-'} | was {old[1] or '-'}"
-                    )
-    print("TOTAL  " + "  ".join(f"{k} {v['right']}/{v['wrong']}/{v['none']}" for k, v in totals.items()))
+                    head = f"{label} {name} {i}: {old[0]} -> {verdict}"
+                    changes.append(f"{head} | {why or '-'} | was {old[1] or '-'}")
+    said = [f"{k} {v['right']}/{v['wrong']}/{v['none']}" for k, v in totals.items()]
+    print("TOTAL  " + "  ".join(said))
     print("\n".join(changes))
     return 0
 
