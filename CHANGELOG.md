@@ -112,6 +112,16 @@ Append-only. Never edited, only added to. Newest first.
 
 - **What.** `scripts/ops/lint_dms_env.py` checks `/etc/netie/dms.env` against DEPLOY.md step 5 before the first start: placeholders, lines bash would not assign, demo fallback, never-set auth switches, a `DATABASE_URL` line, any `*_API_KEY`, and no connect switch. It warns on a word or a padded `1` for a `DMS_` flag. Key names only, never values. Run by hand from the Monday checklist; the launcher does not call it.
 - **Tests.** `tests/test_lint_dms_env_01.py`: the DEPLOY.md block itself passes, each rule refuses without printing a secret canary.
+## 2026-12-03 - PLAIN-LIMITS-LOCK-01: pin the hostile-model limits that hold (#937)
+
+- **Tests only.** `tests/test_plain_path_limits_hold_01.py` (SQLite and DuckDB, scripted model) pins the limits that held in the 2026-12-03 adversary round:
+  - nine write and escape shapes run nothing;
+  - tool-argument injection returns errors;
+  - a runaway query stops at `STATEMENT_TIMEOUT_S`;
+  - an instruction in a row cannot get its figure served;
+  - figures not in the rows are refused and fair renderings are served;
+  - `validate_compiled_sql` and `governed_query` refuse the CTE-shadow and `query_table` reads.
+- No product code changed.
 
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
