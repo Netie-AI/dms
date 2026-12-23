@@ -2864,30 +2864,6 @@ def ml_start(**kwargs: Any) -> dict[str, Any]:
         raise MlStudioBusy("ml_studio_busy") from None
 
 
-def insight_evidence_pack(
-    *,
-    space_id: str,
-    space_name: str | None,
-    asked: Sequence[tuple[str, dict[str, Any] | None, str | None]],
-    ml_runs: Sequence[dict[str, Any]],
-    inline_full_rows: bool,
-) -> dict[str, Any]:
-    """Evidence pack from served envelopes (``dms_executor.insight_evidence``).
-
-    ``asked`` is ``(question, envelope or None, error code or None)`` per question.
-    """
-    return dms_executor.build_insight_evidence_pack(
-        space_id=space_id,
-        space_name=space_name,
-        asked=[
-            dms_executor.InsightEvidenceAsked(question=q, envelope=env, error_code=code)
-            for q, env, code in asked
-        ],
-        ml_runs=ml_runs,
-        inline_full_rows=inline_full_rows,
-    )
-
-
 def ml_read(run_id: str, *, actor: str | None, space_id: str) -> dict[str, Any] | None:
     """The run, only for the actor and Space that started it."""
     import dms_executor
