@@ -111,3 +111,40 @@ def test_gold_copy_indexes_declared_keys_and_leaves_the_source(tmp_path: Path) -
         con = sqlite3.connect(path)
         assert con.execute(indexes).fetchone()[0] == expected
         con.close()
+
+
+def test_a_timeout_in_the_dialog_is_not_saved(tmp_path: Path) -> None:
+    def post(path: str, body: dict[str, Any]) -> tuple[int, Any]:
+        if path == "/v1/chat/ask":
+            return 200, _asks("count by order id")
+        return 200, {"abstained": True, "assumptions": ["ReadTimeout"]}
+
+    for client in (lambda _p: '{"action": "pick", "option": 1}', lambda _p: ""):
+        record = bird_run.run_one(
+            ITEM,
+            qid="7",
+            split="dev",
+            post=post,
+            client=client,
+            space_id="sp",
+            gold_rows=[(3,)],
+            out=tmp_path,
+        )
+        assert record is None
+    assert not (tmp_path / "answers").exists()
+
+
+def test_gold_that_never_ends_is_cut_and_good_gold_is_computed_once(tmp_path: Path) -> None:
+    db = tmp_path / "g.sqlite"
+    sqlite3.connect(db).close()
+    slow = (
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 30000000) "
+        "SELECT count(*) FROM n"
+    )
+    assert bird_run.gold_rows_of(db, slow, tmp_path / "s.pickle", 0.2) == (None, "timeout")
+    assert not (tmp_path / "s.pickle").exists()
+
+    saved = tmp_path / "ok.pickle"
+    assert bird_run.gold_rows_of(db, "SELECT 7", saved, 5) == ([(7,)], None)
+    db.unlink()
+    assert bird_run.gold_rows_of(db, "SELECT 7", saved, 5) == ([(7,)], None)
