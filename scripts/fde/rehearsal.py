@@ -267,7 +267,7 @@ def _reply(q: people.Q, env: dict[str, Any], kind: str) -> str:
     return model(prompt, people.brief(q.who) + " Answer in character, briefly.")
 
 
-def ask(q: people.Q, session: str) -> dict[str, Any]:
+def ask(q: people.Q, session: str, turns_allowed: int = 2) -> dict[str, Any]:
     sid = state()["space_id"]
     guard()
     started = time.time()
@@ -278,7 +278,7 @@ def ask(q: people.Q, session: str) -> dict[str, Any]:
     )
     turns = [{"code": code, "env": env}]
     asked = 0
-    while code == 200 and asked < 2 and (kind := _asked(env)):
+    while code == 200 and asked < turns_allowed and (kind := _asked(env)):
         said = _reply(q, env, kind)
         asked += 1
         if kind == "reconfirm":
@@ -364,7 +364,8 @@ def step_lane_down() -> None:
     flag = WORK / "lane_down"
     flag.write_text("x")
     try:
-        r = ask(q, "teguh-lane-down")
+        # The person is played by the same lane, so nobody replies while it is down.
+        r = ask(q, "teguh-lane-down", turns_allowed=0)
     finally:
         flag.unlink()
     _show_result(r)
