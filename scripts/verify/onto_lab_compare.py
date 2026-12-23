@@ -24,7 +24,8 @@ def verdicts(
     runs: dict[str, tuple[str, str]], name: str, v2: bool = False
 ) -> dict[str, dict[int, tuple[str, str]]]:
     company = live.lab.build(name)
-    con = duckdb.connect()
+    # One thread: row-by-row loading on a shared host crawls with a thread per core.
+    con = duckdb.connect(config={"threads": 1})
     live.lab.load_duckdb(con, company, "main")
     codes = live.name_codes(company)
 
