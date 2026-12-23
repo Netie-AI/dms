@@ -104,6 +104,10 @@ Append-only. Never edited, only added to. Newest first.
 - **What.** `DMS_CITE_EXAMPLE` is off unless a true token. On, a served answer lists each steward-approved verified example that was in the model's prompt as `verified_examples` (`question`, `approver`) on the `POST /v1/chat/ask` envelope, and Studio shows "Based on verified example: <question> (approved by <approver>)". The stored SQL and answer are never listed; the example stays context and the model still writes the SQL (DR-0012).
 - **Rules.** Only a row with a recorded approver is cited (a user Yes row or pick memory has none). At most 3. An abstain lists none. Off, the envelope and the Studio markup are unchanged. The key is a DMS stamp like `ai_first`, not a `contract/` field. An approver that looks like an email is masked by the existing PII pass.
 - **Tests.** `tests/test_cite_example_01.py` (envelope, rendered text and rows, on and off, off byte-identical) and `ResultView.test.ts`.
+## 2026-12-03 - host install docs: the HARNESS_SEC budget trap and the connect bearer (#922)
+
+- **What.** DEPLOY.md and the Monday checklist said `DMS_HARNESS_SEC=1` refuses every provider call. It refuses only the API-only `POST /v1/insights` route and the suggested-question call; the Studio chat ask still answers. The RUNBOOK connect fallback now names the DMS service bearer that `DMS_CONNECT_AUTH=1` needs, and says the `/v1/connect` grant step is not part of that path. No code change.
+- **Tests.** `tests/test_deploy_connect_path_01.py`: the step 5 settings, connect refused without the bearer and landed with it, the chat answer from the landed rows with the flag on and off, and `/v1/insights` refused `tenant_budget_denied`.
 
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
