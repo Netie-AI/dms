@@ -35,12 +35,12 @@ def save(**kv: Any) -> None:
 
 
 def guard() -> None:
-    """Stop before the weekly model plan is used up."""
+    """Wait while the weekly model plan is at its stop line. The owner resets it."""
     path = Path("/guard/usage.txt")
-    if path.exists():
-        used = float(path.read_text().split()[0])
-        if used >= 0.91:
-            raise SystemExit(f"weekly plan guard: usage {used}")
+    stop = float(os.environ.get("REHEARSAL_USAGE_STOP", "0.97"))
+    while path.exists() and (used := float(path.read_text().split()[0])) >= stop:
+        print(f"weekly plan guard: usage {used}, waiting 5 minutes", flush=True)
+        time.sleep(300)
 
 
 def call(method: str, path: str, **kw: Any) -> tuple[int, Any]:

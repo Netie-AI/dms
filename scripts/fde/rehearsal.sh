@@ -126,7 +126,13 @@ case "$cmd" in
   step) shift; step "$@" ;;
   restart) restart_check ;;
   all)
-    rm -f "$DATA/timings.txt" "$DATA/work/state.json" 2>/dev/null || true
+    # From zero: an earlier run's databases, lake and results are set aside, not deleted.
+    down
+    old="$DATA/previous/$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$old"
+    for d in pg erp lake work timings.txt; do
+      [ ! -e "$DATA/$d" ] || mv "$DATA/$d" "$old/"
+    done
     up
     for s in seed provision connect excel ontology steward score; do step "$s"; done
     step demo
