@@ -214,9 +214,14 @@ def derive_and_verify(
     source: an unreadable relation is a ``relation_readable`` violation from
     ``verify()`` itself, which leaves that subject unusable.
     """
-    onto = ontology_from_catalog(catalog)
     con = connect_file(Path(warehouse))
     try:
+        from dms_executor import link_evidence
+
+        if link_evidence.enabled():
+            # ONTO-EVIDENCE-01. Flag off, the declared catalog is used as is.
+            catalog = link_evidence.enrich(catalog, con)
+        onto = ontology_from_catalog(catalog)
         violations = onto.verify(con)
         attributes: dict[str, list[dict[str, str]]] = {}
         for name, obj in onto.objects.items():
@@ -292,6 +297,9 @@ def describe_body(
     }
     if catalog.get("proposed_links"):
         body["proposed_links"] = list(catalog["proposed_links"])
+    for extra in ("steward_questions", "column_facts"):
+        if catalog.get(extra):
+            body[extra] = catalog[extra]
     return body
 
 
@@ -873,7 +881,9 @@ def ontology_view(version: OntologyVersion, snap: OntologySnapshot) -> dict[str,
                 ],
             }
         )
+    extra = {k: body[k] for k in ("steward_questions", "column_facts") if body.get(k)}
     return {
+        **extra,
         "version_id": str(version.id),
         "version_status": version.status,
         "answers_asks": version.status == "active",
