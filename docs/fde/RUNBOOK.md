@@ -55,7 +55,8 @@ docker compose exec -e DMS_TENANT_PROVISION=1 api \
 
 Then put `DMS_TENANT_ID=<uuid>` in `deploy/compose/.env`, with the flags you will
 record (`DMS_CONNECT_API`, `DMS_CONNECT_V2`, `DMS_AO_COMPILE`,
-`DMS_AO_RESPONSE_FORMAT`, `DMS_AO_COMPILE_RESILIENT`, `DMS_VQ_RAG`), and run
+`DMS_AO_RESPONSE_FORMAT`, `DMS_AO_COMPILE_RESILIENT`, `DMS_VQ_RAG`,
+`DMS_SQL_SOURCE_BIND`, `DMS_ONTO_LINK_PROPOSE`), and run
 `docker compose up -d`.
 
 Every write, `POST /v1/spaces` included, asks Cortex first. The compose file
@@ -96,6 +97,11 @@ All engines land in DuckDB bronze and every answer runs there (extract-only, DR-
 2. **Credential custody**:
    - Preferred: the customer's DBA puts the read-only password into the tenant's OpenVault. DMS receives an OpenVault credential reference through `POST /v1/connect/sources` (flag `DMS_CONNECT_API`; with `DMS_CONNECT_V2` on, the connection and its grants persist in Postgres; without it they are process memory and you re-connect after a restart). A raw secret in that body is rejected.
    - Fallback: `POST /v1/studio/sources/sql` with `{kind, host, port, database, user, password, tables?, max_rows?, space_id}`. The password is used once and is not stored. Type it through a secure prompt or `FDE_SOURCE_PASSWORD`, never in chat, a ticket or a shell history.
+   - The fallback registers nothing to grant unless `DMS_SQL_SOURCE_BIND=1`. With
+     it on, the receipt has a `source_id` and the grant is
+     `POST /v1/studio/sources/{source_id}/grants` with `{"tables": [...]}` (the
+     bronze names in the receipt). With no grant, the AI compile in section 2
+     answers `refused` / `ao_no_granted_tables`.
 3. **Pull**: name the tables the steward wants (`tables`). Leave `max_rows` at the default (500k) unless you have sized it. Read the receipt:
    - `truncated: true`: the lake is not the source. Raise `max_rows` for that table, or agree a filtered extract, before any accuracy claim.
    - `untyped_columns`: numeric columns that stayed text are refused at ask time. Fix the source type, or accept that the column is not measurable.
@@ -109,6 +115,10 @@ Done when the receipt has 0 truncated tables and 0 skipped tables, and the untyp
 
 1. Derive from the connected data: `POST /v1/spaces/{space_id}/ontology/derive`, then read `GET /v1/spaces/{space_id}/ontology`.
    - Objects come from tables and keys. Links come from declared FKs. Each link starts `unverified` and is measured against the landed rows; only verified links are used to join.
+   - Many ERPs declare few keys or none. Set `DMS_ONTO_LINK_PROPOSE=1` before the
+     connect: the model then proposes the missing links, each is measured against
+     the rows, and none is used until the steward approves it (section 3). Then
+     derive again.
    - Check that the link count matches what the DBA says they declared. If it is zero on PostgreSQL with a read-only login, you are hitting the INFORMATION_SCHEMA blind spot that #545 fixes.
 2. AI-assisted compile (flag `DMS_AO_COMPILE`, needs an OpenVault-issued key for DMS): `POST /v1/ontology/data/compile?space_id=...`, then `GET /v1/ontology/data/diff`. This proposes grains, measures and descriptions. See the PII note in the security section before turning it on.
    - FDE setting: `DMS_AO_RESPONSE_FORMAT=1`. That sends a JSON schema on the ontology role. The product default stays off. Do not flip it in a tenant sheet unless you meant to. Record it with the other flags.

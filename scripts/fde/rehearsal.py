@@ -148,7 +148,16 @@ def step_connect() -> None:
     print("receipt", {k: out.get(k) for k in keep if k in out})
     print("receipt keys", sorted(out))
     print("tables", json.dumps(out.get("tables"))[:600])
-    print("ontology", json.dumps(out.get("ontology"))[:1200])
+    onto = out.get("ontology") or {}
+    print("links", [(k["from"], k["from_columns"], k["to"]) for k in onto.get("links", [])])
+    print("proposed", json.dumps(onto.get("proposed_links"))[:1500])
+    print("propose error", onto.get("link_propose_error"))
+    names = [t["bronze_table"] for t in out.get("tables", [])]
+    code, granted = call(
+        "POST", f"/v1/studio/sources/{out.get('source_id')}/grants", json={"tables": names}
+    )
+    print("grant", code, json.dumps(granted)[:300])
+    save(grant=granted, grant_code=code)
 
 
 def step_excel() -> None:

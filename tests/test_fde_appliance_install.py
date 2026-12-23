@@ -51,6 +51,8 @@ def test_runbook_settings_reach_the_api_container() -> None:
         "DMS_AO_RESPONSE_FORMAT",
         "DMS_AO_COMPILE_RESILIENT",
         "DMS_VQ_RAG",
+        "DMS_SQL_SOURCE_BIND",
+        "DMS_ONTO_LINK_PROPOSE",
         "OPENVAULT_API_KEY",
     ):
         assert env.get(name, "").startswith("${" + name + ":-"), name
@@ -58,8 +60,16 @@ def test_runbook_settings_reach_the_api_container() -> None:
 
 def test_unset_flags_stay_off() -> None:
     for name, value in API["environment"].items():
-        if name.startswith(("DMS_CONNECT_", "DMS_AO_", "DMS_VQ_")):
+        if name.startswith(("DMS_CONNECT_", "DMS_AO_", "DMS_VQ_", "DMS_SQL_", "DMS_ONTO_")):
             assert value.endswith(":-0}"), name
+
+
+def test_runbook_names_what_the_password_fallback_needs() -> None:
+    # Without a grant the AI compile refuses ao_no_granted_tables, and the
+    # fallback receipt has no source_id to grant unless this flag is on.
+    assert "DMS_SQL_SOURCE_BIND=1" in RUNBOOK
+    assert "/v1/studio/sources/{source_id}/grants" in RUNBOOK
+    assert "DMS_ONTO_LINK_PROPOSE=1" in RUNBOOK
 
 
 def test_landed_lake_survives_a_recreate() -> None:
