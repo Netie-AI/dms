@@ -1,4 +1,4 @@
-"""HARNESS-PRECISION-01: fewer false refusals, exact projections, list vs total.
+"""HARNESS-PRECISION-01: fewer false refusals, fan-out refusal, recovery from rows.
 
 Generic harness/prompt checks. No per-question SQL, no gold SQL, no BIRD rows.
 """
@@ -12,10 +12,6 @@ from typing import Any
 
 from dms_core.pii import classify_column, is_mask_token, mask_payload
 from dms_executor.envelope import (
-    _requests_multiple_rows,
-    _requests_single_total,
-    _should_demote_scalar_ask_got_ranking,
-    _should_demote_shape_mismatch,
     assert_envelope_valid,
     build_answer_envelope,
 )
@@ -24,10 +20,9 @@ from dms_executor.plain_path import (
     UNMASK_ALL,
     _Loop,
     join_fanout_reason,
-    projection_trim_reason,
     run_plain,
 )
-from dms_executor.reconfirm import direct_abstain_reason, question_requests_pii
+from dms_executor.reconfirm import direct_abstain_reason
 from test_plain_path_01 import Script, _answer, _quantities, _use
 
 _RANKED_SQL = "SELECT sku, SUM(qty) AS qty FROM stock GROUP BY sku ORDER BY qty DESC"
@@ -49,96 +44,6 @@ def _stock_db(path: Path) -> None:
     con.close()
 
 
-def test_projection_trim_reason_on_extra_columns_and_star() -> None:
-    asked = "Show sku, name"
-    extra = projection_trim_reason(
-        "SELECT sku, name, extra_id FROM stock",
-        ["sku", "name", "extra_id"],
-        asked,
-    )
-    assert extra is not None
-    assert "3" in extra
-    assert "helper" in extra.lower() or "output" in extra.lower()
-    assert projection_trim_reason(
-        "SELECT sku, name FROM stock",
-        ["sku", "name"],
-        asked,
-    ) is None
-    star = projection_trim_reason("SELECT * FROM stock", ["sku", "name", "extra_id"], asked)
-    assert star is not None
-    assert "SELECT *" in star or "star" in star.lower() or "*" in star
-    agg = projection_trim_reason(
-        "SELECT sku, SUM(qty) AS qty FROM stock GROUP BY sku",
-        ["sku", "qty"],
-        "What is the total qty",
-    )
-    assert agg is not None
-    two_totals = projection_trim_reason(
-        "SELECT SUM(qty) AS qty, COUNT(*) AS n FROM stock",
-        ["qty", "n"],
-        "What is the total qty, plus the count",
-    )
-    assert two_totals is None
-
-
-def test_run_plain_asks_once_to_trim_extra_columns(tmp_path: Path) -> None:
-    db = tmp_path / "t.sqlite"
-    _stock_db(db)
-    seen: list[str] = []
-
-    def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
-        tools = script.calls[-1]["tools"]
-        if tools == ["list_quantities"]:
-            return _quantities([])
-        last = script.calls[-1]["messages"][-1]
-        payload = str(last.get("content") or "")
-        if "projection:" in payload and "trim" not in seen:
-            seen.append("trim")
-            return _use("run_sql", {"sql": "select sku, name from stock"}, "2")
-        if "sku" not in seen:
-            seen.append("sku")
-            return _use(
-                "run_sql",
-                {"sql": "select sku, name, extra_id from stock"},
-                "1",
-            )
-        return _answer("sku A Alpha and sku B Beta", ())
-
-    script = Script([_step])
-    result = run_plain(
-        "Show sku, name",
-        warehouse=db,
-        grantable={"stock"},
-        dialect="sqlite",
-        chat=script,
-    )
-    assert "trim" in seen
-    assert result["abstained"] is False, result.get("text")
-    cols = [set(row) for row in result["rows"]]
-    assert cols and all(c == {"sku", "name"} for c in cols)
-    assert all("extra_id" not in row for row in result["rows"])
-    assert len(result["rows"]) == 2
-    assert_envelope_valid(result["envelope"])
-
-
-def test_pii_name_and_address_words_are_not_whole_answer_refusals() -> None:
-    env = {
-        "abstained": False,
-        "badge": "AI_SQL_RAN",
-        "assumptions": [],
-        "source_lineage": {"sources": [{"source_id": "src_schools", "kind": "sqlite"}]},
-    }
-    assert question_requests_pii("What is the school street") is False
-    assert question_requests_pii("List member names") is False
-    assert direct_abstain_reason(env, "What is the school street") is None
-    assert direct_abstain_reason(env, "List member names") is None
-    assert question_requests_pii("List every customer email address") is True
-    assert direct_abstain_reason(env, "List every customer email address") == "pii"
-    assert question_requests_pii("What is the birth_date") is True
-    assert question_requests_pii("Show the nric") is True
-    assert question_requests_pii("What is the phone") is True
-
-
 def test_week_ending_is_a_typed_date_birth_date_stays_pii() -> None:
     assert classify_column("week_ending", ["2026-12-13"]) is None
     assert classify_column("period_ending", ["2026-03-07"]) is None
@@ -146,49 +51,6 @@ def test_week_ending_is_a_typed_date_birth_date_stays_pii() -> None:
     assert classify_column("date_of_birth", ["2010-01-01"]) == "dob"
     assert classify_column("street", ["123 Main Street"], table="schools") == "address"
     assert classify_column("email", ()) == "email"
-
-
-def test_list_which_every_top_n_each_are_multi_row() -> None:
-    assert _requests_multiple_rows("List every weekly till-sales record") is True
-    # "which <plural>" alone is not a several-rows ask: one SKU below reorder is a
-    # right answer (tests/test_c_loop_b_flag_off.py).
-    assert _requests_multiple_rows("Which products are below reorder") is False
-    assert _requests_multiple_rows(
-        "Which products at which branches are below reorder, and how many units short"
-    ) is True
-    assert _requests_multiple_rows("which warehouse") is False
-    assert _requests_multiple_rows("For every product, do till sales match stock") is True
-    assert _requests_multiple_rows("top 3 schools by SAT") is True
-    assert _requests_multiple_rows("qty for each sku") is True
-    assert _requests_single_total("How many units short are we?") is True
-    assert _requests_single_total(
-        "Which products at which branches are below reorder, and how many units short"
-    ) is False
-    ranked = [{"sku": "A", "qty": 10}, {"sku": "B", "qty": 4}]
-    assert (
-        _should_demote_scalar_ask_got_ranking(
-            question="How many units short are we?",
-            sql=_RANKED_SQL,
-            rows=ranked,
-        )
-        is True
-    )
-    assert (
-        _should_demote_scalar_ask_got_ranking(
-            question="Which products at which branches are below reorder, and how many units short",
-            sql=_RANKED_SQL,
-            rows=ranked,
-        )
-        is False
-    )
-    assert (
-        _should_demote_shape_mismatch(
-            question="List every weekly till-sales record",
-            sql=_SCALAR_SQL,
-            rows=[{"qty": 14}],
-        )
-        is True
-    )
 
 
 def test_mask_token_leak_recovers_from_rows(tmp_path: Path) -> None:

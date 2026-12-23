@@ -68,7 +68,6 @@ from dms_executor.plain_path import (
     _xml,
     join_fanout_reason,
     model_call_s,
-    projection_trim_reason,
     skip_compose_enabled,
 )
 from dms_executor.plain_path import enabled as plain_enabled
@@ -439,10 +438,7 @@ def run_inplace_ask(
         elif state.ungranted and state.denied_source is None:
             state.ask_back = True
         elif state.denied_source is None:
-            if str(state.failed).startswith("projection:"):
-                state.failed = "no_sql"
-            else:
-                state.failed = state.failed or "no_sql"
+            state.failed = state.failed or "no_sql"
     except Exception as exc:  # noqa: BLE001
         if _is_model_miss(exc) and not hopped["ok"]:
             _note_plain_stage("find", "failed")
@@ -701,12 +697,6 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
     state.executes += 1
     rows = res.rows
     columns = list(res.columns or ())
-    if not getattr(state, "projection_trim_asked", False):
-        trim = projection_trim_reason(statement, columns, state.question)
-        if trim:
-            state.projection_trim_asked = True
-            state.failed = trim
-            return json.dumps({"error": trim, "columns": columns}), True, False
     if not rows:
         state.sql_failures += 1
         state.sql = res.sql_used
@@ -756,10 +746,7 @@ def _handle_peek_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, boo
         return json.dumps({"error": "peek_cap: call run_sql for the answer"}), True, False
     state.peeks += 1
     before = (state.sql_failures, state.failed, len(state.ungranted), set(state.unmask_columns))
-    trim_asked = getattr(state, "projection_trim_asked", False)
-    state.projection_trim_asked = True  # a lookup's columns are the model's own
     payload, is_error, _done = _handle_run_sql(state, raw_sql)
-    state.projection_trim_asked = trim_asked
     if state.denied_source is not None or len(state.ungranted) > before[2]:
         return payload, is_error, True
     state.rows = state.rows_masked = state.sql = state.exec_result = None

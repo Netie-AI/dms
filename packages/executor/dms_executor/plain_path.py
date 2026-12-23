@@ -1040,8 +1040,6 @@ class _Loop:
         self.join_choices: list[dict[str, str]] = []
         self._pending_basis: list[str] = []
         self._pending_choices: list[dict[str, str]] = []
-        self.projection_trim_asked = False
-        self.shape_asked = False
         self.sql_nudge_asked = False
         self.fanout_asked = False
 
@@ -1156,80 +1154,6 @@ def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
         False,
         False,
     )
-
-
-def _sql_has_projection_star(sql: str) -> bool:
-    """True when the SELECT list is a star. COUNT(*) is not a projection star."""
-    head = " ".join(str(sql or "").split()).casefold().split(" from ", 1)[0]
-    if "select *" in head or "select distinct *" in head:
-        return True
-    return ".*" in head
-
-
-def _named_output_width(asked: str) -> int | None:
-    """Count a short comma-separated output list. Clause commas are not a count."""
-    parts = [p.strip() for p in str(asked or "").split(",") if p.strip()]
-    if len(parts) < 2:
-        return None
-    if any(len(p.split()) > 4 for p in parts):
-        return None
-    return len(parts)
-
-
-def projection_trim_reason(
-    sql: str, columns: Sequence[str], asked: str
-) -> str | None:
-    """Ask the model once to drop helper columns. Never a row cut."""
-    n_cols = len([str(c) for c in columns])
-    if n_cols == 0:
-        return None
-    named = _named_output_width(asked)
-    star = _sql_has_projection_star(sql)
-    if star and (named is None or n_cols > named):
-        return (
-            f"projection: SELECT * returned {n_cols} columns; "
-            "select only the asked output, no helper columns"
-        )
-    if named is not None and n_cols > named:
-        return (
-            f"projection: question names {named} output items, SQL returned "
-            f"{n_cols} columns; trim helper columns, keep all rows"
-        )
-    from dms_executor.envelope import _requests_single_total
-
-    compact = " ".join(str(sql or "").split()).casefold()
-    if _requests_single_total(asked) and n_cols > 1 and "group by" in compact:
-        return (
-            f"projection: aggregate question returned {n_cols} columns; "
-            "return the aggregate only, no helper columns"
-        )
-    return None
-
-
-def shape_reason(sql: str, rows: list[dict[str, Any]], asked: str) -> str | None:
-    """Why the envelope would refuse these rows for their shape, said to the model once.
-
-    The same E10 and E12 checks still judge what is served; this only lets the
-    writer see the mismatch before the refusal does.
-    """
-    from dms_executor.envelope import (
-        _should_demote_scalar_ask_got_ranking,
-        _should_demote_shape_mismatch,
-    )
-
-    if _should_demote_shape_mismatch(question=asked, sql=sql, rows=rows):
-        return (
-            "result_shape: the question asks for several rows and this returned one "
-            "total or one pick, so it would be refused. Return one row per asked "
-            "item or group, ties included."
-        )
-    if _should_demote_scalar_ask_got_ranking(question=asked, sql=sql, rows=rows):
-        return (
-            f"result_shape: the question asks for one figure and this returned "
-            f"{len(rows)} grouped rows, so it would be refused. Return the single "
-            "figure the question asks for."
-        )
-    return None
 
 
 def _quote_ident(name: str) -> str:
@@ -1546,18 +1470,6 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         empty = {"columns": result["columns"], "rows": [], "row_count": 0}
         return json.dumps(empty), True, True
     columns = list(result.get("columns") or ())
-    if not peek and not state.projection_trim_asked:
-        trim = projection_trim_reason(statement, columns, state.question)
-        if trim:
-            state.projection_trim_asked = True
-            state.failed = trim
-            return json.dumps({"error": trim, "columns": columns}), True, False
-    if not peek and rows and not state.shape_asked:
-        shape = shape_reason(statement, rows, state.question)
-        if shape:
-            state.shape_asked = True
-            state.failed = shape
-            return json.dumps({"error": shape, "columns": columns}), True, False
     lineage = _output_lineage(state, statement)
     masked = [_mask_row(state.mapped["masker"], row, lineage) for row in rows]
     if not rows:
