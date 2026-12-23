@@ -274,6 +274,7 @@ from dms_executor.name_echo import (
 )
 from dms_executor.onto_propose import propose_space_ontology
 from dms_executor.openvault_discovery import local_start_command, probe_openvault
+from dms_executor.period_end import period_end, set_period_end  # noqa: F401 - re-exported
 from dms_executor.pipeline_loader import (
     load_pipeline_by_name,
     load_pipeline_yaml,

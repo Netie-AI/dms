@@ -64,6 +64,7 @@ from dms_api.routes import (
     sources,
     space_bench,
     space_ops,
+    space_period,
     spaces,
     studio,
     studio_adjust,
@@ -382,6 +383,7 @@ def create_app() -> FastAPI:
         app.include_router(ready.router)
     if semantic_import.enabled():
         app.include_router(semantic_import.router)
+    app.include_router(space_period.router)
     if studio_knowledge.enabled():
         app.include_router(studio_knowledge.router)
     if space_bench.enabled():

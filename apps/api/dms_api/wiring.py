@@ -286,6 +286,14 @@ def list_verified_queries(*, space_id: str) -> list[dict[str, Any]]:
     return dms_executor.list_verified_queries(space_id=space_id)
 
 
+def get_space_period(*, space_id: str) -> str | None:
+    return dms_executor.period_end(space_id)
+
+
+def set_space_period(space_id: str, day: str | None, actor: str) -> str | None:
+    return dms_executor.set_period_end(space_id=space_id, day=day, actor=actor)
+
+
 def propose_space_knowledge(
     *,
     space_id: str,

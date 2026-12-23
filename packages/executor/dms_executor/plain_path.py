@@ -65,6 +65,7 @@ from typing import Any, NamedTuple
 from dms_executor import onto_struct
 from dms_executor.onto_struct import STRUCT_KINDS
 from dms_executor.pay_totals import pay_totals
+from dms_executor.period_end import counted_from, period_end, prompt_block, reads_clock
 from dms_executor.plain_askback import join_help, suggest_question
 
 logger = logging.getLogger(__name__)
@@ -301,6 +302,10 @@ def run_plain(
             space_id=space_id,
             ontology_items=ontology_items,
         )
+    day = period_end(space_id)
+    if day:
+        mapped = {**mapped, "period_end": day}
+        prefix = f"{prefix}\n\n{prompt_block(day)}"
     examples = _learned_examples(question, space_id=space_id, asker=asker or session_id)
     from dms_executor.plain_levers import user_content
 
@@ -1468,6 +1473,9 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
                 return json.dumps({"error": fanout}), True, False
             state.failed = fanout
             return json.dumps({"error": fanout}), True, True
+    if not why and state.mapped.get("period_end"):
+        if reads_clock(statement, str(state.mapped.get("dialect") or "")):
+            why = f"use_the_space_date: write DATE '{state.mapped['period_end']}' for today"
     if why:
         if why.startswith("unverified_join:no_plausible_key:"):
             state.unlinked = why
@@ -4515,6 +4523,12 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             )
             return _stamp(_restore(env, text=text, rows=rows, served=False), state)
         lead = " ".join(r.line() for r in state.reads)
+        as_of = counted_from(
+            str(state.sql or ""),
+            str(state.mapped.get("dialect") or ""),
+            state.mapped.get("period_end"),
+        )
+        lead = f"{lead} {as_of}".strip()
         beside = " ".join(item.line() for item in [*state.lookalikes, *state.shared_names])
         text = f"{lead}\n{_served_text(state).strip()}\n{beside}".strip()
         rows = _served_rows(state)
