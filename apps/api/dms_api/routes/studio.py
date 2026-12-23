@@ -365,7 +365,7 @@ def sql_source_ingest_route(
             trust_server_certificate=body.trust_server_certificate,
         )
     except IngestBusy as exc:
-        raise _busy_ingest() from exc
+        raise _busy_ingest(exc) from exc
 
 
 class VerifiedQueryIn(BaseModel):
