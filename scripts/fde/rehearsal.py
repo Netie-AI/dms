@@ -163,6 +163,29 @@ def step_excel() -> None:
     save(excel=out, excel_code=code)
 
 
+def step_ontology() -> None:
+    sid = state()["space_id"]
+    code, out = call("POST", f"/v1/spaces/{sid}/ontology/derive", json={})
+    print("derive", code, json.dumps(out)[:600])
+    save(derive=out)
+    code, out = call("GET", f"/v1/spaces/{sid}/ontology")
+    print("ontology", code, json.dumps(out)[:600])
+    save(ontology=out)
+    guard()
+    code, out = call("POST", "/v1/ontology/data/compile", params={"space_id": sid}, timeout=900)
+    print("compile", code, json.dumps(out)[:900])
+    save(compile=out)
+    code, out = call("GET", "/v1/ontology/data/diff", params={"space_id": sid})
+    print("diff", code, json.dumps(out)[:900])
+    save(diff=out)
+
+
+def step_show(key: str, at: str = "0") -> None:
+    """Print 5,000 characters of one saved reply."""
+    text = json.dumps(state().get(key), default=str)
+    print(len(text), text[int(at) : int(at) + 5000])
+
+
 def main() -> None:
     name, *args = sys.argv[1:] or ["help"]
     fn = globals().get(f"step_{name}")
@@ -170,6 +193,8 @@ def main() -> None:
         raise SystemExit("steps: " + " ".join(k[5:] for k in globals() if k.startswith("step_")))
     start = time.time()
     fn(*args)
+    if name == "show":
+        return
     took = round((time.time() - start) / 60, 2)
     timings = state().get("minutes", {})
     timings[" ".join([name, *args])] = took
