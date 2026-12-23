@@ -126,6 +126,10 @@ Append-only. Never edited, only added to. Newest first.
 
 - **What.** `scripts/verify/vm_prove.py --no-model` runs only the checks that make no model call: DMS, Cortex and OpenVault health (`build.sha` against `--expect-sha`, `dirty`, Postgres backend), the anonymous connect probe that must be 401 `connect_auth_required`, scale_smoke and the listener scan. It writes `vm_prove.no_model.json`, reports the live 52 and ESTATE-10 as not run, and its `ok` is never a full prove. Without the flag the script is unchanged.
 - **Tests.** `tests/test_vm_prove_nomodel_01.py` over real HTTP against a loopback stand-in: each box fails by name, unreachable is a failure, the probe is anonymous to the documentation host, and no model pack runs.
+## 2026-12-03 - fde_land.py sends the bearer on the SQL connect (FDE-LAND-BEARER-01, #948)
+
+- **What.** `scripts/verify/fde_land.py` sent no `Authorization` on `POST /v1/studio/sources/sql`, so on the host install (`DMS_CONNECT_AUTH=1`, no SSO) the landing stopped at step 1 with 401. It now sends `FDE_DMS_BEARER` there too, and a `connect_auth_required` stop names what to set. Without the bearer the request is unchanged.
+- **Tests.** `tests/test_fde_land_01.py`: with the switch on, no bearer stops at connect named and runs nothing else; the bearer lands and every answer equals the source; a wrong bearer is refused and never echoed. The first two are red on main.
 
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 

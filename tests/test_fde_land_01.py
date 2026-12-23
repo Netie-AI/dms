@@ -368,9 +368,7 @@ def test_grants_on_an_unknown_source_stops_with_the_api_code(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minter: ManifestMinter
 ) -> None:
     _connect_api_on(monkeypatch)
-    _, receipts = _land(
-        tmp_path, monkeypatch, minter, grant_source_id="src-missing", bearer=BEARER
-    )
+    _, receipts = _land(tmp_path, monkeypatch, minter, grant_source_id="src-missing", bearer=BEARER)
     assert _steps(receipts) == [("connect", True, None), ("grants", False, "source_not_found")]
 
 
@@ -400,6 +398,59 @@ def test_ao_proposal_stops_for_the_steward_until_approve(
         SCHOOLS,
     }
     assert receipts[-1].ok and receipts[-1].step == f"ask: {Q_GROUPED}"
+
+
+# --- the host install: DMS_CONNECT_AUTH=1 (FDE-LAND-BEARER-01) ----------------------
+
+
+def _connect_auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DEPLOY.md step 5: an anonymous SQL connect is refused; the service bearer is BEARER."""
+    for name in ("DMS_SSO", "DMS_HARNESS_SEC", "DMS_OV_SERVICE_TOKEN_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("DMS_CONNECT_AUTH", "1")
+    monkeypatch.setenv("DMS_OV_SERVICE_TOKEN", BEARER)
+
+
+def test_host_install_without_the_bearer_stops_at_connect_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minter: ManifestMinter
+) -> None:
+    _connect_auth_on(monkeypatch)
+    rig, receipts = _land(tmp_path, monkeypatch, minter)
+    (only,) = receipts
+    assert (only.step, only.ok, only.failure) == ("connect", False, "connect_auth_required")
+    assert only.detail["http"] == 401
+    assert only.hint == fde_land.HINTS["connect_auth_required"]
+    assert "FDE_DMS_BEARER" in only.hint
+    assert rig.cortex.executed == [] and rig.cortex.insights == []
+    assert list(fde_land.render(receipts))[-1] == "STOPPED at connect"
+
+
+def test_host_install_with_the_bearer_lands_and_every_answer_equals_the_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minter: ManifestMinter
+) -> None:
+    _connect_auth_on(monkeypatch)
+    rig, receipts = _land(tmp_path, monkeypatch, minter, bearer=BEARER)
+    asks = [f"ask: {q}" for q in (Q_DISTRICTS, Q_ENROLL, Q_SCHOOLS, Q_GROUPED)]
+    assert _steps(receipts) == [
+        ("connect", True, None),
+        ("grants", True, None),
+        ("ontology", True, None),
+        ("diff", True, None),
+        ("approve", True, None),
+        *[(a, True, None) for a in asks],
+    ]
+    assert receipts[0].detail["space_id"] == rig.space_id
+    blob = json.dumps([r.__dict__ for r in receipts], default=str)
+    assert BEARER not in blob and PASSWORD not in blob
+
+
+def test_a_wrong_bearer_is_refused_at_connect(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, minter: ManifestMinter
+) -> None:
+    _connect_auth_on(monkeypatch)
+    _, receipts = _land(tmp_path, monkeypatch, minter, bearer="not-the-service-bearer")
+    assert _steps(receipts) == [("connect", False, "connect_auth_required")]
+    assert "not-the-service-bearer" not in json.dumps([r.__dict__ for r in receipts], default=str)
 
 
 # --- refusals: named, and the walk stops -------------------------------------------
