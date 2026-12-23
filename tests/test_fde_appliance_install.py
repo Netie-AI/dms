@@ -5,8 +5,9 @@ read as text. Each test fails on the parent commit, where a client rehearsal
 could not follow docs/fde/RUNBOOK.md on the shipped install: the runbook's
 tenant id and connect flags never reached the api container, the provision
 command was not in the image, a MariaDB or MySQL source (listed as built in)
-had no driver, no source at all could be landed (pyarrow), and the landed lake lived in the container layer, so
-``up -d --build`` threw the customer's tables away.
+had no driver, no source at all could be landed (pyarrow), and the landed lake
+lived in the container layer, so ``up -d --build`` threw the customer's tables
+away.
 """
 
 from __future__ import annotations

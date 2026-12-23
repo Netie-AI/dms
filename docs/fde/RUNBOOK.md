@@ -43,9 +43,31 @@ DMS_TENANT_PROVISION=1 DATABASE_URL=postgresql://... \
   python scripts/ops/provision_tenant.py --tenant-id <uuid> --name "<company>"
 ```
 
+On the compose appliance, run it inside the api container. Postgres is not
+published on the host, and `DATABASE_URL` is already set there, so no password
+is typed:
+
+```bash
+cd deploy/compose
+docker compose exec -e DMS_TENANT_PROVISION=1 api \
+  python scripts/ops/provision_tenant.py --tenant-id <uuid> --name "<company>"
+```
+
+Then put `DMS_TENANT_ID=<uuid>` in `deploy/compose/.env`, with the flags you will
+record (`DMS_CONNECT_API`, `DMS_CONNECT_V2`, `DMS_AO_COMPILE`,
+`DMS_AO_RESPONSE_FORMAT`, `DMS_AO_COMPILE_RESILIENT`, `DMS_VQ_RAG`), and run
+`docker compose up -d`.
+
+Every write, `POST /v1/spaces` included, asks Cortex first. The compose file
+starts neither Cortex nor OpenVault: both must be running and reachable at
+`CORTEX_URL` and `OPENVAULT_URL` before section 1, or each write is refused with
+`gate_unavailable`.
+
 `DMS_TENANT_PROVISION` defaults off. Off, the command refuses and writes nothing. On, it inserts the tenant row and a default compute pool. The pool write uses the steward role. It never sets the admin role. Run the same command again and it is a no-op.
 
 Then start DMS with `DMS_TENANT_ID` set to that uuid, and create the Space in section 1.
+To rehearse this whole page on a Docker host with a made-up client, run
+`sh scripts/fde/rehearsal.sh`.
 
 ### Engine support on main
 
