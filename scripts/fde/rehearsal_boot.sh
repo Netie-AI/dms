@@ -12,6 +12,7 @@ export OPENVAULT_API_KEY=ov_rehearsal_standin
 export CORTEX_URL=http://127.0.0.1:8191
 export CORTEX_API_KEY=ov_rehearsal_standin
 export DMS_WAREHOUSE_DB=/lake/dms.duckdb
+export CORTEX_WAREHOUSE_DB=/lake/dms.duckdb
 export DMS_CONNECT_API=1
 export DMS_CONNECT_V2=1
 export DMS_AO_COMPILE=1
