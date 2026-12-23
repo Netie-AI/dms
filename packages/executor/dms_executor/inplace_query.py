@@ -747,7 +747,7 @@ def _samples(
 
 # ------------------------------------------------------------------ catalog introspection
 def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) -> dict[str, Any]:
-    from dms_executor.db_connector import PG_READABLE
+    from dms_executor.db_connector import PG_MATVIEW_COLUMNS, PG_MATVIEWS, PG_READABLE
 
     dialect = _target_dialect(cfg, guard)
     skip = _SYSTEM_SCHEMAS.get(cfg.kind.lower(), set()) | _SYSTEM_SCHEMAS.get(dialect, set())
@@ -853,7 +853,7 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                 guard,
                 "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
                 "WHERE TABLE_TYPE IN ('BASE TABLE', 'VIEW')"
-                + (PG_READABLE if dialect == "postgres" else "")
+                + (f"{PG_READABLE} UNION ALL {PG_MATVIEWS}" if dialect == "postgres" else "")
                 + " ORDER BY TABLE_SCHEMA, TABLE_NAME",
             )
         tables_meta = [(str(s), str(n)) for s, n in raw_tables if str(s).lower() not in skip]
@@ -904,6 +904,8 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                 f"WHERE TABLE_SCHEMA = {ph} AND TABLE_NAME = {ph} ORDER BY ORDINAL_POSITION",
                 [sch, tname],
             )
+            if not col_rows and dialect == "postgres":
+                _, col_rows = _exec_fetch_all(guard, PG_MATVIEW_COLUMNS, [sch, tname])
             pks = pk_map.get(key, set())
             cols_by_table[key] = [
                 {"name": str(cname), "type": str(ctype), "pk": str(cname).lower() in pks}

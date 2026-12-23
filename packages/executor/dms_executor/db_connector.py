@@ -640,6 +640,22 @@ PG_READABLE = (
 )
 
 
+#: PostgreSQL keeps materialized views out of INFORMATION_SCHEMA, and they are often the
+#: very tables a reporting login is given.
+PG_MATVIEWS = (
+    "SELECT n.nspname, c.relname FROM pg_catalog.pg_class c "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE c.relkind = 'm' AND has_any_column_privilege(c.oid, 'SELECT')"
+)
+PG_MATVIEW_COLUMNS = (
+    "SELECT a.attname, format_type(a.atttypid, NULL) FROM pg_catalog.pg_attribute a "
+    "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+    "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+    "WHERE n.nspname = %s AND c.relname = %s AND a.attnum > 0 AND NOT a.attisdropped "
+    "ORDER BY a.attnum"
+)
+
+
 def list_source_views(cfg: SourceConfig, *, con: Any) -> list[SourceTable]:
     """Views this login can read. They carry no keys."""
     if cfg.kind == "oracle":
@@ -656,7 +672,7 @@ def list_source_views(cfg: SourceConfig, *, con: Any) -> list[SourceTable]:
             sql += " AND TABLE_SCHEMA = %s"
             params = (cfg.database,)
         elif cfg.kind == "postgresql":
-            sql += PG_READABLE
+            sql += PG_READABLE + " UNION ALL " + PG_MATVIEWS
         sql += " ORDER BY TABLE_SCHEMA, TABLE_NAME"
     try:
         found = _run_query(con, sql, params)
@@ -1084,6 +1100,14 @@ def list_source_column_types(
         if cfg.kind == "postgresql" and callable(rollback):
             rollback()  # PostgreSQL refuses every later statement until this
         return None
+    if not rows and cfg.kind == "postgresql":  # a materialized view
+        try:
+            rows = [
+                (name, kind, None, None)
+                for name, kind in _run_query(con, PG_MATVIEW_COLUMNS, (target.schema, target.name))
+            ]
+        except Exception:  # noqa: BLE001 - undeclared, and the receipt says so
+            return None
     out: dict[str, tuple[str, int | None, int | None]] = {}
     for row in rows:
         if len(row) < 4 or not isinstance(row[0], str) or not isinstance(row[1], str):

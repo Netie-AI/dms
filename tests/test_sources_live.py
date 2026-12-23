@@ -878,6 +878,150 @@ def test_a_question_over_both_servers_adds_up(engine: Engine) -> None:
         root.close()
 
 
+# ---------------------------------------------------------------- what real books also hold
+def test_postgres_open_ended_dates_partitions_and_shut_columns(
+    engine: Engine, tmp_path: Path
+) -> None:
+    if engine.my:
+        pytest.skip("PostgreSQL only")
+    con = engine.connect()
+    try:
+        con.execute(
+            "CREATE SCHEMA more;"
+            "CREATE TABLE more.prices (id int, valid_to date, until timestamptz, extra json,"
+            " free numeric, tags text[]);"
+            "INSERT INTO more.prices VALUES (1, 'infinity', 'infinity', '{\"a\": [1]}', 1.25,"
+            " '{x,y}'),"
+            " (2, '2026-01-31', '2026-01-31 00:00+08', NULL, 100000000000000000000.5, NULL);"
+            "CREATE TABLE more.sales (day date, amount numeric(12,2)) PARTITION BY RANGE (day);"
+            "CREATE TABLE more.sales_2025 PARTITION OF more.sales"
+            " FOR VALUES FROM ('2025-01-01') TO ('2026-01-01');"
+            "INSERT INTO more.sales VALUES ('2025-03-01', 10.10), ('2025-04-01', 5.05);"
+            "CREATE TABLE more.staff (id int, name text, pay numeric);"
+            "INSERT INTO more.staff VALUES (1, 'Ali', 9);"
+            "CREATE TABLE more.secret (id int); INSERT INTO more.secret VALUES (1);"
+            "CREATE MATERIALIZED VIEW more.monthly AS"
+            " SELECT date_trunc('month', day)::date AS m, sum(amount) AS t"
+            " FROM more.sales GROUP BY 1;"
+            f"GRANT USAGE ON SCHEMA more TO {engine.user};"
+            "GRANT SELECT ON more.prices, more.sales, more.sales_2025, more.monthly"
+            f" TO {engine.user};"
+            f"GRANT SELECT (id, name) ON more.staff TO {engine.user};"
+            f"GRANT INSERT ON more.secret TO {engine.user}"
+        )
+        names = {t.qualified for t in dbc.list_source_tables(engine.cfg())}
+        assert {n for n in names if n.startswith("more.")} == {
+            "more.prices",
+            "more.sales",  # and not its partition a second time
+            "more.staff",  # may be read in part; more.secret may only be written
+        }
+        extract = dbc.ingest_source_database(
+            engine.cfg(),
+            tables=["more.prices", "more.sales", "more.monthly"],
+            path=tmp_path / "w.duckdb",
+        )
+        by = {p.source.rsplit(".", 1)[1]: p for p in extract.pulls}
+        assert "more.monthly" in extract.views
+        rows = _lake(
+            tmp_path / "w.duckdb", f"SELECT * FROM {by['prices'].bronze_table} ORDER BY id"
+        )
+        assert rows[0][1:6] == (
+            "infinity",
+            "infinity",
+            '{"a": [1]}',
+            Decimal("1.25"),
+            '["x", "y"]',
+        )
+        assert rows[1][4] == Decimal("100000000000000000000.5")
+        assert "valid_to" in by["prices"].untyped_columns
+        ((total,),) = _lake(
+            tmp_path / "w.duckdb", f"SELECT sum(t) FROM {by['monthly'].bronze_table}"
+        )
+        assert total == Decimal("15.15")
+        # A column this login may not read stops that copy, by name, and nothing is landed.
+        with pytest.raises(dbc.SourceConnectionError, match="may not read") as err:
+            dbc.ingest_source_table(engine.cfg(), "staff", path=tmp_path / "w.duckdb")
+        assert err.value.code == "permission"
+        # Live: the other columns still answer, and the open-ended date is what it is.
+        _space(engine, "sp_more")
+        catalog = _catalog("sp_more")
+        assert catalog["tables"]["erp.staff"]["samples"]["name"] == ["Ali"]
+        got = execute_space_sql("SELECT name FROM erp.staff", catalog).rows
+        assert got == [{"name": "Ali"}]
+        got = execute_space_sql("SELECT valid_to FROM erp.prices WHERE id = 1", catalog).rows
+        assert got == [{"valid_to": "infinity"}]
+        got = execute_space_sql("SELECT SUM(t) AS t FROM erp.monthly", catalog).rows
+        assert got == [{"t": 15.15}]
+    finally:
+        con.execute("DROP SCHEMA IF EXISTS more CASCADE")
+        con.close()
+
+
+def test_mariadb_bits_long_times_and_zero_dates(engine: Engine, tmp_path: Path) -> None:
+    if not engine.my:
+        pytest.skip("MariaDB only")
+    con = engine.connect()
+    cur = con.cursor()
+    try:
+        cur.execute("SET sql_mode = ''")
+        cur.execute(
+            "CREATE TABLE oddments (id int, yes bit(1), mask bit(8), t time, d date, "
+            "big bigint unsigned)"
+        )
+        cur.execute(
+            "INSERT INTO oddments VALUES (1, b'1', b'101', '08:05:00', '2026-01-31', 5), "
+            "(2, b'0', b'0', '30:00:00', '0000-00-00', 18446744073709551615)"
+        )
+        extract = dbc.ingest_source_database(
+            engine.cfg(), tables=["oddments"], path=tmp_path / "w.duckdb"
+        )
+        (pull,) = extract.pulls
+        rows = _lake(
+            tmp_path / "w.duckdb",
+            f"SELECT yes, mask, t, d, big::VARCHAR FROM {pull.bronze_table} ORDER BY id",
+        )
+        assert rows == [
+            (True, "0x05", "08:05:00", "2026-01-31", "5"),
+            (False, "0x00", "30:00:00", "0000-00-00", "18446744073709551615"),
+        ]
+        assert set(pull.untyped_columns) == {"mask", "t", "d"}
+    finally:
+        cur.execute("DROP TABLE IF EXISTS oddments")
+        con.close()
+
+
+def test_two_columns_with_one_name_are_both_there(engine: Engine) -> None:
+    _space(engine, "sp_names")
+    sql = (
+        "SELECT o.id, c.id FROM erp.orders o JOIN erp.customers c ON c.id = o.customer_id "
+        "WHERE o.id = 7"
+    )
+    (row,) = execute_space_sql(sql, _catalog("sp_names")).rows
+    ((order_id, customer_id),) = engine.truth(
+        "SELECT o.id, o.customer_id FROM orders o WHERE o.id = 7"
+    )
+    assert (row["id"], int(row["id_2"])) == (order_id, customer_id)
+
+
+def test_a_server_that_will_not_go_read_only_is_refused() -> None:
+    from dms_executor.inplace_query import _lock_driver_readonly
+
+    class _Stubborn:
+        def execute(self, *_a: Any) -> None:
+            raise RuntimeError("no")
+
+        def cursor(self) -> _Stubborn:
+            return self
+
+        def close(self) -> None:
+            return
+
+    for kind in ("postgresql", "mysql"):
+        with pytest.raises(InplaceQueryError) as err:
+            _lock_driver_readonly(_Stubborn(), kind)
+        assert err.value.code == "readonly_unverified"
+
+
 # ---------------------------------------------------------------- what is saved
 def test_the_saved_choices_survive_in_postgres(monkeypatch: pytest.MonkeyPatch) -> None:
     """Migration 0018 on a real PostgreSQL: TLS and S3 for connect-v2, settings for the page."""
