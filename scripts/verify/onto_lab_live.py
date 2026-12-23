@@ -161,7 +161,10 @@ def ask(base: str, arm: str, companies: Iterable[str], workers: int) -> None:
             except httpx.HTTPError as exc:
                 print(name, index, "transport", type(exc).__name__)
                 return None
-            env = res.json() if res.status_code == 200 else {}
+            if res.status_code != 200:  # not an answer: a rerun asks again
+                print(name, index, "http", res.status_code)
+                return None
+            env = res.json()
             return str(index), {
                 "http": res.status_code,
                 "s": round(time.time() - started, 1),
