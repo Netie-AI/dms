@@ -58,3 +58,59 @@ def test_fde_sqlite_load_creates_out_dir(tmp_path) -> None:
     args = argparse.Namespace(out_dir=str(out))
     assert fde_scenarios.load_dataset("sqlite", scenarios.build("hr"), "fde_hr", args)
     assert (out / "fde_hr.sqlite").is_file()
+
+
+def _installer():
+    import importlib.util
+
+    path = ROOT / "scripts" / "install" / "netie.py"
+    spec = importlib.util.spec_from_file_location("netie_install", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_shipped_units_run_one_openvault_cortex_can_verify_against() -> None:
+    """Cortex refuses :5000 for key verify; every write needs that verify."""
+    import re
+
+    ov = (ROOT / "deploy/systemd/bin/start-openvault.sh").read_text(encoding="utf-8")
+    cortex = (ROOT / "deploy/systemd/bin/start-cortex.sh").read_text(encoding="utf-8")
+    port = re.search(r"openmw console --host 127\.0\.0\.1 --port (\d+)", ov).group(1)
+    assert port != "5000"
+    url = f"http://127.0.0.1:{port}"
+    assert f"export OPENVAULT_BASE_URL={url}\n" in cortex
+    assert f'export CORTEX_OV_VERIFY_URL="${{CORTEX_OV_VERIFY_URL:-{url}}}"\n' in cortex
+
+
+def test_installer_never_offers_the_refused_port() -> None:
+    netie = _installer()
+    assert netie.DEFAULT_PORTS["openvault"] != netie.REFUSED_OV_PORT
+
+
+def test_installer_secrets_are_private_and_stable(tmp_path) -> None:
+    netie = _installer()
+    path = tmp_path / "secret"
+    first = netie.secret_file(path, lambda: "one")
+    assert netie.secret_file(path, lambda: "two") == first == "one"
+    if sys.platform != "win32":
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_uninstall_refuses_a_folder_it_did_not_make(tmp_path, capsys) -> None:
+    netie = _installer()
+    (tmp_path / "keep.txt").write_text("mine", encoding="utf-8")
+    assert netie.main(["--data", str(tmp_path), "uninstall", "--yes"]) == 1
+    assert (tmp_path / "keep.txt").is_file()
+
+
+def test_openvault_hint_names_no_windows_path_off_windows(monkeypatch) -> None:
+    from dms_api.routes import health
+
+    monkeypatch.setattr(health, "_on_windows", lambda: False)
+    hint = health._openvault_start_hint("http://127.0.0.1:5080", None)
+    assert "D:" not in hint and ".ps1" not in hint and "\\" not in hint
+    assert "http://127.0.0.1:5080" in hint and "netie.py start" in hint
+    monkeypatch.setattr(health, "_on_windows", lambda: True)
+    assert "Start-OpenVaultDemo.ps1" in health._openvault_start_hint("http://127.0.0.1:5000", None)
