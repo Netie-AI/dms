@@ -1988,13 +1988,19 @@ def _stored_links_key(space_id: str | None) -> str:
 
 
 def _unique_now(db: Any, table: str, columns: Sequence[str]) -> bool:
-    """True when ``columns`` name one row each in ``table`` as it is now. Doubt: False."""
-    quoted = ", ".join('"' + str(c).replace('"', '""') + '"' for c in columns)
+    """True when ``columns`` name one row each in ``table`` as it is now. Doubt: False.
+
+    A row with a NULL in the key matches no equality join, so it repeats nothing:
+    a salesman code that most staff leave empty is still a key to the salesmen.
+    """
+    names = ['"' + str(c).replace('"', '""') + '"' for c in columns]
+    quoted = ", ".join(names)
+    filled = " AND ".join(f"{name} IS NOT NULL" for name in names)
     ref = db._ref(table)
     try:
-        total = db.con.execute(f"SELECT COUNT(*) FROM {ref}").fetchone()[0]
+        total = db.con.execute(f"SELECT COUNT(*) FROM {ref} WHERE {filled}").fetchone()[0]
         distinct = db.con.execute(
-            f"SELECT COUNT(*) FROM (SELECT DISTINCT {quoted} FROM {ref}) AS k"
+            f"SELECT COUNT(*) FROM (SELECT DISTINCT {quoted} FROM {ref} WHERE {filled}) AS k"
         ).fetchone()[0]
     except Exception:  # noqa: BLE001 - a key that cannot be measured is not used
         return False
@@ -2245,7 +2251,13 @@ def _build_draft_links(
         show_in_schema: bool = True,
     ) -> None:
         key = (child.lower(), ccol.lower(), parent.lower(), pcol.lower())
-        if key in seen_pairs or child.lower() == parent.lower():
+        if key in seen_pairs:
+            return
+        # A table points at itself only where someone declared it (a credit note
+        # naming its invoice). A name or value overlap inside one table is not a key.
+        if child.lower() == parent.lower() and (
+            ccol.lower() == pcol.lower() or not basis.startswith(("declared_fk", "stored_ontology"))
+        ):
             return
         seen_pairs.add(key)
         links.append(
