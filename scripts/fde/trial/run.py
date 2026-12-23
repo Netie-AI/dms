@@ -359,6 +359,92 @@ EXAMPLE_QUESTIONS = [
 ]
 
 
+def _short(name: str) -> str:
+    """``bronze.kelopak_erp_sls_hdr`` is ``sls_hdr``."""
+    return str(name).split(".")[-1].removeprefix(f"{DB}_").lower()
+
+
+def step_score() -> None:
+    """The approved ontology against the truth written before connecting."""
+    from dms_core.pii import column_is_pii
+
+    s = r.state()
+    items = {i["id"]: i for i in _items()}
+    approved = [items[d["item_id"]] for d in s.get("decisions", []) if d.get("http") == 200]
+    drafted = list(items.values())
+
+    def links(rows: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
+        return {
+            (_short(p["from_object"]), str(p["from_columns"][0]).lower(), _short(p["to_object"]))
+            for p in rows
+            if p.get("from_object") and p.get("from_columns") and p.get("to_object")
+        }
+
+    declared = s.get("derive", {}).get("ontologies", [{}])[0].get("links", [])
+    declared_set = {
+        (
+            _short(k.get("from", "")),
+            str((k.get("from_columns") or [""])[0]).lower(),
+            _short(k.get("to", "")),
+        )
+        for k in declared
+        if k.get("status") == "verified"
+    }
+    final = declared_set | links([i["payload"] for i in approved if i["kind"] == "link"])
+    final |= links([x for x in s.get("steward_links", []) if x.get("http") == 200])
+    truth = {(c, col, p) for c, col, p, _pc in company.TRUE_LINKS}
+    tables = set(company.SCHEMA)
+
+    def objects(rows: list[dict[str, Any]]) -> set[str]:
+        return {
+            _short(i["payload"].get("relation") or i["payload"].get("name") or "")
+            for i in rows
+            if i["kind"] == "object"
+        }
+
+    found_pii = set()
+    data = company.build()
+    for table, (cols, _pk) in company.SCHEMA.items():
+        for n, (col, _t) in enumerate(cols):
+            values = [str(row[n]) for row in data[table][:40] if row[n] is not None]
+            if column_is_pii(col, values, table=f"bronze.{DB}_{table}"):
+                found_pii.add((table, col))
+    measures = [
+        {
+            "approved": i in approved,
+            **{
+                k: v
+                for k, v in i["payload"].items()
+                if k in ("name", "relation", "table", "sql", "expr", "expression", "description")
+            },
+        }
+        for i in drafted
+        if i["kind"] in ("measure", "metric")
+    ]
+    out = {
+        "items": len(drafted),
+        "approved": len(approved),
+        "objects": {
+            "truth": len(tables),
+            "drafted": len(objects(drafted) & tables),
+            "approved": len(objects(approved) & tables),
+        },
+        "links_declared": r.link_score(declared_set, truth),
+        "links_drafted": r.link_score(
+            links([i["payload"] for i in drafted if i["kind"] == "link"]), truth
+        ),
+        "links_final": r.link_score(final, truth),
+        "measures": measures,
+        "pii_found": sorted(".".join(x) for x in found_pii & company.TRUE_PII),
+        "pii_missed": sorted(".".join(x) for x in company.TRUE_PII - found_pii),
+        "pii_extra": sorted(".".join(x) for x in found_pii - company.TRUE_PII),
+    }
+    r.save(score=out)
+    print(json.dumps({k: v for k, v in out.items() if k != "measures"}))
+    for m in measures:
+        print("measure", json.dumps(m)[:160])
+
+
 def _norm(value: float) -> float:
     return round(float(value), 2)
 
