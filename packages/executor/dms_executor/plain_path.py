@@ -1162,44 +1162,18 @@ def _sql_has_projection_star(sql: str) -> bool:
     return ".*" in head
 
 
-def _named_output_width(asked: str) -> int | None:
-    """Count a short comma-separated output list. Clause commas are not a count."""
-    parts = [p.strip() for p in str(asked or "").split(",") if p.strip()]
-    if len(parts) < 2:
-        return None
-    if any(len(p.split()) > 4 for p in parts):
-        return None
-    return len(parts)
+def projection_trim_reason(sql: str, columns: Sequence[str]) -> str | None:
+    """Ask the model once to name its columns after a SELECT *. Never a row cut.
 
-
-def projection_trim_reason(
-    sql: str, columns: Sequence[str], asked: str
-) -> str | None:
-    """Ask the model once to drop helper columns. Never a row cut."""
-    n_cols = len([str(c) for c in columns])
-    if n_cols == 0:
+    Which columns the person asked for is the model's to decide, and the system
+    prompt tells it to return exactly those. Nothing here reads the question.
+    """
+    if not columns or not _sql_has_projection_star(sql):
         return None
-    named = _named_output_width(asked)
-    star = _sql_has_projection_star(sql)
-    if star and (named is None or n_cols > named):
-        return (
-            f"projection: SELECT * returned {n_cols} columns; "
-            "select only the asked output, no helper columns"
-        )
-    if named is not None and n_cols > named:
-        return (
-            f"projection: question names {named} output items, SQL returned "
-            f"{n_cols} columns; trim helper columns, keep all rows"
-        )
-    from dms_executor.envelope import _requests_single_total
-
-    compact = " ".join(str(sql or "").split()).casefold()
-    if _requests_single_total(asked) and n_cols > 1 and "group by" in compact:
-        return (
-            f"projection: aggregate question returned {n_cols} columns; "
-            "return the aggregate only, no helper columns"
-        )
-    return None
+    return (
+        f"projection: SELECT * returned {len(columns)} columns; "
+        "select only the asked output, no helper columns"
+    )
 
 
 def shape_reason(sql: str, rows: list[dict[str, Any]], asked: str) -> str | None:
@@ -1543,7 +1517,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         return json.dumps(empty), True, True
     columns = list(result.get("columns") or ())
     if not peek and not state.projection_trim_asked:
-        trim = projection_trim_reason(statement, columns, state.question)
+        trim = projection_trim_reason(statement, columns)
         if trim:
             state.projection_trim_asked = True
             state.failed = trim

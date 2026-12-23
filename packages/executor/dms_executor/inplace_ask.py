@@ -702,7 +702,7 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
     rows = res.rows
     columns = list(res.columns or ())
     if not getattr(state, "projection_trim_asked", False):
-        trim = projection_trim_reason(statement, columns, state.question)
+        trim = projection_trim_reason(statement, columns)
         if trim:
             state.projection_trim_asked = True
             state.failed = trim

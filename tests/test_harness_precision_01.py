@@ -49,36 +49,16 @@ def _stock_db(path: Path) -> None:
     con.close()
 
 
-def test_projection_trim_reason_on_extra_columns_and_star() -> None:
-    asked = "Show sku, name"
-    extra = projection_trim_reason(
-        "SELECT sku, name, extra_id FROM stock",
-        ["sku", "name", "extra_id"],
-        asked,
-    )
-    assert extra is not None
-    assert "3" in extra
-    assert "helper" in extra.lower() or "output" in extra.lower()
-    assert projection_trim_reason(
-        "SELECT sku, name FROM stock",
-        ["sku", "name"],
-        asked,
-    ) is None
-    star = projection_trim_reason("SELECT * FROM stock", ["sku", "name", "extra_id"], asked)
-    assert star is not None
-    assert "SELECT *" in star or "star" in star.lower() or "*" in star
-    agg = projection_trim_reason(
-        "SELECT sku, SUM(qty) AS qty FROM stock GROUP BY sku",
-        ["sku", "qty"],
-        "What is the total qty",
-    )
-    assert agg is not None
-    two_totals = projection_trim_reason(
-        "SELECT SUM(qty) AS qty, COUNT(*) AS n FROM stock",
-        ["qty", "n"],
-        "What is the total qty, plus the count",
-    )
-    assert two_totals is None
+def test_projection_retry_reads_the_sql_and_never_the_question() -> None:
+    """Commas and "total" in a question decide nothing. SELECT * is in the SQL."""
+    columns = ["sku", "name", "extra_id"]
+    named = "SELECT sku, name, extra_id FROM stock"
+    assert projection_trim_reason(named, columns) is None
+    grouped = "SELECT sku, SUM(qty) AS qty FROM stock GROUP BY sku"
+    assert projection_trim_reason(grouped, ["sku", "qty"]) is None
+    star = projection_trim_reason("SELECT * FROM stock", columns)
+    assert star is not None and "SELECT *" in star
+    assert projection_trim_reason("SELECT count(*) FROM stock", ["n"]) is None
 
 
 def test_run_plain_asks_once_to_trim_extra_columns(tmp_path: Path) -> None:
@@ -99,7 +79,7 @@ def test_run_plain_asks_once_to_trim_extra_columns(tmp_path: Path) -> None:
             seen.append("sku")
             return _use(
                 "run_sql",
-                {"sql": "select sku, name, extra_id from stock"},
+                {"sql": "select * from stock"},
                 "1",
             )
         return _answer("sku A Alpha and sku B Beta", ())
