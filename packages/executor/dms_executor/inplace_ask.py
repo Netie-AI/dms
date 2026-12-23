@@ -27,6 +27,7 @@ from dms_executor.inplace_query import (
     build_space_catalog,
     execute_space_sql,
 )
+from dms_executor.plain_askback import join_help, suggest_question
 from dms_executor.plain_path import (
     MAX_TOOL_TURNS,
     PLAIN_BADGE,
@@ -55,6 +56,7 @@ from dms_executor.plain_path import (
     _served_rows,
     _served_text,
     _system_message,
+    _text_of,
     _tool,
     _tool_calls,
     _tool_result,
@@ -444,6 +446,9 @@ def run_inplace_ask(
         _note_plain_stage("find", "done")
 
     env = _build_envelope(state, session_id=session_id)
+    suggest_question(
+        env, question=question, system=messages[0], chat=caller, text_of=_text_of
+    )
     if ledger_append is not None and state.sql and state.rows and not env.get("abstained"):
         try:
             ledger_append({"sql": state.sql, "run_id": str(env.get("answer_id") or "")})
@@ -673,6 +678,11 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
             )
         state.sql_failures += 1
         state.failed = f"{exc.code}: {exc.detail}" if exc.detail != exc.code else exc.code
+        fix = join_help(state.failed)
+        if fix:
+            # One more turn: the refusal is about the statement's shape.
+            told = {"error": state.failed, "how_to_fix": fix}
+            return json.dumps(told), True, state.sql_failures > 2
         return json.dumps({"error": state.failed}), True, state.sql_failures > 1
     except Exception as exc:  # noqa: BLE001
         state.sql_failures += 1
