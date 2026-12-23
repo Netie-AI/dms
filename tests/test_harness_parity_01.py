@@ -119,6 +119,10 @@ def test_the_prompt_allows_asking_and_forbids_silent_row_drops() -> None:
     text = system_prompt()
     assert "ask_person" in text
     assert "do not decide in silence in either direction" in text
+    # ONTO-BUILD: asked on every row state, 25 of 150 lab questions came back
+    # unanswered. It is asked for money on undone records; else answer and say.
+    assert "voided, cancelled, refunded or reversed" in text
+    assert "In every other case answer over every row" in text
     assert "Do not ask the person to name tables" in text
 
 
