@@ -2611,22 +2611,6 @@ def _unwrap_col_expr(node: Any) -> Any:
     return cur
 
 
-def _required_equalities(root: Any) -> Iterator[Any]:
-    """The ``=`` nodes that must hold for ``root`` to hold: reached through AND only.
-
-    One inside OR, NOT or CASE need not be true of a joined row, so it is no join key.
-    """
-    from sqlglot import exp
-
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, (exp.And, exp.Paren)):
-            stack.extend(c for c in (node.args.get("expression"), node.this) if c is not None)
-        elif isinstance(node, exp.EQ):
-            yield node
-
-
 def _evaluate_join_and_union(
     sql: str,
     *,
