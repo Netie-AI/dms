@@ -290,6 +290,7 @@ def test_tools_schema_cache_ontology_and_composition(
         "run_sql",
         "peek_sql",
         "about_this_service",
+        "list_spellings",
     ]
     text = str(first["text"])
     assert "ada@example.com" in text
@@ -1220,7 +1221,8 @@ def test_scalar_deterministic_summary_skips_compose_on_llm_direct(
 
     def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
         tools = script.calls[-1]["tools"]
-        if tools != ["list_tables", "describe_table", "run_sql", "peek_sql", "about_this_service"]:
+        expected = ["list_tables", "describe_table", "run_sql", "peek_sql", "about_this_service"]
+        if tools != [*expected, "list_spellings"]:
             raise AssertionError(f"unexpected extra model call with tools={tools}")
         reply = _use("run_sql", {"sql": sql}, "1")
         reply["served_provider"] = "claude-code"

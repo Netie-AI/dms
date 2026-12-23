@@ -55,6 +55,7 @@ import os
 import re
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from pathlib import Path
@@ -158,6 +159,7 @@ def reset_cache() -> None:
     with _LOCK:
         _CACHE.clear()
         _BUILDS["n"] = 0
+    _EARLIER.clear()
 
 
 def cache_builds() -> int:
@@ -309,6 +311,7 @@ def run_plain(
         space_id=space_id,
         mapped=mapped,
     )
+    content = _with_earlier(content, question, grants, session_id, space_id)
     messages: list[dict[str, Any]] = [
         _system_message(prefix),
         {"role": "user", "content": content},
@@ -1099,6 +1102,7 @@ class _Loop:
         self._pending_basis: list[str] = []
         self.sql_nudge_asked = False
         self.about = False
+        self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
 
 
@@ -1126,7 +1130,7 @@ def _nudge_run_sql(state: _Loop, reply: Mapping[str, Any]) -> None:
 
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
-    tools = [*_tool_defs(), _about_tool()]
+    tools = [*_tool_defs(), _about_tool(), _spellings_tool()]
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
@@ -1197,6 +1201,8 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "about_this_service":
         state.about = True
         return json.dumps({"ok": True}), False, True
+    if name == "list_spellings":
+        return _list_spellings(state, args)
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 
@@ -3590,6 +3596,108 @@ ABOUT_SERVICE = (
 ABOUT_REASON = "about_service"
 
 
+#: A column with more values than this is not a column with spellings.
+SPELLINGS_MAX = 200
+NOT_SHOWN = "(not shown)"
+NO_VALUE = "(empty)"
+
+
+def _spellings_tool() -> dict[str, Any]:
+    return _tool(
+        "list_spellings",
+        (
+            "Every way one column's value is written in the stored data, with the number "
+            "of rows using each spelling. Use it when the person asks how something is "
+            "written or spelled, or which variants exist. It is not a count per thing: two "
+            "spellings of one thing stay two lines. DMS writes the answer from the rows."
+        ),
+        {"table": {"type": "string"}, "column": {"type": "string"}},
+        ["table", "column"],
+    )
+
+
+def _list_spellings(state: _Loop, args: Mapping[str, Any]) -> tuple[str, bool, bool]:
+    """(tool result, failed, stop). Values pass the same clearance a refusal listing does."""
+    from dms_executor.ai_floor_direct import Db
+    from dms_executor.stated_values import _listable, column_classed_personal
+
+    def told(why: str) -> tuple[str, bool, bool]:
+        return json.dumps({"error": why}), True, False
+
+    tables = state.mapped.get("tables") or {}
+    name = _resolve_table_name(tables, str(args.get("table") or ""))
+    if not name:
+        return told("table_not_granted_or_unknown")
+    info = tables[name.lower()]
+    wanted = str(args.get("column") or "").strip().lower()
+    column = next((str(c["name"]) for c in info["columns"] if str(c["name"]).lower() == wanted), "")
+    if not column:
+        return told("unknown_column")
+    db = Db(state.mapped["path"], state.mapped["dialect"])
+    quoted = _quoted(column)
+    sql = (
+        f"SELECT CAST({quoted} AS VARCHAR) AS spelling, COUNT(*) AS n FROM {db._ref(name)} "
+        f"GROUP BY 1 ORDER BY 1 LIMIT {SPELLINGS_MAX + 1}"
+    )
+    try:
+        found = db.con.execute(sql).fetchall()
+    except Exception:  # noqa: BLE001 - a column that cannot be read lists nothing
+        return told("column_not_readable")
+    finally:
+        db.close()
+    if len(found) > SPELLINGS_MAX:
+        return told("too_many_distinct_values")
+    values = [str(v) for v, _n in found if v is not None]
+    if column_classed_personal(name, column, values):
+        return told("personal_data_not_listed")
+    shown, _hidden = _listable(name, column, values)
+    kept = set(shown)
+    rows: list[dict[str, Any]] = [
+        {column: str(v), "rows": int(n)} for v, n in found if v is not None and str(v) in kept
+    ]
+    withheld = sum(int(n) for v, n in found if v is not None and str(v) not in kept)
+    empty = sum(int(n) for v, n in found if v is None)
+    if empty:
+        rows.append({column: NO_VALUE, "rows": empty})
+    if withheld:
+        rows.append({column: NOT_SHOWN, "rows": withheld})
+    state.spelled = (name, column, sql, rows, bool(withheld))
+    return json.dumps({"ok": True}), False, True
+
+
+def _spellings_envelope(
+    state: _Loop, *, space_id: str | None, session_id: str | None
+) -> dict[str, Any]:
+    from dms_core.ids import mint_id
+
+    from dms_executor.envelope import build_answer_envelope
+
+    name, column, sql, rows, withheld = state.spelled or ("", "", "", [], False)
+    text = (
+        f"These are the ways {column} in {name} is written in the stored data. Each line is "
+        "one spelling with the rows that use it; spellings of one thing are not added together."
+    )
+    if withheld:
+        text += (
+            f" Some spellings are not shown because they may be personal data; their rows are "
+            f"the {NOT_SHOWN} line. A data steward can mark the column as not personal."
+        )
+    env = build_answer_envelope(
+        answer_id=mint_id("ans"),
+        text=text,
+        badge=PLAIN_BADGE,
+        abstained=False,
+        sql_used=sql,
+        rows=rows,
+        assumptions=["stored_spellings_as_written"],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="sql",
+    )
+    return _stamp(env, state)
+
+
 def _about_tool() -> dict[str, Any]:
     return _tool(
         "about_this_service",
@@ -3774,6 +3882,54 @@ def _system_message(prefix: str) -> dict[str, Any]:
     }
 
 
+#: Questions already asked, per (session, Space, person). Questions only: no SQL, no
+#: figure. In this process, so a restart forgets them and a follow-up asks back.
+_EARLIER: OrderedDict[tuple[str, str, str], list[tuple[str, frozenset[str]]]] = OrderedDict()
+_EARLIER_LOCK = threading.Lock()
+EARLIER_TURNS = 3
+EARLIER_SESSIONS = 256
+
+
+def _turn_owner(session_id: str | None, space_id: str | None) -> tuple[str, str, str] | None:
+    from dms_core.people_map import current_caller
+
+    session = (session_id or "").strip()
+    if not session:
+        return None
+    return (session, (space_id or "").strip(), str(current_caller() or ""))
+
+
+def _with_earlier(
+    content: Any, question: str, grants: set[str], session_id: str | None, space_id: str | None
+) -> Any:
+    """``content`` with the earlier questions of this conversation before the question.
+
+    Only to the person who asked them, and only while they may still read every table
+    they could then. A first question is sent unchanged.
+    """
+    key = _turn_owner(session_id, space_id)
+    if key is None:
+        return content
+    held = frozenset(g.lower() for g in grants)
+    with _EARLIER_LOCK:
+        turns = [q for q, then in _EARLIER.get(key, []) if then <= held]
+        _EARLIER[key] = [*_EARLIER.get(key, []), (question.strip(), held)][-EARLIER_TURNS:]
+        _EARLIER.move_to_end(key)
+        while len(_EARLIER) > EARLIER_SESSIONS:
+            _EARLIER.popitem(last=False)
+    if not turns or not isinstance(content, str):
+        return content
+    block = (
+        "<earlier_questions>\n"
+        "Asked before in this conversation, oldest first. Use them only to read what the "
+        "question below leaves out. Every figure comes from a query you run now.\n"
+        + _xml("\n".join(turns))
+        + "\n</earlier_questions>\n"
+    )
+    before, tag, after = content.partition("<question>")
+    return before + block + tag + after
+
+
 def _user_block(question: str, examples: str) -> str:
     example_body = examples.strip() or "none"
     return (
@@ -3875,6 +4031,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import build_answer_envelope
 
+    if state.spelled and not state.rows:
+        return _spellings_envelope(state, space_id=space_id, session_id=session_id)
     if state.about and not state.rows:
         env = build_abstain(
             reason=ABOUT_REASON,
