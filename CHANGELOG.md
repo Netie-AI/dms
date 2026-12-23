@@ -95,6 +95,10 @@ Append-only. Never edited, only added to. Newest first.
 - **What.** Tools are `{"type":"function","function":{name,description,parameters}}`, `tool_choice` is `"auto"`, calls are read from `choices[0].message.tool_calls`, and results go back as `{"role":"tool","tool_call_id",...}` after an assistant message carrying `tool_calls`. Every call id gets a tool message, including a call the loop skips. The Anthropic `tool_use` parse is removed. Grants, number-not-in-rows, masking and `MAX_TOOL_TURNS` are unchanged. `apps/api/Dockerfile` now copies `prompts/` so `prompt_dir()` resolves in the image.
 - **Tests.** `tests/test_plain_tools_wire_978.py` (a strict fake OpenVault that 400s a non-OpenAI request, recorded OpenAI-format replies, rendered text, rows and `assert_envelope_valid`). Five tests fail on the previous head and pass now.
 - **Not done.** No live model run (needs the NAS and an `ov_` key; `OPENVAULT_API_KEY` must be set next to `DMS_PLAIN_PATH`). `askback_choices.py` still sends a non-OpenAI tool shape; see the PR.
+## 2026-12-04 - CI publishes the two images the NAS compose pulls
+
+- **What.** `.github/workflows/ui-image.yml`: a push to `main` now also tags the Studio build `ghcr.io/netie-ai/studio:main` and `:sha-<short sha>` (the `dms-studio` tags stay), and a new `push-api` job builds `apps/api/Dockerfile` and pushes `ghcr.io/netie-ai/dms-api:main` and `:sha-<short sha>`. The cortex-contract wheel comes from the same sparse checkout, token and `python -m build --outdir deploy/wheelhouse` step as `compose-tls-smoke` in `ci.yml`. No Dockerfile changed. Actions are SHA-pinned like the rest of the file.
+- **Checks.** YAML parses; actionlint 1.7.12 with shellcheck reports no errors. The workflow has not run on GitHub yet.
 
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
