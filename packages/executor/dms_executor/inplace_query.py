@@ -26,10 +26,12 @@ from __future__ import annotations
 import re
 import sqlite3
 import threading
+import time
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -46,15 +48,23 @@ from dms_core.people_map import (
 from dms_core.pii import Masker
 from sqlglot import exp
 
+from dms_executor import mysql_dialect
 from dms_executor.demo_warehouse import SERVING_DIALECT
 from dms_executor.drivers.limits import STATEMENT_TIMEOUT_S
 from dms_executor.lake_registry import connect_readonly_file, open_lake
 from dms_executor.ontology import LinkType, Ontology, Violation
+from dms_executor.source_land import distinct_names, json_cell, source_text
 from dms_executor.space_ontology import load_space_ontology, unverified_join_reason
 from dms_executor.total_guard import repeated_input_reason
 
 SAMPLE_VALUES = 3
+#: Rows looked at for those samples. One small read per table: a DISTINCT over a whole
+#: column made connecting to a large database read every column of every table.
+SAMPLE_ROWS = 200
 CONNECT_TIMEOUT_S = 10
+#: How long a source's table list is trusted before it is read again, so a column
+#: added at the source appears without a restart.
+SCHEMA_TTL_S = 600.0
 _SEMIJOIN_KEY_LIMIT = 500
 _DRILL_RING_CAP = 256
 
@@ -104,7 +114,12 @@ _DIALECT_MAP: dict[str, str] = {
 }
 
 _CACHE_LOCK = threading.Lock()
-_SCHEMA_CACHE: dict[tuple[str, str], dict[str, Any]] = {}
+_SCHEMA_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+#: A source that refused or did not answer is left alone for this long. One question
+#: asks for the table list twice, and a wrong password tried on every question locks a
+#: customer's account.
+DOWN_FOR_S = 30.0
+_SOURCE_DOWN: dict[tuple[str, str], tuple[float, str, InplaceSourceConfig]] = {}
 _DRILL_LOCK = threading.Lock()
 _DRILL_STORE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
@@ -161,11 +176,14 @@ class InplaceExecutionResult:
     sources_touched: list[dict[str, Any]] = field(default_factory=list)
     contributing_sources: list[dict[str, Any]] = field(default_factory=list)
     drillthrough_token: str | None = None
+    #: DMS_MYSQL_DIALECT only: target, the dialect the SQL was written in, repairs.
+    dialect: dict[str, Any] | None = None
 
 
 def reset_inplace_cache() -> None:
     with _CACHE_LOCK:
         _SCHEMA_CACHE.clear()
+        _SOURCE_DOWN.clear()
     with _DRILL_LOCK:
         _DRILL_STORE.clear()
 
@@ -258,6 +276,20 @@ class _ReadOnlyConnectionGuard:
             cl()
 
 
+def _stand_in_read_only(con: Any) -> None:
+    """The server refused the read-only setting.
+
+    A file database standing in for a server (tests, ``opener``) has its own switch.
+    A real server that will not go read-only is refused: this used to carry on.
+    """
+    if isinstance(con, sqlite3.Connection):
+        con.execute("PRAGMA query_only = ON")
+    elif not isinstance(con, duckdb.DuckDBPyConnection):
+        raise InplaceQueryError(
+            "readonly_unverified", "the source session could not be made read-only"
+        )
+
+
 def _lock_driver_readonly(con: Any, kind: str) -> None:
     key = kind.lower()
     if key in {"postgresql", "postgres", "gauss"}:
@@ -268,11 +300,14 @@ def _lock_driver_readonly(con: Any, kind: str) -> None:
                 commit()
             con.execute("SET TRANSACTION READ ONLY")
         except Exception:
-            # SQLite/DuckDB-backed test opener may not speak Postgres SET SESSION syntax;
-            # try SQLite PRAGMA query_only before failing closed if neither works on a real PG.
-            if hasattr(con, "cursor") and isinstance(con, sqlite3.Connection):
-                con.execute("PRAGMA query_only = ON")
+            _stand_in_read_only(con)
     elif key in {"mysql", "mariadb"}:
+        if mysql_dialect.enabled() and not isinstance(con, sqlite3.Connection):
+            try:
+                mysql_dialect.lock_session_read_only(con)
+            except mysql_dialect.MysqlDialectError as exc:
+                raise InplaceQueryError(exc.code, exc.detail) from None
+            return
         cur = con.cursor()
         try:
             cur.execute("SET SESSION TRANSACTION READ ONLY")
@@ -281,8 +316,7 @@ def _lock_driver_readonly(con: Any, kind: str) -> None:
                 commit()
             cur.execute("START TRANSACTION READ ONLY")
         except Exception:
-            if isinstance(con, sqlite3.Connection):
-                con.execute("PRAGMA query_only = ON")
+            _stand_in_read_only(con)
         finally:
             cur.close()
     elif key == "sqlite":
@@ -302,18 +336,77 @@ def _resolve_sqlite_file(database: str) -> Path:
     return candidate
 
 
+def _line_config(cfg: InplaceSourceConfig) -> Any | None:
+    """The TLS choice made on the connect page, or None for a source from before it."""
+    chosen = cfg.settings.get("tls")
+    if chosen not in {"verified", "encrypted", "off"}:
+        return None
+    from dms_executor.db_connector import SourceConfig
+
+    return SourceConfig(
+        kind="postgresql" if cfg.kind == "postgresql" else "mysql",
+        host=cfg.host,
+        database=cfg.database,
+        user="",
+        encrypt=chosen != "off",
+        trust_server_certificate=chosen == "encrypted",
+    )
+
+
+def _pg_line(cfg: InplaceSourceConfig) -> dict[str, Any]:
+    from dms_executor.db_connector import _pg_tls_kwargs
+
+    chosen = _line_config(cfg)
+    if chosen is not None:
+        return _pg_tls_kwargs(chosen)
+    return {"sslmode": "require" if cfg.tls else "prefer"}
+
+
+def _mysql_line(cfg: InplaceSourceConfig) -> dict[str, Any]:
+    from dms_executor.db_connector import _mysql_tls_kwargs
+
+    chosen = _line_config(cfg)
+    if chosen is not None:
+        return _mysql_tls_kwargs(chosen)
+    if not cfg.tls:
+        return {}
+    import ssl
+
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    return {"ssl": ctx}
+
+
+def _noted(cfg: InplaceSourceConfig, code: str | None) -> None:
+    """Tell the connect page. A source that was not connected there has no settings."""
+    if cfg.settings:
+        from dms_executor.source_book import note_live_read
+
+        note_live_read(cfg, code)
+
+
 @contextmanager
 def open_readonly_source(
     cfg: InplaceSourceConfig,
     *,
     secret_resolver: Callable[[str], tuple[str, str]] | None = None,
+    tables: Collection[str] | None = None,
 ) -> Any:
-    """Open a strictly read-only connection to ``cfg`` and close on exit."""
-    user = cfg.user
-    password = cfg.password
-    if cfg.cred_ref and not password and secret_resolver is not None:
-        user, password = secret_resolver(cfg.cred_ref)
+    """Open a strictly read-only connection to ``cfg`` and close on exit.
+
+    ``tables`` matters to files in a bucket only: those are the ones brought to local
+    disk before the query runs. A database ignores it.
+    """
+    from dms_executor.db_connector import PG_KEEPALIVE, keep_unreadable_dates, mysql_keepalive
+
+    user, password = _login_of(cfg, secret_resolver)
+    if cfg.kind in OBJECT_KINDS and cfg.opener is None:
+        with _open_bucket(cfg, user, password, tables or ()) as con:
+            yield _ReadOnlyConnectionGuard(con)
+        return
     raw_con: Any = None
+    opened = False
     try:
         if cfg.opener is not None:
             raw_con = cfg.opener()
@@ -328,8 +421,10 @@ def open_readonly_source(
                 password=password,
                 dbname=cfg.database,
                 connect_timeout=CONNECT_TIMEOUT_S,
-                sslmode="require" if cfg.tls else "prefer",
+                **_pg_line(cfg),
+                **PG_KEEPALIVE,
             )
+            keep_unreadable_dates(raw_con)
             _lock_driver_readonly(raw_con, "postgresql")
         elif cfg.kind in {"mysql", "mariadb"}:
             import pymysql
@@ -342,14 +437,9 @@ def open_readonly_source(
                 "database": cfg.database,
                 "connect_timeout": CONNECT_TIMEOUT_S,
             }
-            if cfg.tls:
-                import ssl
-
-                ctx = ssl.create_default_context()
-                ctx.check_hostname = False
-                ctx.verify_mode = ssl.CERT_NONE
-                kwargs["ssl"] = ctx
+            kwargs.update(_mysql_line(cfg))
             raw_con = pymysql.connect(**kwargs)
+            mysql_keepalive(raw_con)
             _lock_driver_readonly(raw_con, "mysql")
         elif cfg.kind == "sqlserver":
             try:
@@ -403,7 +493,26 @@ def open_readonly_source(
             raw_con = connect_readonly_file(path)
         else:
             raise InplaceQueryError("unsupported_kind", cfg.kind)
+        opened = True
         yield _ReadOnlyConnectionGuard(raw_con)
+        _noted(cfg, None)
+    except InplaceQueryError:
+        raise
+    except ImportError:
+        raise
+    except Exception as exc:
+        # The driver's text names hosts and logins, so only a code goes on. An SQL
+        # error is passed through: the model reads it and repairs its statement.
+        from dms_executor.connectors import classify_driver_error, classify_read_error
+
+        if not opened:
+            code = classify_driver_error(exc)
+            _noted(cfg, code)
+            raise InplaceQueryError("source_unreachable", code) from None
+        if classify_read_error(exc) == "network":
+            _noted(cfg, "network")
+            raise InplaceQueryError("source_connection_lost", cfg.name) from None
+        raise
     finally:
         user = ""
         password = ""
@@ -420,6 +529,99 @@ def open_readonly_source(
                 pass
 
 
+def _login_of(
+    cfg: InplaceSourceConfig, secret_resolver: Callable[[str], tuple[str, str]] | None
+) -> tuple[str, str]:
+    if not cfg.cred_ref or cfg.password or secret_resolver is None:
+        return cfg.user, cfg.password
+    try:
+        return secret_resolver(cfg.cred_ref)
+    except Exception:
+        # Not tried without a password: the server would count that as a wrong one.
+        _noted(cfg, "vault")
+        raise InplaceQueryError("source_unreachable", "vault") from None
+
+
+#: Files in a bucket. Fetched to local disk, then read by a DuckDB that sees only them.
+OBJECT_KINDS = frozenset({"s3", "azure_blob"})
+
+
+def _bucket(cfg: InplaceSourceConfig, user: str, password: str) -> tuple[Any, str]:
+    from dms_executor.connectors import CONNECT_HANDSHAKE_S, _driver
+
+    driver = _driver(cfg.kind)
+    if driver is None or not driver.enabled():
+        raise InplaceQueryError("unsupported_kind", cfg.kind)
+    store, prefix = driver.open_store(
+        host=cfg.host,
+        port=cfg.resolved_port,
+        database=cfg.database,
+        user=user,
+        password=password,
+        tls=cfg.tls,
+        timeout=CONNECT_HANDSHAKE_S,
+    )
+    return store, str(prefix)
+
+
+@contextmanager
+def _open_bucket(
+    cfg: InplaceSourceConfig, user: str, password: str, tables: Collection[str]
+) -> Any:
+    from dms_executor.drivers import DriverError, object_store
+
+    store, prefix = _bucket(cfg, user, password)
+    try:
+        found = object_store.listing(store, prefix=prefix)
+        local = object_store.fetch_named(store, found, tables)
+    except DriverError as exc:
+        # Which file, and why it cannot answer. Never a figure over part of one.
+        _noted(cfg, exc.code)
+        raise InplaceQueryError("source_unreachable", exc.code) from None
+    with object_store.opened(local) as con:
+        yield con
+    _noted(cfg, None)
+
+
+def _introspect_bucket(
+    cfg: InplaceSourceConfig, secret_resolver: Callable[[str], tuple[str, str]] | None
+) -> dict[str, Any]:
+    """Tables and columns from the listing and the start of a file. Nothing is fetched whole."""
+    from dms_executor.drivers import DriverError, object_store
+
+    user, password = _login_of(cfg, secret_resolver)
+    store, prefix = _bucket(cfg, user, password)
+    wanted = {t.casefold().rsplit(".", 1)[-1] for t in cfg.tables}
+    exposed: dict[str, dict[str, Any]] = {}
+    try:
+        found = object_store.listing(store, prefix=prefix)
+        for table in found.tables:
+            if wanted and table.name.casefold() not in wanted:
+                continue
+            if table.problem:
+                continue  # too large, or its listing was cut: the page says so
+            full = f"{cfg.alias}.{table.name}"
+            exposed[full.casefold()] = {
+                "name": full,
+                "bare_name": table.name,
+                "remote_schema": "main",
+                "remote_table": table.name,
+                "source_id": cfg.source_id,
+                "source_name": cfg.name,
+                "alias": cfg.alias,
+                "kind": cfg.kind,
+                "dialect": SERVING_DIALECT,
+                "origin_uri": f"{cfg.origin_uri}#{table.name}",
+                "columns": [{**c, "pk": False} for c in object_store.describe(store, table)],
+                "fks": [],
+                "samples": {},
+                "in_place": True,
+            }
+    except DriverError as exc:
+        raise InplaceQueryError("source_unreachable", exc.code) from None
+    return {"dialect": SERVING_DIALECT, "tables": exposed}
+
+
 def _target_dialect(cfg: InplaceSourceConfig, raw_con: Any = None) -> str:
     inner = raw_con
     while hasattr(inner, "_inner"):
@@ -432,19 +634,7 @@ def _target_dialect(cfg: InplaceSourceConfig, raw_con: Any = None) -> str:
 
 
 def _cell(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    if isinstance(value, Decimal):
-        return float(value)
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return "[binary]"
-    iso = getattr(value, "isoformat", None)
-    if callable(iso):
-        try:
-            return iso()
-        except Exception:
-            return str(value)
-    return str(value)
+    return json_cell(value)
 
 
 @contextmanager
@@ -493,7 +683,8 @@ def _exec_fetch_all(
                 cur.execute(sql, tuple(params))
             else:
                 cur.execute(sql)
-            cols = [str(d[0]) for d in (cur.description or [])]
+            # Two columns called ``id`` are two columns. A dict row kept only the last one.
+            cols = distinct_names([str(d[0]) for d in (cur.description or [])])
             rows = [tuple(r) for r in cur.fetchall()]
         return cols, rows
     finally:
@@ -514,8 +705,102 @@ def _remote_table_sql(dialect: str, remote_schema: str, table_name: str) -> str:
     return f"{_quote_ident(dialect, remote_schema)}.{_quote_ident(dialect, table_name)}"
 
 
+#: The schema whose tables keep their plain name when another schema has the same one.
+_HOME_SCHEMAS = {"postgres": "public", "tsql": "dbo", SERVING_DIALECT: "main", "sqlite": "main"}
+
+
+def _exposed_names(
+    cfg: InplaceSourceConfig, dialect: str, tables: Sequence[tuple[str, str]]
+) -> dict[tuple[str, str], str]:
+    """The name each table is asked for by, one name per table.
+
+    ``public.orders`` and ``gudang.orders`` were both ``erp.orders``, and the one
+    listed last silently answered for the other. The home schema keeps ``orders``;
+    the other is ``gudang_orders``.
+    """
+    home = _HOME_SCHEMAS.get(dialect, "").casefold()
+    by_bare: dict[str, list[tuple[str, str]]] = {}
+    for sch, name in tables:
+        by_bare.setdefault(name.casefold(), []).append((sch, name))
+    out: dict[tuple[str, str], str] = {}
+    taken: set[str] = {bare for bare, group in by_bare.items()}
+    for group in by_bare.values():
+        keeper = next((t for t in group if t[0].casefold() == home), None)
+        if len(group) == 1:
+            keeper = group[0]
+        for sch, name in group:
+            if (sch, name) == keeper:
+                out[(sch, name)] = name
+                continue
+            shown, n = f"{sch}_{name}", 2
+            while shown.casefold() in taken:
+                shown, n = f"{sch}_{name}_{n}", n + 1
+            taken.add(shown.casefold())
+            out[(sch, name)] = shown
+    return out
+
+
+def _exposed_ref(
+    cfg: InplaceSourceConfig, names: Mapping[tuple[str, str], str], ref: str
+) -> str:
+    """``schema.table`` of a foreign key's parent, as the name it is exposed by."""
+    for (sch, name), shown in names.items():
+        if ref == f"{sch}.{name}":
+            return f"{cfg.alias}.{shown}"
+    return ref
+
+
+_NO_SAMPLE_TYPES = ("blob", "bytea", "binary", "image", "geometry", "xml")
+
+
+def _samples(
+    guard: _ReadOnlyConnectionGuard,
+    dialect: str,
+    remote_tbl: str,
+    columns: Sequence[Mapping[str, Any]],
+) -> dict[str, list[Any]]:
+    """Up to three different values per column, from one read of a few rows."""
+    out: dict[str, list[Any]] = {str(c["name"]): [] for c in columns}
+    names = [
+        str(c["name"])
+        for c in columns
+        if not any(t in str(c.get("type") or "").lower() for t in _NO_SAMPLE_TYPES)
+    ]
+
+    def _read(wanted: Sequence[str]) -> None:
+        cols = ", ".join(_quote_ident(dialect, n) for n in wanted)
+        if dialect == "tsql":
+            sql = f"SELECT TOP {SAMPLE_ROWS} {cols} FROM {remote_tbl}"
+        else:
+            sql = f"SELECT {cols} FROM {remote_tbl} LIMIT {SAMPLE_ROWS}"
+        _, rows = _exec_fetch_all(guard, sql)
+        for i, name in enumerate(wanted):
+            for row in rows:
+                value = None if row[i] is None else _cell(row[i])
+                if value is not None and value not in out[name]:
+                    out[name].append(value)
+                    if len(out[name]) >= SAMPLE_VALUES:
+                        break
+
+    if not names:
+        return out
+    try:
+        _read(names)
+    except Exception:
+        # One column this login may not read must not hide the samples of the rest.
+        guard.rollback()
+        for name in names:
+            try:
+                _read([name])
+            except Exception:
+                guard.rollback()
+    return out
+
+
 # ------------------------------------------------------------------ catalog introspection
 def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) -> dict[str, Any]:
+    from dms_executor.db_connector import PG_MATVIEW_COLUMNS, PG_MATVIEWS, PG_READABLE
+
     dialect = _target_dialect(cfg, guard)
     skip = _SYSTEM_SCHEMAS.get(cfg.kind.lower(), set()) | _SYSTEM_SCHEMAS.get(dialect, set())
     tables_meta: list[tuple[str, str]] = []
@@ -547,7 +832,7 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
             fks_by_table[key] = [
                 {
                     "column": str(r[3]),
-                    "ref": f"{cfg.alias}.{r[2]}",
+                    "ref": f"{sch}.{r[2]}",
                     "ref_column": str(r[4] or ""),
                 }
                 for r in fk_rows
@@ -594,7 +879,7 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                         fks_list.append(
                             {
                                 "column": str(ccol),
-                                "ref": f"{cfg.alias}.{ref_tbl}",
+                                "ref": f"{sch}.{ref_tbl}",
                                 "ref_column": str(rcol),
                             }
                         )
@@ -619,8 +904,9 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
             _, raw_tables = _exec_fetch_all(
                 guard,
                 "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
-                "WHERE TABLE_TYPE IN ('BASE TABLE', 'VIEW') "
-                "ORDER BY TABLE_SCHEMA, TABLE_NAME",
+                "WHERE TABLE_TYPE IN ('BASE TABLE', 'VIEW')"
+                + (f"{PG_READABLE} UNION ALL {PG_MATVIEWS}" if dialect == "postgres" else "")
+                + " ORDER BY TABLE_SCHEMA, TABLE_NAME",
             )
         tables_meta = [(str(s), str(n)) for s, n in raw_tables if str(s).lower() not in skip]
         ph = "?" if dialect == "tsql" else "%s"
@@ -634,9 +920,9 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                 for sch, tbl, col, _ord in pk_rows:
                     pk_map.setdefault(f"{sch}.{tbl}", set()).add(str(col).lower())
                 _, fk_rows = _exec_fetch_all(guard, _FK_POSTGRES)
-                for _n, cs, ct, cc, _ps, pt, pc, _ord in fk_rows:
+                for _n, cs, ct, cc, ps, pt, pc, _ord in fk_rows:
                     fk_map.setdefault(f"{cs}.{ct}", []).append(
-                        {"column": str(cc), "ref": f"{cfg.alias}.{pt}", "ref_column": str(pc)}
+                        {"column": str(cc), "ref": f"{ps}.{pt}", "ref_column": str(pc)}
                     )
             elif dialect == "mysql":
                 from dms_executor.db_connector import _FK_MYSQL, _PK_MYSQL
@@ -645,9 +931,9 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                 for sch, tbl, col, _ord in pk_rows:
                     pk_map.setdefault(f"{sch}.{tbl}", set()).add(str(col).lower())
                 _, fk_rows = _exec_fetch_all(guard, _FK_MYSQL, [cfg.database])
-                for _n, cs, ct, cc, _ps, pt, pc, _ord in fk_rows:
+                for _n, cs, ct, cc, ps, pt, pc, _ord in fk_rows:
                     fk_map.setdefault(f"{cs}.{ct}", []).append(
-                        {"column": str(cc), "ref": f"{cfg.alias}.{pt}", "ref_column": str(pc)}
+                        {"column": str(cc), "ref": f"{ps}.{pt}", "ref_column": str(pc)}
                     )
             elif dialect == "tsql":
                 from dms_executor.db_connector import _FK_SQLSERVER, _PK_SQLSERVER
@@ -656,12 +942,12 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                 for sch, tbl, col, _ord in pk_rows:
                     pk_map.setdefault(f"{sch}.{tbl}", set()).add(str(col).lower())
                 _, fk_rows = _exec_fetch_all(guard, _FK_SQLSERVER)
-                for _n, cs, ct, cc, _ps, pt, pc, _ord in fk_rows:
+                for _n, cs, ct, cc, ps, pt, pc, _ord in fk_rows:
                     fk_map.setdefault(f"{cs}.{ct}", []).append(
-                        {"column": str(cc), "ref": f"{cfg.alias}.{pt}", "ref_column": str(pc)}
+                        {"column": str(cc), "ref": f"{ps}.{pt}", "ref_column": str(pc)}
                     )
         except Exception:
-            pass
+            guard.rollback()  # PostgreSQL refuses every later statement until this
         for sch, tname in tables_meta:
             key = f"{sch}.{tname}"
             _, col_rows = _exec_fetch_all(
@@ -670,6 +956,8 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                 f"WHERE TABLE_SCHEMA = {ph} AND TABLE_NAME = {ph} ORDER BY ORDINAL_POSITION",
                 [sch, tname],
             )
+            if not col_rows and dialect == "postgres":
+                _, col_rows = _exec_fetch_all(guard, PG_MATVIEW_COLUMNS, [sch, tname])
             pks = pk_map.get(key, set())
             cols_by_table[key] = [
                 {"name": str(cname), "type": str(ctype), "pk": str(cname).lower() in pks}
@@ -677,35 +965,21 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
             ]
             fks_by_table[key] = fk_map.get(key, [])
 
-    wanted_filter = {t.casefold().split(".")[-1] for t in cfg.tables}
+    names = _exposed_names(cfg, dialect, tables_meta)
+    wanted_filter = {t.casefold() for t in cfg.tables}
     exposed: dict[str, dict[str, Any]] = {}
     for sch, tname in tables_meta:
-        if wanted_filter and tname.casefold() not in wanted_filter:
+        shown = names[(sch, tname)]
+        if wanted_filter and not wanted_filter & {
+            shown.casefold(),
+            f"{sch}.{tname}".casefold(),
+            f"{cfg.alias}.{shown}".casefold(),
+        }:
             continue
         raw_key = f"{sch}.{tname}"
-        full_name = f"{cfg.alias}.{tname}"
+        full_name = f"{cfg.alias}.{shown}"
         columns = cols_by_table.get(raw_key, [])
-        # Push down lightweight DISTINCT LIMIT 3 per column (never SELECT *)
-        samples_by_col: dict[str, list[Any]] = {}
-        remote_tbl = _remote_table_sql(dialect, sch, tname)
-        for col in columns:
-            cname = str(col["name"])
-            qcol = _quote_ident(dialect, cname)
-            if dialect == "tsql":
-                sample_sql = (
-                    f"SELECT DISTINCT TOP {SAMPLE_VALUES} {qcol} "
-                    f"FROM {remote_tbl} WHERE {qcol} IS NOT NULL"
-                )
-            else:
-                sample_sql = (
-                    f"SELECT DISTINCT {qcol} FROM {remote_tbl} "
-                    f"WHERE {qcol} IS NOT NULL LIMIT {SAMPLE_VALUES}"
-                )
-            try:
-                _, srows = _exec_fetch_all(guard, sample_sql)
-                samples_by_col[cname] = [_cell(r[0]) for r in srows if r and r[0] is not None]
-            except Exception:
-                samples_by_col[cname] = []
+        samples_by_col = _samples(guard, dialect, _remote_table_sql(dialect, sch, tname), columns)
         for fk in fks_by_table.get(raw_key, []):
             if not fk.get("ref_column"):
                 ref_bare = str(fk.get("ref") or "").split(".")[-1].casefold()
@@ -721,7 +995,7 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
                         break
         exposed[full_name.casefold()] = {
             "name": full_name,
-            "bare_name": tname,
+            "bare_name": shown,
             "remote_schema": sch,
             "remote_table": tname,
             "source_id": cfg.source_id,
@@ -731,7 +1005,11 @@ def _introspect_open(cfg: InplaceSourceConfig, guard: _ReadOnlyConnectionGuard) 
             "dialect": dialect,
             "origin_uri": f"{cfg.origin_uri}#{sch}.{tname}",
             "columns": columns,
-            "fks": [fk for fk in fks_by_table.get(raw_key, []) if fk.get("ref_column")],
+            "fks": [
+                {**fk, "ref": _exposed_ref(cfg, names, str(fk["ref"]))}
+                for fk in fks_by_table.get(raw_key, [])
+                if fk.get("ref_column")
+            ],
             "samples": samples_by_col,
             "in_place": True,
         }
@@ -746,17 +1024,38 @@ def introspect_inplace_source(
     key = (cfg.space_id, cfg.source_id)
     with _CACHE_LOCK:
         cached = _SCHEMA_CACHE.get(key)
-        if cached is not None:
-            return cached
-    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
-        info = _introspect_open(cfg, guard)
+        if cached is not None and time.monotonic() - cached[0] < SCHEMA_TTL_S:
+            return cached[1]
+        down = _SOURCE_DOWN.get(key)
+        # Another login or address for the same source is a new try, at once.
+        if down is not None and down[2] == cfg and time.monotonic() - down[0] < DOWN_FOR_S:
+            raise InplaceQueryError("source_unreachable", down[1])
+    try:
+        return _introspect_now(cfg, key, secret_resolver)
+    except InplaceQueryError as exc:
+        if exc.code == "source_unreachable":
+            with _CACHE_LOCK:
+                _SOURCE_DOWN[key] = (time.monotonic(), exc.detail, cfg)
+        raise
+
+
+def _introspect_now(
+    cfg: InplaceSourceConfig,
+    key: tuple[str, str],
+    secret_resolver: Callable[[str], tuple[str, str]] | None,
+) -> dict[str, Any]:
+    if cfg.kind in OBJECT_KINDS and cfg.opener is None:
+        info = _introspect_bucket(cfg, secret_resolver)
+    else:
+        with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+            info = _introspect_open(cfg, guard)
     space_map_store().update_source_tables(
         cfg.space_id,
         cfg.source_id,
         [item["name"] for item in info["tables"].values()],
     )
     with _CACHE_LOCK:
-        _SCHEMA_CACHE[key] = info
+        _SCHEMA_CACHE[key] = (time.monotonic(), info)
     return info
 
 
@@ -780,15 +1079,21 @@ def build_space_catalog(
 
     tables: dict[str, dict[str, Any]] = {}
     configs_by_id: dict[str, InplaceSourceConfig] = {}
+    offline: list[dict[str, str]] = []
 
     # 1. Connected in-place databases (an offline source does not block healthy sources)
     for cfg in store.list_inplace_sources(space_id):
+        if cfg.mode == "daily":
+            continue  # its copy is in the lake below, and that is what answers
         configs_by_id[cfg.source_id] = cfg
         if not store.can_person_query_source(space_id, cfg.source_id, caller_person_id):
             continue
         try:
             info = introspect_inplace_source(cfg, secret_resolver=secret_resolver)
-        except Exception:
+        except Exception as exc:
+            # The healthy sources still answer, and the one that did not is named.
+            why = exc.detail if isinstance(exc, InplaceQueryError) else "error"
+            offline.append({"source_id": cfg.source_id, "name": cfg.name, "reason": why})
             continue
         for key, tbl in info["tables"].items():
             if key in denied_tables or tbl["bare_name"].casefold() in denied_tables:
@@ -909,7 +1214,7 @@ def build_space_catalog(
                 }
             )
 
-    return {
+    catalog: dict[str, Any] = {
         "space_id": space_id,
         "warehouse": Path(warehouse) if warehouse is not None else None,
         "caller_person_id": caller_person_id,
@@ -918,10 +1223,18 @@ def build_space_catalog(
         "plausible_links": plausible_links,
         "denied_tables": denied_tables,
         "configs_by_id": configs_by_id,
+        "offline": offline,
         "masker": masker,
         "token_columns": token_columns,
         "secret_resolver": secret_resolver,
     }
+    if mysql_dialect.enabled():
+        read = mysql_dialect.space_read_dialect(
+            [str(t.get("kind") or "") for t in tables.values() if t.get("kind") != "people_map"]
+        )
+        if read is not None:
+            catalog["mysql_dialect"] = {"read": read}
+    return catalog
 
 
 def _virtual_table_schemas() -> dict[str, list[dict[str, Any]]]:
@@ -1352,29 +1665,17 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     text = (sql or "").strip()
     if not text:
         raise InplaceQueryError("empty_sql", "SQL statement is empty")
-    data_dialects = list(
-        dict.fromkeys(
-            str(info.get("dialect") or SERVING_DIALECT)
-            for info in catalog["tables"].values()
-            if info.get("kind") != "people_map" and info.get("dialect")
-        )
-    )
-    parse_dialects = (
-        [data_dialects[0], SERVING_DIALECT]
-        if len(data_dialects) == 1 and data_dialects[0] != SERVING_DIALECT
-        else [SERVING_DIALECT, *(d for d in data_dialects if d != SERVING_DIALECT)]
-    )
-    trees: list[exp.Expression] = []
-    last_parse_exc: Exception | None = None
-    for pdialect in parse_dialects:
+    read = _read_dialect(catalog)
+    seen: mysql_dialect.Scan | None = None
+    if read == mysql_dialect.MYSQL:
         try:
-            trees = [t for t in sqlglot.parse(text, read=pdialect) if t is not None]
-            if trees:
-                break
-        except Exception as exc:
-            last_parse_exc = exc
-    if not trees and last_parse_exc is not None:
-        raise InplaceQueryError("sql_not_analyzable", str(last_parse_exc)[:200]) from last_parse_exc
+            seen = mysql_dialect.precheck(text)
+        except mysql_dialect.MysqlDialectError as exc:
+            raise InplaceQueryError(exc.code, exc.detail) from None
+    try:
+        trees = [t for t in sqlglot.parse(text, read=read) if t is not None]
+    except Exception as exc:
+        raise InplaceQueryError("sql_not_analyzable", str(exc)[:200]) from exc
     if len(trees) != 1:
         raise InplaceQueryError("multi_statement", "only one read-only SELECT is allowed")
     tree = trees[0]
@@ -1409,6 +1710,16 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
             raise InplaceQueryError(
                 "statement_not_allowed", f"external function {node.name} refused"
             )
+
+    repairs: list[str] = []
+    if seen is not None:
+        try:
+            names = _catalog_identifiers(catalog)
+            checked = mysql_dialect.check_tree(tree, seen, identifiers=names)
+        except mysql_dialect.MysqlDialectError as exc:
+            raise InplaceQueryError(exc.code, exc.detail) from None
+        tree = checked.tree
+        repairs = checked.repairs
 
     cte_names = {c.alias_or_name.casefold() for c in tree.find_all(exp.CTE) if c.alias_or_name}
     denied_tables: Mapping[str, dict[str, Any]] = catalog["denied_tables"]
@@ -1488,7 +1799,60 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
         if join_err:
             raise InplaceQueryError(join_err, join_err)
 
+    if read != SERVING_DIALECT or "mysql_dialect" in catalog:
+        qualified_tree.meta["mysql_dialect_repairs"] = list(repairs)
     return qualified_tree
+
+
+def _read_dialect(catalog: Mapping[str, Any]) -> str:
+    """The dialect the SQL was written in. DuckDB unless DMS_MYSQL_DIALECT chose MySQL."""
+    plan = catalog.get("mysql_dialect")
+    if isinstance(plan, Mapping) and plan.get("read") == mysql_dialect.MYSQL:
+        return mysql_dialect.MYSQL
+    return SERVING_DIALECT
+
+
+def _catalog_identifiers(catalog: Mapping[str, Any]) -> set[str]:
+    """Granted table and column names, for the MySQL double-quote check."""
+    out: set[str] = set()
+    for info in catalog["tables"].values():
+        out.add(str(info.get("name") or "").casefold())
+        out.add(str(info.get("bare_name") or "").casefold())
+        for col in info.get("columns", []):
+            out.add(str(col.get("name") or "").casefold())
+    out.discard("")
+    return out
+
+
+def _dialect_note(
+    catalog: Mapping[str, Any],
+    tree: exp.Expression,
+    entries_used: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any] | None:
+    """What the envelope says about MySQL translation. None when the flag is off."""
+    if "mysql_dialect" not in catalog:
+        return None
+    if not any(
+        e.get("in_place") and mysql_dialect.is_mysql_kind(str(e.get("kind")))
+        for e in entries_used.values()
+    ):
+        return None
+    read = _read_dialect(catalog)
+    if read == mysql_dialect.MYSQL:
+        repairs = list(tree.meta.get("mysql_dialect_repairs") or [])
+    else:
+        repairs = mysql_dialect.translation_repairs(tree)
+    return {"target": mysql_dialect.MYSQL, "written_as": read, "repairs": repairs}
+
+
+def _render_for(node: exp.Expression, dialect: str) -> str:
+    """SQL text for the source engine. MySQL goes through the dialect check when on."""
+    if dialect == mysql_dialect.MYSQL and mysql_dialect.enabled():
+        try:
+            return mysql_dialect.render(node)
+        except mysql_dialect.MysqlDialectError as exc:
+            raise InplaceQueryError(exc.code, exc.detail) from None
+    return node.sql(dialect=dialect)
 
 
 def _check_cross_source_joins(
@@ -1668,32 +2032,56 @@ def _rewrite_for_single_source(
         )
 
     rewritten = sub_tree.copy().transform(_swap)
-    return rewritten.sql(dialect=dialect), touched
+    return _render_for(rewritten, dialect), touched
 
 
-def _infer_col_duck_type(
-    col_idx: int,
-    col_name: str,
-    rows: Sequence[tuple[Any, ...] | Mapping[str, Any]],
-) -> str:
-    non_null: list[Any] = []
-    for r in rows:
-        val = (
-            r.get(col_name)
-            if isinstance(r, Mapping)
-            else (r[col_idx] if col_idx < len(r) else None)
-        )
-        if val is not None:
-            non_null.append(val)
-    if not non_null:
+def _infer_duck_type(values: Sequence[Any]) -> str:
+    """The narrowest DuckDB type that holds every value without changing one."""
+    seen = [v for v in values if v is not None]
+    if not seen:
         return "VARCHAR"
-    if all(isinstance(v, bool) for v in non_null):
+    if all(isinstance(v, bool) for v in seen):
         return "BOOLEAN"
-    if all(isinstance(v, int) and not isinstance(v, bool) for v in non_null):
-        return "BIGINT"
-    if all(isinstance(v, (int, float, Decimal)) and not isinstance(v, bool) for v in non_null):
+    if any(isinstance(v, bool) for v in seen):
+        return "VARCHAR"
+    if all(isinstance(v, int) for v in seen):
+        return "BIGINT" if all(-(2**63) <= v < 2**63 for v in seen) else "DECIMAL(38,0)"
+    if all(isinstance(v, (int, Decimal)) for v in seen):
+        scale = whole = 0
+        for v in seen:
+            number = Decimal(v)
+            if not number.is_finite():
+                return "VARCHAR"
+            _sign, digits, exponent = number.as_tuple()
+            scale = max(scale, -int(exponent))
+            whole = max(whole, len(digits) + int(exponent))
+        # Room for the digits a sum over these rows adds.
+        if whole + scale > 38:
+            raise InplaceQueryError(
+                "figure_too_wide", "a figure has more digits than DMS can add up exactly"
+            )
+        return f"DECIMAL(38,{scale})"
+    if all(isinstance(v, (int, float, Decimal)) for v in seen):
         return "DOUBLE"
+    if all(type(v) is date for v in seen):
+        return "DATE"
+    if all(isinstance(v, datetime) and v.tzinfo is None for v in seen):
+        return "TIMESTAMP"
     return "VARCHAR"
+
+
+def _duck_value(value: Any, dtype: str) -> Any:
+    if value is None or isinstance(value, bool):
+        return value
+    if dtype == "DOUBLE" and isinstance(value, (int, float, Decimal)):
+        return float(value)
+    if dtype.startswith("DECIMAL") and isinstance(value, (int, Decimal)):
+        return format(Decimal(value), "f")  # text casts exactly, whatever the driver binds
+    if dtype in {"DATE", "TIMESTAMP"} and isinstance(value, date):
+        return value
+    if dtype == "BIGINT" and isinstance(value, int):
+        return value
+    return source_text(value) if isinstance(value, (dict, list)) else _cell(value)
 
 
 def _materialize_rows_in_duckdb(
@@ -1703,25 +2091,54 @@ def _materialize_rows_in_duckdb(
     rows: Sequence[tuple[Any, ...] | Mapping[str, Any]],
     col_types: Mapping[str, str] | None = None,
 ) -> None:
+    """Rows from a source, held for a join. Decimals and dates stay what they are:
+    every amount used to become a double here, and a total over cents drifted."""
     if not columns:
         con.execute(f'CREATE TEMP TABLE "{temp_name}" (_empty INTEGER)')
         return
-    defs = []
+    by_col: list[list[Any]] = []
     for idx, c in enumerate(columns):
-        dtype = (col_types or {}).get(c, "")
-        duck_t = _duck_type_for(dtype) if dtype else _infer_col_duck_type(idx, c, rows)
-        defs.append(f'"{c}" {duck_t}')
+        by_col.append(
+            [
+                r.get(c) if isinstance(r, Mapping) else (r[idx] if idx < len(r) else None)
+                for r in rows
+            ]
+        )
+    types: list[str] = []
+    for c, values in zip(columns, by_col, strict=True):
+        found = _infer_duck_type(values)
+        declared = (col_types or {}).get(c, "")
+        if found == "VARCHAR" and declared:
+            wanted = _duck_type_for(declared)
+            if wanted != "VARCHAR" and all(
+                v is None or isinstance(v, (int, float, Decimal)) for v in values
+            ):
+                found = wanted
+        types.append(found)
+    defs = [
+        f'"{c.replace(chr(34), chr(34) * 2)}" {t}' for c, t in zip(columns, types, strict=True)
+    ]
     con.execute(f'CREATE TEMP TABLE "{temp_name}" ({", ".join(defs)})')
     if not rows:
         return
-    placeholders = ", ".join("?" * len(columns))
-    tuples: list[tuple[Any, ...]] = []
-    for r in rows:
-        if isinstance(r, Mapping):
-            tuples.append(tuple(_cell(r.get(c)) for c in columns))
-        else:
-            tuples.append(tuple(_cell(v) for v in r))
-    con.executemany(f'INSERT INTO "{temp_name}" VALUES ({placeholders})', tuples)
+    import pyarrow as pa
+
+    arrays = [
+        pa.array(
+            [
+                v if v is None or isinstance(v, (bool, int, float, date)) else str(v)
+                for v in (_duck_value(raw, t) for raw in values)
+            ]
+        )
+        for values, t in zip(by_col, types, strict=True)
+    ]
+    held = pa.table(arrays, names=[f"c{i}" for i in range(len(arrays))])
+    con.register("_dms_rows", held)
+    try:
+        picks = ", ".join(f"CAST(c{i} AS {t})" for i, t in enumerate(types))
+        con.execute(f'INSERT INTO "{temp_name}" SELECT {picks} FROM _dms_rows')
+    finally:
+        con.unregister("_dms_rows")
 
 
 def _duck_type_for(raw_type: str) -> str:
@@ -1866,6 +2283,13 @@ def _try_build_preagg_plan(
 
     if not agg_specs:
         return None
+    # The pushed query returns one row per key, not one row per source row. COUNT(*), and
+    # a total over the OTHER table, would then count keys, so they are left to the join.
+    pushed = {id(spec[1]) for spec in agg_specs}
+    for clause in clauses:
+        for agg in clause.find_all(exp.AggFunc):
+            if id(agg) not in pushed and not isinstance(agg, (exp.Min, exp.Max)):
+                return None
 
     def _apply_rewrite() -> None:
         for orig_agg, agg_col, kind in replacements:
@@ -1971,7 +2395,9 @@ def _push_flat_remote_table(
     preagg = _try_build_preagg_plan(select_node, alias, col_lookup)
     col_types = {str(c["name"]): str(c["type"]) for c in info.get("columns", [])}
 
-    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+    with open_readonly_source(
+        cfg, secret_resolver=secret_resolver, tables=[str(info["remote_table"])]
+    ) as guard:
         dialect = _target_dialect(cfg, guard)
         sch = str(info["remote_schema"])
         tbl = str(info["remote_table"])
@@ -2009,7 +2435,7 @@ def _push_flat_remote_table(
             push_q = push_q.group_by(
                 *[exp.Column(this=exp.Identifier(this=gk, quoted=True)) for gk in group_keys]
             )
-            pushed_sql = push_q.sql(dialect=dialect)
+            pushed_sql = _render_for(push_q, dialect)
             fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
             apply_rewrite()
         else:
@@ -2030,7 +2456,7 @@ def _push_flat_remote_table(
             push_q = exp.select(*proj_cols).from_(from_tbl)
             for lf in local_filters:
                 push_q = push_q.where(lf)
-            pushed_sql = push_q.sql(dialect=dialect)
+            pushed_sql = _render_for(push_q, dialect)
             fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
 
     temp_name = f"_inplace_rel_{temp_idx}"
@@ -2091,6 +2517,11 @@ def execute_space_sql(
         for e in entries_used.values()
         if e.get("in_place") and e.get("kind") != "people_map"
     }
+    needed: dict[str, set[str]] = {sid: set() for sid in inplace_ids}
+    for entry in entries_used.values():
+        if str(entry["source_id"]) in needed:
+            needed[str(entry["source_id"])].add(str(entry["remote_table"]))
+    dialect_note = _dialect_note(catalog, qualified_tree, entries_used)
     uses_lake = any(not e.get("in_place") for e in entries_used.values())
     uses_map = any(e.get("kind") == "people_map" for e in entries_used.values())
 
@@ -2104,7 +2535,9 @@ def execute_space_sql(
         src_id = next(iter(inplace_ids))
         cfg: InplaceSourceConfig = catalog["configs_by_id"][src_id]
         src_tables = {k: v for k, v in catalog["tables"].items() if v.get("source_id") == src_id}
-        with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+        with open_readonly_source(
+            cfg, secret_resolver=secret_resolver, tables=needed[src_id]
+        ) as guard:
             dialect = _target_dialect(cfg, guard)
             pushed_sql, touched_names = _rewrite_for_single_source(
                 qualified_tree, cfg, src_tables, dialect
@@ -2136,6 +2569,7 @@ def execute_space_sql(
             rows=rows,
             entries_used=entries_used,
             pushed_queries=pushed_queries,
+            dialect=dialect_note,
         )
 
     # Fast Path 2: Pure local Space lake (no connected DB, no virtual map tables)
@@ -2147,7 +2581,7 @@ def execute_space_sql(
         try:
             with _statement_limit(con):
                 cur = con.execute(normalized_sql)
-                cols = [str(d[0]) for d in (cur.description or [])]
+                cols = distinct_names([str(d[0]) for d in (cur.description or [])])
                 raw_rows = cur.fetchall()
         finally:
             con.close()
@@ -2159,6 +2593,7 @@ def execute_space_sql(
             rows=rows,
             entries_used=entries_used,
             pushed_queries=[],
+            dialect=dialect_note,
         )
 
     # Path 3: Federated Cross-Source / People-Map Coordinator (:memory: DuckDB)
@@ -2281,7 +2716,9 @@ def execute_space_sql(
                         for k, v in catalog["tables"].items()
                         if v.get("source_id") == target_sid
                     }
-                    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+                    with open_readonly_source(
+                        cfg, secret_resolver=secret_resolver, tables=needed[target_sid]
+                    ) as guard:
                         dialect = _target_dialect(cfg, guard)
                         pushed_sql, touched_names = _rewrite_for_single_source(
                             cte.this, cfg, src_tables, dialect
@@ -2349,7 +2786,9 @@ def execute_space_sql(
                         for k, v in catalog["tables"].items()
                         if v.get("source_id") == target_sid
                     }
-                    with open_readonly_source(cfg, secret_resolver=secret_resolver) as guard:
+                    with open_readonly_source(
+                        cfg, secret_resolver=secret_resolver, tables=needed[target_sid]
+                    ) as guard:
                         dialect = _target_dialect(cfg, guard)
                         pushed_sql, touched_names = _rewrite_for_single_source(
                             sub.this, cfg, src_tables, dialect
@@ -2423,7 +2862,7 @@ def execute_space_sql(
         final_sql = work_tree.sql(dialect=SERVING_DIALECT)
         with _statement_limit(mem):
             cur = mem.execute(final_sql)
-            cols = [str(d[0]) for d in (cur.description or [])]
+            cols = distinct_names([str(d[0]) for d in (cur.description or [])])
             raw_rows = cur.fetchall()
     finally:
         mem.close()
@@ -2453,6 +2892,7 @@ def execute_space_sql(
         rows=rows,
         entries_used=entries_used,
         pushed_queries=resolved_pushed,
+        dialect=dialect_note,
     )
 
 
@@ -2464,6 +2904,7 @@ def _finalize_result(
     rows: list[dict[str, Any]],
     entries_used: Mapping[str, dict[str, Any]],
     pushed_queries: list[PushedQueryRecord],
+    dialect: dict[str, Any] | None = None,
 ) -> InplaceExecutionResult:
     store = space_map_store()
     sources_by_id: dict[str, dict[str, Any]] = {}
@@ -2531,4 +2972,5 @@ def _finalize_result(
         sources_touched=sources_touched,
         contributing_sources=contributing,
         drillthrough_token=token,
+        dialect=dialect,
     )

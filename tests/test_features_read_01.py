@@ -40,6 +40,7 @@ def test_features_default_off(monkeypatch) -> None:
         "business_view": False,
         "gov_console": False,
         "actions": False,
+        "sources_page": False,
         "figure_drill": False,
         "onto_review_ui": False,
     }
@@ -63,6 +64,7 @@ def test_features_reject_words(monkeypatch) -> None:
         "business_view": False,
         "gov_console": False,
         "actions": False,
+        "sources_page": False,
         "figure_drill": False,
         "onto_review_ui": False,
     }
@@ -84,6 +86,7 @@ def test_features_digit_one(monkeypatch) -> None:
         DMS_BUSINESS_VIEW="1",
         DMS_GOV_CONSOLE="1",
         DMS_ACTIONS="1",
+        DMS_SOURCES_PAGE="1",
         DMS_FIGURE_DRILL="1",
         DMS_ONTO_REVIEW_UI="1",
     ) == {
@@ -94,6 +97,7 @@ def test_features_digit_one(monkeypatch) -> None:
         "business_view": True,
         "gov_console": True,
         "actions": True,
+        "sources_page": True,
         "figure_drill": True,
         "onto_review_ui": True,
     }
