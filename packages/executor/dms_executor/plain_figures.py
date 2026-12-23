@@ -1564,9 +1564,9 @@ def narrative_from_rows(
 
     - 1x1 numeric cell: restates a 'how many' question or states the figure.
     - 1xN row: states every labelled value from that row.
-    - 2..5 rows: states the row count and each row briefly.
-    - >5 rows: states the count, top items, and full-result totals/ranges from
-      ``build_summary_stats``. Never returns ``_TABLE_SENTENCE`` while rows exist.
+    - 2 rows or more: the count and the first row; past 5 rows also full-result
+      totals/ranges from ``build_summary_stats``. The table shows the rows.
+    Never returns ``_TABLE_SENTENCE`` while rows exist.
     """
     if not rows:
         return ""
@@ -1606,47 +1606,41 @@ def narrative_from_rows(
             return f"{', '.join(parts)}."
         return "1 row returned."
 
-    # Shape 3: 2..5 rows - state each row briefly
+    # Shapes 3 and 4: two rows or more. The rows are served beside this text and
+    # shown as a table, so the text is a sentence about them, not a second copy.
+    first = _format_row_brief(
+        {_label(c): rows[0].get(c) for c in cols},
+        {_label(c): cover_rows[0].get(c, rows[0].get(c)) for c in cols},
+        [_label(c) for c in cols],
+        max_cols=4,
+    )
+    text = f"I found {len(rows)} results; the table lists all of them."
+    if first:
+        text += f" The first is {first}."
     if len(rows) <= 5:
-        briefs = [
-            b
-            for raw_r, cov_r in zip(rows, cover_rows, strict=False)
-            if (b := _format_row_brief(raw_r, cov_r, cols, max_cols=6))
-        ]
-        if briefs:
-            return f"{len(rows)} rows: {'; '.join(briefs)}."
-        return f"{len(rows)} rows returned."
-
-    # Shape 4: >5 rows - count, top items, and totals/ranges from build_summary_stats
-    top_briefs = [
-        b
-        for raw_r, cov_r in zip(rows[:3], cover_rows[:3], strict=False)
-        if (b := _format_row_brief(raw_r, cov_r, cols, max_cols=4))
-    ]
+        return text
     stats = build_summary_stats(rows)
     num_cols = stats.get("numeric_columns")
-    stat_clauses: list[str] = []
     if isinstance(num_cols, Mapping):
         sums = [
-            f"{col} {info['sum']}"
+            f"{_label(col)} {info['sum']}"
             for col, info in num_cols.items()
             if isinstance(info, Mapping) and "sum" in info
         ]
         if sums:
-            stat_clauses.append(f"totals: {', '.join(sums[:3])}")
-        else:
-            ranges = [
-                f"{col} {info['min']} to {info['max']}"
-                for col, info in num_cols.items()
-                if isinstance(info, Mapping) and "min" in info and "max" in info
-            ]
-            if ranges:
-                stat_clauses.append(f"range: {', '.join(ranges[:2])}")
-    segments = [f"{len(rows)} rows"]
-    if top_briefs:
-        segments.append(f"top items: {'; '.join(top_briefs)}")
-    segments.extend(stat_clauses)
-    return f"{'; '.join(segments)}."
+            return f"{text} Across all of them, totals are {', '.join(sums[:3])}."
+        ranges = [
+            f"{_label(col)} from {info['min']} to {info['max']}"
+            for col, info in num_cols.items()
+            if isinstance(info, Mapping) and "min" in info and "max" in info
+        ]
+        if ranges:
+            return f"{text} They range over {', '.join(ranges[:2])}."
+    return text
+
+
+def _label(column: str) -> str:
+    return column.replace("_", " ")
 
 
 def _count_sentence(figure: str, question: str) -> str:

@@ -220,8 +220,7 @@ def test_a_hallucinated_number_is_not_served(
     assert body["abstained"] is False
     assert body["rows"] == [{"lead_time_days": 2}, {"lead_time_days": 5}]
     assert "Here are the query results" not in body["text"]
-    assert "lead_time_days: 2" in body["text"]
-    assert "lead_time_days: 5" in body["text"]
+    assert "2 results" in body["text"] and "lead time days: 2" in body["text"]
 
 
 def test_when_recover_cannot_run_the_refusal_names_the_check(
@@ -266,7 +265,9 @@ def test_figure_supported_rounding_percent_and_hallucination() -> None:
     )
     assert row_figures([{"discontinued_count": 8}]) == [Decimal("8")]
     assert narrative_from_rows([{"discontinued_count": 8}]) == "The result is 8."
-    assert narrative_from_rows([{"a": 1}, {"a": 2}]) == "2 rows: a: 1; a: 2."
+    assert narrative_from_rows([{"a": 1}, {"a": 2}]) == (
+        "I found 2 results; the table lists all of them. The first is a: 1."
+    )
     assert (
         narrative_from_rows(
             [{"n": 408}], question="How many orders were placed in 1997?"
@@ -354,3 +355,14 @@ def test_orders_in_1997_keeps_the_year_and_drops_unbacked_figures(tmp_path: Path
     assert "999" not in str(refused["text"])
     assert "408 orders were placed in 1997." in str(refused["text"])
     assert_envelope_valid(refused["envelope"])
+
+
+def test_a_long_result_is_a_sentence_not_a_row_dump() -> None:
+    rows = [{"cust_nm": f"C{n}", "amt_due": n * 10} for n in range(1, 9)]
+
+    text = narrative_from_rows(rows)
+
+    assert text.startswith("I found 8 results; the table lists all of them.")
+    assert "C1 (amt due: 10)" in text and "C2" not in text and ";  " not in text
+    assert "amt due 360" in text
+    assert numbers_backed(text, rows)
