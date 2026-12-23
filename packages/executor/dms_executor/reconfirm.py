@@ -303,7 +303,7 @@ def write_suggested_question(
 def _text_from_payload(payload: Any) -> str:
     if isinstance(payload, str):
         return payload.strip()
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("ok") is False:
         return ""
     for key in ("suggested_question", "answer", "text"):
         val = payload.get(key)
