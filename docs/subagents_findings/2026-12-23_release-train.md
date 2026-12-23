@@ -141,8 +141,9 @@ CI and conflict columns are per PR head against main at the start of the session
 4. Turn on the parsed-nothing guard `DMS_PARSE_COVERAGE` (#947)?
 5. Do SCIM and in-app sign-in (#672, #601) go in?
 6. Pay for the held-out and DeepSeek eval runs (#854, #860)?
-7. Publish the DMS images (#826)?
+7. Publish the DMS images (#826, and `dms-api` plus `studio:` on merge)? Manual run only until you say.
 8. Allow connectors that call outside endpoints (#1046)?
+9. Should organisation and institution names stop being masked? HARNESS-PRECISION-01 (#1030, in via #1061) added that exemption. The train masks them as main does until you decide.
 
 ## Merge order (tier:full is serial, each needs a CLEAR and an opposite-family AGREE on its exact head)
 
@@ -153,6 +154,25 @@ CI and conflict columns are per PR head against main at the start of the session
 
 Or merge #1067 once as a whole, after one AGREE from a non-Claude reviewer on its head. The conflict fixes exist only on #1067, so merging PRs one by one means redoing them.
 
+## Fixed after the fresh verifier's review
+
+- Gated rows (workflows recommend, board deck, skills, steward preview) are masked by source column. An output that cannot be traced is masked (PII-LINEAGE-02).
+- Removed train-added rules that read the question's words: `projection_trim_reason` (#1030), `shape_reason` (HARNESS-SHAPE-01, #1061), the wider list and top-N regexes, and the narrower PII ask refusal.
+- Skill proof compares whole figures. Run history needs a Space and passes the gate.
+- `dms-api` and `studio:` images publish by manual run only.
+- People-map entries no longer count as a data grant.
+- Merged the newer heads of #1062, #1063, #1065.
+
+## Customer-visible changes that are on by default
+
+- SQL from a caller, a skill or a workflow now passes the same join rule as chat, and personal source columns are masked. Some outputs that showed before are masked or refused.
+- Chat prompt: return exactly the asked columns; write SQL from the schema and do not ask the person to name tables. It no longer says to state what is missing instead of guessing. A first reply with no SQL is sent back once.
+- A total over a join that would count a row twice is refused.
+- A `*_ending` date column stays visible.
+- `/api/onto-readiness/*` and `/api/ml-insights/*` are mounted with no flag. Their sign-in and gate coverage was not reviewed.
+- Compose points at OpenVault on port 5080.
+- With `DMS_HARNESS_SEC=1`: a daily model-call limit, 200 by default.
+
 ## Review packs for a Grok or Cursor reviewer
 
 | Group | Files | Risk | Try to break |
@@ -161,7 +181,8 @@ Or merge #1067 once as a whole, after one AGREE from a non-Claude reviewer on it
 | Grants | `plain_levers.py`, `plain_path._is_granted` | a bare grant covers another schema | `hr.people` with a `people` grant, value hints |
 | Flag values | `stated_values.py`, pick cards | one spelling counted as all | N/No/false/0 columns, "Yes" on a card |
 | Caller SQL | `verified_queries.run_gated_sql`, `wiring.run_gated_sql` | fan-out figure on a card | joins, UNION, CTE self-join through skill runner and workflows |
-| Harness | `plain_path.py` shape and projection retries | a rule that writes the answer (DR-0012) | is each new check a limit, or does it steer one benchmark? |
+| Harness | `plain_path.py` fan-out refusal, first-hop nudge, `prompts/plain` | a rule that writes the answer (DR-0012) | is each new check a limit, or does it steer one benchmark? |
+| Output lineage | `output_lineage.py` | a personal value in an output it calls clean | correlated subqueries, lateral aliases, struct and list functions, schema-qualified names |
 | Tag routes | `routes/ontology.py` | write before the gate | gate deny, flag off |
 | New routes | `routes/writeback.py`, `universal_connectors.py` | not mounted in app.py; actor comes from a header | mount them and try to approve your own write |
 | Upload lock | `lake_registry.py`, `app.py` | hang or wrong 409 | hold the warehouse during an upload |
