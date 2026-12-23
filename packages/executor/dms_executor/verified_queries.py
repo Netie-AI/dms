@@ -1319,7 +1319,8 @@ def run_gated_sql(
     """Model SQL gates, then one read-only run. No feature flag of its own.
 
     ``validate_compiled_sql`` is the grant, hostile, statement-count, and
-    EXPLAIN check. ``run_readonly`` is the read-only execute. A refusal is
+    EXPLAIN check. Rule 16 (``replay_join_reason``) is the verified-link and
+    fan-out check. ``run_readonly`` is the read-only execute. A refusal is
     ``ValueError`` whose text is that checker code. Rows are masked.
     """
     sql_text = (sql or "").strip()
@@ -1335,6 +1336,11 @@ def run_gated_sql(
     why = validate_compiled_sql(sql_text, grantable=allowed, warehouse=db, dialect=read)
     if why:
         raise ValueError(why)
+    join_why = replay_join_reason(
+        sql_text, space_id=space_id, warehouse=db, grantable=allowed
+    )
+    if join_why:
+        raise ValueError(join_why)
     try:
         rows, err = run_readonly(sql_text, Path(db))
     except SERVING_ERRORS:
