@@ -7,7 +7,13 @@ from typing import Any
 from dms_executor.drivers.limits import CATALOG_CAP, COLUMN_CAP
 
 
-def compact_schema(dialect: str, objects: list[dict[str, Any]]) -> dict[str, Any]:
+def compact_schema(
+    dialect: str,
+    objects: list[dict[str, Any]],
+    *,
+    tables: int = CATALOG_CAP,
+    columns: int = COLUMN_CAP,
+) -> dict[str, Any]:
     """One map the model can see. Extra keys on an object or a column are not copied."""
     kept: list[dict[str, Any]] = []
     truncated = False
@@ -16,10 +22,10 @@ def compact_schema(dialect: str, objects: list[dict[str, Any]]) -> dict[str, Any
         name = item.get("name")
         if not isinstance(name, str) or not name:
             continue
-        if len(kept) >= CATALOG_CAP:
+        if len(kept) >= tables:
             truncated = True
             break
-        columns: list[dict[str, str]] = []
+        shown: list[dict[str, str]] = []
         raw_columns = item.get("columns") or []
         if not isinstance(raw_columns, list):
             raw_columns = []
@@ -32,11 +38,11 @@ def compact_schema(dialect: str, objects: list[dict[str, Any]]) -> dict[str, Any
                 continue
             if not isinstance(col_type, str) or not col_type:
                 col_type = "UNKNOWN"
-            if len(columns) >= COLUMN_CAP:
+            if len(shown) >= columns:
                 truncated = True
                 break
-            columns.append({"name": col_name, "type": col_type[:80]})
-        entry: dict[str, Any] = {"name": name, "columns": columns}
+            shown.append({"name": col_name, "type": col_type[:80]})
+        entry: dict[str, Any] = {"name": name, "columns": shown}
         if item.get("over_byte_cap") is True:
             entry["over_byte_cap"] = True
         kept.append(entry)

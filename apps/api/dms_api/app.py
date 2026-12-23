@@ -33,9 +33,11 @@ from dms_api.routes import (
     amend,
     audit,
     auth_sso,
+    business_view,
     catalog,
     chat,
     connect,
+    context_lens,
     features,
     feedback,
     forecast,
@@ -57,6 +59,7 @@ from dms_api.routes import (
     runs,
     semantic_import,
     skills,
+    sources,
     space_bench,
     space_ops,
     spaces,
@@ -75,7 +78,12 @@ from dms_api.settings import get_settings
 from dms_api.store.binding import StoreBinding
 from dms_api.store.memory import DemoSpaceStore
 from dms_api.tenant_http import install as install_tenant_errors
-from dms_api.wiring import build_ask_service, health_plain_prompts
+from dms_api.wiring import (
+    build_ask_service,
+    business_view_enabled,
+    context_lens_enabled,
+    health_plain_prompts,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -232,6 +240,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ask = build_ask_service(cortex)
     app.state.ask_service = ask
     mcp_life = getattr(app.state, "mcp_v2_lifespan", None)
+    daily = sources.start_daily(app, settings) if sources.enabled() else None
     try:
         if mcp_life is not None:
             async with mcp_life:
@@ -239,6 +248,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else:
             yield
     finally:
+        if daily is not None:
+            daily.set()
         ask.close()
         cortex.close()
 
@@ -310,6 +321,10 @@ def create_app() -> FastAPI:
     app.include_router(library.router)
     app.include_router(ontology.router)
     app.include_router(insights.router)
+    if context_lens_enabled():
+        app.include_router(context_lens.router)
+    if business_view_enabled():
+        app.include_router(business_view.router)
     app.include_router(freeroute.router)
     app.include_router(trust.router)
     app.include_router(runs.router)
@@ -332,6 +347,8 @@ def create_app() -> FastAPI:
     app.include_router(studio_apps.status_router)
     if studio_apps.enabled():
         app.include_router(studio_apps.router)
+    if sources.enabled():
+        app.include_router(sources.router)
     if studio_sql_bind.enabled():
         app.include_router(studio_sql_bind.router)
     if ready.mount_enabled():

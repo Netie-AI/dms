@@ -2,6 +2,10 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-22 - pilot scorecard (crew #4)
+
+- `DMS_FDE_KIT=1 python scripts/fde/kit.py scorecard --dms URL --space ID --questions q.csv` asks each customer question through `POST /v1/chat/ask` and writes one xlsx (Counts sheet first; then question, answer, SQL, outcome, returned rows). It grades with `eval_pack.grade_envelope`, the K5 grader, and writes through the stdlib `dms_core.xlsx_ooxml` writer. A refusal is right only on a `should_refuse` row. A question with no known answer is "needs a person". There are no percentages under 300 graded questions. A progress file means a rerun never asks a stored question again. How-to: `docs/fde/SCORECARD.md`.
+
 ## 2026-12-14 - merge batch: complete results, plain reasons, parse coverage, off-topic ask-back, calibration
 
 - **#1005** (`1fae0b1b`) Every executed result is stored whole; no LIMIT is injected. The model sees a labelled preview, never a cut result presented as the whole. Open: the whole result is held in memory before it is stored, and stored results have no retention or clean-up yet (founder decision for the 100 MB to 1 TB range).

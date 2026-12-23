@@ -104,6 +104,9 @@ dms_core = ["governance/gitleaks_rules.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+  "mysql: needs a live MySQL or MariaDB server (DMS_TEST_MYSQL_HOST); skipped when none is reachable",
+]
 pythonpath = [
   "apps/api",
   "packages/core",

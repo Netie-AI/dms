@@ -2044,6 +2044,12 @@ def connect_v2_probe(
         "latency_ms": int(probed.get("latency_ms") or 0),
         "server_version": str(probed.get("server_version") or ""),
         "tables_visible": int(probed.get("tables_visible") or 0),
+        # Named, never dropped: a table this path cannot grant (a space in its name).
+        **(
+            {"tables_left_out": list(probed["tables_left_out"])}
+            if probed.get("tables_left_out")
+            else {}
+        ),
     }
 
 
@@ -2126,6 +2132,7 @@ def connect_v2_register(
         chosen=list(chosen),
         actor=actor,
         token_id=token_id,
+        tls=tls,
     )
     register_source(
         source_id=source_id,
@@ -2206,7 +2213,7 @@ def connect_v2_schema(
             database=row["db"],
             user=user,
             password=password,
-            tls=False,
+            tls=bool(row.get("tls")),
             client_id=fields.get("client_id", ""),
             client_secret=fields.get("client_secret", ""),
             token=fields.get("token", ""),
@@ -2280,12 +2287,13 @@ def connect_v2_query(
             password=password,
             sql=sql,
             grantable=set(row["granted_tables"]),
+            tls=bool(row.get("tls")),
             client_id=fields.get("client_id", ""),
             client_secret=fields.get("client_secret", ""),
             token=fields.get("token", ""),
         )
         if _connect_v2().http_governed(row["kind"]):
-            return _connect_v2().governed_ask(**common)
+            return _connect_v2().governed_ask(**common, offset=offset, page_size=page_size)
         return _connect_v2().run_live_select(
             kind=common["kind"],
             host=common["host"],
@@ -2295,6 +2303,7 @@ def connect_v2_query(
             password=password,
             sql=sql,
             grantable=set(row["granted_tables"]),
+            tls=bool(row.get("tls")),
             offset=offset,
             page_size=page_size,
             confirm_runaway=confirm_runaway,
@@ -2338,12 +2347,13 @@ def connect_v2_export(
             password=password,
             sql=sql,
             grantable=set(row["granted_tables"]),
+            tls=bool(row.get("tls")),
             client_id=fields.get("client_id", ""),
             client_secret=fields.get("client_secret", ""),
             token=fields.get("token", ""),
         )
         if _connect_v2().http_governed(row["kind"]):
-            iterator = _connect_v2().iter_governed_export(**common)
+            iterator = _connect_v2().iter_governed_export(**common, cancel=event)
         else:
             iterator = _connect_v2().iter_live_export(
                 kind=row["kind"],
@@ -2354,6 +2364,7 @@ def connect_v2_export(
                 password=password,
                 sql=sql,
                 grantable=set(row["granted_tables"]),
+                tls=bool(row.get("tls")),
                 confirm_runaway=confirm_runaway,
                 cancel=event,
             )
@@ -3016,8 +3027,129 @@ def inplace_introspect_source(ask: Any, cfg: Any) -> dict[str, Any]:
     return iq.introspect_inplace_source(cfg, secret_resolver=resolver)
 
 
+def source_book() -> Any:
+    return dms_executor.source_book
+
+
+def source_login(ask: Any) -> Any:
+    """How a kept login is fetched from OpenVault, for one connection."""
+    return ask.source_login
+
+
+def lake_path(ask: Any) -> Path | None:
+    """The lake a copy goes to: the one asks are answered from."""
+    path: Path | None = ask.lake_path()
+    return path
+
+
+def store_source_login(ask: Any, user: str, password: str) -> str:
+    """Keep a source login in OpenVault. Returns the reference. No logging."""
+    import json as _json
+    from uuid import uuid4
+
+    book = source_book()
+    keep = getattr(getattr(ask, "_minter", None), "store_credential", None)
+    if not callable(keep):
+        raise book.SourceProblem("vault")
+    try:
+        return str(
+            keep(
+                f"dms-source-{uuid4().hex[:8]}",
+                _json.dumps({"user": user, "password": password}),
+            )
+        )
+    except Exception:
+        raise book.SourceProblem("vault") from None
+
+
 def inplace_drillthrough(token: str) -> dict[str, Any] | None:
     return dms_executor.inplace_query.resolve_inplace_drillthrough(token)
+
+
+def context_lens_enabled() -> bool:
+    return bool(dms_executor.context_lens.enabled())
+
+
+def _lens_scope(ask: Any, space_id: str) -> dict[str, Any]:
+    """The file and grants the ask path itself would use for this Space."""
+    return {
+        "warehouse": dms_executor.ask_lake(getattr(ask, "_warehouse", None)),
+        "granted": set(ask.grantable_tables(space_id=space_id)),
+        "dialect": getattr(ask, "dialect", None) or dms_executor.SERVING_DIALECT,
+    }
+
+
+def context_map(ask: Any, *, space_id: str) -> dict[str, Any]:
+    scope = _lens_scope(ask, space_id)
+    return dms_executor.context_lens.context_map(
+        scope["warehouse"], scope["granted"], dialect=scope["dialect"], space_id=space_id
+    )
+
+
+def context_bare_ask(ask: Any, *, space_id: str, question: str) -> dict[str, Any]:
+    scope = _lens_scope(ask, space_id)
+    return dms_executor.context_lens.bare_ask(
+        question,
+        warehouse=scope["warehouse"],
+        grantable=scope["granted"],
+        dialect=scope["dialect"],
+    )
+
+
+def business_view_enabled() -> bool:
+    return bool(dms_executor.business_view.enabled())
+
+
+#: Every point the page shows fits the route that takes it up.
+BUSINESS_HEADLINE_MAX: int = dms_executor.business_view.MAX_HEADLINE
+
+
+def business_tile_question(tile_id: str) -> str | None:
+    tile = dms_executor.business_view.BY_ID.get(tile_id)
+    return tile.question if tile is not None else None
+
+
+def business_view(ask: Any, *, space_id: str) -> dict[str, Any]:
+    return dms_executor.business_view.view(space_id=space_id, **_view_scope(ask, space_id))
+
+
+def business_template(ask: Any, *, space_id: str, template: str) -> dict[str, Any] | None:
+    return dms_executor.business_view.choose_template(
+        template, space_id=space_id, warehouse=_view_scope(ask, space_id)["warehouse"]
+    )
+
+
+def business_fit(ask: Any, *, space_id: str, tile_id: str) -> dict[str, Any]:
+    return dms_executor.business_view.fit_tile(
+        tile_id, space_id=space_id, **_view_scope(ask, space_id)
+    )
+
+
+def business_insights(ask: Any, *, space_id: str) -> dict[str, Any]:
+    return dms_executor.business_view.insights(space_id=space_id, **_view_scope(ask, space_id))
+
+
+def business_follow(ask: Any, *, space_id: str, headline: str) -> dict[str, Any] | None:
+    return dms_executor.business_view.follow(
+        headline, space_id=space_id, **_view_scope(ask, space_id)
+    )
+
+
+def business_unfollow(ask: Any, *, space_id: str, action_id: str) -> bool:
+    return bool(
+        dms_executor.business_view.unfollow(
+            action_id, space_id=space_id, warehouse=_view_scope(ask, space_id)["warehouse"]
+        )
+    )
+
+
+def _view_scope(ask: Any, space_id: str) -> dict[str, Any]:
+    scope = _lens_scope(ask, space_id)
+    return {
+        "warehouse": scope["warehouse"],
+        "grantable": scope["granted"],
+        "dialect": scope["dialect"],
+    }
 
 
 def inplace_direct_query(

@@ -15,7 +15,8 @@ The model writes the SQL and the answer. This module is the harness:
   role tool messages carrying tool_call_id
   few-shot examples come from the learned SQL cache only
   an exact known question re-runs its saved SQL live (learned_memory)
-  tools list_tables, describe_table, run_sql
+  tools list_tables, describe_table, run_sql, peek_sql (a lookup that is
+  never the answer)
   at most 6 tool turns, and a repeated call stops
   execute only a read-only SELECT on granted tables, with a statement
   timeout; every result row is returned in full and stored (no row cap,
@@ -70,7 +71,13 @@ STATEMENT_TIMEOUT_S = 30.0
 FIRST_CALL_S = 3.0
 FIRST_CALL_S_ENV = "DMS_PLAIN_FIRST_CALL_S"
 MAX_TOOL_TURNS = 6
+#: peek_sql runs per question, and the rows one peek shows the model.
+MAX_PEEKS = 3
+PEEK_ROWS = 50
 SAMPLE_VALUES = 3
+#: A text column with at most this many stored values shows all of them, not samples:
+#: a filter written from three samples misses the spellings it was not shown.
+LISTED_VALUES = 24
 ONTOLOGY_CAP = 24
 CELL_WIDTH = 60
 ROLE = "sql"
@@ -290,6 +297,7 @@ def run_plain(
             # writes a new statement. identical_sql still stops a repeat.
             state.failed = ""
             state.sql_failures = 0
+            state.lookalike_told = state.repeat_ok = False
             cost = _tool_loop(state, caller)
         if state.rows:
             can_skip = (
@@ -339,6 +347,7 @@ def schema_map(
         tuple(sorted(grantable)),
         space_id or "",
         _onto_key(ontology_items),
+        _stored_links_key(space_id),
     )
     with _LOCK:
         hit = _CACHE.get(key)
@@ -616,12 +625,10 @@ def _build_map(
                 if is_bronze and cname in _INTERNAL_BRONZE_COLS:
                     continue
                 mark = " primary key" if col.get("pk") else ""
-                values = [
-                    _mask_cell(masker, table, cname, raw)
-                    for raw in db.samples(table, cname)
-                ]
+                raws, label = _column_values(db, table, cname, str(col["type"]))
+                values = [_mask_cell(masker, table, cname, raw) for raw in raws]
                 shown = ", ".join(_cell(value) for value in values) or "-"
-                lines.append(f"  {cname} {col['type']}{mark} samples: {shown}")
+                lines.append(f"  {cname} {col['type']}{mark} {label}: {shown}")
             for fk in info["fks"]:
                 lines.append(f"  fk {fk['column']} -> {fk['ref']}({fk['ref_column']})")
             blocks.append("\n".join(lines))
@@ -649,6 +656,20 @@ def _build_map(
         "plausible_links": plausible_links,
         "active_members": active_members,
     }
+
+
+def _column_values(db: Any, table: str, column: str, kind: str) -> tuple[list[str], str]:
+    """(values, label) for one schema line: every value of a short text column, else samples.
+
+    ``Db.samples`` cuts a value at 40 characters. A cut value would be filtered on as
+    written, so a column holding one keeps the ``samples`` label.
+    """
+    if not any(t in kind.upper() for t in ("CHAR", "TEXT", "STRING", "ENUM")):
+        return db.samples(table, column), "samples"
+    found = db.samples(table, column, LISTED_VALUES + 1)
+    if SAMPLE_VALUES < len(found) <= LISTED_VALUES and all(len(v) < 40 for v in found):
+        return sorted(found), "all values"
+    return found[:SAMPLE_VALUES], "samples"
 
 
 def _ontology_text(
@@ -739,6 +760,11 @@ class _Loop:
         self.served_provider = ""
         self.tool_turns = 0
         self.executes = 0
+        self.peeks = 0
+        self.looked_up: list[dict[str, Any]] = []
+        self.lookalikes: list[Any] = []
+        self.lookalike_told = False
+        self.repeat_ok = False
         self.sql_failures = 0
         self.seen_calls: set[str] = set()
         self.seen_sql: set[str] = set()
@@ -772,6 +798,9 @@ def _tool_loop(state: _Loop, chat: Chat) -> float:
                 break
             state.seen_calls.add(key)
             payload, is_error, done = _dispatch(state, call)
+            if state.repeat_ok:
+                state.seen_calls.discard(key)
+                state.repeat_ok = False
             state.messages.append(_tool_result(call, payload, is_error))
             answered += 1
             if done:
@@ -805,6 +834,8 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
         return _describe(state, str(args.get("table") or ""))
     if name == "run_sql":
         return _run_sql(state, str(args.get("sql") or ""))
+    if name == "peek_sql":
+        return _peek_sql(state, str(args.get("sql") or ""))
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 
@@ -825,7 +856,7 @@ def _describe(state: _Loop, table: str) -> tuple[str, bool, bool]:
     )
 
 
-def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
+def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, bool]:
     statement = sql.strip()
     key = " ".join(statement.split()).casefold()
     if not statement:
@@ -834,23 +865,7 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         state.failed = "identical_sql"
         return json.dumps({"error": "identical_sql"}), True, True
     state.seen_sql.add(key)
-    statement, lj_bases = _normalize_left_join_sql(statement, state.mapped)
-    why, cited = _check(state, statement)
-    if not why:
-        from dms_executor.plain_guards import vet
-
-        # The checks every other model-SQL door runs (plain_guards).
-        vetted = vet(
-            statement,
-            state.mapped["path"],
-            state.grants,
-            state.mapped["dialect"],
-            recheck=lambda sql: _check(state, sql)[0],
-        )
-        statement, why, state.reads = vetted.sql, vetted.refusal, vetted.reads
-        for b in lj_bases:
-            if b not in state._pending_basis:
-                state._pending_basis.append(b)
+    statement, why, cited = _clear(state, statement)
     if why and why.startswith("ungranted"):
         table = why.split(":", 1)[-1].strip() or (cited[0] if cited else "")
         actual_ungranted = _known_ungranted(state, table)
@@ -873,8 +888,29 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         stop = state.sql_failures > 1
         state.failed = why
         return json.dumps({"error": why}), True, stop
+    if not peek:
+        from dms_executor.value_lookalikes import left_out
+
+        state.lookalikes = left_out(
+            statement,
+            state.mapped["path"],
+            grantable=state.grants,
+            dialect=state.mapped["dialect"],
+        )
+        if state.lookalikes and not state.lookalike_told:
+            # Told once, before the figure exists. The same SQL again is the
+            # writer's decision, so it is not a repeat and not a failure.
+            state.lookalike_told = True
+            state.repeat_ok = True
+            state.seen_sql.discard(key)
+            state.failed = "value_lookalike"
+            hint = " ".join(item.hint() for item in state.lookalikes)
+            return json.dumps({"error": hint}), True, False
     try:
-        result, err = _execute(state.mapped["path"], state.mapped["dialect"], statement)
+        # A peek's rows are never served, so nothing could ever fetch a stored copy.
+        result, err = _execute(
+            state.mapped["path"], state.mapped["dialect"], statement, store=not peek
+        )
     except Exception as exc:  # noqa: BLE001
         err = f"{type(exc).__name__}: {str(exc)[:400]}"
         result = None
@@ -885,6 +921,13 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         stop = state.sql_failures > 1
         return json.dumps({"error": state.failed}), True, stop
     rows = result["rows"]
+    if not peek and _no_data_total(statement, state.mapped["dialect"], rows):
+        # SUM over no rows is one row holding NULL. The filters were checked, so
+        # there is nothing to retry: this is "no data", never a blank answer.
+        state.sql = statement
+        state.failed = "empty_result"
+        empty = {"columns": result["columns"], "rows": [], "row_count": 0}
+        return json.dumps(empty), True, True
     masked = [_mask_row(state.mapped["masker"], row) for row in rows]
     if not rows:
         state.sql_failures += 1
@@ -924,6 +967,56 @@ def _run_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
         "truncated": False,
     }
     return json.dumps(payload, default=str), False, True
+
+
+def _no_data_total(sql: str, dialect: str | None, rows: Sequence[Mapping[str, Any]]) -> bool:
+    """One row of NULLs from an ungrouped aggregate: nothing matched."""
+    if len(rows) != 1 or not rows[0] or any(v is not None for v in rows[0].values()):
+        return False
+    import sqlglot
+    from sqlglot import exp
+
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    try:
+        root = sqlglot.parse_one(sql, read=dialect or SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - a shape we cannot read keeps the ordinary path
+        return False
+    if not isinstance(root, exp.Select) or root.args.get("group"):
+        return False
+    return any(item.find(exp.AggFunc) for item in root.expressions)
+
+
+def _peek_sql(state: _Loop, sql: str) -> tuple[str, bool, bool]:
+    """Run a lookup through every ``run_sql`` check without making it the answer.
+
+    ``run_sql`` ends the loop on its first rows, so a definition or a spelling
+    read there was composed as the answer. A peek returns masked rows to the
+    model and leaves the answer state as it was, so no figure can rest on it.
+    """
+    if state.peeks >= MAX_PEEKS:
+        return json.dumps({"error": "peek_cap: call run_sql for the answer"}), True, False
+    state.peeks += 1
+    failures = state.sql_failures
+    payload, is_error, _done = _run_sql(state, sql, peek=True)
+    if state.stopped_ungranted:
+        return payload, is_error, True
+    state.rows = state.rows_masked = state.result = state.sql = None
+    state.reads = ()
+    state.join_basis, state._pending_basis = [], []
+    state.join_choices, state._pending_choices = [], []
+    state.failed = ""
+    state.sql_failures = failures
+    # A peeked statement may still be sent to run_sql as the answer.
+    state.seen_sql.discard(" ".join(sql.split()).casefold())
+    if not is_error:
+        body = json.loads(payload)
+        body["rows"] = body["rows"][:PEEK_ROWS]
+        body["preview_rows"] = len(body["rows"])
+        body.pop("result_id", None)
+        state.looked_up.append({"sql": sql.strip(), "row_count": body["row_count"]})
+        payload = json.dumps(body)
+    return payload, is_error, False
 
 
 def _compose_rows_preview(masked: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
@@ -1083,6 +1176,52 @@ def _answer_ok(state: _Loop) -> bool:
 
 
 # ---------------------------------------------------------------- execute
+def _clear(state: _Loop, sql: str) -> tuple[str, str | None, list[str]]:
+    """Every check a statement passes before it runs: (statement to run, refusal, cited)."""
+    statement, lj_bases = _normalize_left_join_sql(sql, state.mapped)
+    why, cited = _check(state, statement)
+    if why:
+        return statement, why, cited
+    from dms_executor.plain_guards import vet
+
+    # The checks every other model-SQL door runs (plain_guards).
+    vetted = vet(
+        statement,
+        state.mapped["path"],
+        state.grants,
+        state.mapped["dialect"],
+        recheck=lambda sql: _check(state, sql)[0],
+    )
+    state.reads = vetted.reads
+    for b in lj_bases:
+        if b not in state._pending_basis:
+            state._pending_basis.append(b)
+    return vetted.sql, vetted.refusal, cited
+
+
+def clear_kept_sql(
+    sql: str, *, warehouse: Path, grantable: set[str], dialect: str | None, space_id: str | None
+) -> tuple[str, str | None]:
+    """(statement to run, refusal) for SQL kept from an earlier run.
+
+    The same ``_clear`` a freshly written statement passes, on the grants, links and data
+    of now. Kept SQL is a file on disk: that it was checked once proves nothing today.
+    """
+    mapped = schema_map(
+        warehouse, grantable, dialect=dialect, space_id=space_id, ontology_items=None
+    )
+    state = _Loop(
+        question="",
+        mapped=mapped,
+        grants=grantable,
+        messages=[],
+        space_id=space_id,
+        unmask_columns=set(),
+    )
+    statement, why, _cited = _clear(state, sql.strip())
+    return statement, why
+
+
 def _check(state: _Loop, sql: str) -> tuple[str | None, list[str]]:
     from dms_executor.ai_floor_direct import check_sql
 
@@ -1179,6 +1318,26 @@ def _resolve_table_name(tables: Mapping[str, Any], raw: str) -> str | None:
         if key == bare or _bare(key) == bare:
             return str(info["name"])
     return None
+
+
+def _stored_links_key(space_id: str | None) -> str:
+    """The Space's verified links as they are now, so a revoked link drops the cached map."""
+    if not space_id:
+        return ""
+    try:
+        from dms_executor.space_ontology import load_space_ontology
+
+        stored = load_space_ontology(space_id)
+    except Exception as exc:  # noqa: BLE001 - _build_draft_links reads it again and copes
+        return type(exc).__name__
+    if stored is None:
+        return ""
+    return repr(
+        sorted(
+            (name, k.from_object, list(k.from_columns), k.to_object, list(k.to_columns))
+            for name, k in stored.links.items()
+        )
+    )
 
 
 def _build_draft_links(
@@ -2462,7 +2621,11 @@ def _lookup_name_reason(sql: str, mapped: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None, str | None]:
+def _execute(
+    path: Path, dialect: str, sql: str, *, store: bool = True
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Run ``sql``. ``store=False`` when no caller hands out the result id: the copy on
+    disk could never be fetched, and nothing prunes it."""
     from dms_executor.ai_floor_direct import Db
 
     db = Db(path, dialect)
@@ -2493,8 +2656,11 @@ def _execute(path: Path, dialect: str, sql: str) -> tuple[dict[str, Any] | None,
         timer.cancel()
         db.close()
     rows = [dict(zip(cols, row, strict=False)) for row in raw]
-    from dms_executor.result_store import store_rows
+    from dms_executor.result_store import _infer_types, store_rows
 
+    if not store:
+        dtypes = list(_infer_types(cols, rows))
+        return {"columns": cols, "rows": rows, "truncated": False, "dtypes": dtypes}, None
     stored = store_rows(cols, rows, sql=sql)
     return {
         "columns": cols,
@@ -2544,6 +2710,20 @@ def _tool_defs() -> list[dict[str, Any]]:
                 "It will not run a second statement, a write, or an ungranted table. "
                 "Every row is returned in full; only runaway statements time out. "
                 "The harness does not inject LIMIT."
+            ),
+            {"sql": {"type": "string", "description": "One read-only SELECT."}},
+            ["sql"],
+        ),
+        _tool(
+            "peek_sql",
+            (
+                "Look something up before you write the answer query: a table of "
+                "definitions or notes, or the distinct spellings of a value you "
+                "are about to filter on. Same rules as run_sql. You see up to "
+                f"{PEEK_ROWS} rows and the person sees none of them, so a figure "
+                "from a peek cannot be used in the answer. At most "
+                f"{MAX_PEEKS} per question. Then call run_sql, whose first rows "
+                "are the answer and end the lookup."
             ),
             {"sql": {"type": "string", "description": "One read-only SELECT."}},
             ["sql"],
@@ -2873,13 +3053,15 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             )
             return _stamp(_restore(env, text=text, rows=rows, served=False), state)
         lead = " ".join(r.line() for r in state.reads)
-        text = f"{lead}\n{_served_text(state).strip()}".strip()
+        beside = " ".join(item.line() for item in state.lookalikes)
+        text = f"{lead}\n{_served_text(state).strip()}\n{beside}".strip()
         rows = _served_rows(state)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)
         from dms_executor.chart_spec import grouped_chart
 
         chart = grouped_chart(rows, hint, result_id="", title="")
         trace_assumptions = [r.assumption() for r in state.reads]
+        trace_assumptions += [f"value_lookalike: {item.line()}" for item in state.lookalikes]
         for basis in state.join_basis:
             trace_assumptions.append(f"join_basis: {basis}")
         env = build_answer_envelope(
@@ -3023,6 +3205,8 @@ def _stamp(env: dict[str, Any], state: _Loop) -> dict[str, Any]:
     env["ladder_rung"] = "generate_sql"
     env["plain_tool_turns"] = state.tool_turns
     env["plain_executes"] = state.executes
+    if state.looked_up:
+        env["looked_up"] = list(state.looked_up)
     if state.served_model:
         env["served_model"] = state.served_model
     if state.served_provider:

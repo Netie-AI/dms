@@ -195,7 +195,9 @@ export type SpaceSummary = {
 export type AppRole = "viewer" | "steward" | "admin";
 
 export type NavId =
+  | "business"
   | "chat"
+  | "context"
   | "spaces"
   | "library"
   | "studio"

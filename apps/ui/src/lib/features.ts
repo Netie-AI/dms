@@ -8,6 +8,8 @@ export type FeatureMap = Record<string, boolean>;
  */
 const OPTIONAL_PATHS: Record<string, string> = {
   "/insights": "insight_proof",
+  "/business": "business_view",
+  "/context": "context_lens",
 };
 
 type Listener = () => void;

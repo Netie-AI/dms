@@ -20,6 +20,8 @@ router = APIRouter(prefix="/v1/features", tags=["features"])
 # Same digit check as insight_proof.enabled. That module stays off the
 # importer list (tests/test_insight_proof_01.py).
 _INSIGHT_PROOF = "DMS_INSIGHT_PROOF"
+_CONTEXT_LENS = "DMS_CONTEXT_LENS"
+_BUSINESS_VIEW = "DMS_BUSINESS_VIEW"
 
 
 def _digit(name: str) -> bool:
@@ -32,7 +34,10 @@ def read_features() -> dict[str, bool]:
         "ready_guide": guide_enabled(),
         "sign": sign_enabled(),
         "insight_proof": _digit(_INSIGHT_PROOF),
+        "context_lens": os.environ.get(_CONTEXT_LENS, "0") == "1",
+        "business_view": os.environ.get(_BUSINESS_VIEW, "0") == "1",
         "gov_console": gov_enabled(),
         "actions": actions_enabled(),
+        "sources_page": _digit("DMS_SOURCES_PAGE"),
         "figure_drill": os.environ.get("DMS_FIGURE_DRILL", "0") == "1",
     }

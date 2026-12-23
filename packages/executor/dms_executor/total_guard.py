@@ -120,7 +120,9 @@ _HINTS = {
     ),
     "window_value_under_aggregate": (
         "an aggregate reads a value a window function or scalar subquery computed "
-        "over many rows, so it is counted once per row; aggregate the base column"
+        "over many rows, so it is counted once per row; aggregate the base column. To total "
+        "only the rows before or after one looked-up date, use SUM(x) FILTER (WHERE d < "
+        "(SELECT MAX(d2) FROM t)), not CASE and not a joined date"
     ),
     "self_join_under_aggregate": (
         "an aggregate reads rows from a table joined to itself or to a relation built "
