@@ -108,6 +108,10 @@ Append-only. Never edited, only added to. Newest first.
 
 - **What.** DEPLOY.md and the Monday checklist said `DMS_HARNESS_SEC=1` refuses every provider call. It refuses only the API-only `POST /v1/insights` route and the suggested-question call; the Studio chat ask still answers. The RUNBOOK connect fallback now names the DMS service bearer that `DMS_CONNECT_AUTH=1` needs, and says the `/v1/connect` grant step is not part of that path. No code change.
 - **Tests.** `tests/test_deploy_connect_path_01.py`: the step 5 settings, connect refused without the bearer and landed with it, the chat answer from the landed rows with the flag on and off, and `/v1/insights` refused `tenant_budget_denied`.
+## 2026-12-03 - dms.env lint for the host install (DMS-ENV-LINT-01, #924)
+
+- **What.** `scripts/ops/lint_dms_env.py` checks `/etc/netie/dms.env` against DEPLOY.md step 5 before the first start: placeholders, lines bash would not assign, demo fallback, never-set auth switches, a `DATABASE_URL` line, any `*_API_KEY`, and no connect switch. It warns on a word or a padded `1` for a `DMS_` flag. Key names only, never values. Run by hand from the Monday checklist; the launcher does not call it.
+- **Tests.** `tests/test_lint_dms_env_01.py`: the DEPLOY.md block itself passes, each rule refuses without printing a secret canary.
 
 ## 2026-12-03 - plain path: rule 16, column mask, AI_SQL_RAN
 
