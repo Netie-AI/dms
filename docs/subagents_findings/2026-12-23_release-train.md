@@ -2,7 +2,7 @@
 
 **Main idea:** one tested candidate on `claude/release-train-20261223` (draft #1067), base main `1d378c78`. Nothing is merged to main.
 
-Counts: train 54, needs work 29, superseded 17, founder decision 10, stale 8
+Counts: train 53, needs work 30, superseded 17, founder decision 10, stale 8
 
 CI and conflict columns are per PR head against main at the start of the session. Risk is by the paths touched. "Refs" is what the PR says it closes, else the first numbers it names.
 
@@ -107,7 +107,7 @@ CI and conflict columns are per PR head against main at the start of the session
 | #1037 | Cursor/Grok | full (no label) | green | 1 | #992 #1026 | high | train | merged |
 | #1040 | Claude | full (no label) | green | 0 | - | medium | train | merged |
 | #1041 | Claude | full (no label) | red | 0 | #1034 #1035 | high | needs work | CI red (MySQL dialect) |
-| #1042 | Claude | full (no label) | red | 0 | - | high | train | merged |
+| #1042 | Claude | full (no label) | red | 0 | - | high | needs work | merged then reverted: abstain built outside build_abstain |
 | #1044 | Cursor/Grok | full (no label) | green | 0 | #1034 #1043 | high | train | merged; DISAGREE posted, rule 16 gap fixed on the train |
 | #1045 | Cursor/Grok | full (no label) | green | 2 | #1034 #1043 | high | train | merged; DISAGREE posted, rule 16 gap fixed on the train |
 | #1046 | Cursor/Grok | full (no label) | green | 0 | - | high | founder decision | connectors that call external endpoints; also conflicts in StudioPage |
@@ -149,7 +149,7 @@ CI and conflict columns are per PR head against main at the start of the session
 1. Safety fixes first: #925, #927, #928, #935, #979, #964, #955.
 2. Other Claude fixes: #890, #915, #914, #930, #933, #934, #942, #943, #945, #949, #984, #985, #1020, #1021, #849.
 3. Harness: #1061, then #1063, #1064, #1062, #1065, #1066, #1060.
-4. Default-off Cursor features: #1034, #1035, #1037, #1040, #1042, #1047, #1048, #1049, #1050, #1051, #819, #1052, then #1044 and #1045 with the rule 16 commit.
+4. Default-off Cursor features: #1034, #1035, #1037, #1040, #1047, #1048, #1049, #1050, #1051, #819, #1052, then #1044 and #1045 with the rule 16 commit.
 
 Or merge #1067 once as a whole, after one AGREE from a non-Claude reviewer on its head. The conflict fixes exist only on #1067, so merging PRs one by one means redoing them.
 
@@ -168,4 +168,4 @@ Or merge #1067 once as a whole, after one AGREE from a non-Claude reviewer on it
 
 ## Not verified
 
-No live model, no live stack, no Postgres control-plane tests. Full suite ran only in CI. The UI was not looked at. #1061/#1062 harness changes were not reviewed against DR-0012.
+One SQLite case behaves differently by host: without the DuckDB sqlite extension (offline install) a COUNT DISTINCT over a personal column is refused, with it the figure is served. No live model, no live stack, no Postgres control-plane tests. Full suite ran only in CI. The UI was not looked at. #1061/#1062 harness changes were not reviewed against DR-0012.
