@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from threading import Lock
 
@@ -125,6 +125,23 @@ def _write(
     )
 
 
+def _take_over(space_id: str, names: tuple[str, ...]) -> None:
+    """A newer land of a table owns it; the earlier source stops listing it.
+
+    The bronze table now holds the newer rows, so the older grant does not carry
+    over: the table is proposed again. Caller holds ``_lock``.
+    """
+    held = _grants.get(space_id, {})
+    for name in names:
+        held.pop(name, None)
+    for source_id, src in _sources.items():
+        if src.space_id != space_id:
+            continue
+        kept = tuple(name for name in src.exposed if name not in names)
+        if kept != src.exposed:
+            _sources[source_id] = replace(src, exposed=kept)
+
+
 def register_source(
     *,
     source_id: str,
@@ -138,6 +155,7 @@ def register_source(
     with _lock:
         if source_id in _sources:
             raise ValueError("source_exists")
+        _take_over(space_id, names)
         _sources[source_id] = _Source(
             source_id=source_id,
             space_id=space_id,
