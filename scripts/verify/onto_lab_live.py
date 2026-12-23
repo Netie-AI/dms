@@ -304,6 +304,10 @@ def rows_match(got: list[dict[str, Any]], gold: list[tuple[Any, ...]]) -> bool:
     heads = list(got[0])
     want = [tuple(_norm(v) for v in row) for row in gold]
 
+    # Columns holding the same values are interchangeable: trying each in turn
+    # grows with the factorial of their number.
+    values = {h: tuple(repr(_norm(r[h])) for r in got) for h in heads}
+
     def pick(chosen: list[str]) -> bool:
         width = len(chosen)
         seen = sorted((tuple(_norm(r[h]) for h in chosen) for r in got), key=repr)
@@ -311,9 +315,13 @@ def rows_match(got: list[dict[str, Any]], gold: list[tuple[Any, ...]]) -> bool:
             return False
         if width == len(want[0]):
             return True
-        return any(pick([*chosen, h]) for h in heads if h not in chosen)
+        return any(pick([*chosen, h]) for h in distinct(chosen))
 
-    return any(pick([h]) for h in heads)
+    def distinct(chosen: list[str]) -> list[str]:
+        left = {values[h]: h for h in heads if h not in chosen}
+        return list(left.values())
+
+    return any(pick([h]) for h in distinct([]))
 
 
 def judge(expect: str, gold: list[tuple[Any, ...]] | None, rec: dict[str, Any]) -> str:
