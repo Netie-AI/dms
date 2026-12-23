@@ -53,7 +53,10 @@ def test_every_literal_validate_reason_has_a_named_sentence(reason: str) -> None
 def test_threshold_filter_that_left_no_row_says_so(prefix: str) -> None:
     text = customer_abstain_text(f"{prefix}keep_gt_empty")
     assert text != _GENERIC
-    assert "no row passed the threshold" in text
+    assert "could not confirm that any row it returned is above the threshold" in text
+    # A renamed measure column makes ``_rows_gt`` drop rows unread, so the
+    # sentence cannot say that none passed.
+    assert "no row passed" not in text
     assert "keep_gt_empty" not in text
 
 

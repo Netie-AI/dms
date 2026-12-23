@@ -204,7 +204,11 @@ _group(
         "fanout_grain": (
             f"This breakdown would spread one figure across its detail rows, {_NO_FIGURE}"
         ),
-        "keep_gt_empty": f"No group passed the limit your question set, {_NO_FIGURE}",
+        # Says what was checked: rows with a renamed measure column are
+        # dropped unread, so it cannot say none passed (VALIDATE-SENTENCE-02).
+        "keep_gt_empty": (
+            f"The query ran, but I could not confirm that any row passed the limit, {_NO_FIGURE}"
+        ),
         "unknown_object": f"Your question names something this Space does not have, {_NO_FIGURE}",
         "unknown_column": (
             f"Your question names a field that is not defined for this Space, {_NO_FIGURE}"
