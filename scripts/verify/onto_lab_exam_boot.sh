@@ -21,7 +21,7 @@ export DMS_ONTO_PROPOSE_AI=1
 export DMS_ONTO_PROPOSE_HINTS=1
 export LAB_LANE=http://127.0.0.1:8120/v1
 export LAB_OUT=/work/out
-export LAB_USAGE_FILE=/guard/usage.txt
+export LAB_USAGE_FILE=
 ENV
 ( cd /cortex && PACK=dms CORTEX_PROFILE=core CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 \
     PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site \
