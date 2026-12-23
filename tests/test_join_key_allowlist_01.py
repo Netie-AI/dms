@@ -7,6 +7,7 @@ from pathlib import Path
 import duckdb
 import pytest
 from dms_executor import verified_queries as vq
+from dms_executor.plain_path import reset_cache
 
 GRANTS = {"customers", "orders", "codes", "bad_codes"}
 TOTAL = "select sum(o.amount) total from orders o "
@@ -83,6 +84,25 @@ ADVERSARY = {
     "cast(c.customer_id as boolean)=cast(o.customer_id as boolean))",
     "exists_coalesce": TOTAL + "where exists (select 1 from customers c where "
     "c.customer_id=coalesce(o.customer_id,1) and c.region='N')",
+    "star_exclude": "select sum(o.amount) total from (select * exclude(customer_id), "
+    "coalesce(customer_id,1) as customer_id from orders) o join customers c using(customer_id)",
+    "star_rename": "select sum(o.amount) total from (select * rename (customer_id as was), "
+    "coalesce(customer_id,1) as customer_id from orders) o join customers c using(customer_id)",
+    "duplicate_output_name": "select sum(x.amount) total from (select coalesce(customer_id,1) "
+    "as customer_id, customer_id, amount from orders) x join customers c using(customer_id)",
+    "outer_on_between_two_earlier": "select sum(o.amount) total from orders o join customers c "
+    "on true left join codes n on cast(n.customer_id as int)=c.customer_id "
+    "and o.customer_id=c.customer_id",
+    "outer_on_attaches_one_side_only": "select sum(o.amount) total from orders o "
+    "cross join customers c left join orders n on n.customer_id=o.customer_id "
+    "and n.customer_id=c.customer_id",
+    "shadowing_with_name": "with customers as (select 1 as customer_id from orders) "
+    "select sum(o.amount) total from orders o join customers c on o.customer_id=c.customer_id",
+    "fanout_through_a_subquery": "select sum(o.amount) total from orders o join "
+    "(select * from orders) d on d.customer_id=o.customer_id or d.order_id=o.order_id",
+    "fanout_key_in_where": "select sum(c.customer_id) total from customers c join orders o "
+    "on true where o.customer_id=c.customer_id and o.amount>0 and c.region is not null "
+    "and exists (select 1 from orders z where cast(z.amount as boolean)=c.customer_id)",
 }
 
 ALLOWED = {
@@ -162,7 +182,7 @@ INT_TEXT = {
 }
 
 
-def _declare(monkeypatch: pytest.MonkeyPatch, table: str) -> None:
+def _declare(monkeypatch: pytest.MonkeyPatch, table: str, child: str = "orders") -> None:
     from dms_executor import plain_path
 
     real = plain_path.schema_map
@@ -199,3 +219,22 @@ def test_the_same_key_with_two_spellings_of_one_number_is_refused(
     _declare(monkeypatch, "bad_codes")
     with pytest.raises(ValueError, match="key_not_bare"):
         _run(lake, TOTAL + f"join bad_codes k on {on}")
+
+
+def test_a_bare_total_keeps_an_inner_join_as_written(
+    lake: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An inner join chained off a LEFT JOIN is a filter when nothing of it is shown."""
+    con = duckdb.connect(str(lake))
+    con.execute("create table notes(customer_id int, note varchar)")
+    con.execute("insert into notes values (3,'x')")
+    con.execute("insert into customers values (null,'N')")
+    con.close()
+    reset_cache()
+    monkeypatch.setattr(vq, "_grantable", lambda _s, _w: GRANTS | {"notes"})
+    _declare(monkeypatch, "customers", child="notes")
+    sql = (
+        "select sum(o.amount) total from orders o left join notes n "
+        "on n.customer_id=o.customer_id join customers c on c.customer_id=n.customer_id"
+    )
+    assert _run(lake, sql) == [{"total": 300}]
