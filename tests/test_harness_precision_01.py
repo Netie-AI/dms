@@ -119,31 +119,19 @@ def test_e4_prose_abstain_retries_compose_from_rows() -> None:
     assert "10" in state.answer or "A" in state.answer
 
 
-def test_facility_warehouse_branch_company_names_are_not_personal() -> None:
+def test_organisation_names_are_masked_in_personal_columns() -> None:
+    """Exempting them is a founder decision (#1030). Until then, as before the train."""
     hospital = "Hospital Seri Iskandar"
-    assert classify_column("warehouse_name", [hospital]) is None
-    assert classify_column("branch_name", ["Ipoh Branch"]) is None
-    assert classify_column("company_name", ["Coral Bay Vaccines Sdn Bhd"]) is None
-    assert classify_column("facility_name", ["Seri Iskandar Facility"]) is None
-    assert classify_column("name", [hospital], table="warehouses") is None
-    assert classify_column("customer_name", [hospital]) is None
-    assert classify_column("customer_name", ["Ada Lovelace"]) == "name"
-    assert classify_column("email", ["ada@example.com"]) == "email"
-    assert classify_column("nric", ()) == "nric"
+    assert classify_column("customer_name", [hospital]) == "name"
+    assert classify_column("notes", [hospital]) == "name"
     got = mask_payload(
-        text=f"{hospital} warehouse on time 40 of 50",
-        rows=[{"warehouse_name": hospital, "on_time": 40, "n": 50}],
-        name_values=[hospital, "Ada Lovelace"],
+        text=f"{hospital} on time 40 of 50",
+        rows=[{"customer_name": hospital, "on_time": 40}],
+        name_values=[hospital],
     )
-    assert got["rows"][0]["warehouse_name"] == hospital
-    assert hospital in str(got["text"])
-    assert "DMSMASK_name_" not in str(got["text"])
-    people = mask_payload(
-        text="Ada Lovelace placed the order",
-        rows=[{"customer_name": "Ada Lovelace", "qty": 2}],
-    )
-    assert people["rows"][0]["customer_name"] != "Ada Lovelace"
-    assert str(people["rows"][0]["customer_name"]).startswith("DMSMASK_")
+    assert hospital not in str(got["rows"])
+    assert hospital not in str(got["text"])
+    assert got["rows"][0]["on_time"] == 40
 
 
 def test_first_hop_without_sql_is_nudged_once(tmp_path: Path) -> None:
