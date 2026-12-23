@@ -866,6 +866,119 @@ def _string_conjunct(
     return None
 
 
+#: A value holds a letter or digit; ``','`` or ``'-'`` is a format test, not a value.
+_HAS_ALNUM = re.compile(r"[^\W_]")
+#: What a pattern may hold besides ``^``, ``$`` and a leading or trailing ``.*`` and
+#: still name a value. ``[0-9]`` or ``a|b`` is a format test.
+_REGEX_META = re.compile(r"[\[\](){}|*+?.\\^$]")
+
+
+def _value_literal(node: Any, *, pattern: bool = False) -> bool:
+    if not (isinstance(node, exp.Literal) and node.is_string):
+        return False
+    text = str(node.this)
+    if pattern:
+        text = text.removeprefix("^").removesuffix("$")
+        while text.startswith(".*"):
+            text = text[2:]
+        while text.endswith(".*"):
+            text = text[:-2]
+        if _REGEX_META.search(text):
+            return False
+    return _HAS_ALNUM.search(text) is not None
+
+
+def _value_list(node: Any) -> bool:
+    """A literal list, every member a value: ``['a','b']``, maybe in parentheses."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    return (
+        isinstance(node, exp.Array)
+        and bool(node.expressions)
+        and all(_value_literal(x) for x in node.expressions)
+    )
+
+
+def _value_test(
+    conj: exp.Expression,
+) -> tuple[exp.Expression, exp.Column, str] | None:
+    """(positive form, the one column, polarity) of a value test ``_string_conjunct``
+    does not spell: ``contains``, ``starts_with``, ``prefix``, ``suffix``, a plain
+    regexp or ``SIMILAR TO``, ``= ANY``, ``list_contains``, ``IN (SELECT 'x')``,
+    ``strpos`` against 0 and ``IS [NOT] DISTINCT FROM``.
+
+    An allowlist on purpose. A date, number, NULL-or-blank or format test can hold a
+    string literal too (``CAST(d AS DATE) >= DATE '2030-01-01'``), and an empty answer
+    to it is real. This is only used to find a miss. The repair guard and the pick
+    cards read ``_string_conjunct``, so a value test is never freed from a retry.
+    """
+    node, negated = conj, False
+    while True:
+        if isinstance(node, exp.Paren):
+            node = node.this
+        elif isinstance(node, exp.Not):
+            node, negated = node.this, not negated
+        elif isinstance(node, exp.Is) and isinstance(node.expression, exp.Boolean):
+            node, negated = node.this, negated != (not node.expression.this)
+        elif isinstance(node, (exp.EQ, exp.NEQ)) and isinstance(node.expression, exp.Boolean):
+            flip = isinstance(node, exp.NEQ) == bool(node.expression.this)
+            node, negated = node.this, negated != flip
+        else:
+            break
+
+    found: tuple[exp.Expression, exp.Expression] | None = None  # (positive, column side)
+    if isinstance(node, (exp.Contains, exp.StartsWith)):
+        if _value_literal(node.expression):
+            found = node, node.this
+    elif isinstance(node, (exp.RegexpLike, exp.RegexpFullMatch, exp.SimilarTo)):
+        if _value_literal(node.expression, pattern=True):
+            found = node, node.this
+    elif isinstance(node, exp.Anonymous) and str(node.this).upper() in ("PREFIX", "SUFFIX"):
+        args = node.expressions
+        if len(args) == 2 and _value_literal(args[1]):
+            found = node, args[0]
+    elif isinstance(node, exp.ArrayContains):
+        if _value_list(node.this):
+            found = node, node.expression
+    elif isinstance(node, exp.In) and node.args.get("query") is not None:
+        query = node.args["query"].this
+        if (
+            isinstance(query, exp.Select)
+            and query.args.get("from") is None
+            and query.args.get("from_") is None
+            and query.expressions
+            and all(_value_literal(x) for x in query.expressions)
+        ):
+            found = node, node.this
+    elif isinstance(node, (exp.NullSafeEQ, exp.NullSafeNEQ)):
+        for side, other in ((node.this, node.expression), (node.expression, node.this)):
+            if _value_literal(other) and not isinstance(side, exp.Literal):
+                found = exp.EQ(this=side.copy(), expression=other.copy()), side
+                negated = negated != isinstance(node, exp.NullSafeNEQ)
+                break
+    elif isinstance(node, (exp.EQ, exp.NEQ, exp.GT, exp.GTE)):
+        left, right = node.this, node.expression
+        if isinstance(node, exp.EQ) and isinstance(right, exp.Any):
+            if _value_list(right.this):
+                found = node, left
+        elif (
+            isinstance(left, exp.StrPosition)
+            and isinstance(right, exp.Literal)
+            and not right.is_string
+            and _value_literal(left.args.get("substr"))
+            and (str(right.this), type(node)) in (
+                ("0", exp.GT), ("1", exp.GTE), ("0", exp.NEQ), ("0", exp.EQ)
+            )
+        ):
+            positive = exp.GT(this=left.copy(), expression=exp.Literal.number(0))
+            found = positive, left.this
+            negated = negated != isinstance(node, exp.EQ)
+    if found is None:
+        return None
+    col = _one_column(found[1])
+    return None if col is None else (found[0], col, "neg" if negated else "pos")
+
+
 def _leaves(cond: exp.Expression | None) -> list[exp.Expression]:
     """The comparisons under AND and OR, each on its own. A NOT over a group stays whole."""
     if cond is None:
@@ -1419,7 +1532,7 @@ def _scan(
         if not isinstance(scope.expression, exp.Select):
             continue
         for leaf, nested, origin in _conditions(scope):
-            shaped = _string_conjunct(leaf)
+            shaped = _string_conjunct(leaf) or _value_test(leaf)
             if shaped is not None:
                 found.append((shaped[0], shaped[1], shaped[2], scope, nested, origin))
     if not found:
@@ -1454,12 +1567,18 @@ def _scan(
             # alias groups the ontology declares on this column (amendment 2026-12-03d):
             # each group then needs one stored member. Model SQL meets the same rule.
             #: (positive form, the literal as written, one among others, value to echo)
+            # Only the four operators carry a literal F-TBD-115 may rewrite.
+            plain = isinstance(node, (exp.EQ, exp.Like, exp.ILike, exp.In)) and not isinstance(
+                node.args.get("expression"), exp.Any
+            )
             probes: list[tuple[exp.Expression, str | None, bool, str | None]] = [
                 (
                     node,
-                    _member(node) if isinstance(node, exp.In) else _written(node),
+                    (_member(node) if isinstance(node, exp.In) else _written(node))
+                    if plain
+                    else None,
                     nested,
-                    _written(node) if nested else None,
+                    _written(node) if nested and plain else None,
                 )
             ]
             if isinstance(node, exp.In) and len(node.expressions) > 1:
@@ -1495,9 +1614,8 @@ def _scan(
                 )
                 if probed is not None:
                     miss, stored, more = probed
-                    misses.append(
-                        _Missed(miss, origin, raw, tuple(stored), more, rel, _side(positive))
-                    )
+                    side = _side(positive) if plain else None
+                    misses.append(_Missed(miss, origin, raw, tuple(stored), more, rel, side))
                     missed = True
             if missed:
                 continue
