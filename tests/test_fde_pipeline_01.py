@@ -77,10 +77,52 @@ def test_ambiguous_golds_are_dropped(tmp_path: Path) -> None:
     empty = {"gold_sql": "SELECT k FROM s WHERE v > 9", "ordered": False}
     nulls = {"gold_sql": "SELECT SUM(v) FROM s WHERE v > 9", "ordered": False}
     ok = {"gold_sql": "SELECT k, v FROM s ORDER BY v DESC LIMIT 1", "ordered": True}
+    # Internal tie on the sort key, unique secondary key: membership is fixed.
+    internal = {
+        "gold_sql": "SELECT k, v FROM s ORDER BY v DESC, k ASC LIMIT 3",
+        "ordered": True,
+    }
     assert fp._gold_problem(db, tie) == "tie_at_limit"
     assert fp._gold_problem(db, empty) == "empty"
     assert fp._gold_problem(db, nulls) == "all_null"
     assert fp._gold_problem(db, ok) is None
+    assert fp._gold_problem(db, internal) is None
+
+
+def test_top5_name_tiebreaker_keeps_seed_455_t196_g19_stable(tmp_path: Path, monkeypatch) -> None:
+    """Fleet run 455 tenant 196 g19: two outlets share 200.25, 6th is 195.17.
+
+    ORDER BY total DESC LIMIT 5 is not unique. DuckDB threads permute 4th/5th
+    and ordered fidelity flakes. The name key makes the gold one order.
+    """
+    monkeypatch.setattr(fp, "_infer_fks", lambda *_a, **_k: [])
+    spec = fp.TenantSpec(
+        tenant="s455x1_t196_fnb_generated",
+        source={"kind": "generated"},
+        glossary={},
+        generated={"seed": 455, "index": 196, "rows_scale": 1},
+    )
+    t = fp.regenerate(spec)
+    assert t is not None
+    spec.glossary = t.labels
+    work = tmp_path / spec.tenant
+    work.mkdir()
+    ext = fp.stage_extract(spec, work)
+    views = Path(ext["views"])
+    prof = fp.stage_profile(views, ext["pk"])
+    onto = fp.stage_ontology(prof, prof["pk_used"], ext["fk"], spec.glossary)
+    pack = fp.stage_pack(onto, views, spec.glossary)
+    g19 = next(item for item in pack["questions"] if item["id"] == "g19")
+    assert g19["template"] == "top5_dim" and g19["ordered"] is True
+    sql = g19["gold_sql"]
+    assert "ORDER BY total DESC," in sql and "ASC LIMIT 5" in sql
+    orders = {
+        tuple(row[0] for row in fp.fs.run_select(views, sql)[1]) for _ in range(20)
+    }
+    assert len(orders) == 1
+    ev = fp.stage_eval_offline(spec, ext, onto, pack, prof, work)
+    assert ev["fidelity"]["mismatch"] == 0
+    assert ev["fidelity"]["ids"] == []
 
 
 def test_tenant_file_refuses_inline_password(tmp_path: Path) -> None:

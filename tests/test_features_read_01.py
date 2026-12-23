@@ -11,6 +11,7 @@ _FLAGS = (
     "DMS_GOV_CONSOLE",
     "DMS_ACTIONS",
     "DMS_FIGURE_DRILL",
+    "DMS_ONTO_REVIEW_UI",
 )
 
 
@@ -39,7 +40,10 @@ def test_features_default_off(monkeypatch) -> None:
         "business_view": False,
         "gov_console": False,
         "actions": False,
+        "sources_page": False,
         "figure_drill": False,
+        "onto_review_ui": False,
+        "onto_review": False,
     }
 
 
@@ -52,6 +56,8 @@ def test_features_reject_words(monkeypatch) -> None:
         DMS_GOV_CONSOLE="true",
         DMS_ACTIONS="true",
         DMS_FIGURE_DRILL="true",
+        DMS_ONTO_REVIEW_UI="true",
+        DMS_ONTO_ASK="true",
     ) == {
         "ready_guide": False,
         "sign": False,
@@ -60,7 +66,10 @@ def test_features_reject_words(monkeypatch) -> None:
         "business_view": False,
         "gov_console": False,
         "actions": False,
+        "sources_page": False,
         "figure_drill": False,
+        "onto_review_ui": False,
+        "onto_review": False,
     }
 
 
@@ -80,7 +89,10 @@ def test_features_digit_one(monkeypatch) -> None:
         DMS_BUSINESS_VIEW="1",
         DMS_GOV_CONSOLE="1",
         DMS_ACTIONS="1",
+        DMS_SOURCES_PAGE="1",
         DMS_FIGURE_DRILL="1",
+        DMS_ONTO_REVIEW_UI="1",
+        DMS_ONTO_ASK="1",
     ) == {
         "ready_guide": True,
         "sign": True,
@@ -89,5 +101,8 @@ def test_features_digit_one(monkeypatch) -> None:
         "business_view": True,
         "gov_console": True,
         "actions": True,
+        "sources_page": True,
         "figure_drill": True,
+        "onto_review_ui": True,
+        "onto_review": True,
     }

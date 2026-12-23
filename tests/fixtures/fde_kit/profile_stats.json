@@ -1,0 +1,52 @@
+{
+  "schema": "netie.fde.profile_stats/1",
+  "entities": [
+    {
+      "name": "orders",
+      "row_count": 12000,
+      "duplicate_keys": 0,
+      "type_consistency": {"order_id": "ok", "status": "ok"},
+      "columns": {
+        "order_id": {"null_rate": 0.0, "distinct_estimate": 12000, "type_consistency": "ok"},
+        "customer_id": {"null_rate": 0.0, "distinct_estimate": 900, "type_consistency": "ok"},
+        "status": {"null_rate": 0.0, "distinct_estimate": 4, "type_consistency": "ok"},
+        "shipped_at": {"null_rate": 0.12, "distinct_estimate": 4000, "type_consistency": "ok"}
+      }
+    },
+    {
+      "name": "order_lines",
+      "row_count": 48000,
+      "duplicate_keys": 0,
+      "type_consistency": {"line_id": "ok", "qty": "ok"},
+      "columns": {
+        "line_id": {"null_rate": 0.0, "distinct_estimate": 48000, "type_consistency": "ok"},
+        "order_id": {"null_rate": 0.0, "distinct_estimate": 12000, "type_consistency": "ok"},
+        "sku": {"null_rate": 0.0, "distinct_estimate": 220, "type_consistency": "ok"},
+        "qty": {"null_rate": 0.0, "distinct_estimate": 40, "type_consistency": "ok"},
+        "line_amount": {"null_rate": 0.0, "distinct_estimate": 9000, "type_consistency": "ok"}
+      }
+    },
+    {
+      "name": "customers",
+      "row_count": 900,
+      "duplicate_keys": 0,
+      "type_consistency": {"email": "ok"},
+      "columns": {
+        "customer_id": {"null_rate": 0.0, "distinct_estimate": 900, "type_consistency": "ok"},
+        "email": {"null_rate": 0.02, "distinct_estimate": 890, "type_consistency": "ok"},
+        "region": {"null_rate": 0.0, "distinct_estimate": 6, "type_consistency": "ok"}
+      }
+    },
+    {
+      "name": "shipments",
+      "row_count": 8000,
+      "duplicate_keys": 0,
+      "type_consistency": {"shipment_id": "ok"},
+      "columns": {
+        "shipment_id": {"null_rate": 0.0, "distinct_estimate": 8000, "type_consistency": "ok"},
+        "order_id": {"null_rate": 0.0, "distinct_estimate": 7900, "type_consistency": "ok"},
+        "carrier": {"null_rate": 0.0, "distinct_estimate": 5, "type_consistency": "ok"}
+      }
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "rows": [
+    {"table_schema": "dbo", "table_name": "Employee", "index_name": "PK_Employee", "is_unique": true, "column_name": "emp_id", "key_ordinal": 1}
+  ]
+}

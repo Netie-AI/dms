@@ -27,7 +27,9 @@ is on the ontology receipt.
 
 The source password is read from ``FDE_SOURCE_PASSWORD`` and the DMS bearer from
 ``FDE_DMS_BEARER``, never from argv, and neither is printed. Exit 0 only when
-every step passed.
+every step passed. The bearer goes on the SQL connect too (FDE-LAND-BEARER-01): a
+host install with ``DMS_CONNECT_AUTH=1`` or ``DMS_HARNESS_SEC=1`` and no SSO refuses
+an anonymous connect with 401 ``connect_auth_required``.
 
     FDE_SOURCE_PASSWORD=... python scripts/verify/fde_land.py \\
         --dms-url https://dms.customer.internal --kind postgresql \\
@@ -119,6 +121,9 @@ HINTS: dict[str, str] = {
     "steward_grant_required": "the DMS actor is not a steward: set DMS_ACTOR_ROLE=steward "
     "for the person approving",
     "ontology_store_unavailable": "the Space ontology store is down: check DATABASE_URL",
+    "connect_auth_required": "this DMS refuses an anonymous SQL connect (DMS_CONNECT_AUTH=1 "
+    "or DMS_HARNESS_SEC=1): set FDE_DMS_BEARER to the DMS service bearer, the file "
+    "DMS_OV_SERVICE_TOKEN_FILE names, or sign in with DMS_SSO=1",
 }
 
 
@@ -249,6 +254,7 @@ def _connect(
     space_name: str | None,
     tables: list[str] | None,
     max_rows: int | None,
+    bearer: str | None = None,
 ) -> tuple[Receipt, str]:
     created = None
     if not space_id:
@@ -271,7 +277,9 @@ def _connect(
         "tables": tables,
         "max_rows": max_rows,
     }
-    r = client.post("/v1/studio/sources/sql", json=body)
+    # No header without a bearer: the laptop flow (switch off) is unchanged.
+    headers = {"Authorization": f"Bearer {bearer}"} if bearer else None
+    r = client.post("/v1/studio/sources/sql", json=body, headers=headers)
     if r.status_code != 200:
         raise _http_refusal("connect", r, "connect_failed")
     out = r.json()
@@ -619,7 +627,13 @@ def run_landing(
     ask_oracle = oracle or source_oracle(cfg)
     try:
         got, sid = _connect(
-            client, cfg, space_id=space_id, space_name=space_name, tables=tables, max_rows=max_rows
+            client,
+            cfg,
+            space_id=space_id,
+            space_name=space_name,
+            tables=tables,
+            max_rows=max_rows,
+            bearer=bearer,
         )
         receipts.append(got)
         receipts.append(

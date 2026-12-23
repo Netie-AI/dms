@@ -285,3 +285,17 @@ def saved_sql(question: str, *, space_id: str | None, asker: str | None) -> list
             for row in _SAVED.values()
             if row.asker == who and row.space_id == sid and row.question == (question or "")
         ]
+
+
+def has_saved_for_space(space_id: str | None) -> bool:
+    """True when this Space has at least one stored learned SQL example.
+
+    Flag off is a miss: those rows are not retrieved as examples.
+    """
+    if not enabled():
+        return False
+    sid = (space_id or "").strip()
+    if not sid:
+        return False
+    with _LOCK:
+        return any(row.space_id == sid for row in _SAVED.values())

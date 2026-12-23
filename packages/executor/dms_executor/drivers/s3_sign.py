@@ -10,7 +10,7 @@ import hashlib
 import hmac
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 
 def _quote(value: str, *, safe: str = "") -> str:
@@ -25,7 +25,8 @@ def _canonical_query(query: str) -> str:
         if not piece:
             continue
         key, _, raw = piece.partition("=")
-        parts.append((_quote(key), _quote(raw)))
+        # Unquote first, so a query that is already encoded is not encoded twice.
+        parts.append((_quote(unquote(key)), _quote(unquote(raw))))
     parts.sort()
     return "&".join(f"{key}={value}" for key, value in parts)
 
@@ -33,7 +34,7 @@ def _canonical_query(query: str) -> str:
 def _canonical_path(path: str) -> str:
     if not path:
         return "/"
-    segments = [_quote(segment, safe="") for segment in path.split("/")]
+    segments = [_quote(unquote(segment), safe="-_.~") for segment in path.split("/")]
     rendered = "/".join(segments)
     if path.startswith("/") and not rendered.startswith("/"):
         rendered = "/" + rendered
@@ -112,11 +113,13 @@ def signed_url(
     extra_headers: Mapping[str, str] | None = None,
     now: datetime | None = None,
     tls: bool = False,
+    region: str = "us-east-1",
 ) -> tuple[str, dict[str, str]]:
     """Path-style URL plus signed headers. ``endpoint`` is host or host:port."""
     scheme = "https" if tls else "http"
     base = endpoint if "://" in endpoint else f"{scheme}://{endpoint}"
     split = urlsplit(base)
+    # ``path`` and ``query`` arrive percent-encoded when a name needs it.
     url = urlunsplit((split.scheme, split.netloc, path, query, ""))
     headers = sign(
         method,
@@ -125,6 +128,7 @@ def signed_url(
         payload,
         access_key=access_key,
         secret_key=secret_key,
+        region=region,
         now=now,
     )
     return url, headers

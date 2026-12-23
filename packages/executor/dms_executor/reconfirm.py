@@ -111,18 +111,8 @@ def question_is_destructive(text: str) -> bool:
     return False
 
 
-#: Direct abstain is for real personal data, not a public name or street
-#: column the asking role is granted. Name and address stay masked in cells.
-_HARD_PII_KINDS = frozenset({"nric", "phone", "email", "account", "dob", "passport"})
-
-
 def question_requests_pii(question: str) -> bool:
-    """True when a word in the question is a hard PII kind (email, NRIC, phone, DOB).
-
-    A school street or member name on public granted data is not a whole-answer
-    refusal. ``classify_column`` still masks those cells. Fail closed on a
-    classifier error.
-    """
+    """True when a word in the question is a PII column name to the classifier."""
     from dms_core.pii import classify_column
 
     for raw in str(question or "").split():
@@ -133,7 +123,7 @@ def question_requests_pii(question: str) -> bool:
             kind = classify_column(word, ())
         except Exception:
             return True
-        if kind in _HARD_PII_KINDS:
+        if kind is not None:
             return True
     return False
 
@@ -303,7 +293,7 @@ def write_suggested_question(
 def _text_from_payload(payload: Any) -> str:
     if isinstance(payload, str):
         return payload.strip()
-    if not isinstance(payload, dict):
+    if not isinstance(payload, dict) or payload.get("ok") is False:
         return ""
     for key in ("suggested_question", "answer", "text"):
         val = payload.get(key)

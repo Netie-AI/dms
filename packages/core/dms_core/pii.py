@@ -1190,6 +1190,7 @@ def mask_payload(
     name_values: Sequence[str] | None = None,
     exempt_values: Sequence[str] | None = None,
     schema_terms: Sequence[str] | None = None,
+    source_kinds: Mapping[str, Kind] | None = None,
 ) -> dict[str, Any]:
     """Mask PII in customer-visible fields. Numeric aggregates stay numbers.
 
@@ -1197,6 +1198,8 @@ def mask_payload(
     and no code-column exemption). A dict maps each served column to source
     column names from sqlglot lineage. An empty source set means that column
     could not be traced: a date stays masked, and a passport shape is not exempt.
+    ``source_kinds`` names row columns whose source column is personal or could
+    not be proven: every value there is masked, whatever it looks like.
     """
     global _UNTRACED_DATE_COLUMNS
     row_list = [dict(r) for r in (rows or []) if isinstance(r, dict)]
@@ -1208,6 +1211,9 @@ def mask_payload(
         new_row: dict[str, Any] = {}
         for key, val in row.items():
             kind = _should_mask_cell(str(key), val, kinds, column_sources, masker)
+            forced = (source_kinds or {}).get(str(key))
+            if not kind and forced and val is not None and not isinstance(val, bool):
+                kind = None if is_mask_token(val) else forced
             if kind:
                 token = masker.token(kind, val)
                 new_row[key] = token
