@@ -751,10 +751,10 @@ def _figures(plan: Plan, view: ConfirmedView, measures: Sequence[MeasureInfo]) -
     for o in plan.order:
         hit = orderable.get(_squash(o.by))
         if hit is None:
-            measure = _measure(view, o.by) if "." not in o.by else None
-            if measure is None or measure.name not in aggs:
+            by_measure = _measure(view, o.by) if "." not in o.by else None
+            if by_measure is None or by_measure.name not in aggs:
                 return Fix(f"order names {o.by!r}, which is not in the plan.")
-            hit = (aggs[measure.name], _snake(measure.name))
+            hit = (aggs[by_measure.name], _snake(by_measure.name))
         orders.append(f"{hit[0]} {o.direction.upper()} NULLS LAST")
         order_columns.append(hit[1])
     if plan.limit is not None and not groups:

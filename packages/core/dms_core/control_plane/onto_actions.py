@@ -143,7 +143,7 @@ def declare(
             raise ActionRefused("property_taken", f"{title} already has {prop.name}.")
         props[prop.name] = prop
     known = {*props, *source, *key}
-    rules = []
+    rules: list[Rule] = []
     for raw in payload.get("rules") or []:
         rule = _rule(raw, known)
         if rule.name in {r.name for r in rules}:

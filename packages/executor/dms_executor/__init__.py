@@ -28,6 +28,9 @@ from dms_executor import estate_catalog as estate_catalog  # ESTATE-CATALOG-01, 
 from dms_executor import executed_trace
 from dms_executor import feedback_loop as feedback_loop
 from dms_executor import inplace_query as inplace_query  # QUERY-IN-PLACE, for wiring
+from dms_executor import onto_objects as onto_objects  # dms#280, for wiring
+from dms_executor import onto_review as onto_review  # dms#283, for wiring
+from dms_executor import onto_view as onto_view  # dms#284, for wiring
 from dms_executor import profile_card as profile_card  # PROFILE-CARD-01, for wiring
 from dms_executor.abstain import (
     backstop_missing_ticket,

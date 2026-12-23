@@ -128,11 +128,11 @@ def things(
             [f"%{safe}%"] * len(kind.source),
         ):
             key = {k: str(raw[k]) for k in kind.key}
-            row = mine.get(key_text(key))
+            kept = mine.get(key_text(key))
             shown = {
                 c: _mask_cell(masker, kind.name, c, raw[c]) for c in kind.source if c not in key
             }
-            found.append({"key": key, "source": shown, "own": row.props if row else {}})
+            found.append({"key": key, "source": shown, "own": kept.props if kept else {}})
     return {
         "type": kind.title,
         "own": kind.own,

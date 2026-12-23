@@ -1716,9 +1716,7 @@ def propose_ontology_ai(*, actor: str, tenant_id: str, space_id: str) -> dict[st
 
 # ---- ontology review and DMS's own objects (dms#284, dms#280). The routes hold the gate.
 def onto_ask_enabled() -> bool:
-    from dms_executor.onto_view import enabled
-
-    return enabled()
+    return dms_executor.onto_view.enabled()
 
 
 def onto_space_id(space_id: str) -> str:
@@ -1726,9 +1724,7 @@ def onto_space_id(space_id: str) -> str:
 
 
 def onto_demo_space(space_id: str) -> bool:
-    from dms_executor.demo_grants import is_demo_space
-
-    return is_demo_space(onto_space_id(space_id) or None)
+    return dms_executor.is_demo_space(onto_space_id(space_id) or None)
 
 
 def _onto_scope(space_id: str) -> tuple[Any, list[str], str]:
@@ -1741,80 +1737,71 @@ def _onto_scope(space_id: str) -> tuple[Any, list[str], str]:
 
 
 def onto_review_page(space_id: str) -> dict[str, Any]:
-    from dms_executor.onto_review import review
-
-    return review(*_onto_scope(space_id))
+    return dms_executor.onto_review.review(*_onto_scope(space_id))
 
 
 def onto_review_propose(space_id: str, *, actor: str, tenant_id: str) -> dict[str, Any]:
-    from dms_executor.onto_review import propose
-
     path, tables, space = _onto_scope(space_id)
-    return propose(path, tables, space_id=space, actor=actor, tenant_id=tenant_id)
+    return dms_executor.onto_review.propose(
+        path, tables, space_id=space, actor=actor, tenant_id=tenant_id
+    )
 
 
 def onto_review_need(
     space_id: str, need: dict[str, Any], *, actor: str, tenant_id: str
 ) -> dict[str, Any]:
-    from dms_executor.onto_review import propose_need
-
     path, tables, space = _onto_scope(space_id)
-    return propose_need(path, tables, need, space_id=space, actor=actor, tenant_id=tenant_id)
+    return dms_executor.onto_review.propose_need(
+        path, tables, need, space_id=space, actor=actor, tenant_id=tenant_id
+    )
 
 
 def onto_review_measure(
     space_id: str, body: dict[str, Any], *, actor: str, tenant_id: str
 ) -> dict[str, Any]:
-    from dms_executor.onto_review import write_measure
-
     path, tables, space = _onto_scope(space_id)
-    return write_measure(path, tables, body, space_id=space, actor=actor, tenant_id=tenant_id)
+    return dms_executor.onto_review.write_measure(
+        path, tables, body, space_id=space, actor=actor, tenant_id=tenant_id
+    )
 
 
 def onto_review_decide(
     space_id: str, item_id: str, decision: str, changes: dict[str, str]
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
-    from dms_executor.onto_review import decide
-
-    return decide(*_onto_scope(space_id), item_id, decision, changes)
+    return dms_executor.onto_review.decide(*_onto_scope(space_id), item_id, decision, changes)
 
 
 def onto_things(space_id: str, title: str, find: str) -> dict[str, Any]:
-    from dms_executor.onto_objects import space_catalog, things
-
     path, tables, space = _onto_scope(space_id)
-    catalog, rows = space_catalog(path, tables, space)
-    return things(catalog, rows, space, title, find)
+    catalog, rows = dms_executor.onto_objects.space_catalog(path, tables, space)
+    return dms_executor.onto_objects.things(catalog, rows, space, title, find)
 
 
 def onto_own_type(
     space_id: str, title: str, key: str, *, actor: str, tenant_id: str
 ) -> dict[str, Any]:
-    from dms_executor.onto_objects import own_type
-    from dms_executor.onto_review import _store
-
-    got = _store([("object", own_type(title, key))], onto_space_id(space_id), actor, tenant_id)
+    item = ("object", dms_executor.onto_objects.own_type(title, key))
+    got = dms_executor.onto_review._store([item], onto_space_id(space_id), actor, tenant_id)
     return {"status": "proposed", "item_ids": [i["id"] for i in got["items"]]}
 
 
 def onto_declare(
     space_id: str, item_id: str, own_properties: list[dict[str, Any]], rules: list[dict[str, Any]]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    from dms_executor.onto_objects import changed_object
-    from dms_executor.onto_view import scoped_items
-
     path, tables, space = _onto_scope(space_id)
-    payload = changed_object(path, tables, space, item_id, own_properties, rules)
-    row = next(r for r in scoped_items(space, "approved") if r["id"] == item_id)
+    payload = dms_executor.onto_objects.changed_object(
+        path, tables, space, item_id, own_properties, rules
+    )
+    items = dms_executor.onto_view.scoped_items(space, "approved")
+    row = next(r for r in items if r["id"] == item_id)
     return row, payload
 
 
 def onto_run_propose(space_id: str, request: dict[str, Any], *, actor: str) -> Any:
     from dms_core.control_plane import onto_actions
-    from dms_executor.onto_objects import space_catalog
 
     path, tables, space = _onto_scope(space_id)
-    catalog, rows = space_catalog(path, tables, space)
+    catalog, rows = dms_executor.onto_objects.space_catalog(path, tables, space)
     return onto_actions.propose(
         request, catalog, onto_actions.things_store(), rows, space=space, actor=actor
     )
@@ -1824,10 +1811,9 @@ def onto_run_apply(
     space_id: str, run_id: str, *, actor: str, approval_ref: str, append: Any
 ) -> Any:
     from dms_core.control_plane import onto_actions
-    from dms_executor.onto_objects import space_catalog
 
     path, tables, space = _onto_scope(space_id)
-    catalog, rows = space_catalog(path, tables, space)
+    catalog, rows = dms_executor.onto_objects.space_catalog(path, tables, space)
     return onto_actions.apply(
         run_id, catalog, onto_actions.things_store(), rows,
         space=space, actor=actor, approval_ref=approval_ref, append=append,
