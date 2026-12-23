@@ -2,6 +2,12 @@
 
 Append-only. Never edited, only added to. Newest first.
 
+## 2026-12-23 - HARNESS-BUDGET-01: model calls work inside a daily limit with DMS_HARNESS_SEC=1
+
+- **Fixed.** OpenVault serves no tenant budget route, so the flag refused every Cortex generate call, and the main model path (`post_chat`) was not checked at all. Now every model call DMS sends is checked. When OpenVault answers 404, DMS counts calls per tenant per UTC day (`DMS_BUDGET_CALLS_PER_DAY`, default 200) in `model_calls.sqlite` beside the warehouse file. Any other OpenVault failure still refuses. A founder decision (F23) still stands on whether OpenVault should own this.
+- **Added.** `netie.py` starts Studio, prints the address to open, and has `doctor`. It mints the DMS service bearer at install.
+- **Fixed.** The Compose appliance points at OpenVault on 5080, a port Cortex accepts.
+
 ## 2026-12-23 - HARNESS-SHAPE-01 and the accuracy branch, BIRD Mini-Dev first 100
 
 - **What.** main plus #1030 (with #1013/#1029), #1032, #1031, #1027, #1026 and #1028. A result whose shape would be refused goes back to the model once. A 5xx or empty model reply is tried once more.

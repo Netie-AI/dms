@@ -102,6 +102,7 @@ CODE_UNREACHABLE = "ov_unreachable"
 CODE_KEY_MISSING = "ov_api_key_missing"
 CODE_URL_MISSING = "openvault_url_missing"
 CODE_DEADLINE = "ov_deadline_spent"
+CODE_TENANT_BUDGET = "tenant_budget_denied"
 CODE_UNREADABLE = "ov_reply_unreadable"
 BUDGET_ERROR_TYPE = "openvault_ask_budget_exceeded"
 
@@ -243,6 +244,22 @@ class OvBudgetStop(OvCallError):
 
     def __init__(self, **kwargs: Any) -> None:
         super().__init__(CODE_BUDGET, **kwargs)
+
+
+class TenantBudgetDenied(OvCallError):
+    """This tenant's limit refused the call (DMS_HARNESS_SEC). Nothing was sent."""
+
+    def __init__(self) -> None:
+        super().__init__(CODE_TENANT_BUDGET)
+
+
+def _require_budget() -> None:
+    """Every model call spends one unit of the tenant budget. Flag off allows."""
+    from dms_core.harness_sec import budget_allows
+
+    tenant = os.environ.get("DMS_TENANT_ID", "").strip() or "default"
+    if not budget_allows(tenant):
+        raise TenantBudgetDenied()
 
 
 class EgressDenied(OvCallError):
@@ -927,6 +944,7 @@ def post_chat(
     if named is not None and named != egress.role:
         raise ValueError("egress_role_mismatch")
     if direct_enabled():
+        _require_budget()
         return _post_direct(
             body,
             upstream_s=upstream_s,
@@ -950,6 +968,7 @@ def post_chat(
         fixed.update(extra_headers)
     fixed.update(ask_headers(ask_id=ask_id, ask_budget_usd=ask_budget_usd, escalate=escalate))
     require_leave(egress, api_key=api_key if auth else None, default_base=default_base)
+    _require_budget()
     end = deadline if deadline is not None else _DEADLINE.get()
     if end is None:
         end = time.monotonic() + max(0.0, float(default_wait_s))
@@ -1123,6 +1142,7 @@ __all__ = [
     "require_leave",
     "OvBusy",
     "OvCallError",
+    "TenantBudgetDenied",
     "ask_headers",
     "bind_deadline",
     "busy_reason",

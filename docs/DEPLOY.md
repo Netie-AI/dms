@@ -19,7 +19,7 @@ git clone https://github.com/Netie-AI/dms.git && cd dms
 python3 scripts/install/netie.py install --sample      # or --file your.csv
 ```
 
-It checks the machine, fetches Cortex and OpenVault, writes secrets to mode-600 files under `~/netie/secrets`, starts Postgres, OpenVault, Cortex and DMS, checks health, creates "First Space" and loads the table. Part way through it asks you to choose the vault passphrase. It is not stored anywhere. Running the command again is safe.
+It checks the machine, fetches Cortex and OpenVault, writes secrets to mode-600 files under `~/netie/secrets`, starts Postgres, OpenVault, Cortex, DMS and Studio (the web page), checks health, creates "First Space" and loads the table. It ends by printing the one address to open, `http://127.0.0.1:8088`. It needs `git`, `uv`, PostgreSQL and Node.js 22. Part way through it asks you to choose the vault passphrase. It is not stored anywhere. Running the command again is safe.
 
 | Then | Command (`N="python3 scripts/install/netie.py"`) |
 |------|------|
@@ -27,10 +27,11 @@ It checks the machine, fetches Cortex and OpenVault, writes secrets to mode-600 
 | Load another file | `$N land --file sales.xlsx --space Sales` |
 | Add a model provider key | `OPENVAULT_HOME=~/netie/openvault-home python3 ~/netie/src/openvault/scripts/add_key.py --api http://127.0.0.1:5080 --provider <provider>` |
 | What is running | `$N status` |
+| What is missing (vault sealed, no provider key, no AI answer, port taken, daily limit used up) | `$N doctor` (sends one very small test message to the model) |
 | Stop | `$N stop` |
 | Remove everything it created | `$N uninstall` |
 
-API sign-in: `admin@netie.local`, password in `~/netie/secrets/admin_password`. Studio (the web page) is not started by this command; see host install steps 4 and 6. Questions need a model provider key in OpenVault. It sets `DMS_HARNESS_SEC=1`, which currently refuses every model call (see "Keys and OpenVault").
+API sign-in: `admin@netie.local`, password in `~/netie/secrets/admin_password`. Studio is served by `vite preview` on this machine only; for other people to reach it, use the host install with nginx. Questions need a model provider key in OpenVault. It sets `DMS_HARNESS_SEC=1`, so model calls are limited to 200 a day (`install --calls-per-day N`, then `stop` and `start`; see "Keys and OpenVault").
 
 ## Appliance (Compose): TLS only, install-time secrets
 
@@ -67,6 +68,8 @@ rm -f deploy/wheelhouse/*.whl
 python3 -m venv /tmp/wheelbuild && /tmp/wheelbuild/bin/pip install build
 /tmp/wheelbuild/bin/python -m build --wheel --outdir deploy/wheelhouse <cortex checkout>/packages/cortex_contract
 ```
+
+The containers reach OpenVault and Cortex on the host at `host.docker.internal`, OpenVault on port `5080` (`OPENVAULT_URL` overrides it). Cortex refuses port 5000 for key checks, so do not move OpenVault back there. Both must listen on an address the containers can reach, which on Linux is not `127.0.0.1`; keep that address closed to other machines.
 
 Then:
 
@@ -372,6 +375,8 @@ Cortex checks every `ov_` key it receives (the `CORTEX_API_KEY` DMS sends) with 
 - `CORTEX_OV_VERIFY_URL`: loopback only, never port 5000 (`ov_verify_url_port_5000`). `start-cortex.sh` sets `http://127.0.0.1:5080`, the one OpenVault listener; set it in `/etc/netie/cortex.env` only if you move that listener. This is why OpenVault is not on its own default port 5000 here: with it there, every write answers 403 `gate_refused`.
 - `OPENVAULT_VERIFY_SERVICES=cortex` on OpenVault (set by its launcher; default empty, so a service bearer is refused: `ov_verify_unauthorized`).
 
+**Mint the `dms` bearer too** when `DMS_HARNESS_SEC=1`: run the command below with `{"service_id":"dms"}`, writing to the path in `DMS_OV_SERVICE_TOKEN_FILE`.
+
 **Mint the `cortex` bearer** after "Vault set-up" below. It is returned once; this writes it to its file without printing it:
 
 ```bash
@@ -488,7 +493,8 @@ Measured 2026-12-23 on 4 CPUs, 4 GB RAM, Ubuntu 22.04, no model: about 2 GB of d
 - DMS and Cortex hold only OpenVault-issued bearers, each a mode-600 file: the DMS service bearer (`DMS_OV_SERVICE_TOKEN_FILE`, minted by DMS), the DMS-to-Cortex key (`/etc/netie/dms_cortex_api_key`, exported as `CORTEX_API_KEY`), and Cortex's verify bearer (`CORTEX_OV_SERVICE_TOKEN_FILE`).
 - One DMS code path still reads a provider key from the environment: `DMS_CREATE_GENERATOR=cursor_api` reads `CURSOR_API_KEY`. Leave it unset. `DMS_HARNESS_SEC=1` refuses it (`cursor_direct_refused`). The `DMS_CCA_PROPOSER=anthropic` recogniser, which read `ANTHROPIC_API_KEY`, was removed by EGRESS-GATE-01 (F-TBD-69): that value now fails with `ProposerUnavailable`, and no DMS code reads `ANTHROPIC_API_KEY`.
 - Models are routed by role, with hard USD caps, in the route policy file (`OPENVAULT_ROUTE_POLICY`, read per request). A paid model with no price is refused (`cost_unknown`), and a call that would pass a cap is refused with 402 `budget_exceeded` instead of moving to another model. DMS never names a model.
-- With `DMS_HARNESS_SEC=1`, every provider call is refused (`tenant_budget_denied`) until HARNESS-BUDGET-01 (F-TBD-73) lands. There is no OpenVault route to set a per-tenant cap today. The per-route USD caps in the OpenVault route policy (above) still apply.
+- With `DMS_HARNESS_SEC=1`, DMS limits its model calls per tenant per UTC day (HARNESS-BUDGET-01). `DMS_BUDGET_CALLS_PER_DAY` sets the number (default 200; `0` allows none; a value that is not a whole number allows none). Past it the ask says the daily limit is used up and gives no figure. The count is kept in `model_calls.sqlite` beside `DMS_WAREHOUSE_DB` (`~/.dms` when unset, which in a container is lost when the container is replaced). One ask can use several calls. It counts the calls DMS sends and its Cortex generate requests, not calls Cortex makes on its own. OpenVault has no tenant budget route today (founder decision F23); if it serves one, its answer is used instead. The per-route USD caps in the OpenVault route policy (above) still apply.
+- The budget check reads DMS's OpenVault service bearer (`DMS_OV_SERVICE_TOKEN_FILE`). Without it every model call is refused, so mint it at install time (below), not at first use.
 
 **Vault set-up.** OpenVault writes its admin token to `$OPENVAULT_HOME/admin_token` (mode 600). The passphrase is yours. Generate it into a mode-600 file, and keep one offline copy where the customer keeps recovery secrets: without it a restored vault cannot be unsealed. Nothing on the host reads this file by itself (auto-unlock is off, step 8): the operator reads it, or types the passphrase, to unseal. A copy on the host means anyone with root there can unseal; on a stricter install keep it off the host and type it. A header file keeps the admin token off command lines and out of `ps`:
 

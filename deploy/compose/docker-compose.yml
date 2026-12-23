@@ -55,7 +55,9 @@ services:
     environment:
       DATABASE_URL: "postgresql://dms:${DMS_DB_PASSWORD:?DMS_DB_PASSWORD is required - set it in deploy/compose/.env, no default is shipped}@postgres:5432/dms"
       CORTEX_URL: ${CORTEX_URL:-http://host.docker.internal:8010}
-      OPENVAULT_URL: ${OPENVAULT_URL:-http://host.docker.internal:5000}
+      # 5080, not OpenVault's own 5000: Cortex refuses 5000 for key checks, so the
+      # one OpenVault listens on 5080 (see docs/DEPLOY.md).
+      OPENVAULT_URL: ${OPENVAULT_URL:-http://host.docker.internal:5080}
       # KEY-01 (dms#273): no default key. Empty = unset = keyed Cortex calls refuse by name.
       CORTEX_API_KEY: ${CORTEX_API_KEY:-}
       # R1-RUNTIME-01. 60 so a compose restart cannot fall back to the 8s default.
@@ -157,7 +159,9 @@ services:
     environment:
       DATABASE_URL: "postgresql://dms:${DMS_DB_PASSWORD:?DMS_DB_PASSWORD is required - set it in deploy/compose/.env, no default is shipped}@postgres:5432/dms"
       CORTEX_URL: ${CORTEX_URL:-http://host.docker.internal:8010}
-      OPENVAULT_URL: ${OPENVAULT_URL:-http://host.docker.internal:5000}
+      # 5080, not OpenVault's own 5000: Cortex refuses 5000 for key checks, so the
+      # one OpenVault listens on 5080 (see docs/DEPLOY.md).
+      OPENVAULT_URL: ${OPENVAULT_URL:-http://host.docker.internal:5080}
       # KEY-01 (dms#273): no default key. Empty = unset = keyed Cortex calls refuse by name.
       CORTEX_API_KEY: ${CORTEX_API_KEY:-}
       # R1-RUNTIME-01. Same pin as the api service. Unset in the shell still gets 60.
