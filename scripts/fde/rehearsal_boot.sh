@@ -25,6 +25,7 @@ export DMS_ONTO_PROPOSE_HINTS=1
 export DMS_DEMO_FALLBACK=0
 export DMS_ASK_MODE=live
 export DMS_PLAIN_FIRST_CALL_S=90
+export DMS_SERVING_DEADLINE_S=120
 ENV
 ( cd /cortex && PACK=dms CORTEX_PROFILE=core CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 \
     PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site \

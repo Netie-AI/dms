@@ -312,6 +312,12 @@ def ask(q: people.Q, session: str) -> dict[str, Any]:
         "http": code,
         "seconds": round(time.time() - started, 1),
         "badge": env.get("badge"),
+        "first_abstain_reason": str(
+            (first.get("reconfirm") or {}).get("reason_code")
+            or first.get("abstain_reason")
+            or (first.get("assumptions") or [""])[0]
+        )[:120],
+        "suggested": str((first.get("reconfirm") or {}).get("suggested_question") or "")[:200],
         "abstained": env.get("abstained"),
         "answer": str(env.get("answer") or env.get("text") or "")[:600],
         "rows": (env.get("rows") or [])[:8],

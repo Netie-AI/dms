@@ -65,6 +65,16 @@ starts neither Cortex nor OpenVault: both must be running and reachable at
 `gate_unavailable`. Cortex must run with `PACK=dms` (its image
 sets it). Without the pack each write is refused with `gate_task_unknown`.
 
+One ask makes several model calls inside `DMS_SERVING_DEADLINE_S` seconds
+(default 24.55, ceiling 120). If `ask` abstains with
+`serving_deadline_exceeded`, the model lane is slower than that: raise it in
+`.env` and record the value. A slow lane can also need
+`DMS_PLAIN_FIRST_CALL_S` (first call, default 3).
+
+Landed tables stay proposed until a steward grants them with
+`POST /v1/studio/sources/{source_id}/grants`. A later pull of the same table
+proposes it again.
+
 `DMS_TENANT_PROVISION` defaults off. Off, the command refuses and writes nothing. On, it inserts the tenant row and a default compute pool. The pool write uses the steward role. It never sets the admin role. Run the same command again and it is a no-op.
 
 Then start DMS with `DMS_TENANT_ID` set to that uuid, and create the Space in section 1.
