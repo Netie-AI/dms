@@ -87,15 +87,6 @@ def _ready(store: Any, space_id: str, authorization: str | None) -> None:
         raise HTTPException(status_code=404, detail="space_not_found")
 
 
-def _gate(action: str, settings: Any, cortex: Any, **about: Any) -> str:
-    actor = connect_actor(settings)
-    decision = compliance_gate(
-        action=action, actor=actor, metadata={"task_id": action, **about}, client=cortex
-    )
-    enforce(decision)
-    return str(actor)
-
-
 def _steward(settings: Any) -> None:
     """Connecting data to a Space is a steward's act, as granting a table is."""
     if str(settings.dms_actor_role or "") not in {"steward", "admin"}:
@@ -179,7 +170,17 @@ def test_source(
     _ready(store, space_id, authorization)
     _steward(settings)
     _place(body)
-    _gate("sources.test", settings, cortex, space_id=space_id, kind=body.kind)
+    decision = compliance_gate(
+        action="sources.test",
+        actor=connect_actor(settings),
+        metadata={
+            "task_id": "sources.test",
+            "space_id": space_id,
+            "kind": body.kind,
+        },
+        client=cortex,
+    )
+    enforce(decision)
     book = source_book()
     password = body.password.get_secret_value()
     user, login = body.user.strip(), body.login.strip()
@@ -220,15 +221,20 @@ def connect_source(
     _ready(store, space_id, authorization)
     _steward(settings)
     _place(body)
-    actor = _gate(
-        "sources.connect",
-        settings,
-        cortex,
-        space_id=space_id,
-        kind=body.kind,
-        mode=body.mode,
-        tables=len(body.tables),
+    actor = str(connect_actor(settings))
+    decision = compliance_gate(
+        action="sources.connect",
+        actor=actor,
+        metadata={
+            "task_id": "sources.connect",
+            "space_id": space_id,
+            "kind": body.kind,
+            "mode": body.mode,
+            "tables": len(body.tables),
+        },
+        client=cortex,
     )
+    enforce(decision)
     alias = _alias(space_id, body.name)
     try:
         cfg = InplaceSourceConfig(
@@ -268,7 +274,17 @@ def copy_now(
     cfg = _held(space_id, source_id)
     if cfg.mode != "daily":
         raise HTTPException(status_code=409, detail="source_is_live")
-    _gate("sources.copy", settings, cortex, space_id=space_id, source_id=source_id)
+    decision = compliance_gate(
+        action="sources.copy",
+        actor=connect_actor(settings),
+        metadata={
+            "task_id": "sources.copy",
+            "space_id": space_id,
+            "source_id": source_id,
+        },
+        client=cortex,
+    )
+    enforce(decision)
     _copy_soon(ask, cfg)
     return {"source": _shown(_held(space_id, source_id))}
 
@@ -289,7 +305,17 @@ def look_again(
     _ready(store, space_id, authorization)
     _steward(settings)
     cfg = _held(space_id, source_id)
-    _gate("sources.look", settings, cortex, space_id=space_id, source_id=source_id)
+    decision = compliance_gate(
+        action="sources.look",
+        actor=connect_actor(settings),
+        metadata={
+            "task_id": "sources.look",
+            "space_id": space_id,
+            "source_id": source_id,
+        },
+        client=cortex,
+    )
+    enforce(decision)
     book, maps = source_book(), space_map_store()
     user, password = body.user.strip(), body.password.get_secret_value()
     fresh = bool(user or password)
@@ -335,7 +361,17 @@ def change_source(
     _ready(store, space_id, authorization)
     _steward(settings)
     cfg = _held(space_id, source_id)
-    _gate("sources.change", settings, cortex, space_id=space_id, source_id=source_id)
+    decision = compliance_gate(
+        action="sources.change",
+        actor=connect_actor(settings),
+        metadata={
+            "task_id": "sources.change",
+            "space_id": space_id,
+            "source_id": source_id,
+        },
+        client=cortex,
+    )
+    enforce(decision)
     book, maps = source_book(), space_map_store()
     tables = tuple(dict.fromkeys(body.tables)) if body.tables is not None else cfg.tables
     mode = body.mode or cfg.mode
@@ -366,7 +402,17 @@ def disconnect_source(
     _ready(store, space_id, authorization)
     _steward(settings)
     cfg = _held(space_id, source_id)
-    _gate("sources.disconnect", settings, cortex, space_id=space_id, source_id=source_id)
+    decision = compliance_gate(
+        action="sources.disconnect",
+        actor=connect_actor(settings),
+        metadata={
+            "task_id": "sources.disconnect",
+            "space_id": space_id,
+            "source_id": source_id,
+        },
+        client=cortex,
+    )
+    enforce(decision)
     book = source_book()
     names = [str(c["name"]) for c in cfg.settings.get("copied") or []]
     dropped = book.drop_copies(cfg, names, path=lake_path(ask))

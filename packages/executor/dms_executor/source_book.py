@@ -118,7 +118,7 @@ EXPLAIN: dict[str, tuple[str, str]] = {
     ),
     "driver_missing": (
         "This machine has no driver for that kind of database.",
-        "Ask the administrator to install it.",
+        "Ask the administrator to add it.",
     ),
     "vault": (
         "OpenVault did not keep or return the login.",
