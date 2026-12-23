@@ -1,3 +1,4 @@
+import type { NotConfirmed, OntologyUsed } from "./ontoReview";
 /** Answer envelope — architecture §4.7 */
 
 import type { ConstraintStage } from "./constraintTrace";
@@ -132,6 +133,10 @@ export type AccessNeeded = {
 
 export type AnswerEnvelope = {
   answer_id: string;
+  /** DMS_ONTO_ASK. What a confirmed answer rests on, or what the question still needs. */
+  ontology_used?: OntologyUsed | null;
+  not_confirmed?: NotConfirmed | null;
+  plan_origin?: string | null;
   text: string;
   values: AnswerValue[];
   badge: BadgeKind;

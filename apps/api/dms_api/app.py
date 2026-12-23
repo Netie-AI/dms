@@ -49,6 +49,7 @@ from dms_api.routes import (
     library,
     mcp,
     ml_studio,
+    onto_review,
     ontology,
     ping,
     pipelines,
@@ -341,6 +342,10 @@ def create_app() -> FastAPI:
     app.include_router(amend.router)
     app.include_router(audit.router)
     app.include_router(library.router)
+    # Before the ontology router, whose /{section} would take these paths. Off, they do
+    # not match, and that router answers as it does today.
+    app.include_router(onto_review.review_router)
+    app.include_router(onto_review.things_router)
     app.include_router(ontology.router)
     app.include_router(insights.router)
     if context_lens_enabled():
