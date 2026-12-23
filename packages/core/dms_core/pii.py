@@ -83,7 +83,7 @@ _NAME_COL = re.compile(
     r"(?:^|_)(?:(?:customer|person|people|employee|staff|user|contact|client|"
     r"patient|member|holder|beneficiary|applicant|signatory|director|owner|"
     r"payee|payer|full|first|last|given|family|middle|maiden|preferred|legal|"
-    r"pic|player|driver)_?names?|nama(?:_penuh|_pemegang|_pengguna)?)$|"
+    r"pic|player|driver|cust|pax|passenger|crew|guest)_?names?|nama(?:_penuh|_pemegang|_pengguna)?)$|"
     r"(?:^|_)adm_?[fl]_?names?\d*$)",
     re.I,
 )
@@ -500,7 +500,8 @@ def _kind_from_name(table: str | None, column: str) -> Kind | None:
         return "account"
     if _ADDRESS_COL.search(col):
         return "address"
-    if _NAME_COL.search(col):
+    # custName is cust_name written without the underscore.
+    if _NAME_COL.search(re.sub(r"(?<=[a-z])(?=[A-Z])", "_", col)):
         return "name"
     if _PERSON_TABLE.search(str(table or "")) and re.fullmatch(r"name", col, re.I):
         return "name"

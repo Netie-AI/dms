@@ -127,7 +127,8 @@ _HINTS = {
     "self_join_under_aggregate": (
         "an aggregate reads rows from a table joined to itself or to a relation built "
         "from the same table, so one value is counted once per matching row; "
-        "aggregate the base rows once"
+        "aggregate the base rows once. To filter by two roles of one table, use two "
+        "x IN (SELECT key FROM that_table WHERE ...) filters instead of joining it twice"
     ),
     "collection_under_function": (
         "a function or operator is applied to a collection an aggregate built, which "
@@ -1191,7 +1192,8 @@ REASON_UNPROVEN = "unproven_single_read"
 _HINTS[REASON_UNPROVEN] = (
     "this check can show each base row reaches an aggregate once only for plain "
     "reads, ON or USING joins, one GROUP BY list and scalar aggregates over row "
-    "values; aggregate the base rows in that form"
+    "values; aggregate the base rows in that form. For the latest row per key, use "
+    "arg_max(column, date_column) with GROUP BY key in a subquery, not a window function"
 )
 
 _BAD_JOIN_METHODS = frozenset({"NATURAL", "POSITIONAL", "ASOF"})
