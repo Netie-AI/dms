@@ -80,8 +80,26 @@ def _wrapped(table: str, rng: random.Random) -> str:
     )
 
 
-def _case(rng: random.Random) -> tuple[str, str]:
-    """(SQL under test, reference SQL)."""
+#: The column a many-side table adds beside its key.
+EXTRA = {"orders": "order_id", "customers": "region", "notes": "kind"}
+
+
+def _sound_wrap(table: str, rng: random.Random) -> str:
+    """A derived table that keeps the key. None of these changes a correct total."""
+    col = EXTRA[table]
+    choices = [f"(select * from {table})", f"(select customer_id, {col} from {table})"]
+    if table != "orders":
+        choices += [
+            f"(select * exclude ({col}) from {table})",
+            f"(select customer_id, count(*) as k from {table} group by 1)",
+            f"(select customer_id, count(*) as k from {table} group by customer_id)",
+            f"(select distinct customer_id from {table})",
+        ]
+    return rng.choice(choices)
+
+
+def _case(rng: random.Random) -> tuple[str, str, bool]:
+    """(SQL under test, reference SQL, whether any key was broken)."""
     tables = ["orders", rng.choice(["customers", "notes"])]
     if rng.random() < 0.5:
         tables.append(({"customers", "notes"} - {tables[1]}).pop())
@@ -107,7 +125,14 @@ def _case(rng: random.Random) -> tuple[str, str]:
     using: set[int] = set()
     # One change per key: two on the same key would leave the first as a mere filter.
     changes = min(rng.choice([0, 1, 1, 1, 2]), len(keys))
+    broken = False
+    if rng.random() < 0.4:
+        changes = 0
+        for table in rng.sample(tables, rng.randint(1, len(tables))):
+            if rng.random() < 0.5:
+                sources[table] = _sound_wrap(table, rng)
     for i in rng.sample(range(len(keys)), changes):
+        broken = True
         left, right = keys[i].split("=")
         how = rng.choice(["side", "or", "not", "drop", "move", "where", "also", "wrap", "using"])
         if how == "side":
@@ -154,28 +179,55 @@ def _case(rng: random.Random) -> tuple[str, str]:
         probe, inner = "o.customer_id", "s.customer_id"
         if rng.random() < 0.5:
             probe = _break_side(probe, "1", rng)
+            broken = True
         if rng.random() < 0.3:
             inner = _break_side(inner, "1", rng)
+            broken = True
         if rng.random() < 0.5:
             extra = f"{probe} in (select {inner} from {table} s)"
         else:
             extra = f"exists (select 1 from {table} s where {inner}={probe})"
         ref_where.append(f"exists (select 1 from {table} s where s.customer_id=o.customer_id)")
         where.append(extra)
-    sql = "select sum(o.amount) as total " + _sql(sources, kinds, ons, where)
+    body_sql = _sql(sources, kinds, ons, where)
+    # A semi or anti join filters and adds no rows. It goes before any WHERE.
     if rng.random() < 0.15:
-        # The same join with the total taken one level up.
+        kind, table = rng.choice(["semi", "anti"]), rng.choice(["customers", "notes"])
+        head, sep, tail = body_sql.partition(" where ")
+        body_sql = f"{head} {kind} join {table} s on s.customer_id=o.customer_id{sep}{tail}"
+        test = "exists" if kind == "semi" else "not exists"
+        ref_where.append(f"{test} (select 1 from {table} s where s.customer_id=o.customer_id)")
+    present = [t for t in tables if t != "orders" and f" {ALIAS[t]} " in body_sql + " "]
+    extra_col = None
+    if present:
+        other = rng.choice(present)
+        extra_col = f"{ALIAS[other]}.{EXTRA[other]}"
+        if "count(*)" in sources[other] or "distinct customer_id" in sources[other]:
+            extra_col = f"{ALIAS[other]}.customer_id"
+        elif f"exclude ({EXTRA[other]})" in sources[other]:
+            extra_col = f"{ALIAS[other]}.customer_id"
+    measure = "o.amount"
+    if extra_col and rng.random() < 0.2:
+        measure = f"case when {extra_col} is not null then o.amount else o.amount end"
+    shape = rng.choice(["flat"] * 4 + ["cte", "sub", "grouped"] if extra_col else ["flat"])
+    inner = f"select {measure} as amount, {extra_col or '1'} as extra {body_sql}"
+    if shape == "cte":
+        sql = f"with x as ({inner}) select sum(amount) as total from x"
+    elif shape == "sub":
+        sql = f"select sum(amount) as total from ({inner}) as x"
+    elif shape == "grouped":
         sql = (
-            "with x as (select o.amount "
-            + _sql(sources, kinds, ons, where)
-            + ") select sum(amount) as total from x"
+            "select sum(part) as total from (select extra, sum(amount) as part "
+            f"from ({inner}) as x group by 1) as y"
         )
+    else:
+        sql = f"select sum({measure}) as total {body_sql}"
     body = _sql({t: t for t in tables}, ref_kinds, keys, ref_where)
     ref = (
         "select sum(amount) as total from (select distinct o.order_id, o.amount "
         f"{body}) as once where order_id is not null"
     )
-    return sql, ref
+    return sql, ref, broken
 
 
 def test_no_served_total_differs_from_the_base_tables(
@@ -183,27 +235,40 @@ def test_no_served_total_differs_from_the_base_tables(
 ) -> None:
     monkeypatch.setattr(vq, "_grantable", lambda _s, _w: GRANTS)
     wrong: list[str] = []
-    served = 0
+    served = sound = refused = 0
     for seed in range((CASES + PER_DATASET - 1) // PER_DATASET):
         rng = random.Random(seed)
         path = tmp_path / f"w{seed}.duckdb"
         _data(path, rng)
         reset_cache()
         for _ in range(PER_DATASET):
-            sql, ref = _case(rng)
+            sql, ref, broken = _case(rng)
+            con = duckdb.connect(str(path), read_only=True)
+            truth = con.execute(ref).fetchone()[0]
+            try:
+                as_written = con.execute(sql).fetchone()[0]
+            except duckdb.Error:
+                as_written = object()
+            con.close()
+            # Sound: no key was touched and the statement itself gives the right total.
+            sound += int(not broken and (as_written or 0) == (truth or 0))
             try:
                 got = vq.run_gated_sql(
                     sql=sql, space_id="sp", path=path, dialect="duckdb", model_checks=True
                 )["rows"][0]["total"]
             except ValueError:
+                refused += int(not broken and (as_written or 0) == (truth or 0))
                 continue
             served += 1
-            con = duckdb.connect(str(path), read_only=True)
-            truth = con.execute(ref).fetchone()[0]
-            con.close()
             if (got or 0) != (truth or 0):
                 wrong.append(f"seed {seed}: served {got}, truth {truth}: {sql}")
     reset_cache()
+    report = os.environ.get("DMS_JOIN_PROPERTY_REPORT")
+    if report:
+        Path(report).write_text(
+            f"cases={CASES} served={served} wrong={len(wrong)} sound={sound} "
+            f"sound_refused={refused}\n" + "\n".join(wrong[:40])
+        )
     assert not wrong, f"{len(wrong)} of {served} served totals wrong:\n" + "\n".join(wrong[:15])
     # Not vacuous: the gate has to let real joins through.
     assert served > CASES // 20
