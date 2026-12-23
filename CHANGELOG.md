@@ -359,6 +359,15 @@ Append-only. Never edited, only added to. Newest first.
 - **Fixed.** The generated `submit` parser read every 422 as FastAPI's `HTTPValidationError`. Cortex's named refusal is `{"detail": {"code", "message"}}`, so a 422 with that body raised a bare `ValueError` and lost the status and the code, while a 403 raised `UnexpectedStatus(403, body)`. `CortexClient.submit` now sends the generated request itself, and a 422 whose `detail` is an object with a string `code` raises `UnexpectedStatus(422, body)`. Every other response, including FastAPI validation 422s, goes through the generated `_build_response` unchanged. `generated/` is not edited.
 - This is step (a) of the 403 -> 422 change. The Cortex status mapping follows once this is deployed on the VM. Independent of #799 (SUBMIT-STATUS-01).
 - Tests: `tests/test_submit_422_01.py`, 5 passed (refusal 422 and 403 each raise with status and body intact; the generated path alone on the same 422 raises a non-`UnexpectedStatus` error, the before; a validation 422 and a 200 are unchanged). Every test file that builds a real `CortexClient`, 759 passed; `test_grade52_armed.py`, 10 passed after commit. 52-pack, flags off: before ai=0 rule=43, after ai=0 rule=43. ruff and mypy clean on `client.py`.
+## 2026-12-02 - EXPL-01/02/05: explain block on every answer and abstain (`DMS_EXPLAIN`)
+
+- **Added.** `DMS_EXPLAIN` default off. Only the exact digit 1 turns it on. Unset, `true`, `yes`, and `0` leave envelope bytes unchanged.
+- On, `build_abstain` and `build_answer_envelope` attach `explain` from `ExplainRecorder` (per-turn contextvar) before the name scrub. An abstain with an empty `explain.next` fails `assert_envelope_valid`. Schema: `contract/explain.v1.json`.
+- EXPL-05: `REASON_SENTENCES` in `gen_path_refuse.py` maps every `build_abstain` code to a plain sentence. Unknown codes fail the test, not the user. Flag off keeps the generic fallthrough.
+- EXPL-02: a demote moves `sql_used` and `constraint_trace` into `explain.attempts` instead of discarding them. `hide_echo` still removes only ungranted names and lists the count in `explain.redacted`.
+- Tests: `tests/test_explain_contract.py`, `tests/test_explain_reasons.py`, `tests/test_explain_demote.py`. Stub 52 not remeasured. Not PASS.
+- **Fix.** `ExplainRecorder.note_check` records the Cortex check on the latest attempt. It is not named `gate`: `tests/invariants/test_boundaries.py` bans that def outside `packages/cortex_client`. JSON field `attempts[].gate` is unchanged.
+- **Fix (#958 overlap).** SQL-check codes (`ungranted`, `sql_relation_not_granted`, and the other validate heads) use the VALIDATE-SENTENCE-01 wording: a grant miss names the steward and the Studio grant step, never a table, and never an apostrophe. `reason_sentence` reads `VALIDATE_SENTENCES` when that map exists so `DMS_EXPLAIN` does not fork the refusal.
 
 ## 2026-12-02 - NL-67a: floor prompts mark a stable prefix for Anthropic cache
 

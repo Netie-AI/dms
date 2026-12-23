@@ -82,7 +82,23 @@ def build_abstain(
     module assigns an abstain badge.
     """
     if demote is not None:
+        kept_sql = demote.get("sql_used")
+        kept_trace = demote.get("constraint_trace")
         if "text" in envelope or "demote_note" in envelope:
+            from dms_executor.explain import current, explain_enabled
+
+            if explain_enabled():
+                rec = current()
+                if rec is not None:
+                    rec.attempt(
+                        sql=kept_sql if isinstance(kept_sql, str) else None,
+                        gate=stage or "demote",
+                        result="refused",
+                        reason_code=ticket_reason or reason,
+                        constraint_trace=(
+                            kept_trace if isinstance(kept_trace, list) else None
+                        ),
+                    )
             demote["constraint_trace"] = []
             demote["badge"] = "ABSTAIN"
             demote["abstained"] = True
@@ -108,6 +124,16 @@ def build_abstain(
                 stage=stage,
                 ask_id=ask_id,
             )
+        from dms_executor.explain import attach_explain
+
+        attach_explain(
+            demote,
+            reason=ticket_reason or reason,
+            question=question,
+            sql=kept_sql if isinstance(kept_sql, str) else None,
+            stage=stage,
+            constraint_trace=kept_trace if isinstance(kept_trace, list) else None,
+        )
         hide_echo(demote, ticket_reason or reason)
         # After the scrub, so a cleared sql_used still gets abstain:<stage>,
         # and the stamp is not a field the scrub rewrites.
@@ -135,6 +161,15 @@ def build_abstain(
             stage=stage,
             ask_id=ask_id,
         )
+    from dms_executor.explain import attach_explain
+
+    attach_explain(
+        env,
+        reason=ticket_reason or reason,
+        question=question,
+        sql=sql if isinstance(sql, str) else None,
+        stage=stage,
+    )
     hide_echo(env, ticket_reason or reason)
     # After the scrub, so a cleared sql_used still gets abstain:<stage>.
     _stamp_no_sql(env, stage=stage)
