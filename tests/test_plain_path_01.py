@@ -284,7 +284,13 @@ def test_tools_schema_cache_ontology_and_composition(
     user = script.calls[0]["messages"][1]["content"]
     assert "SELECT qty FROM people" in user
     assert "<question>" in user
-    assert script.calls[0]["tools"] == ["list_tables", "describe_table", "run_sql", "peek_sql"]
+    assert script.calls[0]["tools"] == [
+        "list_tables",
+        "describe_table",
+        "run_sql",
+        "peek_sql",
+        "about_this_service",
+    ]
     text = str(first["text"])
     assert "ada@example.com" in text
     assert "bea@example.com" in text
@@ -1214,7 +1220,7 @@ def test_scalar_deterministic_summary_skips_compose_on_llm_direct(
 
     def _step(_messages: list[dict[str, Any]]) -> dict[str, Any]:
         tools = script.calls[-1]["tools"]
-        if tools != ["list_tables", "describe_table", "run_sql", "peek_sql"]:
+        if tools != ["list_tables", "describe_table", "run_sql", "peek_sql", "about_this_service"]:
             raise AssertionError(f"unexpected extra model call with tools={tools}")
         reply = _use("run_sql", {"sql": sql}, "1")
         reply["served_provider"] = "claude-code"

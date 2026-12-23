@@ -642,10 +642,12 @@ def apply_reconfirm(
                 session_id=session_id,
             )
         )
-    from dms_executor.plain_path import MODEL_FAILURES
+    from dms_executor.plain_path import ABOUT_REASON, MODEL_FAILURES
 
-    if MODEL_FAILURES & {reason, *(str(item) for item in env.get("assumptions") or [])}:
-        # The model or the clock failed. A Yes or a No would settle nothing.
+    codes = {reason, *(str(item) for item in env.get("assumptions") or [])}
+    if codes & (MODEL_FAILURES | {ABOUT_REASON}):
+        # A model or clock failure, or a question about the service: a Yes or a No
+        # would settle nothing.
         return _finish({key: value for key, value in env.items() if key != "reconfirm"})
     reason_text = str(env.get("text") or "").strip() or reason
     # The in-budget reading already named a question. Do not spend another call.
@@ -746,12 +748,12 @@ def apply_reconfirm(
 
     out["model_calls"] = recorded_model_calls()
     finished = _finish(out)
-    # A Yes with nothing to run is not an offer. The hygiene step has had its
-    # turn to put real readings in place of an empty suggestion.
+    # A Yes with nothing to run is not an offer: no token, so no Yes and no No.
+    # The reason stays. The hygiene step has had its turn to put real readings in
+    # place of an empty suggestion.
     if finished.get("reconfirm") is block and not _yes_does_something(block, pending):
         take_pending(token)
-        finished = dict(finished)
-        finished.pop("reconfirm")
+        block.pop("token", None)
     return finished
 
 
@@ -763,6 +765,8 @@ def _yes_does_something(block: dict[str, Any], pending: dict[str, Any]) -> bool:
         or block.get("readings")
         or pending.get("sql")
         or pending.get("cortex_confirm")
+        # A measure-gap proposal is filed against the token later (ONTO-GAP, off by default).
+        or os.environ.get("DMS_ONTO_GAP_PROPOSE", "0").strip() == "1"
     )
 
 

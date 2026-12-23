@@ -349,7 +349,7 @@ def run_plain(
                 cost += _compose(state, caller)
         elif state.ungranted:
             state.ask_back = True
-        else:
+        elif not state.about:
             if str(state.failed).startswith("projection:"):
                 state.failed = "no_sql"
             else:
@@ -1096,6 +1096,7 @@ class _Loop:
         self.projection_trim_asked = False
         self.shape_asked = False
         self.sql_nudge_asked = False
+        self.about = False
         self.fanout_asked = False
 
 
@@ -1123,7 +1124,7 @@ def _nudge_run_sql(state: _Loop, reply: Mapping[str, Any]) -> None:
 
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
-    tools = _tool_defs()
+    tools = [*_tool_defs(), _about_tool()]
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
@@ -1191,6 +1192,9 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
         return _run_sql(state, str(args.get("sql") or ""))
     if name == "peek_sql":
         return _peek_sql(state, str(args.get("sql") or ""))
+    if name == "about_this_service":
+        state.about = True
+        return json.dumps({"ok": True}), False, True
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 
@@ -3435,6 +3439,32 @@ def _tool_defs() -> list[dict[str, Any]]:
     ]
 
 
+#: What DMS says about itself. Fixed here so no model can invent a promise.
+ABOUT_SERVICE = (
+    "Your data is held by this DMS installation and the sources connected to it, and "
+    "queries run read-only. To answer a question, DMS sends your question, the names of "
+    "the tables and columns this Space is granted, definitions, sample values and query "
+    "results to the AI model service your administrator set up; in samples and results, "
+    "values DMS recognises as personal data are masked first. Your administrator can tell "
+    "you which provider that is and where it runs."
+)
+ABOUT_REASON = "about_service"
+
+
+def _about_tool() -> dict[str, Any]:
+    return _tool(
+        "about_this_service",
+        (
+            "Call this, and no other tool, when the person asks about this service "
+            "itself rather than about what is in their data: where their data goes, who "
+            "can see it, whether it is sent anywhere, what this is. DMS replies with its "
+            "own product facts; you write nothing."
+        ),
+        {},
+        [],
+    )
+
+
 def _answer_tool() -> list[dict[str, Any]]:
     return [
         _tool(
@@ -3699,6 +3729,24 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import build_answer_envelope
 
+    if state.about and not state.rows:
+        env = build_abstain(
+            reason=ABOUT_REASON,
+            question=state.question,
+            stage="plain",
+            answer_id=mint_id("ans"),
+            text=ABOUT_SERVICE,
+            values=[],
+            rows=[],
+            sql_used=None,
+            assumptions=[ABOUT_REASON],
+            space_id=space_id,
+            session_id=session_id,
+            ask_mode="live",
+            route="abstain",
+            log_ticket=False,
+        )
+        return _stamp(env, state)
     if state.ask_back or (state.ungranted and not state.rows):
         table = state.ungranted[0] if state.ungranted else "that table"
         text = ungranted_text(table)

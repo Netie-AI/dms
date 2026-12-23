@@ -25,7 +25,7 @@ from dms_executor.envelope import assert_envelope_valid
 from dms_executor.plain_path import FLAG, prompt_dir, reset_cache, run_plain
 
 ROOT = Path(__file__).resolve().parents[1]
-TOOL_NAMES = ["list_tables", "describe_table", "run_sql", "peek_sql"]
+TOOL_NAMES = ["list_tables", "describe_table", "run_sql", "peek_sql", "about_this_service"]
 
 
 def _db(path: Path) -> None:

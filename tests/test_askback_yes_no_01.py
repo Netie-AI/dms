@@ -57,7 +57,8 @@ def _offer(suggestion: str, sql: str | None = None) -> dict[str, Any]:
 def test_no_suggestion_means_no_yes_no() -> None:
     out = _offer("")
     assert_envelope_valid(out)
-    assert "reconfirm" not in out
+    assert "token" not in out["reconfirm"]  # no token, so no Yes and no No
+    assert out["reconfirm"]["reason_code"]
     assert out["abstained"] is True
     assert out["rows"] == []
     assert out["text"] == "I could not complete a query for this question."
