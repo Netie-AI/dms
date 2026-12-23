@@ -336,9 +336,12 @@ def test_the_gate_reads_date_trunc_only_for_this_lane() -> None:
         f"COUNT({month})",
         f"COUNT(DISTINCT {month})",
         f"SUM(h.fee * MONTH({month}))",
-        f"LIST({month})",
+        # Beside a child's column, or the older sqlglot reads a bare LIST as a plain listing
+        # and refuses it one rule earlier.
+        f"SUM(f.x), LIST({month})",
     ):
         assert "fan_trap" in str(why(select)), select
+    assert str(why(f"LIST({month})")).startswith("unverified_join:")
 
 
 def test_a_table_read_twice_is_let_through_only_when_named() -> None:

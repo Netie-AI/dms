@@ -21,6 +21,7 @@ Outcomes of :func:`check_and_compile`:
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -176,21 +177,30 @@ def _squash(text: str) -> str:
     return _STRIP.sub("", text.casefold())
 
 
-def unaccounted(question: str, plan: Plan) -> str:
-    """The words of ``question`` no part repeats, or ``""``. Parts may come in any order."""
-    left = question.casefold()
-    for part in sorted(plan.question_parts, key=lambda p: -len(p.words)):
-        words = " ".join(part.words.casefold().split())
-        if not words:
-            continue
-        pattern = r"\s+".join(re.escape(w) for w in words.split())
-        # Whole words in a script that has them. Chinese has no spaces to stop at.
-        if re.match(r"[a-z0-9]", words):
-            pattern = r"(?<![a-z0-9])" + pattern
-        if re.search(r"[a-z0-9]$", words):
-            pattern += r"(?![a-z0-9])"
-        left = re.sub(pattern, " ", left, count=1)
-    return " ".join(w for w in left.split() if _squash(w))
+def _words(text: str) -> list[str]:
+    """The words of a text, folded. A script without spaces counts sign by sign."""
+    out: list[str] = []
+    joined = False
+    for ch in text.casefold():
+        if not ch.isalnum():
+            joined = False
+        elif joined and ch.isascii():
+            out[-1] += ch
+        else:
+            out.append(ch)
+            joined = ch.isascii()
+    return out
+
+
+def unaccounted(question: str, plan: Plan) -> tuple[list[str], list[str]]:
+    """What the plan's account of the question left out, and what it added.
+
+    Two counts of words are compared, the question's and the plan's. No word means
+    anything here, so there is nothing to add to when a question is not understood.
+    """
+    asked = Counter(_words(question))
+    told = Counter(w for part in plan.question_parts for w in _words(part.words))
+    return list((asked - told).elements()), list((told - asked).elements())
 
 
 def _holds(text: str, values: Sequence[str]) -> str | None:
@@ -270,14 +280,13 @@ def check_parts(
     with what the steward wrote. It decides nothing about what the question means.
     """
     parts = plan.question_parts
-    whole = _squash(question)
-    for part in parts:
-        if _squash(part.words) and _squash(part.words) not in whole:
-            return f"question_parts holds words that are not in the question: {part.words!r}."
-    left = unaccounted(question, plan)
+    left, added = unaccounted(question, plan)
+    if added:
+        return f"question_parts holds words that are not in the question: {' '.join(added)!r}."
     if left:
         return (
-            f"These words of the question are not in question_parts: {left!r}. Say where each "
+            f"These words of the question are not in question_parts: {' '.join(left)!r}. Say "
+            "where each "
             "is used, or list it under needs."
         )
     vocabulary = _vocabulary(measures)
