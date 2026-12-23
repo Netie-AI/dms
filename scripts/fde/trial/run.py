@@ -347,6 +347,17 @@ def step_examples() -> None:
     r.save(examples=done)
 
 
+def step_period() -> None:
+    """The steward sets the date the books stop, as the company's documents state it."""
+    code, out = r.call(
+        "PUT",
+        "/v1/studio/period",
+        json={"space_id": r.state()["space_id"], "day": company.AS_OF.isoformat()},
+    )
+    print("period", code, json.dumps(out)[:200])
+    r.save(period=out)
+
+
 EXAMPLE_QUESTIONS = [
     "Net sales last month by product category.",
     "Outstanding amount for one named customer.",
