@@ -222,6 +222,7 @@ from dms_executor.lake_registry import (
     ServingLeaseQueueFull,
     ServingWaitCancelled,
     ask_disconnected,
+    ask_lake_hold,
     ask_took_serving_lease,
     bind_ask_control,
     bind_ask_deadline,
@@ -1208,20 +1209,21 @@ class Executor:
                 try:
                     from dms_executor.ask_loop import loop_turn
 
-                    env = loop_turn(
-                        self, question, space_id=space_id, session_id=session_id,
-                        confirm=plan_sql_confirm, caller_path=ask_path,
-                        live=lambda lane=None: self._live_ask(
-                            question,
-                            space_id=space_id,
-                            session_id=session_id,
-                            tables=tables,
-                            ask_path=lane or ask_path,
-                            seen=seen,
-                            plan_sql_confirm=plan_sql_confirm,
-                            ask_context=ask_context,
-                        ),
-                    )
+                    with ask_lake_hold():
+                        env = loop_turn(
+                            self, question, space_id=space_id, session_id=session_id,
+                            confirm=plan_sql_confirm, caller_path=ask_path,
+                            live=lambda lane=None: self._live_ask(
+                                question,
+                                space_id=space_id,
+                                session_id=session_id,
+                                tables=tables,
+                                ask_path=lane or ask_path,
+                                seen=seen,
+                                plan_sql_confirm=plan_sql_confirm,
+                                ask_context=ask_context,
+                            ),
+                        )
                     if serving_deadline_missed():
                         raise ServingDeadlineExceeded()
                 except (TimeoutError, httpx.TimeoutException) as exc:

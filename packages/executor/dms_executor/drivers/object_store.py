@@ -569,23 +569,30 @@ def _prepare_csv(con: Any, table: FileTable, folder: Path, raw: Path) -> LocalTa
     """Read as text, then give each column a type every one of its values fits."""
     groups = _by_partition(table, raw)
     header: list[str] = []
-    sources: list[tuple[tuple[str, ...], str]] = []
+    # Files written the same way are read in one call: a folder may hold thousands.
+    sources: list[tuple[tuple[str, ...], str, list[str]]] = []
     for values, paths in groups:
         for path in paths:
             _to_utf8(Path(path))
-            source = f"read_csv({_lit(path)}, {_csv_options(con, path)})"
-            shown = con.execute(f"DESCRIBE SELECT * FROM {source}").fetchall()
+            options = _csv_options(con, path)
+            shown = con.execute(
+                f"DESCRIBE SELECT * FROM read_csv({_lit(path)}, {options})"
+            ).fetchall()
             found = [str(r[0]) for r in shown]
             header = header or found
             if [h.lower() for h in found] != [h.lower() for h in header]:
                 raise DriverError("files_do_not_match")
-            sources.append((values, source))
+            if sources and sources[-1][:2] == (values, options):
+                sources[-1][2].append(path)
+            else:
+                sources.append((values, options, [path]))
     extra = _partition_columns(table, header)
     names = ", ".join(_q(c) for c in header)
     text = (folder / "text.parquet").as_posix()
     pieces = [
-        f"SELECT {names}{_partition_picks(extra, values)} FROM {source}"
-        for values, source in sources
+        f"SELECT {names}{_partition_picks(extra, values)} FROM read_csv("
+        f"[{', '.join(_lit(p) for p in paths)}], {options})"
+        for values, options, paths in sources
     ]
     con.execute(f"COPY ({' UNION ALL '.join(pieces)}) TO {_lit(text)} (FORMAT parquet)")
     shutil.rmtree(raw, ignore_errors=True)

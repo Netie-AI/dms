@@ -397,7 +397,8 @@ def test_a_wrong_key_and_a_wrong_bucket_say_so(bucket: Bucket) -> None:
     if bucket.kind == "azure_blob":  # moto does not check a signature
         with pytest.raises(ConnectProbeError) as err:
             probe_source(**bucket.where(password="d3Jvbmc="))
-        assert err.value.code == "auth"
+        # Azure itself answers AuthenticationFailed ("auth"), Azurite AuthorizationFailure.
+        assert err.value.code in {"auth", "permission"}
 
 
 def test_a_line_that_drops_half_way_is_not_a_short_file(tmp_path: Path) -> None:
