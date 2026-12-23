@@ -130,10 +130,15 @@ def test_flag_off_is_the_legacy_text(tmp_path: Path) -> None:
     db = tmp_path / "t.sqlite"
     _db(db)
     onto = _onto(_prefix(db, ITEMS))
-    # Byte-for-byte the legacy free-text lines: one per approved item, as before.
+    # Byte-for-byte the free-text lines: one per approved item, with its structure
+    # (ONTO-BUILD: a bare name told the model nothing), measures first.
     assert onto == (
-        "\nCustomer:\norders_customer:\nrevenue:\ncredit_limit:\npii:\n"
+        "\nrevenue; formula SUM(orders.amount); on orders; also called sales\n"
+        "credit_limit; formula MAX(customers.credit_limit); on customers\n"
+        "link: orders.customer_id -&gt; customers.id (many-to-one)\n"
+        "customers (key id): Customer\n"
         "net: Net means after refunds.\n"
+        "personal data: customers.region\n"
     )
     assert "double_count" not in onto
     assert "default_aggregation" not in onto
