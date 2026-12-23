@@ -4081,7 +4081,11 @@ def _mask_cell(
     token = masker.token(kind, value)
     owners = getattr(masker, "token_columns", None)
     if isinstance(owners, dict):
-        owned = _owners(output or str(column), lineage) if lineage is not None else {column.casefold()}
+        owned = (
+            _owners(output or str(column), lineage)
+            if lineage is not None
+            else {column.casefold()}
+        )
         owners.setdefault(token, set()).update(owned)
     return token
 
