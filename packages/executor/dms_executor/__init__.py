@@ -2539,6 +2539,10 @@ class Executor:
         cortex: Any = None,
     ) -> dict[str, Any]:
         """Attach a reconfirm offer when this envelope is not a checked answer."""
+        # CONNECT-ASK-02: that lane already said what is not confirmed. A question written
+        # by a model on top of it would be a second, unconfirmed way in.
+        if os.environ.get("DMS_ONTO_ASK") == "1" and env.get("plan_origin") == "ontology_plan":
+            return env
         # F-TBD-117: a refusal the customer can settle is a pick card, not a reconfirm.
         picked = self._pick_card(env, question=question, space_id=space_id,
                                  session_id=session_id)

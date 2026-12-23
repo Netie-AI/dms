@@ -152,7 +152,7 @@ class Known:
 
     #: Shown names of confirmed objects and measures.
     names: tuple[str, ...] = ()
-    #: Listed values of its text columns. Personal ones are never in here.
+    #: Values its text columns store that stand in the question.
     values: tuple[str, ...] = ()
 
 
@@ -194,10 +194,18 @@ def unaccounted(question: str, plan: Plan) -> str:
 
 
 def _holds(text: str, values: Sequence[str]) -> str | None:
-    """The first of ``values`` that stands in ``text`` as a whole word or phrase."""
+    """The first of ``values`` that stands in ``text`` as a whole word or phrase.
+
+    A code of up to three letters has to be written as it is stored: ``IN`` is a place, and
+    ``in`` is not. A script without spaces has no whole words, so it is looked up as it is.
+    """
     for value in values:
-        want = " ".join(value.casefold().split())
-        if len(_squash(want)) > 1 and re.search(rf"(?<!\w){re.escape(want)}(?!\w)", text):
+        want = " ".join(value.split())
+        if len(_squash(want)) < 2:
+            continue
+        flags = re.IGNORECASE if len(want) > 3 or not want.isascii() else 0
+        pattern = rf"(?<!\w){re.escape(want)}(?!\w)" if want.isascii() else re.escape(want)
+        if re.search(pattern, text, flags):
             return want
     return None
 
@@ -251,7 +259,7 @@ def check_parts(
         )
     vocabulary = _vocabulary(measures)
     for part in parts:
-        text = " ".join(part.words.casefold().split())
+        text = " ".join(part.words.split())
         if part.used_in == "measure" and not _unsaid(text, vocabulary):
             continue
         if any(ch.isdigit() for ch in text) and part.used_in in {

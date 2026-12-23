@@ -46,6 +46,7 @@ from dms_executor.onto_plan import (
 )
 from dms_executor.onto_view import ConfirmedView, confirmed_view, enabled, scoped_items
 
+PLAN_ORIGIN = "ontology_plan"
 NO_ONTOLOGY = "no_confirmed_ontology"
 UNCLEAR = "link_unclear"
 MEASURE_UNCLEAR = "measure_unclear"
@@ -79,6 +80,32 @@ def take_onto_ask(
 
     if is_demo_space(space_id):
         return None
+    env = _answer(
+        question,
+        warehouse=warehouse,
+        grantable=grantable,
+        dialect=dialect,
+        space_id=space_id,
+        session_id=session_id,
+        chat=chat,
+        ledger_append=ledger_append,
+    )
+    # Every reply of this lane says so, refusals too: nothing after it may offer another.
+    env["plan_origin"] = PLAN_ORIGIN
+    return env
+
+
+def _answer(
+    question: str,
+    *,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str | None,
+    space_id: str | None,
+    session_id: str | None,
+    chat: pp.Chat | None,
+    ledger_append: Callable[[dict[str, Any]], Any] | None,
+) -> dict[str, Any]:
     started = time.perf_counter()
 
     def refuse(reason: str, text: str, **more: Any) -> dict[str, Any]:
@@ -112,7 +139,11 @@ def take_onto_ask(
         "masker": pp._clone_masker(mapped["masker"]),
         "plausible_links": _confirmed_links(view),
     }
-    catalog, known = catalog_text(view, mapped)
+    catalog = catalog_text(view, mapped)
+    known = Known(
+        (*view.relation_of, *(m.title for m in view.measures.values())),
+        stored_values(question, view, mapped),
+    )
     state = pp._Loop(
         question=question,
         mapped=mapped,
@@ -202,7 +233,6 @@ def take_onto_ask(
                 ledger_append({"sql": state.sql, "run_id": str(env.get("answer_id") or "")})
             except Exception:  # noqa: BLE001 - the plain path's own rule: noted, not hidden
                 env["assumptions"].append("ledger_append_failed")
-    env["plan_origin"] = "ontology_plan"
     return dict(pp._finish(env, started=started, cost=cost, state=state)["envelope"])
 
 
@@ -269,15 +299,11 @@ def _prompt() -> str:
     return f"{text}\n\nprompt pack: prompts/onto_ask\nprompt_version: {version}"
 
 
-def catalog_text(view: ConfirmedView, mapped: Mapping[str, Any]) -> tuple[str, Known]:
-    """The confirmed block, and the names and listed values a plan may not wave away.
-
-    A personal value goes out as its mask token and never into the second list.
-    """
+def catalog_text(view: ConfirmedView, mapped: Mapping[str, Any]) -> str:
+    """The confirmed block. A personal value goes out as its mask token."""
     from dms_executor.ai_floor_direct import Db
 
     masker = mapped["masker"]
-    values: list[str] = []
     lines: list[str] = []
     db = Db(mapped["path"], mapped["dialect"])
     try:
@@ -290,8 +316,6 @@ def catalog_text(view: ConfirmedView, mapped: Mapping[str, Any]) -> tuple[str, K
                 shown = [str(pp._mask_cell(masker, relation, column, raw)) for raw in raws]
                 kind = family(sql_type)
                 lines.append(f"  {column} {kind}, {label}: {', '.join(shown) or '-'}")
-                if label == "all values" and shown == [str(r) for r in raws]:
-                    values.extend(shown)
     finally:
         db.close()
     for ref, info in view.links.items():
@@ -310,9 +334,35 @@ def catalog_text(view: ConfirmedView, mapped: Mapping[str, Any]) -> tuple[str, K
             f"{m.description or m.expression}{extra}"
             + (f" Also called: {', '.join(m.synonyms)}." if m.synonyms else "")
         )
-    names = (*view.relation_of, *(m.title for m in view.measures.values()))
-    block = "<confirmed>\n" + pp._xml("\n".join(lines)) + "\n</confirmed>"
-    return block, Known(names, tuple(dict.fromkeys(values)))
+    return "<confirmed>\n" + pp._xml("\n".join(lines)) + "\n</confirmed>"
+
+
+def stored_values(question: str, view: ConfirmedView, mapped: Mapping[str, Any]) -> tuple[str, ...]:
+    """What the question names that the data holds: ``Rice``, ``Buyer A``, ``KL``.
+
+    One read a table. A plan that waves such a word away answers another question. The
+    values stay here: a refusal repeats only words the person wrote.
+    """
+    from dms_executor.ai_floor_direct import Db
+
+    found: dict[str, None] = {}
+    db = Db(mapped["path"], mapped["dialect"])
+    try:
+        for relation, columns in view.columns.items():
+            texts = [c for c, t in columns.items() if family(t) == "text"]
+            if not texts:
+                continue
+            reads = ", ".join(
+                f'LIST(DISTINCT "{c}") FILTER (WHERE LENGTH("{c}") > 1 AND '
+                f'CONTAINS(LOWER(?), LOWER("{c}")))'
+                for c in texts
+            )
+            row = db.con.execute(f"SELECT {reads} FROM {relation}", [question] * len(texts))
+            for values in row.fetchone() or ():
+                found.update(dict.fromkeys(values or ()))
+    finally:
+        db.close()
+    return tuple(found)
 
 
 def _plan_tool() -> dict[str, Any]:
@@ -438,48 +488,51 @@ def _need(got: NotConfirmed, view: ConfirmedView, space_id: str | None) -> dict[
 def _which_link(
     refuse: Callable[..., dict[str, Any]], question: str, got: Unclear
 ) -> dict[str, Any]:
-    from dms_core.ids import mint_id
-
-    from dms_executor.envelope import attach_clarify_block
-
     names = [title or ref for ref, title in got.links]
     env = refuse(
         UNCLEAR,
         f"There is more than one {got.object} here: {', '.join(names)}. Which one do you mean?",
     )
-    readings = [
-        {
-            "id": f"r{i}",
-            "text": f"{question.strip()} ({got.object}: {name}, {ref})",
-            "sql_preview": "",
-        }
-        for i, ((ref, _title), name) in enumerate(zip(got.links, names, strict=True), start=1)
+    asks = [
+        f"{question.strip()} ({got.object}: {name}, {ref})"
+        for (ref, _t), name in zip(got.links, names, strict=True)
     ]
-    return attach_clarify_block(
-        env, question=question, readings=readings, clarify_id=mint_id("clr")
-    )
+    return _card(env, question, list(zip(names, asks, strict=True)))
 
 
 def _which_measure(
     refuse: Callable[..., dict[str, Any]], question: str, got: Fix
 ) -> dict[str, Any]:
     """His word for the figure is not the steward's, so he says whether they are the same."""
-    from dms_core.ids import mint_id
-
-    from dms_executor.envelope import attach_clarify_block
-
     env = refuse(
         MEASURE_UNCLEAR,
         f'"{got.said}" is not how a confirmed measure is described here. The closest I have is '
         f"{', '.join(got.measures)}. Is that what you mean?",
     )
+    return _card(env, question, [(m, question.replace(got.said, m)) for m in got.measures])
+
+
+def _card(env: dict[str, Any], question: str, picks: list[tuple[str, str]]) -> dict[str, Any]:
+    """Buttons that ask the question again, said one way. No SQL is stored or run by a pick."""
+    from dms_core.ids import mint_id
+
+    from dms_executor.clarify import save_question_readings
+    from dms_executor.envelope import attach_clarify_block
+
     readings = [
-        {"id": f"r{i}", "text": question.replace(got.said, title), "sql_preview": ""}
-        for i, title in enumerate(got.measures, start=1)
+        {"id": f"r{i}", "text": label, "ask_question": ask, "sql_preview": ""}
+        for i, (label, ask) in enumerate(picks, start=1)
     ]
-    return attach_clarify_block(
-        env, question=question, readings=readings, clarify_id=mint_id("clr")
+    card = mint_id("clr")
+    save_question_readings(
+        card,
+        question=question,
+        readings=readings,
+        space_id=env.get("space_id"),
+        session_id=env.get("session_id"),
+        tables=None,
     )
+    return attach_clarify_block(env, question=question, readings=readings, clarify_id=card)
 
 
 def _refusal(
