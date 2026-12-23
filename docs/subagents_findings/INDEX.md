@@ -8,6 +8,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-23 | release-train | release train, PR triage, issue triage, merge order, #1067 | Verdicts for the open PRs, the tested candidate branch, merge order and review packs. Not PASS. | `2026-12-23_release-train.md` |
 | 2026-12-18 | cold-ai-default | DMS_COLD_AI_ONLY, cold start, unseen database, rule_served, take_plain, ai_path_unavailable, NL-107, GRANT-READ-02 | Default-off flag. On, a granted cold Space cannot fall through to a rule lane after the AI path misses. Named abstain `ai_path_unavailable`. Empty grant still reaches Cortex. Flag off is byte-identical to main. Live accuracy unmeasured. Not PASS. | `2026-12-18_cold-ai-default.md` |
 | 2026-12-23 | client-rehearsal-01 | fde, rehearsal, mock sale, clarify_unknown, connect_grants, restart, re-pull, response_format, pyarrow, ontology score | Mock sale on the NAS. Ontology links 1.0 on four scenario companies; demo 12/28 right, 7 refused wrongly, ask-back cards dead. Five defects fixed. Not ready to sell. Not PASS. | `2026-12-23_client-rehearsal-01.md` |
 | 2026-12-18 | deck-engine-variety-nl108 | deck_engine, layout_variety, spec_issues, DECK_ENGINE_URL, python-pptx | Variety gate on decks of >= 4 slides. In-repo four-route engine copies figures and varies layouts by data shape. Flag off. Not PASS. | `2026-12-18_deck-engine-variety-nl108.md` |
