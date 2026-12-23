@@ -62,7 +62,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
-from dms_executor import onto_struct
+from dms_executor import answer_check, onto_struct
 from dms_executor.onto_struct import STRUCT_KINDS
 from dms_executor.pay_totals import pay_totals
 from dms_executor.period_end import counted_from, period_end, prompt_block, reads_clock
@@ -330,6 +330,7 @@ def run_plain(
         space_id=space_id,
         unmask_columns=_column_grant(unmask_columns),
     )
+    state.judge_chat = caller
     cost = 0.0
     try:
         from dms_executor.learned_memory import exact_action
@@ -371,6 +372,7 @@ def run_plain(
         _note_plain_stage("find", "failed")
     else:
         _note_plain_stage("find", "done")
+    cost += state.judge_cost
     env = _envelope(state, space_id=space_id, session_id=session_id)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
@@ -1047,6 +1049,12 @@ def _onto_line(kind: str, payload: Mapping[str, Any], at: Callable[[str], str]) 
             parts.append(f"on {at(table)}")
         if unit := said("unit"):
             parts.append(f"unit {unit}")
+        if where := said("unit_column"):
+            table, _, column = where.rpartition(".")
+            parts.append(
+                f"unit is stored per row in {at(table)}.{column}: "
+                "group by it, never add across units"
+            )
         if payload.get("additive") is False:
             parts.append("not additive: never SUM it")
         line = "; ".join(parts)
@@ -1169,6 +1177,11 @@ class _Loop:
         self.shared_told = False
         self.repeat_ok = False
         self.sql_failures = 0
+        # DMS_JUDGE_GATES: the check over question, SQL and rows (answer_check).
+        self.judge_chat: Chat | None = None
+        self.judged = False
+        self.judge_refusals = 0
+        self.judge_cost = 0.0
         self.seen_calls: set[str] = set()
         self.seen_sql: set[str] = set()
         self.join_basis: list[str] = []
@@ -1647,6 +1660,12 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
         "result_id": (result.get("result") or {}).get("id"),
         "truncated": False,
     }
+    if not peek:
+        refused = answer_check.apply(
+            state, statement, result["columns"], preview_rows, len(rows)
+        )
+        if refused:
+            return refused
     return json.dumps(payload, default=str), False, True
 
 
@@ -4386,6 +4405,7 @@ def _retry_e4_from_rows(
         question=state.question,
         ask_mode="live",
         route="sql",
+        judged=state.judged,
     )
     return _stamp(
         _restore(
@@ -4633,6 +4653,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             question=state.question,
             ask_mode="live",
             route="sql",
+            judged=state.judged,
         )
         env = _stamp(
             _restore(
@@ -4694,6 +4715,12 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     )
 
 
+ANSWER_CHECK_TEXT = (
+    "I ran a query, but a check found that its result does not answer your question, "
+    "so I'm not showing it. Say which figure, grouping or period you want."
+)
+
+
 def _abstain_env(
     question: str,
     reason: str,
@@ -4728,6 +4755,8 @@ def _abstain_env(
         text = "I could not read a granted table for this question."
     elif str(reason).startswith("fanout_refused"):
         text = "That join would count the same records more than once."
+    elif reason == "answer_check":
+        text = ANSWER_CHECK_TEXT
     return build_abstain(
         reason=reason,
         question=question,

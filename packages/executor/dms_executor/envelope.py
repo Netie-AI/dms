@@ -2210,6 +2210,7 @@ def build_answer_envelope(
     exclude_reasons: list[Any] | None = None,
     column_schema: dict[str, Any] | None = None,
     run_id: str | None = None,
+    judged: bool = False,
     _from_builder: bool = False,
 ) -> dict[str, Any]:
     """Sole envelope constructor — badge and abstained stay in lockstep."""
@@ -2407,8 +2408,13 @@ def build_answer_envelope(
     # ungrouped scalar. Runs after the scope demote because scope is the more
     # specific complaint: if the ask was ambiguous about *which* data, saying so
     # is more useful than saying the shape was wrong.
-    if not abstained and _should_demote_shape_mismatch(
-        question=question, sql=sql_used, rows=rows_out
+    # ``judged`` (ANSWER-CHECK-01, DMS_JUDGE_GATES): the model check passed this
+    # result against its question, so the four gates below that read the
+    # question's words (E10, E12, E11, named year) do not run. Default False.
+    if (
+        not abstained
+        and not judged
+        and _should_demote_shape_mismatch(question=question, sql=sql_used, rows=rows_out)
     ):
         badge_out = "ABSTAIN"
         abstained = True
@@ -2431,6 +2437,7 @@ def build_answer_envelope(
     if (
         not abstained
         and not series
+        and not judged
         and _should_demote_scalar_ask_got_ranking(question=question, sql=sql_used, rows=rows_out)
     ):
         badge_out = "ABSTAIN"
@@ -2488,7 +2495,9 @@ def build_answer_envelope(
     # E11 (FF-02) — a negated ask must not be settled by a metric whose filter
     # asserts the positive. Runs last so a shape or scope complaint stays the
     # more specific reason when both apply.
-    inverted = None if abstained else _polarity_conflict_label(question=question, sql=sql_used)
+    inverted = None
+    if not abstained and not judged:
+        inverted = _polarity_conflict_label(question=question, sql=sql_used)
     if inverted:
         badge_out = "ABSTAIN"
         abstained = True
@@ -2504,7 +2513,7 @@ def build_answer_envelope(
 
     # Epic bar (2) KEEP_HOLD / GEN-03: a named year with no year in SQL is
     # all-time history wearing that year's question. 2099 is the pinned case.
-    pad_year = None if abstained else _all_time_year_pad(question, sql_used)
+    pad_year = None if (abstained or judged) else _all_time_year_pad(question, sql_used)
     if pad_year:
         badge_out = "ABSTAIN"
         abstained = True

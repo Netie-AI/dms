@@ -119,7 +119,9 @@ def affinity(column: str, parent_table: str, parent_column: str) -> int:
     # A key with its own name (visit_id) is matched by that name or the table's
     # last word; only a bare one (id, code) lets any word of the table name count.
     named = (*pstem, table[-1]) if pstem and table else table
-    if any(_same_word(a, b) for a in stem for b in named):
+    # Only the column's last word says what it points at: the "sales" in sales_rep_id
+    # qualifies the rep, and a landed name glues "SalesVisits" into one word.
+    if any(_same_word(stem[-1], b) for b in named):
         return 2
     return 0
 
