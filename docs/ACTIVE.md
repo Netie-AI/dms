@@ -13,6 +13,9 @@ FDE guide (land a customer with Claude Code and the `/fde-deploy` and `/fde-onto
 FDE landing playbook (land one customer SQL warehouse, with receipts):
 [NEXT_COMPANY_ONTOLOGY_SCALE.md](NEXT_COMPANY_ONTOLOGY_SCALE.md).
 
+Connected sources (what DMS reads, proven against what and when; the only table sales may quote):
+[SOURCES.md](SOURCES.md).
+
 Dataset matrix runner (flag `DMS_BENCH_MATRIX`, default off, not a score):
 [BENCH_MATRIX.md](BENCH_MATRIX.md).
 

@@ -58,6 +58,7 @@ from dms_api.routes import (
     runs,
     semantic_import,
     skills,
+    sources,
     space_bench,
     space_ops,
     spaces,
@@ -244,6 +245,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ask = build_ask_service(cortex)
     app.state.ask_service = ask
     mcp_life = getattr(app.state, "mcp_v2_lifespan", None)
+    daily = sources.start_daily(app, settings) if sources.enabled() else None
     try:
         if mcp_life is not None:
             async with mcp_life:
@@ -251,6 +253,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         else:
             yield
     finally:
+        if daily is not None:
+            daily.set()
         ask.close()
         cortex.close()
 
@@ -348,6 +352,8 @@ def create_app() -> FastAPI:
     app.include_router(studio_apps.status_router)
     if studio_apps.enabled():
         app.include_router(studio_apps.router)
+    if sources.enabled():
+        app.include_router(sources.router)
     if studio_sql_bind.enabled():
         app.include_router(studio_sql_bind.router)
     if ready.mount_enabled():
