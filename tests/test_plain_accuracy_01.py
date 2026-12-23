@@ -188,6 +188,7 @@ def test_a_count_of_zero_is_still_an_answer(db: Path) -> None:
 
 
 CASH = "select sum(amount) from pay where method = 'Cash'"
+BY_NAME = "select avg(rating) from reviews r join users u on u.id = r.uid where u.name = 'marlow'"
 
 
 @pytest.mark.parametrize(
@@ -200,6 +201,10 @@ CASH = "select sum(amount) from pay where method = 'Cash'"
         ("Paid by cash per branch?", CASH, True),
         ("Top 3 products paid by cash", CASH, True),
         ("How much was paid by cashier?", CASH, True),
+        # "by the <noun> <value>" names one entity the SQL filters on.
+        ("Average rating of reviews written by the user marlow?", BY_NAME, False),
+        ("Average rating of reviews by the user?", BY_NAME, True),
+        ("Sales by the region for status marlow", BY_NAME, True),
     ],
 )
 def test_by_value_is_not_a_breakdown(question: str, sql: str, demote: bool) -> None:
