@@ -5,6 +5,8 @@ set -euo pipefail
 cd @NETIE_PREFIX@/dms
 set -a; . /etc/netie/db.env; . /etc/netie/dms.env; set +a
 export DATABASE_URL="postgresql://dms:${DMS_DB_PASSWORD}@127.0.0.1:5432/dms"
+# Approvals are saved in that database. Without it every approval is refused 409.
+export DMS_ONTO_PG="${DMS_ONTO_PG:-1}"
 if [ -s /etc/netie/dms_cortex_api_key ]; then
   CORTEX_API_KEY="$(cat /etc/netie/dms_cortex_api_key)"; export CORTEX_API_KEY
 fi

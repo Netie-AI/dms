@@ -334,6 +334,7 @@ class Install:
             DMS_OV_SERVICE_TOKEN_FILE=str(self.secrets / "dms_ov_service_token"),
             DMS_ASK_MODE="live",
             DMS_DEMO_FALLBACK="0",
+            DMS_ONTO_PG="1",
             DMS_HARNESS_SEC="1",
             DMS_BUDGET_CALLS_PER_DAY=str(self.cfg.get("calls_per_day", DEFAULT_CALLS_PER_DAY)),
             DMS_CONNECT_AUTH="1",

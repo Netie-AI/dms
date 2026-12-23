@@ -316,6 +316,7 @@ OPENVAULT_URL=http://127.0.0.1:5080
 DMS_OV_SERVICE_TOKEN_FILE=/etc/netie/dms_ov_service_token
 DMS_ASK_MODE=live
 DMS_DEMO_FALLBACK=0
+DMS_ONTO_PG=1          # approvals are saved in Postgres; unset, every approval is refused 409
 DMS_HARNESS_SEC=1
 DMS_CONNECT_AUTH=1     # required on any host reachable from outside; DMS_HARNESS_SEC=1 implies it
 DMS_INSIGHTS_TIMEOUT_S=60
