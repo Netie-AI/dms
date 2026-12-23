@@ -48,6 +48,8 @@ _WRITE = re.compile(
     re.I,
 )
 _NUM = re.compile(r"(?<![A-Za-z_])\d+(?:[.,]\d+)?")
+#: One whole figure: thousands groups or a plain digit run, with its decimals.
+_FIGURE = re.compile(r"(?<![A-Za-z_\d])(?:\d{1,3}(?:,\d{3})+(?!\d)|\d+)(?:\.\d+)?")
 
 _FENCE = re.compile(r"```(?:sql|json|markdown)?\s*([\s\S]*?)```", re.IGNORECASE)
 _LOCK = threading.Lock()
@@ -172,12 +174,31 @@ def _readonly_sql(sql: str) -> bool:
 
 
 def figures_backed(text: str, rows: Sequence[Mapping[str, Any]]) -> bool:
-    """E9: every digit in the answer must appear in executed rows."""
-    blob = json.dumps(list(rows), default=str)
-    hay = blob.replace(",", "").replace(" ", "")
-    for match in _NUM.finditer(text or ""):
+    """E9: every figure in the answer is a row value, never a piece of one.
+
+    A number matches a numeric cell rounded to the decimals the answer shows
+    (the same rule as the answer envelope), or a number written in a text cell
+    exactly.
+    """
+    from dms_core.pii import renders_figure, visible_figures
+
+    figures = visible_figures(list(rows))
+    written = {
+        match.group(0).replace(",", "")
+        for row in rows
+        for cell in row.values()
+        if isinstance(cell, str)
+        for match in _FIGURE.finditer(cell)
+    }
+    body = text or ""
+    for match in _FIGURE.finditer(body):
         token = match.group(0).replace(",", "")
-        if token not in hay and token not in blob:
+        start = match.start()
+        if token in written:
+            continue
+        if start and body[start - 1] == "-" and (start == 1 or not body[start - 2].isalnum()):
+            token = "-" + token
+        if not renders_figure(token, figures):
             return False
     return True
 

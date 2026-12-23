@@ -277,11 +277,9 @@ def test_run_history_persists_and_lists(
     )
     assert first.status_code == 200
     assert second.status_code == 200
-    listed = client.get("/v1/studio/skill-runner/runs")
-    assert listed.status_code == 200
-    runs = listed.json()["runs"]
-    assert len(runs) == 2
-    assert runs[0]["run_id"] == second.json()["run_id"]
+    assert client.get("/v1/studio/skill-runner/runs").status_code == 422
+    other = client.get("/v1/studio/skill-runner/runs", params={"space_id": "space-b"})
+    assert [row["run_id"] for row in other.json()["runs"]] == [second.json()["run_id"]]
     scoped = client.get("/v1/studio/skill-runner/runs", params={"space_id": "space-a"})
     assert [row["space_id"] for row in scoped.json()["runs"]] == ["space-a"]
     log = tmp_path / "runs" / "runs.jsonl"
