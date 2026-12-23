@@ -261,6 +261,7 @@ def _format_prefix(
             + _xml("\n".join(restricted_lines) or "none")
             + "\n</restricted_sources>",
             "<ontology>\n" + _xml(onto or "none") + "\n</ontology>",
+            *_offline_block(catalog),
         ]
     )
     return {
@@ -274,6 +275,18 @@ def _format_prefix(
         "dialect": SERVING_DIALECT,
         "token_columns": catalog["token_columns"],
     }
+
+
+def _offline_block(catalog: Mapping[str, Any]) -> list[str]:
+    offline = catalog.get("offline") or []
+    if not offline:
+        return []
+    return [
+        "<offline_sources>\n"
+        + _xml(offline_sentence(offline))
+        + "\nIf the question needs one of these, do not answer from another table. "
+        "Say which source was not read.\n</offline_sources>"
+    ]
 
 
 def _user_prompt(question: str, snapshot: Mapping[str, Any], examples: str) -> str:
@@ -939,6 +952,40 @@ def _stamp_meta(env: dict[str, Any], state: _InplaceState) -> dict[str, Any]:
         env["served_model"] = state.served_model
     if state.served_provider:
         env["served_provider"] = state.served_provider
+    return _name_offline(env, state)
+
+
+#: A probe code in words the person who owns the source can act on.
+_OFFLINE_WORDS = {
+    "auth": "its login was refused",
+    "permission": "its login may not read it",
+    "network": "it did not answer",
+    "tls": "the secure connection failed",
+    "error": "DMS could not read its list of tables",
+}
+
+
+def offline_sentence(offline: Sequence[Mapping[str, str]]) -> str:
+    """Which connected sources were not read, and why. Empty when all were."""
+    return " ".join(
+        f"{src['name']} was not read: {_OFFLINE_WORDS.get(src['reason'], 'it did not answer')}."
+        for src in offline
+    )
+
+
+def _name_offline(env: dict[str, Any], state: _InplaceState) -> dict[str, Any]:
+    """Say which source was missing. An answer from the rest must not pass for the whole."""
+    offline = list(state.catalog.get("offline") or [])
+    if not offline:
+        return env
+    env["sources_offline"] = offline
+    noted = [f"source_offline:{src['source_id']}:{src['reason']}" for src in offline]
+    env["assumptions"] = [*(env.get("assumptions") or []), *noted]
+    if env.get("abstained"):
+        text = f"{env.get('text') or ''} {offline_sentence(offline)}".strip()
+        for key in ("text", "answer"):
+            if key in env:
+                env[key] = text
     return env
 
 

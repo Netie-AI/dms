@@ -64,7 +64,10 @@ _DEFAULT_PORTS: dict[str, int] = {
 }
 _ALIAS_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 _ID_RE = re.compile(r"^[A-Za-z0-9_.:@-]{1,120}$")
-_TABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]{0,127}$")
+#: Any name a database gives a table, spaces and Chinese included. One table called
+#: ``Purchase Orders`` used to take its whole source offline. Control characters are not
+#: names. The name is shown and matched here, and quoted wherever it becomes SQL.
+_TABLE_RE = re.compile(r"^[^\x00-\x1f\x7f]{1,255}$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 VIRTUAL_MAP_TABLES = (

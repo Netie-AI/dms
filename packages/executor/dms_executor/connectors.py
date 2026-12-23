@@ -72,6 +72,8 @@ _PROBE_CODES = frozenset(
         "product_not_gauss",
         "product_not_oracle",
         "thick_mode_refused",
+        # The login works and may read nothing. An empty list looked like an empty database.
+        "no_tables",
     }
 )
 
@@ -235,7 +237,28 @@ def classify_query_error(exc: BaseException) -> str:
     errno = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
     if errno in _PERM_ERRNO:
         return "permission"
-    return "bad_request"
+    return "network" if classify_read_error(exc) == "network" else "bad_request"
+
+
+def classify_read_error(exc: BaseException) -> str:
+    """What stopped a read that had already begun: permission, network, or other.
+
+    A server that goes away in the middle answers with a driver text and no
+    SQLSTATE, which ``classify_query_error`` called a bad request: the person was
+    told their question was wrong when the line had dropped.
+    """
+    errno = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
+    sqlstate = getattr(exc, "sqlstate", None)
+    if sqlstate in _PERM_SQLSTATE or errno in _PERM_ERRNO | {1143}:
+        return "permission"
+    if errno in _NET_ERRNO | {0, 1053, 1927} or sqlstate in _NET_SQLSTATE | {"57P02", "57P03"}:
+        return "network"
+    if isinstance(exc, (TimeoutError, ConnectionError, BrokenPipeError)):
+        return "network"
+    if type(exc).__name__ in {"OperationalError", "InterfaceError"} and sqlstate is None:
+        # psycopg and pymysql raise these without a SQLSTATE only when the line itself broke.
+        return "network" if errno is None else "other"
+    return "other"
 
 
 def parse_login(secret: str) -> tuple[str, str]:
@@ -525,7 +548,9 @@ def probe_source(
             token=token,
         ) as con:
             version = _version(con, kind)
-            tables = _tables(con, kind, database)
+            tables, left_out = _listing(con, kind, database)
+            if not tables and not left_out:
+                raise ConnectProbeError("no_tables")
             extra = _extra(kind)
             extra_fields: dict[str, Any] = {}
             if extra is not None:
@@ -550,6 +575,7 @@ def probe_source(
         "server_version": version[:200],
         "tables_visible": len(tables),
         "tables": tables,
+        "tables_left_out": left_out,
         **extra_fields,
     }
 
@@ -683,7 +709,9 @@ def _open(
         if key in {"postgresql", "postgres"}:
             import psycopg
 
-            return psycopg.connect(
+            from dms_executor.db_connector import PG_KEEPALIVE, keep_unreadable_dates
+
+            pg = psycopg.connect(
                 host=host,
                 port=int(port),
                 user=user,
@@ -691,7 +719,10 @@ def _open(
                 dbname=database,
                 connect_timeout=CONNECT_HANDSHAKE_S,
                 sslmode="require" if tls else "prefer",
+                **PG_KEEPALIVE,
             )
+            keep_unreadable_dates(pg)
+            return pg
         if key in {"mysql", "mariadb"}:
             import pymysql
 
@@ -710,7 +741,11 @@ def _open(
                 ctx.check_hostname = False
                 ctx.verify_mode = ssl.CERT_NONE
                 kwargs["ssl"] = ctx
-            return pymysql.connect(**kwargs)
+            from dms_executor.db_connector import mysql_keepalive
+
+            my = pymysql.connect(**kwargs)
+            mysql_keepalive(my)
+            return my
         if key == "sqlite":
             from dms_executor.db_connector import sqlite_source_path
 
@@ -813,10 +848,21 @@ def _version(con: Any, kind: str) -> str:
 
 
 def _tables(con: Any, kind: str, database: str) -> list[str]:
+    return _listing(con, kind, database)[0]
+
+
+def _listing(con: Any, kind: str, database: str) -> tuple[list[str], list[str]]:
+    """Tables this path can grant, and the ones it cannot name (a space, Chinese).
+
+    The second list used to be dropped, so ``Purchase Orders`` was missing and
+    nothing said so. A Space source queried in place takes any name.
+    """
+    from dms_executor.db_connector import PG_READABLE
+
     key = kind.lower()
     extra = _extra(key)
     if extra is not None:
-        return list(extra.visible_tables(con, database))
+        return list(extra.visible_tables(con, database)), []
     if key in {"mysql", "mariadb"}:
         sql = (
             "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
@@ -834,11 +880,13 @@ def _tables(con: Any, kind: str, database: str) -> list[str]:
     elif key in {"postgresql", "postgres", "sqlserver"}:
         sql = (
             "SELECT TABLE_SCHEMA, TABLE_NAME FROM INFORMATION_SCHEMA.TABLES "
-            "WHERE TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_SCHEMA, TABLE_NAME"
+            "WHERE TABLE_TYPE = 'BASE TABLE'"
+            + ("" if key == "sqlserver" else PG_READABLE)
+            + " ORDER BY TABLE_SCHEMA, TABLE_NAME"
         )
         params = ()
     else:
-        return []
+        return [], []
     skip = _SYSTEM.get(key, set())
     cur = con.cursor()
     try:
@@ -847,22 +895,30 @@ def _tables(con: Any, kind: str, database: str) -> list[str]:
     finally:
         cur.close()
     out: list[str] = []
+    left_out: list[str] = []
     for schema, name in rows:
         if str(schema).lower() in skip:
             continue
         try:
             qualified = clean_tables([f"{schema}.{name}"])
         except ValueError:
-            # ponytail: identifiers outside the grant grammar are omitted.
+            # ponytail: identifiers outside the grant grammar cannot be granted here.
             # Upgrade path is quoted identifiers once the grant checker accepts them.
+            left_out.append(f"{schema}.{name}")
             continue
         out.extend(qualified)
-    return out
+    return out, left_out
 
 
 def _cell(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
+    from decimal import Decimal
+
+    from dms_executor.source_land import json_cell
+
+    if isinstance(value, Decimal):
+        return format(value, "f") if value.is_finite() else str(value)
+    if value is None or isinstance(value, (str, int, float, bool, dict, list)):
+        return json_cell(value)
     if isinstance(value, (bytes, bytearray, memoryview)):
         return "[binary]"
     iso = getattr(value, "isoformat", None)
@@ -877,7 +933,9 @@ def _cell(value: Any) -> Any:
 def _columns(description: Any) -> list[str]:
     if not description:
         return []
-    return [str(item[0]) for item in description]
+    from dms_executor.source_land import distinct_names
+
+    return distinct_names([str(item[0]) for item in description])
 
 
 def _row_dict(columns: list[str], values: tuple[Any, ...]) -> dict[str, Any]:
@@ -898,6 +956,82 @@ def _warning(estimate: float | None) -> dict[str, Any]:
         "truncated": False,
         "bounded": False,
     }
+
+
+def _live_cursor(con: Any, kind: str) -> Any:
+    """A cursor that leaves the rows on the server until they are asked for.
+
+    The plain psycopg and pymysql cursors hold the whole result in memory, so an
+    export of a large table was not a stream at all.
+    """
+    module = type(con).__module__
+    if kind.lower() in {"postgresql", "postgres"} and module.startswith("psycopg"):
+        return con.cursor(name=f"dms_{uuid4().hex[:12]}")
+    if kind.lower() in {"mysql", "mariadb"} and module.startswith("pymysql"):
+        from pymysql.cursors import SSCursor
+
+        return con.cursor(SSCursor)
+    return con.cursor()
+
+
+def _drop(con: Any, cur: Any, kind: str, *, finished: bool) -> None:
+    """Close ``cur``. pymysql reads an unfinished result to its end on close, so a
+    cancelled export would still pull every row: the line is cut instead."""
+    try:
+        if not finished and kind.lower() in {"mysql", "mariadb"}:
+            force = getattr(con, "_force_close", None)
+            if callable(force):
+                force()
+                return
+        cur.close()
+    except Exception:  # noqa: BLE001 - close must not mask the real error
+        pass
+
+
+def _paged(con: Any, kind: str, statement: str, page_size: int, offset: int) -> str:
+    """The statement cut to one page, in an order that is the same on every page.
+
+    Wrapping it as ``SELECT * FROM (...) LIMIT n`` lost the caller's ORDER BY on
+    MariaDB, which drops it inside a derived table: page one of a ranking was not
+    the top. And rows that tie, or a statement with no order, may come back in
+    another order next time, so a row could be on two pages and another on none.
+    Every column is added as a tie-break, after the caller's own order.
+    """
+    import sqlglot
+    from sqlglot import exp
+
+    tail = f"\nLIMIT {int(page_size) + 1} OFFSET {int(offset)}"
+    wrapped = f"SELECT * FROM (\n{statement}\n) AS _dms_page{tail}"
+    if kind.lower() not in {"postgresql", "postgres", "mysql", "mariadb"}:
+        return wrapped
+    try:
+        tree = sqlglot.parse_one(statement, read=_dialect(kind))
+    except Exception:  # noqa: BLE001 - the guard already parsed it; keep the old shape
+        return wrapped
+    if any(tree.args.get(part) is not None for part in ("limit", "offset", "fetch")):
+        return wrapped
+    cur = con.cursor()
+    try:
+        cur.execute(f"SELECT * FROM (\n{statement}\n) AS _dms_shape LIMIT 0")
+        # json (114), xml (142) and point (600) have no order in PostgreSQL.
+        ties = [
+            str(i)
+            for i, col in enumerate(cur.description or [], start=1)
+            if not (kind.lower().startswith("postgres") and col[1] in {114, 142, 600})
+        ]
+    except Exception:  # noqa: BLE001 - two columns with one name cannot be a derived table
+        rollback = getattr(con, "rollback", None)
+        if callable(rollback):
+            rollback()
+        ties = [str(i) for i in range(1, len(getattr(tree, "selects", []) or []) + 1)]
+        if any(isinstance(node, exp.Star) for node in getattr(tree, "selects", []) or []):
+            ties = []
+    finally:
+        cur.close()
+    if not ties:
+        return statement + tail
+    joiner = ", " if tree.args.get("order") is not None else "\nORDER BY "
+    return f"{statement}\n{joiner}{', '.join(ties)}{tail}"
 
 
 def _ready(
@@ -1062,10 +1196,7 @@ def run_live_select(
             if extra is not None:
                 wrapped = extra.page_sql(statement, page_size, offset)
             else:
-                wrapped = (
-                    f"SELECT * FROM ({statement}) AS _dms_page "
-                    f"LIMIT {int(page_size) + 1} OFFSET {int(offset)}"
-                )
+                wrapped = _paged(con, kind, statement, page_size, offset)
             cur = con.cursor()
             try:
                 cur.execute(wrapped)
@@ -1137,7 +1268,8 @@ def iter_live_export(
                 "truncated": False,
                 "bounded": False,
             }
-            cur = con.cursor()
+            cur = _live_cursor(con, kind)
+            finished = False
             try:
                 cur.execute(statement)
                 columns = _columns(cur.description)
@@ -1153,11 +1285,12 @@ def iter_live_export(
                         return
                     batch = cur.fetchmany(_FETCH)
                     if not batch:
+                        finished = True
                         break
                     for item in batch:
                         yield {"event": "row", "row": _row_dict(columns, tuple(item))}
             finally:
-                cur.close()
+                _drop(con, cur, kind, finished=finished)
     except (ConnectProbeError, ConnectQueryError) as exc:
         yield {"event": "error", "error": exc.code, "truncated": False, "bounded": False}
         return

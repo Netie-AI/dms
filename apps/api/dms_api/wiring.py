@@ -2044,6 +2044,12 @@ def connect_v2_probe(
         "latency_ms": int(probed.get("latency_ms") or 0),
         "server_version": str(probed.get("server_version") or ""),
         "tables_visible": int(probed.get("tables_visible") or 0),
+        # Named, never dropped: a table this path cannot grant (a space in its name).
+        **(
+            {"tables_left_out": list(probed["tables_left_out"])}
+            if probed.get("tables_left_out")
+            else {}
+        ),
     }
 
 
