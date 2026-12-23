@@ -9,6 +9,7 @@ import {
   changeSteps,
   confirmTogether,
   refusalText,
+  reviewBody,
   type NotConfirmed,
   type OntoRun,
   type ReviewBody,
@@ -58,6 +59,11 @@ const inRouter = (node: ReturnType<typeof createElement>) =>
 describe("review page", () => {
   it("draws nothing until the server says it is on", () => {
     expect(renderToStaticMarkup(createElement(OntologyReview, { spaceId: "s" }))).toBe("");
+  });
+  it("takes a body that is not a review as switched off", () => {
+    expect(reviewBody({ ok: false, reason: "empty_store", object_types: [] })).toBeNull();
+    expect(reviewBody(null)).toBeNull();
+    expect(reviewBody(body([]))).not.toBeNull();
   });
   it("shows what was checked, in words, with a way to confirm, rename and refuse", () => {
     const html = page([item({})]);

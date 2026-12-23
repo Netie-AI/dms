@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Button, Field, INPUT, Problem } from "@/components/onto/bits";
 import { OntologyThings } from "@/components/onto/OntologyThings";
 import { Pill, Section } from "@/components/PageShell";
+import { useFeature } from "@/lib/features";
 import {
   confirmTogether,
   decideItem,
@@ -36,8 +37,9 @@ const GROUPS: { kind: ReviewKind; title: string; about: string; none: string }[]
 
 const says = (err: unknown) => (err instanceof Error ? err.message : "That did not work.");
 
-/** Renders nothing until the server says the review is switched on. */
+/** Renders nothing, and calls nothing, until /v1/features says the review is switched on. */
 export function OntologyReview({ spaceId, onChanged }: { spaceId: string | null; onChanged?: () => void }) {
+  const on = useFeature("onto_review");
   const [body, setBody] = useState<ReviewBody | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState("");
@@ -45,7 +47,7 @@ export function OntologyReview({ spaceId, onChanged }: { spaceId: string | null;
 
   const load = useCallback(
     async (signal?: AbortSignal) => {
-      if (!spaceId) return setBody(null);
+      if (!on || !spaceId) return setBody(null);
       try {
         const got = await fetchReview(spaceId, signal);
         if (!signal?.aborted) setBody(got);
@@ -53,7 +55,7 @@ export function OntologyReview({ spaceId, onChanged }: { spaceId: string | null;
         if (!signal?.aborted) setProblem(says(err));
       }
     },
-    [spaceId],
+    [on, spaceId],
   );
   useEffect(() => {
     const ctrl = new AbortController();

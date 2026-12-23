@@ -143,9 +143,14 @@ async function read<T>(path: string, params: Record<string, string>, signal?: Ab
   return (await res.json()) as T;
 }
 
+/** The review, or null for any other body. The page around it must never fall with it. */
+export function reviewBody(raw: unknown): ReviewBody | null {
+  return raw && Array.isArray((raw as Partial<ReviewBody>).items) ? (raw as ReviewBody) : null;
+}
+
 /** Null while the page is switched off on the server. */
-export const fetchReview = (space: string, signal?: AbortSignal) =>
-  read<ReviewBody>("/review", { space_id: space }, signal);
+export const fetchReview = async (space: string, signal?: AbortSignal) =>
+  reviewBody(await read<unknown>("/review", { space_id: space }, signal));
 
 export type ProposeResult = {
   status: string;

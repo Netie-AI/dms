@@ -39,4 +39,5 @@ def read_features() -> dict[str, bool]:
         "gov_console": gov_enabled(),
         "actions": actions_enabled(),
         "figure_drill": os.environ.get("DMS_FIGURE_DRILL", "0") == "1",
+        "onto_review": os.environ.get("DMS_ONTO_ASK", "0") == "1",
     }
