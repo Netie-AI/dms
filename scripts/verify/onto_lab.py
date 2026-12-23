@@ -14,6 +14,7 @@ served links the business does not have. That number must be 0.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import sys
@@ -39,8 +40,17 @@ from dms_executor import link_evidence, space_ontology  # noqa: E402
 PATHS = "bronze."
 
 
-def _bare(path: str) -> str:
-    return path.removeprefix(PATHS)
+def _landed(table: str) -> str:
+    """The name a SQL connector lands it under: source schema joined, lower case."""
+    return f"public_{table.lower()}"
+
+
+def _as_landed(company: lab.Company) -> lab.Company:
+    out = copy.deepcopy(company)
+    for t in out.tables:
+        t.name = _landed(t.name)
+        t.fks = [(col, _landed(parent), pcol) for col, parent, pcol in t.fks]
+    return out
 
 
 def _pr(found: set[Any], truth: set[Any]) -> dict[str, Any]:
@@ -73,8 +83,14 @@ def derive(company: lab.Company, flag: bool) -> tuple[dict[str, Any], set[str]]:
 
 
 def score(name: str, variant: str, flag: bool) -> dict[str, Any]:
+    """Derive over the landed names, as a live connect does, and compare on the source names."""
     company = lab.build(name, variant)
-    body, failed = derive(company, flag)
+    body, failed = derive(_as_landed(company), flag)
+    source = {PATHS + _landed(t.name): t.name for t in company.tables}
+
+    def _bare(path: str) -> str:
+        return source.get(path, path)
+
     truth_links = set(company.links)
     served: set[tuple[str, str, str, str]] = set()
     for link_name, link in body["links"].items():
