@@ -24,7 +24,16 @@ const label = (p: OwnProperty) => p.title || p.name.replace(/_/g, " ");
 const keyLine = (key: Record<string, string>) => Object.values(key).join(", ");
 
 /** Values DMS keeps itself, beside the customer's rows. Rendered only when it is switched on. */
-export function OntologyThings({ spaceId, types }: { spaceId: string; types: ReviewItem[] }) {
+export function OntologyThings({
+  spaceId,
+  types,
+  onChanged,
+}: {
+  spaceId: string;
+  types: ReviewItem[];
+  /** Reads the types again: a second value is added to the list as it is now. */
+  onChanged: () => Promise<void>;
+}) {
   const [picked, setPicked] = useState("");
   const [runs, setRuns] = useState<OntoRun[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
@@ -49,7 +58,7 @@ export function OntologyThings({ spaceId, types }: { spaceId: string; types: Rev
     } catch (err) {
       setProblem(says(err));
     } finally {
-      await load();
+      await Promise.all([load(), onChanged()]);
       setSeen((n) => n + 1);
     }
   }

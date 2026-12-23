@@ -86,6 +86,7 @@ export function OntologyReview({ spaceId, onChanged }: { spaceId: string | null;
       busy={busy}
       note={note}
       problem={problem}
+      onReload={load}
       onPropose={() =>
         run("propose", async () => {
           const got = await proposeAll(spaceId);
@@ -121,6 +122,7 @@ export function ReviewList({
   busy,
   note,
   problem,
+  onReload,
   onPropose,
   onConfirmAll,
   onDecide,
@@ -130,6 +132,7 @@ export function ReviewList({
   busy: string;
   note: string;
   problem: string | null;
+  onReload: () => Promise<void>;
   onPropose: () => void;
   onConfirmAll: (items: ReviewItem[]) => void;
   onDecide: (item: ReviewItem, decision: "confirm" | "refuse", changes?: Record<string, string>) => void;
@@ -172,7 +175,9 @@ export function ReviewList({
           )}
         </Section>
       ))}
-      {body.actions && <OntologyThings spaceId={body.space_id} types={things} />}
+      {body.actions && (
+        <OntologyThings spaceId={body.space_id} types={things} onChanged={onReload} />
+      )}
     </div>
   );
 }
@@ -230,7 +235,10 @@ export function ItemCard({
   startOpen?: boolean;
 }) {
   const [editing, setEditing] = useState(startOpen);
-  const name = item.kind === "link" ? item.title || "link" : item.title;
+  // A link nobody named yet is called by its two ends, not by a column.
+  const ends = item.from && item.to ? `${item.from} to ${item.to}` : item.title;
+  const name =
+    item.kind !== "link" ? item.title : item.title === item.on ? ends : `${ends}: ${item.title}`;
   const mark =
     item.status === "approved" ? (
       <Pill tone={item.not_used ? "warn" : "ok"}>{item.not_used ? "not in use" : "confirmed"}</Pill>
@@ -254,7 +262,7 @@ export function ItemCard({
           <li key={line}>{line}</li>
         ))}
         {item.example && <li>{item.kind === "measure" ? item.example : `Example: ${item.example}.`}</li>}
-        {item.formula && (
+        {item.formula && item.description && (
           <li className="break-words font-mono text-xs leading-6">{item.formula}</li>
         )}
       </ul>
@@ -304,7 +312,7 @@ function EditItem({
 }) {
   const measure = item.kind === "measure";
   const first: Record<string, string> = {
-    title: item.title,
+    title: item.kind === "link" && item.title === item.on ? "" : item.title,
     description: item.description,
     ...(measure
       ? {

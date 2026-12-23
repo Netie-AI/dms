@@ -136,6 +136,7 @@ export type AnswerEnvelope = {
   /** DMS_ONTO_ASK. What a confirmed answer rests on, or what the question still needs. */
   ontology_used?: OntologyUsed | null;
   not_confirmed?: NotConfirmed | null;
+  plan_origin?: string | null;
   text: string;
   values: AnswerValue[];
   badge: BadgeKind;

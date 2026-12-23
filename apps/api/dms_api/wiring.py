@@ -1725,6 +1725,12 @@ def onto_space_id(space_id: str) -> str:
     return dms_executor.canonical_space_id(space_id.strip())
 
 
+def onto_demo_space(space_id: str) -> bool:
+    from dms_executor.demo_grants import is_demo_space
+
+    return is_demo_space(onto_space_id(space_id) or None)
+
+
 def _onto_scope(space_id: str) -> tuple[Any, list[str], str]:
     path = dms_executor.warehouse_path()
     space = onto_space_id(space_id)

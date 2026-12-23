@@ -131,13 +131,13 @@ def test_a_link_that_stopped_fitting_is_not_used(tmp_path: Path, monkeypatch: An
 
 def test_the_reply_names_what_waits(shop: Any) -> None:
     rig, company, space = shop
-    ids = rig.seed(company, space)
+    rig.seed(company, space)
     q = next(q for q in company.questions if "average order value" in q.text)
     _script(rig, q)
     env = rig.ask(q.text, space)
     text = _refused(env, "no_declared_measure")
     assert "average order value" in text and "sales" in text and "propose" in text
-    assert env["not_confirmed"]["waiting_item_id"] == ids["average_order_value"]
+    assert env["not_confirmed"]["waiting"] is True
     # Nothing after the lane may offer another way in.
     assert "reconfirm" not in env
 
@@ -351,3 +351,13 @@ def test_a_table_read_twice_is_let_through_only_when_named() -> None:
     assert repeated_input_reason(twice, once=frozenset({"places"})) is None
     fact = "SELECT SUM(t.x) FROM s.trips t JOIN s.trips u ON t.o = u.o"
     assert "repeated_input" in str(repeated_input_reason(fact, once=frozenset({"places"})))
+
+
+def test_a_seeded_space_is_left_alone(shop: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    rig, _company, _space = shop
+    demo = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+    rig.get("/review", 404, space_id=demo)
+    monkeypatch.setenv("DMS_PLAIN_PATH", "1")
+    rig.model.sqls["How many locations?"] = "SELECT COUNT(*) AS n FROM locations"
+    env = rig.ask("How many locations?", demo)
+    assert env.get("plan_origin") != "ontology_plan" and "not_confirmed" not in env

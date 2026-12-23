@@ -462,7 +462,7 @@ def _need(got: NotConfirmed, view: ConfirmedView, space_id: str | None) -> dict[
         "from": got.from_object,
         "to": got.to_object,
         "can_propose": got.reason != CANNOT_PLAN,
-        "waiting_item_id": "",
+        "waiting": False,
     }
     try:
         waiting = scoped_items(space_id, "proposed")
@@ -480,7 +480,7 @@ def _need(got: NotConfirmed, view: ConfirmedView, space_id: str | None) -> dict[
             names += payload.get("synonyms") or []
             same = _squash(got.words) in {_squash(str(n)) for n in names if n}
         if same:
-            out["waiting_item_id"] = str(row.get("id") or "")
+            out["waiting"] = True
             break
     return out
 

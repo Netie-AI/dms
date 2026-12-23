@@ -49,7 +49,7 @@ export function NotConfirmedCard({
   const [state, setState] = useState<"" | "busy" | "done" | "none">("");
   const [problem, setProblem] = useState<string | null>(null);
   if (!need || !need.can_propose || !spaceId) return null;
-  const waiting = need.waiting_item_id || state === "done";
+  const waiting = need.waiting || state === "done";
   async function go() {
     if (!need || !spaceId) return;
     setState("busy");

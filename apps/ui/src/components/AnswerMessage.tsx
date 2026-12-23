@@ -822,7 +822,8 @@ export function AnswerMessage({
   const abstainChips = (
     <>
     {/* Usability rule 12 — abstain is never a dead end. */}
-    {envelope.badge === "ABSTAIN" && (
+    {/* These come from the demo pack. A Space with its own ontology says what it has. */}
+    {envelope.badge === "ABSTAIN" && envelope.plan_origin !== "ontology_plan" && (
       <div className="mt-3 border border-[var(--color-line)] bg-[var(--color-paper)] px-3 py-2.5">
         <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
           {isExclusionConfirm ? "Confirm exclusion" : "Try one of these instead"}

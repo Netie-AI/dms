@@ -34,6 +34,9 @@ export type ReviewItem = {
   example: string;
   warning: string;
   not_used?: string;
+  from?: string;
+  to?: string;
+  on?: string;
   key?: string[];
   own?: boolean;
   own_properties?: OwnProperty[];
@@ -96,7 +99,7 @@ export type NotConfirmed = {
   from: string;
   to: string;
   can_propose: boolean;
-  waiting_item_id: string;
+  waiting: boolean;
 };
 export type OntologyUsed = {
   objects: { title: string }[];

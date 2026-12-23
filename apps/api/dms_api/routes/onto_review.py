@@ -127,6 +127,9 @@ def _append(cortex: Any, actor: str, event: str, payload: dict[str, Any]) -> str
 # ---------------------------------------------------------------- review
 @review_router.get("")
 def read_review(space_id: str, settings: SettingsDep, cortex: CortexDep) -> dict[str, Any]:
+    if wiring.onto_demo_space(space_id):
+        # A seeded Space keeps its built-in ontology, so this page would govern nothing.
+        raise HTTPException(status_code=404, detail="unknown ontology section: review")
     _gate(settings, cortex, "ontology.review", space_id, write=False)
     return {**wiring.onto_review_page(space_id), "actions": engine.enabled()}
 

@@ -843,13 +843,10 @@ def _used(build: _Build, measures: Sequence[MeasureInfo], latest: bool) -> dict[
                 "to": view.title_of[link.to_object],
                 "on": ", ".join(link.from_columns),
                 "title": info.title if info else "",
-                "item_id": info.item_id if info else "",
             }
         )
     return {
-        "objects": [
-            {"title": view.title_of[o], "item_id": view.item_ids[o]} for o in build.objects
-        ],
+        "objects": [{"title": view.title_of[o]} for o in build.objects],
         "links": links,
         "measures": [
             {
@@ -858,7 +855,6 @@ def _used(build: _Build, measures: Sequence[MeasureInfo], latest: bool) -> dict[
                 "formula": m.expression,
                 "counted_on": view.title_of[m.relation],
                 "latest": m.as_of if latest else "",
-                "item_id": m.item_id,
             }
             for m in measures
         ],

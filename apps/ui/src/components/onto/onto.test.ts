@@ -45,6 +45,7 @@ const page = (items: ReviewItem[]) =>
       busy: "",
       note: "",
       problem: null,
+      onReload: async () => undefined,
       onPropose: nothing,
       onConfirmAll: nothing,
       onDecide: nothing,
@@ -62,6 +63,11 @@ describe("review page", () => {
     const html = page([item({})]);
     for (const text of ["None blank, none twice", "Example: Order 5000.", "Confirm", "Rename", "Refuse"])
       expect(html).toContain(text);
+  });
+  it("calls a link by its two ends", () => {
+    const link = { kind: "link" as const, from: "Order", to: "Customer", on: "customer_id" };
+    expect(page([item({ ...link, title: "customer_id" })])).toContain(">Order to Customer<");
+    expect(page([item({ ...link, title: "placed by" })])).toContain(">Order to Customer: placed by<");
   });
   it("cannot confirm what does not fit", () => {
     const html = page([item({ fits: false })]);
@@ -89,13 +95,13 @@ describe("under an answer", () => {
     from: "",
     to: "",
     can_propose: true,
-    waiting_item_id: "",
+    waiting: false,
   };
   it("offers to propose what is not confirmed", () => {
     const html = (n?: NotConfirmed) =>
       inRouter(createElement(NotConfirmedCard, { need: n, spaceId: "s" }));
     expect(html(need)).toContain("Propose it");
-    expect(html({ ...need, waiting_item_id: "7" })).toContain("A proposal for this is waiting");
+    expect(html({ ...need, waiting: true })).toContain("A proposal for this is waiting");
     expect(html({ ...need, can_propose: false })).toBe("");
     expect(html(undefined)).toBe("");
   });
