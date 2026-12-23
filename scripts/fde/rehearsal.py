@@ -185,9 +185,7 @@ def step_ontology() -> None:
     code, out = call("POST", "/v1/ontology/data/compile", params={"space_id": sid}, timeout=900)
     print("compile", code, json.dumps(out)[:900])
     save(compile=out)
-    code, out = call(
-        "POST", "/v1/ontology/data/propose", params={"space_id": sid}, timeout=900
-    )
+    code, out = call("POST", "/v1/ontology/data/propose", params={"space_id": sid}, timeout=900)
     print("propose", code, json.dumps(out)[:900])
     save(propose=out)
 
@@ -405,6 +403,317 @@ def step_erp_change() -> None:
     )
     print("derive with source", code, json.dumps(derived)[:900])
     save(erp_change={"answer_before_repull": before, "derive_code": code, "derive": derived})
+
+
+def _items() -> list[dict[str, Any]]:
+    s = state()
+    out: list[dict[str, Any]] = []
+    for name in ("compile", "propose"):
+        out.extend((s.get(name) or {}).get("items") or [])
+    return out
+
+
+def step_steward() -> None:
+    """The steward (played by Haiku with her brief) decides each proposed item."""
+    items = _items()
+    decisions: list[dict[str, Any]] = []
+    for start in range(0, len(items), 12):
+        batch = items[start : start + 12]
+        lines = []
+        for n, item in enumerate(batch):
+            payload = dict(item.get("payload") or {})
+            payload.pop("attributes", None)
+            lines.append(f"{n}: {item['kind']} {json.dumps(payload, default=str)[:600]}")
+        said = model(
+            "Proposed definitions for your company's data:\n"
+            + "\n".join(lines)
+            + "\n\nReply with only a JSON list, one object per number: "
+            '{"n":0,"approve":true,"why":"..."}. Reject anything you believe is wrong.',
+            people.brief("steward"),
+        )
+        start_at, end_at = said.find("["), said.rfind("]")
+        picked = {d["n"]: d for d in json.loads(said[start_at : end_at + 1])}
+        for n, item in enumerate(batch):
+            d = picked.get(n) or {"approve": False, "why": "no decision"}
+            row = {
+                "item_id": item["id"],
+                "kind": item["kind"],
+                "approve": bool(d.get("approve")),
+                "why": str(d.get("why"))[:160],
+                "by": "simulated steward",
+                "at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            }
+            if row["approve"]:
+                code, out = call("POST", f"/v1/ontology/data/items/{item['id']}/approve")
+                row["http"] = code
+                if code != 200:
+                    row["error"] = json.dumps(out)[:200]
+            decisions.append(row)
+    save(decisions=decisions)
+    ok = [d for d in decisions if d["approve"] and d.get("http") == 200]
+    print(
+        "items",
+        len(items),
+        "approved",
+        len(ok),
+        "rejected",
+        sum(1 for d in decisions if not d["approve"]),
+        "errors",
+        [d.get("error") for d in decisions if d.get("error")][:3],
+    )
+    for d in decisions:
+        if not d["approve"]:
+            print("  rejected", d["kind"], d["why"])
+    sid = state()["space_id"]
+    code, out = call("POST", f"/v1/spaces/{sid}/ontology/derive", json={})
+    print("derive after review", code)
+    save(derive_after=out)
+    relations = {
+        t["bronze_table"].split(".")[-1].replace("teguh_erp_", ""): t["bronze_table"]
+        for t in state()["receipt"]["tables"]
+    }
+    for question, sql in people.EXAMPLES:
+        code, out = call(
+            "POST",
+            "/v1/studio/verified-queries",
+            json={"space_id": sid, "question": question, "sql": sql.format(**relations)},
+        )
+        print("verified example", code, json.dumps(out)[:200])
+
+
+def _short(name: str) -> str:
+    """``bronze.teguh_erp_ar_invoice`` and ``teguh_erp_ar_invoice`` are ``ar_invoice``."""
+    tail = str(name).split(".")[-1].lower()
+    for prefix in ("teguh_erp_", "retail_", "manufacturing_", "hr_", "saas_"):
+        tail = tail.removeprefix(prefix)
+    return tail
+
+
+def _link_of(row: dict[str, Any]) -> tuple[str, str, str] | None:
+    child = row.get("from") or row.get("child") or row.get("from_table") or row.get("from_object")
+    parent = row.get("to") or row.get("parent") or row.get("to_table") or row.get("to_object")
+    cols = row.get("from_columns") or row.get("from_column") or row.get("column")
+    cols = cols if isinstance(cols, list) else [cols]
+    if not child or not parent or not cols[0]:
+        return None
+    return _short(child), str(cols[0]).lower(), _short(parent)
+
+
+def link_score(
+    found: set[tuple[str, str, str]], truth: set[tuple[str, str, str]]
+) -> dict[str, Any]:
+    hit = found & truth
+    wrong = found - truth
+    return {
+        "found": len(found),
+        "correct": len(hit),
+        "missed": sorted(".".join(x) for x in truth - found),
+        "wrong": sorted(".".join(x) for x in wrong),
+        "reversed": sum(1 for c, col, p in wrong if any(t[0] == p and t[2] == c for t in truth)),
+        "precision": round(len(hit) / len(found), 2) if found else None,
+        "recall": round(len(hit) / len(truth), 2) if truth else None,
+    }
+
+
+def step_score() -> None:
+    """The stored ontology against what the generator knows."""
+    from dms_core.pii import column_is_pii
+
+    s = state()
+    truth = {(c, col, p) for c, col, p, _pc, _d in client.TRUE_LINKS}
+    derived = {
+        k
+        for row in (s.get("derive") or {}).get("ontologies", [{}])[0].get("links", [])
+        if row.get("status") == "verified" and (k := _link_of(row))
+    }
+    drafted = {
+        k for i in _items() if i["kind"] == "link" and (k := _link_of(i.get("payload") or {}))
+    }
+    approved_ids = {d["item_id"] for d in s.get("decisions", []) if d.get("http") == 200}
+    approved = derived | {
+        k
+        for i in _items()
+        if i["kind"] == "link"
+        and i["id"] in approved_ids
+        and (k := _link_of(i.get("payload") or {}))
+    }
+    objects = {
+        _short(i["payload"].get("relation") or i["payload"].get("name") or "")
+        for i in _items()
+        if i["kind"] == "object"
+    }
+    keyed = {
+        _short(o["name"])
+        for o in (s.get("derive") or {}).get("ontologies", [{}])[0].get("objects", [])
+    }
+    measures = [i for i in _items() if i["kind"] in ("measure", "metric")]
+    text = json.dumps([i.get("payload") for i in _items()], default=str).lower()
+    spelled = sum(
+        1 for forms in client.SPELLINGS.values() for f in forms[1:] if f'"{f.lower()}"' in text
+    )
+    truth_rows = client.Truth().d
+    found_pii = set()
+    for table, (cols, _pk, _fk) in client.SCHEMA.items():
+        for n, (col, _t) in enumerate(cols):
+            values = [str(r[n]) for r in truth_rows[table][:40] if r[n] is not None]
+            if column_is_pii(col, values, table=f"bronze.teguh_erp_{table}"):
+                found_pii.add((table, col))
+    out = {
+        "objects": {
+            "truth": len(client.SCHEMA),
+            "derived": len(keyed & set(client.SCHEMA)),
+            "drafted": len(objects & set(client.SCHEMA)),
+        },
+        "links_derived_only": link_score(derived, truth),
+        "links_drafted": link_score(derived | drafted, truth),
+        "links_after_steward": link_score(approved, truth),
+        "measures": [
+            {k: v for k, v in (i.get("payload") or {}).items() if k != "attributes"}
+            for i in measures
+        ],
+        "descriptions": sum(1 for i in _items() if (i.get("payload") or {}).get("description")),
+        "items": len(_items()),
+        "value_spellings_listed": f"{spelled}/{sum(len(v) - 1 for v in client.SPELLINGS.values())}",
+        "pii_found": sorted(".".join(x) for x in found_pii & client.TRUE_PII),
+        "pii_missed": sorted(".".join(x) for x in client.TRUE_PII - found_pii),
+        "pii_extra": sorted(".".join(x) for x in found_pii - client.TRUE_PII),
+    }
+    save(score=out)
+    print(json.dumps(out, indent=1)[:3500])
+
+
+def _scenario_columns() -> dict[str, str]:
+    return {
+        "int": "BIGINT",
+        "text": "VARCHAR(160)",
+        "date": "DATE",
+        "ts": "DATETIME",
+        "dec": "DECIMAL(12,2)",
+        "rate": "DECIMAL(12,6)",
+    }
+
+
+def step_others(*only: str) -> None:
+    """The other four companies, no people: declared keys, then no keys at all."""
+    import pymysql
+    import scenarios
+
+    kinds = _scenario_columns()
+    scores = state().get("others", {})
+    for company in only or ("retail", "manufacturing", "hr", "saas"):
+        guard()
+        ds = scenarios.build(company)
+        truth = {(t.name, c.lower(), p) for t in ds.tables for c, p, _k in t.fks}
+        con = pymysql.connect(
+            host="127.0.0.1",
+            port=5544,
+            user="root",
+            password=os.environ["MARIADB_ROOT_PASSWORD"],
+            autocommit=True,
+        )
+        cur = con.cursor()
+        result: dict[str, Any] = {"true_links": len(truth)}
+        for mode in ("keys", "nokeys"):
+            db = f"{company}_{mode}"
+            cur.execute(f"DROP DATABASE IF EXISTS {db}")
+            cur.execute(f"CREATE DATABASE {db} CHARACTER SET utf8mb4")
+            cur.execute(f"USE {db}")
+            cur.execute("SET FOREIGN_KEY_CHECKS=0")
+            for t in ds.tables:
+                parts = [f"`{n}` {kinds[k]}" for n, k in t.columns]
+                parts.append(f"PRIMARY KEY ({', '.join(t.pk)})")
+                if mode == "keys":
+                    parts += [f"FOREIGN KEY ({c}) REFERENCES {p} ({k})" for c, p, k in t.fks]
+                cur.execute(f"CREATE TABLE `{t.name}` ({', '.join(parts)})")
+                marks = ", ".join(["%s"] * len(t.columns))
+                cur.executemany(f"INSERT INTO `{t.name}` VALUES ({marks})", t.rows)
+            cur.execute(f"GRANT SELECT ON {db}.* TO teguh_ro@'127.0.0.1'")
+            code, space = call("POST", "/v1/spaces", json={"name": f"{company} {mode}"})
+            sid = space["space"]["id"]
+            code, receipt = call(
+                "POST",
+                "/v1/studio/sources/sql",
+                json={
+                    "kind": "mysql",
+                    **ERP,
+                    "database": db,
+                    "space_id": sid,
+                    "encrypt": False,
+                    "password": os.environ["FDE_SOURCE_PASSWORD"],
+                    "tables": [t.name for t in ds.tables],
+                },
+            )
+            if code != 200:
+                result[mode] = {"connect": code}
+                continue
+            onto = receipt.get("ontology") or {}
+            names = [x["bronze_table"] for x in receipt["tables"]]
+            call(
+                "POST",
+                f"/v1/studio/sources/{receipt.get('source_id')}/grants",
+                json={"tables": names},
+            )
+
+            def strip(n: str, db: str = db) -> str:
+                return _short(n).removeprefix(db + "_").removeprefix(mode + "_")
+
+            def key(row: dict[str, Any]) -> tuple[str, str, str] | None:
+                got = _link_of(row)
+                return (strip(got[0]), got[1], strip(got[2])) if got else None
+
+            declared = {
+                k
+                for row in onto.get("links", [])
+                if row.get("status") == "verified" and (k := key(row))
+            }
+            result[mode] = {"links": link_score(declared, truth)}
+            if mode == "nokeys":
+                code, draft = call(
+                    "POST", "/v1/ontology/data/propose", params={"space_id": sid}, timeout=900
+                )
+                items = draft.get("items") or []
+                links = {
+                    k for i in items if i["kind"] == "link" and (k := key(i.get("payload") or {}))
+                }
+                result[mode] = {
+                    "propose": code,
+                    "status": draft.get("status"),
+                    "reason": draft.get("reason"),
+                    "links": link_score(declared | links, truth),
+                    "objects": sum(1 for i in items if i["kind"] == "object"),
+                    "tables": len(ds.tables),
+                    "measures": sum(1 for i in items if i["kind"] in ("measure", "metric")),
+                    "dropped": len(draft.get("dropped") or []),
+                }
+        con.close()
+        scores[company] = result
+        save(others=scores)
+        print(company, json.dumps(result, default=str)[:900])
+
+
+def step_report() -> None:
+    s = state()
+    rows = s.get("demo", [])
+    tally: dict[str, dict[str, int]] = {}
+    for r in rows:
+        tally.setdefault(r["who"], {}).setdefault(r["outcome"], 0)
+        tally[r["who"]][r["outcome"]] += 1
+    print("demo", json.dumps(tally))
+    for who in people.BRIEFS:
+        mine = [r for r in rows if r["who"] == who]
+        if not mine:
+            continue
+        log = "\n".join(
+            f"- {r['question']} -> {r['answer'][:160]!r} (checked: {r['outcome']})" for r in mine
+        )
+        said = model(
+            f"You saw this demonstration:\n{log}\n\nA 'wrong' check means the figure was not "
+            "true. Would you buy? Answer 'BUY' or 'NOT YET', then two short sentences on why.",
+            people.brief(who),
+        )
+        print(who, "verdict:", said[:500])
+        save(**{f"verdict_{who}": said})
+    print("minutes", json.dumps(s.get("minutes")))
 
 
 def step_show(key: str, at: str = "0") -> None:
