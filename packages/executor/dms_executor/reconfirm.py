@@ -642,6 +642,11 @@ def apply_reconfirm(
                 session_id=session_id,
             )
         )
+    from dms_executor.plain_path import MODEL_FAILURES
+
+    if MODEL_FAILURES & {reason, *(str(item) for item in env.get("assumptions") or [])}:
+        # The model or the clock failed. A Yes or a No would settle nothing.
+        return _finish({key: value for key, value in env.items() if key != "reconfirm"})
     reason_text = str(env.get("text") or "").strip() or reason
     # The in-budget reading already named a question. Do not spend another call.
     suggested = _existing_suggestion(env)

@@ -56,6 +56,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Collection, Mapping, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -223,6 +224,9 @@ def take_plain(
         unmask_columns=unmask_columns,
     )
     if result.get("fall_through"):
+        # No model configured is a deployment choice, not a failure of this ask.
+        if result.get("miss") != "openvault_url_missing":
+            _MISSED.set(True)
         return None
     env = result.get("envelope")
     return env if isinstance(env, dict) else None
@@ -475,6 +479,57 @@ def _miss_codes() -> frozenset[str]:
             }
         )
     return _MISS_CODES
+
+
+#: The said-once sentence for a model that did not answer (NO-AI-MESSAGE-01).
+MODEL_SILENT = (
+    "The AI model did not answer, so no figure was worked out and none was made up. "
+    "Ask again in a minute, and if it keeps happening, tell your administrator."
+)
+#: Reasons that are a model or a time failure. A Yes/No cannot settle any of them.
+MODEL_FAILURES = frozenset(
+    {
+        "OvCallError",
+        "OvBusy",
+        "OvBudgetStop",
+        "TenantBudgetDenied",
+        "model_unreachable",
+        "tenant_budget_denied",
+        "serving_deadline_exceeded",
+        "serving_deadline_reserve",
+    }
+)
+#: Set when this ask's model call was missing and the ask fell through to other paths.
+_MISSED: ContextVar[bool] = ContextVar("dms_plain_model_missed", default=False)
+
+
+def begin_model_miss() -> None:
+    _MISSED.set(False)
+
+
+def model_silent_answer(
+    env: dict[str, Any], *, question: str, space_id: str | None, session_id: str | None
+) -> dict[str, Any]:
+    """Say the model did not answer, when it did not and no other path answered.
+
+    A served answer, a card, a permission refusal and a pii or destructive-SQL
+    refusal stand as they are: none of them needed the model to be true.
+    """
+    if not _MISSED.get() or env.get("abstained") is not True or env.get("rows"):
+        return env
+    if env.get("clarify") or env.get("permission_denied"):
+        return env
+    from dms_executor.reconfirm import direct_abstain_reason
+
+    if direct_abstain_reason(env, question) is not None:
+        return env
+    out = _abstain_env(
+        question, "OvCallError", space_id=space_id, session_id=session_id, ask_back=False
+    )
+    for key in ("model_calls", "served_attribution", "lane", "timings", "deadline_s"):
+        if key in env:
+            out[key] = env[key]
+    return out
 
 
 def _is_model_miss(exc: BaseException) -> bool:
@@ -3772,10 +3827,7 @@ def _abstain_env(
     if reason == "OvCallError":
         # The model call failed. Say that, not that the question failed.
         code = "model_unreachable"
-        text = (
-            "The AI model did not answer, so no figure was worked out and none was made up. "
-            "Ask again in a minute, and if it keeps happening, tell your administrator."
-        )
+        text = MODEL_SILENT
     elif reason == "TenantBudgetDenied":
         # DMS_HARNESS_SEC: the daily call limit refused the model call (HARNESS-BUDGET-01).
         code = "tenant_budget_denied"

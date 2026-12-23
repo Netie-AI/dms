@@ -1143,6 +1143,9 @@ class Executor:
         )
 
         begin_answer_model_calls()
+        from dms_executor.plain_path import begin_model_miss
+
+        begin_model_miss()
         from cortex_client.ask_clock import (
             attach_timings,
             ensure_clock,
@@ -1384,6 +1387,14 @@ class Executor:
             from dms_core.ask import lane_for_route
             from dms_core.pii import mask_unknown_keys
 
+            from dms_executor.plain_path import model_silent_answer
+
+            silent = model_silent_answer(
+                out, question=question, space_id=space_id, session_id=session_id
+            )
+            if silent is not out:
+                out = silent
+                self._store_turn(session_id, space_id, out)
             out["model_calls"] = recorded_model_calls()
             # Lane is the route this path produced. A payload lane is not kept.
             mapped = lane_for_route(out.get("route"))
