@@ -1,0 +1,17 @@
+{
+  "schema": "netie.fde.steward_approvals/1",
+  "approvals": [
+    {"item": "Order", "who": "Ada Steward", "when": "2026-12-01T00:00:00Z", "decision": "approve"},
+    {"item": "OrderLine", "who": "Ada Steward", "when": "2026-12-01T00:00:00Z", "decision": "approve"},
+    {"item": "Customer", "who": "Ada Steward", "when": "2026-12-01T00:00:00Z", "decision": "approve"},
+    {"item": "Shipment", "who": "Ada Steward", "when": "2026-12-01T00:00:00Z", "decision": "approve"},
+    {"item": "revenue", "who": "Ada Steward", "when": "2026-12-01T00:00:00Z", "decision": "approve"},
+    {
+      "item": "Order->Customer",
+      "who": "Ada Steward",
+      "when": "2026-12-01T00:00:00Z",
+      "decision": "approve",
+      "note": "real many-to-one; dirty rows stay out of the grant"
+    }
+  ]
+}

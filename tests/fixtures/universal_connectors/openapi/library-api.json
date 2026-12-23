@@ -1,0 +1,36 @@
+{
+  "swagger": "2.0",
+  "info": {"title": "library-api", "version": "1"},
+  "paths": {
+    "/books": {
+      "get": {
+        "responses": {
+          "200": {
+            "schema": {
+              "type": "array",
+              "items": {"$ref": "#/definitions/Book"}
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "Book": {
+      "type": "object",
+      "required": ["isbn"],
+      "properties": {
+        "isbn": {"type": "string"},
+        "title": {"type": "string"},
+        "author": {"$ref": "#/definitions/Author"}
+      }
+    },
+    "Author": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"}
+      }
+    }
+  }
+}

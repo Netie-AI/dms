@@ -1,0 +1,41 @@
+# Local MySQL 8 for the Malaysia warehouse demo. Demo fixture, not a DMS service.
+#
+#   python scripts/demo/mysql_warehouse/seed.py --sql data/demo/mysql_warehouse/seed.sql
+#   cp scripts/demo/mysql_warehouse/.env.example scripts/demo/mysql_warehouse/.env   # fill in
+#   docker compose -f scripts/demo/mysql_warehouse/docker-compose.mysql.yml \
+#       --env-file scripts/demo/mysql_warehouse/.env up -d
+#
+# First start runs initdb/01-readonly-user.sh, then the seed (about 20 MB of INSERTs).
+# Bound to loopback only (127.0.0.1:3307): a demo database, never a public port.
+# Default MySQL 8 sql_mode is kept (ONLY_FULL_GROUP_BY on), as on a stock customer server.
+services:
+  mysql-wh:
+    image: mysql:8.0
+    container_name: dms-mysql-wh
+    restart: "no"
+    ports:
+      - "127.0.0.1:${MYSQL_WH_PORT:-3307}:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_WH_ADMIN_PASSWORD:?set MYSQL_WH_ADMIN_PASSWORD in .env}
+      MYSQL_DATABASE: ${MYSQL_WH_DATABASE:-mwh}
+      MYSQL_WH_RO_PASSWORD: ${MYSQL_WH_PASSWORD:?set MYSQL_WH_PASSWORD in .env}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_0900_ai_ci
+      - --max-allowed-packet=64M
+    volumes:
+      - ./initdb/01-readonly-user.sh:/docker-entrypoint-initdb.d/01-readonly-user.sh:ro
+      - ../../../data/demo/mysql_warehouse/seed.sql:/docker-entrypoint-initdb.d/02-seed.sql:ro
+      - mysql-wh-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    deploy:
+      resources:
+        limits:
+          memory: 2g
+
+volumes:
+  mysql-wh-data:

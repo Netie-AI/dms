@@ -1,0 +1,6 @@
+# Planted eval pack. Not a product pack. The gate test points at this file.
+questions:
+  - id: canary
+    question: "canary leak question zeta quadrature nine nine one seven three"
+    gold_sql: "select canary_zeta from quadrature_table where marker = 99173 and flag = 1"
+    answer: "canary answer zeta quadrature nine nine one seven three confirmed"
