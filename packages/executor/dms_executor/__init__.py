@@ -1746,6 +1746,21 @@ class Executor:
                 self._store_turn(session_id, space_id, env)
                 return env
 
+            # Only after take_plain ran and missed. An empty grant skips this
+            # block on purpose: the product lane still reaches the Cortex ask
+            # so a document-only Space can answer (GRANT-READ-02).
+            from dms_executor.cold_ai import take_cold_ai
+
+            cold_env = take_cold_ai(
+                question,
+                space_id=space_id,
+                session_id=session_id,
+                warehouse=self._warehouse,
+            )
+            if cold_env is not None:
+                self._store_turn(session_id, space_id, cold_env)
+                return cold_env
+
         key = turn_key(session_id, space_id)
         if allow_follow:
             try:
