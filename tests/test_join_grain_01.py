@@ -118,3 +118,11 @@ def test_a_where_filter_is_not_dropped_from_a_total_one_level_up(lake: Path) -> 
         f"on {KEY} where c.region='N') select sum(amount) total from x"
     )
     assert _run(lake, sql) == [{"total": 100}]
+
+
+def test_without_a_column_list_keys_are_still_measured(lake: Path) -> None:
+    from dms_executor.plain_path import join_fanout_reason
+
+    fine = f"select sum(o.amount) from orders o join customers c on {KEY}"
+    assert join_fanout_reason(fine, lake, "duckdb") is None
+    assert join_fanout_reason(REPEATED["cte"], lake, "duckdb") is not None
