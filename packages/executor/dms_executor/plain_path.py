@@ -55,7 +55,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -732,6 +732,7 @@ def _build_map(
             active_members=active_members,
             member_to_group=member_to_group,
         )
+        composite_links = _composite_links(db, tables, space_id=space_id)
         struct_block = _struct_block(
             db, masker, token_columns, space_id, list(tables), ontology_items
         )
@@ -798,6 +799,7 @@ def _build_map(
         "dialect": db.dialect,
         "token_columns": token_columns,
         "plausible_links": plausible_links,
+        "composite_links": composite_links,
         "active_members": active_members,
         "link_tables": link_tables,
         "onto_text": onto,
@@ -2019,6 +2021,71 @@ def _stored_links_key(space_id: str | None) -> str:
     )
 
 
+def _composite_links(
+    db: Any, tables: dict[str, dict[str, Any]], *, space_id: str | None
+) -> list[dict[str, Any]]:
+    """Stored ontology links on two or more columns whose parent key is unique now.
+
+    A join is allowed on one only when it equates every column of it.
+    """
+    if not space_id or len(tables) < 2:
+        return []
+    try:
+        from dms_executor.space_ontology import load_space_ontology
+
+        stored = load_space_ontology(space_id)
+    except Exception:  # noqa: BLE001 - no stored ontology, no composite key
+        return []
+    out: list[dict[str, Any]] = []
+    for name, link in (stored.links.items() if stored is not None else ()):
+        child = _resolve_table_name(tables, link.from_object)
+        parent = _resolve_table_name(tables, link.to_object)
+        ccols = [str(c) for c in link.from_columns]
+        pcols = [str(c) for c in link.to_columns]
+        if not child or not parent or len(ccols) < 2 or len(ccols) != len(pcols):
+            continue
+        quoted = ", ".join('"' + c.replace('"', '""') + '"' for c in pcols)
+        ref = db._ref(parent)
+        try:
+            total = db.con.execute(f"SELECT COUNT(*) FROM {ref}").fetchone()[0]
+            distinct = db.con.execute(
+                f"SELECT COUNT(*) FROM (SELECT DISTINCT {quoted} FROM {ref}) AS k"
+            ).fetchone()[0]
+        except Exception:  # noqa: BLE001 - a key that cannot be measured is not used
+            continue
+        if not total or int(total) != int(distinct):
+            continue
+        pairs = " AND ".join(
+            f"{child}.{a} = {parent}.{b}" for a, b in zip(ccols, pcols, strict=True)
+        )
+        out.append(
+            {
+                "child": child,
+                "columns": ccols,
+                "parent": parent,
+                "ref_columns": pcols,
+                "basis": f"stored_ontology({name}: {pairs})",
+            }
+        )
+    return out
+
+
+def _required_equalities(root: Any) -> Iterator[Any]:
+    """The ``=`` nodes that must hold for ``root`` to hold: reached through AND only.
+
+    One inside OR, NOT or CASE need not be true of a joined row, so it is no join key.
+    """
+    from sqlglot import exp
+
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (exp.And, exp.Paren)):
+            stack.extend(c for c in (node.args.get("expression"), node.this) if c is not None)
+        elif isinstance(node, exp.EQ):
+            yield node
+
+
 def _build_draft_links(
     db: Any,
     tables: dict[str, dict[str, Any]],
@@ -2464,6 +2531,18 @@ def _evaluate_join_and_union(
         parent_target_of.setdefault((c_low, cc_low), set()).add((p_low, pc_low))
         parent_target_of.setdefault((p_low, pc_low), set()).add((p_low, pc_low))
 
+    composite: list[tuple[str, str, frozenset[tuple[str, str]], str]] = []
+    for lk in mapped.get("composite_links") or ():
+        c_low, p_low = str(lk["child"]).lower(), str(lk["parent"]).lower()
+        cols = frozenset(
+            (str(a).lower(), str(b).lower())
+            for a, b in zip(lk["columns"], lk["ref_columns"], strict=True)
+        )
+        composite.append((c_low, p_low, cols, str(lk["basis"])))
+        pairs_with_any_link.setdefault(frozenset({c_low, p_low}), []).append(
+            " AND ".join(f"{lk['child']}.{a} = {lk['parent']}.{b}" for a, b in sorted(cols))
+        )
+
     def _match_col_pair(t1: str, c1: str, t2: str, c2: str) -> str | None:
         if t1 == t2 and c1 == c2:
             return f"self_key({t1}.{c1})"
@@ -2633,17 +2712,7 @@ def _evaluate_join_and_union(
             if isinstance(where_node, exp.Where) and isinstance(where_node.this, exp.Expression):
                 cond_roots.append(where_node.this)
             for croot in cond_roots:
-                for eq in croot.find_all(exp.EQ):
-                    # Stay in this SELECT (not nested subqueries)
-                    anc = eq.parent
-                    in_sub = False
-                    while anc is not None and anc is not sel:
-                        if isinstance(anc, exp.Select):
-                            in_sub = True
-                            break
-                        anc = anc.parent
-                    if in_sub:
-                        continue
+                for eq in _required_equalities(croot):
                     lhs = _unwrap_col_expr(eq.this)
                     rhs = _unwrap_col_expr(eq.expression)
                     if isinstance(lhs, exp.Column) and isinstance(rhs, exp.Column):
@@ -2669,6 +2738,18 @@ def _evaluate_join_and_union(
                     parent_uf[_find(i1)] = _find(i2)
                 else:
                     attempted_unmatched.append((t1, t2))
+
+            # A two-column key joins two sources only when every column is equated.
+            equated: dict[tuple[int, str, int, str], set[tuple[str, str]]] = {}
+            for i1, t1, c1, i2, t2, c2 in eq_pairs:
+                if i1 in parent_uf and i2 in parent_uf:
+                    equated.setdefault((i1, t1, i2, t2), set()).add((c1, c2))
+                    equated.setdefault((i2, t2, i1, t1), set()).add((c2, c1))
+            for (i1, t1, i2, t2), have in equated.items():
+                for child, parent, cols, basis in composite:
+                    if t1 == child and t2 == parent and cols <= have:
+                        _record_basis(basis)
+                        parent_uf[_find(i1)] = _find(i2)
 
             roots = {_find(idx) for idx in multi_indices}
             if len(roots) > 1 and space_id:
