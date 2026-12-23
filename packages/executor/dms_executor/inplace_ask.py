@@ -17,6 +17,7 @@ from typing import Any
 from dms_core.ids import mint_id
 from dms_core.people_map import space_map_store
 
+from dms_executor import answer_check
 from dms_executor.abstain import build_abstain
 from dms_executor.chart_spec import grouped_chart
 from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -29,6 +30,7 @@ from dms_executor.inplace_query import (
 )
 from dms_executor.plain_askback import join_help, suggest_question
 from dms_executor.plain_path import (
+    ANSWER_CHECK_TEXT,
     MAX_PEEKS,
     MAX_TOOL_TURNS,
     PEEK_ROWS,
@@ -446,6 +448,7 @@ def run_inplace_ask(
         caller_person_id=asker,
         base_unmask=_column_grant(unmask_columns),
     )
+    state.judge_chat = caller
 
     cost = 0.0
     try:
@@ -471,6 +474,7 @@ def run_inplace_ask(
     else:
         _note_plain_stage("find", "done")
 
+    cost += state.judge_cost
     env = _build_envelope(state, session_id=session_id)
     suggest_question(
         env, question=question, system=messages[0], chat=caller, text_of=_text_of
@@ -642,7 +646,9 @@ def _handle_report_denied(state: _InplaceState, source_id: str) -> tuple[str, bo
     return json.dumps({"status": "permission_denied_recorded"}), False, True
 
 
-def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool]:
+def _handle_run_sql(
+    state: _InplaceState, raw_sql: str, *, peek: bool = False
+) -> tuple[str, bool, bool]:
     statement = raw_sql.strip()
     if not statement:
         return json.dumps({"error": "empty_sql"}), True, False
@@ -755,6 +761,11 @@ def _handle_run_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, bool
         "truncated": False,
         "pushed_queries": [pq.as_dict() for pq in res.pushed_queries],
     }
+    if not peek:
+        refused = answer_check.apply(state, res.sql_used, res.columns, preview, len(rows))
+        if refused:
+            state.exec_result = None
+            return refused
     return json.dumps(payload, default=str), False, True
 
 
@@ -768,7 +779,7 @@ def _handle_peek_sql(state: _InplaceState, raw_sql: str) -> tuple[str, bool, boo
         return json.dumps({"error": "peek_cap: call run_sql for the answer"}), True, False
     state.peeks += 1
     before = (state.sql_failures, state.failed, len(state.ungranted), set(state.unmask_columns))
-    payload, is_error, _done = _handle_run_sql(state, raw_sql)
+    payload, is_error, _done = _handle_run_sql(state, raw_sql, peek=True)
     if state.denied_source is not None or len(state.ungranted) > before[2]:
         return payload, is_error, True
     state.rows = state.rows_masked = state.sql = state.exec_result = None
@@ -989,6 +1000,7 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
             question=state.question,
             ask_mode="live",
             route="sql",
+            judged=state.judged,
         )
         env = _stamp_meta(_restore(env, text=served_text, rows=served_rows, served=True), state)
         if env.get("abstained") is True:
@@ -1022,7 +1034,11 @@ def _build_envelope(state: _InplaceState, *, session_id: str | None) -> dict[str
         sql=state.sql,
         stage="plain",
         answer_id=mint_id("ans"),
-        text="I could not complete a query for this question.",
+        text=(
+            ANSWER_CHECK_TEXT
+            if reason == "answer_check"
+            else "I could not complete a query for this question."
+        ),
         sql_used=state.sql,
         rows=[],
         assumptions=[reason],
