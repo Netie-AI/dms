@@ -846,13 +846,18 @@ def openai_completion(
     message: dict[str, Any], *, model: str = "", backend: str = ""
 ) -> dict[str, Any]:
     reason = "tool_calls" if message.get("tool_calls") else "stop"
-    if backend == "cursor-agent":
+    if (model or "").strip().lower() == "deterministic-test" or backend == "deterministic-test":
+        provider = "deterministic-test"
+        served = "deterministic-test"
+    elif backend == "cursor-agent":
         provider = "cursor-agent"
+        served = model or backend
     elif backend == "claude":
         provider = "claude-code"
+        served = model or backend or "claude"
     else:
         provider = "cli-shim"
-    served = model or backend or "claude"
+        served = model or backend or "claude"
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex[:12]}",
         "object": "chat.completion",

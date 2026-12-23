@@ -88,3 +88,14 @@ a test, a CI gate, or a RULES line).
   give every writer and reviewer one question: is this context, a tool, a limit or a
   check, or does it write the answer? The same line is in RULES.md, .cursorrules and
   .cursor/agents/. Retirements are measured one flag per PR (DR-0012 decision 4).
+
+## 2026-12-13 - BIRD street columns PII-masked, F32 CTE aliases, date cells vs year literals
+
+- What went wrong: Live HTTP BIRD 20 cold abstained `pii` on address/name columns, F32
+  treated a CTE alias as a workbook sheet, and ISO `date` cells did not back a year
+  written in the answer. Gemini Task hops ran out of quota mid-run.
+- Root cause: People/address classifiers fire on BIRD school/member columns; F32 cited
+  every FROM/JOIN name including CTEs; `_non_numeric_cell_strings` skipped `datetime.date`.
+- Fix folded in: people-map lineage skips PII direct abstain; CTE aliases excluded from
+  `_sql_cited_labels`; ISO dates yield a year token. Label the shim backend honestly
+  (Gemini vs Grok vs deterministic-test). Space names need a unique suffix or 409 on rerun.

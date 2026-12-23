@@ -60,6 +60,8 @@ _ROLE = (
     "The harness executes SQL and checks the grant. "
     "You do not state a figure. "
     "Think, then call the run_sql tool with one read-only SELECT. "
+    "Return exactly the columns the question asks for, in that order, "
+    "with no helper id or name unless asked. An aggregate returns the aggregate only. "
     "When a tool_result arrives, call run_sql again if the SQL should change. "
     "Stop when the result answers the question."
 )
@@ -68,6 +70,9 @@ _TOOL_SCHEMA = json.dumps(
         "name": "run_sql",
         "description": (
             "Run one read-only SELECT on this Space lake. "
+            "Return exactly the columns the question asks for, in that order. "
+            "Do not add a helper column, an extra id, or a name unless asked. "
+            "An aggregate question returns the aggregate only. "
             "The harness returns rows or the database error."
         ),
         "input_schema": {

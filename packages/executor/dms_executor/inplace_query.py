@@ -837,12 +837,47 @@ def build_space_catalog(
     _attach_inferred_fks(tables)
     _attach_shared_key_fks(tables)
 
+    plausible_links: list[dict[str, Any]] = []
+    seen_plausible: set[tuple[str, str, str, str]] = set()
+    for info in tables.values():
+        if info.get("kind") == "people_map":
+            continue
+        child_name = str(info["name"])
+        for fk in info.get("fks", []):
+            child_col = str(fk.get("column") or "").strip()
+            parent_rel = str(fk.get("ref") or "").strip()
+            parent_col = str(fk.get("ref_column") or "").strip()
+            if not child_col or not parent_rel or not parent_col:
+                continue
+            pkey = (
+                child_name.casefold(),
+                child_col.casefold(),
+                parent_rel.casefold(),
+                parent_col.casefold(),
+            )
+            if pkey in seen_plausible:
+                continue
+            seen_plausible.add(pkey)
+            plausible_links.append(
+                {
+                    "child": child_name,
+                    "column": child_col,
+                    "parent": parent_rel,
+                    "ref_column": parent_col,
+                    "basis": (
+                        f"catalog_fk: {child_name}.{child_col} -> "
+                        f"{parent_rel}.{parent_col}"
+                    ),
+                }
+            )
+
     return {
         "space_id": space_id,
         "warehouse": Path(warehouse) if warehouse is not None else None,
         "caller_person_id": caller_person_id,
         "snapshot": snapshot,
         "tables": tables,
+        "plausible_links": plausible_links,
         "denied_tables": denied_tables,
         "configs_by_id": configs_by_id,
         "masker": masker,
@@ -1279,10 +1314,29 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     text = (sql or "").strip()
     if not text:
         raise InplaceQueryError("empty_sql", "SQL statement is empty")
-    try:
-        trees = [t for t in sqlglot.parse(text, read=SERVING_DIALECT) if t is not None]
-    except Exception as exc:
-        raise InplaceQueryError("sql_not_analyzable", str(exc)[:200]) from exc
+    data_dialects = list(
+        dict.fromkeys(
+            str(info.get("dialect") or SERVING_DIALECT)
+            for info in catalog["tables"].values()
+            if info.get("kind") != "people_map" and info.get("dialect")
+        )
+    )
+    parse_dialects = (
+        [data_dialects[0], SERVING_DIALECT]
+        if len(data_dialects) == 1 and data_dialects[0] != SERVING_DIALECT
+        else [SERVING_DIALECT, *(d for d in data_dialects if d != SERVING_DIALECT)]
+    )
+    trees: list[exp.Expression] = []
+    last_parse_exc: Exception | None = None
+    for pdialect in parse_dialects:
+        try:
+            trees = [t for t in sqlglot.parse(text, read=pdialect) if t is not None]
+            if trees:
+                break
+        except Exception as exc:
+            last_parse_exc = exc
+    if not trees and last_parse_exc is not None:
+        raise InplaceQueryError("sql_not_analyzable", str(last_parse_exc)[:200]) from last_parse_exc
     if len(trees) != 1:
         raise InplaceQueryError("multi_statement", "only one read-only SELECT is allowed")
     tree = trees[0]
@@ -1368,6 +1422,20 @@ def validate_space_sql(sql: str, catalog: Mapping[str, Any]) -> exp.Expression:
     qualified_tree = tree.transform(_qualify)
     normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
 
+    from dms_executor.plain_path import _normalize_left_join_sql
+
+    rewritten_left_sql, _ = _normalize_left_join_sql(
+        normalized_sql, {"dialect": SERVING_DIALECT, "tables": catalog["tables"]}
+    )
+    if rewritten_left_sql != normalized_sql:
+        try:
+            reparsed = sqlglot.parse_one(rewritten_left_sql, read=SERVING_DIALECT)
+            if isinstance(reparsed, exp.Query):
+                qualified_tree = reparsed
+                normalized_sql = qualified_tree.sql(dialect=SERVING_DIALECT)
+        except Exception:
+            pass
+
     rep_why = repeated_input_reason(normalized_sql, SERVING_DIALECT)
     if rep_why:
         raise InplaceQueryError(rep_why, rep_why)
@@ -1417,6 +1485,7 @@ def _check_cross_source_joins(
         onto = _absorb_stored(onto, stored)
 
     link_idx = len(onto.links)
+    existing_pairs: set[tuple[str, str, str]] = set()
     for info in catalog["tables"].values():
         if info.get("kind") == "people_map":
             continue
@@ -1435,8 +1504,35 @@ def _check_cross_source_joins(
             link_idx += 1
             try:
                 onto.add_link(f"fk_{link_idx}", child, [col], parent, [ref_col])
+                existing_pairs.add((child.casefold(), col.casefold(), parent.casefold()))
             except (KeyError, ValueError):
                 continue
+
+    for parent_name, pkeys in key_candidates.items():
+        if len(pkeys) != 1 or parent_name not in onto.objects:
+            continue
+        pk_col = pkeys[0]
+        pk_low = pk_col.casefold()
+        for info in catalog["tables"].values():
+            if info.get("kind") == "people_map":
+                continue
+            child = str(info["name"])
+            if child == parent_name or child not in onto.objects:
+                continue
+            if key_candidates.get(child) == [pk_col]:
+                continue
+            for col_meta in info.get("columns", []):
+                cname = str(col_meta.get("name") or "")
+                if cname.casefold() != pk_low:
+                    continue
+                if (child.casefold(), pk_low, parent_name.casefold()) in existing_pairs:
+                    continue
+                link_idx += 1
+                try:
+                    onto.add_link(f"fk_{link_idx}", child, [cname], parent_name, [pk_col])
+                    existing_pairs.add((child.casefold(), pk_low, parent_name.casefold()))
+                except (KeyError, ValueError):
+                    continue
 
     violations: list[Violation] = []
     for lname, link in onto.links.items():
@@ -1450,6 +1546,10 @@ def _check_cross_source_joins(
         ):
             continue
         if _verify_parent_key_unique(catalog, parent_info, link.to_columns):
+            is_1to1 = bool(
+                link.one_to_one
+                or _verify_parent_key_unique(catalog, child_info, link.from_columns)
+            )
             onto.links[lname] = LinkType(
                 link.name,
                 link.from_object,
@@ -1458,7 +1558,7 @@ def _check_cross_source_joins(
                 link.to_columns,
                 "many_to_one",
                 1,
-                link.one_to_one,
+                is_1to1,
             )
         else:
             onto.links[lname] = LinkType(
@@ -1486,6 +1586,9 @@ def _check_cross_source_joins(
         columns_of[low_name] = cols_set
         columns_of[low_name.split(".")[-1]] = cols_set
 
+    # Unverified inferred links stay an abstain / ask-back. A no-error from
+    # _evaluate_join_and_union that came from fewer than two physical tables
+    # (or from plausible_links being non-empty) must not green a strict miss.
     return unverified_join_reason(sql, onto, violations, columns_of=columns_of)
 
 

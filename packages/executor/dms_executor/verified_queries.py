@@ -644,6 +644,7 @@ def retrieve_verified_examples(
     embedder: Callable[[list[str]], Any] | None = None,
     force: bool = False,
     seed: bool = True,
+    exclude_question: str | None = None,
 ) -> list[dict[str, Any]]:
     """Similar Space examples for the SQL writer. Never an answer to execute.
 
@@ -652,6 +653,9 @@ def retrieve_verified_examples(
     otherwise off, returns only ``feedback_yes`` and ``feedback_approved``.
     Revoked rows and scored-pack rows are absent.
     ``DMS_EVAL_MODE=1`` returns nothing.
+    ``exclude_question``: a stored row whose normalized question equals this
+    one is dropped before ranking, so an ask never retrieves its own pair.
+    None (the default) drops nothing.
     """
     from dms_executor.eval_mode import blocks_memory
 
@@ -682,6 +686,13 @@ def retrieve_verified_examples(
         if feedback_only:
             rows = [row for row in rows if row.get("provenance") in _FEEDBACK_PROVENANCE]
         rows = _pick_rows_kept(rows)
+        if exclude_question is not None:
+            own = normalize_verified_question(exclude_question)
+            rows = [
+                row
+                for row in rows
+                if normalize_verified_question(str(row.get("question") or "")) != own
+            ]
     except Exception as exc:
         from dms_executor.lake_registry import SERVING_ERRORS
 
