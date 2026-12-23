@@ -3991,6 +3991,7 @@ __all__ = [
     "preview_adjusted_sql",
     "run_gated_sql",
     "register_verified_query",
+    "run_gated_sql",
     "save_steward_adjusted",
     "allowlisted_roots",
     "is_filesystem_uri",

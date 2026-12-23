@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { AnswerRowsTable } from "@/components/AnswerRowsTable";
 import { SqlSourcePanel } from "@/components/SqlSourcePanel";
 import { CreateDocsPanel, seedsFromMessages } from "@/components/studio/CreateDocsPanel";
+import { ForecastActionPanel } from "@/components/studio/ForecastActionPanel";
 import { CatalogPanel } from "@/components/studio/CatalogPanel";
 import { GovConsole } from "@/components/studio/GovConsole";
 import { PeopleMapPanel } from "@/components/studio/PeopleMapPanel";
@@ -414,6 +415,7 @@ export function StudioPage() {
       </div>
 
       <CreateSurface spaceId={activeSpaceId} />
+      <ForecastActionPanel spaceId={activeSpaceId} seeds={seedsFromMessages(messages)} />
       <CreateDocsPanel seeds={seedsFromMessages(messages)} spaceId={activeSpaceId} startOpen />
       <CreateAppPanel spaceId={activeSpaceId} />
       <SkillsGate />

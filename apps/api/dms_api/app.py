@@ -71,6 +71,7 @@ from dms_api.routes import (
     studio_create,
     studio_knowledge,
     studio_sql_bind,
+    studio_workflows,
     trust,
     web_insight,
     webhooks,
@@ -389,6 +390,10 @@ def create_app() -> FastAPI:
         app.include_router(ml_studio.router)
     if forecast.enabled():
         app.include_router(forecast.router)
+    app.include_router(studio_workflows.status_router)
+    if studio_workflows.enabled():
+        app.include_router(studio_workflows.router)
+        app.include_router(studio_workflows.deck_router)
     if query_jobs.enabled():
         app.include_router(query_jobs.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
