@@ -272,3 +272,106 @@ def test_no_served_total_differs_from_the_base_tables(
     assert not wrong, f"{len(wrong)} of {served} served totals wrong:\n" + "\n".join(wrong[:15])
     # Not vacuous: the gate has to let real joins through.
     assert served > CASES // 20
+
+
+#: (select item, the tables it reads, those of them that must appear once per row)
+TOTALS = [
+    ("count(*)", "", ""),
+    ("sum(1)", "", ""),
+    ("sum(o.amount)", "o", "o"),
+    ("sum(i.qty)", "i", "i"),
+    ("sum(p.paid)", "p", "p"),
+    ("sum(c.credit)", "c", "c"),
+    ("sum(i.qty * o.amount)", "io", "i"),
+    ("sum(greatest(o.amount - coalesce(p.paid, 0), 0))", "op", "op"),
+    ("sum(o.amount - coalesce(c.credit, 0))", "oc", "oc"),
+    ("sum(coalesce(p.paid, o.amount))", "op", "op"),
+    ("sum(least(i.qty, o.amount))", "io", "io"),
+    ("sum(case when p.paid is null then o.amount else o.amount - p.paid end)", "op", "op"),
+    ("sum(greatest(i.qty * o.amount - i.qty, 0))", "io", "i"),
+]
+CHAIN = {
+    "c": ("customers", "c.customer_id=o.customer_id"),
+    "i": ("items", "i.order_id=o.order_id"),
+    "p": ("payments", "p.order_id=o.order_id"),
+}
+
+
+def _chain_data(path: Path, rng: random.Random) -> None:
+    def key(top: int) -> int | None:
+        return rng.choice([*range(1, top + 1), None])
+
+    customers = [(i, 10 * i) for i in range(1, rng.randint(3, 5))]
+    if rng.random() < 0.15:
+        customers.append((1, 7))
+    orders = [(k, key(3), 100 * 2**k) for k in range(1, rng.randint(3, 6))]
+    lines = rng.sample(range(1, 7), rng.randint(2, 5))
+    items = [(key(4) if rng.random() < 0.7 else 1, q) for q in lines]
+    payments = [(k, 3 * k) for k in rng.sample(range(1, 6), rng.randint(2, 4))]
+    if rng.random() < 0.5:
+        payments.append((payments[0][0], 5))
+    con = duckdb.connect(str(path))
+    con.execute("create table customers(customer_id int, credit int)")
+    con.execute("create table orders(order_id int, customer_id int, amount int)")
+    con.execute("create table items(order_id int, qty int)")
+    con.execute("create table payments(order_id int, paid int)")
+    for name, rows in (
+        ("customers", customers),
+        ("orders", orders),
+        ("items", items),
+        ("payments", payments),
+    ):
+        marks = ",".join("?" * len(rows[0]))
+        con.executemany(f"insert into {name} values ({marks})", rows)
+    con.close()
+
+
+def test_no_served_count_or_mixed_total_reads_a_repeated_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        vq, "_grantable", lambda _s, _w: {"customers", "orders", "items", "payments"}
+    )
+    wrong: list[str] = []
+    served = 0
+    for seed in range((CASES + PER_DATASET - 1) // PER_DATASET):
+        rng = random.Random(10_000 + seed)
+        path = tmp_path / f"c{seed}.duckdb"
+        _chain_data(path, rng)
+        reset_cache()
+        for _ in range(PER_DATASET):
+            picked = rng.sample(list(CHAIN), rng.randint(1, 3))
+            body = "from orders o"
+            for alias in picked:
+                table, on = CHAIN[alias]
+                kind = rng.choice(["join", "join", "left join", "right join", "full join"])
+                body += f" {kind} {table} {alias} on {on}"
+            aliases = ["o", *picked]
+            total, reads, once = rng.choice([t for t in TOTALS if set(t[1]) <= set(aliases)])
+            sql = f"select {total} as total {body}"
+            if rng.random() < 0.2 and not reads:
+                sql = f"with x as (select 1 as one {body}) select {total} as total from x"
+            try:
+                got = vq.run_gated_sql(
+                    sql=sql, space_id="sp", path=path, dialect="duckdb", model_checks=True
+                )["rows"][0]["total"]
+            except ValueError:
+                continue
+            served += 1
+            con = duckdb.connect(str(path), read_only=True)
+            rows = con.execute(f"select {', '.join(a + '.rowid' for a in aliases)} {body}")
+            columns = list(zip(*rows.fetchall(), strict=True)) or [()] * len(aliases)
+            as_written = con.execute(sql).fetchone()[0]
+            con.close()
+            unique = {
+                alias: len(ids) == len(set(ids))
+                for alias, col in zip(aliases, columns, strict=True)
+                for ids in [[v for v in col if v is not None]]
+            }
+            # A row count needs one table the joined rows are rows of.
+            held = all(unique[a] for a in once) if once else any(unique.values())
+            if not held or got != as_written:
+                wrong.append(f"seed {seed}: served {got}: {sql}")
+    reset_cache()
+    assert not wrong, f"{len(wrong)} of {served} served totals wrong:\n" + "\n".join(wrong[:15])
+    assert served > CASES // 20

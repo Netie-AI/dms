@@ -3100,6 +3100,16 @@ def _evaluate_join_and_union(
             if len(roots) > 1 and space_id and not_a_key:
                 return _not_a_key(*not_a_key[0]), []
             if len(roots) > 1 and space_id:
+                if any(
+                    isinstance(j.args.get("on"), exp.Expression) and j.args["on"].find(exp.Exists)
+                    for _i, j in join_nodes
+                ):
+                    return (
+                        "unverified_join:EXISTS is not a join key; join on bare column = bare "
+                        "column in ON and put the EXISTS in WHERE",
+                        [],
+                        [],
+                    )
                 if attempted_unmatched:
                     ta, tb = attempted_unmatched[0]
                 else:

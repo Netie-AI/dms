@@ -7,7 +7,8 @@ subqueries, so selecting a column of the "many" side does not hide a fan-out.
 A total (SUM, AVG, COUNT and other aggregates that move when a row repeats) is
 served only when each term it adds up reads at least one read that is not repeated:
 ``o.amount * rate.rate`` adds up orders, ``o.amount`` after joining its notes does
-not. A grain that cannot be worked out counts as repeated.
+not. A row count is served while the joined rows are still the rows of one table.
+A grain that cannot be worked out counts as repeated.
 """
 
 from __future__ import annotations
@@ -203,12 +204,13 @@ class Grain:
             return _dedup((*go(node.args.get("true")), *go(node.args.get("false"))))
         if isinstance(node, exp.Coalesce):
             return _dedup(t for a in (node.this, *node.expressions) for t in go(a))
-        if isinstance(node, (exp.Paren, exp.Cast, exp.TryCast, exp.Neg, exp.Alias, exp.Nullif)):
+        if isinstance(node, exp.Nullif):
             return go(node.this)
-        if isinstance(node, (exp.Round, exp.Abs)):
-            return go(node.this)
-        read = self._reads(node, sources, extra)
-        return (read,) if read else ()
+        if isinstance(node, exp.Query):
+            return tuple(frozenset({r}) for r in sorted(self._reads(node, sources, extra)))
+        # Any other function or operator: each thing it reads must stand on its own.
+        # Only a product lets a repeated row's value ride on an unrepeated one.
+        return _dedup(t for child in node.iter_expressions() for t in go(child))
 
     def _reads(
         self, node: exp.Expression, sources: list[tuple[str, Rel]], extra: dict[str, Value]
@@ -301,12 +303,11 @@ class Grain:
                 if len(holders) == 1:
                     passthrough[name] = (holders[0], body.name.lower())
 
-        first = sources[0][1] if sources else None
         aggs = [a for a in q.find_all(exp.AggFunc) if a.find_ancestor(exp.Select) is q]
         for agg in aggs:
             if isinstance(agg, (exp.Min, exp.Max)) or isinstance(agg.this, exp.Distinct):
                 continue
-            self._total(agg, sources, cols, reads, repeated, first)
+            self._total(agg, sources, cols, reads, repeated)
 
         for sub in q.find_all(exp.Select):
             if sub is q or sub.parent_select is not q:
@@ -465,7 +466,6 @@ class Grain:
         cols: dict[str, Value],
         reads: frozenset[int],
         repeated: frozenset[int],
-        first: Rel | None,
     ) -> None:
         if not repeated:
             return
@@ -475,7 +475,9 @@ class Grain:
                 self._refuse(term)
         if value:
             return
-        # It counts rows: the ones its condition reads, else those of the joined whole.
+        # It counts rows: the ones its condition reads, else those of the joined whole,
+        # which are the rows of one table as long as any read is not repeated (one chain
+        # of one-to-many). Two independent many sides repeat every read.
         condition = (
             self._reads(agg.this, sources, cols)
             if isinstance(agg.this, exp.Expression)
@@ -484,9 +486,6 @@ class Grain:
         if condition:
             if condition <= repeated:
                 self._refuse(condition)
-        elif first is not None and first.base:
-            if first.reads <= repeated:
-                self._refuse(first.reads)
         elif reads <= repeated:
             self._refuse(reads)
 
