@@ -164,6 +164,10 @@ def test_the_declared_month_key_serves_the_figure(lake: Path, sql: str) -> None:
         f"{CUR} AND substr(CAST(i.invoice_date AS VARCHAR), 1, 4) = f.month",
         f"{CUR} AND strftime(i.invoice_date + INTERVAL 1 MONTH, '%Y-%m') = f.month",
         f"{CUR} AND i.invoice_date = f.month",
+        f"{CUR} AND CAST(strftime(i.invoice_date, '%Y-%m') AS BOOLEAN) = "
+        "CAST(f.month AS BOOLEAN)",
+        f"{CUR} AND substr(CAST(CAST(i.invoice_date AS BOOLEAN) AS VARCHAR), 1, 7) = f.month",
+        f"CAST(i.currency AS BOOLEAN) = CAST(f.currency AS BOOLEAN) AND {MONTH}",
     ],
 )
 def test_any_other_key_serves_no_figure(lake: Path, on: str) -> None:
