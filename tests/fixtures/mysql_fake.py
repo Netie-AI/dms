@@ -70,7 +70,7 @@ class FakeMySQLServer:
             if "INFORMATION_SCHEMA" not in s.upper()
             and "@@" not in s
             and not s.upper().startswith(("SET ", "START "))
-            and " LIMIT 3" not in s.upper()
+            and not s.upper().endswith(" LIMIT 200")  # the sample read (SAMPLE_ROWS)
         ]
 
     def duck(self, sql: str) -> list[tuple[Any, ...]]:
