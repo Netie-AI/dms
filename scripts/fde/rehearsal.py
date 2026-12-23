@@ -118,11 +118,16 @@ def step_provision() -> None:
     code, health = call("GET", "/health")
     print("health", code, json.dumps(health)[:700])
     save(health=health)
+    _code, listed = call("GET", "/v1/spaces")
+    have = [s for s in listed.get("spaces", []) if s["name"] == "Teguh AR"]
+    if have:
+        save(space_id=have[0]["id"])
+        return
     code, body = call("POST", "/v1/spaces", json={"name": "Teguh AR"})
     print("space", code, json.dumps(body)[:300])
     if code != 201:
         raise SystemExit("space not created")
-    save(space_id=body["id"])
+    save(space_id=body["space"]["id"])
 
 
 def step_connect() -> None:
