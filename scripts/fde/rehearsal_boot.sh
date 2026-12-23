@@ -22,7 +22,7 @@ export DMS_DEMO_FALLBACK=0
 export DMS_ASK_MODE=live
 export DMS_PLAIN_FIRST_CALL_S=90
 ENV
-( cd /cortex && CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 \
+( cd /cortex && PACK=dms CORTEX_PROFILE=core CORTEX_DEV_MODE=1 DMS_AUTH_DISABLED=1 \
     PYTHONPATH=/cortex:/cortex/packages/cortex_contract:/cortex-site \
     python -m uvicorn CortexOS.api.main:app --host 127.0.0.1 --port 8191 > /work/cortex.log 2>&1 & )
 ( python /src/scripts/fde/rehearsal_vault.py --port 8195 --upstream "$REHEARSAL_SHIM" > /work/vault.log 2>&1 & )

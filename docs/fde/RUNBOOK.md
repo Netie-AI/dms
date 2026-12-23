@@ -61,7 +61,8 @@ record (`DMS_CONNECT_API`, `DMS_CONNECT_V2`, `DMS_AO_COMPILE`,
 Every write, `POST /v1/spaces` included, asks Cortex first. The compose file
 starts neither Cortex nor OpenVault: both must be running and reachable at
 `CORTEX_URL` and `OPENVAULT_URL` before section 1, or each write is refused with
-`gate_unavailable`.
+`gate_unavailable`. Cortex must run with `PACK=dms` (its image
+sets it). Without the pack each write is refused with `gate_task_unknown`.
 
 `DMS_TENANT_PROVISION` defaults off. Off, the command refuses and writes nothing. On, it inserts the tenant row and a default compute pool. The pool write uses the steward role. It never sets the admin role. Run the same command again and it is a no-op.
 
