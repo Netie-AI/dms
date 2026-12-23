@@ -43,10 +43,14 @@ from dms_executor.source_land import (
 
 SourceKind = Literal["sqlserver", "mysql", "postgresql", "sqlite", "gauss", "oracle"]
 
-#: Ceiling on one table of a pull. Rows are spooled to disk a batch at a time, so
-#: this guards the disk and the source, not memory. A table that is longer lands
-#: cut and says so (``truncated``).
-DEFAULT_MAX_ROWS = 5_000_000
+#: One table of a pull, unless the caller asks for another number. The FDE survey
+#: forecasts against it and docs/fde/RUNBOOK.md names it. A table that is longer
+#: lands cut and says so (``truncated``).
+DEFAULT_MAX_ROWS = 500_000
+#: One table of a connected source's daily copy, where nobody types a number.
+#: Rows are spooled to disk a batch at a time, so this guards the disk and the
+#: source, not memory. A longer table is cut and says so here too.
+COPY_MAX_ROWS = 5_000_000
 
 DEFAULT_ODBC_DRIVER = "ODBC Driver 18 for SQL Server"
 _DEFAULT_PORTS: dict[str, int] = {

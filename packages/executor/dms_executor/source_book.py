@@ -425,10 +425,16 @@ def _copy(
     tls = line(cfg)
     if cfg.kind in _FILES:
         return _copy_files(cfg, user, password, path, tls)
-    from dms_executor.db_connector import ingest_source_database
+    from dms_executor.db_connector import COPY_MAX_ROWS, ingest_source_database
 
     source = _db_config(cfg.kind, cfg.host, cfg.port, cfg.database, user, password, tls)
-    got = ingest_source_database(source, tables=list(cfg.tables), path=path, space_id=cfg.space_id)
+    got = ingest_source_database(
+        source,
+        tables=list(cfg.tables),
+        max_rows=COPY_MAX_ROWS,
+        path=path,
+        space_id=cfg.space_id,
+    )
     if got.skipped:
         # A chosen table went missing. The rest was copied; saying nothing would leave
         # an old copy of that one answering.

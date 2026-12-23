@@ -24,6 +24,7 @@ from uuid import uuid4
 import pytest
 from cortex_client.gate import ComplianceDecision
 from dms_core.people_map import InplaceSourceConfig, space_map_store
+from dms_executor import db_connector
 from dms_executor import source_book as book
 from fastapi.testclient import TestClient
 from fixtures import trading_seed as seed
@@ -474,6 +475,33 @@ def test_one_source_that_fails_does_not_stop_the_next(
     assert seen["two"] is None
     assert seen["three"]["code"] == "refused"
     assert book.copy_due(login=lambda _r: ("u", "p"), allowed=lambda _c: True) == {}
+
+
+def test_a_daily_copy_asks_for_its_own_row_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody types a number on the page, so it does not stop at a typed pull's 500,000."""
+    asked: dict[str, Any] = {}
+
+    def _pull(_cfg: Any, **kw: Any) -> Any:
+        asked.update(kw)
+        raise RuntimeError("far enough")
+
+    monkeypatch.setattr(db_connector, "ingest_source_database", _pull)
+    cfg = InplaceSourceConfig(
+        source_id="s",
+        space_id="sp",
+        alias="s",
+        name="s",
+        kind="postgresql",
+        host="h",
+        database="d",
+        cred_ref="k",
+        tables=("t",),
+        settings={"mode": "daily"},
+    )
+    with pytest.raises(RuntimeError, match="far enough"):
+        book._copy(cfg, "u", "p", None)
+    assert asked["max_rows"] == 5_000_000
+    assert db_connector.DEFAULT_MAX_ROWS == 500_000
 
 
 def test_every_code_a_driver_gives_has_words() -> None:

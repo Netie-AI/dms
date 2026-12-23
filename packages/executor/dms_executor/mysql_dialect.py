@@ -38,12 +38,14 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.errors import ErrorLevel, UnsupportedError
 
+from dms_executor.demo_warehouse import SERVING_DIALECT
+
 FLAG_ENV = "DMS_MYSQL_DIALECT"
 MYSQL_KINDS = frozenset({"mysql", "mariadb"})
 #: The sqlglot name for both MySQL and MariaDB.
 MYSQL = "mysql"
 #: The model writes this when the Space is not MySQL only (DuckDB federation).
-DUCKDB = "duckdb"
+DUCKDB = SERVING_DIALECT
 
 #: Server functions that read files, sleep, take locks, or wait on replication.
 #: A read-only transaction does not stop any of them.

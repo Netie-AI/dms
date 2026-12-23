@@ -1015,13 +1015,16 @@ def _paged(con: Any, kind: str, statement: str, page_size: int, offset: int) -> 
     import sqlglot
     from sqlglot import exp
 
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
     tail = f"\nLIMIT {int(page_size) + 1} OFFSET {int(offset)}"
     wrapped = f"SELECT * FROM (\n{statement}\n) AS _dms_page{tail}"
-    if kind.lower() not in {"postgresql", "postgres", "mysql", "mariadb", "duckdb"}:
+    if kind.lower() not in {"postgresql", "postgres", "mysql", "mariadb", SERVING_DIALECT}:
         return wrapped
     try:
         tree = sqlglot.parse_one(
-            statement, read="duckdb" if kind.lower() == "duckdb" else _dialect(kind)
+            statement,
+            read=SERVING_DIALECT if kind.lower() == SERVING_DIALECT else _dialect(kind),
         )
     except Exception:  # noqa: BLE001 - the guard already parsed it; keep the old shape
         return wrapped

@@ -723,11 +723,12 @@ def run_page(
     import duckdb
 
     from dms_executor.connectors import _paged
+    from dms_executor.demo_warehouse import SERVING_DIALECT
 
     with opened(tables) as con:
 
         def _work() -> tuple[list[str], list[tuple[Any, ...]]]:
-            cur = con.execute(_paged(con, "duckdb", sql, page_size, offset))
+            cur = con.execute(_paged(con, SERVING_DIALECT, sql, page_size, offset))
             return [str(d[0]) for d in cur.description or []], cur.fetchall()
 
         try:
