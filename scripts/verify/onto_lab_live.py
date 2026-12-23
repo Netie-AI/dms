@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests" / "onto_lab"))
 
+import blind  # noqa: E402,F401 - registers the blind pair, run only when named
 import companies as lab  # noqa: E402
 import duckdb  # noqa: E402
 import httpx  # noqa: E402
