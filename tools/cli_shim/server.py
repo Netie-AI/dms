@@ -88,6 +88,7 @@ _TOOLS_INSTRUCTION = (
 #: Agent mode, for a chat agent with its own tools (Netie Crew). Off by default.
 AGENT_ENV = "CLI_SHIM_AGENT"
 AGENT_MODELS = frozenset({"opus", "sonnet", "haiku", "fable"})
+MODEL_ENV = "DMS_SHIM_MODEL"  # the model when the caller names none, for example claude-sonnet-5-6
 _AGENT_INSTRUCTION = (
     "You are the model behind an assistant. The tools listed here are the only tools that "
     "exist. You cannot run them yourself: name them, and their results come back to you.\n"
@@ -105,6 +106,27 @@ _AGENT_REPAIR = (
 
 def agent_mode() -> bool:
     return os.environ.get(AGENT_ENV, "").strip() == "1"
+
+
+def pick_model(asked: str) -> str:
+    """The caller's pick, else DMS_SHIM_MODEL, else "": the CLI's own default."""
+    name = (asked or "").strip().lower()
+    return name if name in AGENT_MODELS else os.environ.get(MODEL_ENV, "").strip()
+
+
+def answered_by(raw: str) -> str:
+    """The model that wrote most of the reply, as the CLI reports it. "" when it does not say."""
+    envelope = _extract_json(raw)
+    used = envelope.get("modelUsage") if isinstance(envelope, dict) else None
+    if not isinstance(used, dict) or not used:
+        return ""
+
+    def wrote(name: str) -> float:
+        row = used[name]
+        count = row.get("outputTokens") if isinstance(row, dict) else 0
+        return float(count) if isinstance(count, (int, float)) else 0.0
+
+    return str(max(used, key=wrote))
 
 
 def _env_int(names: tuple[str, ...] | str, default: int) -> int:
@@ -1058,6 +1080,8 @@ def run_cli(
     argv = [chosen, "-p"]
     if backend == "claude":
         argv.extend(["--output-format", "json"])
+        if pick_model(model):
+            argv.extend(["--model", pick_model(model)])
     if resume_id:
         argv.extend(["--resume", resume_id])
     rules_dir = None
@@ -1066,8 +1090,6 @@ def run_cli(
         # caller's tools are the only ones, and no chat can read another.
         argv.extend(["--tools", "", "--strict-mcp-config", "--setting-sources", ""])
         argv.append("--no-session-persistence")
-        if model.strip().lower() in AGENT_MODELS:
-            argv.extend(["--model", model.strip().lower()])
         rules_dir = tempfile.TemporaryDirectory(prefix="cli-shim-")
         rules = os.path.join(rules_dir.name, "system.txt")
         with open(rules, "w", encoding="utf-8") as out:
@@ -1236,6 +1258,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             config,
                             resume_id=None,
                             binary=slot.target,
+                            model=job.model,
                         )
                     if status == 200 and job.agent_system is not None:
                         inner, _sid = unwrap_cli_envelope(raw)
@@ -1258,7 +1281,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             status = 502
                         elif status == 200 and message is not None:
                             completed_payload = openai_completion(
-                                message, model=job.model, backend=slot.backend
+                                message, model=answered_by(raw) or job.model, backend=slot.backend
                             )
                             completed_payload["usage"] = _usage(raw)
                     elif status == 200:
@@ -1273,7 +1296,7 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             status = 502
                         else:
                             completed_payload = openai_completion(
-                                message, model=job.model, backend=slot.backend
+                                message, model=answered_by(raw) or job.model, backend=slot.backend
                             )
             finally:
                 backoff_delay = config.release_slot(slot, status=status, raw=raw)
