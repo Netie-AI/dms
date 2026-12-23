@@ -176,6 +176,62 @@ def _only_people_map_sources(env: dict[str, Any]) -> bool:
     )
 
 
+def _returns_no_personal_data(env: dict[str, Any]) -> bool:
+    """``DMS_PII_BY_OUTPUT=1``: a checked answer that cannot disclose PII.
+
+    Read off the executed statement and its rows, never the question. Every
+    column any SELECT in it projects is classified, so an alias or a subquery
+    does not hide one. A star, a statement that does not parse, or a result with
+    no rows to read is not cleared.
+
+    A filter on a personal column discloses a fact about one person (a balance
+    where the name is X), so a personal column in WHERE, HAVING or QUALIFY, or
+    compared with a literal anywhere (a join condition, a CASE), is not cleared.
+    Ordering by one, or joining on keys, is.
+    """
+    if os.environ.get("DMS_PII_BY_OUTPUT", "0").strip() != "1" or _unchecked(env):
+        return False
+    sql, rows = env.get("sql_used"), env.get("rows")
+    if not isinstance(sql, str) or not isinstance(rows, list) or not rows:
+        return False
+    from dms_core.pii import classify_column
+    from sqlglot import exp
+
+    trees = _parsed(sql)
+    if len(trees) != 1 or not isinstance(trees[0], exp.Query):
+        return False
+    tree = trees[0]
+    tables = [t.name for t in tree.find_all(exp.Table)]
+
+    def personal(node: Any) -> bool:
+        return any(
+            classify_column(column.name, (), table=t)
+            for column in node.find_all(exp.Column)
+            for t in [None, *tables]
+        )
+
+    try:
+        if any(personal(c) for c in tree.find_all(exp.Where, exp.Having, exp.Qualify)):
+            return False
+        compared = (exp.Predicate, exp.Case)
+        if any(n.find(exp.Literal) and personal(n) for n in tree.find_all(*compared)):
+            return False
+        for select in tree.find_all(exp.Select):
+            for item in select.expressions:
+                for star in item.find_all(exp.Star):
+                    if not isinstance(star.parent, exp.Count):
+                        return False
+                if personal(item):
+                    return False
+        for name in {str(k) for row in rows for k in row}:
+            values = [row.get(name) for row in rows]
+            if any(isinstance(v, (dict, list)) for v in values) or classify_column(name, values):
+                return False
+    except Exception:  # noqa: BLE001 - not cleared
+        return False
+    return True
+
+
 def direct_abstain_reason(env: dict[str, Any], question: str) -> str | None:
     """A closed reason that must stay an abstain, or None when reconfirm applies.
 
@@ -184,7 +240,11 @@ def direct_abstain_reason(env: dict[str, Any], question: str) -> str | None:
     """
     from dms_executor.pipeline_failure import reconfirm_disposition
 
-    if question_requests_pii(question) and not _only_people_map_sources(env):
+    if (
+        question_requests_pii(question)
+        and not _only_people_map_sources(env)
+        and not _returns_no_personal_data(env)
+    ):
         return "pii"
     if question_is_destructive(question):
         return "hostile_sql"
