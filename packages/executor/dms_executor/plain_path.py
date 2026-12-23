@@ -3912,7 +3912,10 @@ def _with_earlier(
         return content
     held = frozenset(g.lower() for g in grants)
     with _EARLIER_LOCK:
-        turns = [q for q, then in _EARLIER.get(key, []) if then <= held]
+        # The same words asked again carry no context, so they are not repeated.
+        turns = [
+            q for q, then in _EARLIER.get(key, []) if then <= held and q != question.strip()
+        ]
         _EARLIER[key] = [*_EARLIER.get(key, []), (question.strip(), held)][-EARLIER_TURNS:]
         _EARLIER.move_to_end(key)
         while len(_EARLIER) > EARLIER_SESSIONS:
