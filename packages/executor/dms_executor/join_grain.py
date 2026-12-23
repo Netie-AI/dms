@@ -134,14 +134,14 @@ class Grain:
                 given: Any = cte.args.get("alias")
             else:
                 label, columns, unique = self._table(cur)
-                if not columns:
-                    return self._unknown(label)
+                # With no column list the names are unknown, but its keys can
+                # still be measured on the table.
                 read = self._fresh()
                 rel = Rel(
                     {c: (frozenset({read}),) for c in columns},
                     frozenset({read}),
                     frozenset(),
-                    True,
+                    bool(columns),
                     False,
                     True,
                     unique,
