@@ -61,12 +61,12 @@ Listen map on this install (`docs/DEPLOY.md:101-105`):
 | Service | Loopback | Health |
 |---------|----------|--------|
 | Postgres 16 | 127.0.0.1 port 5432 | `pg_isready` |
-| OpenVault | 127.0.0.1 port 5000 | `GET /api/healthz` |
+| OpenVault | 127.0.0.1 port 5080 | `GET /api/healthz` |
 | Cortex | 127.0.0.1 port 8010 | `GET /health` |
 | DMS API | 127.0.0.1 port 8090 | `GET /health` |
 | nginx | `:443` (TLS), `:80` (redirect) | Studio |
 
-Only nginx is off loopback (`docs/DEPLOY.md:111`). Do not publish 5000, 3010,
+Only nginx is off loopback (`docs/DEPLOY.md:111`). Do not publish 5080, 3010,
 8010, 8090, or 5432. Ports already named in `handoff/STATE.md:32-36` (box
 stack: 5432, 5000, 8010, 8011, 8090, nginx 3080) are the Netie box, not this
 VM. `studio.netie.ai` (`handoff/STATE.md:38`) is the NAS Studio name for
@@ -119,7 +119,9 @@ the cite. Do not paste secrets into the command line (`docs/DEPLOY.md:115`).
 ### 0. Preconditions
 
 - [ ] Ubuntu 24.04. Postgres 16 is the distro package (`docs/DEPLOY.md:133`).
-- [ ] Private clone access for Cortex, dms, OpenVault (`docs/DEPLOY.md:177`).
+- [ ] Clone access for Cortex, dms, OpenVault (DEPLOY.md, host install step 3).
+- [ ] OpenVault listens on 127.0.0.1:5080, not 5000 (DEPLOY.md, host install
+      step 5). Cortex refuses 5000 for key checks and then no Space can be created.
 - [ ] Check out release tags, not moving branches, and write the three shas
       in the table above (`docs/DEPLOY.md:177`).
 - [ ] `DMS_HARNESS_SEC=1` is the founder decision for the first customer
@@ -197,7 +199,7 @@ FDE + OPERATOR. `docs/DEPLOY.md:224-290`.
 - [ ] `deploy/systemd/render.sh` (`docs/DEPLOY.md:275`). No `<placeholder>`
       left in env files (`docs/DEPLOY.md:260`).
 - [ ] Cortex verify settings must agree or every keyed ask is denied
-      (`docs/DEPLOY.md:284-288`). Settle `CORTEX_OV_VERIFY_URL` with Netie
+      (`docs/DEPLOY.md:284-288`). The launcher sets `CORTEX_OV_VERIFY_URL`
       before a keyed ask (`docs/DEPLOY.md:290`). **FOUNDER** for that
       auth wiring.
 - [ ] Never set `DMS_AUTH_DISABLED` or `CORTEX_DEV_MODE`
@@ -226,7 +228,7 @@ OPERATOR then FDE. `docs/DEPLOY.md:307-332`.
 - [ ] `systemctl enable --now netie-openvault` (`docs/DEPLOY.md:310`).
 - [ ] Unseal (step 8) **before** Cortex and DMS (`docs/DEPLOY.md:311`).
 - [ ] Then `netie-cortex` and `netie-dms`. Reload nginx.
-- [ ] Health curls on 5000, 8010, 8090 (`docs/DEPLOY.md:314-316`). DMS
+- [ ] Health curls on 5080, 8010, 8090 (`docs/DEPLOY.md:314-316`). DMS
       `"backend":"postgres"`. `"memory"` means stop (`docs/DEPLOY.md:320`).
 - [ ] `ALTER ROLE dms NOCREATEROLE` after the first migration
       (`docs/DEPLOY.md:317`).
@@ -368,7 +370,7 @@ scripts/verify/vm_prove.py --no-model --out /var/log/netie/vm_prove
 `vm_prove.no_model.json`; it is not a full prove.
 
 - [ ] `/health` green on DMS `:8090`, Cortex `:8010`, OpenVault
-      `/api/healthz` `:5000` (`docs/DEPLOY.md:356`).
+      `/api/healthz` `:5080` (`docs/DEPLOY.md:356`).
 - [ ] Connect-auth 401 as above (`docs/DEPLOY.md:357`).
 - [ ] `build.sha` matches the checkout, `build.dirty` is `false`
       (`docs/DEPLOY.md:358`).
