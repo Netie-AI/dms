@@ -2018,7 +2018,9 @@ class _JoinRule:
         violations: Sequence[Violation],
         columns_of: Mapping[str, set[str]],
         scopes: Sequence[Scope],
+        row_functions: tuple[type[exp.Expression], ...] = (),
     ) -> None:
+        self.row_functions = row_functions
         self.onto = onto
         self.violations = violations
         self.failed_subjects = {v.subject.lower() for v in violations}
@@ -2514,6 +2516,7 @@ class _JoinRule:
                     exp.If,
                     exp.Round,
                     exp.Abs,
+                    *self.row_functions,
                 ),
             ):
                 cur, parent = parent, parent.parent
@@ -2580,8 +2583,13 @@ def unverified_join_reason(
     *,
     columns_of: Mapping[str, set[str]],
     root: exp.Expression | None = None,
+    row_functions: tuple[type[exp.Expression], ...] = (),
 ) -> str | None:
     """``unverified_join:<why>`` unless ``sql`` is the allowlisted join shape.
+
+    ``row_functions`` (dms#284, only the ``DMS_ONTO_ASK`` lane passes any) are functions of
+    one row the fan-trap walk reads through the way it reads through ``CAST``. Inside an
+    aggregate they change nothing: the walk still ends at the aggregate and refuses.
 
     See ``_JoinRule``. Fail closed: a statement the analysis cannot finish
     proves nothing and refuses. ``root`` is the ask's already-parsed tree.
@@ -2603,7 +2611,7 @@ def unverified_join_reason(
     except Exception:  # noqa: BLE001
         return f"{REASON_UNVERIFIED_JOIN}:scope"
     try:
-        _JoinRule(onto, violations, columns_of, scopes).check(root)
+        _JoinRule(onto, violations, columns_of, scopes, row_functions).check(root)
     except _Refuse as why:
         return f"{REASON_UNVERIFIED_JOIN}:{why}"
     except Exception:  # noqa: BLE001 - an analysis we cannot finish proves nothing

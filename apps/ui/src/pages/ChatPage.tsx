@@ -298,7 +298,10 @@ export function ChatPage() {
                 onCancel={asking ? cancelAsk : undefined}
               />
             ) : null}
-            {messages.some((m) => m.role === "assistant") && (
+            {messages.some((m) => m.role === "assistant") &&
+              !messages.some(
+                (m) => m.role === "assistant" && m.envelope?.plan_origin === "ontology_plan",
+              ) && (
               <div>
                 <p className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
                   Continue

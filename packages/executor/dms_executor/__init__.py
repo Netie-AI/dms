@@ -31,6 +31,9 @@ from dms_executor import (
 )
 from dms_executor import feedback_loop as feedback_loop
 from dms_executor import inplace_query as inplace_query  # QUERY-IN-PLACE, for wiring
+from dms_executor import onto_objects as onto_objects  # dms#280, for wiring
+from dms_executor import onto_review as onto_review  # dms#283, for wiring
+from dms_executor import onto_view as onto_view  # dms#284, for wiring
 from dms_executor import profile_card as profile_card  # PROFILE-CARD-01, for wiring
 from dms_executor.abstain import (
     backstop_missing_ticket,
@@ -1636,6 +1639,34 @@ class Executor:
                 self._store_turn(session_id, space_id, inplace_env)
                 return inplace_env
 
+            # CONNECT-ASK-02: with DMS_ONTO_ASK=1 a Space answers over its confirmed
+            # ontology or says what is not confirmed. No later lane runs for it.
+            if os.environ.get("DMS_ONTO_ASK") == "1":
+                from dms_executor.onto_ask import take_onto_ask
+
+                onto_env = take_onto_ask(
+                    question,
+                    warehouse=ask_lake(self._warehouse),
+                    grantable=set(selection or granted),
+                    dialect=self.dialect or SERVING_DIALECT,
+                    space_id=space_id,
+                    session_id=session_id,
+                    ledger_append=lambda payload: self._ledger_verified_query(
+                        asset_sql=str(payload.get("sql") or ""),
+                        run_id=str(payload.get("run_id") or ""),
+                        space_id=space_id,
+                        session_id=session_id,
+                        event_type="ask.generated_ontology",
+                    ),
+                )
+                if onto_env is not None:
+                    if onto_env.get("sql_used") and not onto_env.get("abstained"):
+                        executed_trace.record(
+                            str(onto_env["sql_used"]), len(onto_env.get("rows") or [])
+                        )
+                    self._store_turn(session_id, space_id, onto_env)
+                    return onto_env
+
             from dms_executor.plain_path import take_plain
 
             plain_env = take_plain(
@@ -2532,6 +2563,10 @@ class Executor:
         cortex: Any = None,
     ) -> dict[str, Any]:
         """Attach a reconfirm offer when this envelope is not a checked answer."""
+        # CONNECT-ASK-02: that lane already said what is not confirmed. A question written
+        # by a model on top of it would be a second, unconfirmed way in.
+        if os.environ.get("DMS_ONTO_ASK") == "1" and env.get("plan_origin") == "ontology_plan":
+            return env
         # F-TBD-117: a refusal the customer can settle is a pick card, not a reconfirm.
         picked = self._pick_card(env, question=question, space_id=space_id,
                                  session_id=session_id)
