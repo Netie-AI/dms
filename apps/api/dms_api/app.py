@@ -416,6 +416,9 @@ def create_app() -> FastAPI:
     from dms_api.routes.onto_readiness import router as onto_readiness_router
 
     app.include_router(onto_readiness_router)
+    from dms_api.routes.ml_insights import router as ml_insights_router
+
+    app.include_router(ml_insights_router)
     return app
 
 
