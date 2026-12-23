@@ -199,7 +199,72 @@ def values_context(
     return _render(question, profile)
 
 
+def hint_lines(
+    question: str,
+    *,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str,
+) -> list[str]:
+    """The ``table.column=value`` and ``table.column=lo..hi`` lines, unwrapped.
+
+    Does not read ``DMS_VALUE_LINK``: the caller owns its own flag (the plain
+    path reads ``DMS_PLAIN_VALUE_LINK``). Same profile, cache and PII gate as
+    :func:`values_context`. Empty when nothing matched or on any error.
+    """
+    if warehouse is None:
+        _mark_tie(False)
+        return []
+    try:
+        profile = _profile(Path(warehouse), set(grantable), dialect)
+    except Exception:
+        _mark_tie(False)
+        return []
+    return _lines(question, profile)
+
+
+def column_hits(
+    question: str,
+    *,
+    warehouse: Path | None,
+    grantable: set[str],
+    dialect: str,
+) -> set[tuple[str, str]]:
+    """``(table, column)`` pairs whose cleared values match a span of the question.
+
+    For the schema linker (``DMS_SCHEMA_LINK=hybrid``). It reads the same
+    cached profile as the ``<values>`` block, so only positively cleared
+    columns are ever read, and it sends nothing to the model itself. Any miss
+    is an empty set.
+    """
+    if warehouse is None:
+        return set()
+    try:
+        from dms_executor.value_match import ColumnInput, match_prompt
+
+        profile = _profile(Path(warehouse), set(grantable), dialect)
+        columns = []
+        for key, vals in profile.values.items():
+            table, column = key.split(".", 1)
+            columns.append(
+                ColumnInput(table=table, column=column, values=tuple(vals), tagged=False)
+            )
+        if not columns:
+            return set()
+        matched = match_prompt(columns, question or "", active=True)
+    except Exception:
+        return set()
+    return {(item.table.lower(), item.column.lower()) for item in matched.candidates}
+
+
 def _render(question: str, profile: Profile) -> str:
+    lines = _lines(question, profile)
+    if not lines:
+        return ""
+    return "<values>\n" + "\n".join(lines) + "\n</values>"
+
+
+def _lines(question: str, profile: Profile) -> list[str]:
     from dms_executor.value_match import ColumnInput, _fold, _spans, match_prompt
 
     columns = []
@@ -210,7 +275,7 @@ def _render(question: str, profile: Profile) -> str:
         matched = match_prompt(columns, question or "", active=True)
     except Exception:
         _mark_tie(False)
-        return ""
+        return []
     _mark_tie(bool(matched.readings))
     lines = [f"{item.table}.{item.column}={item.value}" for item in matched.candidates]
     spans = {folded for folded, _original in _spans(question or "")}
@@ -219,6 +284,4 @@ def _render(question: str, profile: Profile) -> str:
         folded = _fold(column)
         if folded and folded in spans:
             lines.append(f"{key}={lo}..{hi}")
-    if not lines:
-        return ""
-    return "<values>\n" + "\n".join(lines) + "\n</values>"
+    return lines

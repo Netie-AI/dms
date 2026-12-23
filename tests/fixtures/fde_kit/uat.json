@@ -1,0 +1,7 @@
+{
+  "schema": "netie.fde.uat/1",
+  "open_items": [],
+  "fixes_to_context": [
+    {"item": "Order.status", "note": "steward definition: shipped means left the warehouse"}
+  ]
+}

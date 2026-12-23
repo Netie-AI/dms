@@ -1,0 +1,11 @@
+{
+  "documents": [
+    {
+      "_id": "b1",
+      "isbn": "9780000000001",
+      "title": "Signals",
+      "publisher": {"name": "North Press", "city": "Oslo"},
+      "tags": ["radio", "field"]
+    }
+  ]
+}

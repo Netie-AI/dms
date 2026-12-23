@@ -3,6 +3,13 @@
 The clock always records spans. The envelope gains a ``timings`` key
 only when ``DMS_ASK_TIMINGS`` is on (default off), so a flag-off ask is
 byte-identical. The same snapshot is published for the armed capture.
+
+LATENCY-585 (dms#585, F-TBD-24): ``spans_ms`` is wall time, each instant
+counted once. A span nested in another (a session bind inside
+``submit_execute``, generate legs inside ``second_reading``) takes its own
+time out of the outer one, and parallel spans are not added twice. Time no
+span covers is ``unattributed``. The named steps plus ``unattributed`` add
+up to ``total``.
 The four cuts stay off unless ``DMS_ASK_LEAN`` is on, or that cut's own
 variable is on. A cut variable set to 0 wins over the master, so each
 cut can be measured alone. DEFER does not skip the second reading.
@@ -46,8 +53,20 @@ STAGE_NAMES = (
     "submit_execute",
     "second_reading",
     "reconfirm_build",
+    # LATENCY-585: steps that ran inside the ask with no span before.
+    "ask_guard",
+    "grant_read",
+    "certified_lookup",
+    "ontology_load",
+    "session_bind",
+    "contract_ask",
+    "judge",
+    "ledger_append",
+    "answer_finalize",
     "total",
 )
+#: Wall time inside the ask that no span covers. Never a step.
+UNATTRIBUTED = "unattributed"
 
 
 def _on(name: str) -> bool:
@@ -96,6 +115,41 @@ def est_tokens(text: str) -> int:
     return (len(text) + 3) // 4
 
 
+def exclusive_ms(
+    intervals: list[tuple[str, float, float]], total_ms: float
+) -> tuple[dict[str, float], float]:
+    """Milliseconds per stage with each instant counted once, and the covered time.
+
+    Each slice of the ask goes to the span that started last among those open
+    over it: the innermost of a nest, or the later of two parallel spans. Same
+    start: the shorter one, which is the inner one. Spans are clipped to
+    ``[0, total_ms]``. The covered time is never more than ``total_ms``.
+    """
+    clipped: list[tuple[str, float, float]] = []
+    for name, start, end in intervals:
+        lo = min(max(0.0, float(start)), total_ms)
+        hi = min(max(lo, float(end)), total_ms)
+        if hi > lo:
+            clipped.append((name, lo, hi))
+    own: dict[str, float] = {}
+    covered = 0.0
+    edges = sorted({edge for _, lo, hi in clipped for edge in (lo, hi)})
+    for left, right in zip(edges, edges[1:], strict=False):
+        best: tuple[str, float, float] | None = None
+        for item in clipped:
+            _, lo, hi = item
+            if lo > left or hi < right:
+                continue
+            if best is None or (lo, -hi) > (best[1], -best[2]):
+                best = item
+        if best is None:
+            continue
+        width = right - left
+        own[best[0]] = own.get(best[0], 0.0) + width
+        covered += width
+    return own, covered
+
+
 @dataclass
 class _Inflight:
     client: Any
@@ -108,7 +162,6 @@ class AskClock:
 
     def __init__(self) -> None:
         self.t0 = time.perf_counter()
-        self._sums: dict[str, float] = {}
         self._open: dict[str, list[float]] = defaultdict(list)
         self._intervals: list[tuple[str, float, float]] = []
         self.legs_ms: list[float] = []
@@ -132,8 +185,6 @@ class AskClock:
             return
         start = stack.pop()
         end = time.perf_counter()
-        ms = max(0.0, (end - start) * 1000.0)
-        self._sums[name] = self._sums.get(name, 0.0) + ms
         origin = self.t0
         self._intervals.append((name, (start - origin) * 1000.0, (end - origin) * 1000.0))
 
@@ -169,10 +220,18 @@ class AskClock:
     def snapshot(self) -> dict[str, Any]:
         from cortex_client.compute import recorded_model_calls
 
+        now = time.perf_counter()
+        total = max(0.0, (now - self.t0) * 1000.0)
+        timed = list(self._intervals)
+        # A span still open (the caller snapshots inside it) counts up to now.
+        for name, starts in list(self._open.items()):
+            for start in list(starts):
+                timed.append((name, (start - self.t0) * 1000.0, total))
+        own, covered = exclusive_ms(timed, total)
         spans = {name: 0.0 for name in STAGE_NAMES if name != "total"}
-        for name, ms in self._sums.items():
+        for name, ms in own.items():
             spans[name] = round(ms, 3)
-        total = max(0.0, (time.perf_counter() - self.t0) * 1000.0)
+        spans[UNATTRIBUTED] = round(max(0.0, total - covered), 3)
         spans["total"] = round(total, 3)
         recorded = recorded_model_calls()
         calls = recorded if recorded else len(self.prompts)

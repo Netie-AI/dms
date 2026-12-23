@@ -148,11 +148,12 @@ def test_flag_is_on_unless_digit_zero_and_honours_bools() -> None:
 
 
 def test_prompt_pack_is_versioned_and_has_no_eval_example() -> None:
-    assert prompt_version() == "10"
+    assert prompt_version() == "11"
     text = system_prompt()
     assert "return_answer" in text
     assert "DMSMASK_" in text
     assert "compact map" in text
+    assert "Do not ask the person to name tables" in text
     assert "sample_rows" not in text
     packed = (prompt_dir() / "context.xml").read_text(encoding="utf-8")
     assert "<question>" in packed
@@ -458,8 +459,11 @@ def test_empty_result_retries_once_and_identical_sql_stops(tmp_path: Path) -> No
     )
     assert again["envelope"]["plain_executes"] == 1
     assert again["abstained"] is True
-    assert again["ask_back"] is True
-    assert "enough to answer" in str(again["text"])
+    assert again["ask_back"] is False
+    text = str(again["text"]).casefold()
+    assert "name the tables" not in text
+    assert "filters or grain" not in text
+    assert "no records matched" in text or "could not complete" in text
 
 
 def test_ungranted_asks_back_and_a_write_does_not(tmp_path: Path) -> None:
@@ -505,7 +509,8 @@ def test_tool_turns_stop_at_six_and_on_a_repeat(tmp_path: Path) -> None:
     assert capped["tool_turns"] == 6
     assert capped["envelope"]["plain_executes"] == 0
     assert len(looping.calls) == 6
-    assert capped["ask_back"] is True
+    assert capped["ask_back"] is False
+    assert "name the tables" not in str(capped["text"]).casefold()
 
     repeated = Script([_use("list_tables", {}, "1"), _use("list_tables", {}, "2")])
     stopped = run_plain(

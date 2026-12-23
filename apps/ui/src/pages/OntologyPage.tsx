@@ -8,6 +8,7 @@ import {
   Section,
   StatTile,
 } from "@/components/PageShell";
+import { TagConfirm } from "@/components/TagConfirm";
 import { OntologyReview } from "@/components/onto/OntologyReview";
 import { useApp } from "@/context/AppContext";
 import { fetchOntology } from "@/lib/api";
@@ -21,6 +22,7 @@ import {
 } from "@/lib/ontologyRead";
 import { useIsLg } from "@/lib/viewport";
 import { useAsync } from "@/lib/useAsync";
+import { useFeature } from "@/lib/features";
 import type {
   OntologyBundle,
   OntologyGraphEdge,
@@ -281,12 +283,19 @@ function ObjectCard({
   open,
   onToggle,
   onMetric,
+  tagSpaceId = null,
 }: {
   object: OntologyObject;
   open: boolean;
   onToggle: () => void;
   onMetric: (id: string) => void;
+  /** 124c: set when a steward may mark a column as not personal (DMS_ONTO_REVIEW_UI). */
+  tagSpaceId?: string | null;
 }) {
+  // One column per confirm: opening another closes the first.
+  const [tagging, setTagging] = useState<string | null>(null);
+  const relation = object.relation ?? null;
+  const canTag = Boolean(tagSpaceId && relation);
   return (
     <li className="border border-[var(--color-line)] bg-[var(--color-surface)]/60">
       <button
@@ -330,6 +339,7 @@ function ObjectCard({
                 <th className="pb-1.5 pr-3 font-semibold">Property</th>
                 <th className="pb-1.5 pr-3 font-semibold">Type</th>
                 <th className="pb-1.5 font-semibold">Agent access</th>
+                {canTag && <th className="pb-1.5 pl-3 font-semibold">Listing</th>}
               </tr>
             </thead>
             <tbody>
@@ -349,10 +359,33 @@ function ObjectCard({
                       <span className="text-[var(--color-warn)]">withheld</span>
                     )}
                   </td>
+                  {canTag && (
+                    <td className="py-1.5 pl-3 text-xs">
+                      {p.agent_visible && (
+                        <button
+                          type="button"
+                          data-testid={`tag-open-${p.column ?? p.name}`}
+                          onClick={() => setTagging(p.column ?? p.name)}
+                          className="text-[var(--color-accent)] underline-offset-2 hover:underline max-lg:min-h-11"
+                        >
+                          Not personal?
+                        </button>
+                      )}
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>
           </table>
+          {canTag && tagging && tagSpaceId && relation && (
+            <TagConfirm
+              key={tagging}
+              spaceId={tagSpaceId}
+              table={relation}
+              column={tagging}
+              onClose={() => setTagging(null)}
+            />
+          )}
           {object.metric_ids.length > 0 && (
             <div className="mt-3">
               <p className="text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--color-ink-muted)]">
@@ -426,6 +459,7 @@ function MetricRow({ metric }: { metric: OntologyMetric }) {
 
 export function OntologyPage() {
   const { activeSpaceId } = useApp();
+  const tagging = useFeature("onto_review_ui");
   const { data, error, loading, reload } = useAsync<OntologyBundle>(
     (signal) => fetchOntology(activeSpaceId, signal),
     [activeSpaceId],
@@ -622,6 +656,7 @@ export function OntologyPage() {
                   object={o}
                   open={openObject === o.id}
                   onToggle={() => setOpenObject(openObject === o.id ? null : o.id)}
+                  tagSpaceId={tagging ? activeSpaceId : null}
                   onMetric={(id) => {
                     setQuery(id);
                     setTab("metrics");

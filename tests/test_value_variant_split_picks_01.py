@@ -73,12 +73,14 @@ def _asked(client: TestClient, question: str = _QUESTION) -> dict[str, Any]:
     return res.json()
 
 
-def _card(env: dict[str, Any], labels: list[str] = _LABELS) -> dict[str, Any]:
+def _card(
+    env: dict[str, Any], labels: list[str] = _LABELS, ask: str = "Count all spellings, or only"
+) -> dict[str, Any]:
     assert env["abstained"] is True and env["badge"] == "ABSTAIN", env.get("badge")
     assert env["rows"] == [] and env["values"] == []
     assert env.get("sql_used") is None
     assert "value_split" in str(env["text"])
-    assert "Count all spellings, or only" in str(env["text"])
+    assert ask in str(env["text"])
     card = env.get("clarify")
     assert isinstance(card, dict), (env.get("abstain_reason"), env.get("assumptions"))
     assert card["blocks"] is True
@@ -250,7 +252,9 @@ def test_p8_a_flag_column_offers_only_the_exact_spelling(
     def pick(client: TestClient, db: Path) -> None:
         _lake(client, db)
         shown = _asked(client)
-        card = _card(shown, labels=[vsp.ONLY_LABEL])
+        # F-TBD-120 (#927): a flag column asks by meaning, and its class is every
+        # stored value the engine casts to false, not one fold key.
+        card = _card(shown, labels=[vsp.ONLY_LABEL], ask="Count every value that means false")
         assert "pick_card:value_split:filter_flag" in shown["assumptions"]
         got.append(shown)
         got.append(_pick(client, card, vsp.ONLY_LABEL))
@@ -262,7 +266,7 @@ def test_p8_a_flag_column_offers_only_the_exact_spelling(
     assert env["sql_used"] == _FLAG
     assert (
         "Counted only the exact spelling 'N' in shipments.resolved; "
-        "1 other spelling was not counted." in text
+        "4 other spellings were not counted." in text
     ), text
 
 

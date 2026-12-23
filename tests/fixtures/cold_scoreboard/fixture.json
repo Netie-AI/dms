@@ -1,0 +1,74 @@
+{
+  "label": "offline stub, not an accuracy score",
+  "databases": {
+    "shop": "CREATE TABLE items (n INTEGER, name TEXT, price INTEGER);\nINSERT INTO items VALUES (1, 'Alpha', 10);\nINSERT INTO items VALUES (1, 'Alpha', 10);\nINSERT INTO items VALUES (2, 'Beta', 20);\nINSERT INTO items VALUES (3, 'Gamma', 30);\nINSERT INTO items VALUES (4, 'Delta', 40);\n",
+    "yard": "CREATE TABLE plots (code TEXT, city TEXT);\nINSERT INTO plots VALUES ('A', 'North');\nINSERT INTO plots VALUES ('B', 'South');\n"
+  },
+  "questions": [
+    {
+      "id": "q_correct",
+      "db_id": "shop",
+      "question": "How many distinct item ids are there?",
+      "gold_sql": "SELECT COUNT(DISTINCT n) FROM items -- goldpin_NL107_shop",
+      "stub": {
+        "sql": "SELECT COUNT(DISTINCT n) FROM items",
+        "serve_path": "ai",
+        "t_ms": 10
+      }
+    },
+    {
+      "id": "q_wrong",
+      "db_id": "yard",
+      "question": "List plot codes",
+      "gold_sql": "SELECT code FROM plots -- goldpin_NL107_yard",
+      "stub": {
+        "sql": "SELECT code FROM plots WHERE code = 'A'",
+        "serve_path": "ai",
+        "t_ms": 20
+      }
+    },
+    {
+      "id": "q_abstain",
+      "db_id": "shop",
+      "question": "What is the manager nickname?",
+      "gold_sql": "SELECT COUNT(*) FROM items -- goldpin_NL107_abstain",
+      "stub": {
+        "decision": "abstain",
+        "t_ms": 30
+      }
+    },
+    {
+      "id": "q_error",
+      "db_id": "shop",
+      "question": "How many items are named Alpha?",
+      "gold_sql": "SELECT COUNT(*) FROM items WHERE name = 'Alpha' -- goldpin_NL107_error",
+      "stub": {
+        "sql": "SELECT nope FROM missing_table",
+        "serve_path": "ai",
+        "t_ms": 40
+      }
+    },
+    {
+      "id": "q_rule",
+      "db_id": "shop",
+      "question": "What is the sum of prices?",
+      "gold_sql": "SELECT SUM(price) FROM items -- goldpin_NL107_rule",
+      "stub": {
+        "sql": "SELECT SUM(price) FROM items",
+        "serve_path": "L1",
+        "t_ms": 50
+      }
+    },
+    {
+      "id": "q_yard_ok",
+      "db_id": "yard",
+      "question": "How many plots are there?",
+      "gold_sql": "SELECT COUNT(*) FROM plots -- goldpin_NL107_count",
+      "stub": {
+        "sql": "SELECT COUNT(*) FROM plots",
+        "serve_path": "ai",
+        "t_ms": 100
+      }
+    }
+  ]
+}

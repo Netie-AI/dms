@@ -1,0 +1,23 @@
+{
+  "name": "Ticket__c",
+  "fields": [
+    {"name": "Id", "type": "id", "nillable": false, "unique": true},
+    {"name": "Name", "type": "string", "nillable": false, "label": "Ticket Name"},
+    {
+      "name": "Status__c",
+      "type": "picklist",
+      "nillable": true,
+      "label": "Status",
+      "picklistValues": [
+        {"value": "Open", "active": true},
+        {"value": "Closed", "active": true}
+      ]
+    },
+    {
+      "name": "Project__c",
+      "type": "reference",
+      "nillable": true,
+      "referenceTo": ["Project__c"]
+    }
+  ]
+}

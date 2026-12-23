@@ -6,8 +6,8 @@ Bearer and every ask abstained ``tenant_budget_denied``. These tests drive the
 real probe through ``httpx.MockTransport`` and assert the ask path's public
 outcome, not only the probe's bool.
 
-The denial itself is unchanged: OpenVault has no budget route, so a 404 still
-denies. Dropping the pre-check is founder decision F23, not this PR.
+OpenVault has no budget route. Its 404 now falls to the DMS daily limit
+(``dms_core.call_budget``), so the ask is refused only once that limit is spent.
 """
 
 from __future__ import annotations
@@ -133,7 +133,8 @@ def test_404_from_openvault_abstains_the_ask_with_the_file_token(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """End to end: file token sent as Bearer, OV 404s (no route today), the ask abstains."""
+    """File token sent as Bearer, OV 404s (no route today), no allowance left: abstain."""
+    monkeypatch.setenv("DMS_BUDGET_CALLS_PER_DAY", "0")
     _token_file(tmp_path, monkeypatch, _FILE_TOKEN)
     seen = _ov(monkeypatch, 404)
 

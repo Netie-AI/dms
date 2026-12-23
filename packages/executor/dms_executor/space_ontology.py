@@ -214,9 +214,14 @@ def derive_and_verify(
     source: an unreadable relation is a ``relation_readable`` violation from
     ``verify()`` itself, which leaves that subject unusable.
     """
-    onto = ontology_from_catalog(catalog)
     con = connect_file(Path(warehouse))
     try:
+        from dms_executor import link_evidence
+
+        if link_evidence.enabled():
+            # ONTO-EVIDENCE-01. Flag off, the declared catalog is used as is.
+            catalog = link_evidence.enrich(catalog, con)
+        onto = ontology_from_catalog(catalog)
         violations = onto.verify(con)
         attributes: dict[str, list[dict[str, str]]] = {}
         for name, obj in onto.objects.items():
@@ -292,6 +297,9 @@ def describe_body(
     }
     if catalog.get("proposed_links"):
         body["proposed_links"] = list(catalog["proposed_links"])
+    for extra in ("steward_questions", "column_facts"):
+        if catalog.get(extra):
+            body[extra] = catalog[extra]
     return body
 
 
@@ -873,7 +881,9 @@ def ontology_view(version: OntologyVersion, snap: OntologySnapshot) -> dict[str,
                 ],
             }
         )
+    extra = {k: body[k] for k in ("steward_questions", "column_facts") if body.get(k)}
     return {
+        **extra,
         "version_id": str(version.id),
         "version_status": version.status,
         "answers_asks": version.status == "active",
@@ -1025,6 +1035,26 @@ def budget_space_block(space: Mapping[str, Any], *, used: int) -> dict[str, Any]
             size += cost
     if cut:
         out["space_truncated"] = True
+    return out
+
+
+#: SILENT-CAPS-01: how many cut names ``space_block_cut`` lists per kind.
+SPACE_CUT_SHOWN = 10
+
+
+def space_block_cut(space: Mapping[str, Any], sent: Mapping[str, Any]) -> dict[str, Any]:
+    """SILENT-CAPS-01: the objects and links ``budget_space_block`` kept from Cortex.
+
+    ``{}`` when nothing was cut. Otherwise ``objects`` and/or ``links``, each
+    ``{count, first}`` with up to ``SPACE_CUT_SHOWN`` names. Names only. Cortex
+    is still sent only the ``space_truncated`` flag; this is for the envelope.
+    """
+    out: dict[str, Any] = {}
+    for key in ("objects", "links"):
+        kept = sent.get(key) or {}
+        missing = [str(name) for name in (space.get(key) or {}) if name not in kept]
+        if missing:
+            out[key] = {"count": len(missing), "first": missing[:SPACE_CUT_SHOWN]}
     return out
 
 

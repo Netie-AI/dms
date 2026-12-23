@@ -1287,6 +1287,37 @@ def approved_items(space_id: str | None = None) -> list[dict[str, Any]]:
     return store.approved_items()
 
 
+#: Structural kinds that make a Space curated for cold-start detection.
+#: PII marks and ``non_personal`` tags describe columns, not an ontology.
+_CURATE_KINDS = frozenset({"object", "link", "measure", "grain"})
+
+
+def has_approved_ontology_for_space(space_id: str | None) -> bool:
+    """True when this Space has a steward-approved structural ontology item.
+
+    Independent of ``DMS_ONTO_SPACE_SCOPE``: another Space's items do not
+    count. A null ``space_id`` version counts only when provenance
+    ``tenant_wide`` is true. Proposed and revoked rows do not count.
+    """
+    sid = (space_id or "").strip()
+    if not sid:
+        return False
+    store = ontology_data_store()
+    items = getattr(store, "_items", None)
+    versions = getattr(store, "_versions", None)
+    if isinstance(items, dict) and isinstance(versions, dict):
+        for row in items.values():
+            if row.status != "approved" or row.kind not in _CURATE_KINDS:
+                continue
+            if _in_ask_space(versions.get(row.version_id), sid):
+                return True
+        return False
+    scoped = getattr(store, "_scoped", None)
+    if callable(scoped):
+        return any(row.kind in _CURATE_KINDS for row in scoped("approved", sid))
+    return False
+
+
 def revoked_items(space_id: str | None = None) -> list[dict[str, Any]]:
     """Revoked items. Under ``DMS_ONTO_SPACE_SCOPE`` only the asking Space's.
 

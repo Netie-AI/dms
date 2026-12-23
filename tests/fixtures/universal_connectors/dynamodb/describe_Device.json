@@ -1,0 +1,17 @@
+{
+  "Table": {
+    "TableName": "Device",
+    "AttributeDefinitions": [
+      {"AttributeName": "device_id", "AttributeType": "S"},
+      {"AttributeName": "site_id", "AttributeType": "S"}
+    ],
+    "KeySchema": [{"AttributeName": "device_id", "KeyType": "HASH"}],
+    "GlobalSecondaryIndexes": [
+      {
+        "IndexName": "by_site",
+        "KeySchema": [{"AttributeName": "site_id", "KeyType": "HASH"}]
+      }
+    ],
+    "ItemCount": 12
+  }
+}

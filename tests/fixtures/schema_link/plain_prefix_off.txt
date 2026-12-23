@@ -1,0 +1,29 @@
+<schema>
+customers
+  customer_id INTEGER primary key samples: 1, 2
+  name TEXT samples: DMSMASK_name_01, DMSMASK_name_02
+  email TEXT samples: DMSMASK_email_01, DMSMASK_email_02
+  city TEXT samples: Kuala Lumpur, Penang
+  fk customer_id -&gt; orders(customer_id)
+
+orders
+  order_id INTEGER primary key samples: 10, 11
+  customer_id INTEGER samples: 1, 2
+  order_date TEXT samples: 2026-01-02, 2026-01-03
+  amount REAL samples: 120.5, 80.0
+  status TEXT samples: shipped, open
+  fk customer_id -&gt; customers(customer_id)
+
+products
+  sku TEXT primary key samples: SKU-A, SKU-B
+  title TEXT samples: Widget, Gadget
+  category TEXT samples: tools, toys
+</schema>
+
+<ontology>
+revenue: Revenue is the sum of orders.amount.
+</ontology>
+
+<ungranted_tables>
+payroll
+</ungranted_tables>

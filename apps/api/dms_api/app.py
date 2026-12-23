@@ -16,6 +16,7 @@ from dms_core.control_plane.ask_audit import (
 from dms_core.governance import enabled as gov_enabled
 from dms_core.signing.flag import enabled as sign_enabled
 from dms_core.skills.flag import enabled as skills_enabled
+from dms_core.skills.runner import enabled as skill_runner_enabled
 from dms_core.skills.web_insight import enabled as web_insight_enabled
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -58,6 +59,7 @@ from dms_api.routes import (
     results,
     runs,
     semantic_import,
+    skill_runner,
     skills,
     sources,
     space_bench,
@@ -70,6 +72,7 @@ from dms_api.routes import (
     studio_create,
     studio_knowledge,
     studio_sql_bind,
+    studio_workflows,
     trust,
     web_insight,
     webhooks,
@@ -79,10 +82,13 @@ from dms_api.store.binding import StoreBinding
 from dms_api.store.memory import DemoSpaceStore
 from dms_api.tenant_http import install as install_tenant_errors
 from dms_api.wiring import (
+    INGEST_BUSY_RETRY_AFTER_S,
+    IngestWaitTimeout,
     build_ask_service,
     business_view_enabled,
     context_lens_enabled,
     health_plain_prompts,
+    ingest_busy_detail,
 )
 
 logger = logging.getLogger(__name__)
@@ -214,6 +220,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
         bind_ontology_store(settings.database_url, str(settings.dms_tenant_id))
         bind_people_map_postgres(settings.database_url, str(settings.dms_tenant_id))
+        from dms_core.control_plane.connect_grants import sql_source_bind_enabled
+
+        if sql_source_bind_enabled():
+            from dms_api.wiring import restore_landed_sql_sources
+
+            restore_landed_sql_sources(settings.database_url, str(settings.dms_tenant_id))
     app.state.ask_audit_store = _build_ask_audit_store(settings, binding)
     if sso_enabled():
         from dms_api.tenant_scope import scope_stores
@@ -298,6 +310,17 @@ def create_app() -> FastAPI:
             status_code=422, content={"detail": _validation_detail_without_input(exc)}
         )
 
+    # A route that writes the lake outside Studio's batch wrapper and still meets
+    # a held file (another process past the bounded wait, or a reader lease)
+    # answers the same named 409 as Studio, never a 500.
+    @app.exception_handler(IngestWaitTimeout)
+    async def warehouse_busy_handler(_request: Request, exc: IngestWaitTimeout) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            headers={"Retry-After": str(INGEST_BUSY_RETRY_AFTER_S)},
+            content={"detail": ingest_busy_detail(exc.code)},
+        )
+
     # A missing dms.tenants row is a 409 on every write route. The body is the
     # code only: the driver error can quote the statement.
     install_tenant_errors(app)
@@ -373,12 +396,18 @@ def create_app() -> FastAPI:
         app.include_router(sign_routes.router)
     if skills_enabled():
         app.include_router(skills.router)
+    if skill_runner_enabled():
+        app.include_router(skill_runner.router)
     if web_insight_enabled():
         app.include_router(web_insight.router)
     if ml_studio.enabled():
         app.include_router(ml_studio.router)
     if forecast.enabled():
         app.include_router(forecast.router)
+    app.include_router(studio_workflows.status_router)
+    if studio_workflows.enabled():
+        app.include_router(studio_workflows.router)
+        app.include_router(studio_workflows.deck_router)
     if query_jobs.enabled():
         app.include_router(query_jobs.router)
     # Doc and slides stay unmounted until the digit 1. Status is mounted when
@@ -398,6 +427,12 @@ def create_app() -> FastAPI:
         app.include_router(webhooks.router)
     if feedback.enabled():
         app.include_router(feedback.router)
+    from dms_api.routes.onto_readiness import router as onto_readiness_router
+
+    app.include_router(onto_readiness_router)
+    from dms_api.routes.ml_insights import router as ml_insights_router
+
+    app.include_router(ml_insights_router)
     return app
 
 
