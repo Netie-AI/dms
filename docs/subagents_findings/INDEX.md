@@ -8,6 +8,7 @@ This index still names them. November rows stay in this directory.
 
 | Date | Topic | Keywords | Main idea | Path |
 |------|-------|----------|-----------|------|
+| 2026-12-23 | bird-500-causes | BIRD, DEV, ask-back, unverified_join, fanout_refused, E10, E11, E12, projection_trim, peek_sql, statement_timeout | 193 DEV: 119 right, 38 wrong (22 gold-suspect by hand), 36 not served of which 12 from question-word envelope gates. Ask-back net negative. Not PASS. | `2026-12-23_bird-500-causes.md` |
 | 2026-12-23 | release-train | release train, PR triage, issue triage, merge order, #1067 | Verdicts for the open PRs, the tested candidate branch, merge order and review packs. Not PASS. | `2026-12-23_release-train.md` |
 | 2026-12-18 | cold-ai-default | DMS_COLD_AI_ONLY, cold start, unseen database, rule_served, take_plain, ai_path_unavailable, NL-107, GRANT-READ-02 | Default-off flag. On, a granted cold Space cannot fall through to a rule lane after the AI path misses. Named abstain `ai_path_unavailable`. Empty grant still reaches Cortex. Flag off is byte-identical to main. Live accuracy unmeasured. Not PASS. | `2026-12-18_cold-ai-default.md` |
 | 2026-12-23 | client-rehearsal-01 | fde, rehearsal, mock sale, clarify_unknown, connect_grants, restart, re-pull, response_format, pyarrow, ontology score | Mock sale on the NAS. Ontology links 1.0 on four scenario companies; demo 12/28 right, 7 refused wrongly, ask-back cards dead. Five defects fixed. Not ready to sell. Not PASS. | `2026-12-23_client-rehearsal-01.md` |
