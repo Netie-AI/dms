@@ -93,9 +93,15 @@ def setup(base: str, arm: str, companies: Iterable[str]) -> None:
         company = lab.build(name, "nokeys")
         database = f"lab_{arm}_{name}"
         pg_load(company, database)
-        made = client.post("/v1/spaces", json={"name": f"lab {arm} {name}"})
-        made.raise_for_status()
-        sid = made.json().get("id") or made.json().get("space_id") or made.json()["space"]["id"]
+        label = f"lab {arm} {name}"
+        made = client.post("/v1/spaces", json={"name": label})
+        if made.status_code == 409:  # a rerun: reuse the Space of that name
+            listed = client.get("/v1/spaces").json().get("spaces", [])
+            sid = next(row["id"] for row in listed if row["name"] == label)
+        else:
+            made.raise_for_status()
+            out = made.json()
+            sid = out.get("id") or out.get("space_id") or out["space"]["id"]
         body = {
             "kind": "postgresql",
             "host": admin.hostname,
