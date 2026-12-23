@@ -77,10 +77,13 @@ from dms_api.store.binding import StoreBinding
 from dms_api.store.memory import DemoSpaceStore
 from dms_api.tenant_http import install as install_tenant_errors
 from dms_api.wiring import (
+    INGEST_BUSY_RETRY_AFTER_S,
+    IngestWaitTimeout,
     build_ask_service,
     business_view_enabled,
     context_lens_enabled,
     health_plain_prompts,
+    ingest_busy_detail,
 )
 
 logger = logging.getLogger(__name__)
@@ -291,6 +294,17 @@ def create_app() -> FastAPI:
     ) -> JSONResponse:
         return JSONResponse(
             status_code=422, content={"detail": _validation_detail_without_input(exc)}
+        )
+
+    # A route that writes the lake outside Studio's batch wrapper and still meets
+    # a held file (another process past the bounded wait, or a reader lease)
+    # answers the same named 409 as Studio, never a 500.
+    @app.exception_handler(IngestWaitTimeout)
+    async def warehouse_busy_handler(_request: Request, exc: IngestWaitTimeout) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            headers={"Retry-After": str(INGEST_BUSY_RETRY_AFTER_S)},
+            content={"detail": ingest_busy_detail(exc.code)},
         )
 
     # A missing dms.tenants row is a 409 on every write route. The body is the

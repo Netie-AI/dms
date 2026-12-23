@@ -18,6 +18,19 @@ from fastapi import HTTPException
 
 logger = logging.getLogger(__name__)
 
+# The app maps this to the named busy answer below, never a 500.
+IngestWaitTimeout = dms_executor.IngestWaitTimeout
+
+#: What a user reads when an upload could not get the warehouse file in time.
+INGEST_BUSY_MESSAGE = "The data file is in use. Send the upload again in a few seconds."
+#: Seconds a client should wait before it sends the upload again.
+INGEST_BUSY_RETRY_AFTER_S = 5
+
+
+def ingest_busy_detail(code: str) -> dict[str, str]:
+    """The 409 body for a busy lake. ``code`` names who held it, no driver text."""
+    return {"status": "busy, retrying", "code": code, "message": INGEST_BUSY_MESSAGE}
+
 
 def build_ask_service(
     cortex: CortexClient | None,
@@ -167,7 +180,15 @@ def scrub_ask_envelope(env: dict[str, Any]) -> dict[str, Any]:
 
 
 class IngestBusy(Exception):
-    """Lake still has readers. Studio maps this to HTTP 409, never 500."""
+    """Lake still has readers. Studio maps this to HTTP 409, never 500.
+
+    ``code`` is the timeout's own: ``ingest_wait_timeout`` for a reader in this
+    process, ``warehouse_busy`` for another process (Cortex) holding the file.
+    """
+
+    def __init__(self, code: str = "ingest_wait_timeout") -> None:
+        super().__init__(code)
+        self.code = code
 
 
 def batch_ingest(
@@ -184,7 +205,7 @@ def batch_ingest(
     try:
         return dms_executor.ingest_after_readers(_run)
     except dms_executor.IngestWaitTimeout as exc:
-        raise IngestBusy() from exc
+        raise IngestBusy(exc.code) from exc
 
 
 def auto_onto_after_landing(
