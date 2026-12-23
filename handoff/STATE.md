@@ -4,7 +4,11 @@ Netie Lead and Claude Code share this file. Read RULES.md and LESSONS.md first, 
 The block between the MACHINE markers is generated: `python scripts/handoff/update_state.py`. Run it before you write.
 Everything else is hand-kept. Update it in the same PR as the work. No secret values anywhere in this file.
 
-**Hand part last updated:** 2026-11-27 17:51 SGT by lead (founder decisions on t1846u, plus t1847u-t1850u facts)
+**Hand part last updated:** 2026-12-13 UTC by cursor (HTTP API e2e proof runner; NAS offline; Cloud Agent VM shim)
+
+**Live HTTP API proof (this VM, not PASS):** Acme 11/11, Straits 10/10 (Farah reconcile 3/3), Pharma 8/8, BIRD Mini-Dev 20 cold 10 correct / 4 wrong / 6 abstained, 0 placeholders. Datasets 1-3 hops: Gemini 4 Carbon via `CLI_SHIM_AGENT_QUEUE`. Dataset 4 hops: Grok 4.6 parent after Gemini quota. Runner: `scripts/e2e_api_proof.sh`.
+
+**Hand part previously:** 2026-11-27 17:51 SGT by lead (founder decisions on t1846u, plus t1847u-t1850u facts)
 
 ## Goal
 

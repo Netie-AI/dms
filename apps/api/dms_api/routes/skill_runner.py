@@ -143,11 +143,25 @@ def skill_runner_packs() -> dict[str, Any]:
 
 @router.get("/runs")
 def skill_runner_runs(
+    cortex: CortexDep,
+    settings: SettingsDep,
     space_id: str = Query(default="", max_length=200),
     limit: int = Query(default=20, ge=1, le=50),
 ) -> dict[str, Any]:
     _require()
-    rows = list_runs(space_id=space_id or None, limit=limit)
+    space = space_id.strip()
+    if not space:
+        raise HTTPException(status_code=422, detail="space_id_required")
+    enforce(
+        compliance_gate(
+            action="studio.skill_runner_runs",
+            actor=settings.dms_actor_user_id,
+            resource=space,
+            metadata={"task_id": "studio.skill_runner_runs", "space_id": space},
+            client=cortex,
+        )
+    )
+    rows = list_runs(space_id=space, limit=limit)
     return {"runs": [row.as_dict() for row in rows]}
 
 

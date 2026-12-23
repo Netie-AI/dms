@@ -55,6 +55,7 @@ GRANT = "Ask the steward who manages this Space to grant it in Studio, then ask 
 SOURCES = "Ask the steward who manages this Space to check its sources in Studio, then ask again."
 RETRY = "Ask again in a minute."
 ADMIN = "Ask again in a minute, and if it keeps happening, tell your administrator."
+TOMORROW = "Ask again tomorrow, or ask your administrator to raise the limit."
 SETUP = "Ask your administrator to check the setup for this Space, then ask again."
 OWN_WORDS = "Ask again in your own words when you are ready."
 SPACE = "Pick a Space, then ask again."
@@ -70,6 +71,7 @@ NEXT_STEPS = (
     SOURCES,
     RETRY,
     ADMIN,
+    TOMORROW,
     SETUP,
     OWN_WORDS,
     SPACE,
@@ -94,6 +96,7 @@ def _group(step: str, whys: Mapping[str, str]) -> None:
         _TABLE[code] = (why, step)
 
 
+_group(TOMORROW, {"tenant_budget_denied": f"The daily limit of AI calls is used up, {_NO_FIGURE}"})
 _group(
     REPHRASE,
     {
@@ -249,6 +252,9 @@ _group(
 _group(
     VALUES,
     {
+        "value_lookalike": (
+            f"A filter in your question leaves out similar stored values, {_NO_FIGURE}"
+        ),
         "value_not_found": (
             f"A filter in your question does not match any value stored in the data, {_NO_FIGURE}"
         ),
@@ -360,6 +366,9 @@ _group(
         "schema_unavailable": "I could not read the tables of this Space, so no query ran.",
         "warehouse_missing": (
             f"The data file for this Space is not available right now, {_NO_FIGURE}"
+        ),
+        "table_not_found": (
+            f"That table is not in the sources this Space can read, {_NO_FIGURE}"
         ),
         "no_parseable_value": (
             "The column this figure reads holds no value that reads as a number or date for "

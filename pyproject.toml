@@ -77,6 +77,14 @@ azure = [
 mcp = [
   "mcp==2.3.0",
 ]
+# DMS-HYBRID-RETRIEVE-01 (default off). Local BGE embed + FlagEmbedding rerank.
+# Not installed in CI. retrieve() never downloads weights; it loads a model
+# only when DMS_HYBRID_EMBED_MODEL / DMS_HYBRID_RERANK_MODEL is a local path.
+# FlagEmbedding MIT. sentence-transformers Apache-2.0.
+hybrid-retrieve = [
+  "FlagEmbedding>=1.2,<3",
+  "sentence-transformers>=3,<6",
+]
 dev = [
   "pytest>=8.0",
   # Same pin as the mcp extra. The suite imports it; a deploy without the
@@ -104,6 +112,9 @@ dms_core = ["governance/gitleaks_rules.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+  "mysql: needs a live MySQL or MariaDB server (DMS_TEST_MYSQL_HOST); skipped when none is reachable",
+]
 pythonpath = [
   "apps/api",
   "packages/core",

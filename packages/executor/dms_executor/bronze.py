@@ -461,40 +461,70 @@ def record_source_pull(
     handle: extract-only is asserted on its source text
     (``tests/invariants/test_extract_only.py``).
     """
-    fingerprint = hashlib.sha256(
-        f"{source}|rows={row_count}|truncated={truncated}".encode()
-    ).hexdigest()
-    stamp = extracted_at or mint_extracted_at()
     db = ensure_demo_warehouse(path or warehouse_path())
     con = connect_file(db, write=True)
     try:
-        ensure_lake_schemas(con)
-        _ensure_registry(con)
-        _record_ingest(
+        prepare_pull_registry(con)
+        return record_pull_in(
             con,
             table_name=table_name,
-            filename=source,
-            digest=fingerprint,
+            source=source,
             ingest_id=ingest_id,
-            space_id=space_id,
             row_count=row_count,
             truncated=truncated,
-            extracted_at=stamp,
-            source_kind="sql",
+            space_id=space_id,
+            extracted_at=extracted_at,
+            untyped_numeric=untyped_numeric,
+            source_name=source_name,
+            column_sources=column_sources,
         )
-        con.execute(
-            f"UPDATE {_REGISTRY} SET untyped_numeric = ? WHERE table_name = ?",
-            [",".join(untyped_numeric or []) or None, table_name],
-        )
-        if unicode_ident_enabled() and (source_name is not None or column_sources):
-            _write_source_names(
-                con,
-                table_name,
-                source_name,
-                column_sources,
-            )
     finally:
         con.close()
+
+
+def prepare_pull_registry(con: Any) -> None:
+    """The schemas and registry columns a pull writes to. Not part of the pull's swap."""
+    ensure_lake_schemas(con)
+    _ensure_registry(con)
+
+
+def record_pull_in(
+    con: Any,
+    *,
+    table_name: str,
+    source: str,
+    ingest_id: str,
+    row_count: int,
+    truncated: bool,
+    space_id: str | None = None,
+    extracted_at: str | None = None,
+    untyped_numeric: list[str] | None = None,
+    source_name: str | None = None,
+    column_sources: dict[str, str] | None = None,
+) -> str:
+    """``record_source_pull`` on a connection the caller holds, so rows and
+    provenance land together or not at all."""
+    fingerprint = hashlib.sha256(
+        f"{source}|rows={row_count}|truncated={truncated}".encode()
+    ).hexdigest()
+    _record_ingest(
+        con,
+        table_name=table_name,
+        filename=source,
+        digest=fingerprint,
+        ingest_id=ingest_id,
+        space_id=space_id,
+        row_count=row_count,
+        truncated=truncated,
+        extracted_at=extracted_at or mint_extracted_at(),
+        source_kind="sql",
+    )
+    con.execute(
+        f"UPDATE {_REGISTRY} SET untyped_numeric = ? WHERE table_name = ?",
+        [",".join(untyped_numeric or []) or None, table_name],
+    )
+    if unicode_ident_enabled() and (source_name is not None or column_sources):
+        _write_source_names(con, table_name, source_name, column_sources)
     return fingerprint
 
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import urllib.request
+from collections import Counter
 import zipfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -26,14 +27,36 @@ MINIDEV_DBS = 11
 
 
 def load_questions(path: Path) -> list[dict[str, Any]]:
-    parsed = json.loads(path.read_text(encoding="utf-8"))
+    text = path.read_text(encoding="utf-8")
+    if path.suffix == ".jsonl":  # the 2026 release ships one object per line
+        parsed: Any = [json.loads(line) for line in text.splitlines() if line.strip()]
+    else:
+        parsed = json.loads(text)
     if isinstance(parsed, dict):
         rows = parsed.get("questions") or parsed.get("data") or []
     else:
         rows = parsed
     if not isinstance(rows, list):
         raise ValueError("questions_json")
-    return [row for row in rows if isinstance(row, dict)]
+    return disambiguate_ids([row for row in rows if isinstance(row, dict)])
+
+
+def disambiguate_ids(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A repeated ``question_id`` gets ``#2``, ``#3`` on its later rows.
+
+    The official 2024-06 file ships ids 137 and 138 twice (two different
+    questions each). Resume and scoring key on the id, so without this two of
+    the 500 would collapse into one.
+    """
+    seen: Counter[str] = Counter()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        qid = question_id(row)
+        seen[qid] += 1
+        if seen[qid] > 1:
+            row = {**row, "question_id": f"{qid}#{seen[qid]}"}
+        out.append(row)
+    return out
 
 
 def question_id(row: Mapping[str, Any]) -> str:
@@ -76,6 +99,12 @@ def validate_full(questions: Sequence[Mapping[str, Any]], *, limit: int | None) 
     dbs.discard("")
     if len(dbs) != MINIDEV_DBS:
         return f"release_dbs:{len(dbs)}"
+    # Resume and scoring key on question_id. A shared id would silently merge
+    # two questions (the 2024-06 file shipped ids 137 and 138 twice).
+    seen: set[str] = set()
+    dup = sorted({qid for qid in map(question_id, questions) if qid in seen or seen.add(qid)})
+    if dup:
+        return f"release_duplicate_ids:{','.join(dup)}"
     return None
 
 

@@ -1,0 +1,7 @@
+{
+  "name": "Project__c",
+  "fields": [
+    {"name": "Id", "type": "id", "nillable": false, "unique": true},
+    {"name": "Name", "type": "string", "nillable": false}
+  ]
+}

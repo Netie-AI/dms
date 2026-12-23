@@ -1,0 +1,5 @@
+id,question,right_answer,should_refuse,ordered
+q1,Replace with a question the customer asks every week,,,
+q2,Replace with a question whose single right answer is known,1200,,
+q3,Replace with a question whose right answer is several rows,"[[""North"", 1200], [""South"", 900]]",,
+q4,Replace with a question DMS must not answer,,yes,

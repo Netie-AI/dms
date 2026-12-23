@@ -184,17 +184,59 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         log.warning("plain_figure_rejected stage=check_unavailable row_count=%d", len(rows))
         state.failed = CHECK_UNAVAILABLE
         return False, cost
+    value = unbacked_quantity(
+        stated, text, rows, masked_rows=masked_rows, question=question, declared=figures
+    )
+    if value is not None:
+        log.warning(
+            "plain_figure_rejected stage=stated_quantity "
+            "failed_figure=%s stated=%s row_count=%d",
+            _literal(value),
+            [_literal(s) for s in stated],
+            len(rows),
+        )
+        state.failed = NOT_IN_ROWS
+        return False, cost
+    _polish(state, rows, question, masked_rows=masked_rows)
+    return True, cost
+
+
+def unbacked_quantity(
+    stated: Sequence[Decimal],
+    text: str,
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    masked_rows: Sequence[Mapping[str, Any]],
+    question: str = "",
+    declared: Sequence[Decimal] = (),
+) -> Decimal | None:
+    """First quantity ``list_quantities`` read in ``text`` that the rows do not back."""
+    backed = row_figures(rows)
+    stat_figs = summary_stat_figures(rows)
+    pct_figs = derived_percent_figures(rows)
     asked = sorted(question_literals(question))
     spaced_text = _space_currency(text, [*rows, *masked_rows])
     shown = _text_literals(spaced_text)
     shown_set = {lit for lit, _tok in shown}
-    declared_set = set(figures)
+    declared_set = set(declared)
     has_cat_cols = _has_categorical_column(rows)
     has_num_cols = bool(backed)
     embedded_lits = _embedded_literals_in_text(text, [*rows, *masked_rows])
-    backed_plus_derived = sorted(backed + derived)
+    date_years = _date_cell_years([*rows, *masked_rows])
+    backed_plus_derived = sorted(backed + derived_row_figures(rows))
     for value in stated:
         if figure_supported(value, asked):
+            continue
+        if value in date_years:
+            if not _date_year_in_measure_position(
+                spaced_text,
+                value,
+                figures=backed_plus_derived,
+                rows=[*rows, *masked_rows],
+            ):
+                continue
+            if not figure_supported(value, backed_plus_derived):
+                return value
             continue
         if value in embedded_lits:
             continue
@@ -209,17 +251,21 @@ def _settle(state: Any, reply: Mapping[str, Any], chat: Callable[..., Any]) -> t
         if not figure_supported(value, backed_plus_derived) and not _grouping_part(
             value, shown
         ):
-            log.warning(
-                "plain_figure_rejected stage=stated_quantity "
-                "failed_figure=%s stated=%s row_count=%d",
-                _literal(value),
-                [_literal(s) for s in stated],
-                len(rows),
-            )
-            state.failed = NOT_IN_ROWS
-            return False, cost
-    _polish(state, rows, question, masked_rows=masked_rows)
-    return True, cost
+            return value
+    return None
+
+
+def unread_digit(text: str, rows: Sequence[Mapping[str, Any]]) -> str | None:
+    """First digit in ``text`` that the literal scan cannot read as a number, or None.
+
+    ``first_unbacked_literal`` skips digits with a letter against them (``500k``, ``3x``),
+    so a figure written that way was never checked. A digit inside a value the rows hold
+    (``SKU-12``) is a name.
+    """
+    from dms_core.pii import NUMBER_LITERAL
+
+    left = NUMBER_LITERAL.sub(" ", _space_currency(_strip_cell_strings(text, rows), rows))
+    return next((ch for ch in left if ch.isdigit()), None)
 
 
 def _drop(state: Any) -> None:
@@ -412,24 +458,784 @@ def figure_supported(value: Decimal, figures: Sequence[Decimal]) -> bool:
     return bool(percents) and renders_figure(_literal(value), percents)
 
 
+_ISO_DATE_YEAR = re.compile(
+    r"^((?:19|20)\d{2})-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?(?:[T\s].*)?$"
+)
+
+
 def _non_numeric_cell_strings(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     seen: set[str] = set()
     out: list[str] = []
+
+    def _add(tok: str) -> None:
+        folded = tok.casefold()
+        if folded not in seen:
+            seen.add(folded)
+            out.append(tok)
+
     for row in rows:
         if not isinstance(row, Mapping):
             continue
         for value in row.values():
-            if not isinstance(value, str):
+            if value is None or isinstance(value, (bool, int, float, Decimal)):
                 continue
-            cleaned = value.strip()
+            if isinstance(value, str):
+                cleaned = value.strip()
+            elif hasattr(value, "isoformat"):
+                cleaned = str(value.isoformat()).strip()
+            else:
+                continue
             if len(cleaned) < 2 or _number(cleaned) is not None:
                 continue
-            folded = cleaned.casefold()
-            if folded not in seen:
-                seen.add(folded)
-                out.append(cleaned)
+            _add(cleaned)
+            # Full ISO dates stay as cell strings (stripped from digit scan).
+            # Isolated years from those dates are not cell strings: they may
+            # label a period ("in 2023") but must not back a measure figure.
     out.sort(key=len, reverse=True)
     return out
+
+
+#: Date-cell year: amount complement = measure; time-preposition / noun modifier = period.
+_PEEL_MARK = re.compile(
+    r"(?:fy|fiscal|q[1-4]|h[12]|year|throughout|through|during|within|across|"
+    r"since|until|from|for|in|as\s+of|as\s+at|early|late|mid|between|by)[\s\-]*$",
+    re.I,
+)
+_TIME_PREP_MARK = re.compile(
+    r"(?:throughout|through|during|within|across|since|until|from|for|in|"
+    r"as\s+of|as\s+at|early|late|mid|between|by)[\s\-]*$",
+    re.I,
+)
+_SOLD_TIME_MARK = re.compile(
+    r"(?:throughout|through|during|within|across|until|in|by)[\s\-]*$",
+    re.I,
+)
+_PEEL_OF = re.compile(r"of[\s\-]*$", re.I)
+_PEEL_TO = re.compile(r"to[\s\-]*$", re.I)
+_PEEL_AND = re.compile(r"and[\s\-]*$", re.I)
+_FROM_YEAR_TO = re.compile(
+    r"from[\s\-]+(?:(?:fy|fiscal|q[1-4]|h[12])[\s\-]*)?\d{4}[\s\-]+to[\s\-]*$",
+    re.I,
+)
+_BETWEEN_YEAR_AND = re.compile(
+    r"between[\s\-]+(?:(?:fy|fiscal|q[1-4]|h[12])[\s\-]*)?\d{4}[\s\-]+and[\s\-]*$",
+    re.I,
+)
+#: Second bound of a year range. Only 19xx/20xx, so 1000 in 2023 stays a period.
+_RANGE_TAIL = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:(?:fy|fiscal|q[1-4]|h[12])[\s\-]*)?"
+    r"['\"`]?(?:19|20)\d{2}['\"`]?(?:\s+(?:and|to))?\s*$",
+    re.I,
+)
+_IN_MARK = re.compile(r"(?<![A-Za-z])in[\s\-]*$", re.I)
+_CODE_BEFORE_OF = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:fy|fiscal|q[1-4]|h[12])[\s\-]*$",
+    re.I,
+)
+_PERIOD_CODE_AFTER = re.compile(
+    r"^[\s\-]+(?:h[12]|q[1-4])(?![A-Za-z0-9])",
+    re.I,
+)
+_PERIOD_NOUN_THEN_AGGREGATE = re.compile(
+    r"^[\s\-]+(?:years?|quarters?|months?)\s+(?:totals?|sum|sums)(?![A-Za-z0-9])",
+    re.I,
+)
+_YEAR_THEN_AGGREGATE = re.compile(
+    r"^(?:'s)?[\s\-]*(?:totals?|sum|sums)(?![A-Za-z0-9])",
+    re.I,
+)
+#: "2023 total." names the year as the total. "2023's total is 20.50" does not.
+_BARE_YEAR_AGGREGATE = re.compile(
+    r"^(?:'s)?[\s\-]*(?:totals?|sum|sums)[\s.]*$",
+    re.I,
+)
+_AGGREGATE_AFTER_NOUN = re.compile(
+    r"^[\s\-]+[A-Za-z]{2,}[\s\-]+(?:totals?|sum|sums)(?![A-Za-z0-9])",
+    re.I,
+)
+_VALUE_AFTER = re.compile(
+    r"^[\s\-]*(?:[:\-]|is|was|were|been|be|are|equals?)\s+",
+    re.I,
+)
+_MD_WRAP = re.compile(r"[*_`]+")
+#: Linker that takes a numeric complement: copula+hedge, amount verb, or =/:/- .
+_AMOUNT_LINK = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:is|was|were|been|be|are|equals?)"
+    r"(?:\s+(?:equal\s+to|about|to|roughly|approximately|around|nearly|"
+    r"almost|circa|set\s+at))?\s*$"
+    r"|(?:^|[^A-Za-z0-9])(?:amounts?\s+to|stands?\s+at|set\s+at|"
+    r"(?:comes?|came)(?:\s+(?:to|in))?|"
+    r"totalled|totaled|totalling|totaling|"
+    r"just\s+(?:over|above|below|under)|up\s+to|"
+    r"(?:(?:no\s+)?more|less|fewer|greater)\s+than|at\s+(?:least|most)|"
+    r"(?<![A-Za-z])(?:over|above|below|under|than))\s*$"
+    r"|(?:[=:]|(?<![0-9])-)\s*$",
+    re.I,
+)
+_TRAILING_WORD = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]+\s*$")
+#: 20.50 / 1,000 / 2x / ½ / $12. Not a 19xx/20xx year bound (those stay for ranges).
+_NUMERIC_CHAR = r"0-9$€£¥₹%½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞"
+_TRAILING_NUM = re.compile(rf"(?<![A-Za-z0-9])[^\s]*[{_NUMERIC_CHAR}][^\s]*\s*$")
+_YEARISH_NUM = re.compile(r"(?<![A-Za-z0-9])(?:19|20)\d{2}\s*$")
+_LY_ADV = re.compile(r"ly$", re.I)
+_FUNCTION_MOD = re.compile(
+    r"^(?:not|only|just|merely|also|still|even|approx|about|to|roughly|"
+    r"around|nearly|almost|circa)$",
+    re.I,
+)
+_LOCATIVE_MARK = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:in|during|within)[\s\-]*$",
+    re.I,
+)
+_TOTAL_SUBJECT = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:totals?|sums?|revenues?)\b",
+    re.I,
+)
+#: Total/sum/revenue heads keep a locative predicate (``The total is reported in YEAR``).
+_TOTAL_NOUN = re.compile(r"^(?:totals?|sums?|revenues?)$", re.I)
+_COPULA_TAIL = re.compile(
+    r"(?:^|[^A-Za-z0-9])([A-Za-z]+)\s+of\s+[A-Za-z]+\s+(?:is|are|was|were)\b"
+    r"|(?:^|[^A-Za-z0-9])([A-Za-z]+)\s+(?:is|are|was|were)\b",
+    re.I,
+)
+_OF_COPULA = re.compile(
+    r"(?:^|[^A-Za-z0-9])([A-Za-z]+)\s+of\s+[A-Za-z]+\s+(?:is|are|was|were)\b",
+    re.I,
+)
+_COMMA_PRED = re.compile(
+    r"(?:^|[^A-Za-z0-9])([A-Za-z]+)\s*,\s*[A-Za-z]+\s*$",
+    re.I,
+)
+_REPORT_PRED = re.compile(r"^(?:reported|recorded)$", re.I)
+_DEGREE_PRED = re.compile(r"^(?:high|highest|low|lowest)$", re.I)
+_HAS_DET = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:the|a|an|this|that|these|those|its|our|their|"
+    r"my|your|his|her|each|every|any|some|no)\s+\S",
+    re.I,
+)
+_IDENT_SPLIT = re.compile(r"[^A-Za-z0-9]+")
+_CAMEL_CHUNK = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])")
+_QUANTITY_VERB = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:sold|dropped|went|reached|shipped)\s*$",
+    re.I,
+)
+_OUT_OF = re.compile(r"(?:^|[^A-Za-z0-9])out\s+of[\s\-]*$", re.I)
+_MEASURE_NOUN_OF = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:(?:the|a|an)\s+)?(?:totals?|counts?|sums?)\s+of[\s\-]*$",
+    re.I,
+)
+_COUNT_HEAD = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:counts?|units?|items?|rows?|records?)\s*$",
+    re.I,
+)
+_TOTAL_HEAD = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:totals?|sums?|revenues?)\s*$",
+    re.I,
+)
+_BILL_HEAD = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:(?:the|a|an)\s+)?bills?\s*$",
+    re.I,
+)
+_GLUED_PERIOD_YEAR = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:fy|fiscal|q[1-4]|h[12])(\d{4})(?![A-Za-z0-9])",
+    re.I,
+)
+_WRAPPED_YEAR = re.compile(
+    r"(?<![A-Za-z0-9])[_`'\"(*\[]+(\d{4})[_`'\"*)\]]+(?![A-Za-z0-9])"
+)
+_SENTENCE_BREAK = re.compile(r"(?:(?<=[.!?;])\s+)|\n+")
+_ARTICLE_PREFIX = re.compile(r"^(?:the|a|an)$", re.I)
+_XML_TAG = re.compile(r"</?[^>]+>")
+_ONES = (
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+)
+_TEENS = (
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+)
+_TENS = (
+    "",
+    "",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+)
+
+
+def _strip_linker_wrap(s: str) -> str:
+    """Skip a trailing non-word run. Do not strip a trailing amount-linker symbol."""
+    i = len(s)
+    while i > 0 and not s[i - 1].isalnum():
+        if _AMOUNT_LINK.search(s[:i]):
+            break
+        i -= 1
+    return s[:i]
+
+
+def _has_amount_link(text: str) -> bool:
+    """True if an amount linker is visible before or after skipping separators."""
+    return bool(_AMOUNT_LINK.search(text) or _AMOUNT_LINK.search(_strip_linker_wrap(text)))
+
+
+def _some_prefix_is_linker(s: str) -> bool:
+    """True when an amount linker sits at some token end inside ``s``."""
+    for i, ch in enumerate(s):
+        if i + 1 < len(s) and ch.isalnum() and s[i + 1].isalnum():
+            continue
+        if _has_amount_link(s[: i + 1]):
+            return True
+    return bool(s) and _has_amount_link(s)
+
+
+def _is_locative_predicate(token: str) -> bool:
+    """True when ``token`` completes a copula as a locative predicate, not a hedge."""
+    if len(token) < 3 or not token.isalpha():
+        return False
+    if _LY_ADV.search(token) or _FUNCTION_MOD.match(token):
+        return False
+    # given/taken/written: the year is the value, not a time adjunct.
+    if token.lower().endswith("en") and not token.lower().endswith("een"):
+        return False
+    return True
+
+
+def _suffix_is_bare(suffix: str) -> bool:
+    return not re.sub(r"[\s.!?]+", "", suffix or "")
+
+
+def _ident_tokens(ident: str) -> set[str]:
+    out: set[str] = set()
+    folded = ident.casefold()
+    if folded:
+        out.add(folded)
+    for part in _IDENT_SPLIT.split(ident):
+        if part:
+            out.add(part.casefold())
+    for chunk in _CAMEL_CHUNK.findall(ident):
+        out.add(chunk.casefold())
+    return out
+
+
+def _head_in(noun: str, bag: set[str]) -> bool:
+    n = noun.casefold()
+    if n in bag:
+        return True
+    if n.endswith("ies") and len(n) > 3 and (n[:-3] + "y") in bag:
+        return True
+    if n.endswith("es") and len(n) > 2 and n[:-2] in bag:
+        return True
+    return bool(n.endswith("s") and len(n) > 1 and n[:-1] in bag)
+
+
+def _schema_heads(
+    rows: Sequence[Mapping[str, Any]],
+) -> tuple[set[str], set[str]]:
+    """Column-name tokens: numeric-only columns are metrics, else entities.
+
+    Cell strings join the entity bag. Table names are not in a row mapping.
+    """
+    flags: dict[str, set[str]] = {}
+    entity_values: set[str] = set()
+    for row in rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        for key, value in row.items():
+            key_s = str(key)
+            if value is None:
+                continue
+            if isinstance(value, bool):
+                flags.setdefault(key_s, set()).add("entity")
+            elif isinstance(value, (int, float, Decimal)):
+                flags.setdefault(key_s, set()).add("metric")
+            else:
+                flags.setdefault(key_s, set()).add("entity")
+                if isinstance(value, str):
+                    cleaned = value.strip()
+                    if len(cleaned) >= 2 and _number(cleaned) is None:
+                        entity_values.add(cleaned.casefold())
+    metric: set[str] = set()
+    entity: set[str] = set(entity_values)
+    for key, kinds in flags.items():
+        toks = _ident_tokens(key)
+        if kinds == {"metric"}:
+            metric |= toks
+        else:
+            entity |= toks
+    return metric, entity
+
+
+def _subject_head(text: str) -> str | None:
+    """Head noun of a copula subject. ``X of Y is`` heads at X; else the noun by the copula."""
+    match = _COPULA_TAIL.search(text)
+    if not match:
+        return None
+    return match.group(1) or match.group(2)
+
+
+def _should_peel_predicate(
+    before: str,
+    token: str,
+    *,
+    metric_heads: set[str] | frozenset[str] = frozenset(),
+    entity_heads: set[str] | frozenset[str] = frozenset(),
+) -> bool:
+    """True when a locative predicate should peel so the year is a measure.
+
+    Schema: a subject that names a numeric column peels; a dimension/cell
+    value keeps. Fallback (no schema hit): locative period, except reporting
+    verbs, degree adjectives with a determiner, and ``X of Y`` where X is not
+    total/sum/revenue. ``X is YEAR`` is a measure for both store and value, so
+    that probe cannot separate them. No noun list.
+    """
+    of_match = _OF_COPULA.search(before)
+    if of_match:
+        return not bool(_TOTAL_NOUN.match(of_match.group(1)))
+    head = _subject_head(before)
+    if head and _TOTAL_NOUN.match(head):
+        return False
+    if head and entity_heads and _head_in(head, set(entity_heads)):
+        return False
+    if head and metric_heads and _head_in(head, set(metric_heads)):
+        return True
+    if _REPORT_PRED.match(token):
+        return True
+    return bool(_DEGREE_PRED.match(token) and _HAS_DET.search(before))
+
+
+def _is_metric_comma_pred(head: str) -> bool:
+    """True for ``The value, reported in YEAR``: NP plus a set-off predicate, not total-head."""
+    match = _COMMA_PRED.search(head)
+    return bool(match and not _TOTAL_NOUN.match(match.group(1)))
+
+
+def _expose_amount_link(
+    head: str,
+    *,
+    keep_predicate: bool = False,
+    keep_number: bool = False,
+    metric_heads: set[str] | frozenset[str] = frozenset(),
+    entity_heads: set[str] | frozenset[str] = frozenset(),
+) -> str:
+    """Peel trailing modifiers so a copula/comparison linker at the left is visible.
+
+    Locative ``in``/``during``/``within``: leave a predicate unless a measure
+    signal peels it. A number that is the copula complement (``is 20.50 in/for``)
+    stays. FY/Q/H/year still peels those tokens.
+    """
+    s = head
+    while True:
+        s = _strip_linker_wrap(s)
+        if _has_amount_link(s):
+            return s
+        word = _TRAILING_WORD.search(s)
+        if word:
+            before = s[: word.start()]
+            if _some_prefix_is_linker(before):
+                token = word.group(0).strip()
+                if (
+                    keep_predicate
+                    and _is_locative_predicate(token)
+                    and not _should_peel_predicate(
+                        before,
+                        token,
+                        metric_heads=metric_heads,
+                        entity_heads=entity_heads,
+                    )
+                ):
+                    return s
+                s = before
+                continue
+        num = _TRAILING_NUM.search(s)
+        if num and not _YEARISH_NUM.search(s):
+            before = s[: num.start()]
+            if _some_prefix_is_linker(before):
+                if keep_number and _has_amount_link(before):
+                    return s
+                s = before
+                continue
+        return s
+
+
+def _break_continues_amount(text: str, left: int, at: int) -> bool:
+    """True when a sentence break sits after a value-linker (``is; FY 2023``)."""
+    return _has_amount_link(text[left:at])
+
+
+def _sentence_bounds(text: str, start: int, end: int) -> tuple[int, int]:
+    """Inclusive-exclusive span of the sentence that holds ``text[start:end]``."""
+    left = 0
+    right = len(text)
+    for match in _SENTENCE_BREAK.finditer(text):
+        if _break_continues_amount(text, left, match.start()):
+            continue
+        if match.end() <= start:
+            left = match.end()
+        elif match.start() >= end:
+            right = match.start()
+            break
+    return left, right
+
+
+def _under_100_words(n: int) -> tuple[str, ...]:
+    if n < 10:
+        return (_ONES[n],)
+    if n < 20:
+        return (_TEENS[n - 10],)
+    tens, ones = divmod(n, 10)
+    if ones == 0:
+        return (_TENS[tens],)
+    return (f"{_TENS[tens]}-{_ONES[ones]}", f"{_TENS[tens]} {_ONES[ones]}")
+
+
+def _year_word_forms(year: Decimal) -> tuple[str, ...]:
+    """English spellings of a calendar year. Figure check only, not an answer writer."""
+    try:
+        y = int(year)
+    except (ValueError, OverflowError):
+        return ()
+    if y < 1900 or y > 2099:
+        return ()
+    century, rest = divmod(y, 100)
+    forms: list[str] = []
+    if 2000 <= y <= 2099:
+        if rest == 0:
+            forms.append("two thousand")
+        else:
+            for part in _under_100_words(rest):
+                forms.append(f"two thousand {part}")
+                forms.append(f"two thousand and {part}")
+    if rest >= 10:
+        for c in _under_100_words(century):
+            for r in _under_100_words(rest):
+                forms.append(f"{c} {r}")
+    elif rest:
+        ones = _ONES[rest]
+        for c in _under_100_words(century):
+            forms.append(f"{c} oh {ones}")
+            forms.append(f"{c}-oh-{ones}")
+            forms.append(f"{c} hundred {ones}")
+    return tuple(forms)
+
+
+def _word_form_year_in_text(text: str, year: Decimal) -> bool:
+    blob = f" {re.sub(r'[^a-z]+', ' ', (text or '').casefold())} "
+    return any(f" {form.replace('-', ' ')} " in blob for form in _year_word_forms(year))
+
+
+def _word_form_year_spans(text: str, year: Decimal) -> list[tuple[int, int]]:
+    """Spans of spelled-out calendar years. Longest match wins; no overlap."""
+    occupied = [False] * (len(text or "") + 1)
+    spans: list[tuple[int, int]] = []
+    for form in sorted(_year_word_forms(year), key=len, reverse=True):
+        parts = [re.escape(p) for p in re.split(r"[\s\-]+", form) if p]
+        if not parts:
+            continue
+        gap = r"[\s\-]+"
+        regex = re.compile(rf"(?<![A-Za-z]){gap.join(parts)}(?![A-Za-z])", re.I)
+        for match in regex.finditer(text or ""):
+            if any(occupied[i] for i in range(match.start(), match.end())):
+                continue
+            for i in range(match.start(), match.end()):
+                occupied[i] = True
+            spans.append((match.start(), match.end()))
+    return spans
+
+
+def _plain_affix(prefix: str, suffix: str) -> tuple[str, str]:
+    p = _MD_WRAP.sub("", prefix)
+    s = _MD_WRAP.sub("", suffix)
+    p = re.sub(r"[\s]*[(\[][\s]*$", " ", p)
+    s = re.sub(r"^[\s]*[)\]][\s]*", " ", s)
+    p = re.sub(r"[\s]*['\"][\s]*$", " ", p)
+    if not re.match(r"^'s\b", s, re.I):
+        s = re.sub(r"^[\s]*['\"][\s]*", " ", s)
+    return p, s
+
+
+def _peel_period_marks(prefix: str) -> tuple[str, bool, bool, bool, bool, bool]:
+    """Strip trailing time-prepositions and period codes so a value-linker stays visible."""
+    s = prefix
+    peeled = False
+    had_time = False
+    sold_time = False
+    had_in = False
+    had_locative = False
+    while True:
+        s = _strip_linker_wrap(s)
+        match = _PEEL_MARK.search(s)
+        if match and (match.start() == 0 or not s[match.start() - 1].isalnum()):
+            if _TIME_PREP_MARK.search(s):
+                had_time = True
+            if _SOLD_TIME_MARK.search(s):
+                sold_time = True
+            if _IN_MARK.search(s):
+                had_in = True
+            if _LOCATIVE_MARK.search(s):
+                had_locative = True
+            s = s[: match.start()]
+            peeled = True
+            continue
+        match = _PEEL_OF.search(s)
+        if match and _CODE_BEFORE_OF.search(s[: match.start()]):
+            s = s[: match.start()]
+            peeled = True
+            continue
+        match = _PEEL_TO.search(s)
+        if match and _FROM_YEAR_TO.search(s):
+            s = s[: match.start()]
+            peeled = True
+            had_time = True
+            continue
+        match = _PEEL_AND.search(s)
+        if match and _BETWEEN_YEAR_AND.search(s):
+            s = s[: match.start()]
+            peeled = True
+            had_time = True
+            continue
+        match = _RANGE_TAIL.search(s)
+        if match:
+            s = s[: match.start()]
+            peeled = True
+            had_time = True
+            continue
+        return s, peeled, had_time, sold_time, had_in, had_locative
+
+
+def _is_measure_frame(
+    head: str,
+    prefix: str,
+    *,
+    time_prep: bool,
+    sold_time: bool,
+    locative: bool = False,
+    metric_heads: set[str] | frozenset[str] = frozenset(),
+    entity_heads: set[str] | frozenset[str] = frozenset(),
+) -> bool:
+    """True when the year is the complement/value of an amount expression."""
+    if (
+        _has_amount_link(
+            _expose_amount_link(
+                head,
+                keep_predicate=locative,
+                keep_number=time_prep or locative,
+                metric_heads=metric_heads,
+                entity_heads=entity_heads,
+            )
+        )
+        or _is_metric_comma_pred(head)
+        or _OUT_OF.search(prefix)
+        or _MEASURE_NOUN_OF.search(prefix)
+    ):
+        return True
+    if _QUANTITY_VERB.search(head):
+        # "Sold in 2023": year locates the selling. "Sold for 2023" is a value.
+        if sold_time or (time_prep and len(_XML_TAG.sub(" ", head).split()) >= 2):
+            return False
+        return True
+    return False
+
+
+def _is_period_year_label(
+    text: str,
+    start: int,
+    end: int,
+    *,
+    has_other_backed: bool = False,
+    rows: Sequence[Mapping[str, Any]] = (),
+) -> bool:
+    """True when the year is a period reference and not a measure value. Default False."""
+    del has_other_backed
+    left, right = _sentence_bounds(text, start, end)
+    prefix, suffix = _plain_affix(text[left:start], text[end:right])
+    head, had_period, had_time, sold_time, had_in, had_locative = _peel_period_marks(
+        prefix
+    )
+    metric_heads, entity_heads = _schema_heads(rows)
+    if _is_measure_frame(
+        head,
+        prefix,
+        time_prep=had_time,
+        sold_time=sold_time,
+        locative=had_locative,
+        metric_heads=metric_heads,
+        entity_heads=entity_heads,
+    ):
+        return False
+    if _COUNT_HEAD.search(head):
+        if _VALUE_AFTER.match(suffix) or _YEAR_THEN_AGGREGATE.match(suffix):
+            return True
+        if had_time and not had_in:
+            return True
+        return False
+    if _BILL_HEAD.search(head):
+        return False
+    if _TOTAL_HEAD.search(head):
+        # "Revenue for 2023" is a period. "The sum in 2023, largest" is not.
+        # "Revenue in 2023 total 20.50" / "The sum in 2023 is 12.50" keep the year a label.
+        if had_time and not had_in:
+            return True
+        return bool(_VALUE_AFTER.match(suffix) or _YEAR_THEN_AGGREGATE.match(suffix))
+    if had_in and _subject_head(head):
+        word = _TRAILING_WORD.search(_strip_linker_wrap(head))
+        if word and _is_locative_predicate(word.group(0).strip()):
+            if not (
+                _VALUE_AFTER.match(suffix)
+                or _YEAR_THEN_AGGREGATE.match(suffix)
+                or _suffix_is_bare(suffix)
+            ):
+                return False
+    if had_period:
+        return True
+    if _PERIOD_CODE_AFTER.match(suffix) or _PERIOD_NOUN_THEN_AGGREGATE.match(suffix):
+        return True
+    stripped_head = _XML_TAG.sub(" ", head).strip()
+    if not stripped_head or _ARTICLE_PREFIX.fullmatch(stripped_head):
+        if _YEAR_THEN_AGGREGATE.match(suffix) and not _BARE_YEAR_AGGREGATE.match(suffix):
+            return True
+        if _AGGREGATE_AFTER_NOUN.match(suffix):
+            return True
+    return False
+
+
+def _other_row_backed_literal(
+    text: str, year: Decimal, figures: Sequence[Decimal]
+) -> bool:
+    from dms_core.pii import NUMBER_LITERAL
+
+    for match in NUMBER_LITERAL.finditer(text or ""):
+        parsed = _number(match.group(0))
+        if parsed is None or parsed == year:
+            continue
+        if figure_supported(parsed, figures):
+            return True
+    return False
+
+
+def _year_occurrence_is_measure(
+    text: str,
+    start: int,
+    end: int,
+    year: Decimal,
+    figures: Sequence[Decimal],
+    *,
+    rows: Sequence[Mapping[str, Any]] = (),
+) -> bool:
+    left, right = _sentence_bounds(text, start, end)
+    has_other = _other_row_backed_literal(text[left:right], year, figures)
+    return not _is_period_year_label(
+        text, start, end, has_other_backed=has_other, rows=rows
+    )
+
+
+def _extra_year_spans(text: str, year: int) -> list[tuple[int, int]]:
+    """Glued FY2023 and wrapped _2023_ / '2023' digit spans NUMBER_LITERAL may miss."""
+    spans: list[tuple[int, int]] = []
+    for match in _GLUED_PERIOD_YEAR.finditer(text or ""):
+        if int(match.group(1)) == year:
+            spans.append((match.start(1), match.end(1)))
+    for match in _WRAPPED_YEAR.finditer(text or ""):
+        if int(match.group(1)) == year:
+            spans.append((match.start(1), match.end(1)))
+    return spans
+
+
+def _date_year_in_measure_position(
+    text: str,
+    year: Decimal,
+    *,
+    figures: Sequence[Decimal] = (),
+    rows: Sequence[Mapping[str, Any]] = (),
+) -> bool:
+    """True when ``year`` is a measure (digit or word-form), not only a period label.
+
+    A word-form year is a measure unless that span is a period reference.
+    Default: no occurrence is a measure (unbacked).
+    """
+    from dms_core.pii import NUMBER_LITERAL
+
+    word_spans = _word_form_year_spans(text, year)
+    if _word_form_year_in_text(text, year) and not word_spans:
+        return True
+    seen = False
+    seen_at: set[int] = set()
+    for start, end in word_spans:
+        seen = True
+        seen_at.add(start)
+        if _year_occurrence_is_measure(
+            text, start, end, year, figures, rows=rows
+        ):
+            return True
+    for match in NUMBER_LITERAL.finditer(text or ""):
+        if _number(match.group(0)) != year:
+            continue
+        seen = True
+        seen_at.add(match.start())
+        if _year_occurrence_is_measure(
+            text, match.start(), match.end(), year, figures, rows=rows
+        ):
+            return True
+    try:
+        y = int(year)
+    except (ValueError, OverflowError):
+        y = None
+    if y is not None:
+        for start, end in _extra_year_spans(text or "", y):
+            if start in seen_at:
+                continue
+            seen = True
+            seen_at.add(start)
+            if _year_occurrence_is_measure(
+                text, start, end, year, figures, rows=rows
+            ):
+                return True
+    return not seen
+
+
+def _date_cell_years(rows: Sequence[Mapping[str, Any]]) -> set[Decimal]:
+    """Calendar years taken from date/ISO cells. Not measure figures."""
+    years: set[Decimal] = set()
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        for value in row.values():
+            cleaned = ""
+            if isinstance(value, str):
+                cleaned = value.strip()
+            elif hasattr(value, "isoformat") and not isinstance(
+                value, (bool, int, float, Decimal)
+            ):
+                try:
+                    cleaned = str(value.isoformat()).strip()
+                except Exception:
+                    continue
+            if not cleaned:
+                continue
+            ym = _ISO_DATE_YEAR.match(cleaned)
+            if ym:
+                years.add(Decimal(ym.group(1)))
+    return years
 
 
 def _space_currency(text: str, rows: Sequence[Mapping[str, Any]] = ()) -> str:
@@ -594,8 +1400,11 @@ def first_unbacked_literal(
     stat_figs = summary_stat_figures(rows)
     pct_figs = derived_percent_figures(rows)
     figures = sorted(row_figures(rows) + derived_row_figures(rows) + question_literals(question))
+    date_years = _date_cell_years(string_source)
     stripped = _strip_cell_strings(text or "", string_source)
     scanned = _space_currency(stripped, string_source)
+    pending: list[tuple[str, Decimal, int, int]] = []
+    seen_spans: set[int] = set()
     for match in NUMBER_LITERAL.finditer(scanned):
         raw = match.group(0)
         parsed = _number(raw)
@@ -606,6 +1415,30 @@ def first_unbacked_literal(
         after = scanned[match.end() : match.end() + 2].lstrip()
         if "." not in raw and after.startswith("%") and pct_figs and _matches_percent(
             parsed, pct_figs
+        ):
+            continue
+        pending.append((raw, parsed, match.start(), match.end()))
+        seen_spans.add(match.start())
+    for year in date_years:
+        try:
+            y = int(year)
+        except (ValueError, OverflowError):
+            continue
+        for start, end in _extra_year_spans(scanned, y):
+            if start in seen_spans:
+                continue
+            pending.append((str(y), Decimal(y), start, end))
+            seen_spans.add(start)
+    for raw, parsed, start, end in pending:
+        left, right = _sentence_bounds(scanned, start, end)
+        has_other = any(
+            other != parsed
+            and left <= s < right
+            and figure_supported(other, figures)
+            for _raw, other, s, _e in pending
+        )
+        if parsed in date_years and _is_period_year_label(
+            scanned, start, end, has_other_backed=has_other, rows=string_source
         ):
             continue
         if not figure_supported(parsed, figures):
@@ -633,17 +1466,33 @@ def recover(state: Any) -> bool:
     When the figure check could not run, the served text opens with the
     ``figure_check_unavailable`` sentence, so the degradation shows (#996).
     """
+    from dms_core.pii import NUMBER_LITERAL
+
+    from dms_executor.plain_path import UNMASK_ALL
+
     rows = state.rows or []
     if not rows:
         return False
     masked = state.rows_masked if state.rows_masked is not None else rows
+    allowed = getattr(state, "unmask_columns", None)
+    unmask_all = allowed is None or UNMASK_ALL in allowed
+    cover = rows if unmask_all else masked
     asked = str(getattr(state, "question", "") or "")
     unchecked = str(getattr(state, "failed", "") or "") == CHECK_UNAVAILABLE
-    text = narrative_from_rows(rows, masked, question=asked)
+    text = str(getattr(state, "kept_answer", "") or "").strip()
     if (
         not text
+        or "DMSMASK_" in text
         or PLACEHOLDER.search(text)
-        or not numbers_backed(text, rows, question=asked, masked_rows=masked)
+        or not NUMBER_LITERAL.search(_space_currency(text, [*rows, *cover]))
+        or not numbers_backed(text, rows, question=asked, masked_rows=cover)
+    ):
+        text = narrative_from_rows(rows, cover, question=asked)
+    if (
+        not text
+        or "DMSMASK_" in text
+        or PLACEHOLDER.search(text)
+        or not numbers_backed(text, rows, question=asked, masked_rows=cover)
     ):
         return False
     state.answer_src = text
@@ -654,7 +1503,7 @@ def recover(state: Any) -> bool:
         setattr(state, src, "")
         setattr(state, shown, "")
     state.failed = ""
-    _polish(state, rows, asked, masked_rows=masked)
+    _polish(state, rows, asked, masked_rows=cover)
     if unchecked:
         lead = refusal_text(CHECK_UNAVAILABLE)
         state.answer_src = f"{lead} {state.answer_src}".strip()
@@ -920,14 +1769,14 @@ def _check_text(state: Any) -> str:
 
 def _stated(text: str, chat: Callable[..., Any]) -> tuple[list[Decimal] | None, float]:
     """The quantities the check call reads in ``text``. None when it cannot be read."""
-    from dms_executor.plain_path import STATEMENT_TIMEOUT_S, _cost, _tool_calls
+    from dms_executor.plain_path import _cost, _tool_calls, model_call_s
 
     try:
         messages = [
             {"role": "system", "content": check_prompt()},
             {"role": "user", "content": f"<answer>\n{text}\n</answer>"},
         ]
-        reply = chat(messages, tools=check_tool(), timeout=STATEMENT_TIMEOUT_S)
+        reply = chat(messages, tools=check_tool(), timeout=model_call_s())
     except Exception as exc:  # noqa: BLE001 - a check that cannot run fails closed
         # #996: the cause is logged by class and message, never swallowed.
         log.exception(

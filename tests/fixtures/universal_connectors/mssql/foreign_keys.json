@@ -1,0 +1,12 @@
+{
+  "rows": [
+    {
+      "from_schema": "dbo",
+      "from_table": "Employee",
+      "from_column": "dept_id",
+      "to_schema": "dbo",
+      "to_table": "Department",
+      "to_column": "dept_id"
+    }
+  ]
+}
