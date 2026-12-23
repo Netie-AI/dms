@@ -55,9 +55,9 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from dms_executor import onto_struct
 from dms_executor.onto_struct import STRUCT_KINDS
@@ -584,7 +584,6 @@ _SHEET_TAIL_RE = re.compile(r"_(?:sheet|tab|data|page|table)\d*$", re.IGNORECASE
 #: Cheap skip for the sqlglot join/union walks. Not an intent rule: when the
 #: keywords are present the AST still decides. A COUNT over one table must not
 #: pay two parses on the 10-ask shim p50 path.
-_JOIN_OR_UNION_RE = re.compile(r"\b(?:join|union)\b", re.IGNORECASE)
 _LEFT_JOIN_RE = re.compile(r"\bleft\s+join\b", re.IGNORECASE)
 
 
@@ -1235,148 +1234,82 @@ def _probe_key_duplicates(
     return bool(result.get("rows"))
 
 
+def _unique_among_keys(warehouse: Path, dialect: str, table: str, keys: Sequence[str]) -> bool:
+    """True when no two rows of ``table`` share a non-NULL key: a NULL key joins nothing."""
+    cols = ", ".join(_quote_ident(k) for k in keys)
+    held = " AND ".join(f"{_quote_ident(k)} IS NOT NULL" for k in keys)
+    probe = (
+        f"SELECT 1 AS n FROM {_quote_table(table)} WHERE {held} "
+        f"GROUP BY {cols} HAVING COUNT(*) > 1 LIMIT 1"
+    )
+    try:
+        result, err = _execute(warehouse, dialect, probe)
+    except Exception:  # noqa: BLE001
+        return False
+    return not err and result is not None and not result.get("rows")
+
+
 def join_fanout_reason(
     sql: str,
     warehouse: Path | None,
     dialect: str,
     tables: Mapping[str, Any] | None = None,
 ) -> str | None:
-    """Why an aggregate over a join can count the same fact row twice, or None.
+    """Why a total over a join can count one row twice, or None (``join_grain``).
 
-    The measure table may have many rows per key. Every other joined source
-    must be unique on the join keys (PK, DISTINCT/GROUP BY those keys, or a
-    lake probe). One non-unique dimension is the 2x class: live 2026-12-17
-    pharmacy q03 summed stock after joining a two-row-per-branch map.
+    Live 2026-12-17 pharmacy q03 summed stock after joining a two-row-per-branch
+    map: the 2x class.
     """
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
+    from dms_executor.join_grain import Fanout, Grain
     from dms_executor.total_guard import one_row_select
 
     if warehouse is None or not Path(warehouse).is_file():
-        return None
-    if "join" not in str(sql or "").casefold():
         return None
     read_dialect = "sqlite" if str(dialect) == "sqlite" else SERVING_DIALECT
     try:
         tree = parse_one(sql, read=read_dialect)
     except Exception:  # noqa: BLE001
         return None
+    totals = any(not isinstance(a, (exp.Min, exp.Max)) for a in tree.find_all(exp.AggFunc))
+    if not totals or (len(list(tree.find_all(exp.Table))) < 2 and not tree.find(exp.Join)):
+        return None
     catalog = tables if isinstance(tables, Mapping) else {}
 
-    def _canon(tbl: exp.Table) -> str:
-        parts = [p for p in (tbl.db, tbl.name) if p]
-        joined = ".".join(parts).lower() if parts else str(tbl.name or "").lower()
-        if joined in catalog:
-            return joined
+    def _table(tbl: exp.Table) -> tuple[str, list[str], Callable[[frozenset[str]], bool]]:
+        joined = ".".join(p for p in (tbl.db, tbl.name) if p).lower()
         bare = str(tbl.name or "").lower()
-        for key in catalog:
-            if key == bare or _bare(key) == bare:
-                return str(key)
-        return joined or bare
-
-    for sel in tree.find_all(exp.Select):
-        joins = list(sel.args.get("joins") or [])
-        if not joins or not _select_has_aggregate(sel):
-            continue
-        frm = sel.args.get("from") or sel.args.get("from_")
-        sources: list[tuple[str, Any, str | None]] = []
-        if isinstance(frm, exp.From) and frm.this is not None:
-            for item in [frm.this, *frm.expressions]:
-                alias = str(item.alias_or_name or "").lower()
-                base = _canon(item) if isinstance(item, exp.Table) else None
-                if isinstance(item, exp.Alias) and isinstance(item.this, exp.Table):
-                    base = _canon(item.this)
-                sources.append((alias, item, base))
-        for join in joins:
-            if not isinstance(join, exp.Join) or join.this is None:
-                continue
-            item = join.this
-            alias = str(item.alias_or_name or "").lower()
-            base = _canon(item) if isinstance(item, exp.Table) else None
-            if isinstance(item, exp.Alias) and isinstance(item.this, exp.Table):
-                base = _canon(item.this)
-            sources.append((alias, item, base))
-        if len(sources) < 2:
-            continue
-        fact_aliases: set[str] = set()
-        for agg in sel.find_all(exp.AggFunc):
-            if isinstance(agg, exp.Count) and (
-                agg.this is None or isinstance(agg.this, exp.Star)
-            ):
-                if sources:
-                    fact_aliases.add(sources[0][0])
-                continue
-            for col in agg.find_all(exp.Column):
-                qual = str(col.table or "").lower()
-                if qual:
-                    fact_aliases.add(qual)
-        if not fact_aliases and sources:
-            fact_aliases.add(sources[0][0])
-        eq_keys: dict[str, set[str]] = {alias: set() for alias, _item, _base in sources if alias}
-        conds: list[Any] = [
-            join.args["on"]
-            for join in joins
-            if isinstance(join, exp.Join) and isinstance(join.args.get("on"), exp.Expression)
+        base = joined if joined in catalog else next(
+            (str(k) for k in catalog if k == bare or _bare(k) == bare), joined or bare
+        )
+        info = catalog.get(base)
+        columns = [
+            str(c.get("name") or "").lower()
+            for c in (info.get("columns") or [] if isinstance(info, Mapping) else [])
+            if isinstance(c, Mapping)
         ]
-        for join in joins:
-            if not isinstance(join, exp.Join):
-                continue
-            for uexpr in join.args.get("using") or []:
-                uname = str(getattr(uexpr, "name", uexpr) or "").strip('"').lower()
-                if uname:
-                    for alias in eq_keys:
-                        eq_keys[alias].add(uname)
-        for cond in conds:
-            for eq in cond.find_all(exp.EQ):
-                lhs, rhs = eq.this, eq.expression
-                if not isinstance(lhs, exp.Column) or not isinstance(rhs, exp.Column):
-                    continue
-                lq, rq = str(lhs.table or "").lower(), str(rhs.table or "").lower()
-                ln, rn = str(lhs.name or "").lower(), str(rhs.name or "").lower()
-                if lq in eq_keys and ln:
-                    eq_keys[lq].add(ln)
-                if rq in eq_keys and rn:
-                    eq_keys[rq].add(rn)
-        for alias, item, base in sources:
-            if not alias or alias in fact_aliases:
-                continue
-            keys = eq_keys.get(alias) or set()
+
+        def unique(keys: frozenset[str]) -> bool:
             if not keys:
-                continue
-            if _join_keys_unique_in_subquery(item, keys):
-                continue
-            if isinstance(item, exp.Alias) and _join_keys_unique_in_subquery(item.this, keys):
-                continue
-            info = catalog.get(base or "") if base else None
-            if info is None and base:
-                info = next(
-                    (
-                        catalog[k]
-                        for k in catalog
-                        if k == base or _bare(k) == _bare(base)
-                    ),
-                    None,
-                )
-            if _dim_keys_unique_in_catalog(info, keys):
-                continue
-            label = base or alias
-            key_list = ", ".join(sorted(keys))
-            refuse = (
-                f"fanout_refused: {label}.{key_list} is not unique, so an "
-                "aggregate after this join counts fact rows more than once. "
-                "Pre-aggregate the measure by the join key, or DISTINCT/"
-                "GROUP the dimension to one row per key, then join."
-            )
-            if base:
-                dup = _probe_key_duplicates(Path(warehouse), dialect, base, sorted(keys))
-                if dup is True:
-                    return refuse
-                if dup is False:
-                    continue
-            if one_row_select(item if isinstance(item, exp.Select) else sel) is True:
-                continue
-            return refuse
+                return False
+            if _dim_keys_unique_in_catalog(info, set(keys)):
+                return True
+            return _unique_among_keys(Path(warehouse), dialect, base, sorted(keys))
+
+        return base, columns, unique
+
+    try:
+        Grain(tree, _table, lambda sel: one_row_select(sel) is True).query(tree)
+    except Fanout as fan:
+        return (
+            f"fanout_refused: {fan.table}.{fan.keys or '(no key)'} is not unique, so a total "
+            "after this join counts rows more than once. Total first, then join: add up in a "
+            "subquery grouped by the join key, then join that one-row-per-key result."
+        )
+    except Exception:  # noqa: BLE001 - a grain that cannot be worked out proves nothing
+        return "fanout_refused: this join could not be checked for repeated rows. Total first."
     return None
 
 
@@ -1764,6 +1697,10 @@ def clear_kept_sql(
         unmask_columns=set(),
     )
     statement, why, _cited = _clear(state, sql.strip())
+    if not why:
+        why = join_fanout_reason(
+            statement, warehouse, str(mapped.get("dialect") or ""), tables=mapped.get("tables")
+        )
     return statement, why
 
 
@@ -2265,15 +2202,55 @@ def _candidate_key_choices(
     return choices
 
 
+_Origin = tuple[str, str]
+
+
+class _Source(NamedTuple):
+    """One thing a SELECT reads from, and the base column behind each of its names."""
+
+    alias: str
+    tables: set[str]
+    cols: dict[str, _Origin | None]
+    open: bool
+    single: bool
+
+
+def _is_outer_join(join: Any) -> bool:
+    side = str(join.args.get("side") or "").upper()
+    kind = str(join.args.get("kind") or "").upper()
+    method = str(join.args.get("method") or "").upper()
+    # SEMI, ANTI, ASOF and the like are held to the stricter rule too.
+    return bool(side or method) or kind not in ("", "INNER", "CROSS")
+
+
+def _required_equalities(root: Any) -> Iterator[Any]:
+    """The ``=`` nodes that must hold for ``root`` to hold: reached through AND only.
+
+    One inside OR, NOT or CASE need not be true of a joined row, so it is no join key.
+    """
+    from sqlglot import exp
+
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, (exp.And, exp.Paren)):
+            stack.extend(c for c in (node.args.get("expression"), node.this) if c is not None)
+        elif isinstance(node, exp.EQ):
+            yield node
+
+
 def _evaluate_join_and_union(
     sql: str,
     *,
     space_id: str | None,
     mapped: Mapping[str, Any],
 ) -> tuple[str | None, list[str], list[dict[str, str]]]:
-    """Allow joins and UNION ALL when backed by a plausible key/shape, recording basis."""
-    if not _JOIN_OR_UNION_RE.search(sql):
-        return None, [], []
+    """Allow joins and UNION ALL when backed by a plausible key/shape, recording basis.
+
+    A join key is an allowlist: a bare column equal to a bare column, in a condition
+    that must hold. The one other shape is a CAST between a number and text that is
+    one-to-one on the data now. A comma join and a subquery are checked the same way.
+    """
     from sqlglot import exp, parse_one
 
     from dms_executor.demo_warehouse import SERVING_DIALECT
@@ -2391,181 +2368,311 @@ def _evaluate_join_and_union(
             return f"shared_parent_key({t1}.{c1} = {t2}.{c2} via {pt}.{pc})"
         return None
 
-    def _resolve_source(
-        item: exp.Expression, depth: int = 0
-    ) -> tuple[set[str], dict[str, list[tuple[str, str]]], bool]:
-        """Return ``(base_tables, {out_col: [(base_table, base_col)]}, is_single_row)``."""
-        if depth > 8:
-            return set(), {}, False
-        cur = item
-        if isinstance(cur, exp.Alias):
-            cur = cur.this
-        while isinstance(cur, exp.Paren):
-            cur = cur.this
-        if isinstance(cur, exp.Subquery):
-            inner = cur.this
-            if isinstance(inner, exp.Table):
-                cur = inner
-            elif isinstance(inner, exp.Expression):
-                return _resolve_query_cols(inner, depth + 1)
-        if isinstance(cur, exp.Table):
-            if not cur.db and not cur.catalog and str(cur.name).lower() in ctes:
-                return _resolve_query_cols(ctes[str(cur.name).lower()], depth + 1)
-            ct = _canon_table(cur)
-            if not ct:
-                return set(), {}, False
-            tinfo = tables.get(ct)
-            cmap: dict[str, list[tuple[str, str]]] = {}
-            if isinstance(tinfo, Mapping):
-                for col in tinfo.get("columns") or []:
-                    if isinstance(col, Mapping) and col.get("name"):
-                        cn = str(col["name"]).lower()
-                        cmap[cn] = [(ct, cn)]
-            return {ct}, cmap, False
-        if isinstance(cur, (exp.Select, exp.Union)):
-            return _resolve_query_cols(cur, depth + 1)
-        return set(), {}, False
+    def _column_type(table: str, column: str) -> str:
+        info = tables.get(table)
+        for col in (info.get("columns") or []) if isinstance(info, Mapping) else []:
+            if isinstance(col, Mapping) and str(col.get("name") or "").lower() == column:
+                return str(col.get("type") or "")
+        return ""
 
-    def _resolve_query_cols(
-        q: exp.Expression, depth: int
-    ) -> tuple[set[str], dict[str, list[tuple[str, str]]], bool]:
-        if depth > 8:
-            return set(), {}, False
+    proofs: dict[tuple[str, str, str], bool] = {}
+
+    def _one_to_one(table: str, column: str, target: str) -> bool:
+        """Every stored value comes back unchanged from a cast to ``target``."""
+        key = (table, column, target)
+        if key not in proofs:
+            info = tables.get(table)
+            name = str(info["name"]) if isinstance(info, Mapping) else table
+            col = _quote_ident(column)
+            probe = (
+                f"SELECT 1 AS n FROM {_quote_table(name)} WHERE {col} IS NOT NULL AND "
+                f"TRY_CAST(TRY_CAST({col} AS {target}) AS VARCHAR) "
+                f"IS DISTINCT FROM CAST({col} AS VARCHAR) LIMIT 1"
+            )
+            path = mapped.get("path")
+            proofs[key] = False
+            if path is not None:
+                try:
+                    result, err = _execute(Path(path), dialect_raw, probe)
+                    proofs[key] = not err and result is not None and not result.get("rows")
+                except Exception:  # noqa: BLE001 - a cast that cannot be measured is no key
+                    pass
+        return proofs[key]
+
+    def _key_parts(node: exp.Expression) -> tuple[exp.Column | None, str]:
+        """``(column, cast target)`` when ``node`` may be a join key, else ``(None, "")``."""
+        while isinstance(node, exp.Paren):
+            node = node.this
+        target = ""
+        if isinstance(node, (exp.Cast, exp.TryCast)):
+            to = node.args.get("to")
+            if not isinstance(to, exp.DataType):
+                return None, ""
+            if to.is_type(*exp.DataType.TEXT_TYPES):
+                target = "VARCHAR"
+            elif to.is_type(*exp.DataType.INTEGER_TYPES):
+                target = to.sql(dialect=SERVING_DIALECT)
+            else:
+                return None, ""
+            node = node.this
+            while isinstance(node, exp.Paren):
+                node = node.this
+        return (node, target) if isinstance(node, exp.Column) else (None, "")
+
+    # A column resolves to exactly one base column or to None, which is never a key.
+    # A source is ``open`` when the names it offers cannot all be known.
+    def _lookup(col: exp.Column, sources: Sequence[_Source]) -> tuple[int, _Origin] | None:
+        qual, name = str(col.table or "").lower(), col.name.lower()
+        if qual:
+            named = [i for i, src in enumerate(sources) if src.alias == qual]
+            if len(named) != 1:
+                return None
+            origin = sources[named[0]].cols.get(name)
+        else:
+            if any(src.open for src in sources):
+                return None
+            named = [i for i, src in enumerate(sources) if name in src.cols]
+            if len(named) != 1:
+                return None
+            origin = sources[named[0]].cols[name]
+        return None if origin is None else (named[0], origin)
+
+    def _resolve_source(item: exp.Expression, depth: int = 0) -> _Source:
+        cur = item
+        while isinstance(cur, (exp.Alias, exp.Paren)):
+            cur = cur.this
+        alias = str(item.alias_or_name or "").lower()
+        unknown = _Source(alias, set(), {}, True, False)
+        if depth > 8 or cur.args.get("joins") or cur.args.get("pivots"):
+            return unknown
+        given = cur.args.get("alias")
+        renamed = isinstance(given, exp.TableAlias) and bool(given.columns)
+        if isinstance(cur, exp.Table):
+            name = str(cur.name).lower()
+            if not cur.db and not cur.catalog and name in ctes:
+                declared = ctes[name].parent
+                columns = declared.args.get("alias") if declared is not None else None
+                renamed = renamed or (
+                    isinstance(columns, exp.TableAlias) and bool(columns.columns)
+                )
+                out = _resolve_query(ctes[name], depth + 1)
+            else:
+                ct = _canon_table(cur)
+                info = tables.get(ct) if ct else None
+                if not ct or not isinstance(info, Mapping):
+                    return _Source(alias, {ct} if ct else set(), {}, True, False)
+                cols: dict[str, _Origin | None] = {
+                    str(c["name"]).lower(): (ct, str(c["name"]).lower())
+                    for c in info.get("columns") or []
+                    if isinstance(c, Mapping) and c.get("name")
+                }
+                out = _Source(alias, {ct}, cols, False, False)
+        elif isinstance(cur, exp.Subquery):
+            if cur.this.args.get("pivots"):
+                return unknown
+            out = _resolve_query(cur.this, depth + 1)
+        elif isinstance(cur, (exp.Select, exp.Union)):
+            out = _resolve_query(cur, depth + 1)
+        else:
+            return unknown
+        if renamed:
+            # A column list renames by position, so no name says which column it is.
+            return _Source(alias, out.tables, {}, True, out.single)
+        return _Source(alias, out.tables, out.cols, out.open, out.single)
+
+    def _sources(select: exp.Select, depth: int) -> list[_Source]:
+        frm = select.args.get("from") or select.args.get("from_")
+        items: list[exp.Expression] = []
+        if isinstance(frm, exp.From) and frm.this is not None:
+            items = [frm.this, *frm.expressions]
+        items += [j.this for j in select.args.get("joins") or [] if j.this is not None]
+        return [_resolve_source(item, depth) for item in items]
+
+    def _resolve_query(q: exp.Expression, depth: int) -> _Source:
         while isinstance(q, (exp.Paren, exp.Subquery)):
             q = q.this
+        if depth > 8 or q.args.get("pivots"):
+            return _Source("", set(), {}, True, False)
         if isinstance(q, exp.Union):
-            lt, lc, _l1 = _resolve_query_cols(q.this, depth + 1)
-            rt, rc, _r1 = _resolve_query_cols(q.expression, depth + 1)
-            merged: dict[str, list[tuple[str, str]]] = {}
-            for k in set(lc) | set(rc):
-                merged[k] = list(dict.fromkeys([*lc.get(k, ()), *rc.get(k, ())]))
-            return lt | rt, merged, False
+            left, right = _resolve_query(q.this, depth + 1), _resolve_query(q.expression, depth + 1)
+            lnames = [str(p.alias_or_name or "").lower() for p in getattr(q.this, "selects", [])]
+            rnames = [
+                str(p.alias_or_name or "").lower() for p in getattr(q.expression, "selects", [])
+            ]
+            both = left.tables | right.tables
+            if "*" in lnames + rnames or q.args.get("by_name") or len(lnames) != len(rnames):
+                return _Source("", both, {}, True, False)
+            # Arms line up by position. A key only when both are the same base column.
+            cols: dict[str, _Origin | None] = {}
+            for ln, rn in zip(lnames, rnames, strict=True):
+                same = left.cols.get(ln) == right.cols.get(rn)
+                cols[ln] = left.cols.get(ln) if same and ln not in cols else None
+            return _Source("", both, cols, False, False)
         if not isinstance(q, exp.Select):
-            return set(), {}, False
-        frm = q.args.get("from") or q.args.get("from_")
-        joins = list(q.args.get("joins") or [])
-        if frm is None and not joins:
-            return set(), {}, True
-        src_items: list[exp.Expression] = []
-        if isinstance(frm, exp.From) and frm.this is not None:
-            src_items.append(frm.this)
-            src_items.extend(frm.expressions)
-        for j in joins:
-            if isinstance(j, exp.Join) and j.this is not None:
-                src_items.append(j.this)
-        by_alias: dict[str, dict[str, list[tuple[str, str]]]] = {}
-        all_bt: set[str] = set()
-        for s_it in src_items:
-            al = str(s_it.alias_or_name or "").lower()
-            bt, cm, _sr = _resolve_source(s_it, depth + 1)
-            all_bt |= bt
-            by_alias[al] = cm
-        out_map: dict[str, list[tuple[str, str]]] = {}
+            return _Source("", set(), {}, True, False)
+        sources = _sources(q, depth + 1)
+        used = {t for src in sources for t in src.tables}
+        if not sources:
+            return _Source("", set(), {}, True, True)
+        out: dict[str, _Origin | None] = {}
+        opened = False
+
+        def _add(name: str, origin: _Origin | None) -> None:
+            out[name] = None if name in out else origin
+
         for proj in q.expressions:
-            if isinstance(proj, exp.Star):
-                for cm in by_alias.values():
-                    for cn, origins in cm.items():
-                        out_map.setdefault(cn, []).extend(origins)
+            star = proj if isinstance(proj, exp.Star) else None
+            qual = ""
+            if isinstance(proj, exp.Column) and isinstance(proj.this, exp.Star):
+                star, qual = proj.this, str(proj.table or "").lower()
+            if star is not None:
+                picked = [src for src in sources if not qual or src.alias == qual]
+                # EXCLUDE only removes names. REPLACE and RENAME change what a name
+                # holds, which is not tracked.
+                changed = any(v for k, v in star.args.items() if k != "except")
+                if changed or not picked or any(src.open for src in picked):
+                    opened = True
+                    continue
+                dropped = {c.name.lower() for c in star.args.get("except") or []}
+                for src in picked:
+                    for name, origin in src.cols.items():
+                        if name not in dropped:
+                            _add(name, origin)
                 continue
-            out_name = str(proj.alias_or_name or "").lower()
-            inner = _unwrap_col_expr(proj.this if isinstance(proj, exp.Alias) else proj)
-            if isinstance(inner, exp.Column):
-                qual = str(inner.table or "").lower()
-                cname = inner.name.lower()
-                if qual and qual in by_alias:
-                    origins = by_alias[qual].get(cname, [])
-                else:
-                    origins = [
-                        orig
-                        for cm in by_alias.values()
-                        for orig in cm.get(cname, [])
-                    ]
-                if out_name and origins:
-                    out_map[out_name] = list(dict.fromkeys(origins))
-        is_one = one_row_select(q)
-        return all_bt, out_map, is_one
+            col, target = _key_parts(proj.this if isinstance(proj, exp.Alias) else proj)
+            found = _lookup(col, sources) if col is not None else None
+            origin = found[1] if found else None
+            if origin and target and not _one_to_one(*origin, target):
+                origin = None
+            _add(str(proj.alias_or_name or "").lower(), origin)
+        if opened:
+            # Only a qualified, explicitly named column can still be trusted: none here.
+            return _Source("", used, {}, True, bool(one_row_select(q)))
+        return _Source("", used, out, False, bool(one_row_select(q)))
+
+    def _not_a_key(ta: str, tb: str) -> str:
+        return (
+            f"unverified_join:{ta} x {tb} key_not_bare: join them as bare column = bare column "
+            "on a known key, with no function, CAST, COALESCE or arithmetic on either side. "
+            "A CAST between a number id and a text id is allowed only when no value changes."
+        )
+
+    def _sides_hold(a: _Origin, ato: str, b: _Origin, bto: str) -> bool:
+        if (ato and not _one_to_one(*a, ato)) or (bto and not _one_to_one(*b, bto)):
+            return False
+        at, bt = _column_type(*a), _column_type(*b)
+        if not _types_ok(ato or at, bto or bt):
+            # Number against text with no cast is compared by casting the text.
+            if "str" not in (_type_family(at), _type_family(bt)):
+                return False
+        if _types_ok(at, bt):
+            return True
+        # One side is stored as text: every value of it must be the number's one spelling.
+        if _type_family(at) == "str":
+            return _one_to_one(*a, bt)
+        return _type_family(bt) == "str" and _one_to_one(*b, at)
+
+    def _correlated(
+        sub: exp.Select, outer: list[_Source], outer_tables: set[str]
+    ) -> tuple[str, str] | None:
+        """The table pair a correlated subquery relates without a key, else None."""
+        inner = _sources(sub, 1)
+        if not inner:
+            return None
+        inner_tables = {t for src in inner for t in src.tables}
+
+        def _side(col: exp.Column) -> tuple[bool, _Origin | None] | None:
+            qual, name = str(col.table or "").lower(), col.name.lower()
+            for is_outer, entries in ((False, inner), (True, outer)):
+                if any(src.alias == qual if qual else name in src.cols for src in entries):
+                    found = _lookup(col, entries)
+                    return is_outer, found[1] if found else None
+            return None
+
+        outward = [c for c in sub.find_all(exp.Column) if (_side(c) or (False, None))[0]]
+        if not outward or (len(outer_tables) == 1 and inner_tables == outer_tables):
+            return None
+        where = sub.args.get("where")
+        for eq in _required_equalities(where.this) if isinstance(where, exp.Where) else ():
+            (lcol, lto), (rcol, rto) = _key_parts(eq.this), _key_parts(eq.expression)
+            if lcol is None or rcol is None or lto or rto:
+                continue
+            left, right = _side(lcol), _side(rcol)
+            if left and right and left[0] != right[0] and left[1] and right[1]:
+                if _match_col_pair(*left[1], *right[1]):
+                    return None
+        ta = sorted(outer_tables)[0]
+        return ta, sorted(inner_tables - outer_tables or inner_tables or outer_tables)[0]
+
+    declared_ctes = [str(c.alias_or_name or "").lower() for c in tree.find_all(exp.CTE)]
+    if space_id and (
+        len(declared_ctes) != len(set(declared_ctes)) or any(n in tables for n in declared_ctes)
+    ):
+        # One name for two things: which one a column comes from is not knowable here.
+        return "unverified_join:a WITH name repeats or hides a table; rename it", [], []
 
     # Inspect every SELECT scope for multi-source joins and IN/EXISTS subqueries
     for sel in tree.find_all(exp.Select):
         frm = sel.args.get("from") or sel.args.get("from_")
-        joins = list(sel.args.get("joins") or [])
-        src_entries: list[tuple[str, set[str], dict[str, list[tuple[str, str]]], bool]] = []
-        if isinstance(frm, exp.From) and frm.this is not None:
-            for s_it in [frm.this, *frm.expressions]:
-                al = str(s_it.alias_or_name or "").lower()
-                bt, cm, sr = _resolve_source(s_it)
-                src_entries.append((al, bt, cm, sr))
+        if not isinstance(frm, exp.From) or frm.this is None:
+            continue
+        src_entries = _sources(sel, 0)
         join_nodes: list[tuple[int, exp.Join]] = []
-        for j in joins:
-            if isinstance(j, exp.Join) and j.this is not None:
-                al = str(j.this.alias_or_name or "").lower()
-                bt, cm, sr = _resolve_source(j.this)
-                idx = len(src_entries)
-                src_entries.append((al, bt, cm, sr))
-                join_nodes.append((idx, j))
-
-        def _col_origins_in_sel(col: exp.Column) -> list[tuple[int, str, str]]:
-            qual = str(col.table or "").lower()
-            cname = col.name.lower()
-            hits: list[tuple[int, str, str]] = []
-            for idx, (al, bt, cm, _sr) in enumerate(src_entries):
-                if qual:
-                    if qual != al and not any(_bare(t) == qual or t == qual for t in bt):
-                        continue
-                for orig_t, orig_c in cm.get(cname, ()):
-                    hits.append((idx, orig_t, orig_c))
-            return hits
+        first = 1 + len(frm.expressions)
+        for offset, j in enumerate(j for j in sel.args.get("joins") or [] if j.this is not None):
+            join_nodes.append((first + offset, j))
 
         multi_indices = [
-            idx
-            for idx, (_al, bt, _cm, sr) in enumerate(src_entries)
-            if bt and not sr
+            idx for idx, src in enumerate(src_entries) if src.tables and not src.single
         ]
         if len(multi_indices) >= 2:
-            eq_pairs: list[tuple[int, str, str, int, str, str]] = []
-            # USING clauses
+            # (join that holds it or None for WHERE, source, column, source, column)
+            eq_pairs: list[tuple[int | None, int, _Origin, int, _Origin]] = []
+            not_a_key: list[tuple[str, str]] = []
+            merged_by_using: dict[str, set[int]] = {}
             for j_idx, j_node in join_nodes:
-                using_cols = j_node.args.get("using") or []
-                for uexpr in using_cols:
-                    uname = str(
-                        uexpr.name if hasattr(uexpr, "name") else uexpr
-                    ).strip('"').lower()
-                    if not uname:
+                for uexpr in j_node.args.get("using") or []:
+                    uname = str(getattr(uexpr, "name", uexpr)).strip('"').lower()
+                    right = src_entries[j_idx].cols.get(uname)
+                    before = src_entries[:j_idx]
+                    holders = [i for i, src in enumerate(before) if uname in src.cols]
+                    if right is None or not holders or any(src.open for src in before):
                         continue
-                    right_origins = src_entries[j_idx][2].get(uname, [])
-                    for prev_idx in range(j_idx):
-                        left_origins = src_entries[prev_idx][2].get(uname, [])
-                        for lt, lc in left_origins:
-                            for rt, rc in right_origins:
-                                eq_pairs.append((prev_idx, lt, lc, j_idx, rt, rc))
-            # ON and WHERE equalities
-            cond_roots: list[exp.Expression] = [
-                j_node.args["on"]
-                for _ji, j_node in join_nodes
+                    merged = merged_by_using.setdefault(uname, set())
+                    if len(holders) > 1 and not set(holders) <= merged:
+                        continue
+                    left = src_entries[holders[0]].cols[uname]
+                    if left is not None and _sides_hold(left, "", right, ""):
+                        eq_pairs.append((j_idx, holders[0], left, j_idx, right))
+                        if not _is_outer_join(j_node):
+                            merged.update((holders[0], j_idx))
+            conds: list[tuple[int | None, exp.Expression]] = [
+                (j_idx, j_node.args["on"])
+                for j_idx, j_node in join_nodes
                 if isinstance(j_node.args.get("on"), exp.Expression)
             ]
             where_node = sel.args.get("where")
             if isinstance(where_node, exp.Where) and isinstance(where_node.this, exp.Expression):
-                cond_roots.append(where_node.this)
-            for croot in cond_roots:
-                for eq in croot.find_all(exp.EQ):
-                    # Stay in this SELECT (not nested subqueries)
-                    anc = eq.parent
-                    in_sub = False
-                    while anc is not None and anc is not sel:
-                        if isinstance(anc, exp.Select):
-                            in_sub = True
-                            break
-                        anc = anc.parent
-                    if in_sub:
+                conds.append((None, where_node.this))
+            for held_in, croot in conds:
+                for eq in _required_equalities(croot):
+                    (lcol, lto), (rcol, rto) = _key_parts(eq.this), _key_parts(eq.expression)
+                    lf = _lookup(lcol, src_entries) if lcol is not None else None
+                    rf = _lookup(rcol, src_entries) if rcol is not None else None
+                    if lf and rf and _sides_hold(lf[1], lto, rf[1], rto):
+                        if lf[0] != rf[0]:
+                            eq_pairs.append((held_in, lf[0], lf[1], rf[0], rf[1]))
                         continue
-                    lhs = _unwrap_col_expr(eq.this)
-                    rhs = _unwrap_col_expr(eq.expression)
-                    if isinstance(lhs, exp.Column) and isinstance(rhs, exp.Column):
-                        for i1, t1, c1 in _col_origins_in_sel(lhs):
-                            for i2, t2, c2 in _col_origins_in_sel(rhs):
-                                if i1 != i2:
-                                    eq_pairs.append((i1, t1, c1, i2, t2, c2))
+                    touched: dict[int, str] = {}
+                    for c in eq.find_all(exp.Column):
+                        qual, name = str(c.table or "").lower(), c.name.lower()
+                        for i, src in enumerate(src_entries):
+                            if src.tables and (src.alias == qual if qual else name in src.cols):
+                                touched.setdefault(i, sorted(src.tables)[0])
+                                break
+                    if len(touched) >= 2:
+                        ta, tb = list(touched.values())[:2]
+                        not_a_key.append((ta, tb))
 
             parent_uf = {idx: idx for idx in multi_indices}
 
@@ -2574,25 +2681,50 @@ def _evaluate_join_and_union(
                     x = parent_uf[x]
                 return x
 
+            outer_joins = {j_idx for j_idx, j_node in join_nodes if _is_outer_join(j_node)}
             attempted_unmatched: list[tuple[str, str]] = []
-            for i1, t1, c1, i2, t2, c2 in eq_pairs:
+            on_outer: list[tuple[int, int, int, str]] = []
+            for held_in, i1, o1, i2, o2 in eq_pairs:
                 if i1 not in parent_uf or i2 not in parent_uf:
                     continue
-                matched_basis = _match_col_pair(t1, c1, t2, c2)
-                if matched_basis:
+                matched_basis = _match_col_pair(*o1, *o2)
+                if not matched_basis:
+                    attempted_unmatched.append((o1[0], o2[0]))
+                elif held_in in outer_joins:
+                    # An outer join's ON only says which rows of the new side attach.
+                    if held_in in (i1, i2):
+                        on_outer.append((held_in, i1, i2, matched_basis))
+                elif held_in is None or max(i1, i2) <= held_in:
                     _record_basis(matched_basis)
                     parent_uf[_find(i1)] = _find(i2)
-                else:
-                    attempted_unmatched.append((t1, t2))
+            # It attaches the side it introduces, once: it never links two earlier sources.
+            attached: set[int] = set()
+            for j_idx, i1, i2, matched_basis in sorted(on_outer):
+                if j_idx not in attached and _find(i1) != _find(i2):
+                    attached.add(j_idx)
+                    _record_basis(matched_basis)
+                    parent_uf[_find(i1)] = _find(i2)
 
             roots = {_find(idx) for idx in multi_indices}
+            if len(roots) > 1 and space_id and not_a_key:
+                return _not_a_key(*not_a_key[0]), [], []
             if len(roots) > 1 and space_id:
+                if any(
+                    isinstance(j.args.get("on"), exp.Expression) and j.args["on"].find(exp.Exists)
+                    for _i, j in join_nodes
+                ):
+                    return (
+                        "unverified_join:EXISTS is not a join key; join on bare column = bare "
+                        "column in ON and put the EXISTS in WHERE",
+                        [],
+                        [],
+                    )
                 if attempted_unmatched:
                     ta, tb = attempted_unmatched[0]
                 else:
                     r_list = sorted(roots)
-                    ta = sorted(src_entries[r_list[0]][1])[0]
-                    tb = sorted(src_entries[r_list[1]][1])[0]
+                    ta = sorted(src_entries[r_list[0]].tables)[0]
+                    tb = sorted(src_entries[r_list[1]].tables)[0]
                 known = pairs_with_any_link.get(frozenset({ta, tb}))
                 if known:
                     return (
@@ -2607,47 +2739,64 @@ def _evaluate_join_and_union(
                     _candidate_key_choices(ta, tb, mapped),
                 )
 
-        # Also check col IN (SELECT col FROM other) in WHERE
-        where_node = sel.args.get("where")
-        if isinstance(where_node, exp.Where) and src_entries:
-            for in_node in where_node.find_all(exp.In):
-                q_arg = in_node.args.get("query")
-                lhs = _unwrap_col_expr(in_node.this)
-                if not isinstance(lhs, exp.Column) or not isinstance(q_arg, exp.Expression):
+        # A subquery that filters or totals by another table joins to it too.
+        if not src_entries:
+            continue
+        outer_tables = {t for src in src_entries for t in src.tables}
+        for semi in sel.find_all(exp.In, exp.Any):
+            if semi.find_ancestor(exp.Select) is not sel:
+                continue
+            node = semi if isinstance(semi, exp.In) else semi.parent
+            q_arg = semi.args.get("query") if isinstance(semi, exp.In) else semi.this
+            if not isinstance(q_arg, exp.Expression) or node is None:
+                continue
+            sub = _resolve_query(q_arg, 1)
+            if not sub.tables:
+                continue
+            probe = node.this if isinstance(node, (exp.In, exp.EQ, exp.NEQ)) else None
+            lhs, lto = _key_parts(probe) if probe is not None else (None, "")
+            found = _lookup(lhs, src_entries) if lhs is not None else None
+            inner_q = q_arg
+            while isinstance(inner_q, (exp.Paren, exp.Subquery)):
+                inner_q = inner_q.this
+            selects = list(getattr(inner_q, "selects", []))
+            if found and len(selects) == 1:
+                one = selects[0].this if isinstance(selects[0], exp.Alias) else selects[0]
+                # The newest (or oldest) value of the very same column is a filter.
+                if (
+                    isinstance(one, (exp.Max, exp.Min))
+                    and isinstance(one.this, exp.Column)
+                    and sub.tables == {found[1][0]}
+                    and one.this.name.lower() == found[1][1]
+                ):
                     continue
-                sub_bt, sub_cm, _sr = _resolve_query_cols(q_arg, 1)
-                if not sub_bt:
-                    continue
-                inner_sel = q_arg.this if isinstance(q_arg, exp.Subquery) else q_arg
-                if isinstance(inner_sel, exp.Select) and len(inner_sel.expressions) == 1:
-                    pname = str(inner_sel.expressions[0].alias_or_name or "").lower()
-                    rhs_origins = sub_cm.get(pname, [])
-                    lhs_origins = _col_origins_in_sel(lhs)
-                    matched_in = False
-                    pair_in: tuple[str, str] | None = None
-                    for _idx, lt, lc in lhs_origins:
-                        for rt, rc in rhs_origins:
-                            b = _match_col_pair(lt, lc, rt, rc)
-                            if b:
-                                _record_basis(b)
-                                matched_in = True
-                            elif lt != rt:
-                                pair_in = (lt, rt)
-                    if not matched_in and pair_in and space_id:
-                        ta, tb = pair_in
-                        known = pairs_with_any_link.get(frozenset({ta, tb}))
-                        if known:
-                            return (
-                                f"unverified_join:{ta} x {tb} subquery without its key; "
-                                f"plausible key: {known[0]}",
-                                [],
-                                [],
-                            )
-                        return (
-                            f"unverified_join:no_plausible_key:{ta} x {tb}",
-                            [],
-                            _candidate_key_choices(ta, tb, mapped),
-                        )
+            names = [str(p.alias_or_name or "").lower() for p in selects]
+            rhs = sub.cols.get(names[0]) if len(names) == 1 else None
+            basis = (
+                _match_col_pair(*found[1], *rhs)
+                if found and rhs and _sides_hold(found[1], lto, rhs, "")
+                else None
+            )
+            if basis:
+                _record_basis(basis)
+            elif space_id:
+                ta = sorted(outer_tables)[0]
+                tb = sorted(sub.tables - outer_tables or sub.tables)[0]
+                return _not_a_key(ta, tb), [], []
+
+        for sub_select in sel.find_all(exp.Select):
+            if sub_select is sel or sub_select.parent_select is not sel:
+                continue
+            holder = sub_select.parent
+            while holder is not None and holder is not sel:
+                if isinstance(holder, (exp.From, exp.Join, exp.CTE)):
+                    break
+                holder = holder.parent
+            if holder is not sel:
+                continue
+            why = _correlated(sub_select, src_entries, outer_tables)
+            if why and space_id:
+                return _not_a_key(*why), [], []
 
     return None, bases, []
 
@@ -2748,7 +2897,9 @@ def _normalize_left_join_sql(
         if b and b not in filter_bases:
             filter_bases.append(b)
 
-    for sel in tree.find_all(exp.Select):
+    # Only the answer's own SELECT. Inside a CTE or subquery the rows are read by
+    # something this cannot see, so adding or keeping rows there can change a total.
+    for sel in [tree] if isinstance(tree, exp.Select) else []:
         joins = list(sel.args.get("joins") or [])
         if not any(
             isinstance(j, exp.Join) and str(j.args.get("side") or "").upper() == "LEFT"
@@ -2769,6 +2920,22 @@ def _normalize_left_join_sql(
         preserved: set[str] = {f_al}
         left_joins: dict[str, exp.Join] = {}
         chained_parent: dict[str, tuple[str, str, str, exp.Table]] = {}
+
+        def _adds_nothing(optional: set[str], picked: Any = sel) -> bool:
+            """A listing whose every total reads only ``optional`` sources."""
+            listed = any(
+                col.find_ancestor(exp.AggFunc) is None
+                for expr in picked.expressions
+                for col in expr.find_all(exp.Column)
+            )
+            totals = [a for a in picked.find_all(exp.AggFunc) if a.find_ancestor(exp.Select) is sel]
+            return listed and all(
+                not isinstance(agg.this, exp.Star)
+                and all(
+                    str(col.table or "").lower() in optional for col in agg.find_all(exp.Column)
+                )
+                for agg in totals
+            )
 
         def _col_owner(col: exp.Column) -> str | None:
             qual = str(col.table or "").lower()
@@ -2820,7 +2987,10 @@ def _normalize_left_join_sql(
                                 eq_links.append((lo, lc.name, rc.name))
                             elif ro in left_joins and lo == j_al:
                                 eq_links.append((ro, rc.name, lc.name))
-                if eq_links and not touches_preserved:
+                # Only a per-row or per-group listing, and only when every total reads
+                # the optional side: the rows this adds or keeps then add nothing to it.
+                # Elsewhere the join is a filter, and LEFT would count what it removes.
+                if eq_links and not touches_preserved and _adds_nothing({*left_joins, j_al}):
                     j.set("side", "LEFT")
                     left_joins[j_al] = j
                     p_al, p_col, o_col = eq_links[0]
@@ -2872,7 +3042,7 @@ def _normalize_left_join_sql(
                 continue
             if len(owners_in_c) == 1:
                 target = str(next(iter(owners_in_c)))
-                if target in left_joins and (
+                if target in left_joins and _adds_nothing(set(left_joins)) and (
                     target in projected_left
                     or (
                         target in chained_parent
