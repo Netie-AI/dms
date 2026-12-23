@@ -7,15 +7,29 @@ one at a time while defects were being fixed.
 
 ## Result
 
-Not ready to sell. No wrong figure was served as a complete answer. 7 of 28 questions that have an
-answer were refused, every ask-back shown was unusable, and all four simulated buyers said not yet.
+Not ready to sell. No false figure was served in the hand-reviewed runs, but too many answerable
+questions were refused, every join ask-back button is dead, and all four simulated buyers said not
+yet.
 
-- Demo, hand reviewed (28): right 12, partial and said so 2, refused rightly 5, refused wrongly 7,
-  answered without asking (review) 2.
-- Ontology (7 tables): objects 7/7. Links derived 1/6, drafted 6/6 plus 1 to the Excel price list,
-  after the steward 5/6 plus that 1. Money measures drafted 4/4, approved 0/4 (no currency stated).
-  State spellings recorded 0/18. PII 3/3 plus ssm_no.
-- Four other scenario companies: links precision and recall 1.0 both with keys declared and with none.
+| Demo, hand reviewed (28 questions) | Run 1, normal load | `all` pass, load 15 to 43 |
+|---|---|---|
+| Right | 12 | 10 |
+| Partial and said so | 2 | 0 |
+| Refused rightly | 5 | 5 |
+| Refused wrongly | 7 | 11 |
+| Answered without asking, or needs review | 2 | 2 |
+| False figure served | 0 | 0 |
+
+- The `all` pass ran from zero to the buyer verdicts in one command on the fixed code (about 46
+  minutes of steps after the image build). 19 of 165 model calls in it failed (502 or 503).
+- Ontology (7 tables), same in both: objects 7/7. Links derived 1/6, drafted 6/6 plus 1 to the Excel
+  price list. After the steward 5/6 plus 1 in run 1 and 6/6 plus 1 in the `all` pass. Money measures
+  drafted 4/4 and approved 0/4 in run 1 (no currency stated). State spellings recorded 0/18.
+  PII 3/3 plus ssm_no.
+- Four other scenario companies, both runs: links precision and recall 1.0 with keys declared and
+  with none. Objects equal tables.
+- Restart: the Space answered the same before and after. Lane down: abstained with no figure, but did
+  not say the AI service was down. ERP change: not noticed.
 
 ## Fixed here (each with a test that failed first)
 
