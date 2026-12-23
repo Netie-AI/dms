@@ -1334,6 +1334,9 @@ def join_fanout_reason(
             for uexpr in join.args.get("using") or []:
                 uname = str(getattr(uexpr, "name", uexpr) or "").strip('"').lower()
                 for i in range(k):
+                    # An earlier table without the column is not joined by it.
+                    if columns[i] and uname not in columns[i]:
+                        continue
                     edges.setdefault((i, k), set()).add(uname)
                     edges.setdefault((k, i), set()).add(uname)
 
