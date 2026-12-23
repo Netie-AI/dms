@@ -961,6 +961,7 @@ _OFFLINE_WORDS = {
     "permission": "its login may not read it",
     "network": "it did not answer",
     "tls": "the secure connection failed",
+    "vault": "OpenVault did not return its login",
     "error": "DMS could not read its list of tables",
     "bad_database": "it has no database of that name",
     "bucket_not_found": "there is no bucket or container of that name",

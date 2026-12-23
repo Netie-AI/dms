@@ -114,6 +114,11 @@ _DIALECT_MAP: dict[str, str] = {
 
 _CACHE_LOCK = threading.Lock()
 _SCHEMA_CACHE: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+#: A source that refused or did not answer is left alone for this long. One question
+#: asks for the table list twice, and a wrong password tried on every question locks a
+#: customer's account.
+DOWN_FOR_S = 30.0
+_SOURCE_DOWN: dict[tuple[str, str], tuple[float, str, InplaceSourceConfig]] = {}
 _DRILL_LOCK = threading.Lock()
 _DRILL_STORE: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
@@ -177,6 +182,7 @@ class InplaceExecutionResult:
 def reset_inplace_cache() -> None:
     with _CACHE_LOCK:
         _SCHEMA_CACHE.clear()
+        _SOURCE_DOWN.clear()
     with _DRILL_LOCK:
         _DRILL_STORE.clear()
 
@@ -393,10 +399,7 @@ def open_readonly_source(
     """
     from dms_executor.db_connector import PG_KEEPALIVE, keep_unreadable_dates, mysql_keepalive
 
-    user = cfg.user
-    password = cfg.password
-    if cfg.cred_ref and not password and secret_resolver is not None:
-        user, password = secret_resolver(cfg.cred_ref)
+    user, password = _login_of(cfg, secret_resolver)
     if cfg.kind in OBJECT_KINDS and cfg.opener is None:
         with _open_bucket(cfg, user, password, tables or ()) as con:
             yield _ReadOnlyConnectionGuard(con)
@@ -525,6 +528,19 @@ def open_readonly_source(
                 pass
 
 
+def _login_of(
+    cfg: InplaceSourceConfig, secret_resolver: Callable[[str], tuple[str, str]] | None
+) -> tuple[str, str]:
+    if not cfg.cred_ref or cfg.password or secret_resolver is None:
+        return cfg.user, cfg.password
+    try:
+        return secret_resolver(cfg.cred_ref)
+    except Exception:
+        # Not tried without a password: the server would count that as a wrong one.
+        _noted(cfg, "vault")
+        raise InplaceQueryError("source_unreachable", "vault") from None
+
+
 #: Files in a bucket. Fetched to local disk, then read by a DuckDB that sees only them.
 OBJECT_KINDS = frozenset({"s3", "azure_blob"})
 
@@ -572,9 +588,7 @@ def _introspect_bucket(
     """Tables and columns from the listing and the start of a file. Nothing is fetched whole."""
     from dms_executor.drivers import DriverError, object_store
 
-    user, password = cfg.user, cfg.password
-    if cfg.cred_ref and not password and secret_resolver is not None:
-        user, password = secret_resolver(cfg.cred_ref)
+    user, password = _login_of(cfg, secret_resolver)
     store, prefix = _bucket(cfg, user, password)
     wanted = {t.casefold().rsplit(".", 1)[-1] for t in cfg.tables}
     exposed: dict[str, dict[str, Any]] = {}
@@ -974,6 +988,24 @@ def introspect_inplace_source(
         cached = _SCHEMA_CACHE.get(key)
         if cached is not None and time.monotonic() - cached[0] < SCHEMA_TTL_S:
             return cached[1]
+        down = _SOURCE_DOWN.get(key)
+        # Another login or address for the same source is a new try, at once.
+        if down is not None and down[2] == cfg and time.monotonic() - down[0] < DOWN_FOR_S:
+            raise InplaceQueryError("source_unreachable", down[1])
+    try:
+        return _introspect_now(cfg, key, secret_resolver)
+    except InplaceQueryError as exc:
+        if exc.code == "source_unreachable":
+            with _CACHE_LOCK:
+                _SOURCE_DOWN[key] = (time.monotonic(), exc.detail, cfg)
+        raise
+
+
+def _introspect_now(
+    cfg: InplaceSourceConfig,
+    key: tuple[str, str],
+    secret_resolver: Callable[[str], tuple[str, str]] | None,
+) -> dict[str, Any]:
     if cfg.kind in OBJECT_KINDS and cfg.opener is None:
         info = _introspect_bucket(cfg, secret_resolver)
     else:

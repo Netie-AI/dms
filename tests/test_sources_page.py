@@ -396,6 +396,25 @@ def test_a_sealed_vault_says_so_and_nothing_is_connected(
     assert got["problem"]["code"] == "vault"
 
 
+def test_a_sealed_vault_is_named_in_the_answer_and_no_empty_password_is_tried(
+    page: Page, shim: _LoopbackShim, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg
+
+    def _never(**_k: Any) -> Any:
+        raise AssertionError("connected without a login")
+
+    monkeypatch.setattr(psycopg, "connect", _never)
+    page.connect(_NOWHERE, "k1", ["public.t"], "live", name="ERP")
+    page.vault.down = True
+    shim.set_script([_tool_call_reply("run_sql", {"sql": "SELECT COUNT(*) FROM erp.t"})])
+    env = page.ask("How many?")
+    assert env["abstained"] is True
+    assert "ERP was not read: OpenVault did not return its login." in env["text"]
+    (held,) = page.client.get(page.at).json()["sources"]
+    assert held["problem"]["code"] == "vault"
+
+
 def test_a_copy_is_due_once_a_day_and_a_failed_one_each_hour() -> None:
     now = datetime(2026, 1, 2, 9, 0, tzinfo=UTC)
 

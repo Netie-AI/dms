@@ -26,7 +26,7 @@ FLAG = "DMS_SOURCES_PAGE"
 #: check that runs every ten minutes does not drift later each morning.
 DUE_AFTER = timedelta(hours=23, minutes=50)
 #: A copy that failed is tried again after this long.
-RETRY_AFTER = timedelta(hours=1)
+RETRY_AFTER = timedelta(minutes=45)
 #: Tables up to this many rows are counted. A longer one shows the server's own estimate,
 #: because counting it can take minutes on somebody's live system.
 COUNT_UP_TO = 1_000_000
@@ -499,10 +499,11 @@ def line(cfg: InplaceSourceConfig) -> str:
 
 def forget_schema(cfg: InplaceSourceConfig) -> None:
     """The next question reads the table list again."""
-    from dms_executor.inplace_query import _CACHE_LOCK, _SCHEMA_CACHE
+    from dms_executor.inplace_query import _CACHE_LOCK, _SCHEMA_CACHE, _SOURCE_DOWN
 
     with _CACHE_LOCK:
         _SCHEMA_CACHE.pop((cfg.space_id, cfg.source_id), None)
+        _SOURCE_DOWN.pop((cfg.space_id, cfg.source_id), None)
 
 
 def drop_copies(cfg: InplaceSourceConfig, names: Sequence[str], *, path: Path | None = None) -> int:

@@ -990,6 +990,28 @@ def test_mariadb_bits_long_times_and_zero_dates(engine: Engine, tmp_path: Path) 
         con.close()
 
 
+def test_a_refused_login_is_not_tried_again_on_every_question(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import dms_executor.inplace_query as iq
+
+    tries: list[str] = []
+    real = iq.open_readonly_source
+
+    def _counted(cfg: Any, **kwargs: Any) -> Any:
+        tries.append(cfg.source_id)
+        return real(cfg, **kwargs)
+
+    monkeypatch.setattr(iq, "open_readonly_source", _counted)
+    _space(engine, "sp_lock", password=WRONG_PW)
+    for _ in range(4):
+        assert _catalog("sp_lock")["offline"][0]["reason"] == "auth"
+    assert len(tries) == 1
+    monkeypatch.setattr(iq, "DOWN_FOR_S", 0.0)
+    assert _catalog("sp_lock")["offline"][0]["reason"] == "auth"
+    assert len(tries) == 2
+
+
 def test_two_columns_with_one_name_are_both_there(engine: Engine) -> None:
     _space(engine, "sp_names")
     sql = (
