@@ -55,7 +55,8 @@ import os
 import re
 import threading
 import time
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
@@ -158,6 +159,7 @@ def reset_cache() -> None:
     with _LOCK:
         _CACHE.clear()
         _BUILDS["n"] = 0
+    _EARLIER.clear()
 
 
 def cache_builds() -> int:
@@ -309,6 +311,7 @@ def run_plain(
         space_id=space_id,
         mapped=mapped,
     )
+    content = _with_earlier(content, question, grants, session_id, space_id)
     messages: list[dict[str, Any]] = [
         _system_message(prefix),
         {"role": "user", "content": content},
@@ -1102,6 +1105,7 @@ class _Loop:
         self._pending_basis: list[str] = []
         self.sql_nudge_asked = False
         self.about = False
+        self.spelled: tuple[str, str, str, list[dict[str, Any]], bool] | None = None
         self.fanout_asked = False
 
 
@@ -1131,7 +1135,7 @@ def _nudge_run_sql(state: _Loop, reply: Mapping[str, Any]) -> None:
 
 def _tool_loop(state: _Loop, chat: Chat) -> float:
     cost = 0.0
-    tools = [*_tool_defs(), _about_tool()]
+    tools = [*_tool_defs(), _about_tool(), _spellings_tool()]
     while state.tool_turns < MAX_TOOL_TURNS:
         reply = chat(state.messages, tools=tools, timeout=model_call_s())
         cost += _cost(reply)
@@ -1205,6 +1209,8 @@ def _dispatch(state: _Loop, call: dict[str, Any]) -> tuple[str, bool, bool]:
     if name == "about_this_service":
         state.about = True
         return json.dumps({"ok": True}), False, True
+    if name == "list_spellings":
+        return _list_spellings(state, args)
     return json.dumps({"error": "unknown_tool", "name": name}), True, False
 
 
@@ -1982,72 +1988,261 @@ def _resolve_table_name(tables: Mapping[str, Any], raw: str) -> str | None:
     return None
 
 
+#: (name, child, columns, parent, parent columns, per-column transform).
+_Declared = tuple[str, str, list[str], str, list[str], list[str]]
+
+
+def _declared_links(space_id: str) -> list[_Declared]:
+    """Stored ontology links and approved ones.
+
+    Raises when the stored ontology cannot be read and nothing is approved.
+    """
+    from dms_executor.link_propose import approved_links
+    from dms_executor.space_ontology import load_space_ontology
+
+    approved = approved_links(space_id)
+    try:
+        stored = load_space_ontology(space_id)
+    except Exception:
+        if not approved:
+            raise
+        stored = None
+    found: list[_Declared] = [
+        (name, k.from_object, list(k.from_columns), k.to_object, list(k.to_columns), [])
+        for name, k in (stored.links.items() if stored is not None else ())
+    ]
+    seen = {(c, tuple(a), p, tuple(b)) for _n, c, a, p, b, _t in found}
+    for lk in approved:
+        row = (
+            str(lk.get("name") or ""),
+            str(lk.get("from_object") or ""),
+            [str(c) for c in lk.get("from_columns") or []],
+            str(lk.get("to_object") or ""),
+            [str(c) for c in lk.get("to_columns") or []],
+            [str(t or "") for t in lk.get("from_transforms") or []],
+        )
+        if any(row[5]) or (row[1], tuple(row[2]), row[3], tuple(row[4])) not in seen:
+            found.append(row)
+    return found
+
+
 def _stored_links_key(space_id: str | None) -> str:
     """The Space's verified links as they are now, so a revoked link drops the cached map."""
     if not space_id:
         return ""
     try:
-        from dms_executor.space_ontology import load_space_ontology
-
-        stored = load_space_ontology(space_id)
+        return repr(sorted(_declared_links(space_id)))
     except Exception as exc:  # noqa: BLE001 - _build_draft_links reads it again and copes
         return type(exc).__name__
-    if stored is None:
-        return ""
-    return repr(
-        sorted(
-            (name, k.from_object, list(k.from_columns), k.to_object, list(k.to_columns))
-            for name, k in stored.links.items()
+
+
+def _unique_now(db: Any, table: str, columns: Sequence[str]) -> bool:
+    """True when ``columns`` name one row each in ``table`` as it is now. Doubt: False."""
+    quoted = ", ".join('"' + str(c).replace('"', '""') + '"' for c in columns)
+    ref = db._ref(table)
+    try:
+        total = db.con.execute(f"SELECT COUNT(*) FROM {ref}").fetchone()[0]
+        distinct = db.con.execute(
+            f"SELECT COUNT(*) FROM (SELECT DISTINCT {quoted} FROM {ref}) AS k"
+        ).fetchone()[0]
+    except Exception:  # noqa: BLE001 - a key that cannot be measured is not used
+        return False
+    return int(total) == int(distinct)
+
+
+#: A virtual column: the month of ``column``, written the way ``form`` says.
+_MONTH = "@month"
+
+
+def _month_of(node: Any) -> tuple[Any, str] | None:
+    """(column, form) when ``node`` is the month of one column, else None.
+
+    ``text`` is 'YYYY-MM'. ``date`` is the first day of the month. No other
+    format or length is read as a month.
+    """
+    from sqlglot import exp
+
+    while isinstance(node, (exp.Paren, exp.Cast, exp.TryCast)):
+        node = node.this
+    form = "text"
+    inner: Any = None
+    if isinstance(node, exp.TimeToStr):
+        inner, fmt = node.this, node.args.get("format")
+        if isinstance(inner, exp.Literal):  # strftime(format, column)
+            inner, fmt = fmt, inner
+        if not isinstance(fmt, exp.Literal) or fmt.name != "%Y-%m":
+            return None
+    elif isinstance(node, exp.Substring):
+        start, length = node.args.get("start"), node.args.get("length")
+        if (
+            not isinstance(start, exp.Literal)
+            or not isinstance(length, exp.Literal)
+            or (start.name, length.name) != ("1", "7")
+        ):
+            return None
+        inner = node.this
+    elif isinstance(node, exp.Left):
+        length = node.expression
+        if not isinstance(length, exp.Literal) or length.name != "7":
+            return None
+        inner = node.this
+    elif isinstance(node, (exp.DateTrunc, exp.TimestampTrunc)):
+        unit = node.args.get("unit")
+        if unit is None or str(unit.name).upper() != "MONTH":
+            return None
+        inner, form = node.this, "date"
+    else:
+        return None
+    while isinstance(inner, (exp.Paren, exp.Cast, exp.TryCast, exp.TsOrDsToTimestamp)):
+        inner = inner.this
+    return (inner, form) if isinstance(inner, exp.Column) else None
+
+
+def _quoted(column: str) -> str:
+    return '"' + str(column).replace('"', '""') + '"'
+
+
+def _month_text(dialect: str, column: str) -> str | None:
+    """SQL giving 'YYYY-MM' of ``column`` on this engine, or None when unknown."""
+    from dms_executor.demo_warehouse import SERVING_DIALECT
+
+    if dialect == "sqlite":
+        return f"strftime('%Y-%m', {column})"
+    if dialect == "postgres":
+        return f"to_char({column}, 'YYYY-MM')"
+    if dialect == SERVING_DIALECT:
+        return f"strftime(CAST({column} AS DATE), '%Y-%m')"
+    return None
+
+
+def _month_key(
+    db: Any,
+    tables: dict[str, dict[str, Any]],
+    child: str,
+    ccols: Sequence[str],
+    transforms: Sequence[str],
+    parent: str,
+    pcols: Sequence[str],
+) -> tuple[list[tuple[str, str]], int, int] | None:
+    """(column pairs, rows with a parent row, rows) for a link with month parts.
+
+    None when it cannot be used: a transform we do not read, a child column that
+    is no date, a parent month not written as a month, or a query that fails.
+    """
+    kinds = {
+        t: {str(c["name"]).lower(): str(c["type"]).upper() for c in info["columns"]}
+        for t, info in ((child, tables[child.lower()]), (parent, tables[parent.lower()]))
+    }
+    pairs: list[tuple[str, str]] = []
+    on: list[str] = []
+    cref, pref = db._ref(child), db._ref(parent)
+    try:
+        for ccol, how, pcol in zip(ccols, transforms, pcols, strict=True):
+            c, p = f"c.{_quoted(ccol)}", f"p.{_quoted(pcol)}"
+            if not how:
+                pairs.append((ccol.lower(), pcol.lower()))
+                on.append(f"{c} = {p}")
+                continue
+            ctype = kinds[child].get(ccol.lower(), "")
+            ptype = kinds[parent].get(pcol.lower(), "")
+            # A time zone would move rows across a month end.
+            if how != "month" or not ctype.startswith(("DATE", "TIMESTAMP")) or "ZONE" in ctype:
+                return None
+            month = _month_text(db.dialect, c)
+            if month is None:
+                return None
+            if ptype.startswith("DATE"):
+                bad = db.con.execute(
+                    f"SELECT COUNT(*) FROM {pref} AS p WHERE {p} IS NOT NULL "
+                    f"AND CAST({p} AS VARCHAR) NOT LIKE '%-01'"
+                ).fetchone()[0]
+                form, other = "date", _month_text(db.dialect, p)
+            else:
+                shape = "[0-9]" * 4 + "-" + "[0-9]" * 2
+                match = {
+                    "sqlite": f"{p} GLOB '{shape}'",
+                    "postgres": f"{p} ~ '^{shape}$'",
+                }.get(db.dialect, f"regexp_full_match({p}, '{shape}')")
+                bad = db.con.execute(
+                    f"SELECT COUNT(*) FROM {pref} AS p WHERE {p} IS NOT NULL AND NOT ({match})"
+                ).fetchone()[0]
+                form, other = "text", p
+            if int(bad):
+                return None
+            pairs.append((f"{_MONTH}:{form}:{ccol.lower()}", pcol.lower()))
+            on.append(f"{month} = {other}")
+        total = int(db.con.execute(f"SELECT COUNT(*) FROM {cref}").fetchone()[0])
+        matched = int(
+            db.con.execute(
+                f"SELECT COUNT(*) FROM {cref} AS c WHERE EXISTS "
+                f"(SELECT 1 FROM {pref} AS p WHERE {' AND '.join(on)})"
+            ).fetchone()[0]
         )
-    )
+    except Exception:  # noqa: BLE001 - a key that cannot be measured is not used
+        return None
+    return pairs, matched, total
+
+
+def _key_words(child: str, parent: str, pairs: Iterable[tuple[str, str]]) -> str:
+    said = []
+    for a, b in pairs:
+        left = f"month({child}.{a.split(':', 2)[2]})" if a.startswith(_MONTH) else f"{child}.{a}"
+        said.append(f"{left} = {parent}.{b}")
+    return " AND ".join(said)
 
 
 def _composite_links(
     db: Any, tables: dict[str, dict[str, Any]], *, space_id: str | None
 ) -> list[dict[str, Any]]:
-    """Stored ontology links on two or more columns whose parent key is unique now.
+    """Declared links on several columns, or on the month of one.
 
-    A join is allowed on one only when it equates every column of it.
+    ``usable`` when the parent key is unique now and, for a month key, every child
+    row has its parent row (a row without one would drop out of a total). A join
+    is allowed on a usable key only when it equates every part of it. ``partial``
+    names the parent columns that do not identify a row alone.
     """
     if not space_id or len(tables) < 2:
         return []
     try:
-        from dms_executor.space_ontology import load_space_ontology
-
-        stored = load_space_ontology(space_id)
+        declared = _declared_links(space_id)
     except Exception:  # noqa: BLE001 - no stored ontology, no composite key
         return []
     out: list[dict[str, Any]] = []
-    for name, link in (stored.links.items() if stored is not None else ()):
-        child = _resolve_table_name(tables, link.from_object)
-        parent = _resolve_table_name(tables, link.to_object)
-        ccols = [str(c) for c in link.from_columns]
-        pcols = [str(c) for c in link.to_columns]
-        if not child or not parent or len(ccols) < 2 or len(ccols) != len(pcols):
+    for name, from_object, ccols, to_object, pcols, transforms in declared:
+        child = _resolve_table_name(tables, from_object)
+        parent = _resolve_table_name(tables, to_object)
+        derived = any(transforms)
+        if not child or not parent or len(ccols) != len(pcols) or (len(ccols) < 2 and not derived):
             continue
-        quoted = ", ".join('"' + c.replace('"', '""') + '"' for c in pcols)
-        ref = db._ref(parent)
-        try:
-            total = db.con.execute(f"SELECT COUNT(*) FROM {ref}").fetchone()[0]
-            distinct = db.con.execute(
-                f"SELECT COUNT(*) FROM (SELECT DISTINCT {quoted} FROM {ref}) AS k"
-            ).fetchone()[0]
-        except Exception:  # noqa: BLE001 - a key that cannot be measured is not used
-            continue
-        if not total or int(total) != int(distinct):
-            continue
-        pairs = " AND ".join(
-            f"{child}.{a} = {parent}.{b}" for a, b in zip(ccols, pcols, strict=True)
-        )
-        out.append(
-            {
-                "child": child,
-                "columns": ccols,
-                "parent": parent,
-                "ref_columns": pcols,
-                "basis": f"stored_ontology({name}: {pairs})",
-            }
-        )
+        partial = [c.lower() for c in pcols if not _unique_now(db, parent, [c])]
+        entry: dict[str, Any] = {
+            "child": child,
+            "parent": parent,
+            "partial": partial,
+            "usable": False,
+            "note": "",
+        }
+        unique = _unique_now(db, parent, pcols)
+        if derived:
+            kinds = [*transforms, *([""] * (len(ccols) - len(transforms)))]
+            found = _month_key(db, tables, child, ccols, kinds, parent, pcols)
+            if found is None:
+                pairs: list[tuple[str, str]] = []
+            else:
+                pairs, matched, total = found
+                covered = f"{matched} of {total} rows of {child} have a row in {parent}"
+                entry["usable"] = unique and matched == total
+                if unique and matched != total:
+                    entry["note"] = f"The declared key is not used: only {covered}."
+        else:
+            pairs = [(a.lower(), b.lower()) for a, b in zip(ccols, pcols, strict=True)]
+            entry["usable"] = unique
+        if entry["usable"]:
+            said = _key_words(child, parent, pairs)
+            entry["columns"] = [a for a, _b in pairs]
+            entry["ref_columns"] = [b for _a, b in pairs]
+            entry["basis"] = f"stored_ontology({name}: {said}{'; ' + covered if derived else ''})"
+        out.append(entry)
     return out
 
 
@@ -2129,28 +2324,30 @@ def _build_draft_links(
     if len(tables) < 2:
         return links
 
-    # 2. Stored Space ontology links
+    # 2. Stored Space ontology links, and the ones a steward approved
     if space_id:
         try:
-            from dms_executor.space_ontology import load_space_ontology
-
-            stored = load_space_ontology(space_id)
+            declared = _declared_links(space_id)
         except Exception:  # noqa: BLE001
-            stored = None
-        if stored is not None:
-            for lname, link in stored.links.items():
-                r_child = _resolve_table_name(tables, link.from_object)
-                r_parent = _resolve_table_name(tables, link.to_object)
-                one_col = len(link.from_columns) == 1 and len(link.to_columns) == 1
-                if r_child and r_parent and one_col:
-                    ccol, pcol = str(link.from_columns[0]), str(link.to_columns[0])
-                    _add(
-                        r_child,
-                        ccol,
-                        r_parent,
-                        pcol,
-                        f"stored_ontology({lname}: {r_child}.{ccol} -> {r_parent}.{pcol})",
-                    )
+            declared = []
+        for lname, from_object, from_columns, to_object, to_columns, transforms in declared:
+            if any(transforms):
+                continue
+            r_child = _resolve_table_name(tables, from_object)
+            r_parent = _resolve_table_name(tables, to_object)
+            if not r_child or not r_parent or len(from_columns) != 1 or len(to_columns) != 1:
+                continue
+            ccol, pcol = from_columns[0], to_columns[0]
+            # A link the data no longer bears out would repeat rows. Measured each build.
+            if not _unique_now(db, r_parent, [pcol]):
+                continue
+            _add(
+                r_child,
+                ccol,
+                r_parent,
+                pcol,
+                f"stored_ontology({lname}: {r_child}.{ccol} -> {r_parent}.{pcol})",
+            )
 
     # 3. Profile primary/grouped tables for uniqueness and value overlap
     primary_items = [
@@ -2390,9 +2587,10 @@ def _unwrap_col_expr(node: Any) -> Any:
     from sqlglot import exp
 
     cur = node
-    while isinstance(
-        cur,
-        (exp.Paren, exp.Cast, exp.TryCast, exp.Lower, exp.Upper, exp.Trim, exp.Coalesce),
+    while isinstance(cur, (exp.Paren, exp.Cast, exp.TryCast, exp.Lower, exp.Upper, exp.Trim)) or (
+        # A fallback to another column is a different value on the rows with none.
+        isinstance(cur, exp.Coalesce)
+        and all(isinstance(e, exp.Literal) for e in cur.expressions)
     ):
         cur = cur.this
     return cur
@@ -2513,20 +2711,32 @@ def _evaluate_join_and_union(
         parent_target_of.setdefault((p_low, pc_low), set()).add((p_low, pc_low))
 
     composite: list[tuple[str, str, frozenset[tuple[str, str]], str]] = []
+    #: (table, other table) -> columns of the other that do not name a row alone.
+    partial: dict[tuple[str, str], set[str]] = {}
     for lk in mapped.get("composite_links") or ():
         c_low, p_low = str(lk["child"]).lower(), str(lk["parent"]).lower()
+        partial.setdefault((c_low, p_low), set()).update(lk.get("partial") or ())
+        if not lk.get("usable", True):
+            continue
         cols = frozenset(
             (str(a).lower(), str(b).lower())
             for a, b in zip(lk["columns"], lk["ref_columns"], strict=True)
         )
         composite.append((c_low, p_low, cols, str(lk["basis"])))
         pairs_with_any_link.setdefault(frozenset({c_low, p_low}), []).append(
-            " AND ".join(f"{lk['child']}.{a} = {lk['parent']}.{b}" for a, b in sorted(cols))
+            _key_words(str(lk["child"]), str(lk["parent"]), sorted(cols))
         )
 
     def _match_col_pair(t1: str, c1: str, t2: str, c2: str) -> str | None:
+        # Two rows of one month are not the same row: a month is only ever matched
+        # against the parent column a declared key names (below).
+        if c1.startswith(_MONTH) or c2.startswith(_MONTH):
+            return None
         if t1 == t2 and c1 == c2:
             return f"self_key({t1}.{c1})"
+        # One part of a longer declared key: rows would repeat, whatever a name match says.
+        if c2 in partial.get((t1, t2), ()) or c1 in partial.get((t2, t1), ()):
+            return None
         hit = direct_basis.get((t1, c1, t2, c2))
         if hit:
             return hit
@@ -2614,6 +2824,10 @@ def _evaluate_join_and_union(
                 continue
             out_name = str(proj.alias_or_name or "").lower()
             inner = _unwrap_col_expr(proj.this if isinstance(proj, exp.Alias) else proj)
+            month = _month_of(inner)
+            form = ""
+            if month is not None:
+                inner, form = month
             if isinstance(inner, exp.Column):
                 qual = str(inner.table or "").lower()
                 cname = inner.name.lower()
@@ -2624,6 +2838,10 @@ def _evaluate_join_and_union(
                         orig
                         for cm in by_alias.values()
                         for orig in cm.get(cname, [])
+                    ]
+                if form:
+                    origins = [
+                        (t, f"{_MONTH}:{form}:{c}") for t, c in origins if not c.startswith("@")
                     ]
                 if out_name and origins:
                     out_map[out_name] = list(dict.fromkeys(origins))
@@ -2692,15 +2910,23 @@ def _evaluate_join_and_union(
             where_node = sel.args.get("where")
             if isinstance(where_node, exp.Where) and isinstance(where_node.this, exp.Expression):
                 cond_roots.append(where_node.this)
+            def _side(node: exp.Expression) -> list[tuple[int, str, str]]:
+                plain = _unwrap_col_expr(node)
+                month = _month_of(plain)
+                if month is not None:
+                    return [
+                        (i, t, f"{_MONTH}:{month[1]}:{c}")
+                        for i, t, c in _col_origins_in_sel(month[0])
+                        if not c.startswith("@")
+                    ]
+                return _col_origins_in_sel(plain) if isinstance(plain, exp.Column) else []
+
             for croot in cond_roots:
                 for eq in _required_equalities(croot):
-                    lhs = _unwrap_col_expr(eq.this)
-                    rhs = _unwrap_col_expr(eq.expression)
-                    if isinstance(lhs, exp.Column) and isinstance(rhs, exp.Column):
-                        for i1, t1, c1 in _col_origins_in_sel(lhs):
-                            for i2, t2, c2 in _col_origins_in_sel(rhs):
-                                if i1 != i2:
-                                    eq_pairs.append((i1, t1, c1, i2, t2, c2))
+                    for i1, t1, c1 in _side(eq.this):
+                        for i2, t2, c2 in _side(eq.expression):
+                            if i1 != i2:
+                                eq_pairs.append((i1, t1, c1, i2, t2, c2))
 
             parent_uf = {idx: idx for idx in multi_indices}
 
@@ -3453,6 +3679,108 @@ ABOUT_SERVICE = (
 ABOUT_REASON = "about_service"
 
 
+#: A column with more values than this is not a column with spellings.
+SPELLINGS_MAX = 200
+NOT_SHOWN = "(not shown)"
+NO_VALUE = "(empty)"
+
+
+def _spellings_tool() -> dict[str, Any]:
+    return _tool(
+        "list_spellings",
+        (
+            "Every way one column's value is written in the stored data, with the number "
+            "of rows using each spelling. Use it when the person asks how something is "
+            "written or spelled, or which variants exist. It is not a count per thing: two "
+            "spellings of one thing stay two lines. DMS writes the answer from the rows."
+        ),
+        {"table": {"type": "string"}, "column": {"type": "string"}},
+        ["table", "column"],
+    )
+
+
+def _list_spellings(state: _Loop, args: Mapping[str, Any]) -> tuple[str, bool, bool]:
+    """(tool result, failed, stop). Values pass the same clearance a refusal listing does."""
+    from dms_executor.ai_floor_direct import Db
+    from dms_executor.stated_values import _listable, column_classed_personal
+
+    def told(why: str) -> tuple[str, bool, bool]:
+        return json.dumps({"error": why}), True, False
+
+    tables = state.mapped.get("tables") or {}
+    name = _resolve_table_name(tables, str(args.get("table") or ""))
+    if not name:
+        return told("table_not_granted_or_unknown")
+    info = tables[name.lower()]
+    wanted = str(args.get("column") or "").strip().lower()
+    column = next((str(c["name"]) for c in info["columns"] if str(c["name"]).lower() == wanted), "")
+    if not column:
+        return told("unknown_column")
+    db = Db(state.mapped["path"], state.mapped["dialect"])
+    quoted = _quoted(column)
+    sql = (
+        f"SELECT CAST({quoted} AS VARCHAR) AS spelling, COUNT(*) AS n FROM {db._ref(name)} "
+        f"GROUP BY 1 ORDER BY 1 LIMIT {SPELLINGS_MAX + 1}"
+    )
+    try:
+        found = db.con.execute(sql).fetchall()
+    except Exception:  # noqa: BLE001 - a column that cannot be read lists nothing
+        return told("column_not_readable")
+    finally:
+        db.close()
+    if len(found) > SPELLINGS_MAX:
+        return told("too_many_distinct_values")
+    values = [str(v) for v, _n in found if v is not None]
+    if column_classed_personal(name, column, values):
+        return told("personal_data_not_listed")
+    shown, _hidden = _listable(name, column, values)
+    kept = set(shown)
+    rows: list[dict[str, Any]] = [
+        {column: str(v), "rows": int(n)} for v, n in found if v is not None and str(v) in kept
+    ]
+    withheld = sum(int(n) for v, n in found if v is not None and str(v) not in kept)
+    empty = sum(int(n) for v, n in found if v is None)
+    if empty:
+        rows.append({column: NO_VALUE, "rows": empty})
+    if withheld:
+        rows.append({column: NOT_SHOWN, "rows": withheld})
+    state.spelled = (name, column, sql, rows, bool(withheld))
+    return json.dumps({"ok": True}), False, True
+
+
+def _spellings_envelope(
+    state: _Loop, *, space_id: str | None, session_id: str | None
+) -> dict[str, Any]:
+    from dms_core.ids import mint_id
+
+    from dms_executor.envelope import build_answer_envelope
+
+    name, column, sql, rows, withheld = state.spelled or ("", "", "", [], False)
+    text = (
+        f"These are the ways {column} in {name} is written in the stored data. Each line is "
+        "one spelling with the rows that use it; spellings of one thing are not added together."
+    )
+    if withheld:
+        text += (
+            f" Some spellings are not shown because they may be personal data; their rows are "
+            f"the {NOT_SHOWN} line. A data steward can mark the column as not personal."
+        )
+    env = build_answer_envelope(
+        answer_id=mint_id("ans"),
+        text=text,
+        badge=PLAIN_BADGE,
+        abstained=False,
+        sql_used=sql,
+        rows=rows,
+        assumptions=["stored_spellings_as_written"],
+        space_id=space_id,
+        session_id=session_id,
+        ask_mode="live",
+        route="sql",
+    )
+    return _stamp(env, state)
+
+
 def _about_tool() -> dict[str, Any]:
     return _tool(
         "about_this_service",
@@ -3637,6 +3965,57 @@ def _system_message(prefix: str) -> dict[str, Any]:
     }
 
 
+#: Questions already asked, per (session, Space, person). Questions only: no SQL, no
+#: figure. In this process, so a restart forgets them and a follow-up asks back.
+_EARLIER: OrderedDict[tuple[str, str, str], list[tuple[str, frozenset[str]]]] = OrderedDict()
+_EARLIER_LOCK = threading.Lock()
+EARLIER_TURNS = 3
+EARLIER_SESSIONS = 256
+
+
+def _turn_owner(session_id: str | None, space_id: str | None) -> tuple[str, str, str] | None:
+    from dms_core.people_map import current_caller
+
+    session = (session_id or "").strip()
+    if not session:
+        return None
+    return (session, (space_id or "").strip(), str(current_caller() or ""))
+
+
+def _with_earlier(
+    content: Any, question: str, grants: set[str], session_id: str | None, space_id: str | None
+) -> Any:
+    """``content`` with the earlier questions of this conversation before the question.
+
+    Only to the person who asked them, and only while they may still read every table
+    they could then. A first question is sent unchanged.
+    """
+    key = _turn_owner(session_id, space_id)
+    if key is None:
+        return content
+    held = frozenset(g.lower() for g in grants)
+    with _EARLIER_LOCK:
+        # The same words asked again carry no context, so they are not repeated.
+        turns = [
+            q for q, then in _EARLIER.get(key, []) if then <= held and q != question.strip()
+        ]
+        _EARLIER[key] = [*_EARLIER.get(key, []), (question.strip(), held)][-EARLIER_TURNS:]
+        _EARLIER.move_to_end(key)
+        while len(_EARLIER) > EARLIER_SESSIONS:
+            _EARLIER.popitem(last=False)
+    if not turns or not isinstance(content, str):
+        return content
+    block = (
+        "<earlier_questions>\n"
+        "Asked before in this conversation, oldest first. Use them only to read what the "
+        "question below leaves out. Every figure comes from a query you run now.\n"
+        + _xml("\n".join(turns))
+        + "\n</earlier_questions>\n"
+    )
+    before, tag, after = content.partition("<question>")
+    return before + block + tag + after
+
+
 def _user_block(question: str, examples: str) -> str:
     example_body = examples.strip() or "none"
     return (
@@ -3718,11 +4097,18 @@ def _unlinked_text(reason: str, mapped: Mapping[str, Any]) -> str:
     for key in reason.split(":", 2)[-1].split(" x ", 1):
         entry = info.get(key) if isinstance(info, Mapping) else None
         names.append(str(entry["name"]) if isinstance(entry, Mapping) else key)
-    return (
+    wanted = {n.lower() for n in names}
+    notes = [
+        str(lk["note"])
+        for lk in mapped.get("composite_links") or ()
+        if lk.get("note") and {str(lk["child"]).lower(), str(lk["parent"]).lower()} == wanted
+    ]
+    said = (
         f"This question needs {' and '.join(names)} combined, and there is no confirmed link "
         "between them in this Space, so no figure was worked out. A data steward can confirm "
         "the link in Studio, then ask again."
     )
+    return " ".join([said, *notes])
 
 
 def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> dict[str, Any]:
@@ -3731,6 +4117,8 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     from dms_executor.abstain import build_abstain
     from dms_executor.envelope import build_answer_envelope
 
+    if state.spelled and not state.rows:
+        return _spellings_envelope(state, space_id=space_id, session_id=session_id)
     if state.about and not state.rows:
         env = build_abstain(
             reason=ABOUT_REASON,

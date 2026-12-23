@@ -16,7 +16,13 @@ import os
 from typing import Any
 
 from cortex_client import compliance_gate
-from dms_core.control_plane.onto_data import _public_item, ontology_data_store, tag_payload
+from dms_core.control_plane.onto_data import (
+    APPROVAL_NOT_SAVED,
+    _public_item,
+    approval_would_be_lost,
+    ontology_data_store,
+    tag_payload,
+)
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
@@ -62,6 +68,15 @@ def _require_steward(settings: SettingsDep) -> None:
         role=settings.dms_actor_role, actor_id=settings.dms_actor_user_id
     ):
         raise HTTPException(status_code=403, detail="steward_grant_required")
+
+
+def _require_durable_approval() -> None:
+    """Never answer 200 to an approval the next restart forgets."""
+    if approval_would_be_lost():
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "approval_not_saved", "message": APPROVAL_NOT_SAVED},
+        )
 
 
 @router.post("/data/compile")
@@ -149,6 +164,7 @@ def approve_ontology_version(
         client=cortex,
     )
     enforce(decision)
+    _require_durable_approval()
     try:
         count = ontology_data_store().approve_version(version_id, settings.dms_actor_user_id)
     except KeyError:
@@ -271,6 +287,7 @@ def approve_ontology_item(
         client=cortex,
     )
     enforce(decision)
+    _require_durable_approval()
     row = ontology_data_store().approve(item_id, actor=settings.dms_actor_user_id)
     if row is None:
         raise HTTPException(status_code=404, detail="ontology_item_not_found")

@@ -2300,6 +2300,10 @@ def _apply_stored_item(onto: Ontology, row: Mapping[str, Any]) -> bool:
         to_cols = payload.get("to_columns")
         if not name or not isinstance(from_cols, list) or not isinstance(to_cols, list):
             return False
+        # A key part taken from a column (its month) is not that column. Only the
+        # plain path reads such a link (plain_path._derived_key); here it is no link.
+        if any(payload.get("from_transforms") or ()):
+            return False
         try:
             onto.add_link(
                 name,

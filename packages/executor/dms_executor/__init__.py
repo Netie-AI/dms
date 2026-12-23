@@ -1702,7 +1702,9 @@ class Executor:
                 return inplace_env
 
             # CONNECT-ASK-02: with DMS_ONTO_ASK=1 a Space answers over its confirmed
-            # ontology or says what is not confirmed. No later lane runs for it.
+            # ontology or says what is not confirmed. No later lane runs for it, unless
+            # DMS_ONTO_ASK_REST=1 hands a gap on: then the answer says so.
+            handed_on: list[dict[str, Any]] = []
             if os.environ.get("DMS_ONTO_ASK") == "1":
                 from dms_executor.onto_ask import take_onto_ask
 
@@ -1720,6 +1722,7 @@ class Executor:
                         session_id=session_id,
                         event_type="ask.generated_ontology",
                     ),
+                    handed_on=handed_on,
                 )
                 if onto_env is not None:
                     if onto_env.get("sql_used") and not onto_env.get("abstained"):
@@ -1748,6 +1751,16 @@ class Executor:
                 ),
             )
             if plain_env is not None:
+                if handed_on:
+                    from dms_executor.onto_ask import NO_ONTOLOGY, say_not_confirmed
+
+                    # Where nothing is confirmed yet, the Space is as it always was.
+                    if handed_on[0]["abstain_reason"] != NO_ONTOLOGY:
+                        plain_env = (
+                            handed_on[0]  # it names the gap; the old lane only says no
+                            if plain_env.get("abstained")
+                            else say_not_confirmed(plain_env, handed_on[0])
+                        )
                 self._store_turn(session_id, space_id, plain_env)
                 return plain_env
 

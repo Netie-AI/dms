@@ -1,0 +1,166 @@
+"""A follow-up is read with the question before it, and spellings can be listed.
+
+``And how about Penang?`` reached the model alone. And ``how many ways is the
+state written`` could not be answered: grouping by the column is refused because
+one value is stored several ways, which is the very thing asked about.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pytest
+from dms_core.people_map import bind_caller, reset_caller
+from dms_executor.envelope import assert_envelope_valid
+from dms_executor.plain_path import reset_cache, run_plain
+
+SPELLINGS = "list_spellings"
+
+
+@pytest.fixture
+def lake(tmp_path: Path) -> Iterator[Path]:
+    db = tmp_path / "w.duckdb"
+    con = duckdb.connect(str(db))
+    con.execute("CREATE TABLE debtor (id VARCHAR, state VARCHAR, contact_email VARCHAR)")
+    con.execute(
+        "INSERT INTO debtor VALUES ('1','SELANGOR','a@example.com'), ('2','SEL.','b@example.com'),"
+        " ('3','SELANGOR','c@example.com'), ('4','PG','d@example.com'), ('5',NULL,NULL)"
+    )
+    con.execute("CREATE TABLE secrets (code VARCHAR)")
+    con.close()
+    reset_cache()
+    yield db
+    reset_cache()
+
+
+class Model:
+    """Calls one tool per ask, chosen from the whole user message it was sent."""
+
+    def __init__(self, choose: Any) -> None:
+        self.choose = choose
+        self.seen: list[str] = []
+        self.tools: list[str] = []
+
+    def __call__(self, messages: Any, *, tools: Any, timeout: float) -> dict[str, Any]:
+        users = [m["content"] for m in messages if m["role"] == "user"]
+        sent = users[0] if isinstance(users[0], str) else json.dumps(users[0])
+        self.seen.append(sent)
+        self.tools = [t["function"]["name"] for t in tools]
+        name, args = self.choose(sent)
+        call = {"name": name, "arguments": json.dumps(args)}
+        message = {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": "1", "type": "function", "function": call}],
+        }
+        return {"choices": [{"message": message, "finish_reason": "tool_calls"}], "cost_usd": 0.0}
+
+
+def _ask(
+    db: Path, question: str, model: Any, *, session: str | None = "s1", grants: Any = None
+) -> dict[str, Any]:
+    result = run_plain(
+        question,
+        warehouse=db,
+        grantable=grants or {"debtor"},
+        dialect="duckdb",
+        space_id=None,
+        session_id=session,
+        chat=model,
+    )
+    assert_envelope_valid(result["envelope"])
+    return result
+
+
+def _count(sent: str) -> tuple[str, dict[str, Any]]:
+    asked = sent.split("<question>")[-1]
+    state = "PG" if "Penang" in asked else "SELANGOR"
+    # A follow-up says no measure. Without the turn before, this model cannot count.
+    if "how about" in asked and "How many customers" not in sent:
+        return "run_sql", {"sql": "SELECT id FROM debtor WHERE 1 = 0"}
+    return "run_sql", {"sql": f"SELECT COUNT(*) AS n FROM debtor WHERE state = '{state}'"}
+
+
+def test_a_follow_up_is_read_with_the_question_before_it(lake: Path) -> None:
+    model = Model(_count)
+    first = _ask(lake, "How many customers are in SELANGOR?", model)
+    assert "earlier_questions" not in model.seen[0]
+    assert first["rows"] == [{"n": 2}]
+    second = _ask(lake, "And how about PG, in Penang?", model)
+    assert second["rows"] == [{"n": 1}], second["text"]
+    assert "How many customers are in SELANGOR?" in model.seen[-1]
+
+
+@pytest.mark.parametrize("who", ["other_session", "no_session", "other_caller", "fewer_grants"])
+def test_an_earlier_question_is_shown_only_to_the_one_who_asked_it(lake: Path, who: str) -> None:
+    model = Model(_count)
+    token = bind_caller("person-a")
+    try:
+        _ask(lake, "How many customers are in SELANGOR?", model, grants={"debtor", "secrets"})
+    finally:
+        reset_caller(token)
+    session = {"other_session": "s2", "no_session": None}.get(who, "s1")
+    token = bind_caller("person-b" if who == "other_caller" else "person-a")
+    try:
+        grants = {"debtor"} if who == "fewer_grants" else {"debtor", "secrets"}
+        _ask(lake, "And how about PG?", model, session=session, grants=grants)
+    finally:
+        reset_caller(token)
+    assert "How many customers" not in model.seen[-1], model.seen[-1]
+
+
+def _spell(column: str, table: str = "debtor") -> Model:
+    return Model(lambda _sent: (SPELLINGS, {"table": table, "column": column}))
+
+
+def test_each_stored_spelling_is_listed_with_its_rows(lake: Path) -> None:
+    model = _spell("state")
+    result = _ask(lake, "How many ways is the state written?", model)
+    assert SPELLINGS in model.tools
+    assert result["abstained"] is False, result["text"]
+    assert result["rows"] == [
+        {"state": "PG", "rows": 1},
+        {"state": "SEL.", "rows": 1},
+        {"state": "SELANGOR", "rows": 2},
+        {"state": "(empty)", "rows": 1},
+    ]
+    assert "one spelling" in result["text"] and "not added together" in result["text"]
+    assert result["envelope"]["badge"] != "ABSTAIN"
+
+
+def test_a_spelling_that_may_name_a_person_is_counted_not_shown(lake: Path) -> None:
+    con = duckdb.connect(str(lake))
+    con.execute("INSERT INTO debtor VALUES ('6','Lim Wei Ming',NULL), ('7','Lim Wei Ming',NULL)")
+    con.close()
+    reset_cache()
+    result = _ask(lake, "How many ways is the state written?", _spell("state"))
+    assert "Lim" not in json.dumps(result["envelope"])
+    assert {"state": "(not shown)", "rows": 2} in result["rows"]
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    [("debtor", "contact_email"), ("secrets", "code"), ("debtor", "nope")],
+)
+def test_a_personal_ungranted_or_unknown_column_lists_nothing(
+    lake: Path, table: str, column: str
+) -> None:
+    result = _ask(lake, "How is it written?", _spell(column, table))
+    assert result["abstained"] is True and result["rows"] == [], result["rows"]
+    assert "example.com" not in json.dumps(result["envelope"])
+
+
+def test_grouping_by_the_column_is_still_refused(lake: Path) -> None:
+    con = duckdb.connect(str(lake))
+    con.execute("INSERT INTO debtor VALUES ('8','selangor ',NULL)")
+    con.close()
+    reset_cache()
+    model = Model(
+        lambda _s: ("run_sql", {"sql": "SELECT state, COUNT(*) AS n FROM debtor GROUP BY state"})
+    )
+    result = _ask(lake, "Customers by state", model)
+    assert result["abstained"] is True and result["rows"] == [], result["rows"]
