@@ -1,0 +1,6 @@
+{
+  "indexes": [
+    {"name": "_id_", "key": {"_id": 1}},
+    {"name": "isbn_1", "key": {"isbn": 1}, "unique": true}
+  ]
+}

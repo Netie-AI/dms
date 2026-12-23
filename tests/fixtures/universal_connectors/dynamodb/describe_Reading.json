@@ -1,0 +1,14 @@
+{
+  "Table": {
+    "TableName": "Reading",
+    "AttributeDefinitions": [
+      {"AttributeName": "device_id", "AttributeType": "S"},
+      {"AttributeName": "ts", "AttributeType": "N"}
+    ],
+    "KeySchema": [
+      {"AttributeName": "device_id", "KeyType": "HASH"},
+      {"AttributeName": "ts", "KeyType": "RANGE"}
+    ],
+    "ItemCount": 400
+  }
+}
