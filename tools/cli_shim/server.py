@@ -574,8 +574,23 @@ def _schema_rule(response_format: Any) -> str:
     )
 
 
+def _as_asked(calls: list[Any]) -> str:
+    """Earlier calls in the one form the rules ask for. In another form the model copied it, and wrote its next call as text."""
+    out = []
+    for call in calls:
+        fn = (call.get("function") if isinstance(call, dict) else None) or {}
+        args = fn.get("arguments")
+        if isinstance(args, str):
+            try:
+                args = json.loads(args or "{}", strict=False)
+            except json.JSONDecodeError:
+                args = {"text": args}
+        out.append({"id": call.get("id"), "name": fn.get("name"), "arguments": args or {}})
+    return json.dumps({"tool_calls": out}, ensure_ascii=False)
+
+
 def build_prompt(
-    messages: list[Any], tools: list[Any] | None, response_format: Any = None
+    messages: list[Any], tools: list[Any] | None, response_format: Any = None, *, agent: bool = False
 ) -> str:
     parts: list[str] = []
     if tools:
@@ -592,7 +607,9 @@ def build_prompt(
             parts.append("User:\n" + _text(item.get("content")))
         elif role == "assistant":
             calls = item.get("tool_calls")
-            if calls:
+            if calls and agent:
+                parts.append("Assistant:\n" + _as_asked(calls))
+            elif calls:
                 parts.append("Assistant tool_calls:\n" + json.dumps(calls, ensure_ascii=True))
             content = _text(item.get("content"))
             if content:
@@ -618,7 +635,7 @@ def split_agent_prompt(messages: list[Any], tools: list[Any] | None) -> tuple[st
     if tools:
         rules.append(_AGENT_INSTRUCTION + "\n\nTools:\n" + json.dumps(tools, ensure_ascii=False))
     rest = [m for m in messages if not (isinstance(m, dict) and m.get("role") == "system")]
-    return "\n\n".join(r for r in rules if r), build_prompt(rest, None) + _YOUR_TURN
+    return "\n\n".join(r for r in rules if r), build_prompt(rest, None, agent=True) + _YOUR_TURN
 
 
 def _first_object(text: str) -> dict[str, Any] | None:
