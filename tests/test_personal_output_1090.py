@@ -8,6 +8,7 @@ connected database. The model is scripted: it sends the statement under test.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
@@ -51,6 +52,10 @@ class Asked:
         #: Every message the model was sent.
         self.sent = sent
         shown = {k: v for k, v in env.items() if k not in {"sql_used", "question"}}
+        # A minted id is random letters. One that happened to spell ``aina`` failed CI once.
+        for key in ("answer_id", "audit_id"):
+            if re.fullmatch(r"ans[a-z]{28}", str(shown.get(key))):
+                del shown[key]
         #: Everything the person can reach.
         self.shown = json.dumps(shown, default=str) + doors
 
