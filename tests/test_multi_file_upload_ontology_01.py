@@ -857,10 +857,17 @@ def test_typo_table_name_gets_table_list_and_recovers_instead_of_false_ungranted
     assert_envelope_valid(res["envelope"])
 
 
+@pytest.mark.parametrize(("opted_in", "second_resumes"), [(False, False), (True, True)])
 def test_cli_shim_scopes_session_resume_by_system_prompt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opted_in: bool, second_resumes: bool
 ) -> None:
-    """Switching Spaces (different system schema prompt) starts a clean CLI session."""
+    """No request resumes another's session (TEAM-SIM-02): it would read its prompts and rows.
+
+    Opted in, a like request resumes, and another Space's never does.
+    """
+    monkeypatch.delenv("CLI_SHIM_RESUME", raising=False)
+    if opted_in:
+        monkeypatch.setenv("CLI_SHIM_RESUME", "1")
     root = Path(__file__).resolve().parents[1]
     spec = importlib.util.spec_from_file_location(
         "cli_shim_server_scope", root / "tools" / "cli_shim" / "server.py"
@@ -903,7 +910,7 @@ def test_cli_shim_scopes_session_resume_by_system_prompt(
             },
             timeout=2.0,
         )
-        # Space A call 2 -> resumes sid-a
+        # Space A call 2 -> resumes sid-a only when opted in
         r2 = httpx.post(
             url,
             json={
@@ -929,7 +936,7 @@ def test_cli_shim_scopes_session_resume_by_system_prompt(
         )
         assert (r1.status_code, r2.status_code, r3.status_code) == (200, 200, 200)
         entries = [json.loads(line) for line in log_file.read_text(encoding="utf-8").splitlines()]
-        assert [e["resumed"] for e in entries] == [False, True, False], entries
+        assert [e["resumed"] for e in entries] == [False, second_resumes, False], entries
     finally:
         httpd.shutdown()
         httpd.server_close()
