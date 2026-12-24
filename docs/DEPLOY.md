@@ -55,7 +55,7 @@ Install-time configuration, in `deploy/compose/.env` (gitignored; template `depl
 | `DMS_TLS_DIR` | `files` mode: host directory holding `tls.crt` (leaf plus chain, PEM) and `tls.key` (PEM). Mounted read-only at `/etc/caddy/tls`. A missing or unreadable pair makes Caddy refuse to load. Keep it outside the repository; `.gitignore` also ignores `.p12 .pfx .jks .cer .cert` under `deploy/`, and everything in `deploy/compose/tls/`. |
 | `DMS_TLS_HOST` | The DNS name or IPv4 address clients use (default `localhost`). The certificate must carry it. Letters, digits, hyphens and dots only; any other value stops the `ui` service before Caddy starts. |
 | `DMS_BIND_ADDR` | Host address the one published port binds to. Default `127.0.0.1` (this machine only). To serve other computers set `0.0.0.0` or one NIC's address, with `DMS_TLS_HOST` set. |
-| `DMS_USERS_FILE` | **Required.** The sign-in users file (see "Studio sign-in"). Compose refuses to start without it and the API refuses a file with no `user` line. Make it: `printf 'tenant aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa <company>\n' > users.txt; chmod 600 users.txt`, then hash each password with `docker compose run --rm --no-deps -T --entrypoint python api scripts/ops/hash_sso_password.py` and append `user <email> steward aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa <hash>`. Sign-in needs Cortex to be up. |
+| `DMS_USERS_FILE` | **Required.** The sign-in users file (see "Studio sign-in"). Compose refuses to start without it and the API refuses a file with no `user` line. Make it: `printf 'tenant aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa <company>\n' > users.txt; chmod 600 users.txt`, then hash each password with `docker compose run --rm --no-deps -T --entrypoint python api scripts/ops/hash_sso_password.py` and append `user <email> <role> aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa <hash>`, with role `admin` for the first person (who lets others into Spaces) and `steward` or `analyst` after that. Sign-in needs Cortex to be up. |
 
 Why each key exists (hard rule 6: a new key needs a stated swap scenario). None is one of the five ports.
 
@@ -107,6 +107,7 @@ With sign-in on (`DMS_SSO=1`), a person reads, asks, exports, lists and changes 
 - An admin sees the member list of every Space and changes it. To read a Space's rows an admin has to be a member too.
 - A steward changes the members of the Spaces they are in.
 - A person may connect a SQLite or DuckDB file only from the folder `DMS_SQLITE_SOURCE_ROOT` names.
+- A one-machine install made before this rule runs `python3 scripts/install/netie.py open-spaces` once: its account becomes an admin and joins every Space that no sign-in user can reach. Spaces that another person belongs to are left alone.
 - There is no page for this in Studio yet. With a session token from `POST /v1/auth/login`:
 
 ```bash

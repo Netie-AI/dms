@@ -197,7 +197,7 @@ def settings(server: Server, host: str, company: str) -> None:
         netie.write_private(
             users,
             f"tenant {cfg['tenant_id']} {cfg['company']}\n"
-            f"user {netie.ADMIN_EMAIL} steward {cfg['tenant_id']} {hashed}\n",
+            f"user {netie.ADMIN_EMAIL} admin {cfg['tenant_id']} {hashed}\n",
         )
     own(users, 0o600)
     lines = {

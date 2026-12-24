@@ -56,6 +56,7 @@ DEFAULT_PORTS = {
 # Model calls DMS allows per tenant per day (DMS_BUDGET_CALLS_PER_DAY, HARNESS-BUDGET-01).
 DEFAULT_CALLS_PER_DAY = 200
 REFUSED_OV_PORT = 5000
+OPEN_SPACES_HINT = "Spaces made before this version stay hidden until you run: open-spaces"
 # The exact commits this release was proven with. An install never follows a moving
 # branch; upgrading Cortex or OpenVault is a new pin in a new DMS release.
 REPO_REFS = {
@@ -416,8 +417,45 @@ class Install:
         write_private(
             users,
             f"tenant {tenant} {self.cfg['company']}\n"
-            f"user {ADMIN_EMAIL} steward {tenant} {hashed}\n",
+            f"user {ADMIN_EMAIL} admin {tenant} {hashed}\n",
         )
+
+    def old_admin(self) -> bool:
+        """An install made before Space membership: its account is still a steward."""
+        users = self.secrets / "sso_users.txt"
+        return users.is_file() and f"user {ADMIN_EMAIL} steward " in users.read_text("utf-8")
+
+    def open_spaces(self) -> None:
+        """Run by the operator: make the local account an admin and a member of
+        every Space that no sign-in user can reach."""
+        if not self.alive("dms"):
+            raise Stop("DMS is not running. Run 'start' first.")
+        users = self.secrets / "sso_users.txt"
+        if self.old_admin():
+            old = f"user {ADMIN_EMAIL} steward "
+            write_private(users, users.read_text("utf-8").replace(old, f"user {ADMIN_EMAIL} admin "))
+            self.restart_dms()
+        people = {
+            line.split()[1].lower()
+            for line in users.read_text("utf-8").splitlines()
+            if line.startswith("user ")
+        }
+        auth = self.session()
+        url = self.url("dms") + "/v1/space-members"
+        status, listed = call("GET", url, headers=auth)
+        if status != 200:
+            raise Stop(f"Could not list Space members (HTTP {status}).")
+        opened = 0
+        for space in listed["spaces"]:
+            if any(str(m).lower() in people for m in space["members"]):
+                continue
+            body = {"space_id": space["space_id"], "email": ADMIN_EMAIL, "member": True}
+            status, answer = call("POST", url, body, auth)
+            if status != 200:
+                raise Stop(f"Could not add to '{space['name']}' (HTTP {status}): {str(answer)[:200]}")
+            say(f"  {ADMIN_EMAIL} added to '{space['name']}'")
+            opened += 1
+        say(f"  {opened} Space(s) opened")
 
     # -- OpenVault and the vault -------------------------------------------
 
@@ -544,6 +582,10 @@ class Install:
             "/health",
         )  # fmt: skip
 
+    def restart_dms(self) -> None:
+        self.stop_one("dms")
+        self.start_dms()
+
     def start_studio(self) -> None:
         self.build_studio()
         ui = self.data / "ui"
@@ -621,6 +663,10 @@ class Install:
         found = next((s for s in spaces if s.get("name") == space), None)
         if found is None:
             status, made = call("POST", self.url("dms") + "/v1/spaces", {"name": space}, auth)
+            if status == 409:
+                say(f"  A Space named '{space}' exists, and {ADMIN_EMAIL} is not a member of it.")
+                say(f"  {OPEN_SPACES_HINT}")
+                return
             if status != 201:
                 raise Stop(f"Could not create the Space (HTTP {status}): {str(made)[:200]}")
             found = made["space"]
@@ -669,19 +715,22 @@ class Install:
         self.start_crew()
         return True
 
+    def stop_one(self, name: str) -> None:
+        pid = self.alive(name)
+        if not pid:
+            return
+        os.killpg(pid, signal.SIGTERM)
+        for _ in range(60):
+            if not self.alive(name):
+                break
+            time.sleep(0.25)
+        if self.alive(name):
+            os.killpg(pid, signal.SIGKILL)
+        say(f"  stopped {name}")
+
     def stop(self) -> None:
         for name in ("crew", "studio", "dms", "cortex", "openvault"):
-            pid = self.alive(name)
-            if not pid:
-                continue
-            os.killpg(pid, signal.SIGTERM)
-            for _ in range(60):
-                if not self.alive(name):
-                    break
-                time.sleep(0.25)
-            if self.alive(name):
-                os.killpg(pid, signal.SIGKILL)
-            say(f"  stopped {name}")
+            self.stop_one(name)
         if self.cfg.get("pg_bin") and (self.data / "pgdata" / "postmaster.pid").is_file():
             subprocess.run(
                 [self.pg("pg_ctl"), "-D", str(self.data / "pgdata"), "-m", "fast", "-w", "stop"],
@@ -969,6 +1018,9 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
         which.add_argument("--sample", action="store_true", help="load a 5-row sample table")
     for name in ("unseal", "start", "stop", "status", "doctor"):
         sub.add_parser(name)
+    sub.add_parser(
+        "open-spaces", help="after an upgrade: reach Spaces made before Space membership"
+    )
     sub.add_parser("uninstall").add_argument("--yes", action="store_true")
     for name in ("backup", "restore"):
         sub.add_parser(name, help=f"{name} from or to one file").add_argument("path")
@@ -1031,6 +1083,8 @@ def run(args: argparse.Namespace) -> int:
         inst.land(args.space, chosen_file(args, inst))
         say("")
         say(f"Open {inst.url('studio')} in a browser on this machine.")
+        if inst.old_admin():
+            say(f"Upgraded install. {OPEN_SPACES_HINT}")
         say(f"Sign-in: {ADMIN_EMAIL}, password in {inst.secrets / 'admin_password'}")
         say("After a restart: run 'start', then type the vault passphrase.")
         if inst.cfg.get("crew"):
@@ -1062,6 +1116,8 @@ def run(args: argparse.Namespace) -> int:
         backup(inst, Path(args.path).expanduser().resolve())
     elif args.command == "doctor":
         return 0 if inst.doctor() else 1
+    elif args.command == "open-spaces":
+        inst.open_spaces()
     elif args.command == "land":
         inst.land(args.space, chosen_file(args, inst))
     else:
