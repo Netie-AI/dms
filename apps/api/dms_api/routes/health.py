@@ -233,11 +233,11 @@ _HEALTH_THREADS = CapacityLimiter(4)
 
 
 @router.get("/health")
-async def health_route(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
-    return await to_thread.run_sync(health, settings, binding, limiter=_HEALTH_THREADS)
+async def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
+    return await to_thread.run_sync(health_report, settings, binding, limiter=_HEALTH_THREADS)
 
 
-def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
+def health_report(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
     cortex_liveness = _probe(settings.cortex_url, "/health")
     cortex_contract = _probe_cortex_contract(settings.cortex_url)
     cortex_jwks = _probe_cortex_jwks_refresh(settings.cortex_url)
