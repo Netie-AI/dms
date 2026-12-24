@@ -28,6 +28,7 @@ It checks the machine, fetches Cortex and OpenVault, writes secrets to mode-600 
 | Add a model provider key | `OPENVAULT_HOME=~/netie/openvault-home python3 ~/netie/src/openvault/scripts/add_key.py --api http://127.0.0.1:5080 --provider <provider>` |
 | What is running | `$N status` |
 | What is missing (vault sealed, no provider key, no AI answer, port taken, daily limit used up) | `$N doctor` (sends one very small test message to the model) |
+| Add Netie Crew | `$N install --crew`: Crew on `http://127.0.0.1:8020`, sign-in on; the first owner uses the setup code in `~/netie/crew/signin-setup-code.txt` |
 | Stop | `$N stop` |
 | Remove everything it created | `$N uninstall` |
 | Back up (stops the services) | `$N backup /safe/place/dms-backup.tar.gz` then `$N start` |
