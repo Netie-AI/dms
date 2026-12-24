@@ -282,9 +282,15 @@ def test_a_request_ends_with_whose_turn_it_is(tmp_path: Path) -> None:
 
 
 def test_earlier_calls_are_shown_in_the_form_the_rules_ask_for() -> None:
-    """Live on 25 Dec 2026: shown in another form, the model wrote 'Tool call: find_records(...)' to the person."""
-    before = {"id": "call_1", "type": "function", "function": {"name": "ws_read", "arguments": '{"limit": 5}'}}
-    chat = [*ASK, {"role": "assistant", "content": None, "tool_calls": [before]}, {"role": "tool", "tool_call_id": "call_1", "content": "a,b"}]
+    """Shown in another form, the model wrote 'Tool call: find_records(...)' to the person."""
+    fn = {"name": "ws_read", "arguments": '{"limit": 5}'}
+    before = {"id": "call_1", "type": "function", "function": fn}
+    chat = [
+        *ASK,
+        {"role": "assistant", "content": None, "tool_calls": [before]},
+        {"role": "tool", "tool_call_id": "call_1", "content": "a,b"},
+    ]
     _rules, talk = shim.split_agent_prompt(chat, TOOLS)
-    assert 'Assistant:\n{"tool_calls": [{"id": "call_1", "name": "ws_read", "arguments": {"limit": 5}}]}' in talk
+    call = {"id": "call_1", "name": "ws_read", "arguments": {"limit": 5}}
+    assert "Assistant:\n" + json.dumps({"tool_calls": [call]}) in talk
     assert "Assistant tool_calls:" not in talk

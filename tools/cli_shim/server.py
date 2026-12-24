@@ -102,9 +102,16 @@ _AGENT_REPAIR = (
     "\n\nYour last reply was a tool call that is not valid JSON, so it did not run. "
     "Send it again as one valid JSON object."
 )
-#: The last line of an agent request. Without it a chat that ends on a tool result sometimes got a turn with no words in it.
-_YOUR_TURN = "\n\n[It is your turn: send one tool call object, or your answer to the person in plain words.]"
-_BLANK_REPAIR = "\n\n[Your last turn was empty. Send one tool call object now, or your answer to the person in plain words.]"
+#: The last line of an agent request. Without it a chat that ends on a tool result
+#: sometimes got a turn with no words in it.
+_YOUR_TURN = (
+    "\n\n[It is your turn: send one tool call object, "
+    "or your answer to the person in plain words.]"
+)
+_BLANK_REPAIR = (
+    "\n\n[Your last turn was empty. Send one tool call object now, "
+    "or your answer to the person in plain words.]"
+)
 
 
 def agent_mode() -> bool:
@@ -575,7 +582,10 @@ def _schema_rule(response_format: Any) -> str:
 
 
 def _as_asked(calls: list[Any]) -> str:
-    """Earlier calls in the one form the rules ask for. In another form the model copied it, and wrote its next call as text."""
+    """Earlier calls in the one form the rules ask for.
+
+    In another form the model copied it, and wrote its next call as text.
+    """
     out = []
     for call in calls:
         fn = (call.get("function") if isinstance(call, dict) else None) or {}
@@ -590,7 +600,11 @@ def _as_asked(calls: list[Any]) -> str:
 
 
 def build_prompt(
-    messages: list[Any], tools: list[Any] | None, response_format: Any = None, *, agent: bool = False
+    messages: list[Any],
+    tools: list[Any] | None,
+    response_format: Any = None,
+    *,
+    agent: bool = False,
 ) -> str:
     parts: list[str] = []
     if tools:
