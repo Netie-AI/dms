@@ -295,3 +295,10 @@ def test_an_answer_from_the_stand_in_says_so(
     for env in served["envelopes"]:
         assert env["rows"] and str(env["rows"][0]["n"]) in env["text"]
         assert f"model_fallback: {old} -> {MODEL}" in env["assumptions"]
+
+
+def test_a_file_the_gate_did_not_write_is_not_a_pass() -> None:
+    base, cand = _result("a", _OUTS), _result("b", _OUTS)
+    del base["run_id"]
+    found = model_gate.verdict(base, cand)
+    assert found["verdict"] == "KEEP" and any("no run id" in w for w in found["why"])

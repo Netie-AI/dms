@@ -310,8 +310,10 @@ def verdict(
     why: list[str] = []
     n = len(candidate["cases"])
     base, cand = counts(baseline), counts(candidate)
-    same_run = baseline.get("run_id") == candidate.get("run_id")
-    if same_run or baseline["cases"] == candidate["cases"]:
+    runs = (baseline.get("run_id"), candidate.get("run_id"))
+    if not all(runs):
+        why.append("a file has no run id, so it is not a result this gate wrote")
+    if (runs[0] and runs[0] == runs[1]) or baseline["cases"] == candidate["cases"]:
         why.append("both files are the same run")
     if (
         candidate["pack"] != baseline["pack"]
