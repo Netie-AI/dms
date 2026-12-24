@@ -408,7 +408,9 @@ def _lake(tmp_path: Path) -> Path:
         ("SELECT SUM(TRY_CAST(cost_myr AS DOUBLE)) AS t FROM shipments "
          "WHERE destination_location_id = 'WH-Z'", None),
         ("SELECT COUNT(*) AS n FROM shipments", None),
-        ("SELECT COUNT(TRY_CAST(cost_myr AS DOUBLE)) AS n FROM shipments", None),
+        # COUNT of a cast is a figure too: 75 is counted and TBC is fairly not.
+        ("SELECT COUNT(TRY_CAST(cost_myr AS DOUBLE)) AS n FROM shipments "
+         "WHERE destination_location_id IN ('WH-C', 'WH-E')", None),
         # A window, a CTE and a subquery were stated residuals. They are read now.
         ("SELECT SUM(TRY_CAST(cost_myr AS DOUBLE)) OVER () AS w FROM shipments "
          "WHERE destination_location_id = 'WH-E'", "a number"),
@@ -428,6 +430,16 @@ def test_the_probe_reads_each_shape(tmp_path: Path, sql: str, refused: str | Non
     assert got is not None and got.startswith("no_parseable_value:"), got
     assert f"reads as {refused}" in got and "shipments." in got, got
     assert "TBC" not in got and "1,200.50" not in got, got
+
+
+def test_a_count_of_a_cast_that_missed_a_number_is_refused(tmp_path: Path) -> None:
+    """It was listed as served. It counted 1 of the 2 costs: 1,200.50 is a number."""
+    from dms_executor.parse_coverage import no_parseable_value_reason
+
+    got = no_parseable_value_reason(
+        "SELECT COUNT(TRY_CAST(cost_myr AS DOUBLE)) AS n FROM shipments", _lake(tmp_path)
+    )
+    assert got is not None and "1 cell there could not be compared as a number" in got, got
 
 
 def test_an_ungranted_relation_is_left_to_the_grant_gate(tmp_path: Path) -> None:
