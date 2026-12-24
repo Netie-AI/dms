@@ -29,7 +29,7 @@ secrets() {
   [ -f "$DATA/secrets.env" ] && return 0
   ( umask 077
     rnd() { od -An -N18 -tx1 /dev/urandom | tr -d ' \n'; }
-    pg=$(rnd); key=$(rnd)
+    pg=$(rnd); key=ov_$(rnd)
     printf 'POSTGRES_USER=dms\nPOSTGRES_DB=dms\nPOSTGRES_PASSWORD=%s\nMARIADB_ROOT_PASSWORD=%s\nSOURCE_PASSWORD=%s\n' "$pg" "$(rnd)" "$(rnd)"
     printf 'DATABASE_URL=postgresql://dms:%s@127.0.0.1:5546/dms\nOPENVAULT_API_KEY=%s\nCORTEX_API_KEY=%s\n' "$pg" "$key" "$key"
   ) > "$DATA/secrets.env"
