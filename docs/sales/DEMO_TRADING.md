@@ -82,6 +82,13 @@ through a CLI shim. Not PASS.
   followed. Most of it is several model calls per question, about 10 seconds each.
 - Before a demo, run `step pack 1` that morning and drop any question that did not answer.
 
+Second run the same night, code `63af499d`, a new invented company, four questions at a time:
+
+- Pack: 25 of 30 right by hand, 3 not answered, 2 wrong answers, no false figure seen.
+- Demo: one wrong figure. "Bought in 2025 but nothing in 2026" answered 9, truth 10, because
+  void invoices were counted. **Do not ask that question in a demo** until it is fixed.
+- Median of 5 questions asked one at a time: 42 seconds. No speed gain.
+
 ## What a buyer will still ask
 
 - Which AI provider receives the data, where it runs and what it keeps. Have that sheet ready.
