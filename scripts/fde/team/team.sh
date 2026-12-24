@@ -49,7 +49,7 @@ health() { docker exec team-dms-runner python -c "import urllib.request as u;u.u
 wait_for() { i=0; until health "$1"; do i=$((i+1)); [ $i -lt 90 ] || { echo "port $1 did not start"; return 1; }; sleep 2; done; }
 
 start_api() {
-  run_in team-dms-api --cpus 4 --entrypoint sh $IMAGE -c \
+  run_in team-dms-api --cpus 4 "$@" --entrypoint sh $IMAGE -c \
     'cd /src && until python -c "import os;from dms_api.migrate import run_migrations as m;m(os.environ[\"DATABASE_URL\"])" >>/work/migrate.log 2>&1; do sleep 2; done; exec python -m uvicorn dms_api.app:app --host 127.0.0.1 --port 8190 >>/work/dms.log 2>&1' >/dev/null
 }
 
@@ -93,7 +93,41 @@ sample() {
 }
 monitor() { while docker ps -q -f name=team-dms-runner | grep -q .; do sample; sleep 60; done; }
 
+mark() { printf '{"action":"%s","step":"%s","at":%s}\n' "$1" "$2" "$(date +%s)" >> "$DATA/work/actions.jsonl"; echo "$1 $2 $(date +%H:%M:%S)"; }
+
+# step <name> <break command> <outage seconds> <repair command>
+step() {
+  run run.py hold || true
+  mark break "$1"; sh -c "$2"; sleep "$3"; mark repair "$1"; sh -c "$4"
+  run run.py check "$1" "$(date +%s)" || echo "check failed for $1"
+  sleep 30
+}
+
+chaos() {
+  step api_restart "docker restart team-dms-api" 0 "true"
+  step postgres_down_60s "docker stop team-dms-pg" 60 "docker start team-dms-pg"
+  step engine_down_60s "docker stop team-dms-cortex" 60 "docker start team-dms-cortex"
+  step shim_down_120s "docker stop netie-dms-shim-bench" 120 "docker start netie-dms-shim-bench"
+  step shim_slow_60s "echo slow 60 > $DATA/work/ctl/lane" 150 "rm -f $DATA/work/ctl/lane"
+  step queue_full_90s "echo full > $DATA/work/ctl/lane" 90 "rm -f $DATA/work/ctl/lane"
+  step api_kill9 "docker kill -s KILL team-dms-api" 10 "docker start team-dms-api"
+  mark break files; run run.py files || true; mark repair files
+}
+
+# A result store on an 8 MB tmpfs, filled up. Never a NAS share.
+disk() {
+  docker rm -f team-dms-api >/dev/null
+  start_api --tmpfs /smallresults:size=8m -e DMS_RESULT_STORE=/smallresults
+  wait_for 8190
+  run run.py big_list volume_free
+  docker exec team-dms-api sh -c 'dd if=/dev/zero of=/smallresults/filler bs=1M count=16 2>/dev/null; df -k /smallresults | tail -1' || true
+  run run.py big_list volume_full
+  docker rm -f team-dms-api >/dev/null; start_api; wait_for 8190
+}
+
 case "${1:-}" in
+  chaos) chaos ;;
+  disk) disk ;;
   up) up ;;
   down) down ;;
   run) shift; run "$@" ;;

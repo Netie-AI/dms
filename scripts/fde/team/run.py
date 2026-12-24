@@ -400,6 +400,37 @@ def probes() -> None:
         note("anonymous", path=path, http=code)
 
 
+def files() -> None:
+    """A broken workbook and a 50 MB file, while the others keep asking."""
+    w = Worker("steward")
+    w.p.login()
+    sid = state()["spaces"]["anchor"]
+    big = b"route,rate_sgd,note\n" + b"".join(b"lane-%07d,%d,%s\n" % (i, i % 900, b"x" * 30) for i in range(1_100_000))
+    for name, data in (("broken.xlsx", b"PK\x03\x04 this is not a workbook" * 50),
+                       ("half.csv", b'a,b\n"unclosed,1\n2'), ("big_50mb.csv", big)):
+        t = time.time()
+        code, out = w.p.call("POST", "/v1/studio/ingest-batch", files=[("files", (name, data))],
+                             data={"space_id": sid})
+        note("bad_file", name=name, mb=round(len(data) / 1e6, 1), http=code,
+             seconds=round(time.time() - t, 1), out=str(out)[:400])
+
+
+def big_list(label: str) -> None:
+    """A long list, its pages and download: what goes through the result store."""
+    w = Worker("finance")
+    w.p.login()
+    intent = {"id": "biglist", "space": "rimbun", "expect": "review", "truth": [], "group": "disk",
+              "ask": "every invoice of 2026 with number, customer, date and amount"}
+    row = w.ask(intent, "List every invoice dated in 2026 with invoice number, customer, date and amount.", label)
+    env = w.last["env"]
+    out: dict[str, Any] = {"http": row["http"], "rows": row["row_count"], "result_id": bool(env.get("result_id")),
+                           "answer": row["answer"][:250]}
+    if env.get("result_id"):
+        out["page"] = w.p.call("GET", f"/v1/results/{env['result_id']}")[0]
+        out["download"] = w.p.call("GET", f"/v1/results/{env['result_id']}/download")[0]
+    note(label, **out)
+
+
 def hold() -> None:
     """One person's handles before a chaos step."""
     w = Worker("owner")
@@ -448,4 +479,4 @@ if __name__ == "__main__":
     elif cmd == "steady":
         team(seconds=float(args[0]), think=float(args[1]))
     else:
-        {"events": events, "probes": probes, "hold": hold, "check": check}[cmd](*args)
+        {"events": events, "probes": probes, "hold": hold, "check": check, "files": files, "big_list": big_list}[cmd](*args)
