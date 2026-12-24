@@ -27,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netie  # noqa: E402 - sibling file, stdlib only
 import server_backup  # noqa: E402
+import server_people  # noqa: E402
 
 SOURCE = Path(__file__).resolve().parents[2]
 PREFIX = Path("/opt/netie")
@@ -36,7 +37,8 @@ STATE = Path("/var/lib/netie")
 WWW = Path("/var/www/netie-studio")
 TLS = Path("/etc/ssl/netie")
 USER = "netie"
-UNITS = ("netie-openvault", "netie-cortex", "netie-dms")
+UNITS = ("netie-openvault", "netie-cortex", "netie-dms", "netie-crew")
+CREW_HTTPS = 8443
 TOOLS = ("git", "uv", "node", "npm", "psql", "nginx", "openssl", "systemctl", "runuser")
 
 
@@ -52,7 +54,34 @@ class Server(netie.Install):
             if self.config_path.is_file()
             else {}
         )
-        self.cfg["ports"] = {"openvault": 5080, "cortex": 8010, "dms": 8090}
+        self.cfg["ports"] = {"openvault": 5080, "cortex": 8010, "dms": 8090, "crew": 8020}
+
+    def mint_keys(self, tier: str = "service") -> None:
+        """A team shares one OpenVault key: the shared serving tier, 120 model calls
+        a minute. The one-person tier allows 20 and refuses a team at once."""
+        if self.cfg.get("ov_tier") != tier:
+            (self.secrets / "dms_cortex_api_key").unlink(missing_ok=True)
+        super().mint_keys(tier)
+        if self.cfg.get("ov_tier") != tier:
+            self.cfg["ov_tier"] = tier
+            netie.write_private(self.config_path, netie.json.dumps(self.cfg, indent=2) + "\n")
+
+    def protect(self, path: Path) -> None:
+        own(path, 0o600)
+
+    def alive(self, name: str) -> int | None:
+        done = subprocess.run(
+            ["systemctl", "is-active", "-q", f"netie-{name}"], check=False, timeout=30
+        )
+        return 1 if done.returncode == 0 else None
+
+    def hash_password(self, password: str) -> str:
+        # As the service user: importing the app as root leaves files it cannot replace.
+        return as_netie(".venv/bin/python scripts/ops/hash_sso_password.py", DMS, password).strip()
+
+    def restart_dms(self) -> None:
+        run(["systemctl", "restart", "netie-dms"])
+        wait_for("http://127.0.0.1:8090/health", "netie-dms")
 
 
 def run(cmd: list[str], stdin: str | None = None, cwd: Path | None = None) -> str:
@@ -94,20 +123,26 @@ def preflight() -> None:
         )
 
 
-def code() -> None:
+def code() -> set[str]:
+    """Put the pinned code in place. Returns the pinned checkouts that changed."""
+    changed: set[str] = set()
     if subprocess.run(["id", USER], capture_output=True, check=False, timeout=30).returncode:
         run(["useradd", "--system", "--create-home", "--home-dir", str(STATE),
              "--shell", "/usr/sbin/nologin", USER])  # fmt: skip
     for path, mode in (
         (PREFIX, 0o755), (PREFIX / "bin", 0o750), (ETC, 0o700), (STATE, 0o700),
         (STATE / "openvault-home", 0o700), (STATE / "warehouse", 0o700),
-        (STATE / "sources", 0o700), (STATE / "results", 0o700), (Path("/var/log/netie"), 0o750),
+        (STATE / "sources", 0o700), (STATE / "results", 0o700), (STATE / "crew", 0o700),
+        (Path("/var/log/netie"), 0o750),
     ):  # fmt: skip
         folder(path, mode)
     head = run(["git", "-c", f"safe.directory={SOURCE}", "-C", str(SOURCE), "rev-parse", "HEAD"])
     if netie.pinned_head_as(USER, DMS) != head.strip():
         netie.say("  DMS code")
         if DMS.exists():
+            # A running DMS writes into its own tree while it is being removed.
+            for unit in server_backup.units("netie-dms"):
+                run(["systemctl", "stop", unit])
             shutil.rmtree(DMS)
         run(["git", "-c", "safe.directory=*", "clone", "-q", "--no-hardlinks",
              str(SOURCE), str(DMS)])  # fmt: skip
@@ -116,12 +151,21 @@ def code() -> None:
         path = PREFIX / name
         if netie.pinned_head_as(USER, path) != netie.REPO_REFS[name]:
             netie.say(f"  fetching {name} at {netie.REPO_REFS[name][:8]}")
+            changed.add(name)
             folder(path, 0o755)
             as_netie(
                 f"git init -q && git fetch -q --depth 1 {url} {netie.REPO_REFS[name]}"
                 " && git checkout -q FETCH_HEAD",
                 path,
             )
+    return changed
+
+
+def upgrading() -> bool:
+    """A working install whose DMS code is about to change."""
+    have = netie.pinned_head_as(USER, DMS) if (ETC / "db.env").is_file() else ""
+    want = run(["git", "-c", f"safe.directory={SOURCE}", "-C", str(SOURCE), "rev-parse", "HEAD"])
+    return bool(have) and have != want.strip()
 
 
 def environments() -> None:
@@ -190,9 +234,7 @@ def settings(server: Server, host: str, company: str) -> None:
     password = netie.secret_file(password_file, lambda: netie.secrets.token_urlsafe(18))
     users = ETC / "sso_users.txt"
     if not users.is_file():
-        # As the service user: importing the app as root leaves files it cannot replace.
-        script = ".venv/bin/python scripts/ops/hash_sso_password.py"
-        hashed = as_netie(script, DMS, password).strip()
+        hashed = server.hash_password(password)
         netie.write_private(
             users,
             f"tenant {cfg['tenant_id']} {cfg['company']}\n"
@@ -233,6 +275,31 @@ def settings(server: Server, host: str, company: str) -> None:
         as_netie(f".venv/bin/python -c '{make}' {serving}", DMS)
 
 
+#: Model calls a person may make in a day: about 50 questions.
+CALLS_PER_PERSON = 150
+DEFAULT_PEOPLE = 12
+#: How long an ask waits in line when OpenVault is busy.
+BUSY_WAIT_S = 90
+#: A real model can take longer than the app's 3 s first try, and three calls under a
+#: team's load longer than its 24.55 s whole ask.
+WAITS = {"DMS_PLAIN_FIRST_CALL_S": "30", "DMS_SERVING_DEADLINE_S": "120"}
+
+
+def set_limits(env: Path, people: int | None) -> None:
+    """The daily model-call limit and the busy wait in dms.env. ``people`` not given
+    keeps what is there. The money cap in route_policy.json is not touched."""
+    lines = env.read_text(encoding="utf-8").splitlines()
+    have = dict(line.split("=", 1) for line in lines if "=" in line)
+    want = {}
+    if people is not None or "DMS_BUSY_WAIT_S" not in have:
+        want["DMS_BUDGET_CALLS_PER_DAY"] = str((people or DEFAULT_PEOPLE) * CALLS_PER_PERSON)
+        want["DMS_BUSY_WAIT_S"] = have.get("DMS_BUSY_WAIT_S", str(BUSY_WAIT_S))
+    want |= {key: value for key, value in WAITS.items() if key not in have}
+    lines = [line for line in lines if line.split("=", 1)[0] not in want]
+    lines += [f"{key}={value}" for key, value in want.items()]
+    netie.write_private(env, "".join(f"{line}\n" for line in lines))
+
+
 def certificate(host: str, cert: str | None, key: str | None) -> None:
     folder_mode = 0o750
     TLS.mkdir(parents=True, exist_ok=True)
@@ -268,16 +335,21 @@ def wait_for(url: str, unit: str) -> None:
         try:
             netie._HTTP.open(url, timeout=5).read()
             return
+        except urllib.error.HTTPError as exc:
+            if exc.code == 401:  # up, and asking who is there (Crew, sign-in on)
+                return
+            time.sleep(0.5)
         except OSError:
             time.sleep(0.5)
     log = run(["journalctl", "-u", unit, "-n", "15", "--no-pager"])
     raise netie.Stop(f"{unit} did not start:\n{log}")
 
 
-def start_all(server: Server) -> bool:
+def start_all(server: Server, changed: set[str]) -> bool:
     """Start the units. False when a person still has to unseal the vault."""
     run(["systemctl", "enable", "-q", *UNITS])
-    run(["systemctl", "start", "netie-openvault"])
+    # A new OpenVault commit needs a restart, which seals the vault again.
+    run(["systemctl", "restart" if "openvault" in changed else "start", "netie-openvault"])
     wait_for("http://127.0.0.1:5080/api/healthz", "netie-openvault")
     if server.vault_state() != "open":
         if not sys.stdin.isatty():
@@ -294,6 +366,11 @@ def start_all(server: Server) -> bool:
     run(["systemctl", "restart", "netie-dms"])
     wait_for("http://127.0.0.1:8090/health", "netie-dms")
     return True
+
+
+def start_crew() -> None:
+    run(["systemctl", "restart", "netie-crew"])
+    wait_for("http://127.0.0.1:8020/health", "netie-crew")
 
 
 def tenant(server: Server) -> None:
@@ -318,22 +395,32 @@ def prove(host: str) -> None:
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)
     )
-    checks = {"/health": 200, "/api/v1/spaces": 401, "/": 200}
-    for path, want in checks.items():
-        request = urllib.request.Request("https://127.0.0.1" + path, headers={"Host": host})
+    checks = {
+        (443, "/health"): 200,
+        (443, "/api/v1/spaces"): 401,
+        (443, "/"): 200,
+        (CREW_HTTPS, "/api/spaces"): 401,
+    }
+    for (port, path), want in checks.items():
+        url = f"https://127.0.0.1:{port}{path}"
+        request = urllib.request.Request(url, headers={"Host": f"{host}:{port}"})
         try:
             status = opener.open(request, timeout=30).status
         except urllib.error.HTTPError as exc:
             status = exc.code
-        netie.say(f"  {'OK  ' if status == want else 'FAIL'} https {path} -> {status}")
+        netie.say(f"  {'OK  ' if status == want else 'FAIL'} https :{port}{path} -> {status}")
         if status != want:
-            raise netie.Stop(f"{path} should answer {want}. See journalctl -u netie-dms.")
+            unit = "netie-crew" if port == CREW_HTTPS else "netie-dms"
+            raise netie.Stop(f"{path} should answer {want}. See journalctl -u {unit}.")
 
 
 def install(args: argparse.Namespace) -> int:
     preflight()
+    if upgrading():
+        netie.say("Upgrade: backing up first, so there is a way back.")
+        server_backup.backup(Path(args.backup_dir))
     netie.say("1/4 code and Python")
-    code()
+    changed = code()
     environments()
     studio()
     server = Server()
@@ -343,13 +430,22 @@ def install(args: argparse.Namespace) -> int:
     if not host:
         raise netie.Stop("Give the name people will type: --host studio.example.com")
     settings(server, host, args.company)
+    set_limits(ETC / "dms.env", args.people)
+    own(ETC / "dms.env", 0o600)
     certificate(host, args.cert, args.key)
     netie.say("3/4 services")
     run(["bash", str(DMS / "deploy/systemd/render.sh"), str(PREFIX), USER])
     nginx(host)
-    if not start_all(server):
+    if args.restore:
+        netie.say("Roll back: putting the backup in place before this release starts.")
+        server_backup.restore(Path(args.restore).resolve())
+    if not start_all(server, changed):
         return 3
     tenant(server)
+    # Before anything else can fail: an older install now shows an empty Space list.
+    if server.old_admin():
+        server_people.offer_open_spaces(server, args.open_spaces, sys.stdin.isatty())
+    start_crew()
     netie.say("4/4 check")
     prove(host)
     server_backup.schedule(Path(args.backup_dir), args.keep)
@@ -358,7 +454,11 @@ def install(args: argparse.Namespace) -> int:
     netie.say(
         f"Open https://{host}. Sign-in: {netie.ADMIN_EMAIL}, password in {ETC}/admin_password"
     )
+    netie.say(f"Crew: https://{host}:{CREW_HTTPS}. First owner: the setup code is in")
+    netie.say(f"  {STATE / 'crew' / 'signin-setup-code.txt'}")
     netie.say("After every restart a person runs: server.py unseal")
+    if server.old_admin():
+        netie.say("People still see no Spaces made before this: run server.py open-spaces")
     return 0
 
 
@@ -372,6 +472,16 @@ def main(argv: list[str] | None = None) -> int:
     add.add_argument("--key", help="private key, PEM")
     add.add_argument("--backup-dir", default="/var/backups/netie")
     add.add_argument("--keep", type=int, default=server_backup.KEEP, help="backups kept")
+    add.add_argument(
+        "--open-spaces", action="store_true", help="after an upgrade: yes to open-spaces"
+    )
+    add.add_argument(
+        "--restore", metavar="FILE", help="roll back: restore this backup before starting"
+    )
+    add.add_argument(
+        "--people", type=int, help=f"how many will use it, default {DEFAULT_PEOPLE}"
+    )
+    server_people.add_commands(sub)
     sub.add_parser("unseal", help="type the vault passphrase")
     make = sub.add_parser("backup", help="write one backup file, then drop old ones")
     make.add_argument("--dir", default="/var/backups/netie")
@@ -387,6 +497,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "install":
             return install(args)
         preflight()
+        if args.command in server_people.COMMANDS:
+            return server_people.run(Server(), args)
         if args.command == "unseal":
             Server().unseal()
         elif args.command == "backup":

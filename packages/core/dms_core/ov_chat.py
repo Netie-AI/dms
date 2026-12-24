@@ -71,7 +71,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from dms_core import model_pin
+from dms_core import model_pin, ov_line
+from dms_core.request_owner import current_owner
 
 CHAT_PATH = "/v1/chat/completions"
 API_KEY_ENVS = ("OPENVAULT_API_KEY", "CORTEX_API_KEY")
@@ -1082,8 +1083,23 @@ def _post_chat(
     budget = _OUTPUT_BUDGET.get()
     if budget is not None and sent.get("max_tokens") is None:
         sent["max_tokens"] = budget
+    # BUSY-LINE-01: with the setting on, a busy answer waits its turn. Time in the
+    # line is not counted against this call's own deadline (the 3 s first hop finds a
+    # dead OpenVault; a 429 shows it is alive).
+    lined = ov_line.wait_budget_s() > 0
+    person = current_owner() or ""
+    allowance = end - time.monotonic()
+    waiting = lined and ov_line.LINE.crowded()
+    busy_seen: OvBusy | None = None
     attempt = 0
     while True:
+        if waiting:
+            if not ov_line.LINE.take_turn(person, ov_line.ask_end(_DEADLINE.get())):
+                raise busy_seen or OvBusy(status=429, retry_after_s=None)
+            end = time.monotonic() + allowance
+            bound = _DEADLINE.get()
+            if bound is not None:
+                end = min(end, bound)
         attempt += 1
         left = end - time.monotonic()
         if left <= 0:
@@ -1097,6 +1113,10 @@ def _post_chat(
             return _send(target, headers, dict(sent), min(wait_s + upstream, left + upstream), post)
         except OvBusy as busy:
             busy.attempts = attempt
+            if lined:
+                busy_seen, waiting = busy, True
+                ov_line.LINE.hold(busy.retry_after_s)
+                continue
             pause = _retry_pause(busy.retry_after_s, end, attempt)
             if pause is None:
                 raise

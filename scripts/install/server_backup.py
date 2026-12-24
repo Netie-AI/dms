@@ -30,7 +30,9 @@ KEEP = 7
 CHECK_DB = "dms_restore_check"
 #: Our own scratch folders inside the data folder.
 WORK = "netie-work-"
-STATE_DIRS = ("warehouse", "sources", "results")
+STATE_DIRS = ("warehouse", "sources", "results", "crew")
+#: Stopped while files are copied or replaced. An older install has no Crew unit.
+APPS = ("netie-crew", "netie-dms", "netie-cortex")
 
 
 def sh(cmd: list[str], stdout=None, stdin=None) -> None:
@@ -100,6 +102,14 @@ def scratch() -> Iterator[Path]:
             yield Path(made)
 
 
+def units(*names: str) -> list[str]:
+    return [n for n in names if Path(f"/etc/systemd/system/{n}.service").is_file()]
+
+
+def present() -> list[str]:
+    return [n for n in STATE_DIRS if (STATE / n).is_dir()]
+
+
 def backup(folder: Path) -> Path:
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     target = folder / f"netie-backup-{datetime.now():%Y%m%d-%H%M%S-%f}.tar.gz"
@@ -107,15 +117,16 @@ def backup(folder: Path) -> Path:
     with scratch() as stage:
         with open(stage / "dms.dump", "wb", opener=private) as out:
             as_postgres("pg_dump", "-Fc", "dms", stdout=out)
+        running = units(*APPS)
         try:
-            sh(["systemctl", "stop", "netie-dms", "netie-cortex"])
-            for name in STATE_DIRS:
+            sh(["systemctl", "stop", *running])
+            for name in present():
                 shutil.copytree(STATE / name, stage / "state" / name, symlinks=True)
             for name in netie.CORTEX_STATE:
                 if (CORTEX / name).is_dir():
                     shutil.copytree(CORTEX / name, stage / "cortex-state" / name, symlinks=True)
         finally:
-            sh(["systemctl", "start", "netie-cortex", "netie-dms"])
+            sh(["systemctl", "start", *reversed(running)])
         copy_vault(STATE / "openvault-home", stage / "openvault-home")
         shutil.copytree(ETC, stage / "etc")
         try:
@@ -137,7 +148,9 @@ def private(path: str, flags: int) -> int:
 def unpack(source: Path, into: Path) -> None:
     with tarfile.open(source) as tar:
         tar.extractall(into, filter="data")
-    wanted = ["dms.dump", "etc", "openvault-home", *(f"state/{n}" for n in STATE_DIRS)]
+    # A backup made before Crew was part of the team install has no state/crew.
+    needed = [n for n in STATE_DIRS if n != "crew"]
+    wanted = ["dms.dump", "etc", "openvault-home", *(f"state/{n}" for n in needed)]
     missing = [name for name in wanted if not (into / name).exists()]
     if missing:
         raise netie.Stop(f"This backup is incomplete, nothing was changed: no {missing}")
@@ -172,10 +185,11 @@ def check(source: Path) -> None:
                 raise netie.Stop("The restored database has no DMS tables.")
         finally:
             as_postgres("dropdb", "--if-exists", CHECK_DB)
-        for path in (stage / "openvault-home").glob("*.db"):
+        vault = (stage / "openvault-home").glob("*.db")
+        for path in [*vault, *(stage / "state" / "crew").glob("*.db")]:
             with closing(sqlite3.connect(path)) as con:
                 if con.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
-                    raise netie.Stop(f"Vault file {path.name} is damaged in this backup.")
+                    raise netie.Stop(f"{path.name} is damaged in this backup.")
         files = [str(p) for p in (stage / "state" / "warehouse").glob("*.duckdb")]
         open_data_files(files)
     netie.say(f"Restore check passed: {tables} database tables, {len(files)} data files opened.")
@@ -183,8 +197,11 @@ def check(source: Path) -> None:
 
 def swap_files(stage: Path, aside: Path) -> None:
     for name in (*STATE_DIRS, "openvault-home"):
-        (STATE / name).rename(aside / name)
         origin = stage / name if name == "openvault-home" else stage / "state" / name
+        if not origin.is_dir():
+            continue
+        if (STATE / name).is_dir():
+            (STATE / name).rename(aside / name)
         shutil.copytree(origin, STATE / name, symlinks=True)
     for name in netie.CORTEX_STATE:
         origin = stage / "cortex-state" / name
@@ -235,7 +252,8 @@ def restore(source: Path) -> None:
         as_postgres("createdb", "-O", "dms", new)
         load_dump(new, stage / "dms.dump")
         try:
-            sh(["systemctl", "stop", "netie-dms", "netie-cortex", "netie-openvault"])
+            running = units(*APPS, "netie-openvault")
+            sh(["systemctl", "stop", *running])
             aside.mkdir(mode=0o700)
             try:
                 swap_files(stage, aside)
@@ -252,7 +270,7 @@ def restore(source: Path) -> None:
         finally:
             sh(["chown", "-R", "netie:netie", str(STATE), str(CORTEX / "data"),
                 str(CORTEX / "packs")])  # fmt: skip
-            sh(["systemctl", "start", "netie-openvault", "netie-cortex", "netie-dms"])
+            sh(["systemctl", "start", *reversed(units(*APPS, "netie-openvault"))])
     netie.say(f"Restored {source.name}. Previous files: {aside}. Previous database: {old}.")
     netie.say("The vault is locked: run server.py unseal with the backup's passphrase.")
 
