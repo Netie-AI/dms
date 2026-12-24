@@ -103,7 +103,36 @@ RIGHT = {
     ),
 }
 
+RIGHT_COMPARED = {
+    # 5 * 20 is not over 100, 7 * 20 is, 9 * 20 is not over 200
+    "a_comparison_beside_the_key": (
+        f"SELECT COUNT(*) AS n FROM {C} c JOIN {R} o ON c.customer_id = o.customer_id "
+        "WHERE o.amount * 20 > c.credit",
+        [(1,)],
+    ),
+    "children_added_up_first_then_compared": (
+        f"SELECT COUNT(*) AS n FROM {C} c JOIN (SELECT customer_id, SUM(amount) AS paid "
+        f"FROM {R} GROUP BY customer_id) p ON p.customer_id = c.customer_id "
+        "WHERE p.paid * 10 > c.credit",
+        [(1,)],
+    ),
+    "the_same_in_a_named_step": (
+        f"WITH p AS (SELECT customer_id, SUM(amount) AS paid FROM {R} GROUP BY customer_id) "
+        f"SELECT COUNT(*) AS n FROM {C} c JOIN p ON p.customer_id = c.customer_id "
+        "WHERE p.paid * 10 > c.credit",
+        [(1,)],
+    ),
+}
+RIGHT.update(RIGHT_COMPARED)
+
 WRONG = {
+    # a comparison in place of the key pairs every customer with every smaller order
+    "a_comparison_and_no_key": f"SELECT COUNT(*) AS n FROM {C} c JOIN {R} o "
+    "ON o.amount < c.credit",
+    "a_comparison_and_a_repeated_total": f"SELECT SUM(c.credit) AS s FROM {C} c "
+    f"JOIN {R} o ON c.customer_id = o.customer_id WHERE o.amount * 100 > c.credit",
+    "a_comparison_that_may_replace_the_key": f"SELECT COUNT(*) AS n FROM {C} c JOIN {R} o "
+    "ON c.customer_id = o.customer_id OR o.amount < c.credit",
     # 100 + 100 + 200 where the credit of those customers is 300
     "parent_total_over_children": f"SELECT SUM(c.credit) AS s FROM {C} c "
     f"JOIN {R} o ON c.customer_id = o.customer_id",

@@ -5020,7 +5020,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
     from dms_core.ids import mint_id
 
     from dms_executor.abstain import build_abstain
-    from dms_executor.envelope import build_answer_envelope, say_each_currency
+    from dms_executor.envelope import build_answer_envelope, say_each_currency, say_one_total
 
     private = personal_output.refusal(state, session_id=session_id)
     if private is not None:
@@ -5172,6 +5172,7 @@ def _envelope(state: _Loop, *, space_id: str | None, session_id: str | None) -> 
             beside = f"{beside} {state.left_out.left_out_line()}".strip()
         rows = _served_rows(state)
         said = say_each_currency(_served_text(state).strip(), rows, str(state.sql or ""))
+        said = say_one_total(said, state.question, rows, str(state.sql or ""))
         text = f"{lead}\n{said}\n{beside}".strip()
         text = personal_output.say_withheld(state, text)
         hint = _unmask_granted(state.mapped["masker"], state.chart_src, state.unmask_columns)

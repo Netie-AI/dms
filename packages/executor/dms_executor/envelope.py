@@ -563,7 +563,12 @@ _PER_GROUP_ASK = re.compile(
 _GROUP_BY = re.compile(r"\bgroup\s+by\b", re.I)
 
 
-def _requests_multiple_rows(question: str | None) -> bool:
+#: Said beside a single total when the question may have asked for its parts.
+ONE_TOTAL = "This is a single total for everything the question covers, not split into parts."
+
+
+def _requests_multiple_rows(question: str | None, *, by: bool = True) -> bool:
+    """``by=False`` leaves out a bare "by X", which can also name who did it."""
     q = question or ""
     m = _TOP_N_ASK.search(q)
     if m:
@@ -572,7 +577,17 @@ def _requests_multiple_rows(question: str | None) -> bool:
                 return True
         except ValueError:
             pass
-    return bool(_PER_GROUP_ASK.search(q))
+    hit = _PER_GROUP_ASK.search(q)
+    if hit and not by and hit.group(0).lower().startswith("by"):
+        return _requests_multiple_rows(q[hit.end() :], by=False)
+    return bool(hit)
+
+
+def say_one_total(text: str, question: str, rows: list[dict[str, Any]], sql: str) -> str:
+    """``text``, called a single total when the question may have asked for its parts."""
+    if _should_demote_shape_mismatch(question=question, sql=sql, rows=rows):
+        return f"{text}\n{ONE_TOTAL}".strip()
+    return text
 
 
 #: E10-PIVOT-01: a conditional aggregate, one per asked group, side by side.
@@ -2559,6 +2574,10 @@ def build_answer_envelope(
         not abstained
         and not judged
         and _should_demote_shape_mismatch(question=question, sql=sql_used, rows=rows_out)
+        # ONE-TOTAL-01: "orders handled by staff in Penang" names whose orders, and the words
+        # cannot tell that from a breakdown. The model wrote this SQL for this question, so
+        # its total is served and called one total. "Top 3" and "for each" still refuse.
+        and (badge_out != "AI_SQL_RAN" or _requests_multiple_rows(question, by=False))
     ):
         badge_out = "ABSTAIN"
         abstained = True

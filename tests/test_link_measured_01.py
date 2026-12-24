@@ -1,0 +1,144 @@
+"""LINK-MEASURED-01: two systems that name the same code differently.
+
+The CRM keeps the ERP's customer code as ``erp_ref``. No key and no name match links
+them, so the rows decide. Every refused case would pair rows that do not belong together.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import pytest
+from dms_executor import join_measured
+from dms_executor.inplace_query import (
+    InplaceQueryError,
+    build_space_catalog,
+    execute_space_sql,
+    reset_inplace_cache,
+)
+from fixtures.trading_company import build_trading_company_space
+from test_trading_company_ops import rig, shim  # noqa: F401 - pytest fixtures
+
+
+def _db(path: Path, ddl: str, rows: dict[str, list[tuple[Any, ...]]]) -> None:
+    con = sqlite3.connect(path)
+    con.executescript(ddl)
+    for table, data in rows.items():
+        marks = ",".join("?" * len(data[0]))
+        con.executemany(f"insert into {table} values ({marks})", data)
+    con.commit()
+    con.close()
+
+
+@pytest.fixture
+def space(
+    rig: Any,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Any:
+    fx = build_trading_company_space(rig.client, tmp_path)
+    root = tmp_path / "sqlite_sources"
+    root.mkdir()
+    monkeypatch.setenv("DMS_SQLITE_SOURCE_ROOT", str(root))
+    _db(
+        root / "erp.sqlite",
+        """create table buyers (cust_code text primary key, region text, seats integer);
+           create table loose (tag text, region text);""",
+        {
+            "buyers": [(f"C{i:04d}", "North" if i % 2 else "South", i) for i in range(1, 61)],
+            # every code twice: neither row is the one meant
+            "loose": [(f"C{i:04d}", r) for i in range(1, 61) for r in ("North", "South")],
+        },
+    )
+    _db(
+        root / "crm.sqlite",
+        """create table deals (deal_no integer primary key, erp_ref text, half_ref text,
+                               few_ref text, qty integer);""",
+        {
+            "deals": [
+                (
+                    n,
+                    f"C{n % 50 + 1:04d}",
+                    f"C{n % 50 + 1:04d}" if n % 2 else f"X{n:04d}",
+                    f"C{n % 5 + 1:04d}",
+                    n % 50 + 1,
+                )
+                for n in range(1, 101)
+            ]
+        },
+    )
+    rig.as_person("mei_sg")
+    for name in ("erp", "crm"):
+        reg = rig.client.post(
+            f"/v1/spaces/{fx.space_id}/inplace-sources",
+            json={
+                "source_id": f"src_{name}",
+                "alias": name,
+                "name": name,
+                "kind": "sqlite",
+                "database": f"{name}.sqlite",
+                "owner_person_id": "mei_sg",
+                "query_person_ids": ["mei_sg"],
+                "location": "Singapore",
+            },
+        )
+        assert reg.status_code == 201, reg.text
+    reset_inplace_cache()
+    monkeypatch.setenv(join_measured.FLAG, "1")
+    return rig, fx.space_id
+
+
+def _run(space: Any, sql: str) -> tuple[list[tuple[Any, ...]], dict[str, Any]]:
+    own, space_id = space
+    catalog = build_space_catalog(
+        space_id=space_id, warehouse=own.lake, lake_grantable=set(), caller_person_id="mei_sg"
+    )
+    rows = [tuple(r.values()) for r in execute_space_sql(sql, catalog).rows]
+    return rows, catalog.get("measured_links") or {}
+
+
+BY_REGION = (
+    "SELECT b.region, COUNT(*) AS n FROM crm.deals d JOIN erp.buyers b "
+    "ON d.{col} = b.{key} GROUP BY b.region ORDER BY b.region"
+)
+
+
+def test_a_code_under_another_name_links_the_two_systems(space: Any) -> None:
+    rows, said = _run(space, BY_REGION.format(col="erp_ref", key="cust_code"))
+    assert rows == [("North", 50), ("South", 50)]
+    assert list(said) == [
+        "crm.deals and erp.buyers are linked by erp_ref and cust_code: "
+        "50 of 50 codes checked were found."
+    ]
+
+
+def test_off_the_flag_the_join_stays_refused(space: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(join_measured.FLAG)
+    with pytest.raises(InplaceQueryError, match="unverified_join"):
+        _run(space, BY_REGION.format(col="erp_ref", key="cust_code"))
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        pytest.param(BY_REGION.format(col="half_ref", key="cust_code"), id="half_not_found"),
+        pytest.param(BY_REGION.format(col="few_ref", key="cust_code"), id="five_codes_only"),
+        # 1 to 50 is found in any table numbered from 1
+        pytest.param(BY_REGION.format(col="qty", key="seats"), id="counting_numbers"),
+        pytest.param(
+            "SELECT b.region, COUNT(*) AS n FROM crm.deals d JOIN erp.loose b "
+            "ON d.erp_ref = b.tag GROUP BY b.region",
+            id="no_side_names_one_row",
+        ),
+        pytest.param(
+            "SELECT SUM(b.seats) AS s FROM crm.deals d JOIN erp.buyers b "
+            "ON d.erp_ref = b.cust_code",
+            id="parent_total_repeated_per_deal",
+        ),
+    ],
+)
+def test_a_link_the_rows_do_not_show_is_refused(space: Any, sql: str) -> None:
+    with pytest.raises(InplaceQueryError, match="unverified_join"):
+        _run(space, sql)
