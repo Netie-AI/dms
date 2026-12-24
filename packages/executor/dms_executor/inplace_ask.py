@@ -84,6 +84,7 @@ from dms_executor.plain_path import (
     _unread_cells,
     _unread_envelope,
     _xml,
+    database_error,
     join_fanout_reason,
     mask_result,
     model_call_s,
@@ -781,7 +782,7 @@ def _handle_run_sql(
         return json.dumps({"error": state.failed}), True, state.sql_failures > 1
     except Exception as exc:  # noqa: BLE001
         state.sql_failures += 1
-        state.failed = f"{type(exc).__name__}: {str(exc)[:300]}"
+        state.failed = database_error(exc, statement, SERVING_DIALECT, width=300)
         if by_data:
             state.failed = personal_output.error_text(state, read_as, state.failed, count)
         return json.dumps({"error": state.failed}), True, state.sql_failures > 1

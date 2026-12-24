@@ -1892,7 +1892,7 @@ def _run_sql(state: _Loop, sql: str, *, peek: bool = False) -> tuple[str, bool, 
             store=not peek and not by_data,
         )
     except Exception as exc:  # noqa: BLE001
-        err = f"{type(exc).__name__}: {str(exc)[:400]}"
+        err = database_error(exc, statement, state.mapped["dialect"])
         result = None
     state.executes += 1
     if err or result is None:
@@ -4210,6 +4210,48 @@ def _lookup_name_reason(sql: str, mapped: Mapping[str, Any]) -> str | None:
     return None
 
 
+#: Errors in which the engine copies the cell it could not read. DuckDB, Postgres, MySQL.
+_ECHOES_A_CELL = frozenset(
+    {
+        "ConversionException",
+        "InvalidInputException",
+        "OutOfRangeException",
+        "DataError",
+        "InvalidTextRepresentation",
+        "InvalidDatetimeFormat",
+        "DatetimeFieldOverflow",
+        "NumericValueOutOfRange",
+    }
+)
+
+
+def database_error(exc: BaseException, sql: str, dialect: str | None, *, width: int = 400) -> str:
+    """What the database said, for the writer and the notes, without a stored cell.
+
+    ``Could not convert string 'RS622XK' to INT32`` names the column instead, which the
+    writer needs and the asker may read (C-LOOP's rule, ``sql_loop.typed_db_error``).
+    """
+    name = type(exc).__name__
+    if name not in _ECHOES_A_CELL:
+        return f"{name}: {str(exc)[:width]}"
+    import sqlglot
+    from sqlglot import exp
+
+    from dms_executor.sql_loop import typed_db_error
+
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect or SERVING_DIALECT)
+        columns = {c.name for c in tree.find_all(exp.Column) if c.name}
+    except Exception:  # noqa: BLE001 - no name is the safe answer
+        columns = set()
+    column = typed_db_error(exc, columns).partition(":")[2]
+    where = f" in {column}" if column else ""
+    return (
+        f"{name}: a stored value{where} does not convert to the type this statement casts it "
+        "to. TRY_CAST reads it as NULL instead of stopping."
+    )
+
+
 def _execute(
     path: Path, dialect: str, sql: str, *, store: bool = True
 ) -> tuple[dict[str, Any] | None, str | None]:
@@ -4240,7 +4282,7 @@ def _execute(
     except Exception as exc:
         if fired["hit"] or "interrupt" in type(exc).__name__.lower():
             return None, "statement_timeout"
-        return None, f"{type(exc).__name__}: {str(exc)[:400]}"
+        return None, database_error(exc, sql, dialect)
     finally:
         timer.cancel()
         db.close()
