@@ -302,6 +302,24 @@ def test_a_median_reads_two_columns_with_the_filter_and_is_worked_out_here(
     assert "'Billing'" in read  # the filter runs at the source
 
 
+def test_a_form_computed_here_over_too_many_rows_says_what_to_write(
+    desk: tuple[FakeMySQLServer, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dms_executor import inplace_query
+
+    monkeypatch.setattr(inplace_query, "FETCH_CAP", 3)
+    _server_, catalog = desk
+    with pytest.raises(InplaceQueryError) as err:
+        execute_space_sql("SELECT MEDIAN(id) AS m FROM desk_db.tickets", catalog)
+    assert err.value.code == "too_many_rows"
+    for word in ("median()", "desk_db.tickets", "Filter", "ROW_NUMBER"):
+        assert word in err.value.detail
+    # The same rows added up by the source are one row.
+    assert execute_space_sql("SELECT SUM(id) AS s FROM desk_db.tickets", catalog).rows == [
+        {"s": 15}
+    ]
+
+
 def test_a_zero_divisor_is_said_not_hidden(
     desk: tuple[FakeMySQLServer, dict[str, Any]],
 ) -> None:

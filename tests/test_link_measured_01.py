@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from dms_executor import join_measured
+from dms_executor import inplace_query, join_measured
 from dms_executor.inplace_query import (
     InplaceQueryError,
     build_space_catalog,
@@ -47,10 +47,16 @@ def space(
         """create table buyers (cust_code text primary key, region text, seats integer);
            create table loose (tag text, region text);
            create table branches (branch_name text primary key, desks integer);
-           create table grades (grade text primary key, points integer);""",
+           create table grades (grade text primary key, points integer);
+           create table moves (move_no integer primary key, place text, buyer text, n integer,
+                               foreign key (place) references branches(branch_name),
+                               foreign key (buyer) references buyers(cust_code));""",
         {
             "buyers": [(f"C{i:04d}", "North" if i % 2 else "South", i) for i in range(1, 61)],
             "branches": [(n, len(n)) for n in ("Penang", "Ipoh", "Kuching", "Johor")],
+            "moves": [
+                (i, ("Penang", "Ipoh", "Kuching")[i % 3], f"C{i:04d}", i) for i in range(1, 31)
+            ],
             "grades": [(g, i) for i, g in enumerate("ABCDEF")],
             # every code twice: neither row is the one meant
             "loose": [(f"C{i:04d}", r) for i in range(1, 61) for r in ("North", "South")],
@@ -220,3 +226,50 @@ def test_membership_on_codes_that_do_not_match_is_refused(space: Any) -> None:
     )
     with pytest.raises(InplaceQueryError, match="unverified_join"):
         _run(space, sql)
+
+
+BUYER_DEALS = (
+    "SELECT b.region, SUM(d.qty) AS q FROM crm.deals d JOIN erp.buyers b "
+    "ON d.erp_ref = b.cust_code WHERE d.qty + b.seats > 0 GROUP BY b.region ORDER BY 1"
+)
+PER_SOURCE = (
+    "WITH q AS (SELECT erp_ref, SUM(qty) AS q FROM crm.deals GROUP BY erp_ref) "
+    "SELECT b.region, SUM(q.q) AS q FROM q JOIN erp.buyers b ON q.erp_ref = b.cust_code "
+    "GROUP BY b.region ORDER BY 1"
+)
+
+
+def test_whole_tables_are_not_read_here_to_join_them(
+    space: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    right = [("North", 1250), ("South", 1300)]
+    assert _run(space, BUYER_DEALS)[0] == right
+    monkeypatch.setattr(inplace_query, "FETCH_CAP", 70)
+    with pytest.raises(InplaceQueryError) as stopped:
+        _run(space, BUYER_DEALS)
+    assert stopped.value.code == "too_many_rows_to_join"
+    assert "one CTE" in stopped.value.detail and "crm.deals" in stopped.value.detail
+    # The same question, added up in the source first, fits.
+    assert _run(space, PER_SOURCE)[0] == right
+
+
+def test_a_result_too_long_to_hold_is_refused_not_cut(
+    space: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(inplace_query, "FETCH_CAP", 70)
+    with pytest.raises(InplaceQueryError) as stopped:
+        _run(space, "SELECT deal_no FROM crm.deals")
+    assert stopped.value.code == "result_too_large"
+    assert len(_run(space, "SELECT deal_no FROM crm.deals LIMIT 70")[0]) == 70
+
+
+@pytest.mark.parametrize(
+    ("sql", "several"),
+    [(BUYER_DEALS, True), (PER_SOURCE, True), ("SELECT COUNT(*) FROM crm.deals", False)],
+)
+def test_the_advice_knows_when_two_sources_are_read(space: Any, sql: str, several: bool) -> None:
+    own, space_id = space
+    catalog = build_space_catalog(
+        space_id=space_id, warehouse=own.lake, lake_grantable=set(), caller_person_id="mei_sg"
+    )
+    assert inplace_query.several_sources(sql, catalog) is several

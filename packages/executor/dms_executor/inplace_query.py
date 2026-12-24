@@ -25,6 +25,7 @@ Properties enforced:
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import threading
@@ -453,8 +454,11 @@ def open_readonly_source(
                 "connect_timeout": CONNECT_TIMEOUT_S,
             }
             kwargs.update(_mysql_line(cfg))
+            # A server that stops answering is given up on a little after its own limit.
+            kwargs["read_timeout"] = STATEMENT_TIMEOUT_S + CONNECT_TIMEOUT_S
             raw_con = pymysql.connect(**kwargs)
             mysql_keepalive(raw_con)
+            _limit_mysql_statements(raw_con)
             _lock_driver_readonly(raw_con, "mysql")
         elif cfg.kind == "sqlserver":
             try:
@@ -477,6 +481,7 @@ def open_readonly_source(
                     readonly=True,
                     timeout=CONNECT_TIMEOUT_S,
                 )
+                raw_con.timeout = STATEMENT_TIMEOUT_S
             except ImportError as exc:
                 try:
                     import pymssql  # type: ignore[import-not-found]
@@ -491,6 +496,7 @@ def open_readonly_source(
                     password=password,
                     database=cfg.database,
                     login_timeout=CONNECT_TIMEOUT_S,
+                    timeout=STATEMENT_TIMEOUT_S,
                 )
         elif cfg.kind == "sqlite":
             path = _resolve_sqlite_file(cfg.database)
@@ -652,18 +658,43 @@ def _cell(value: Any) -> Any:
     return json_cell(value)
 
 
+#: MariaDB, MySQL, and the ODBC state of a SQL Server query that ran out of time.
+_STOPPED_BY_SERVER = frozenset({1969, 3024, "HYT00", "HYT01"})
+
+
+def _limit_mysql_statements(con: Any) -> None:
+    """MariaDB counts seconds, MySQL milliseconds. Each refuses the other's setting."""
+    for setting in (
+        f"max_statement_time = {STATEMENT_TIMEOUT_S}",
+        f"max_execution_time = {STATEMENT_TIMEOUT_S * 1000}",
+    ):
+        try:
+            with con.cursor() as cur:
+                cur.execute(f"SET SESSION {setting}")
+            return
+        except Exception:  # noqa: BLE001 - the other server, or one too old for either
+            continue
+    logging.getLogger(__name__).warning("inplace source has no statement time limit")
+
+
 @contextmanager
 def _statement_limit(con: Any) -> Any:
     """Stop one statement on a connected database after STATEMENT_TIMEOUT_S.
 
-    sqlite and DuckDB offer ``interrupt``, psycopg offers ``cancel``. A driver
-    with neither (pymysql, pyodbc) is not limited here.
+    sqlite and DuckDB offer ``interrupt``, psycopg offers ``cancel``. MySQL, MariaDB and
+    SQL Server stop it themselves (set when the session opens) and answer with a code.
     """
     while hasattr(con, "_inner"):
         con = con._inner
     stop = getattr(con, "interrupt", None) or getattr(con, "cancel", None)
+    late = "the query took longer than allowed"
     if not callable(stop):
-        yield
+        try:
+            yield
+        except Exception as exc:
+            if exc.args and exc.args[0] in _STOPPED_BY_SERVER:
+                raise InplaceQueryError("statement_timeout", late) from exc
+            raise
         return
     fired = threading.Event()
 
@@ -672,7 +703,6 @@ def _statement_limit(con: Any) -> Any:
         with suppress(Exception):
             stop()
 
-    late = "the query took longer than allowed"
     timer = threading.Timer(STATEMENT_TIMEOUT_S, arm)
     timer.daemon = True
     timer.start()
@@ -688,6 +718,49 @@ def _statement_limit(con: Any) -> Any:
         raise InplaceQueryError("statement_timeout", late)
 
 
+#: Rows of one statement held in this process. A join of a 14 million row table with an
+#: uploaded file read all of it here and the service was stopped for memory (FETCH-CAP-01).
+FETCH_CAP = 500_000
+
+
+def _too_many(tables: Sequence[str] = (), why: str = "") -> InplaceQueryError:
+    if tables and why:
+        # One source, and a form it does not run with DuckDB's meaning (``same_meaning``).
+        return InplaceQueryError(
+            "too_many_rows",
+            f"{why} is worked out here, which would read more than {FETCH_CAP:,} rows of "
+            f"{', '.join(tables)}. Filter them, a date range for example, or write it with what "
+            "the database runs itself: COUNT, SUM, AVG, MIN, MAX, ROW_NUMBER, date_diff",
+        )
+    if not tables:
+        return InplaceQueryError(
+            "result_too_large",
+            f"the result has more than {FETCH_CAP:,} rows. Add them up, or narrow it",
+        )
+    return InplaceQueryError(
+        "too_many_rows_to_join",
+        f"joining here would read more than {FETCH_CAP:,} rows of {', '.join(tables)}. Give "
+        "each connected source one CTE that filters, joins and adds up only its own tables, "
+        "grouped by the key, then join the CTEs on that key",
+    )
+
+
+def _capped(query: exp.Expression) -> exp.Expression:
+    """``query`` asking for one row more than is held, so the source stops there."""
+    if isinstance(query, exp.Select) and not query.args.get("limit"):
+        return query.limit(FETCH_CAP + 1, copy=False)
+    return query
+
+
+def _held(query: exp.Expression) -> exp.Expression:
+    """``_capped`` for a statement that can return more than one row, on a copy."""
+    one_row = isinstance(query, exp.Select) and not query.args.get("group")
+    if one_row and all(item.find(exp.AggFunc) for item in query.expressions):
+        if query.find(exp.Window) is None:
+            return query
+    return _capped(query.copy())
+
+
 def _exec_fetch_all(
     guard: _ReadOnlyConnectionGuard, sql: str, params: Sequence[Any] = ()
 ) -> tuple[list[str], list[tuple[Any, ...]]]:
@@ -700,7 +773,7 @@ def _exec_fetch_all(
                 cur.execute(sql)
             # Two columns called ``id`` are two columns. A dict row kept only the last one.
             cols = distinct_names([str(d[0]) for d in (cur.description or [])])
-            rows = [tuple(r) for r in cur.fetchall()]
+            rows = [tuple(r) for r in cur.fetchmany(FETCH_CAP + 1)]
         return cols, rows
     finally:
         cur.close()
@@ -2158,10 +2231,12 @@ def _push_part(
         if not _exact(catalog, dialect):
             sql, names = _rewrite_for_single_source(node, cfg, own, dialect)
             cols, rows = _exec_fetch_all(guard, sql)
+            if len(rows) > FETCH_CAP:
+                raise _too_many(names)
             return _Part(sql, tuple(names), cols, rows)
         server, _zone = source_push.settle(guard, dialect)
         try:
-            made = source_push.translate(node, own, server)
+            made = source_push.translate(_held(node), own, server)
         except source_push.NotSame:
             return None
         if any(c.name is None for c in made.columns):
@@ -2175,6 +2250,8 @@ def _push_part(
             _key, entry = _resolve_table_entry(catalog, table)
             if entry is not None and entry["name"] not in touched:
                 touched.append(str(entry["name"]))
+        if len(rows) > FETCH_CAP:
+            raise _too_many(touched)
         names = [str(c.name) for c in made.columns]
         return _Part(made.sql, tuple(touched), names, source_push.values(rows, made))
 
@@ -2215,7 +2292,7 @@ def _rewrite_for_single_source(
             alias=exp.TableAlias(this=exp.to_identifier(alias)),
         )
 
-    rewritten = sub_tree.copy().transform(_swap)
+    rewritten = _capped(sub_tree.copy().transform(_swap))
     return _render_for(rewritten, dialect), touched
 
 
@@ -2543,6 +2620,20 @@ def _try_build_preagg_plan(
     return group_keys, agg_specs, _apply_rewrite
 
 
+def several_sources(sql: str, catalog: Mapping[str, Any]) -> bool:
+    """Whether a statement reads tables of more than one source."""
+    try:
+        tree = sqlglot.parse_one(sql, read=SERVING_DIALECT)
+    except Exception:  # noqa: BLE001 - what cannot be read is not known to
+        return False
+    found = {
+        str(ent["source_id"])
+        for table in tree.find_all(exp.Table)
+        if (ent := _resolve_table_entry(catalog, table)[1]) is not None
+    }
+    return len(found) > 1
+
+
 def _reads_outside(
     query: exp.Expression, tables: Sequence[exp.Table], catalog: Mapping[str, Any]
 ) -> bool:
@@ -2765,11 +2856,11 @@ def _push_flat_remote_table(
             push_q = push_q.group_by(
                 *[exp.Column(this=exp.Identifier(this=gk, quoted=True)) for gk in group_keys]
             )
-            made = _made(push_q)
+            made = _made(_capped(push_q))
             if server is not None and made is None:
                 preagg = None
             else:
-                pushed_sql = made.sql if made else _render_for(push_q, dialect)
+                pushed_sql = made.sql if made else _render_for(_capped(push_q), dialect)
                 fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
                 apply_rewrite()
         if preagg is None:
@@ -2795,13 +2886,15 @@ def _push_flat_remote_table(
             push_q = exp.select(*proj_cols).from_(from_tbl)
             for lf in local_filters:
                 push_q = push_q.where(lf)
-            made = _made(push_q)
-            pushed_sql = made.sql if made else _render_for(push_q, dialect)
+            made = _made(_capped(push_q))
+            pushed_sql = made.sql if made else _render_for(_capped(push_q), dialect)
             fetched_cols, fetched_rows = _exec_fetch_all(guard, pushed_sql)
         if made is not None:
             fetched_cols = [str(c.name) for c in made.columns]
             fetched_rows = source_push.values(fetched_rows, made)
 
+    if len(fetched_rows) > FETCH_CAP:
+        raise _too_many([str(info["name"])], why)
     temp_name = f"_inplace_rel_{temp_idx}"
     _materialize_rows_in_duckdb(
         mem_con, temp_name, fetched_cols, fetched_rows, col_types, zoned=bool(why)
@@ -2907,7 +3000,7 @@ def _run_validated(
                 server, zone = source_push.settle(guard, dialect)
                 touched_names = [str(e["name"]) for e in entries_used.values()]
                 try:
-                    made = source_push.translate(qualified_tree, src_tables, server)
+                    made = source_push.translate(_held(qualified_tree), src_tables, server)
                 except source_push.NotSame as exc:
                     why = exc.why
                     clock = source_push.read_clock(qualified_tree, guard, dialect)
@@ -2924,6 +3017,8 @@ def _run_validated(
                 )
                 cols, raw_rows = _exec_fetch_all(guard, pushed_sql)
         if not why:
+            if len(raw_rows) > FETCH_CAP:
+                raise _too_many()
             rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
             owner_meta = (
                 store.source_owner_for_table(space_id, touched_names[0]) if touched_names else None
@@ -2963,7 +3058,9 @@ def _run_validated(
             with _statement_limit(con):
                 cur = con.execute(normalized_sql)
                 cols = distinct_names([str(d[0]) for d in (cur.description or [])])
-                raw_rows = cur.fetchall()
+                raw_rows = cur.fetchmany(FETCH_CAP + 1)
+                if len(raw_rows) > FETCH_CAP:
+                    raise _too_many()
         finally:
             con.close()
         rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
@@ -3227,9 +3324,11 @@ def _run_validated(
         with _statement_limit(mem):
             cur = mem.execute(final_sql)
             cols = distinct_names([str(d[0]) for d in (cur.description or [])])
-            raw_rows = cur.fetchall()
+            raw_rows = cur.fetchmany(FETCH_CAP + 1)
     finally:
         mem.close()
+    if len(raw_rows) > FETCH_CAP:
+        raise _too_many()
 
     rows = [{cols[i]: _cell(r[i]) for i in range(len(cols))} for r in raw_rows]
     # Update row_count for attached DuckDB queries now that final rows are known

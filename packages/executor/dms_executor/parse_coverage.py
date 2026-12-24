@@ -44,6 +44,7 @@ from __future__ import annotations
 import math
 import operator
 import os
+import re
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -75,6 +76,8 @@ _SAMPLE = 200
 #: Example cells a sentence names.
 _EXAMPLES = 3
 _DIGITS = "0123456789"
+#: A date written in digits, the only text beside an amount that a sentence quotes.
+_DATED = re.compile(r"\d{1,4}([/.-])\d{1,2}\1\d{1,4}")
 #: What a plain number leaves once its digits are gone.
 _PLAIN_REST = ("", ".", "-", "-.", "+", "+.")
 
@@ -117,6 +120,7 @@ class Finding:
     #: "mixed": two currencies or units in one figure. "filter": a condition on the cast (or
     #: a list that shows it) met cells it could not read. "text": numbers compared as text.
     #: "rank": numbers ranked as text, ``cells`` is (what came first, what should have).
+    #: "twice": the statement adds each cell to itself (``n + n``), so it is counted twice.
     #: "undecided": every cell was read, and ``1.2M`` may be 1.2 or 1.2 million. Not a
     #: refusal: the figure is served and says which was taken (``note``).
     kind: str
@@ -142,6 +146,9 @@ class Finding:
     as_size: bool = False
     #: "mixed" only: the cells were ranked, not added.
     ranked: bool = False
+    #: A plain CAST: the database itself stops on such a cell, so the statement cannot run
+    #: without it either.
+    loud: bool = False
 
     @property
     def unread(self) -> int:
@@ -155,7 +162,9 @@ class Finding:
         """Up to three cells a person may see: none from a personal or pay column."""
         if not self.relation or not self.column:
             return ()
-        return showable(self.relation, self.column, self.cells)[:_EXAMPLES]
+        numbers = self.filled - self.unread + self.stated
+        words = self.unread < self.filled and 2 * numbers >= self.filled
+        return showable(self.relation, self.column, self.cells, words=words)[:_EXAMPLES]
 
     def _as(self) -> str:
         return "a date" if self.temporal else "a number"
@@ -183,6 +192,8 @@ class Finding:
                 f"that column holds amounts written in {_and(self.marks)}, which cannot be "
                 f"{'ranked together' if self.ranked else 'added into one figure'}"
             )
+        if self.kind == "twice":
+            return "each cell there is added to itself, so it would be counted twice"
         shown = self.examples()
         such = f", for example {_quoted(shown)}" if shown else ""
         if self.kind == "filter":
@@ -223,6 +234,11 @@ class Finding:
                 f"{self._what()}. Group by the currency or unit written in the cell and "
                 "return one row for each, or call ask_person to ask which one is meant."
             )
+        if self.kind == "twice":
+            return (
+                f"{REASON_NO_PARSEABLE_VALUE}: {self.output} reads {self.source}, and "
+                f"{self._what()}. Read the column once."
+            )
         if self.kind == "filter":
             told = f"{self.unread} of the cells it reads there did not come out as {self._as()}"
         elif self.kind == "rank":
@@ -255,6 +271,11 @@ class Finding:
                 f"The column {self.name} holds amounts written in {_and(self.marks)}, which "
                 f"cannot be {'ranked' if self.ranked else 'added'} together, so I did not give a "
                 "figure. Ask for one of them, or for a separate figure for each."
+            )
+        if self.kind == "twice":
+            return (
+                f"I did not give a figure, because the query added each value of {self.name} to "
+                "itself, which counts it twice. Ask again, and say which figure you want."
             )
         shown = self.examples()
         such = f", for example {_quoted(shown)}" if shown else ""
@@ -305,7 +326,12 @@ class Finding:
         """A person may choose the figure without these cells: none of them states a
         number, and other cells remain. A figure without ``1,200`` is not a choice, it is
         the wrong figure."""
-        return self.kind in {"none", "unread"} and not self.stated and self.unread < self.filled
+        return (
+            self.kind in {"none", "unread"}
+            and not self.stated
+            and not self.loud
+            and self.unread < self.filled
+        )
 
     def left_out_line(self) -> str:
         """Said beside a figure the person chose to take without the cells, or one that
@@ -334,7 +360,23 @@ def _and(names: Sequence[str]) -> str:
     return said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
 
 
-def showable(relation: str, column: str, cells: Iterable[str]) -> tuple[str, ...]:
+def _quotable(cell: str, *, words: bool) -> bool:
+    """A cell that is an amount, a date or an empty mark (``-``). A stock code, a name or
+    free text is the data itself: a sentence about how it reads has no need of it.
+
+    ``words``: the column is mostly numbers, so a word in it (``TBC``) stands for one."""
+    text = cell.strip()
+    if not any(ch.isdigit() for ch in text):
+        return words or not any(ch.isalpha() for ch in text)
+    if _DATED.fullmatch(text):
+        return True
+    reading = read_cell(text)
+    return reading is not None and reading.known_mark
+
+
+def showable(
+    relation: str, column: str, cells: Iterable[str], *, words: bool
+) -> tuple[str, ...]:
     """The cells a sentence may quote. A personal or pay column quotes none."""
     listed = list(cells)
     try:
@@ -349,6 +391,7 @@ def showable(relation: str, column: str, cells: Iterable[str]) -> tuple[str, ...
             v
             for v in listed
             if len(v) <= 40
+            and _quotable(v, words=words)
             and classify_column(column, [v], table=table) is None
             and "'" not in v
         )
@@ -372,6 +415,10 @@ class _Atom:
     column: str | None
     #: The SQL takes a part of the cell on purpose (``SPLIT_PART(rating, '/', 1)``).
     part: bool = False
+    #: A plain CAST, which stops the statement on a cell it cannot read.
+    loud: bool = False
+    #: The expression adds the value to itself (``n + n``).
+    twice: bool = False
 
     @property
     def temporal(self) -> bool:
@@ -405,6 +452,10 @@ class _Carried:
     column: str | None
     #: The SQL takes a part of the cell on purpose (``SPLIT_PART(rating, '/', 1)``).
     part: bool = False
+    #: A plain CAST, which stops the statement on a cell it cannot read.
+    loud: bool = False
+    #: The expression adds the value to itself (``n + n``).
+    twice: bool = False
 
 
 @dataclass(frozen=True)
@@ -535,7 +586,12 @@ class _Statement:
                 cell = exp.column(kept.cell, table=columns[0].table or None, quoted=True)
         value = exp.TryCast(this=cast.this.copy(), to=cast.args["to"].copy())
         part = cast.this.find(*_PARTS) is not None
-        return _Atom(cell, value, value, cast.args["to"].copy(), relation, column, part)
+        loud = (
+            not isinstance(cast, exp.TryCast)
+            and not self.source.silent
+            and cast.find_ancestor(exp.Try) is None
+        )
+        return _Atom(cell, value, value, cast.args["to"].copy(), relation, column, part, loud)
 
     def atoms(
         self, expr: exp.Expression, scope: Scope, *, values: bool = False
@@ -580,6 +636,8 @@ class _Statement:
                                 c.relation,
                                 c.column,
                                 c.part,
+                                c.loud,
+                                c.twice,
                             ),
                         )
                     )
@@ -662,7 +720,8 @@ class _Statement:
                 ]
                 carried.setdefault(name, []).append(
                     _Carried(
-                        names[0], names[1], names[2], atom.to, atom.relation, atom.column, atom.part
+                        names[0], names[1], names[2], atom.to, atom.relation, atom.column,
+                        atom.part, atom.loud, atom.twice,
                     )
                 )
             if name in carried or isinstance(body, exp.Literal) or _aggregated(body):
@@ -729,7 +788,9 @@ class _Statement:
             label = leaves[0].expression.expressions[i].alias_or_name.lower()
             carried[label] = [
                 _Carried(
-                    names[0], names[1], names[2], first.to, first.relation, first.column, first.part
+                    names[0], names[1], names[2], first.to, first.relation, first.column,
+                    first.part, any(a.loud for a in found if a is not None),
+                    any(a.twice for a in found if a is not None),
                 )
             ]
         self._carried[id(scope.expression)] = carried
@@ -760,9 +821,21 @@ class _Statement:
                 top = top.parent
             inside = all(any(n is m for m in top.walk()) for n, _ in members)
             whole = self.render(top, members, used=False) if inside else atom.value
-            value = atom.value if len(members) == 1 else whole
+            # ``n * n`` and ``n + n * 0.06`` compute with one reading of the cell. ``n + n``
+            # counts the cell twice.
+            same = len({a.value.sql() for _n, a in members}) == 1
+            twice = any(a.twice for _n, a in members) or (
+                len(members) > 1
+                and any(add.left.unnest() == add.right.unnest() for add in whole.find_all(exp.Add))
+            )
+            value = atom.value if same else whole
             part = any(a.part for _n, a in members)
-            out.append(_Atom(atom.cell, value, whole, atom.to, atom.relation, atom.column, part))
+            loud = any(a.loud for _n, a in members)
+            out.append(
+                _Atom(
+                    atom.cell, value, whole, atom.to, atom.relation, atom.column, part, loud, twice
+                )
+            )
         return out
 
     def render(
@@ -1856,6 +1929,8 @@ def _judge(
             marks.setdefault(group, {}).setdefault("", 0)
             continue
         text = str(cell).strip()
+        if t.arg is None and t.atom.loud and value is None:
+            continue  # the database stops on this cell and names the column itself
         if t.atom.temporal:
             if t.arg is None and not any(ch.isdigit() for ch in text):
                 continue  # ``TBC`` is in no year
@@ -1916,6 +1991,7 @@ def _judge(
         "column": t.atom.column,
         "temporal": t.atom.temporal,
         "conditions": frozenset(c.sql() for c in t.conds),
+        "loud": t.atom.loud,
     }
     if t.arg is not None:
         if any(len(two) > 1 and two["cr"] & two["dr"] for two in sides.values()):
@@ -1933,6 +2009,8 @@ def _judge(
                             marks=named, **base),  # type: ignore[arg-type]
                     False,
                 )
+    if not bad and t.atom.twice and any(row[-1] for row in rows):
+        return Finding(kind="twice", filled=filled, dropped=0, misread=0, **base), False  # type: ignore[arg-type]
     if not bad and letters and not (comma and not dots):
         note = Finding(kind="undecided", filled=filled, dropped=0, misread=0,
                        marks=tuple(sorted(letters)), as_size=all(letters.values()), **base)  # type: ignore[arg-type]
@@ -2192,7 +2270,7 @@ def written_note(
         return ""
 
     def such(cells: list[str]) -> str:
-        shown = showable(relation, column, cells)[:_EXAMPLES]
+        shown = showable(relation, column, cells, words=True)[:_EXAMPLES]
         return f" ({_quoted(shown)})" if shown else ""
 
     parts = [f"text that holds numbers: {plain} of {filled} filled cells are plain numbers"]
