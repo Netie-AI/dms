@@ -53,6 +53,10 @@ class Handler(BaseHTTPRequestHandler):
         except OSError:
             pass
 
+    def do_GET(self) -> None:  # noqa: N802
+        # No tenant budget route, as the real OpenVault today: DMS counts its own limit.
+        self._send(404, b'{"error":{"type":"not_found"}}')
+
     def do_POST(self) -> None:  # noqa: N802
         raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if self.path.startswith("/api/gate/check"):
