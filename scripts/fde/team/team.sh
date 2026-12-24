@@ -157,6 +157,13 @@ disk() {
 
 case "${1:-}" in
   chaos) chaos ;;
+  rest)
+    # The steps after a chaos run that was cut off.
+    step shim_down_120s "docker stop netie-dms-shim-bench" 120 "docker start netie-dms-shim-bench"
+    step shim_slow_60s "echo slow 60 > $DATA/work/ctl/lane" 60 "rm -f $DATA/work/ctl/lane"
+    step queue_full_60s "echo full > $DATA/work/ctl/lane" 60 "rm -f $DATA/work/ctl/lane"
+    step api_kill9 "docker kill -s KILL team-dms-api" 10 "docker start team-dms-api"
+    run run.py files || true ;;
   disk) disk ;;
   finish) finish ;;
   provision) provision ;;
