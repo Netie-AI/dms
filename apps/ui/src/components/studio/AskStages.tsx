@@ -95,6 +95,14 @@ type Props = {
   testId?: string;
 };
 
+/** Seconds after which the list says why it is still going. */
+export const WAITING_AFTER_S = 10;
+
+export function waitingNote(seconds: number): string | null {
+  if (seconds < WAITING_AFTER_S) return null;
+  return "Still working. When many people ask at once, your question waits its turn.";
+}
+
 /**
  * Stage list for one in-flight ask or Create run. Elapsed seconds come from `t_ms`.
  * The open stage ticks once a second on the client clock.
@@ -126,6 +134,8 @@ export function AskStages({
     if (at >= 0) rows[at] = event;
     else rows.push(event);
   }
+
+  const waiting = waitingNote(Math.floor((last?.t_ms ?? 0) / 1000) + (open ? tick : 0));
 
   return (
     <div data-testid={testId} className="mt-3 border border-[var(--color-line)] bg-[var(--color-panel)] px-3 py-3">
@@ -173,6 +183,11 @@ export function AskStages({
           );
         })}
       </ol>
+      {waiting ? (
+        <p data-testid="ask-waiting" className="mt-2 text-sm text-[var(--color-ink-muted)]">
+          {waiting}
+        </p>
+      ) : null}
     </div>
   );
 }

@@ -425,6 +425,9 @@ class Install:
         users = self.secrets / "sso_users.txt"
         return users.is_file() and f"user {ADMIN_EMAIL} steward " in users.read_text("utf-8")
 
+    def protect(self, path: Path) -> None:
+        """Who may read a file this tool rewrote. The same user here; the server differs."""
+
     def open_spaces(self) -> None:
         """Run by the operator: make the local account an admin and a member of
         every Space that no sign-in user can reach."""
@@ -435,6 +438,7 @@ class Install:
             old = f"user {ADMIN_EMAIL} steward "
             new = f"user {ADMIN_EMAIL} admin "
             write_private(users, users.read_text("utf-8").replace(old, new))
+            self.protect(users)
             self.restart_dms()
         people = {
             line.split()[1].lower()
@@ -519,10 +523,10 @@ class Install:
         self.vault("POST", "/api/vault/unseal", {"passphrase": first})
         say("  vault unsealed")
 
-    def mint_keys(self) -> None:
+    def mint_keys(self, tier: str = "free") -> None:
         key_file = self.secrets / "dms_cortex_api_key"
         if not key_file.is_file():
-            body = {"label": "dms-cortex", "tier": "free"}
+            body = {"label": "dms-cortex", "tier": tier}
             write_private(key_file, self.vault("POST", "/api/apikeys", body)["token"])
         bearer = self.secrets / "cortex_ov_service_token"
         if not bearer.is_file():
