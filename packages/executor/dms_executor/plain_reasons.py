@@ -202,6 +202,10 @@ _group(
         ),
         "repeated_input": f"The query could count the same value more than once, {_NO_FIGURE}",
         "fanout_refused": f"That link would count the same records more than once, {_NO_FIGURE}",
+        "answer_check": (
+            "I ran a query, but a check found that its result does not answer your "
+            f"question, {_NO_FIGURE} Say which figure, grouping or period you want."
+        ),
         "fanout_grain": (
             f"This breakdown would spread one figure across its detail rows, {_NO_FIGURE}"
         ),
