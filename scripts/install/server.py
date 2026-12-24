@@ -282,22 +282,37 @@ DEFAULT_PEOPLE = 12
 BUSY_WAIT_S = 90
 #: A real model can take longer than the app's 3 s first try, and three calls under a
 #: team's load longer than its 24.55 s whole ask.
-WAITS = {"DMS_PLAIN_FIRST_CALL_S": "30", "DMS_SERVING_DEADLINE_S": "120"}
+WAITS = {
+    "DMS_PLAIN_FIRST_CALL_S": "30",
+    "DMS_SERVING_DEADLINE_S": "120",
+    # As many as the API takes in hand, so none is told the data queue is full.
+    "DMS_LAKE_SERVING_LEASE_QUEUE_MAX": "60",
+}
 
 
 def set_limits(env: Path, people: int | None) -> None:
-    """The daily model-call limit and the busy wait in dms.env. ``people`` not given
-    keeps what is there. The money cap in route_policy.json is not touched."""
+    """The daily model-call limit and the busy wait in dms.env. A limit already there
+    is changed only when ``people`` is given. The money cap is not touched."""
     lines = env.read_text(encoding="utf-8").splitlines()
     have = dict(line.split("=", 1) for line in lines if "=" in line)
     want = {}
-    if people is not None or "DMS_BUSY_WAIT_S" not in have:
-        want["DMS_BUDGET_CALLS_PER_DAY"] = str((people or DEFAULT_PEOPLE) * CALLS_PER_PERSON)
-        want["DMS_BUSY_WAIT_S"] = have.get("DMS_BUSY_WAIT_S", str(BUSY_WAIT_S))
-    want |= {key: value for key, value in WAITS.items() if key not in have}
+    if people is not None or "DMS_BUDGET_CALLS_PER_DAY" not in have:
+        calls = str((people or DEFAULT_PEOPLE) * CALLS_PER_PERSON)
+        if have.get("DMS_BUDGET_CALLS_PER_DAY", calls) != calls:
+            old = have["DMS_BUDGET_CALLS_PER_DAY"]
+            netie.say(f"  daily model-call limit: {old} -> {calls} (--people {people})")
+        want["DMS_BUDGET_CALLS_PER_DAY"] = calls
+    fresh = {"DMS_BUSY_WAIT_S": str(BUSY_WAIT_S), **WAITS}
+    want |= {key: value for key, value in fresh.items() if key not in have}
     lines = [line for line in lines if line.split("=", 1)[0] not in want]
     lines += [f"{key}={value}" for key, value in want.items()]
     netie.write_private(env, "".join(f"{line}\n" for line in lines))
+
+
+def people_count(text: str) -> int:
+    if not text.isdigit() or not 1 <= int(text) <= 500:
+        raise argparse.ArgumentTypeError("--people takes a number from 1 to 500")
+    return int(text)
 
 
 def certificate(host: str, cert: str | None, key: str | None) -> None:
@@ -479,7 +494,9 @@ def main(argv: list[str] | None = None) -> int:
         "--restore", metavar="FILE", help="roll back: restore this backup before starting"
     )
     add.add_argument(
-        "--people", type=int, help=f"how many will use it, default {DEFAULT_PEOPLE}"
+        "--people",
+        type=people_count,
+        help=f"how many will use it (1 to 500), sets the daily limit; new: {DEFAULT_PEOPLE}",
     )
     server_people.add_commands(sub)
     sub.add_parser("unseal", help="type the vault passphrase")

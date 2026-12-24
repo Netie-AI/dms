@@ -21,6 +21,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import secrets
@@ -39,6 +40,8 @@ from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+
+logger = logging.getLogger(__name__)
 
 FLAG = "DMS_SSO"
 ROLES = frozenset({"admin", "steward", "analyst", "viewer"})
@@ -134,6 +137,8 @@ _users_by_id: dict[str, _User] = {}
 _sessions: dict[str, _Session] = {}
 _states: dict[str, _State] = {}
 _secret_loader: SecretLoader | None = None
+#: SESSION-KEEP-01. Where sessions outlive the process. None keeps them in memory only.
+_session_store: Any = None
 
 
 def enabled() -> bool:
@@ -179,6 +184,37 @@ def set_secret_loader(loader: SecretLoader | None) -> None:
     _secret_loader = loader
 
 
+def set_session_store(store: Any) -> None:
+    global _session_store
+    _session_store = store
+
+
+def _password_mark(user: _User) -> str:
+    """Changes with the password, so a reset ends the sessions from before it."""
+    return hashlib.sha256(user.password_hash.encode("utf-8")).hexdigest()
+
+
+def _kept_session(digest: str) -> _Session | None:
+    """A session from before a restart, if its person may still sign in."""
+    if _session_store is None:
+        return None
+    try:
+        kept = _session_store.get(digest)
+    except Exception as exc:
+        # Not "signed out": the page keeps the token and the person tries again.
+        logger.warning("kept session unreadable: %s", type(exc).__name__)
+        raise AuthError("sign_in_check_unavailable", 503) from None
+    if kept is None:
+        return None
+    email, tenant_id, mark, expires = kept
+    user = _users_by_email.get(email)
+    if user is None or _password_mark(user) != mark or tenant_id not in user.memberships:
+        return None
+    row = _Session(user.user_id, tenant_id, user.memberships[tenant_id], expires)
+    _sessions[digest] = row
+    return row
+
+
 def reset_for_tests() -> None:
     """Drop process logins. Does not change the flag or the secret loader."""
     _tenants.clear()
@@ -187,6 +223,7 @@ def reset_for_tests() -> None:
     _sessions.clear()
     _states.clear()
     _principal.set(None)
+    set_session_store(None)
     from dms_api.space_access import clear_for_tests
 
     clear_for_tests()
@@ -408,6 +445,12 @@ def _issue(user: _User, tenant_id: str, role: str) -> dict[str, str]:
         role=role,
         expires=_now() + _SESSION_TTL_S,
     )
+    if _session_store is not None:
+        try:
+            expires = _sessions[digest].expires
+            _session_store.put(digest, user.email, tenant_id, _password_mark(user), expires)
+        except Exception as exc:  # noqa: BLE001 - signed in until the next restart
+            logger.warning("session not kept: %s", type(exc).__name__)
     return {
         "token": raw,
         "token_type": "bearer",
@@ -446,7 +489,7 @@ def principal_for_token(token: str) -> Principal | None:
     if not token:
         return None
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
-    row = _sessions.get(digest)
+    row = _sessions.get(digest) or _kept_session(digest)
     if row is None:
         return None
     if row.expires <= _now():
@@ -840,6 +883,13 @@ def logout(headers: Mapping[str, str]) -> None:
     if token is None:
         return
     digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+    if _session_store is not None:
+        try:
+            _session_store.drop(digest)
+        except Exception as exc:
+            # Still signed in, and told so: a row left behind would come back.
+            logger.warning("sign-out not saved: %s", type(exc).__name__)
+            raise AuthError("sign_out_unavailable", 503) from None
     _sessions.pop(digest, None)
 
 
@@ -856,6 +906,12 @@ def me() -> dict[str, str]:
     }
 
 
+SIGN_IN_CHECK_DOWN = (
+    "We cannot check your sign-in because the database is not answering. "
+    "You are not signed out. Please try again in a minute."
+)
+
+
 class AuthRequiredMiddleware(BaseHTTPMiddleware):
     """401 unless the request is on the allowlist or carries a verified bearer."""
 
@@ -866,7 +922,11 @@ class AuthRequiredMiddleware(BaseHTTPMiddleware):
         method = request.method.upper()
         if anonymous_allowed(method, path):
             return await call_next(request)
-        principal = resolve_bearer(request.headers)
+        try:
+            principal = resolve_bearer(request.headers)
+        except AuthError as exc:
+            detail = {"code": exc.code, "message": SIGN_IN_CHECK_DOWN}
+            return JSONResponse(status_code=exc.status, content={"detail": detail})
         if principal is None:
             return JSONResponse(
                 status_code=401,

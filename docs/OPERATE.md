@@ -14,7 +14,9 @@ Run everything from the DMS checkout. `S="sudo python3 scripts/install/server.py
 
 ## How many people
 
-`$S install --people 12` (default 12). It sets how many model calls a day DMS allows (150 per person, about 50 questions each) and leaves the money cap in `/etc/netie/route_policy.json` (`caps.callers.dms.daily_usd`, 20 dollars) as it is.
+`$S install --people 12` (1 to 500) sets how many model calls a day DMS allows: 150 per person, about 50 questions each. A new install without it uses 12. An upgrade without it keeps the limit you have, so a tighter one stays. The money cap in `/etc/netie/route_policy.json` (`caps.callers.dms.daily_usd`, 20 dollars) is not touched.
+
+At most 60 questions are in hand at once (`DMS_ASK_MAX_IN_FLIGHT`). The next one is told "Too many questions are waiting right now". A closed browser gives up its place and no further model call is made for it.
 
 The install also lets one model call take 30 s on the first try and a whole question 120 s (`DMS_PLAIN_FIRST_CALL_S`, `DMS_SERVING_DEADLINE_S`): the app's own 3 s and 24.55 s fail every question on a model that takes a few seconds a call. A dead OpenVault is therefore noticed after 30 s, not 3.
 
@@ -37,7 +39,7 @@ The team shares one OpenVault key at the `service` tier: 120 model calls and 400
 | Remove | `$S person remove ana@co.com` |
 | Who can sign in | `$S person list` |
 
-`add` and `remove` restart DMS: everyone signs in again. Crew accounts are separate: add and remove them in Crew's People page.
+`add` and `remove` restart DMS. People stay signed in; a removed person is signed out. Crew accounts are separate: add and remove them in Crew's People page.
 
 ## Back up and restore
 
@@ -49,7 +51,7 @@ A backup is made and checked every night at 02:30, newest 7 kept, in `/var/backu
 | Check an old file | `$S restore-check /var/backups/netie/FILE` |
 | Restore | `$S restore /var/backups/netie/FILE --yes`, then `$S unseal` with that backup's passphrase |
 
-The file holds passwords, keys and customer data. Copy it off the server, encrypted. A restore keeps what was there in `/var/lib/netie/before-restore-TIME` and database `dms_before_TIME`; delete both when you are satisfied.
+The file holds passwords, keys and customer data. Copy it off the server, encrypted. A restore keeps what was there in `/var/lib/netie/before-restore-TIME` and database `dms_before_TIME`; delete both when you are satisfied. A backup holds no sign-ins, so after a restore everyone signs in again.
 
 ## Upgrade
 
@@ -89,7 +91,9 @@ The backup is needed because a newer release may have changed the database, and 
 
 | Event | What they see | Back when |
 |-------|---------------|-----------|
-| Server reboot | Asks in flight fail; then "502", then "vault is locked". Everyone signs in again | About 25 s after boot, once a person has unsealed |
+| Server reboot | Asks in flight fail; then "502", then "vault is locked". People stay signed in | About 25 s after boot, once a person has unsealed |
+| Database down | A sentence saying the database is not answering; nothing is run and nobody is signed out | When PostgreSQL is back |
+| OpenVault down | "This was not run: the safety check refused it or could not be completed", within 3 s | When it is back and unsealed |
 | Vault locked | "The vault is locked, so I did not give a figure" | As soon as it is unsealed |
 | Disk full | "This server cannot write to its disk, so I did not give a figure" | When there is room |
 | Many questions at once | "Still working ... your question waits its turn"; "busy, retry" only after 90 s in line | As turns come |

@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { describeApiError } from "./api";
+import { askFailure, describeApiError } from "./api";
+
+describe("askFailure", () => {
+  it("says a too busy or database refusal as a plain sentence", () => {
+    const body = JSON.stringify({ detail: { code: "too_busy", message: "Please try again." } });
+    expect(askFailure("ask", 429, body)).toBe("Please try again.");
+    expect(askFailure("ask", 500, "boom")).toBe("ask 500: boom");
+  });
+});
 
 describe("describeApiError", () => {
   it("translates a fail-closed gate into an action", () => {

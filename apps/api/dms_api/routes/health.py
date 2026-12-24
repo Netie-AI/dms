@@ -7,6 +7,7 @@ from urllib.parse import urlparse
 
 import httpx
 import psycopg
+from anyio import CapacityLimiter, to_thread
 from cortex_client.runtime_check import runtime_health_fields
 from dms_core.control_plane.ready_flow import health_status
 from dms_core.ov_chat import vault_locked
@@ -227,8 +228,16 @@ def _database_reachable(url: str) -> bool:
     return True
 
 
+#: BUSY-LINE-02: health has its own threads, so it answers while asks hold the pool.
+_HEALTH_THREADS = CapacityLimiter(4)
+
+
 @router.get("/health")
-def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
+async def health(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
+    return await to_thread.run_sync(health_report, settings, binding, limiter=_HEALTH_THREADS)
+
+
+def health_report(settings: SettingsDep, binding: StoreBindingDep) -> dict[str, Any]:
     cortex_liveness = _probe(settings.cortex_url, "/health")
     cortex_contract = _probe_cortex_contract(settings.cortex_url)
     cortex_jwks = _probe_cortex_jwks_refresh(settings.cortex_url)

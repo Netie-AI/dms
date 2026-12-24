@@ -189,6 +189,7 @@ def test_limits_follow_the_number_of_people_and_keep_other_settings(tmp_path):
     assert env.read_text().splitlines() == [
         "DMS_SSO=1", "DMS_BUDGET_CALLS_PER_DAY=1800", "DMS_BUSY_WAIT_S=90",
         "DMS_PLAIN_FIRST_CALL_S=30", "DMS_SERVING_DEADLINE_S=120",
+        "DMS_LAKE_SERVING_LEASE_QUEUE_MAX=60",
     ]  # fmt: skip
     server.set_limits(env, None)
     assert "DMS_BUDGET_CALLS_PER_DAY=1800" in env.read_text()

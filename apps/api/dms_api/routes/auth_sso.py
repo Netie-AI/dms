@@ -58,7 +58,10 @@ def auth_logout(request: Request, cortex: CortexDep) -> dict[str, bool]:
         client=cortex,
     )
     enforce(decision)
-    logout(request.headers)
+    try:
+        logout(request.headers)
+    except AuthError as exc:
+        _raise(exc)
     return {"ok": True}
 
 

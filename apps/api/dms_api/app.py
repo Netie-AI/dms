@@ -25,12 +25,14 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from dms_api.ask_gate import AskGate, make_room
 from dms_api.auth_sso import (
     NO_LOGIN_WARNING,
     AuthRequiredMiddleware,
     load_bootstrap,
     open_to_the_network,
     set_secret_loader,
+    set_session_store,
 )
 from dms_api.auth_sso import enabled as sso_enabled
 from dms_api.build_info import build_info
@@ -87,6 +89,7 @@ from dms_api.routes import (
     web_insight,
     webhooks,
 )
+from dms_api.session_store import PgSessionStore
 from dms_api.settings import get_settings
 from dms_api.space_access import require_space_access
 from dms_api.store.binding import StoreBinding
@@ -197,6 +200,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             prompts.get("error") or "-",
         )
     migrate_error: str | None = None
+    make_room()
+    # Before the migration, so an API that starts while the database is down still
+    # finds the kept sessions once it is back.
+    if settings.database_url and sso_enabled():
+        set_session_store(PgSessionStore(settings.database_url))
     if settings.database_url:
         try:
             run_migrations(settings.database_url)
@@ -299,6 +307,8 @@ def create_app() -> FastAPI:
     app.state.ask_audit_store = InMemoryAskAuditStore()
     app.state.cortex = None
     app.state.ask_service = build_ask_service(None)
+    # BUSY-LINE-02. Added first, so it is inside sign-in: only real asks count.
+    app.add_middleware(AskGate)
     if sso_enabled():
         from dms_api.tenant_scope import scope_stores
         from dms_api.wiring import load_vault_secret
