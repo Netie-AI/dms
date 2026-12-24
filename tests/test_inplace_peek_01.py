@@ -79,7 +79,10 @@ def test_peek_informs_and_only_run_sql_is_served(
             "run_sql",
             {
                 "sql": "SELECT COUNT(*) AS n FROM tariffs_db.sku_tariffs "
-                "WHERE tariff_band = 'ASEAN-ZERO'"
+                "WHERE tariff_band = 'ASEAN-ZERO'",
+                "measures": "items in the zero tariff band",
+                "answers_question": True,
+                "sentence": "{f1} items are in the zero band.",
             },
         ),
     ]

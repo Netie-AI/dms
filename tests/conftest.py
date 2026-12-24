@@ -47,6 +47,13 @@ from dms_executor.manifest import OV_MINT_FAILED, ManifestMinter, OpenVaultToken
 # path sets 1. A test of the default-on reading deletes the flag.
 os.environ["DMS_PLAIN_PATH"] = "0"
 
+# Product default is on since dms#980: a refusal reads as a plain sentence and its
+# code stays in ``assumptions``. About 40 files find WHICH check refused by the code in
+# the text, so the suite pins 0 and they keep asserting exactly what they did. A test
+# of the default deletes the flag: ``test_plain_reasons_01`` (every code, every render
+# point), ``test_plain_reasons_default_980`` and ``test_text_money_947`` (the ask route).
+os.environ["DMS_PLAIN_REASONS"] = "0"
+
 # The local live stack: OpenVault, Cortex, and the two sidecars beside them.
 LIVE_STACK_PORTS = frozenset({5000, 8010, 8011, 8090})
 
@@ -109,6 +116,7 @@ httpx.AsyncHTTPTransport.handle_async_request = _hermetic_handle_async  # type: 
 def _plain_path_off_before_module_asks() -> None:
     """Re-pin before a module fixture asks. Function autouse is too late."""
     os.environ["DMS_PLAIN_PATH"] = "0"
+    os.environ["DMS_PLAIN_REASONS"] = "0"
 
 
 @pytest.fixture(autouse=True)
@@ -124,6 +132,7 @@ def _plain_path_off_in_pytest() -> Iterator[None]:
     """
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("DMS_PLAIN_PATH", "0")
+        mp.setenv("DMS_PLAIN_REASONS", "0")
         yield
 
 

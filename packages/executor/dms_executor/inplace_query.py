@@ -212,6 +212,14 @@ def record_inplace_drillthrough(
     return token
 
 
+def replace_drillthrough_rows(token: str | None, rows: list[dict[str, Any]]) -> None:
+    """Keep the served rows, not the read ones, behind a token already minted."""
+    with _DRILL_LOCK:
+        entry = _DRILL_STORE.get(str(token))
+        if entry is not None:
+            entry["rows"] = [dict(r) for r in rows]
+
+
 def resolve_inplace_drillthrough(token: str) -> dict[str, Any] | None:
     with _DRILL_LOCK:
         entry = _DRILL_STORE.get(token)

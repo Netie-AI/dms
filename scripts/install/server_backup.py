@@ -29,17 +29,24 @@ CHECK_DB = "dms_restore_check"
 STATE_DIRS = ("warehouse", "sources", "results")
 
 
-def sh(cmd: list[str], stdout=None) -> None:
+def sh(cmd: list[str], stdout=None, stdin=None) -> None:
     done = subprocess.run(
-        cmd, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE, check=False, timeout=3600
-    )
+        cmd, stdin=stdin, stdout=stdout or subprocess.PIPE, stderr=subprocess.PIPE,
+        check=False, timeout=3600,
+    )  # fmt: skip
     if done.returncode:
         tail = done.stderr.decode(errors="replace")[-600:]
         raise netie.Stop(f"Step failed: {' '.join(cmd[:5])}\n{tail}")
 
 
-def as_postgres(*cmd: str, stdout=None) -> None:
-    sh(["runuser", "-u", "postgres", "--", *cmd], stdout)
+def as_postgres(*cmd: str, stdout=None, stdin=None) -> None:
+    sh(["runuser", "-u", "postgres", "--", *cmd], stdout, stdin)
+
+
+def load_dump(database: str, dump: Path) -> None:
+    """Root opens the dump and hands it over, so no other user of the server can read it."""
+    with open(dump, "rb") as data:
+        as_postgres("pg_restore", "--exit-on-error", "-d", database, stdin=data)
 
 
 def copy_vault(source: Path, target: Path) -> None:
@@ -101,12 +108,10 @@ def check(source: Path) -> None:
     with tempfile.TemporaryDirectory() as staging:
         stage = Path(staging)
         unpack(source, stage)
-        stage.chmod(0o755)
-        (stage / "dms.dump").chmod(0o644)
         as_postgres("dropdb", "--if-exists", CHECK_DB)
         as_postgres("createdb", "-O", "dms", CHECK_DB)
         try:
-            as_postgres("pg_restore", "--exit-on-error", "-d", CHECK_DB, str(stage / "dms.dump"))
+            load_dump(CHECK_DB, stage / "dms.dump")
             tables = subprocess.run(
                 ["runuser", "-u", "postgres", "--", "psql", "-tAc",
                  "SELECT count(*) FROM information_schema.tables WHERE table_schema='dms'",
@@ -134,8 +139,6 @@ def restore(source: Path) -> None:
     with tempfile.TemporaryDirectory() as staging:
         stage = Path(staging)
         unpack(source, stage)
-        stage.chmod(0o755)
-        (stage / "dms.dump").chmod(0o644)
         sh(["systemctl", "stop", "netie-dms", "netie-cortex", "netie-openvault"])
         aside.mkdir(mode=0o700)
         with open(aside / "dms.dump", "wb") as out:
@@ -157,7 +160,7 @@ def restore(source: Path) -> None:
                     shutil.chown(ETC / path.name, "netie", "netie")
         as_postgres("dropdb", "dms")
         as_postgres("createdb", "-O", "dms", "dms")
-        as_postgres("pg_restore", "--exit-on-error", "-d", "dms", str(stage / "dms.dump"))
+        load_dump("dms", stage / "dms.dump")
     sh(["chown", "-R", "netie:netie", str(STATE), str(CORTEX / "data"), str(CORTEX / "packs")])
     sh(["systemctl", "start", "netie-openvault", "netie-cortex", "netie-dms"])
     netie.say(f"Restored {source.name}. The previous data is in {aside}.")

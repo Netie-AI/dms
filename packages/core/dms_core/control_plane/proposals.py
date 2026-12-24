@@ -103,6 +103,30 @@ def create_proposal_version(
     }
 
 
+def proposal_space(
+    conninfo: str, *, tenant_id: str, proposal_id: str, idempotency_token: str
+) -> str | None:
+    """The Space of ``proposal_id``, when ``idempotency_token`` is one of its versions.
+
+    Confirm acts on the token alone, so a token of another proposal names no Space
+    here (SPACE-ACCESS-01).
+    """
+    from dms_core.control_plane.session import set_tenant_context
+
+    with psycopg.connect(conninfo) as conn:
+        set_tenant_context(conn, tenant_id, role="viewer")
+        row = conn.execute(
+            """
+            SELECT p.space_id::text
+              FROM dms.proposal_versions v JOIN dms.proposals p ON p.id = v.proposal_id
+             WHERE v.idempotency_token = %s AND p.id::text = %s AND p.tenant_id::text = %s
+            """,
+            (idempotency_token, proposal_id, tenant_id),
+        ).fetchone()
+        conn.commit()
+    return None if row is None or row[0] is None else str(row[0])
+
+
 def confirm_proposal_version(
     conn: psycopg.Connection,
     *,

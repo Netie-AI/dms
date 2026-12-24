@@ -1224,7 +1224,12 @@ def test_scalar_deterministic_summary_skips_compose_on_llm_direct(
         expected = ["list_tables", "describe_table", "run_sql", "peek_sql", "ask_person"]
         if tools != [*expected, "about_this_service", "list_spellings"]:
             raise AssertionError(f"unexpected extra model call with tools={tools}")
-        reply = _use("run_sql", {"sql": sql}, "1")
+        declared = {
+            "measures": "orders placed in 1997",
+            "answers_question": True,
+            "sentence": "{f1} orders were placed in 1997.",
+        }
+        reply = _use("run_sql", {"sql": sql, **declared}, "1")
         reply["served_provider"] = "claude-code"
         reply["served_model"] = "claude"
         return reply
@@ -1343,8 +1348,8 @@ def test_acme_top_customers_reverses_masked_names_in_text_rows_and_exports(
         assert "DMSMASK_" not in json.dumps(body.get("chart"))
         assert "DMSMASK_" not in json.dumps(body.get("audit_receipt"))
         assert "Tan Cheng Lock leads the 5 customers with 110,277.31" in body["text"]
-        assert "Priya Nair (94,120.8)" in body["text"]
-        assert "Lim Wei (58300" in body["text"]
+        assert "Priya Nair (94,120.80)" in body["text"]
+        assert "Lim Wei (58,300.00)" in body["text"]
         assert [r["customer_name"] for r in body["rows"]] == [
             "Tan Cheng Lock",
             "Priya Nair",

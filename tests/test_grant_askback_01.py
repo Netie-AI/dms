@@ -1096,6 +1096,10 @@ def test_route_token_answers_only_the_principal_it_was_minted_for(
     finally:
         reset_owner(owned)
     client, ask = _route_client(monkeypatch, tmp_path, role="steward", gate=_Gate())
+    # SPACE-ACCESS-01: Alice and Bob are both members, so only the card's owner decides.
+    monkeypatch.setattr(
+        type(client.app.state.space_store), "is_member", lambda _s, space, _e: space == SPACE
+    )
     body = {"token": token, "action": "grant", "allow": True}
     try:
         intruders = [

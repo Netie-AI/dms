@@ -1705,12 +1705,14 @@ def missing_filter_value_reason(
     *,
     grantable: Iterable[str] | None = None,
     dialect: str | None = None,
+    coverage: bool = True,
 ) -> str | None:
     """``value_not_found:<sentence>`` for the first filter that matches nothing, or None.
 
     The sentence names the column and lists its stored values (masked columns and values
     are withheld). It is the repair hint the writer gets and the customer's text. A check
-    that cannot finish is ``value_not_found:unchecked``: not served.
+    that cannot finish is ``value_not_found:unchecked``: not served. ``coverage=False``: the
+    caller runs PARSE-COVERAGE-02 itself (the plain path, which offers the choices).
     """
     misses = filter_value_misses(sql, warehouse, grantable=grantable, dialect=dialect)
     if misses is None:
@@ -1719,7 +1721,7 @@ def missing_filter_value_reason(
             "exist in the data, so no figure was returned."
         )
     if not misses:
-        return _after_filter_checks(sql, warehouse, grantable, dialect)
+        return _after_filter_checks(sql, warehouse, grantable, dialect, coverage=coverage)
     reason = f"{misses[0].reason_head}:{misses[0].sentence()}"
     if len(misses) == 1 and misses[0].kind == "split":
         _offer_filter_split(sql, reason, warehouse, grantable, dialect)
@@ -1731,12 +1733,14 @@ def _after_filter_checks(
     warehouse: Path | None,
     grantable: Iterable[str] | None,
     dialect: str | None,
+    *,
+    coverage: bool = True,
 ) -> str | None:
     """Clause 1's checks that run once every filter value is stored, in order.
 
-    F-TBD-117: spellings that split a GROUP BY or COUNT(DISTINCT) result. Then, under
-    ``DMS_PARSE_COVERAGE=1`` only, PARSE-COVERAGE-01 (dms#947): an aggregate over a
-    TRY_CAST that parsed none of the rows it selected. Flag off, that check is not entered.
+    F-TBD-117: spellings that split a GROUP BY or COUNT(DISTINCT) result. Then
+    PARSE-COVERAGE-02 (dms#947): a figure over a cast of text that left a filled cell out
+    or read it as another number. ``DMS_PARSE_COVERAGE=0``: that check is not entered.
     """
     from dms_executor.value_variants import group_split_reason
 
@@ -1745,7 +1749,7 @@ def _after_filter_checks(
         return split
     from dms_executor import parse_coverage
 
-    if not parse_coverage.enabled():
+    if not coverage or not parse_coverage.enabled():
         return None
     return parse_coverage.no_parseable_value_reason(
         sql, warehouse, grantable=grantable, dialect=dialect
@@ -2097,6 +2101,7 @@ def normalise_filter_values(
     *,
     grantable: Iterable[str] | None = None,
     dialect: str | None = None,
+    coverage: bool = True,
 ) -> Normalised:
     """F-TBD-115: clause 1, reading a literal written in another spelling of the value.
 
@@ -2126,8 +2131,8 @@ def normalise_filter_values(
     roots, misses = scanned
     if not misses:
         # F-TBD-117: no filter to read; a group the spellings split still refuses. The
-        # same tail as ``missing_filter_value_reason`` (PARSE-COVERAGE-01 under its flag).
-        split = _after_filter_checks(sql, warehouse, grantable, dialect)
+        # same tail as ``missing_filter_value_reason`` (PARSE-COVERAGE-02 with it).
+        split = _after_filter_checks(sql, warehouse, grantable, dialect, coverage=coverage)
         return Normalised(sql, refusal=split) if split else Normalised(sql)
     first = f"{misses[0].miss.reason_head}:{misses[0].miss.sentence()}"
     if len(misses) == 1 and misses[0].miss.kind == "split":
@@ -2163,7 +2168,7 @@ def normalise_filter_values(
         edit()
     rewritten = "; ".join(r.sql(dialect=read) for r in roots)
     again = missing_filter_value_reason(
-        rewritten, warehouse, grantable=grantable, dialect=dialect
+        rewritten, warehouse, grantable=grantable, dialect=dialect, coverage=coverage
     )
     if again is not None:
         return Normalised(sql, refusal=again)

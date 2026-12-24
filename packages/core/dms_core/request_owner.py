@@ -11,9 +11,44 @@ The executor may not import ``dms_api``, so the key lives here.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextvars import ContextVar, Token
 
 _OWNER: ContextVar[str | None] = ContextVar("dms_request_owner", default=None)
+
+
+#: SPACE-ACCESS-01 (dms#268). Bound for a signed-in person only: "may this person
+#: use this Space?". Nothing bound (login off, the service bearer, a background
+#: job) means no person to ask about, and grants stay as they were.
+_SPACE_CHECK: ContextVar[Callable[[str], bool] | None] = ContextVar(
+    "dms_space_check", default=None
+)
+
+
+def bind_space_check(check: Callable[[str], bool]) -> Token[Callable[[str], bool] | None]:
+    return _SPACE_CHECK.set(check)
+
+
+def reset_space_check(token: Token[Callable[[str], bool] | None]) -> None:
+    _SPACE_CHECK.reset(token)
+
+
+def person_bound() -> bool:
+    """True while a signed-in person's request is being served."""
+    return _SPACE_CHECK.get() is not None
+
+
+def may_use_space(space_id: str | None) -> bool:
+    """False when a signed-in person is not a member of ``space_id``.
+
+    No Space at all is the company-wide scope, which holds every Space's tables,
+    so it is refused to a person too.
+    """
+    check = _SPACE_CHECK.get()
+    if check is None:
+        return True
+    space = str(space_id or "")
+    return bool(space) and check(space)
 
 
 def owner_key(tenant_id: str, user_id: str) -> str | None:
