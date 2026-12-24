@@ -26,7 +26,7 @@ INSERT INTO stock.on_hand SELECT item_code,wh_code,(random()*400)::int,(20+rando
 CREATE TABLE sales.orders(order_no bigint PRIMARY KEY, cust_code text REFERENCES sales.customers, sp_code text, channel text, wh_code text, status text, ordered_at timestamp, shipped_at timestamp, delivered_at timestamp);
 INSERT INTO sales.orders SELECT i, 'C'||lpad((1+floor(power(random(),1.7)*39000))::int::text,6,'0'), 'SP'||lpad((1+(random()*59)::int)::text,3,'0'),
  (ARRAY['counter','counter','phone','web','web','web','marketplace'])[1+(random()*6)::int], 'W'||(1+(random()*3)::int), st, t,
- CASE WHEN st IN ('shipped','delivered') THEN t+(random()*5||' days')::interval END, CASE WHEN st='delivered' THEN t+((5+random()*9)||' days')::interval END
+ CASE WHEN st IN ('shipped','delivered') THEN t+random()*5*interval '1 day' END, CASE WHEN st='delivered' THEN t+(5+random()*9)*interval '1 day' END
  FROM (SELECT i, timestamp '2023-01-01'+power(random(),0.8)*(timestamp '2026-12-23'-timestamp '2023-01-01') t,
  CASE WHEN r<0.05 THEN 'cancelled' WHEN r<0.08 THEN 'open' WHEN r<0.12 THEN 'shipped' ELSE 'delivered' END st FROM (SELECT i, random() r FROM generate_series(1,2500000) i) a) b;
 UPDATE sales.orders SET delivered_at=NULL, status='shipped' WHERE delivered_at >= '2026-12-23';
