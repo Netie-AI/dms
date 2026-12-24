@@ -2248,7 +2248,8 @@ class _TSQL(_Writer):
         return f"({state} = {int(wanted)})"
 
     def not_distinct(self, a: str, b: str) -> str:
-        return f"EXISTS (SELECT {a} INTERSECT SELECT {b})"
+        same = f"{a} = {b} OR ({a} IS NULL AND {b} IS NULL)"
+        return f"(CASE WHEN {same} THEN 1 ELSE 0 END = 1)"
 
     # -- numbers
     def _exact(self, x: _X, scale: int) -> str:
