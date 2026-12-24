@@ -433,7 +433,8 @@ class Install:
         users = self.secrets / "sso_users.txt"
         if self.old_admin():
             old = f"user {ADMIN_EMAIL} steward "
-            write_private(users, users.read_text("utf-8").replace(old, f"user {ADMIN_EMAIL} admin "))
+            new = f"user {ADMIN_EMAIL} admin "
+            write_private(users, users.read_text("utf-8").replace(old, new))
             self.restart_dms()
         people = {
             line.split()[1].lower()
@@ -452,7 +453,8 @@ class Install:
             body = {"space_id": space["space_id"], "email": ADMIN_EMAIL, "member": True}
             status, answer = call("POST", url, body, auth)
             if status != 200:
-                raise Stop(f"Could not add to '{space['name']}' (HTTP {status}): {str(answer)[:200]}")
+                why = str(answer)[:200]
+                raise Stop(f"Could not add to '{space['name']}' (HTTP {status}): {why}")
             say(f"  {ADMIN_EMAIL} added to '{space['name']}'")
             opened += 1
         say(f"  {opened} Space(s) opened")
