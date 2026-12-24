@@ -186,7 +186,7 @@ def test_the_cli_has_no_tools_settings_or_saved_chats_of_its_own(tmp_path: Path)
     assert "--resume" not in argv
     assert argv[argv.index("--model") + 1] == "sonnet"
     assert seen[0]["rules"].startswith("RULES") and "ws_write" in seen[0]["rules"]
-    assert seen[0]["stdin"] == "User:\nsave it"
+    assert seen[0]["stdin"] == "User:\nsave it" + shim._YOUR_TURN
 
 
 def test_two_calls_stay_two_calls_in_a_stream() -> None:
@@ -267,3 +267,15 @@ def test_blank_turns_without_end_are_given_up(tmp_path: Path) -> None:
     status, _payload, _ = _ask(tmp_path, ["BLANK30 never reached"] * 4)
     assert status == 502
     assert len((tmp_path / "rounds").read_text()) < 30
+
+
+def test_a_blank_reply_is_asked_for_once_more(tmp_path: Path) -> None:
+    """Live on 25 Dec 2026: 3 of 13 turns came back blank, each one a failed job for the person."""
+    status, payload, seen = _ask(tmp_path, ["", "The draft is in Mail."])
+    assert status == 200 and payload["choices"][0]["message"]["content"] == "The draft is in Mail."
+    assert len(seen) == 2 and "last turn was empty" in seen[1]["stdin"]
+
+
+def test_a_request_ends_with_whose_turn_it_is(tmp_path: Path) -> None:
+    _status, _payload, seen = _ask(tmp_path, ["OK."])
+    assert seen[0]["stdin"].endswith(shim._YOUR_TURN)

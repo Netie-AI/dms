@@ -102,6 +102,9 @@ _AGENT_REPAIR = (
     "\n\nYour last reply was a tool call that is not valid JSON, so it did not run. "
     "Send it again as one valid JSON object."
 )
+#: The last line of an agent request. Without it a chat that ends on a tool result sometimes got a turn with no words in it.
+_YOUR_TURN = "\n\n[It is your turn: send one tool call object, or your answer to the person in plain words.]"
+_BLANK_REPAIR = "\n\n[Your last turn was empty. Send one tool call object now, or your answer to the person in plain words.]"
 
 
 def agent_mode() -> bool:
@@ -615,7 +618,7 @@ def split_agent_prompt(messages: list[Any], tools: list[Any] | None) -> tuple[st
     if tools:
         rules.append(_AGENT_INSTRUCTION + "\n\nTools:\n" + json.dumps(tools, ensure_ascii=False))
     rest = [m for m in messages if not (isinstance(m, dict) and m.get("role") == "system")]
-    return "\n\n".join(r for r in rules if r), build_prompt(rest, None)
+    return "\n\n".join(r for r in rules if r), build_prompt(rest, None) + _YOUR_TURN
 
 
 def _first_object(text: str) -> dict[str, Any] | None:
@@ -1296,6 +1299,19 @@ def _run_job(job: Job, config: ShimConfig, sessions: dict[str, str]) -> None:
                             status, raw = run_cli(
                                 slot.backend,
                                 job.prompt + "\n\nAssistant:\n" + inner + _AGENT_REPAIR,
+                                config,
+                                binary=slot.target,
+                                system=job.agent_system,
+                                model=job.model,
+                            )
+                            if status == 200:
+                                inner, _sid = unwrap_cli_envelope(raw)
+                                message = parse_agent_output(inner, job.tools)
+                        if status == 200 and message is not None and _message_empty(message):
+                            LOG.info("blank_turn retry backend=%s", slot.label)
+                            status, raw = run_cli(
+                                slot.backend,
+                                job.prompt + _BLANK_REPAIR,
                                 config,
                                 binary=slot.target,
                                 system=job.agent_system,
