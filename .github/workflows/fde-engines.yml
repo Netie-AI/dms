@@ -5,6 +5,10 @@ name: FDE engines
 # login. Every gold answer must survive the landing unchanged. This measures the
 # connector, not DMS answer accuracy (that needs a live model; see
 # docs/fde/RUNBOOK.md and scripts/verify/fde_scenarios.py --live).
+#
+# The live-query step asks each engine the questions of
+# tests/fixtures/same_meaning_corpus.py in place (no landing) and compares every answer
+# with DuckDB over the same rows. A wrong value, or an error, fails the job.
 
 on:
   pull_request:
@@ -12,6 +16,10 @@ on:
     paths:
       - "packages/executor/dms_executor/db_connector.py"
       - "packages/executor/dms_executor/bronze.py"
+      - "packages/executor/dms_executor/same_meaning.py"
+      - "packages/executor/dms_executor/source_push.py"
+      - "packages/executor/dms_executor/inplace_query.py"
+      - "tests/fixtures/same_meaning_*.py"
       - "scripts/verify/fde_scenarios.py"
       - "scripts/fde/**"
       - "tests/fde_scenarios/**"
@@ -19,6 +27,10 @@ on:
   push:
     branches: [main, master]
   workflow_dispatch:
+    inputs:
+      before:
+        description: "Also count the live-query corpus on this commit (report only)"
+        default: ""
 
 concurrency:
   group: fde-engines-${{ github.ref }}
@@ -76,6 +88,32 @@ jobs:
           pip install -e ".[dev,sources]"
       - name: Pack self-test (stack-free)
         run: python scripts/verify/fde_scenarios.py --self-test
+      - name: Live queries mean what DuckDB means (PostgreSQL 16, MySQL 8, MariaDB 11)
+        env:
+          BEFORE: ${{ inputs.before }}
+          DMS_TEST_SOURCES_PG: '{"host": "127.0.0.1", "port": 5432, "user": "postgres", "password": "ci-only-postgres"}'
+          MYSQL_8: '{"host": "127.0.0.1", "port": 3306, "user": "root", "password": "ci-only-mysql"}'
+          MARIADB_11: '{"host": "127.0.0.1", "port": 3307, "user": "root", "password": "ci-only-mariadb"}'
+        run: |
+          ask() {
+            python tests/fixtures/same_meaning_corpus.py postgresql "$@" || bad=1
+            echo "MySQL 8.0:"; DMS_TEST_SOURCES_MY="$MYSQL_8" python tests/fixtures/same_meaning_corpus.py mysql "$@" || bad=1
+            echo "MariaDB 11:"; DMS_TEST_SOURCES_MY="$MARIADB_11" python tests/fixtures/same_meaning_corpus.py mysql "$@" || bad=1
+          }
+          bad=0
+          if [ -n "$BEFORE" ]; then
+            git fetch --depth 1 origin "$BEFORE" && mkdir -p "$RUNNER_TEMP/before"
+            git archive FETCH_HEAD packages | tar -x -C "$RUNNER_TEMP/before"
+            echo "Before, at $BEFORE:"
+            (export PYTHONPATH="$RUNNER_TEMP/before/packages/core:$RUNNER_TEMP/before/packages/executor"; ask --report)
+            echo "Now:"
+          fi
+          ask
+          # Random statements, the same ones every run.
+          python tests/fixtures/same_meaning_fuzz.py postgresql 600 11 || bad=1
+          DMS_TEST_SOURCES_MY="$MYSQL_8" python tests/fixtures/same_meaning_fuzz.py mysql 600 12 || bad=1
+          DMS_TEST_SOURCES_MY="$MARIADB_11" python tests/fixtures/same_meaning_fuzz.py mysql 600 13 || bad=1
+          exit $bad
       - name: Read-only logins
         run: |
           RO="ro-$(openssl rand -hex 12)"; echo "::add-mask::$RO"; echo "FDE_RO_PW=$RO" >> "$GITHUB_ENV"
@@ -160,6 +198,21 @@ jobs:
               raise SystemExit("SQL Server did not come up")
           con.cursor().execute("CREATE LOGIN fde_ro WITH PASSWORD = '$RO', CHECK_POLICY = OFF")
           PY
+      - name: Live queries mean what DuckDB means (SQL Server 2022)
+        env:
+          BEFORE: ${{ inputs.before }}
+          DMS_TEST_SOURCES_MS: '{"host": "127.0.0.1", "port": 1433, "user": "sa", "password": "Ci-only-Mssql-2026!"}'
+        run: |
+          if [ -n "$BEFORE" ]; then
+            git fetch --depth 1 origin "$BEFORE" && mkdir -p "$RUNNER_TEMP/before"
+            git archive FETCH_HEAD packages | tar -x -C "$RUNNER_TEMP/before"
+            echo "Before, at $BEFORE:"
+            PYTHONPATH="$RUNNER_TEMP/before/packages/core:$RUNNER_TEMP/before/packages/executor" \
+              python tests/fixtures/same_meaning_corpus.py sqlserver --report
+            echo "Now:"
+          fi
+          python tests/fixtures/same_meaning_corpus.py sqlserver
+          python tests/fixtures/same_meaning_fuzz.py sqlserver 600 14 -v
       - name: Load (SQL Server 2022)
         env:
           FDE_SOURCE_PASSWORD: "Ci-only-Mssql-2026!"

@@ -108,11 +108,8 @@ PROMPT_MYSQL = "\n".join(
 #: Shown when some tables are MySQL and the SQL is written in DuckDB.
 PROMPT_MIXED = "\n".join(
     [
-        "Tables marked in-place mysql or in-place mariadb run inside MySQL. DMS "
-        "translates your SQL for them. On those tables:",
-        "- Write strftime(date_col, '%Y-%m') with the date first. date_trunc, "
-        "QUALIFY, and FILTER (WHERE ...) do not translate and are refused.",
-        "- A conditional total is SUM(CASE WHEN cond THEN x ELSE 0 END).",
+        "Tables marked in-place mysql or in-place mariadb live inside MySQL. Write "
+        "DuckDB SQL for every table. DMS writes it for MySQL with the same meaning.",
     ]
 )
 
