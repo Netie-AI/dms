@@ -20,7 +20,45 @@ from dms_core.pii import classify_column
 from sqlglot import exp, parse_one
 
 MIN_PEOPLE = 3
-_PERSON_KEY = re.compile(r"(?i)(?:^|_)(?:emp|employee|staff|worker|person)_?(?:no|id|code|cd)$")
+_PERSON_KEY = re.compile(
+    r"(?i)(?:^|_)(?:(?:emp|employee|staff|worker|person)_?(?:no|id|code|cd)|employee|staff|worker)$"
+)
+
+
+def unsafe_pay_read(
+    sql: str,
+    columns_of: Mapping[str, Sequence[str]],
+    run: Callable[[str], Sequence[Sequence[Any]]],
+    *,
+    dialect: str,
+) -> bool:
+    """True when a pay column reaches an output any other way than as a pay total."""
+    try:
+        tree = parse_one(sql, read=dialect)
+        known = {str(t).casefold(): str(t) for t in columns_of}
+        named = [
+            known[full]
+            for table in tree.find_all(exp.Table)
+            if (full := ".".join(p for p in (table.db, table.name) if p).casefold()) in known
+        ]
+        pay = {
+            str(column).casefold()
+            for table in named
+            for column in columns_of[table]
+            if classify_column(str(column), [], table=table) == "pay"
+        }
+        if not any(c.name.casefold() in pay for c in tree.find_all(exp.Column)):
+            return False
+        if not isinstance(tree, exp.Select):
+            return True
+        safe = pay_totals(sql, columns_of, run, dialect=dialect)
+        return not safe or any(
+            projection.alias_or_name.casefold() not in safe
+            and any(c.name.casefold() in pay for c in projection.find_all(exp.Column))
+            for projection in tree.selects
+        )
+    except Exception:  # noqa: BLE001 - an unread statement proves nothing
+        return True
 
 
 def pay_totals(
