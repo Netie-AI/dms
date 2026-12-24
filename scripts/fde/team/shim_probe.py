@@ -25,6 +25,14 @@ def ask(port: int, text: str) -> tuple[str, float]:
 
 def main() -> None:
     port, n = int(sys.argv[1]), 8
+    if sys.argv[2:3] == ["time"]:
+        secs = []
+        for i in range(8):
+            secs.append(ask(port, f"Reply with the single word OK. ({i})")[1])
+            time.sleep(8)
+        print("one at a time, seconds after the first:", " ".join(f"{x:.1f}" for x in secs[1:]),
+              "median", round(sorted(secs[1:])[3], 1))
+        return
     codes = [f"ZQ{4400 + i * 37}" for i in range(n)]
     with ThreadPoolExecutor(n) as pool:
         planted = list(pool.map(lambda c: ask(port, f"Note this stock code for later: {c}. Reply OK."), codes))
