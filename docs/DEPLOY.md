@@ -53,7 +53,8 @@ Install-time configuration, in `deploy/compose/.env` (gitignored; template `depl
 | `DMS_TLS_MODE` | Exactly `internal` (default) or `files`. The ui service's entry command refuses every other value, a glob such as `*` included, and exits before Caddy runs (the value is spliced into the Caddyfile's `import tls_<mode>`, and Caddy alone only warns about a glob that matches nothing). The Caddyfile also sets `local_certs`, so a site can never fall back to a public ACME CA. |
 | `DMS_TLS_DIR` | `files` mode: host directory holding `tls.crt` (leaf plus chain, PEM) and `tls.key` (PEM). Mounted read-only at `/etc/caddy/tls`. A missing or unreadable pair makes Caddy refuse to load. Keep it outside the repository; `.gitignore` also ignores `.p12 .pfx .jks .cer .cert` under `deploy/`, and everything in `deploy/compose/tls/`. |
 | `DMS_TLS_HOST` | The DNS name or IPv4 address clients use (default `localhost`). The certificate must carry it. Letters, digits, hyphens and dots only; any other value stops the `ui` service before Caddy starts. |
-| `DMS_BIND_ADDR` | Host address the one published port binds to. Default `0.0.0.0` (every interface, as before). Set `127.0.0.1` when a load balancer or IAP on the same host fronts the appliance, or one NIC's address to keep it off the others. |
+| `DMS_BIND_ADDR` | Host address the one published port binds to. Default `127.0.0.1` (this machine only). To serve other computers set `0.0.0.0` or one NIC's address, with `DMS_TLS_HOST` set. |
+| `DMS_USERS_FILE` | **Required.** The sign-in users file (see "Studio sign-in"). Compose refuses to start without it and the API refuses a file with no `user` line. Make it: `printf 'tenant aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa <company>\n' > users.txt; chmod 600 users.txt`, then hash each password with `docker compose run --rm --no-deps -T --entrypoint python api scripts/ops/hash_sso_password.py` and append `user <email> steward aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa <hash>`. Sign-in needs Cortex to be up. |
 
 Why each key exists (hard rule 6: a new key needs a stated swap scenario). None is one of the five ports.
 
@@ -62,7 +63,7 @@ Why each key exists (hard rule 6: a new key needs a stated swap scenario). None 
 | `DMS_DB_PASSWORD` | The database credential: one per install, chosen by the installer, replacing a value that was committed to the repository. |
 | `DMS_TLS_MODE`, `DMS_TLS_DIR` | The certificate source: Caddy's internal CA for a sandbox pilot, a bank or internal CA certificate for a bank install. Same appliance, one install-time choice. |
 | `DMS_TLS_HOST` | The name the certificate is issued for or must match: `localhost` in a sandbox, the bank's DNS name in production. |
-| `DMS_BIND_ADDR` | The interface the appliance listens on: every interface by default, loopback behind a same-host load balancer or IAP (the prove-host pattern in `docs/DEMO_RUNBOOK.md`), or one NIC. The compose smoke uses it to stay on `127.0.0.1` while verifying the shipped file. |
+| `DMS_BIND_ADDR` | The interface the appliance listens on: loopback by default, wider for other computers; loopback behind a same-host load balancer or IAP (the prove-host pattern in `docs/DEMO_RUNBOOK.md`), or one NIC. The compose smoke uses it to stay on `127.0.0.1` while verifying the shipped file. |
 
 The `api` image installs `cortex-contract`, which is on no package index (its source is `packages/cortex_contract` in `Netie-AI/Cortex`), so **first** put exactly one wheel that satisfies the pin `>=1.2.0,<2` in `deploy/wheelhouse/` (Cortex main builds 1.12.0; CI builds it into place; a clean-server install has to be handed it until it is published). The image build installs that wheel first, by exact path with no index, and fails if the directory holds zero or more than one; the later install is then constrained to that version, so a `cortex-contract` published to a public index cannot replace it.
 
@@ -81,7 +82,7 @@ Then:
 
 ```bash
 cd deploy/compose
-cp .env.example .env            # set DMS_DB_PASSWORD; for a bank certificate set DMS_TLS_MODE=files and DMS_TLS_DIR
+cp .env.example .env            # set DMS_DB_PASSWORD and DMS_USERS_FILE; for a bank certificate set DMS_TLS_MODE=files and DMS_TLS_DIR
 (cd ../../apps/ui && npm ci && npm run build)    # Caddy serves apps/ui/dist
 docker compose up -d --build
 ```
